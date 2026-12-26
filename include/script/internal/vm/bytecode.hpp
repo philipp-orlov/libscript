@@ -305,7 +305,7 @@ inline std::shared_ptr<const std::string_view> ownSource(std::string_view text)
 
 struct CodeBlock;
 
-/// What a function that has not run yet needs of its code: a stub of an image (`kSmall`) is this much of a block and no
+/// What a function that has not run yet needs of its code: a stub (`kSmall`) is this much of a block and no
 /// more, and `VM::fullCode` puts a whole `CodeBlock` in its place at the first call. Everything read of the code of a
 /// function before `VM::ensureCompiled` is here.
 struct CodeHead
@@ -328,7 +328,7 @@ struct CodeHead
         kImplicit = 16384,  ///< the constructor a class with `extends` gets without writing one: it passes its arguments on
         kLazy = 8192,     ///< a stub: the header and the upvalues are made, `code` is empty until `ensureCompiled` compiles it
         kInferredName = 65536,  ///< a class without a name of its own: `name` is what it was assigned to, and the error of a call without `new` leaves it out
-        kSmall = 131072,  ///< the memory is a `CodeHead` only (a stub of an image that has had one function at most)
+        kSmall = 131072,  ///< the memory is a `CodeHead` only (a stub that has had one function at most)
         kArgCount = 32768,  ///< reads `arguments.length` and nothing else of `arguments`: the frame's count (`Op::ArgCount`)
         /// Part of the engine, written in JavaScript (the loop of an array method that calls back): a stack shows no
         /// frame for it, and the optimizing tiers take no one callee for its calls.

@@ -1,17 +1,17 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-// Tokenizer. Reads UTF-8 source, produces tokens whose text payloads are
+// Tokenizer. Reads UTF-8 source, produces tokens whose names are of the tree's table (`NameTable`) and whose literals are
 // already decoded into UTF-16.
 #pragma once
 
 #include <cstdint>
-#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "script/internal/common.hpp"
+#include "script/internal/ecmascript/tree_memory.hpp"
 
 namespace script {
 namespace internal {
@@ -154,24 +154,24 @@ enum class Tok : std::uint8_t
 
 const char* tokenName(Tok t) noexcept;
 
-struct Token
+/// What a template literal has. It arrives split already: `parts` are the cooked chunks and `exprs` the raw source of each
+/// `${...}`, re-parsed by the parser.
+struct TemplateText
 {
-    Tok type = Tok::Eof;
-    std::uint32_t line = 1;
-    bool newlineBefore = false;  ///< drives automatic semicolon insertion
-    String text;                 ///< identifier name or string value
-    double number = 0;
-    /// Template literals arrive pre-split: `parts` are the cooked chunks and
-    /// `exprs` the raw source of each `${...}`, re-parsed by the parser.
     std::vector<String> parts;
-    std::vector<std::string> exprs;
+    std::vector<std::string_view> exprs;  ///< in the source
     /// Each chunk as written, for a tag to see.
     std::vector<String> raws;
     /// A template with an escape that is none (`\xg`, `\1`): 1 for each such chunk of `parts`, and what is wrong with the
     /// first. Only a tagged template may have one (the chunk is undefined to the tag); empty when there is none.
     std::vector<std::uint8_t> badParts;
     std::string badEscape;
-    bool isTemplate = false;  ///< there may be something in the five above
+};
+
+struct Token
+{
+    Tok type = Tok::Eof;
+    bool newlineBefore = false;  ///< drives automatic semicolon insertion
     /// An escape spelled this word, which was then no keyword.
     bool escapedKeyword = false;
     /// A name written with an escape: it is not one of the words that mean something only in their place (`from`, `target`).
@@ -180,35 +180,17 @@ struct Token
     bool legacyOctal = false;
     /// A comment with `__PURE__` stands before it: the call that starts here has no effect (`Node::pureCall`).
     bool pureBefore = false;
+    std::uint32_t line = 1;
     /// Where it is in the source, in bytes: from its first character to just past its last.
     std::uint32_t start = 0;
     std::uint32_t end = 0;
     std::uint32_t col = 0;  ///< the column of `start`, 1-based, in bytes
-
-    /// Back to a fresh token, keeping the buffers of `text`, `parts`, `exprs` and `raws` for the next one.
-    void reset() noexcept
+    NameRef text;                 ///< identifier name or string value
+    union
     {
-        type = Tok::Eof;
-        line = 1;
-        newlineBefore = false;
-        text.clear();
-        number = 0;
-        if (isTemplate) {
-            parts.clear();
-            badParts.clear();
-            badEscape.clear();
-            exprs.clear();
-            raws.clear();
-            isTemplate = false;
-        }
-        escapedKeyword = false;
-        escaped = false;
-        legacyOctal = false;
-        pureBefore = false;
-        start = 0;
-        end = 0;
-        col = 0;
-    }
+        double number = 0;             ///< of a Number
+        const TemplateText* parts;     ///< of a Template
+    };
 };
 
 /// A single-pass tokenizer. Division and regular-expression literals are told
@@ -218,15 +200,20 @@ class Lexer
 {
 public:
     bool sawHtmlComment() const { return htmlComment_; }
-    Lexer(std::string_view source, std::string name);
+    /// `name`, the source's in messages, must outlive the lexer.
+    Lexer(std::string_view source, const std::string& name) : src_(source), name_(&name), tree_(&TreeMemory::current()) {}
 
     /// Read the next token. `regexAllowed` selects the `/` interpretation.
-    Token next(bool regexAllowed = true);
-    /// The same, into `out`, which keeps what buffers it has: the parser reads every token this way.
+    Token next(bool regexAllowed = true)
+    {
+        Token t;
+        next(t, regexAllowed);
+        return t;
+    }
     void next(Token& out, bool regexAllowed = true);
+    /// Leaves out the values of the tokens that nobody will ask for: of strings and templates (those with an escape may have one).
+    void skim() noexcept { skim_ = true; }
     /// `slash` was the last token read: back up and read it again as a regular expression literal.
-    Token rescanAsRegex(const Token& slash);
-    /// The same, with `slash` turned into the literal.
     void rescanAsRegex(Token& slash);
 
     /// Whether the next token may start with `c` (certainly not, when false), from a look at the characters only.
@@ -242,6 +229,16 @@ public:
                (next == '-' && second == '-');
     }
 
+    std::string_view source() const noexcept { return src_; }
+    /// Read `source` from its start instead.
+    void restart(std::string_view source) noexcept
+    {
+        src_ = source;
+        pos_ = lineStart_ = 0;
+        line_ = 1;
+        colLine_ = 0;
+        anyToken_ = false;
+    }
     /// The byte reading goes on at.
     std::size_t offset() const noexcept { return pos_; }
     /// Go on reading at byte `pos`, which is on line `line`: where a function's text starts, to read it again.
@@ -268,9 +265,7 @@ private:
     {
         return pos_ + ahead < src_.size() ? src_[pos_ + ahead] : '\0';
     }
-    /// The next token when it is a word in ASCII or a mark that starts no longer one, after nothing but spaces and line feeds.
-    bool nextPlain(Token& out);
-    bool skipSpace();  ///< returns true when a line terminator was crossed
+    bool skipSpace(bool sawNewline);  ///< returns true when a line terminator was crossed
     void readToken(Token& t, bool regexAllowed);
     void readNumber(Token& t);
     void readString(Token& t, char quote);
@@ -289,7 +284,9 @@ private:
 
     bool unicodeSpace(bool& sawNewline);
     std::string_view src_;
-    std::shared_ptr<const std::string> name_;  ///< shared: a look ahead copies the lexer
+    const std::string* name_;
+    TreeMemory* tree_;
+    bool skim_ = false;
     std::size_t pos_ = 0;
     std::uint32_t line_ = 1;
     /// Columns: where line `colLine_` starts. Only a token on another line than the token before looks back for the line
@@ -299,8 +296,43 @@ private:
     std::uint32_t columnAt(std::size_t at);
 };
 
-/// Maps an identifier to its keyword token, or `Tok::Identifier`.
-Tok keywordOf(StringView word) noexcept;
+/// The token at the cursor, and the one after it once somebody asks: they are the same whoever reads them, as `/` is read as a
+/// division until the parser says that an operand is wanted (`Lexer::rescanAsRegex`).
+struct TokenReader
+{
+    explicit TokenReader(const Lexer& lexer) : lexer_(lexer), ahead_(lexer) {}
+
+    void read(bool regexAllowed = false)
+    {
+        if (peeked_) {
+            cur_ = next_;
+            lexer_ = ahead_;
+            peeked_ = false;
+        } else {
+            lexer_.next(cur_, regexAllowed);
+        }
+    }
+    const Token& peek()
+    {
+        if (!peeked_) {
+            ahead_ = lexer_;
+            ahead_.next(next_, false);
+            peeked_ = true;
+        }
+        return next_;
+    }
+    void seek(std::size_t pos, std::uint32_t line, std::size_t lineStart = std::size_t(-1))
+    {
+        lexer_.seek(pos, line, lineStart);
+        peeked_ = false;
+    }
+
+    Lexer lexer_;
+    Token cur_;
+    Lexer ahead_;   ///< after `next_`
+    Token next_;
+    bool peeked_ = false;
+};
 
 }  // namespace ecmascript
 }  // namespace internal

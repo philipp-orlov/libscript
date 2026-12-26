@@ -29,6 +29,7 @@ namespace {
 using ecmascript::NK;
 using ecmascript::Node;
 using ecmascript::NodePtr;
+using ecmascript::NodeList;
 using ecmascript::VarKind;
 using JTok = ecmascript::Tok;
 
@@ -229,21 +230,21 @@ private:
         n->computed = true;
         return n;
     }
-    static NodePtr call(NodePtr callee, std::vector<NodePtr> args, std::uint32_t at)
+    static NodePtr call(NodePtr callee, NodeList args, std::uint32_t at)
     {
         NodePtr n = make(NK::Call, at);
         n->a = std::move(callee);
         n->list = std::move(args);
         return n;
     }
-    static NodePtr helper(const char* name, std::vector<NodePtr> args, std::uint32_t at)
+    static NodePtr helper(const char* name, NodeList args, std::uint32_t at)
     {
         return call(member(ident(u"__lua", at), ascii(name), at), std::move(args), at);
     }
     template <class... Args>
     static NodePtr helperOf(const char* name, std::uint32_t at, Args... args)
     {
-        std::vector<NodePtr> list;
+        NodeList list;
         (list.push_back(std::move(args)), ...);
         return helper(name, std::move(list), at);
     }
@@ -306,7 +307,7 @@ private:
         n->c = std::move(otherwise);
         return n;
     }
-    static NodePtr sequence(std::vector<NodePtr> list, std::uint32_t at)
+    static NodePtr sequence(NodeList list, std::uint32_t at)
     {
         NodePtr n = make(NK::Sequence, at);
         n->list = std::move(list);
@@ -324,7 +325,7 @@ private:
         n->a = std::move(e);
         return n;
     }
-    static NodePtr blockOf(std::vector<NodePtr> statements, std::uint32_t at)
+    static NodePtr blockOf(NodeList statements, std::uint32_t at)
     {
         NodePtr n = make(NK::Block, at);
         n->list = std::move(statements);
@@ -411,9 +412,9 @@ private:
         return helperOf("mv", e.line, callRaw(e));
     }
 
-    std::vector<NodePtr> arguments(std::vector<ExprPtr>& list)
+    NodeList arguments(std::vector<ExprPtr>& list)
     {
-        std::vector<NodePtr> out;
+        NodeList out;
         for (std::size_t i = 0; i < list.size(); ++i) {
             Expr& e = *list[i];
             if (i + 1 == list.size() && isMulti(e) && !knownSingle(e))
@@ -444,12 +445,12 @@ private:
         const std::uint32_t at = e.line;
         if (e.kind == EK::Method) {
             NodePtr object = expr(*e.a);
-            std::vector<NodePtr> rest = arguments(e.list);
+            NodeList rest = arguments(e.list);
             Temp self(*this);
-            std::vector<NodePtr> seq;
+            NodeList seq;
             seq.push_back(assign(self.id(at), std::move(object), at));
             seq.push_back(helperOf("method", at, self.id(at), string(e.text, at)));
-            std::vector<NodePtr> args;
+            NodeList args;
             args.push_back(self.id(at));
             for (NodePtr& a : rest)
                 args.push_back(std::move(a));
@@ -464,14 +465,14 @@ private:
             NodePtr test = binary(JTok::EqEqEq, unary(JTok::TypeOf, expr(callee), at), string(u"function", at), at);
             NodePtr f = conditional(std::move(test), expr(callee),
                                     helperOf("callable", at, expr(callee), string(what, at)), at);
-            std::vector<NodePtr> args = arguments(e.list);
+            NodeList args = arguments(e.list);
             return call(std::move(f), std::move(args), at);
         }
         NodePtr fn = expr(callee);
-        std::vector<NodePtr> args = arguments(e.list);
+        NodeList args = arguments(e.list);
         Temp t(*this);
         NodePtr test = binary(JTok::EqEqEq, unary(JTok::TypeOf, t.id(at), at), string(u"function", at), at);
-        std::vector<NodePtr> seq;
+        NodeList seq;
         seq.push_back(assign(t.id(at), std::move(fn), at));
         seq.push_back(conditional(std::move(test), t.id(at), helperOf("callable", at, t.id(at), string(what, at)), at));
         return call(sequence(std::move(seq), at), std::move(args), at);
@@ -620,7 +621,7 @@ private:
     NodePtr table(Expr& e)
     {
         const std::uint32_t at = e.line;
-        std::vector<NodePtr> items;
+        NodeList items;
         bool keyed = false;
         for (std::size_t i = 0; i < e.fields.size(); ++i) {
             Field& f = e.fields[i];
@@ -639,7 +640,7 @@ private:
         if (!keyed)
             return made;
         Temp t(*this);
-        std::vector<NodePtr> seq;
+        NodeList seq;
         seq.push_back(assign(t.id(at), std::move(made), at));
         for (Field& f : e.fields) {
             if (!f.key)
@@ -668,7 +669,7 @@ private:
             rest->a = vararg(f.line);
             fn->list.push_back(std::move(rest));
         }
-        std::vector<NodePtr> body;
+        NodeList body;
         lowerRange(f.body, 0, f.body.size(), body);
         Fn& state = fns_.back();
         if (!state.temps.empty()) {
@@ -689,7 +690,7 @@ private:
     // ------------------------------------------------------- statements ---
 
     /// Statements [from, to) of a block, with its labels made into labelled blocks and loops.
-    void lowerRange(Block& stats, std::size_t from, std::size_t to, std::vector<NodePtr>& out)
+    void lowerRange(Block& stats, std::size_t from, std::size_t to, NodeList& out)
     {
         // The referenced label whose region starts first.
         std::size_t best = to, bestStart = to;
@@ -733,7 +734,7 @@ private:
         if (bestStart < best) {
             const String js = newLabel();
             fns_.back().labels.push_back(LabelEntry{label.label, js, false});
-            std::vector<NodePtr> inner;
+            NodeList inner;
             lowerRange(stats, bestStart, best, inner);
             fns_.back().labels.pop_back();
             out.push_back(labeled(js, blockOf(std::move(inner), at), at));
@@ -746,7 +747,7 @@ private:
         const String js = newLabel();
         fns_.back().labels.push_back(LabelEntry{label.label, js, true});
         fns_.back().loops.push_back(LoopEntry{true, String(), false});
-        std::vector<NodePtr> inner;
+        NodeList inner;
         lowerRange(stats, best + 1, to, inner);
         inner.push_back(breakTo(String(), at));
         fns_.back().loops.pop_back();
@@ -767,7 +768,7 @@ private:
     }
 
     /// `local x <close> = v` and the rest of its block: try { rest } finally { __lua.close(x) }.
-    void lowerClose(Block& stats, std::size_t i, std::size_t to, std::vector<NodePtr>& out)
+    void lowerClose(Block& stats, std::size_t i, std::size_t to, NodeList& out)
     {
         Stat& s = *stats[i];
         statement(s, out);
@@ -778,11 +779,11 @@ private:
         }
         const std::uint32_t at = s.line;
         out.push_back(exprStatement(helperOf("checkclose", at, ident(closing->js, at), string(closing->name, at))));
-        std::vector<NodePtr> rest;
+        NodeList rest;
         lowerRange(stats, i + 1, to, rest);
         NodePtr n = make(NK::Try, at);
         n->a = blockOf(std::move(rest), at);
-        std::vector<NodePtr> fin;
+        NodeList fin;
         fin.push_back(exprStatement(helperOf("close", at, ident(closing->js, at))));
         n->d = blockOf(std::move(fin), at);
         out.push_back(std::move(n));
@@ -790,7 +791,7 @@ private:
 
     NodePtr blockNode(Block& stats, std::uint32_t at)
     {
-        std::vector<NodePtr> out;
+        NodeList out;
         lowerRange(stats, 0, stats.size(), out);
         return blockOf(std::move(out), at);
     }
@@ -809,7 +810,7 @@ private:
         return n;
     }
 
-    void statement(Stat& s, std::vector<NodePtr>& out)
+    void statement(Stat& s, NodeList& out)
     {
         const std::uint32_t at = s.line;
         switch (s.kind) {
@@ -829,7 +830,7 @@ private:
             case SK::Repeat:
                 out.push_back(loop(at, [&] {
                     // while (true) { body; if (cond) break; }: the condition sees the body's locals.
-                    std::vector<NodePtr> body;
+                    NodeList body;
                     lowerRange(s.body, 0, s.body.size(), body);
                     NodePtr stop = make(NK::If, s.cond->line);
                     stop->a = truth(*s.cond);
@@ -879,7 +880,7 @@ private:
         }
     }
 
-    void localStatement(Stat& s, std::vector<NodePtr>& out)
+    void localStatement(Stat& s, NodeList& out)
     {
         const std::uint32_t at = s.line;
         const std::size_t n = s.locals.size(), m = s.values.size();
@@ -926,7 +927,7 @@ private:
         return helperOf("settable", at, std::move(object), std::move(key), std::move(value));
     }
 
-    void assignStatement(Stat& s, std::vector<NodePtr>& out)
+    void assignStatement(Stat& s, NodeList& out)
     {
         const std::uint32_t at = s.line;
         if (s.targets.size() == 1 && s.values.size() == 1) {
@@ -1031,7 +1032,7 @@ private:
         NodePtr stepNode = step ? checked(*step, "step") : nullptr;
         if (stepKnown && stepValue == 0)
             stepNode = helperOf("fornum", at, number(0, at), string(u"step", at));
-        std::vector<NodePtr> init;
+        NodeList init;
         init.push_back(assign(counter.id(at), std::move(startNode), at));
         if (bound)
             init.push_back(assign(bound->id(at), std::move(limitNode), at));
@@ -1051,7 +1052,7 @@ private:
         update->a = counter.id(at);
         update->b = stride ? stride->id(at) : number(stepValue, at);
         return loop(at, [&] {
-            std::vector<NodePtr> body;
+            NodeList body;
             body.push_back(letOne(s.locals[0]->js, counter.id(at), at));
             lowerRange(s.body, 0, s.body.size(), body);
             NodePtr n = make(NK::For, at);
@@ -1077,14 +1078,14 @@ private:
             all = std::move(list);
         }
         Temp f(*this), state(*this), control(*this), results(*this);
-        std::vector<NodePtr> init;
+        NodeList init;
         init.push_back(assign(f.id(at), std::move(all), at));
         init.push_back(assign(state.id(at), element(f.id(at), number(1, at), at), at));
         init.push_back(assign(control.id(at), element(f.id(at), number(2, at), at), at));
         init.push_back(assign(f.id(at), helperOf("iterator", at, element(f.id(at), number(0, at), at)), at));
         return loop(at, [&] {
-            std::vector<NodePtr> body;
-            std::vector<NodePtr> args;
+            NodeList body;
+            NodeList args;
             args.push_back(state.id(at));
             args.push_back(control.id(at));
             NodePtr next = call(f.id(at), std::move(args), at);

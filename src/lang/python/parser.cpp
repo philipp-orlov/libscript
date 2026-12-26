@@ -163,7 +163,7 @@ Parser::NodePtr Parser::parseModule()
     scopes_.push_back(Scope{});
     scopes_.back().kind = Scope::Kind::Module;
 
-    std::vector<NodePtr> body;
+    NodeList body;
     while (!is(Tok::Eof)) {
         if (eat(Tok::Newline))
             continue;
@@ -196,7 +196,7 @@ Parser::NodePtr Parser::parseModule()
 
 // -------------------------------------------------------------- statements ---
 
-void Parser::statement(std::vector<NodePtr>& out)
+void Parser::statement(NodeList& out)
 {
     NestingScope nest(depth_);
     if (nest.tooDeep())
@@ -232,7 +232,7 @@ void Parser::statement(std::vector<NodePtr>& out)
         fail(std::string("unexpected ") + tokenName(type()));
 }
 
-void Parser::simpleStatement(std::vector<NodePtr>& out)
+void Parser::simpleStatement(NodeList& out)
 {
     const std::uint32_t at = line();
     switch (type()) {
@@ -297,11 +297,11 @@ void Parser::simpleStatement(std::vector<NodePtr>& out)
                 } else if (target->kind == NK::Call && target->a->kind == NK::Member &&
                            target->a->text == u"getitem") {
                     // `del a[i]` parsed as `__py.getitem(a, i)`.
-                    std::vector<NodePtr> args = std::move(target->list);
+                    NodeList args = std::move(target->list);
                     out.push_back(exprStatement(helper("delitem", std::move(args), at)));
                 } else if (target->kind == NK::Call && target->a->kind == NK::Member &&
                            target->a->text == u"slice") {
-                    std::vector<NodePtr> args = std::move(target->list);
+                    NodeList args = std::move(target->list);
                     out.push_back(exprStatement(helper("delslice", std::move(args), at)));
                 } else {
                     fail("cannot delete this expression");
@@ -339,7 +339,7 @@ void Parser::simpleStatement(std::vector<NodePtr>& out)
     }
 }
 
-void Parser::expressionOrAssignment(std::vector<NodePtr>& out)
+void Parser::expressionOrAssignment(NodeList& out)
 {
     const std::uint32_t at = line();
     NodePtr first = is(Tok::Star) ? starred() : exprList();
@@ -360,7 +360,7 @@ void Parser::expressionOrAssignment(std::vector<NodePtr>& out)
 
     if (is(Tok::Assign)) {
         // `a = b = value`: collect the targets, then chain right to left.
-        std::vector<NodePtr> targets;
+        NodeList targets;
         targets.push_back(std::move(first));
         while (eat(Tok::Assign)) {
             if (is(Tok::Yield))
@@ -410,12 +410,12 @@ Parser::NodePtr Parser::assignTo(NodePtr target, NodePtr value, std::uint32_t at
         // Parsed as a read: `__py.getitem(a, i)` -> `__py.setitem(a, i, v)`,
         // `__py.slice(a, lo, hi, step)` -> `__py.setslice(a, lo, hi, step, v)`.
         if (target->a->text == u"getitem") {
-            std::vector<NodePtr> args = std::move(target->list);
+            NodeList args = std::move(target->list);
             args.push_back(std::move(value));
             return helper("setitem", std::move(args), at);
         }
         if (target->a->text == u"slice") {
-            std::vector<NodePtr> args = std::move(target->list);
+            NodeList args = std::move(target->list);
             args.push_back(std::move(value));
             return helper("setslice", std::move(args), at);
         }
@@ -470,14 +470,14 @@ Parser::NodePtr Parser::augmentedAssign(NodePtr target, Tok op, NodePtr value, s
         case Tok::DoubleSlashAssign:
             combined = call(member(ident(ascii("Math"), at), ascii("floor"), at),
                             [&] {
-                                std::vector<NodePtr> v;
+                                NodeList v;
                                 v.push_back(binary(JTok::Slash, std::move(read), std::move(value), at));
                                 return v;
                             }(),
                             at);
             break;
         case Tok::PercentAssign: {
-            std::vector<NodePtr> args;
+            NodeList args;
             args.push_back(std::move(read));
             args.push_back(std::move(value));
             combined = helper("mod", std::move(args), at);
@@ -534,7 +534,7 @@ Parser::NodePtr Parser::block()
 {
     const std::uint32_t at = line();
     expect(Tok::Colon, "':'");
-    std::vector<NodePtr> statements;
+    NodeList statements;
     if (eat(Tok::Newline)) {
         expect(Tok::Indent, "an indented block");
         while (!is(Tok::Dedent) && !is(Tok::Eof)) {
@@ -596,7 +596,7 @@ Parser::NodePtr Parser::forStatement()
     if (target->kind == NK::Identifier && iterable->kind == NK::Call &&
         iterable->a->kind == NK::Identifier && iterable->a->text == u"range" &&
         !iterable->list.empty() && iterable->list.size() <= 3) {
-        std::vector<NodePtr>& args = iterable->list;
+        NodeList& args = iterable->list;
         bool simple = true;
         for (const NodePtr& a : args)
             simple = simple && a->kind != NK::Spread;
@@ -651,7 +651,7 @@ Parser::NodePtr Parser::forStatement()
     NodePtr n = make(NK::ForOf, at);
     n->varKind = VarKind::None;
     n->a = toTarget(std::move(target), true);
-    std::vector<NodePtr> args;
+    NodeList args;
     args.push_back(std::move(iterable));
     n->b = helper("iter", std::move(args), at);
     n->d = block();
@@ -669,7 +669,7 @@ Parser::NodePtr Parser::tryStatement()
 
     struct Handler
     {
-        std::vector<NodePtr> types;  // empty: catch everything
+        NodeList types;  // empty: catch everything
         String name;
         NodePtr body;
         std::uint32_t line;
@@ -716,7 +716,7 @@ Parser::NodePtr Parser::tryStatement()
         NodePtr* tail = &chain;
         bool catchesAll = false;
         for (Handler& h : handlers) {
-            std::vector<NodePtr> body;
+            NodeList body;
             if (!h.name.empty())
                 body.push_back(exprStatement(assign(ident(h.name, h.line), ident(caught, h.line), h.line)));
             body.push_back(std::move(h.body));
@@ -728,7 +728,7 @@ Parser::NodePtr Parser::tryStatement()
             }
             NodePtr test;
             for (NodePtr& t : h.types) {
-                std::vector<NodePtr> args;
+                NodeList args;
                 args.push_back(ident(caught, h.line));
                 args.push_back(std::move(t));
                 NodePtr one = helper("isinstance", std::move(args), h.line);
@@ -746,16 +746,16 @@ Parser::NodePtr Parser::tryStatement()
             rethrow->a = ident(caught, at);
             *tail = std::move(rethrow);
         }
-        std::vector<NodePtr> body;
+        NodeList body;
         body.push_back(std::move(chain));
         n->c = blockOf(std::move(body), at);
     }
     return n;
 }
 
-std::vector<Parser::NodePtr> Parser::parameters(bool isMethod, String* selfName)
+Parser::NodeList Parser::parameters(bool isMethod, String* selfName)
 {
-    std::vector<NodePtr> params;
+    NodeList params;
     expect(Tok::LParen, "'('");
     bool first = true;
     while (!is(Tok::RParen)) {
@@ -850,7 +850,7 @@ Parser::NodePtr Parser::functionDef(std::vector<String> decorators, bool inClass
     scopes_.push_back(Scope{});
     scope().kind = Scope::Kind::Function;
     String selfName;
-    std::vector<NodePtr> params = parameters(bindSelf || bindCls, &selfName);
+    NodeList params = parameters(bindSelf || bindCls, &selfName);
     if (!selfName.empty())
         scope().selfName = selfName;
     if (eat(Tok::Arrow))
@@ -883,14 +883,13 @@ Parser::NodePtr Parser::functionDef(std::vector<String> decorators, bool inClass
     Scope fnScope = std::move(scopes_.back());
     scopes_.pop_back();
 
-    std::vector<NodePtr> prologue;
+    NodeList prologue;
     if (!selfName.empty())
         prologue.push_back(constDecl(selfName, make(NK::ThisExpr, at), at));
     if (NodePtr decl = declarations(fnScope, VarKind::Let, at))
         prologue.push_back(std::move(decl));
     if (!prologue.empty())
-        body->list.insert(body->list.begin(), std::make_move_iterator(prologue.begin()),
-                          std::make_move_iterator(prologue.end()));
+        body->list.insert(body->list.begin(), std::move(prologue));
 
     NodePtr fn = make(NK::FunctionExpr, at);
     fn->text = name;
@@ -921,7 +920,7 @@ Parser::NodePtr Parser::functionDef(std::vector<String> decorators, bool inClass
     return decl;
 }
 
-void Parser::decorated(std::vector<NodePtr>& out)
+void Parser::decorated(NodeList& out)
 {
     std::vector<String> decorators;
     while (eat(Tok::At)) {
@@ -958,7 +957,7 @@ void Parser::decorated(std::vector<NodePtr>& out)
 
 /// `class Name(Base): body` -> `var Name = class Name extends Base { ... }`
 /// followed by one assignment per class attribute.
-void Parser::classDef(std::vector<NodePtr>& out)
+void Parser::classDef(NodeList& out)
 {
     const std::uint32_t at = line();
     expect(Tok::Class, "'class'");
@@ -1013,7 +1012,7 @@ void Parser::classDef(std::vector<NodePtr>& out)
             continue;
         }
         if (is(Tok::Def) || is(Tok::At)) {
-            std::vector<NodePtr> members;
+            NodeList members;
             if (is(Tok::At)) {
                 decorated(members);
             } else {
@@ -1055,12 +1054,12 @@ void Parser::classDef(std::vector<NodePtr>& out)
             if (!containsSuperCall(*m->b->d)) {
                 NodePtr superCall = make(NK::Call, at);
                 superCall->a = make(NK::SuperExpr, at);
-                std::vector<NodePtr>& body = m->b->d->list;
+                NodeList& body = m->b->d->list;
                 body.insert(body.begin(), exprStatement(std::move(superCall)));
             }
             // `self` is `this`, which a derived constructor has only once `super()` has run: its binding goes after the
             // first statement that makes the call.
-            std::vector<NodePtr>& body = m->b->d->list;
+            NodeList& body = m->b->d->list;
             std::size_t selfAt = body.size(), superAt = body.size();
             for (std::size_t i = 0; i < body.size(); ++i) {
                 const Node& st = *body[i];
@@ -1222,7 +1221,7 @@ Parser::NodePtr Parser::lambda()
     scopes_.push_back(Scope{});
     scope().kind = Scope::Kind::Function;
     scope().holdsTemps = false;
-    std::vector<NodePtr> params;
+    NodeList params;
     while (!is(Tok::Colon)) {
         const std::uint32_t pl = line();
         if (eat(Tok::Star)) {
@@ -1360,7 +1359,7 @@ Parser::NodePtr Parser::comparisonOne(Tok op, bool negate, NodePtr left, NodePtr
                 result = binary(equal ? JTok::EqEqEq : JTok::NotEqEq, std::move(left),
                                 std::move(right), at);
             } else {
-                std::vector<NodePtr> args;
+                NodeList args;
                 args.push_back(std::move(left));
                 args.push_back(std::move(right));
                 result = helper("eq", std::move(args), at);
@@ -1380,7 +1379,7 @@ Parser::NodePtr Parser::comparisonOne(Tok op, bool negate, NodePtr left, NodePtr
             break;
         }
         case Tok::In: {
-            std::vector<NodePtr> args;
+            NodeList args;
             args.push_back(std::move(right));
             args.push_back(std::move(left));
             result = helper("contains", std::move(args), at);
@@ -1488,7 +1487,7 @@ Parser::NodePtr Parser::arith()
         NodePtr right = term();
         if (op == Tok::Plus && (left->kind == NK::ArrayLit || right->kind == NK::ArrayLit)) {
             // List concatenation, recognisable when either side is a display.
-            std::vector<NodePtr> args;
+            NodeList args;
             args.push_back(std::move(left));
             args.push_back(std::move(right));
             left = helper("add", std::move(args), at);
@@ -1515,7 +1514,7 @@ Parser::NodePtr Parser::term()
                 if (left->kind == NK::StringLit || right->kind == NK::StringLit ||
                     left->kind == NK::ArrayLit || right->kind == NK::ArrayLit ||
                     left->kind == NK::TemplateLit || right->kind == NK::TemplateLit) {
-                    std::vector<NodePtr> args;
+                    NodeList args;
                     args.push_back(std::move(left));
                     args.push_back(std::move(right));
                     left = helper("mul", std::move(args), at);
@@ -1530,7 +1529,7 @@ Parser::NodePtr Parser::term()
                 break;
             case Tok::DoubleSlash: {
                 advance();
-                std::vector<NodePtr> args;
+                NodeList args;
                 args.push_back(binary(JTok::Slash, std::move(left), factor(), at));
                 left = call(member(ident(ascii("Math"), at), ascii("floor"), at), std::move(args), at);
                 break;
@@ -1546,7 +1545,7 @@ Parser::NodePtr Parser::term()
                     NodePtr shifted = binary(JTok::Plus, std::move(inner), number(n, at), at);
                     left = binary(JTok::Percent, std::move(shifted), number(n, at), at);
                 } else {
-                    std::vector<NodePtr> args;
+                    NodeList args;
                     args.push_back(std::move(left));
                     args.push_back(std::move(right));
                     left = helper("mod", std::move(args), at);
@@ -1633,7 +1632,7 @@ Parser::NodePtr Parser::trailers(NodePtr base)
 Parser::NodePtr Parser::callExpression(NodePtr callee, std::uint32_t at)
 {
     expect(Tok::LParen, "'('");
-    std::vector<NodePtr> args;
+    NodeList args;
     std::vector<std::pair<String, NodePtr>> keywords;
     while (!is(Tok::RParen)) {
         if (eat(Tok::StarStar))
@@ -1750,7 +1749,7 @@ Parser::NodePtr Parser::subscript(NodePtr base, std::uint32_t at)
     if (is(Tok::Comma))
         fail("multi-dimensional subscripts are not supported");
     expect(Tok::RBracket, "']'");
-    std::vector<NodePtr> args;
+    NodeList args;
     args.push_back(std::move(base));
     if (!isSlice) {
         args.push_back(std::move(lo));
@@ -1810,7 +1809,7 @@ Parser::NodePtr Parser::stringAtom()
             continue;
         }
         if (result->kind == NK::StringLit && piece->kind == NK::StringLit) {
-            result->text += piece->text;
+            result->text = result->text + piece->text.str();
             continue;
         }
         // Merge into one template.
@@ -1852,9 +1851,9 @@ Parser::NodePtr Parser::fstring(const Token& token)
         for (PendingCall& p : sub.pendingCalls_)
             pendingCalls_.push_back(std::move(p));
         const char conv = token.convs[i];
-        std::vector<NodePtr> args;
+        NodeList args;
         if (conv == 'r') {
-            std::vector<NodePtr> inner;
+            NodeList inner;
             inner.push_back(std::move(value));
             value = helper("repr", std::move(inner), token.line);
         }
@@ -2012,7 +2011,7 @@ Parser::NodePtr Parser::comprehension(NodePtr element, NodePtr value, int kind)
     {
         NodePtr target;
         NodePtr iterable;
-        std::vector<NodePtr> conditions;
+        NodeList conditions;
     };
     std::vector<Clause> clauses;
     std::vector<String> loopVars;
@@ -2036,7 +2035,7 @@ Parser::NodePtr Parser::comprehension(NodePtr element, NodePtr value, int kind)
     // Innermost: r.push(element) / r.set(k, v) / r.add(element).
     NodePtr innermost;
     {
-        std::vector<NodePtr> args;
+        NodeList args;
         const char* method = kind == 2 ? "set" : kind == 3 ? "add" : "push";
         args.push_back(std::move(element));
         if (kind == 2)
@@ -2056,7 +2055,7 @@ Parser::NodePtr Parser::comprehension(NodePtr element, NodePtr value, int kind)
         NodePtr loop = make(NK::ForOf, at);
         loop->varKind = VarKind::None;
         loop->a = std::move(it->target);
-        std::vector<NodePtr> args;
+        NodeList args;
         args.push_back(std::move(it->iterable));
         loop->b = helper("iter", std::move(args), at);
         loop->d = std::move(body);
@@ -2071,7 +2070,7 @@ Parser::NodePtr Parser::comprehension(NodePtr element, NodePtr value, int kind)
     } else {
         init = make(NK::ArrayLit, at);
     }
-    std::vector<NodePtr> statements;
+    NodeList statements;
     statements.push_back(constDecl(result, std::move(init), at));
     if (!loopVars.empty()) {
         NodePtr decl = make(NK::VarDecl, at);
@@ -2110,7 +2109,7 @@ Parser::NodePtr Parser::member(NodePtr object, StringView name, std::uint32_t at
     return n;
 }
 
-Parser::NodePtr Parser::call(NodePtr callee, std::vector<NodePtr> args, std::uint32_t at)
+Parser::NodePtr Parser::call(NodePtr callee, NodeList args, std::uint32_t at)
 {
     NodePtr n = make(NK::Call, at);
     n->a = std::move(callee);
@@ -2118,7 +2117,7 @@ Parser::NodePtr Parser::call(NodePtr callee, std::vector<NodePtr> args, std::uin
     return n;
 }
 
-Parser::NodePtr Parser::helper(const char* name, std::vector<NodePtr> args, std::uint32_t at)
+Parser::NodePtr Parser::helper(const char* name, NodeList args, std::uint32_t at)
 {
     return call(member(ident(ascii("__py"), at), ascii(name), at), std::move(args), at);
 }
@@ -2184,7 +2183,7 @@ Parser::NodePtr Parser::exprStatement(NodePtr e)
     return n;
 }
 
-Parser::NodePtr Parser::blockOf(std::vector<NodePtr> statements, std::uint32_t at)
+Parser::NodePtr Parser::blockOf(NodeList statements, std::uint32_t at)
 {
     NodePtr n = make(NK::Block, at);
     n->list = std::move(statements);
@@ -2207,7 +2206,7 @@ Parser::NodePtr Parser::truth(NodePtr e)
     if (isBoolish(*e))
         return e;
     const std::uint32_t at = e->line;
-    std::vector<NodePtr> args;
+    NodeList args;
     args.push_back(std::move(e));
     return helper("truthy", std::move(args), at);
 }
@@ -2335,7 +2334,7 @@ void Parser::resolveKeywordCalls()
             bool ok = true;
             for (const NodePtr& a : call.list)
                 ok = ok && a->kind != NK::Spread;
-            std::vector<NodePtr> positional;
+            NodeList positional;
             for (NodePtr& a : call.list)
                 positional.push_back(std::move(a));
             for (auto& kw : pending.keywords) {
@@ -2387,7 +2386,7 @@ void Parser::resolveKeywordCalls()
                 p->b = std::move(kw.second);
                 object->list.push_back(std::move(p));
             }
-            std::vector<NodePtr> args;
+            NodeList args;
             args.push_back(std::move(object));
             call.list.push_back(helper("kw", std::move(args), pending.line));
         }

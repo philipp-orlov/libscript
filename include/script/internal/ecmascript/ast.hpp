@@ -9,13 +9,18 @@
 // half their size. Each kind documents which of `a`..`d` and `list` it uses.
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
+#include <iterator>
 #include <memory>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "script/internal/common.hpp"
 #include "script/internal/ecmascript/lexer.hpp"
+#include "script/internal/ecmascript/tree_memory.hpp"
 
 namespace script {
 namespace internal {
@@ -158,7 +163,101 @@ enum class Visibility : std::uint8_t
 
 struct Node;
 struct FunctionSummary;
-using NodePtr = std::unique_ptr<Node>;
+
+/// The one place that names a node. A node goes with the memory its tree is in (`TreeMemory`), not with this.
+class NodePtr
+{
+public:
+    NodePtr() = default;
+    NodePtr(std::nullptr_t) noexcept {}
+    explicit NodePtr(Node* node) noexcept : node_(node) {}
+    NodePtr(NodePtr&& other) noexcept : node_(std::exchange(other.node_, nullptr)) {}
+    NodePtr& operator=(NodePtr&& other) noexcept
+    {
+        node_ = std::exchange(other.node_, nullptr);
+        return *this;
+    }
+    Node* get() const noexcept { return node_; }
+    Node* release() noexcept { return std::exchange(node_, nullptr); }
+    void reset() noexcept { node_ = nullptr; }
+    Node& operator*() const noexcept { return *node_; }
+    Node* operator->() const noexcept { return node_; }
+    explicit operator bool() const noexcept { return node_ != nullptr; }
+    friend bool operator==(const NodePtr& p, std::nullptr_t) noexcept { return !p.node_; }
+    friend bool operator!=(const NodePtr& p, std::nullptr_t) noexcept { return p.node_; }
+
+private:
+    Node* node_ = nullptr;
+};
+
+/// The nodes of a list, in the memory of the tree.
+class NodeList
+{
+public:
+    using value_type = NodePtr;
+    NodeList() = default;
+    NodeList(NodeList&& other) noexcept
+        : data_(std::exchange(other.data_, nullptr)), size_(std::exchange(other.size_, 0)), room_(std::exchange(other.room_, 0))
+    {}
+    NodeList& operator=(NodeList&& other) noexcept
+    {
+        data_ = std::exchange(other.data_, nullptr);
+        size_ = std::exchange(other.size_, 0);
+        room_ = std::exchange(other.room_, 0);
+        return *this;
+    }
+
+    std::size_t size() const noexcept { return size_; }
+    bool empty() const noexcept { return size_ == 0; }
+    NodePtr* begin() noexcept { return data_; }
+    NodePtr* end() noexcept { return data_ + size_; }
+    const NodePtr* begin() const noexcept { return data_; }
+    const NodePtr* end() const noexcept { return data_ + size_; }
+    std::reverse_iterator<NodePtr*> rbegin() noexcept { return std::reverse_iterator<NodePtr*>(end()); }
+    std::reverse_iterator<NodePtr*> rend() noexcept { return std::reverse_iterator<NodePtr*>(begin()); }
+    NodePtr& operator[](std::size_t i) noexcept { return data_[i]; }
+    const NodePtr& operator[](std::size_t i) const noexcept { return data_[i]; }
+    NodePtr& front() noexcept { return data_[0]; }
+    const NodePtr& front() const noexcept { return data_[0]; }
+    NodePtr& back() noexcept { return data_[size_ - 1]; }
+    const NodePtr& back() const noexcept { return data_[size_ - 1]; }
+
+    void push_back(NodePtr node)
+    {
+        if (size_ == room_)
+            grow();
+        ::new (data_ + size_) NodePtr(std::move(node));
+        ++size_;
+    }
+    void insert(NodePtr* at, NodePtr node)
+    {
+        const std::size_t i = std::size_t(at - data_);
+        push_back(std::move(node));
+        std::rotate(data_ + i, data_ + size_ - 1, data_ + size_);
+    }
+    /// The nodes of `from` before `at`; `from` is then empty.
+    void insert(NodePtr* at, NodeList from)
+    {
+        const std::size_t i = std::size_t(at - data_), n = from.size();
+        for (NodePtr& node : from)
+            push_back(std::move(node));
+        std::rotate(data_ + i, data_ + size_ - n, data_ + size_);
+    }
+    void erase(NodePtr* at)
+    {
+        std::move(at + 1, end(), at);
+        --size_;
+    }
+    void pop_back() noexcept { --size_; }
+    /// Only the first `size` of them.
+    void cut(std::size_t size) noexcept { size_ = std::uint32_t(size); }
+    void clear() noexcept { size_ = 0; }
+
+private:
+    void grow();
+    NodePtr* data_ = nullptr;
+    std::uint32_t size_ = 0, room_ = 0;
+};
 
 /// What few nodes have: the chunks of a template literal, and TypeScript's type parameters. Kept apart so that the many
 /// nodes without them do not carry three empty vectors each.
@@ -167,7 +266,7 @@ struct NodeExtra
     std::vector<String> strs;  ///< cooked chunks of a template literal
     std::vector<String> raws;  ///< the same as written, for a tag
     std::vector<std::uint8_t> noCooked;  ///< 1 for a chunk of a tagged template that has no cooked form (`Token::badParts`)
-    std::vector<NodePtr> typeParams;
+    NodeList typeParams;
     /// FunctionExpr, ArrowExpr: the parser stepped over it, for it is known: the node has no parameters and no body.
     const FunctionSummary* known = nullptr;
 };
@@ -224,11 +323,11 @@ struct Node final
     bool noAppends : 1;
     bool isAccessor : 1;  ///< FieldDef written with `accessor`: a private slot, and a getter and a setter of it
 
-    String text;
+    NameRef text;
     double number = 0;
 
     NodePtr a, b, c, d;
-    std::vector<NodePtr> list;
+    NodeList list;
 
     /// The type annotation written on this node, if any: the declared type of a
     /// binding, the return type of a function, the operand of a type operator.
@@ -239,24 +338,17 @@ struct Node final
     NodeExtra& writeExtra()
     {
         if (!extra_)
-            extra_ = std::make_unique<NodeExtra>();
+            extra_ = TreeMemory::current().own<NodeExtra>();
         return *extra_;
     }
     bool hasExtra() const noexcept { return extra_ != nullptr; }
     /// Type parameters or arguments, when there are some.
-    void setTypeParams(std::vector<NodePtr> params)
+    void setTypeParams(NodeList params)
     {
         if (!params.empty())
             writeExtra().typeParams = std::move(params);
     }
 
-    /// A run `a + b + c + ...` is as deep in `a` as it is long: taken apart in a loop, which needs no stack. (A refused
-    /// program's tree is destroyed on the way out, where Microsoft's exception handling has not popped the stack yet.)
-    ~Node()
-    {
-        for (NodePtr next = std::move(a); next;)
-            next = std::move(next->a);
-    }
     Node(const Node&) = delete;
     Node& operator=(const Node&) = delete;
 
@@ -270,38 +362,30 @@ struct Node final
     {}
 
 private:
-    std::unique_ptr<NodeExtra> extra_;
+    NodeExtra* extra_ = nullptr;
     static const NodeExtra& noExtra() noexcept;
-
-public:
-
-    /// Nodes come by the hundred thousand and go together, so they are carved from blocks of their own instead of each
-    /// being a `malloc`; a block goes back when the last node in it does.
-    static void* operator new(std::size_t size);
-    static void operator delete(void* p) noexcept;
-    /// While on, this thread's nodes come from blocks of megabytes, which the system backs with huge pages: for the
-    /// tree of a large source. Turn it off when the tree is made.
-    static void largeTree(bool on) noexcept;
-
-    /// Where this thread makes its next node, and how many it has. When all nodes made since are gone, `rewind` makes the
-    /// next ones in their place: the parser drops the tree of one function after another, in memory that stays in the cache.
-    struct Mark
-    {
-        const void* block;
-        std::size_t used, alive;
-    };
-    static Mark mark() noexcept;
-    static void rewind(const Mark& mark) noexcept;
 };
+static_assert(std::is_trivially_destructible_v<Node>, "nobody destroys the nodes of a tree");
 
-/// The column the parser is at, which each node it makes takes (0 outside parsing).
-inline thread_local std::uint32_t t_nodeColumn = 0;
-
+/// A node in the thread's newest `TreeMemory`.
 inline NodePtr makeNode(NK k, std::uint32_t line = 0)
 {
-    auto n = std::make_unique<Node>(k, line);
-    n->col = t_nodeColumn;
+    TreeMemory& tree = TreeMemory::current();
+    NodePtr n(::new (tree.take(sizeof(Node))) Node(k, line));
+    n->col = tree.column;
     return n;
+}
+
+inline void NodeList::grow()
+{
+    TreeMemory& tree = TreeMemory::current();
+    const std::uint32_t room = room_ ? room_ * 2 : 4;
+    if (!room_ || !tree.extend(data_, room_ * sizeof(NodePtr), room * sizeof(NodePtr))) {
+        auto* data = static_cast<NodePtr*>(tree.take(room * sizeof(NodePtr)));
+        std::uninitialized_move(begin(), end(), data);
+        data_ = data;
+    }
+    room_ = room;
 }
 
 }  // namespace ecmascript

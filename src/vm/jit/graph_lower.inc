@@ -1158,15 +1158,171 @@ struct GraphLower
         def(v);
         return true;
     }
+    Id callC(std::uint16_t type, std::uint64_t fn, std::vector<std::int64_t> args, Id a, Id b = kNo, Id c = kNo)
+    {
+        using namespace graph;
+        const Id v = make(NOp::CallC, type, a, b, c);
+        at(v).aux = std::uint32_t(G.callees.size());
+        G.callees.push_back(CCallee{fn, std::move(args)});
+        return v;
+    }
+    /// The methods of the runtime done in place or by a plain C call.
+    bool nativeCall()
+    {
+        using namespace graph;
+        constexpr std::int64_t kVm = CCallee::kVm, kImm = CCallee::kImm;
+        const Ins& in = code.code[i_];
+        if (noted(i_, note::Shape | note::Miss) || in.c > 3)
+            return false;
+        const auto arg = [&](unsigned k) { return asTag(reg(in.b + 1u + k)); };  // (0: the receiver)
+        const auto callee = [&](JSFunction* f) {
+            B.holdValue(toJSValue(f));
+            ckBits(asTag(reg(in.b)), toJSValue(f).bits);
+        };
+        if (JSFunction* f = B.ssaArrayCallee(i_)) {
+            callee(f);
+            const Id o = arg(0);
+            const Id tok = ckObj(o);
+            const Id v = make(NOp::ArrCall, in.c ? std::uint16_t(ty::Num) : std::uint16_t(ty::Any & ~(ty::Hole | ty::Uninit | ty::Box)), o, in.c ? arg(1) : kNo, tok);
+            at(v).aux = in.c;
+            at(v).state = here();
+            def(v);
+            return true;
+        }
+        if (JSFunction* f = B.ssaCharCodeCallee(i_)) {
+            const FastNative nat = f->rare()->native;
+            if (nat == stringCompareNative()) {
+                callee(f);
+                def(callC(ty::Int, reinterpret_cast<std::uint64_t>(&graphLocaleCompare), {0, 1}, arg(0), arg(1)));
+                return true;
+            }
+            if (nat == stringCharNative()) {
+                callee(f);
+                const Id s = arg(0);
+                const Id tok = ckType(s, ty::Str);
+                def(make(NOp::LdChar, ty::Int, s, index(in.b + 2u), tok));
+                return true;
+            }
+            return false;
+        }
+        if (JSFunction* f = B.ssaViewCallee(i_)) {
+            const FastNative nat = f->rare()->native;
+            if (nat == tableGetNative() || nat == tableHasNative()) {
+                callee(f);
+                const bool has = nat == tableHasNative();
+                const Id o = arg(0);
+                const Id tok = ckObj(o);
+                const Id v = make(NOp::TabFind, has ? std::uint16_t(ty::Bool) : std::uint16_t(ty::Any & ~(ty::Hole | ty::Uninit | ty::Box)), o, arg(1), tok);
+                at(v).aux = std::uint32_t(tableClassOf(f->rare()->nativeData)) << 1 | (has ? 1u : 0u);
+                def(v);
+                return true;
+            }
+            if (nat == hasOwnPropertyNative() || nat == objectHasOwnNative()) {
+                callee(f);
+                const unsigned from = nat == objectHasOwnNative() ? 1 : 0;
+                def(callC(ty::Bool, reinterpret_cast<std::uint64_t>(&scriptVmSsaHasOwn), {kVm, 0, 1}, arg(from), arg(from + 1)));
+                return true;
+            }
+            return false;
+        }
+        JSFunction* f = B.ssaLeafCallee(i_, ssa::kNone);
+        if (!f || host::numberEntry(f))
+            return false;
+        const FastNative nat = f->rare()->native;
+        const auto data = reinterpret_cast<std::uintptr_t>(f->rare()->nativeData);
+        if (nat == regexpTestNative()) {
+            callee(f);
+            const Id o = arg(0), s = arg(1);
+            ckObj(o);
+            ckType(s, ty::Str);
+            def(callC(ty::Bool, reinterpret_cast<std::uint64_t>(&scriptVmSsaRegexpTest), {kVm, 0, 1}, o, s));
+            return true;
+        }
+        if (nat == stringCharNative()) {
+            callee(f);
+            B.ssaSmallStrings();
+            const Id s = arg(0);
+            ckType(s, ty::Str);
+            def(callC(ty::Str, reinterpret_cast<std::uint64_t>(&graphCharAt), {kVm, 0, 1}, s, arg(1)));
+            return true;
+        }
+        if (nat == stringFromCharCodeNative()) {
+            callee(f);
+            B.ssaSmallStrings();
+            def(callC(ty::Str, reinterpret_cast<std::uint64_t>(&graphFromCharCode), {kVm, 0}, arg(1)));
+            return true;
+        }
+        if (nat == stringIndexOfNative() || nat == arrayIndexOfNative()) {
+            callee(f);
+            def(callC(ty::Int | ty::Bool, reinterpret_cast<std::uint64_t>(&scriptVmSsaSearch),
+                      {kVm, 0, 1, 2, kImm + std::int64_t(nat == arrayIndexOfNative() ? 16 + data : data)}, arg(0), arg(1),
+                      in.c > 1 ? arg(2) : konst(JSValue::undefined())));
+            return true;
+        }
+        if (nat == dateGetTimeNative() || nat == dateGetterNative()) {
+            callee(f);
+            const Id o = arg(0);
+            ckObj(o);
+            def(callC(ty::Num, nat == dateGetterNative() ? reinterpret_cast<std::uint64_t>(&scriptVmSsaDatePart) : reinterpret_cast<std::uint64_t>(&scriptVmSsaDateTime),
+                      {0, kImm + std::int64_t(data)}, o));
+            return true;
+        }
+        if (nat == parseIntNative()) {
+            callee(f);
+            const Id s = arg(1);
+            ckType(s, ty::Str);
+            def(callC(ty::Num, reinterpret_cast<std::uint64_t>(&scriptVmSsaParseInt), {kVm, 0, 1}, s, in.c > 1 ? asTag(asI32(reg(in.b + 3u))) : konst(JSValue::undefined())));
+            return true;
+        }
+        return false;
+    }
+    static std::uint64_t graphLocaleCompare(std::uint64_t a, std::uint64_t b) noexcept
+    {
+        if (!isString(JSValue::raw(a)) || !isString(JSValue::raw(b)))
+            return 0;
+        try {
+            return JSValue::int32(compareStrings(JSValue::raw(a), JSValue::raw(b))).bits;
+        } catch (...) {
+            return 0;
+        }
+    }
+    static std::uint64_t graphCharAt(VM* vm, std::uint64_t s, std::uint64_t at) noexcept
+    {
+        const JSValue i = JSValue::raw(at);
+        return i.isInt32() ? scriptVmSsaCharAt(vm, asString(JSValue::raw(s)), std::uint32_t(i.asInt32())) : 0;
+    }
+    static std::uint64_t graphFromCharCode(VM* vm, std::uint64_t c) noexcept
+    {
+        const JSValue i = JSValue::raw(c);
+        return i.isInt32() && (std::uint32_t(i.asInt32()) & 0xFFFF) < 256 ? vm->smallStrings[std::uint32_t(i.asInt32()) & 0xFF].bits : 0;
+    }
     bool call()
     {
         using namespace graph;
-        if (mathCall())
+        if (mathCall() || nativeCall())
             return true;
         const Ins& in = code.code[i_];
         CodeBlock* C = B.ssaDirectCallee(i_);
-        if (!C)
+        if (!C) {
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+            static const bool list = std::getenv("GRAPH_CALLS") != nullptr;
+            if (list) {
+                const JSValue g = B.guessBefore(i_, in.b);
+                const JSFunction* f = isFunction(g) ? static_cast<JSFunction*>(asObject(g)) : nullptr;
+                const JSValue nm = f && f->code && f->code->name ? JSValue::cell(reinterpret_cast<CellPtr>(f->code->name)) : JSValue::undefined();
+                std::string at = "?";
+                for (std::uint32_t j = i_; j-- > 0;)
+                    if (code.code[j].opcode() == Op::GetProp && code.code[j].a == in.b) {
+                        const JSValue k = JSValue::cell(reinterpret_cast<CellPtr>(const_cast<void*>(static_cast<const void*>(code.atoms[code.code[j].c]))));
+                        at = isString(k) ? "." + toUtf8(static_cast<StringCell*>(k.asCell())->text()) : "[symbol]";
+                        break;
+                    }
+                std::fprintf(stderr, "graph call %u %s %s%s argc %u prof %d\n", 1u << (3 * std::min(3u, F.blocks[b_].depth)), at.c_str(),
+                             !f ? "unknown" : f->flags & JSFunction::kNative ? "native" : "script ", isString(nm) ? toUtf8(static_cast<StringCell*>(nm.asCell())->text()).c_str() : "", in.c, int(prof(i_)));
+            }
+#endif
             return false;
+        }
         const std::uint32_t c = callFrame(in.b);
         // `this` and two arguments go in registers too.
         const Id f = asTag(reg(in.b));

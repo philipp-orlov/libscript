@@ -5551,6 +5551,8 @@ private:
     JSFunction* ssaViewCallee(std::uint32_t i);
     void ssaViewCall(std::uint32_t i, JSFunction* f);
     void ssaTableCall(std::uint32_t i, JSFunction* f);
+    void tableProbe(bool has, ObjClass cls, Label& call, Label& done);
+    void arrayPushPop(std::uint32_t i, bool push, Label& cold);
     void ssaHasOwnCall(std::uint32_t i, JSFunction* f);
     JSFunction* ssaArrayCallee(std::uint32_t i);
     void ssaArrayCall(std::uint32_t i, JSFunction* f, const ssa::Bits& liveAfter);

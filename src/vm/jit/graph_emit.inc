@@ -178,6 +178,9 @@ struct GraphEmit
         case NOp::CallJs: w.late = caller; w.regIn = 0; w.out = 8; break;
         case NOp::CallF1: case NOp::CallF2: w.regIn = 0; w.out = 32; break;
         case NOp::StrictEq: case NOp::LooseEq: w.outEarly = true; break;
+        case NOp::ArrCall: w.early = bit(8) | bit(3) | bit(2) | bit(1) | bit(0) | bit(32) | bit(33); w.outEarly = true; break;
+        case NOp::TabFind: w.early = bit(8) | bit(3) | bit(2) | bit(1) | bit(0); w.outEarly = true; break;
+        case NOp::CallC: w.outEarly = true; w.regIn = 0; break;
         case NOp::IsTest: w.early = bit(8) | bit(2) | bit(0); w.outEarly = true; break;
         case NOp::NewObj: w.early = bit(8) | bit(3) | bit(2) | bit(1); w.out = 8; w.regIn = 0; break;
         case NOp::PutElem: w.early = bit(1) | bit(2) | bit(3); break;
@@ -1352,6 +1355,9 @@ struct GraphEmit
             return;
         }
         case NOp::NewObj: newObj(v); break;
+        case NOp::ArrCall: arrCall(v); break;
+        case NOp::TabFind: tabFind(v); break;
+        case NOp::CallC: callC(v); break;
         case NOp::PutElem: putElem(v); return;
         case NOp::Generic: generic(v); return;
         case NOp::CallJs: callJs(v); break;
@@ -1867,7 +1873,8 @@ struct GraphEmit
             const Loc l = A.at(x, 4 * place_ + 1);
             if (k.rep != Rep::Tag || !(k.type & ty::Cell) || plain(x)) {
                 const Ins& in = code.code[n.bc];
-                if (!reads || (r != in.a && r != in.b && r != in.c))
+                const bool read = in.opcode() == Op::Call ? r >= in.b && r <= in.b + 1u + in.c : r == in.a || r == in.b || r == in.c;
+                if (!reads || !read)
                     return;
                 if (k.op == NOp::KI32 || k.op == NOp::KF64) {
                     double d;
@@ -2103,6 +2110,119 @@ struct GraphEmit
             cmpWI(kT3, 1);
             cond(EQ, done);
             a.rawBranch(B.exception(bc));
+        });
+    }
+
+    /// The answer of a C call (x8) in x17, the registers as they were.
+    void cAnswer(const std::vector<int>& r, std::int32_t room)
+    {
+        movX(kT3, 8);
+        restore(r, room);
+    }
+    void callC(Id v)
+    {
+        using namespace graph;
+        const Node& n = nd(v);
+        const CCallee& c = G.callees[n.aux];
+        const Loc ol = A.out(v);
+        const std::vector<int> r = kept(A.across[place_] & ~(ol >= 0 ? 1ull << ol : 0));
+        Label& bad = out(v);
+        const std::int32_t room = save(r);
+        std::vector<Move> m;
+        for (std::size_t k = 0; k < c.args.size(); ++k) {
+            if (c.args[k] >= CCallee::kVm)
+                continue;
+            const Id x = n.in[c.args[k]];
+            Loc l = isK(nd(x).op) ? kNowhere : A.in(x, place_);
+            if (l < 0 && l > kFrameLoc && l != kNowhere)
+                l -= room / 8;  // (the stack has moved)
+            if (l != Loc(k))
+                m.push_back({l, Loc(k), x});
+        }
+        moves(m);
+        for (std::size_t k = 0; k < c.args.size(); ++k) {
+            if (c.args[k] == CCallee::kVm)
+                movX(int(k), kVm);
+            else if (c.args[k] >= CCallee::kImm)
+                a.rawImm(int(k), std::uint64_t(c.args[k] - CCallee::kImm));
+        }
+        cCall(c.fn);
+        cAnswer(r, room);
+        a.rawZero(false, true, kT3, bad);
+        movX(outG(v), kT3);
+    }
+    void tabFind(Id v)
+    {
+        using namespace graph;
+        const Node& n = nd(v);
+        const int o = gpr(n.in[0], kT0), key = gpr(n.in[1], kT1), d = outG(v);
+        const bool has = n.aux & 1;
+        const Loc ol = A.out(v);
+        Label& bad = out(v);
+        Label& call = labels.emplace_back();
+        Label& done = labels.emplace_back();
+        movX(0, o);
+        movX(1, key);
+        B.tableProbe(has, ObjClass(n.aux >> 1), call, done);
+        a.bind(call);
+        // (The object and the key where they were: no register of the probe's holds either.)
+        const std::vector<int> r = kept(A.across[place_] & ~(ol >= 0 ? 1ull << ol : 0));
+        movX(0, o);
+        movX(1, key);
+        const std::int32_t room = save(r);
+        a.rawImm(2, n.aux);
+        cCall(reinterpret_cast<std::uint64_t>(&scriptVmSsaTableFind));
+        cAnswer(r, room);
+        a.rawZero(false, true, kT3, bad);
+        movX(8, kT3);
+        a.bind(done);
+        movX(d, 8);
+    }
+    /// `push` of one value and `pop` of an array: here, or by the runtime with the frame made whole.
+    void arrCall(Id v)
+    {
+        using namespace graph;
+        const Node& n = nd(v);
+        const bool push = n.aux != 0;
+        const int o = gpr(n.in[0], kT0), x = push ? gpr(n.in[1], kT1) : 0, d = outG(v);
+        const Loc ol = A.out(v);
+        Label& cold = labels.emplace_back();
+        Label& back = labels.emplace_back();
+        movX(1, o);
+        if (push)
+            movX(0, x);
+        B.arrayPushPop(n.bc, push, cold);
+        movX(d, 8);
+        a.bind(back);
+        const std::uint64_t live = A.across[place_] & ~(ol >= 0 ? 1ull << ol : 0);
+        const std::uint32_t place = place_, bc = n.bc;
+        later.push_back([this, v, live, place, bc, d, &cold, &back] {
+            a.bind(cold);
+            const std::uint32_t was = place_;
+            place_ = place;
+            frameOf(v, true);
+            place_ = was;
+            // (The instruction's register may be the place of a value that lives on: as it was after.)
+            const std::int32_t slot = 8 * code.code[bc].a;
+            const std::vector<int> r = kept(live);
+            const std::int32_t room = save(r);
+            a.reserveStack(16);
+            ld(At::LdrX, kT3, kRegs, slot);
+            a.rawMem(At::StrX, kT3, kSp, 0);
+            movX(0, kVm);
+            a.rawImm(1, bc);
+            cCall(reinterpret_cast<std::uint64_t>(&helperThunk<jitArrayPushPop>));
+            ld(At::LdrX, kT2, kRegs, slot);
+            a.rawMem(At::LdrX, kT3, kSp, 0);
+            ld(At::StrX, kT3, kRegs, slot);
+            a.aluI(0, RSP, 16);
+            movX(kT3, 8);
+            movX(kT1, kT2);
+            restore(r, room);
+            cmpWI(kT3, 1);
+            cond(NE, B.exception(bc));
+            movX(d, kT1);
+            a.rawBranch(back);
         });
     }
 

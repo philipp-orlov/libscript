@@ -243,7 +243,9 @@ enum : std::uint16_t {
     X(StElemF, None, nf::Effect)                                  \
     X(StElemN, None, nf::Effect)                                  \
     X(PutElem, None, nf::Effect | nf::Cold)                       \
-    X(ArrPush, I32, nf::Effect | nf::Cold)                        \
+    X(ArrCall, Tag, nf::Effect | nf::Cold)                        \
+    X(TabFind, Tag, nf::Effect | nf::Guard | nf::CCall)           \
+    X(CallC, Tag, nf::Effect | nf::Guard | nf::CCall)             \
     X(NewObj, Tag, nf::Effect | nf::Cold)                         \
     X(NewArr, Tag, nf::Effect | nf::Cold)                         \
     X(NewClos, Tag, nf::Effect | nf::Cold)                        \
@@ -346,8 +348,17 @@ struct CallFrame
     std::uint32_t wipes = 0;            ///< the first slot that what it calls may use (the registers' number: none)
 };
 
+/// A C function `CallC` calls: it runs no script and makes no cell, and answers 0 for what it leaves to the baseline code.
+struct CCallee
+{
+    std::uint64_t fn = 0;
+    std::vector<std::int64_t> args;  ///< 0 to 3: that input; `kVm`: the VM; `kImm` and up: a number
+    static constexpr std::int64_t kVm = 4, kImm = 16;
+};
+
 struct Graph
 {
+    std::vector<CCallee> callees;  ///< of `CallC`, by their `aux`
     const CodeBlock* code = nullptr;
     std::vector<Node> nodes;
     std::vector<GBlock> blocks;  ///< in layout order, each after its dominator
@@ -391,7 +402,7 @@ inline bool runsCode(NOp op) noexcept { return op == NOp::Generic || op == NOp::
 /// Whether a node may, out of line, write the registers of its state to the frame (a scan looks there).
 inline bool writesFrame(NOp op) noexcept
 {
-    return op == NOp::NewObj || op == NOp::NewArr || op == NOp::NewClos || op == NOp::NewBox || op == NOp::PutElem || op == NOp::ArrPush;
+    return op == NOp::NewObj || op == NOp::NewArr || op == NOp::NewClos || op == NOp::NewBox || op == NOp::PutElem || op == NOp::ArrCall;
 }
 /// The memory a node reads (a load, a check) and writes.
 std::uint16_t readsOf(const Node& n) noexcept;

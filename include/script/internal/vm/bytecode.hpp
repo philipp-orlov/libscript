@@ -467,6 +467,7 @@ struct CodeBlock : CodeHead
         /// merging inliner runs in place behind a test of `call` or `apply`. Apart from `uid`, whose first entry the call templates take for the callee
         /// register's guess.
         std::uint64_t viaUid = 0;
+        std::uint64_t viaMore[3] = {0, 0, 0};  ///< of an `f.call(...)`: the second to the fourth function that ran here
         /// What one call in 4096 ran here (`noteHot`): the block that most of the last ones ran, and by how many more.
         std::uint64_t hot = 0;
         std::uint64_t refused = 0;  ///< a block that merging did not take here: not asked for again
@@ -502,6 +503,12 @@ struct CodeBlock : CodeHead
     /// Runs before there is baseline code. Then `tier2Counter` as it was when a call last entered that code, or when it was
     /// set in a loop: how many rounds the call has made as the counter runs out (`scriptVmJitTier2`).
     std::uint32_t hotness = 0;
+    /// Counts a call without compiled code: whether it is time to make it (`VM::tier1Threshold`). Long code waits longer: the
+    /// time to compile grows with its length, and code that runs straight through gains little from each call.
+    bool callsMature(std::uint32_t threshold) noexcept
+    {
+        return threshold && ++hotness >= threshold + (threshold > 1 ? std::uint32_t(code.size() / 64) : 0);
+    }
     /// The block this one was made from by `selfInline`, which runs the function's calls of itself in place one level deep;
     /// holds a count. Null for a block the compiler made.
     CodeBlock* inlinedFrom = nullptr;

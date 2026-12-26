@@ -414,6 +414,13 @@ void VM::megaClear() noexcept
             detail::decRef(e.key);
         e = MegaStore{};
     }
+    for (AccessorEntry& e : accessors) {
+        if (e.validity)
+            releaseValidity(e.validity);
+        if (e.key)
+            detail::decRef(e.key);
+        e = AccessorEntry{};
+    }
     if (!megaRead)
         return;
     for (std::uint32_t i = 0; i < (1u << kMegaBits); ++i) {

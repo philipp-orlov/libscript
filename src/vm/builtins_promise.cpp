@@ -2003,15 +2003,15 @@ std::size_t VM::runThens()
     while (!jobs.empty() && !asyncContextUsed && realms_.empty()) {
         const MicroJob job = jobs.front();
         // (Of many reactions that wait at once, the cells of a job a few turns away have left the caches.)
-        if (jobs.size() > 8) {
+        if (jobs.size() > 24) {
             const auto fetch = [](JSValue v, std::size_t at) {
                 if (v.isCell())
                     __builtin_prefetch(reinterpret_cast<const char*>(v.asCell()) + at);
             };
-            fetch(jobs.begin()[8].b, 0);
-            fetch(jobs.begin()[8].b, 64);
-            fetch(jobs.begin()[4].a, 0);
-            fetch(jobs.begin()[4].c, 0);
+            fetch(jobs.begin()[24].b, 0);
+            fetch(jobs.begin()[24].b, 64);
+            fetch(jobs.begin()[12].a, 0);
+            fetch(jobs.begin()[12].c, 0);
         }
         if (job.kind == 2) {
             // A promise follows another: a reaction with no handlers, which takes the count of the one that follows.
@@ -2043,7 +2043,7 @@ std::size_t VM::runThens()
                 *frameTop++ = Frame{c, f, nullptr, R, 0, 0, 1, false, true, 0, JSValue::undefined()};
                 result = ran ? JSValue::raw(enterTier1Again(*this, frameTop - 1, c->tier1)) : enterTier1(*this, c->tier1, 0);
                 stackTop = R;
-                atHost();
+                afterJob();
             }
             if (result.isException()) [[unlikely]] {
                 const JSValue e = bi::takeException(*this);

@@ -1000,8 +1000,9 @@ bool tableWalk(VM& vm, JSValue src, JSValue* state)
     JSObject* o = asObject(src);
     const TableState* t = tableOf(o);
     const std::uint64_t first = t->entries.empty() ? t->nextSeq : t->entries.front().seq;
-    // (The numbers have gaps after entries moved up over deleted ones: an iterator that knows its place walks such a table.)
-    if (!t->entries.empty() && t->entries.back().seq - first != t->entries.size() - 1)
+    // (The numbers have gaps after entries moved up over deleted ones: an iterator that knows its place walks such a table,
+    // where it has more than a few.)
+    if (t->entries.size() > 8 && t->entries.back().seq - first != t->entries.size() - 1)
         return false;
     *state = JSValue::boxNumber(double(first - 1));
     const bool map = o->cls() == ObjClass::Map;
@@ -1059,6 +1060,65 @@ JSValue tableWalkItem(VM& vm, JSValue src, JSValue* state)
     pair->append(vm, key.take());
     pair->append(vm, value.take());
     return keep.take();
+}
+
+bool appendTable(VM& vm, JSArray* to, JSValue src)
+{
+    if (!isObject(src))
+        return false;
+    JSObject* const o = asObject(src);
+    JSValue table = src;
+    TableIter* it = nullptr;
+    if (o->cls() == ObjClass::Iterator) {
+        IteratorState* const state = iteratorStateOf(o);
+        if (!state || (state->family != kMapIterator && state->family != kSetIterator))
+            return false;
+        // Its `Symbol.iterator` and `next`, where the runtime put them.
+        JSObject* const proto = vm.protos.iteratorFamilies[state->family];
+        std::uint8_t attrs = 0;
+        if (o->isDictionary(vm) || o->shapeOf(vm)->count != 0 || o->proto(vm) != proto || proto->proto(vm) != vm.protos.iterator ||
+            proto->findOwn(vm, vm.atoms.symIterator))
+            return false;
+        const JSValue* slot = proto->findOwn(vm, vm.atoms.next, &attrs);
+        if (!slot || (attrs & attr::kAccessor) || slot->bits != vm.origNativeNext[state->family].bits)
+            return false;
+        slot = vm.protos.iterator->findOwn(vm, vm.atoms.symIterator, &attrs);
+        if (!slot || (attrs & attr::kAccessor) || slot->bits != vm.origIteratorSelf.bits)
+            return false;
+        it = static_cast<TableIter*>(state);
+        table = it->table;
+        if (!isObject(table))
+            return true;
+    } else if (!tablePristine(vm, o)) {
+        return false;
+    }
+    const TableState& t = *tableOf(asObject(table));
+    const int kind = it ? it->kind : t.isMap ? 2 : 0;
+    const Entry_* const first = it ? t.after(it->last, &it->at) : t.entries.begin();
+    const Entry_* const end = t.entries.end();
+    to->reserve(vm, std::uint32_t(to->length + t.size()));
+    // (No code of the program runs: the entries stay where they are.)
+    for (const Entry_* e = first; e && e != end; ++e) {
+        if (!e->live)
+            continue;
+        if (kind == 2) {
+            JSArray* const pair = vm.newArray(vm.protos.array, 0, 2);
+            Handle keep = Handle::adopt(toJSValue(pair));
+            retain(e->key);
+            pair->append(vm, e->key);
+            const JSValue second = t.isMap ? e->value : e->key;
+            retain(second);
+            pair->append(vm, second);
+            to->append(vm, keep.take());
+        } else {
+            const JSValue v = kind == 1 && t.isMap ? e->value : e->key;
+            retain(v);
+            to->append(vm, v);
+        }
+    }
+    if (it)
+        it->clear(vm);
+    return true;
 }
 
 JSValue tableWalkIterator(VM& vm, JSValue src, JSValue state)
@@ -1579,6 +1639,25 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaTablePut(std::uint64_t self, 
         return JSValue::exception().bits;
     }
     return self;
+}
+
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmTablePut(VM* vm, std::uint64_t self, std::uint64_t key, std::uint64_t value,
+                                                         std::uint64_t clsAndDelete) noexcept
+{
+    const JSValue o = JSValue::raw(self), k = JSValue::raw(key);
+    if (!isObject(o) || asObject(o)->cls() != ObjClass(clsAndDelete >> 1))
+        return 0;
+    bi::TableState* t = bi::tableOf(asObject(o));
+    if (!t || (t->weak && !isObject(k)))
+        return 0;
+    try {
+        if (clsAndDelete & 1)
+            return JSValue::boolean(t->remove(k)).bits;
+        t->set(bi::storedKey(*vm, k), t->isMap ? JSValue::raw(value) : JSValue::undefined());
+        return self;
+    } catch (...) {
+        return 0;
+    }
 }
 
 JSObject* newTableObject(VM& vm, JSFunction* f, Shape* root)

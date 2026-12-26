@@ -634,6 +634,21 @@ NATIVE(objectCreate)
 bool readPropDesc(VM& vm, JSObject* d, PropDesc* out)
 {
     auto field = [&](Key key, bool* has, Handle* keep) -> bool {
+        if (d->cls() == ObjClass::Plain) {
+            // The usual descriptor: a literal, whose shape the megamorphic table knows.
+            JSValue v;
+            bool known = megaGet(vm, d, key, &v);
+            if (!known) {
+                (void)vm.megaTable();
+                megaLearnRead(vm, d, key);
+                known = megaGet(vm, d, key, &v);
+            }
+            if (known) {
+                *has = vm.megaRead[VM::megaSlot(d->h.shape, key)].index != VM::kMegaAbsent;
+                *keep = Handle::retained(v);
+                return true;
+            }
+        }
         const bool present = hasProperty(vm, toJSValue(d), key);
         if (present) {
             const JSValue v = getProperty(vm, toJSValue(d), key);
@@ -1436,22 +1451,45 @@ NATIVE(functionBind)
     if (!isFunction(self))
         return typeError(vm, "Bind must be called on a function");
     auto* target = static_cast<JSFunction*>(asObject(self));
+    const std::uint32_t bound = argc > 1 ? argc - 1 : 0;
+    std::uint32_t length = 0;
+    // A function whose properties nobody has touched: its `name` and `length` as they would be made.
+    Key given = nullptr;
+    if (vm.deferred && (target->flags & JSFunction::kLazyProps) && !proxyOf(target)) {
+        const Rare* const r = target->rare();
+        const bool native = (target->flags & JSFunction::kNative) != 0;
+        if (!native)
+            readImageName(vm, target->code);
+        given = r && r->fnName ? r->fnName : native ? nullptr : target->code->name;
+        if (given && given->kind != detail::CellKind::String)
+            given = nullptr;
+        const std::uint32_t own = native ? (r ? r->fnLength : 0) : target->code->length;
+        length = given && own > bound ? own - bound : 0;
+    }
+    VM::BoundName* const known = given ? &vm.boundNames[(reinterpret_cast<std::uintptr_t>(given) >> 4) % std::size(vm.boundNames)] : nullptr;
     // The bound function has the prototype of its target, which a proxy is asked for first.
     Handle proto;
     if (objGetPrototypeOf(vm, target, &proto) < 0)
         return JSValue::exception();
-    JSValue targetName = getProperty(vm, self, vm.atoms.name);
-    if (targetName.isException())
-        return targetName;
-    std::string name = "bound " + (isString(targetName) ? toUtf8(asString(targetName)->text()) : std::string());
-    release(targetName);
-    Key nameKey = vm.internKey(StringView(fromUtf8(name)));
-    const std::uint32_t bound = argc > 1 ? argc - 1 : 0;
-    std::uint32_t length = 0;
+    Key nameKey;
+    if (known && known->of == given) {
+        nameKey = known->name;
+        detail::incRef(nameKey);
+    } else {
+        JSValue targetName = given ? JSValue::cell(given) : getProperty(vm, self, vm.atoms.name);
+        if (targetName.isException())
+            return targetName;
+        std::string name = "bound " + (isString(targetName) ? toUtf8(asString(targetName)->text()) : std::string());
+        if (!given)
+            release(targetName);
+        nameKey = vm.internKey(StringView(fromUtf8(name)));
+        if (known)
+            *known = {given, nameKey};
+    }
     double longLength = 0;  // a length past what an int32 holds (or infinite): written as a number once the function is made
     // Only an own `length` counts; what the target inherits does not.
     PropDesc ownLength;
-    const int hasLength = objGetOwnProperty(vm, asObject(self), vm.atoms.length, &ownLength);
+    const int hasLength = given ? 0 : objGetOwnProperty(vm, asObject(self), vm.atoms.length, &ownLength);
     if (hasLength < 0) {
         detail::decRef(nameKey);
         return JSValue::exception();
@@ -1488,7 +1526,7 @@ NATIVE(functionBind)
     r->boundThis = arg(args, argc, 0);
     retain(r->boundThis);
     if (bound) {
-        r->boundArgs = vm.newArray(vm.protos.array);
+        r->boundArgs = vm.newArray(vm.protos.array, 0, bound);
         r->boundArgs->appendAll(vm, args + 1, bound);
         r->boundArgs->vals();  // values, which compiled code copies as they are (the array is never seen by a program)
     }
@@ -6078,6 +6116,8 @@ bool mathUnaryIsSqrt(const void* data) noexcept
     return data == reinterpret_cast<const void*>(mathSqrt);
 }
 
+void noteApply(VM& vm, JSValue self) noexcept { noteApplied(vm, self); }
+
 FastNative mathPowNative() noexcept
 {
     return mathPow;
@@ -6162,6 +6202,14 @@ MathOp mathOp(FastNative native, const void* data) noexcept
                                    : MathOp::Unary;
 }
 
+int tameAnswers(JSFunction* f) noexcept
+{
+    const FastNative n = f->rare()->native;
+    if (n == stringCtor || n == stringSlice || n == stringCase || n == stringTrim || n == stringRepeat || n == stringPad || n == stringConcat ||
+        n == stringToString || n == numberToString || n == numberToFixed)
+        return 1;
+    return n == isNaNImpl || n == isFiniteImpl ? 2 : n == parseIntImpl || n == parseFloatImpl || n == numberCtor || n == stringLocaleCompare ? 3 : 0;
+}
 FastNative stringCharNative() noexcept
 {
     return stringCharAt;

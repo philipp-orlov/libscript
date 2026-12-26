@@ -206,7 +206,7 @@ JSValue arraySpeciesCreate(VM& vm, JSValue original, double length)
         if (ctor.get().isNull())
             ctor = Handle();
     }
-    if (ctor.get().isUndefined())
+    if (ctor.get().isUndefined() || ctor.get().bits == vm.arrayConstructor.bits)
         return arrayCreate(vm, length);
     if (!isConstructor(ctor.get()))
         return vm.throwError(ErrorCode::TypeError, "object.constructor[Symbol.species] is not a constructor");
@@ -515,6 +515,12 @@ NATIVE(arrayFrom)
                 made->store[i] = v;
             }
         return out.take();
+    }
+    if (mapFn.isUndefined() && !viaCtor && isObject(items) &&
+        (asObject(items)->cls() == ObjClass::Set || asObject(items)->cls() == ObjClass::Map || asObject(items)->cls() == ObjClass::Iterator)) {
+        out = Handle::adopt(toJSValue(vm.newArray(vm.protos.array)));
+        if (appendTable(vm, static_cast<JSArray*>(asObject(out.get())), items))
+            return out.take();
     }
     Handle method = Handle::adopt(getProperty(vm, items, vm.atoms.symIterator));
     if (method.get().isException())
@@ -1337,6 +1343,8 @@ NATIVE(scriptOwnElements)
 
 JSValue zeros(VM& vm, std::uint32_t n)
 {
+    if (!n)
+        return toJSValue(vm.newArray(vm.protos.array));
     JSArray* out = vm.newArray(vm.protos.array, 0, n);
     for (std::uint32_t i = 0; i < n; ++i)
         out->store[i] = JSValue::int32(0);
@@ -1353,6 +1361,21 @@ NATIVE(scriptFilledLike)
     if (argc == 0 || !isArray(args[0]) || !arraySpeciesPristine(vm, args[0]))
         return JSValue::undefined();
     return zeros(vm, static_cast<JSArray*>(asObject(args[0]))->length);
+}
+
+/// The same for compiled code (`Rare::direct`).
+SCRIPT_JIT_ABI std::uint64_t directOwnElements(VM*, const JSValue* thisAndArgs, std::uint32_t) noexcept
+{
+    return JSValue::boolean(isArray(thisAndArgs[1])).bits;
+}
+SCRIPT_JIT_ABI std::uint64_t directFilledLike(VM* vm, const JSValue* thisAndArgs, std::uint32_t) noexcept
+{
+    const JSValue a = thisAndArgs[1];
+    try {
+        return isArray(a) && arraySpeciesPristine(*vm, a) ? zeros(*vm, static_cast<JSArray*>(asObject(a))->length).bits : JSValue::undefined().bits;
+    } catch (...) {
+        return 0;
+    }
 }
 
 /// A new array of `args[0]` zeros.
@@ -1560,7 +1583,11 @@ JSValue scriptCallback(VM& vm, std::size_t index)
         const FastNative natives[7] = {scriptOwnElements, scriptFilledLike, scriptCutTo, scriptIterateSlow, scriptReduceSlow, scriptHole, scriptZeros};
         Box* boxes[7];
         for (int i = 0; i < 7; ++i)
-            boxes[i] = vm.newBox(toJSValue(vm.newNativeFunction(vm.protos.function, natives[i], nullptr, nullptr, 0)));
+        {
+            JSFunction* const f = vm.newNativeFunction(vm.protos.function, natives[i], nullptr, nullptr, 0);
+            f->rare()->direct = i == 0 ? directOwnElements : i == 1 ? directFilledLike : nullptr;
+            boxes[i] = vm.newBox(toJSValue(f));
+        }
         const auto file = std::make_shared<const String>(u"<array>");
         for (std::size_t m = 0; m < std::size(kArrayCallbacks); ++m) {
             std::vector<std::u16string> names;
@@ -1627,6 +1654,12 @@ bool takesScript(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc, 
 NATIVE(arrayIterate)
 {
     const std::intptr_t kind = reinterpret_cast<std::intptr_t>(data);
+    if (argc && isArray(self) && asObject(self)->cls() == ObjClass::Array && !static_cast<JSArray*>(asObject(self))->length && isFunction(args[0]) &&
+        ((kind != 1 && kind != 2) || arraySpeciesPristine(vm, self))) {  // (no elements: often the list of what is seldom there)
+        const JSValue none[9] = {JSValue::undefined(), JSValue::undefined(), JSValue::undefined(), JSValue::boolean(false), JSValue::boolean(true),
+                                 JSValue::undefined(), JSValue::int32(-1),   JSValue::undefined(), JSValue::int32(-1)};
+        return kind == 1 || kind == 2 ? zeros(vm, 0) : none[kind];
+    }
     if ((argc < 2 || args[1].isUndefined()) && takesScript(vm, self, args, argc, kind == 1 || kind == 2))
         return vm.call(scriptCallback(vm, std::size_t(kind)), self, args, 1);
     return arrayIterateLoop(vm, self, args, argc, data);

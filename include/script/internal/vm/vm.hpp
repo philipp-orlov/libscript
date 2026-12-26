@@ -79,6 +79,17 @@ struct MegaEntry
     std::uint64_t spare;
 };
 
+/// Where objects of shape `shape` have an accessor `key` (`VM::accessors`): in slot `index` of themselves, or (`holder`) of a
+/// prototype while `validity` holds. Holds a count of `key` and of `validity`.
+struct AccessorEntry
+{
+    std::uint32_t shape = 0;
+    std::uint32_t index = 0;
+    Key key = nullptr;
+    JSObject* holder = nullptr;
+    ValidityCell* validity = nullptr;
+};
+
 /// Where the handlers of one shape have the traps most asked for (`VM::trapSets`).
 struct TrapSet
 {
@@ -667,6 +678,8 @@ struct RealmState
     std::uint32_t resolverShape = 0;  ///< the root shape of a promise's resolve and reject functions, once made
     /// The shape of an iterator result `{value, done}` with its two slots in place (0: none made yet).
     std::uint32_t iterResultShape = 0;
+    /// The shapes of a data property's and an accessor's descriptor, their four slots in place (0: none made yet).
+    std::uint32_t descriptorShapes[2] = {};
     /// `VM::holeValidity`: the cell of Array.prototype and Object.prototype with no element, and whether that holds.
     ValidityCell* holeCell_ = nullptr;
     ValidityCell* noProtoCell_ = nullptr;
@@ -752,9 +765,16 @@ struct VM : EngineRuntime, RealmState
             stackPeak_ = stackInit;
         if (stackInit > stackTop)
             stackInit = stackTop;
-        if (!retiredCode_.empty() || stackTrimDue_ || codeDropDue_ || shapeRecycleDue_ || copyDropDue_) [[unlikely]]
+        if (due()) [[unlikely]]
             dueAtHost();
     }
+    /// The same between two jobs: the registers stay as they are, and the frame of the next job sits on them.
+    void afterJob() noexcept
+    {
+        if (due()) [[unlikely]]
+            atHost();
+    }
+    bool due() const noexcept { return !retiredCode_.empty() || stackTrimDue_ || codeDropDue_ || shapeRecycleDue_ || copyDropDue_; }
     /// What `atHost` seldom has to do.
     void dueAtHost() noexcept;
     /// Worn-out shape indexes made new (generation 0) once everything that can hold a shape id has forgotten them
@@ -1053,10 +1073,12 @@ struct VM : EngineRuntime, RealmState
             commitStack(upTo);
         const std::uint64_t undefined = JSValue::undefined().bits;
 #if defined(__GNUC__)
-        // (Four at a time: the registers of a frame that a job makes are filled anew for each job, `scanAtHost`.)
-        typedef std::uint64_t Four __attribute__((vector_size(32), aligned(8), may_alias));
-        for (const Four four = {undefined, undefined, undefined, undefined}; upTo - p >= 4; p += 4)
-            *reinterpret_cast<volatile Four*>(p) = four;
+        // (Four at a time, in two halves: compilers make a volatile vector of 32 bytes word by word.)
+        typedef std::uint64_t Two __attribute__((vector_size(16), aligned(8), may_alias));
+        for (const Two two = {undefined, undefined}; upTo - p >= 4; p += 4) {
+            *reinterpret_cast<volatile Two*>(p) = two;
+            *reinterpret_cast<volatile Two*>(p + 2) = two;
+        }
 #endif
         for (; p < upTo; ++p)
             const_cast<volatile std::uint64_t&>(p->bits) = undefined;
@@ -1303,9 +1325,45 @@ struct VM : EngineRuntime, RealmState
         Key key = nullptr;
     };
     TrapKey trapKeys[16];
-    /// By the low bits of the handler's shape. A set is made over when a shape with the same bits needs it: proxies point to
-    /// it, and look at its shape.
+    /// From the low bits of the handler's shape on, within `kTrapProbe` places. A set is made over when a shape finds these
+    /// taken: proxies point to it, and look at its shape.
     TrapSet trapSets[32];
+    /// What `Object.prototype.toString` answered for the value of a `Symbol.toStringTag` (undefined: of a plain object without
+    /// one; `true`: of an array), by the low bits of that value's cell.
+    struct TagText
+    {
+        JSValue tag = JSValue::hole(), text;
+    };
+    TagText tagTexts[8];
+    /// The name `bind` gave a function of name `of` (null: none), by the low bits of `of`.
+    struct BoundName
+    {
+        Key of = nullptr, name = nullptr;
+    };
+    BoundName boundNames[16];
+    static constexpr std::uint32_t kTrapProbe = 8;
+    /// The set for handlers of `shape`; `make`: else a free one, or one made over, which is `shape`'s from now on. Null: none.
+    TrapSet* trapSetFor(std::uint32_t shape, bool make) noexcept
+    {
+        TrapSet* free = nullptr;
+        for (std::uint32_t k = 0; k < kTrapProbe; ++k) {
+            TrapSet& s = trapSets[(shape + k) % 32];
+            if (s.shape == shape)
+                return &s;
+            free = free || s.shape ? free : &s;
+        }
+        if (!make)
+            return nullptr;
+        TrapSet& s = free ? *free : trapSets[shape % 32];
+        clearTrapSet(s);
+        s.shape = shape;
+        return &s;
+    }
+    /// The accessors `accessorOf` found last, by shape and key.
+    AccessorEntry accessors[64];
+    /// By the low bits of its shape, the first eight bytes of the header (shape, class, flags) of an object that limits no answer
+    /// of a `get` or `set` trap as the target of a proxy: what compiled code that called one looks at (`trapStub`).
+    std::uint64_t openTargets[64] = {};
     void clearTrapSet(TrapSet& s) noexcept
     {
         for (TrapSet::Slot& t : s.slot)

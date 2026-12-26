@@ -213,6 +213,13 @@ that instruction (an "exit"), and the next compile does not guess there. What it
   reads the trap, the handler and the target. `TrapResult` checks the answer against the target's own property.
   Where the handlers of one shape have `get`, `set` and `has` is in a `TrapSet` (`VM::trapSets`) that the proxy points to;
   a shape says whether one of its properties limits an answer (`Shape::pinned`).
+- Any other trap in script, of a `get`, `set` or `has` with a property key, is called by a routine all optimized code shares
+  (`trapStub`). It finds the trap in the `TrapSet` and pushes the frame, as a call of a getter does. The runtime checks the
+  answer (`trapAnswered`) unless the target is known to limit none (`VM::openTargets`).
+  Optimized code does both checks in place: the trap it knows (`Op::PxPart`) and the target of the answer (`Op::PxOpen`).
+- A method of strings or numbers that runs no script for values that are no objects (`JSFunction::kTame`: `toLowerCase`, `slice`,
+  `trim`, `toFixed`) reads nothing a program can change. Optimized code calls it from a node with no effect (`Op::PureC`): two
+  calls with the same values are one, and a call whose values a loop does not change goes before the loop.
 - A function run in place keeps its own mode, strict or not: `CodeBlock::strictAt` asks the innermost `InlineSite`.
 - Code of the host and code of the program do not run in one copy when the callee reads a global: the two may mean
   different things by one name (`CodeBlock::kHostScope`, `sameGlobals`).
@@ -447,6 +454,10 @@ loop is made, `mergeAgain` looks once more for calls to take in, when the block 
 the head of the loop and its last back edge that are in no function run in place already. These copies count to the same three;
 a look that finds nothing does not. The frame goes on in the copy at the same loop (`enterCopiedLoop`): `CodeBlock::loopHeads`
 of a copy names each loop by where its head is in the first block.
+
+The step of an async function turns hot in its first section, while the sections after it have not run: thousands of calls may
+wait at the first `await`. So when a step is to be optimized again from its start, `mergeAgain` looks at all of the block that
+is in no function run in place already, at most 12 times for one step (`kMergeSteps`). A look that finds nothing makes no copy.
 
 **What keeps a copy, a step and a start.** Each is a block made from another block. It holds a count of that block
 (`mergedFrom`; `GenPlan::of` and `starts` in the plan of a step and of a start). The other block names it (`mergedCopy`,
@@ -724,7 +735,8 @@ reads the frame. The rules:
    those it may read before it writes them (`entryUndefs`). A caller makes undefined the parameters it has no argument for. No
    return and no call clears registers.
 2. A stale register can keep a dead cell until something writes the register. It never names a cell that is gone: a
-   collection writes undefined in the registers above `liveTop()`, up to `stackInit`.
+   collection writes undefined in the registers above `liveTop()`, up to `stackInit`. So nothing is cleared between two jobs
+   (`VM::afterJob`): the next job sits on what the last one left.
 3. Code that hands registers above the frame to C++ covers them with `stackTop` first.
 4. Compiled code does not write `Frame::newTarget` and `Frame::gen` for a function that reads neither. They may be of a frame
    that is gone, so the collector takes them for words, not for values.
@@ -844,6 +856,9 @@ an object it inherits from, or nowhere. It also answers for an inherited getter 
 (`plainGetter`): `MegaEntry::getter` marks it, because the answer is not the same for another receiver
 (`Reflect.get(o, k, receiver)`, `megaByGetter`). An entry with a validity cell holds while the cell is valid. A new getter
 on a prototype ends the validity of its chain.
+Where other accessors are is kept apart, for `Reflect.get` and `Reflect.has` (`VM::accessors`, `accessorOf`). A call of
+`Reflect.get` that a getter in script answers, or of `f.apply(that, list)`, becomes the call of that function: the runtime puts
+it into the window of the native (`scriptVmJitCallThrough`), and compiled code enters it with no C++ frame below it.
 In optimized code, a read (`LdPoly`) or a store (`StPoly`) of more shapes than its cases goes on in the tables. A marked site
 goes to the table at once (`kFMega`). `o[k]` under names uses the same nodes, with the key from a register.
 Stores one after another that give an object new names are one step (`megaPutRun`).

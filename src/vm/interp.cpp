@@ -1637,6 +1637,8 @@ JSValue spreadSource(VM& vm, JSValue src)
 {
     Handle out = Handle::adopt(toJSValue(vm.newArray(vm.protos.array)));
     auto* a = static_cast<JSArray*>(asObject(out.get()));
+    if (bi::appendTable(vm, a, src))
+        return out.take();
     const bool ok = bi::forEachIterated(vm, src, [&](JSValue v) {
         retain(v);
         a->append(vm, v);
@@ -1657,11 +1659,12 @@ bool spreadHoles(const JSArray* list, std::uint32_t n) noexcept
     return false;
 }
 
-/// `[...src]` into the literal `to`: true when `src` is an array that nobody could see being iterated, copied at once.
+/// `[...src]` into the literal `to`: true when `src` is an array, a Map, a Set or an iterator of one that nobody could see
+/// being iterated, copied at once.
 bool spreadArray(VM& vm, JSArray* to, JSValue src)
 {
     if (!arrayIterationIntact(vm, src))
-        return false;
+        return bi::appendTable(vm, to, src);
     auto* list = static_cast<JSArray*>(asObject(src));
     const std::uint32_t n = list->length;
     if (spreadHoles(list, n))
@@ -2271,7 +2274,7 @@ const GenLayout& genLayout() noexcept
 
 namespace {
 
-GenState* genStateOf(JSObject* o) noexcept
+[[gnu::always_inline]] inline GenState* genStateOf(JSObject* o) noexcept
 {
     Rare* r = o->rare();
     return static_cast<GenState*>(r && r->ext ? r->ext : o->embeddedState());
@@ -5072,7 +5075,7 @@ do_call: {
         SET(ins->a, made);
         NEXT();
     }
-    if (!c->tier1 && !c->tier1Failed && vm.tier1Threshold && ++c->hotness >= vm.tier1Threshold) {
+    if (!c->tier1 && !c->tier1Failed && c->callsMature(vm.tier1Threshold)) {
         CodeBlock* d = tierUpBlock(vm, f, c);
         if (d == c)
             compileTier1(vm, c);
@@ -6048,6 +6051,42 @@ bool megaGet(VM& vm, JSObject* o, Key key, JSValue* out) noexcept
     return true;
 }
 
+GetterSetter* accessorOf(VM& vm, JSObject* o, Key key) noexcept
+{
+    AccessorEntry& e = vm.accessors[VM::megaSlot(o->h.shape, key) % std::size(vm.accessors)];
+    if (e.shape == o->h.shape && e.key == key && (!e.validity || e.validity->valid))
+        return reinterpret_cast<GetterSetter*>((e.holder ? e.holder : o)->slotAt(e.index)->asCell());
+    JSObject* holder = nullptr;
+    std::uint8_t attrs = 0;
+    std::int32_t index = -1;
+    for (JSObject* p = o; p && index < 0; p = p->proto(vm)) {
+        if (!cacheable(vm, p) || answersFor(vm, p, key))
+            return nullptr;
+        index = p->shapeOf(vm)->indexOf(key, &attrs);
+        holder = p == o ? nullptr : p;
+    }
+    if (index < 0 || !(attrs & attr::kAccessor))
+        return nullptr;
+    ValidityCell* cell = nullptr;
+    if (holder) {
+        try {
+            cell = vm.validityOf(o->proto(vm));
+        } catch (...) {
+            return nullptr;
+        }
+        if (!cell->valid)
+            return nullptr;
+        vm.retainValidity(cell);
+    }
+    if (e.validity)
+        vm.releaseValidity(e.validity);
+    detail::incRef(key);
+    if (e.key)
+        detail::decRef(e.key);
+    e = AccessorEntry{o->h.shape, std::uint32_t(index), key, holder, cell};
+    return reinterpret_cast<GetterSetter*>((holder ? holder : o)->slotAt(e.index)->asCell());
+}
+
 /// Whether objects of `o`'s shape gain `key` by a store, as far as `o` and what is above it have to say.
 static bool plainAdd(VM& vm, JSObject* o, Key key)
 {
@@ -6213,8 +6252,8 @@ JSValue getPropertyMega(VM& vm, JSValue base, Key key)
 }
 
 /// The getters and setters compiled code calls in place count `ticks` down as its calls do and stop at 1 (`getterCall`,
-/// `setterCall`): their way to the runtime counts again here and asks the host whether to stop, or every access of the site
-/// would come this way from then on. False with the exception thrown when the host asked to stop.
+/// `setterCall`, `trapStub`): their way to the runtime counts again here and asks the host whether to stop, or every access of the
+/// site would come this way from then on. False with the exception thrown when the host asked to stop.
 [[gnu::noinline]] bool refillTicks(VM& vm)
 {
     vm.ticks = kInterruptInterval;
@@ -6623,6 +6662,8 @@ int jitBinary(VM& vm, std::uint32_t index)
 int jitIn(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
+    if (vm.ticks <= 1 && !refillTicks(vm)) [[unlikely]]
+        return 0;
     const JSValue key = c.R[c.ins->b], o = c.R[c.ins->c];
     const int r = inOperator(vm, key, o);
     if (r < 0)
@@ -6631,6 +6672,13 @@ int jitIn(VM& vm, std::uint32_t index)
         megaLearnRead(vm, asObject(o), key.asCell());
     setReg(vm, c.R[c.ins->a], JSValue::boolean(r != 0));
     return 1;
+}
+
+int jitTrapRefused(VM& vm, std::uint32_t index)
+{
+    (void)jitCtx(vm, index, false);
+    vm.throwError(ErrorCode::TypeError, "'set' on proxy: trap returned falsish");
+    return 0;
 }
 
 int jitToString(VM& vm, std::uint32_t index)
@@ -6831,6 +6879,58 @@ int jitSpreadArr(VM& vm, std::uint32_t index)
     return 1;
 }
 
+int jitInitElem(VM& vm, std::uint32_t index)
+{
+    JitCtx c = jitCtx(vm, index, false);
+    JSObject* const o = asObject(c.R[c.ins->a]);
+    const JSValue prim = toPrimitive(vm, c.R[c.ins->b], true);
+    if (prim.isException())
+        return 0;
+    const Key key = toPropertyKey(vm, prim);
+    release(prim);
+    if (!key)
+        return 0;
+    Handle keep = Handle::adopt(JSValue::cell(key));
+    const JSValue value = c.R[c.ins->c];
+    bool done;
+    if (initRefused(vm, o, key, value, &done)) [[unlikely]]
+        return 0;
+    if (!done) {
+        retain(value);
+        o->putOwn(vm, key, value, attr::kDefault);
+    }
+    return 1;
+}
+
+int jitToKey(VM& vm, std::uint32_t index)
+{
+    JitCtx c = jitCtx(vm, index, false);
+    const JSValue prim = toPrimitive(vm, c.R[c.ins->b], true);
+    if (prim.isException())
+        return 0;
+    const Key key = toPropertyKey(vm, prim);
+    release(prim);
+    if (!key)
+        return 0;
+    setReg(vm, c.R[c.ins->a], JSValue::cell(key));
+    return 1;
+}
+
+int jitSetFnName(VM& vm, std::uint32_t index)
+{
+    JitCtx c = jitCtx(vm, index, false);
+    const JSValue prim = toPrimitive(vm, c.R[c.ins->b], true);
+    if (prim.isException())
+        return 0;
+    const Key key = toPropertyKey(vm, prim);
+    release(prim);
+    if (!key)
+        return 0;
+    setFunctionName(vm, c.R[c.ins->a], key, c.ins->c == 1 ? "get " : c.ins->c == 2 ? "set " : "");
+    release(JSValue::cell(key));
+    return 1;
+}
+
 int jitKeysOf(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
@@ -6917,8 +7017,14 @@ std::int64_t jitSpreadArgs(VM& vm, std::uint32_t index)
     const Ins* ins = fr->code->code.data() + index;
     JSValue* R = fr->R;
     const std::uint32_t at = ins->b;
-    if ((ins->c & 1) && !arrayIterationIntact(vm, R[at + 2]))
-        return -1;  // (the interpreter iterates the source)
+    if ((ins->c & 1) && !arrayIterationIntact(vm, R[at + 2])) {
+        // A Map, a Set or an iterator of one: an array of what it gives, which the interpreter can still be left to iterate.
+        // (It iterates anything else.)
+        JSArray* const items = isObject(R[at + 2]) && arrayIterationProtosIntact(vm) ? vm.newArray(vm.protos.array) : nullptr;
+        if (!items || !bi::appendTable(vm, items, R[at + 2]))
+            return -1;
+        setReg(vm, R[at + 2], toJSValue(items));
+    }
     auto* list = static_cast<JSArray*>(asObject(R[at + 2]));
     const std::uint32_t n = list->length;
     if (spreadHoles(list, n))
@@ -7615,6 +7721,8 @@ static inline JSValue indexOfElems(JSValue base, JSValue k) noexcept
 int jitGetElem(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
+    if (vm.ticks <= 1 && !refillTicks(vm)) [[unlikely]]
+        return 0;
     const Ins* ins = c.ins;
     JSValue* R = c.R;
     const JSValue base = R[ins->b];
@@ -7812,6 +7920,8 @@ int jitGetElem(VM& vm, std::uint32_t index)
 int jitPutElem(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
+    if (vm.ticks <= 1 && !refillTicks(vm)) [[unlikely]]
+        return 0;
     const Ins* ins = c.ins;
     JSValue* R = c.R;
     const JSValue base = R[ins->a];
@@ -8155,7 +8265,7 @@ JSValue VM::callInternal(JSValue callee, JSValue thisValue, const JSValue* args,
     JSValue* savedTop = stackTop;
     *frameTop++ = Frame{c, f, nullptr, R, 0, 0, argc, construct, true, 0,
                                           construct ? (target.isUndefined() ? callee : target) : JSValue::undefined()};
-    if (!c->tier1 && !c->tier1Failed && tier1Threshold && ++c->hotness >= tier1Threshold)
+    if (!c->tier1 && !c->tier1Failed && c->callsMature(tier1Threshold))
         compileTier1(*this, c);
     const JSValue result = c->tier1 ? enterTier1(*this, c->tier1, 0) : run(*this);
     stackTop = savedTop;
@@ -8278,7 +8388,7 @@ JSValue VM::makeGenerator(JSFunction* f, JSValue thisValue, const JSValue* args,
 {
     CodeBlock* c = f->code;
 #if SCRIPT_VM_TIERS
-    if (c->gen && c->gen->start ? true : deferred && tier1Threshold && !(c->gen && c->gen->startTried) && ++c->hotness >= tier1Threshold)
+    if (c->gen && c->gen->start ? true : deferred && !(c->gen && c->gen->startTried) && c->callsMature(tier1Threshold))
         if (CodeBlock* d = startBlock(*this, c)) {
             // Its functions run the block that starts it from now on, as an ordinary function.
             if (c->only == f)
@@ -8377,7 +8487,7 @@ JSValue VM::startAsync(JSFunction* f, JSValue thisValue, const JSValue* args, st
     if (argsArray)
         setReg(*this, R[1 + c->nparams], toJSValue(argsArray));
     *frameTop++ = Frame{c, f, nullptr, R, 0, 0, argc, false, true, 0, JSValue::undefined()};
-    if (!c->tier1 && !c->tier1Failed && tier1Threshold && ++c->hotness >= tier1Threshold)
+    if (!c->tier1 && !c->tier1Failed && c->callsMature(tier1Threshold))
         compileTier1(*this, c);
     const JSValue result = c->tier1 ? enterTier1(*this, c->tier1, 0) : run(*this);
     stackTop = R;
@@ -8413,11 +8523,11 @@ CodeBlock* stepOf([[maybe_unused]] VM& vm, [[maybe_unused]] CodeBlock* c)
 #if SCRIPT_VM_TIERS
     if (c->gen->stepTried) {
         CodeBlock* step = c->gen->step;
-        if (step && !step->tier1 && !step->tier1Failed && vm.tier1Threshold && ++step->hotness >= vm.tier1Threshold)
+        if (step && !step->tier1 && !step->tier1Failed && step->callsMature(vm.tier1Threshold))
             compileTier1(vm, step);  // (its code went cold and was let go of)
         return step;
     }
-    if (!vm.tier1Threshold || ++c->hotness < vm.tier1Threshold)
+    if (!c->callsMature(vm.tier1Threshold))
         return nullptr;
     CodeBlock* step = stepBlock(vm, c);
     if (step)
@@ -8504,7 +8614,7 @@ std::size_t VM::runAwaits()
         const JSValue out = ran++ ? JSValue::raw(enterTier1Again(*this, frameTop - 1, step->tier1)) : enterTier1(*this, step->tier1, 0);
         jobFrame = keep.outer;
         stackTop = R;
-        atHost();
+        afterJob();
         if (g->state == GenState::Suspended && !isObject(out) && !out.isException()) {
             // It awaits a value that is fulfilled as it is: the counts of its generator and its promise go on into that job.
             jobs.push_back(MicroJob{4, 0, job.a, job.b, out});
@@ -8629,7 +8739,7 @@ bool VM::resumeRaw(JSValue generator, int mode, JSValue sent, JSValue* out, bool
     *frameTop++ = Frame{c, f, c->code.data() + g->pcIndex, R, 0, 0, 0, false, true, 0, JSValue::undefined(), generator};
     // A body resumed often runs in compiled code from where it stopped (a `yield` or `await` there is one instruction of
     // the interpreter's, which leaves the frame as it does). A resumption that throws starts in the interpreter.
-    if (!c->tier1 && !c->tier1Failed && tier1Threshold && ++c->hotness >= tier1Threshold)
+    if (!c->tier1 && !c->tier1Failed && c->callsMature(tier1Threshold))
         compileTier1(*this, c);
     const JSValue result = c->tier1 && !resumeThrow ? enterTier1(*this, c->tier1, g->pcIndex) : run(*this);
     stackTop = savedTop;

@@ -6550,7 +6550,7 @@ void Baseline::ssaLeafCall(std::uint32_t i, JSFunction* f)
         ssaSaveRegs(keep);
         a_.mov(RDI, R12);
         a_.movImm(RCX, nat == reflectProtoNative() ? 16 : reinterpret_cast<std::uintptr_t>(f->rare()->nativeData));
-        a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmSsaReflect));
+        a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmReflect));
         a_.callC(RAX);
         ssaRestoreRegs(keep);
         a_.test(RAX, RAX);

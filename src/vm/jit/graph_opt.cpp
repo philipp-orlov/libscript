@@ -39,7 +39,7 @@ const OpInfo kOps[std::size_t(NOp::Count)] = {
 std::uint16_t readsOf(const Node& n) noexcept
 {
     switch (n.op) {
-    case NOp::CkShape: case NOp::CkShapes: case NOp::IsShape: case NOp::CkCls: case NOp::CkFlags: case NOp::LdOut: return mm::Shape;
+    case NOp::CkShape: case NOp::CkShapes: case NOp::IsShape: case NOp::IsCls: case NOp::CkCls: case NOp::CkFlags: case NOp::LdOut: return mm::Shape;
     case NOp::CkFn: case NOp::IsFn: case NOp::InstOf: case NOp::LdPoly: return mm::Shape | mm::Slot | mm::Glob;
     case NOp::CkPair: case NOp::CkMem: return mm::Slot | mm::Glob;
     case NOp::StPoly: return mm::Shape | mm::Glob;
@@ -47,6 +47,9 @@ std::uint16_t readsOf(const Node& n) noexcept
     case NOp::LdLenAny: return mm::Shape | mm::Len | (n.aux ? mm::TyHdr : 0);
     case NOp::LdElemAny: return mm::Shape | mm::Len | mm::Elem | mm::Glob | (n.aux & ~0xC1u ? mm::Typed | mm::TyHdr : 0);
     case NOp::CkValid: return mm::Glob;
+    // (A proxy's state changes in calls only. What limits a trap's answer are the attributes of the target's properties.)
+    case NOp::PxPart: return mm::Shape | mm::Slot | mm::Glob;
+    case NOp::PxOpen: return mm::Shape | mm::Slot;
     case NOp::CkEpoch: return mm::Epoch;
     case NOp::CkTyped: return mm::TyHdr;
     case NOp::LdSlot: return mm::Slot;
@@ -74,7 +77,7 @@ std::uint16_t writesOf(const Node& n) noexcept
     case NOp::StLit: return mm::Elem | mm::Len;
     case NOp::ArrCall: return mm::Elem | mm::Len;
     case NOp::StFrame: return mm::Frame;
-    case NOp::CallC: return n.cond ? mm::Slot : 0;  // (a regular expression's `lastIndex`)
+    case NOp::CallC: return n.cond == 1 ? mm::Slot : n.cond ? mm::All : 0;  // (1: a regular expression's `lastIndex`)
     // (What a cold allocation runs is a scan at most: nothing the code has looked at changes.)
     case NOp::NewObj: case NOp::NewArr: case NOp::NewClos: case NOp::NewBox: return 0;
     // (`cond`: it runs no script, and changes what `imm` says.)
@@ -2264,26 +2267,27 @@ struct Pass
     // ---- unswitch ----
     /// A small loop with a way inside that does not depend on the round: the question is asked once, before it, and there is a loop
     /// for each answer. What only one answer needs is then done in each round of its loop, so that `hoist` may take it out (a check
-    /// of a row's kind behind "is this a matrix or a view of one").
+    /// of a row's kind behind "is this a matrix or a view of one"). The kind of one array whose elements are read, of several that
+    /// come, is such a question too: a loop for an array of doubles, and one for the others.
     static bool sameTest(const Node& a, const Node& b)
     {
         return a.op == b.op && a.cond == b.cond && a.flag == b.flag && a.imm == b.imm && a.aux == b.aux && std::equal(a.in, a.in + 4, b.in);
     }
+    std::size_t added_ = 0;  ///< nodes copied so far
     bool unswitch()
     {
-        std::size_t added = 0;
         bool any = false;
-        for (int times = 0; times < 8 && added < 400; ++times) {
+        for (int times = 0; times < 8 && added_ < 400; ++times) {
             bool done = false;
             for (std::uint32_t h = 0; h < g.blocks.size() && !done; ++h)
-                done = g.blocks[h].header && !g.blocks[h].gone && unswitchOne(h, added);
+                done = g.blocks[h].header && !g.blocks[h].gone && unswitchOne(h);
             if (!done)
                 break;
             any = true;
         }
         return any;
     }
-    bool unswitchOne(std::uint32_t h, std::size_t& added)
+    bool unswitchOne(std::uint32_t h)
     {
         const std::uint32_t pre = preheader(h), nb = std::uint32_t(g.blocks.size());
         if (pre == kNo || g.blocks[pre].succs.size() != 1 || g.nodes[g.blocks[pre].code.back()].op != NOp::Jump ||
@@ -2292,7 +2296,8 @@ struct Pass
             return false;
         List<std::uint32_t> body;
         std::size_t size = 0;
-        Id test = kNo;
+        Id test = kNo, elem = kNo;
+        std::uint16_t clobbers = 0;
         for (std::uint32_t b = h; b < nb; ++b) {
             if (g.blocks[b].gone || !inLoop(b, h))
                 continue;
@@ -2304,9 +2309,10 @@ struct Pass
                 const NOp op = g.nodes[v].op;
                 if (runsCode(op) || (writesFrame(op) && op != NOp::PutElem))
                     return false;
+                clobbers |= writesOf(g.nodes[v]);
             }
         }
-        if (size > 150 || added + size > 400)
+        if (size > 150 || added_ + size > 400)
             return false;
         for (std::uint32_t b : body) {
             const Id v = g.blocks[b].code.back();
@@ -2323,9 +2329,18 @@ struct Pass
                 break;
             }
         }
-        if (test == kNo)
+        auto ofDoubles = [&](const Node& n, Id o) {
+            return n.op == NOp::LdElemAny && n.in[0] == o && !n.cond && (n.aux & elemprof::kNumArray) && !noted(n.bc, note::Miss);
+        };
+        for (std::uint32_t b : body)
+            for (Id v : g.blocks[b].code)
+                if (const Node& n = g.nodes[v]; test == kNo && elem == kNo && g.blocks[pre].state != kNo && !(clobbers & (mm::Shape | mm::Len)) && ofDoubles(n, n.in[0]) &&
+                                                (n.aux & ~elemprof::kNumArray) && !inLoop(g.nodes[n.in[0]].block, h))
+                    elem = v;
+        if (test == kNo && elem == kNo)
             return false;
-        added += size;
+        const Id array = elem == kNo ? kNo : g.nodes[elem].in[0];
+        added_ += size;
         List<std::uint8_t> inBody(nb, 0);
         for (std::uint32_t b : body)
             inBody[b] = 1;
@@ -2414,7 +2429,19 @@ struct Pass
         }
         // The question, before both.
         {
-            Node t = g.nodes[test];
+            Node t;
+            if (test != kNo) {
+                t = g.nodes[test];
+            } else {
+                const Id is = newNode(NOp::IsCls, pre, g.blocks[pre].bc);
+                g.nodes[is].in[0] = array;
+                g.nodes[is].aux = std::uint32_t(ObjClass::NumArray);
+                g.nodes[is].type = ty::Bool;
+                g.blocks[pre].code.insert(g.blocks[pre].code.end() - 1, is);
+                t.op = NOp::Br;
+                t.in[0] = is;
+                t.bc = g.blocks[pre].bc;
+            }
             t.block = pre;
             g.nodes[g.blocks[pre].code.back()] = t;
             g.blocks[pre].succs = {way[0], way[1]};
@@ -2525,6 +2552,52 @@ struct Pass
                 n.block = at;
                 g.blocks[at].succs = {g.blocks[at].succs[k]};
                 cutEdge(at, off);
+            }
+        }
+        if (test == kNo) {
+            // The array is one of doubles in the first loop, and none in the other.
+            const std::uint32_t w = way[0], bc = g.nodes[elem].bc;
+            auto before = [&](NOp op, std::uint16_t type, Id tok) {
+                const Id v = newNode(op, w, bc);
+                g.nodes[v].in[0] = array;
+                g.nodes[v].in[1] = tok;
+                g.nodes[v].type = type;
+                g.blocks[w].code.insert(g.blocks[w].code.end() - 1, v);
+                return v;
+            };
+            const Id is = before(NOp::CkCls, 0, kNo);
+            g.nodes[is].aux = std::uint32_t(ObjClass::NumArray);
+            g.nodes[is].state = g.blocks[w].state;
+            const Id len = before(NOp::LdLen, ty::Int, is), els = before(NOp::LdElems, 0, is);
+            for (std::uint32_t b : body) {
+                List<Id> now;
+                for (Id v : g.blocks[b].code) {
+                    const Node n = g.nodes[v];
+                    if (ofDoubles(n, array)) {
+                        const Id in = newNode(NOp::CkBound, b, n.bc), x = newNode(NOp::LdElemF, b, n.bc), hole = newNode(NOp::CkHoleF, b, n.bc);
+                        g.nodes[in].in[0] = n.in[1];
+                        g.nodes[in].in[1] = len;
+                        g.nodes[in].state = n.state;
+                        g.nodes[x].in[0] = els;
+                        g.nodes[x].in[1] = n.in[1];
+                        g.nodes[x].in[2] = in;
+                        g.nodes[x].type = ty::Num;
+                        g.nodes[hole].in[0] = x;
+                        g.nodes[hole].state = n.state;
+                        now.insert(now.end(), {in, x, hole});
+                        Node& m = g.nodes[v];
+                        m = Node{};
+                        m.op = NOp::BoxF64;
+                        m.rep = Rep::Tag;
+                        m.type = ty::Num;
+                        m.in[0] = x;
+                        m.bc = n.bc;
+                        m.block = b;
+                        g.nodes[twin[v]].aux &= ~std::uint32_t(elemprof::kNumArray);
+                    }
+                    now.push_back(v);
+                }
+                g.blocks[b].code = std::move(now);
             }
         }
         // In order: what was before, a loop and then the other, the rest.
@@ -3613,7 +3686,8 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes)
     if (on('h')) {
         p.hoist();
         checked("hoist");
-        if (on('u') && p.unswitch()) {
+        // (What one loop's checks were in the way of is seen once they are out of it.)
+        for (int round = 0; round < 3 && on('u') && p.unswitch(); ++round) {
             checked("unswitch");
             p.types();
             if (on('v'))

@@ -531,6 +531,8 @@ struct VM::Tracer
         if (vm.megaRead)
             for (std::uint32_t i = 0; i < (1u << kMegaBits); ++i)
                 m.pointer(vm.megaRead[i].key);
+        for (const AccessorEntry& e : vm.accessors)
+            m.pointer(e.key);
         if (vm.megaStores)
             for (std::uint32_t i = 0; i < (1u << kMegaBits); ++i)
                 m.pointer(vm.megaStores[i].key);
@@ -582,9 +584,9 @@ struct VM::Tracer
 
     // ---- the whole ----
 
-    SCRIPT_NO_ASAN BASE_NOINLINE void mark(bool stack)
+    /// here: where the scan of the machine stack begins; what lies below it is the collector's own.
+    SCRIPT_NO_ASAN BASE_NOINLINE void mark(bool stack, const void* here)
     {
-        const void* const here = __builtin_frame_address(0);
         listOutside();
         heap.beginMark();
         const unsigned helpers = heap.markedBytes() >= kSharedBytes ? ctx.options.helperThreads : 0;
@@ -735,12 +737,14 @@ void VM::collect(bool paced) noexcept
                        ctx.activeEngine != EngineKind::None;
     {
         Tracer t(*this);
-        // The registers of this function's callers that a call keeps, on the stack.
-        std::jmp_buf registers;
+        // The registers of this function's callers that a call keeps, on the stack. (Cleared first: `setjmp` leaves parts of it
+        // as they were, and an old pointer there would keep garbage.)
+        std::jmp_buf registers{};
         setjmp(registers);
-        t.mark(stack);
+        t.mark(stack, &registers);
 #if defined(__GNUC__)
-        __asm__ volatile("" : : "r"(&registers) : "memory");
+        // (The frame's address: it makes this function save the frame pointer, which `setjmp` keeps in a changed form on x86-64.)
+        __asm__ volatile("" : : "r"(&registers), "r"(__builtin_frame_address(0)) : "memory");
 #endif
         t.sweep();
         const std::uint64_t before = ctx.tracedBytes_;

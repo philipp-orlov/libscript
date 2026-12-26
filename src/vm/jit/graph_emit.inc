@@ -4156,6 +4156,12 @@ void dropGraphJob(void* job, VM* vm) noexcept
     GraphJob::end(j);
 }
 
+/// A full collection: the jobs done with go, as they hold much memory for nothing.
+void sweepGraphJobs() noexcept { GraphJob::sweep(); }
+
+/// Whether a helper is done with `job`.
+bool graphJobDone(const void* job) noexcept { return static_cast<const GraphJob*>(job)->done.load(std::memory_order_acquire); }
+
 /// The graph tier's code of `code`: its entry, and a way in at each loop head asked for. Null when refused (`why`);
 /// `kCompileLater` while a helper is at it.
 Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame, const char** why)

@@ -1222,6 +1222,10 @@ Tier2Code* compileOptimizedCode(VM& vm, CodeBlock* code, const WaitingFrame& fra
 Tier2Code* const kCompileLater = reinterpret_cast<Tier2Code*>(std::uintptr_t(1));
 void dropGraphJob(void* job, VM* vm) noexcept;
 #if defined(__aarch64__)
+void sweepGraphJobs() noexcept;
+bool graphJobDone(const void* job) noexcept;
+#endif
+#if defined(__aarch64__)
 bool graphTierOn() noexcept;
 #endif
 
@@ -11623,10 +11627,18 @@ void noteHot(VM& vm, CodeBlock* code, std::uint32_t index, std::uint64_t uid) { 
 
 void VM::ageCode() noexcept
 {
-    codeByUid_.forEach([](std::uint64_t, CodeBlock* code) {
+    codeByUid_.forEach([this](std::uint64_t, CodeBlock* code) {
         if (code->tier1 && code->codeAge < 255)
             ++code->codeAge;
+#if defined(__aarch64__)
+        // (Code that nothing came back for: the block is compiled again when it is hot again.)
+        if (code->tier1 && code->codeAge > 2 && code->tier1->graphJob && graphJobDone(code->tier1->graphJob))
+            dropGraphJobOf(code->tier1, this);
+#endif
     });
+#if defined(__aarch64__)
+    sweepGraphJobs();
+#endif
     const std::size_t limit = ctx.options.jit.codeCacheLimit;
     if (limit && codeInUse() > limit / 4 * 3)
         codeDropDue_ = true;

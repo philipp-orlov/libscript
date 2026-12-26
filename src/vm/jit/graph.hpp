@@ -432,6 +432,14 @@ struct CCallee
 {
     std::uint64_t fn = 0;
     std::vector<std::int64_t> args;  ///< 0 to 3: that input; `kVm`: the VM; `kImm` and up: a number
+    /// `exec` (1), `test` (2) or `match` (3) of a RegExp and a string: no call when the first unit refuses, and the callee
+    /// gets as its last argument whether the call's own checks held.
+    std::uint8_t regexp = 0;
+    /// What the emitter needs of the VM for that, found while the graph is made (`GraphLower::regexpCall`).
+    std::uint64_t header = 0;               ///< the first bytes of a RegExp as a literal makes it; 0: none was made yet
+    bool site = false;                      ///< the RegExp is a constant, the one of a literal's site, and `lastIndex` is no matter
+    const std::uint32_t* starts = nullptr;  ///< with `site`: the units a match begins with, if it only looks at the start
+    std::uint32_t units[8] = {};            ///< a copy of them, for a helper to read
     static constexpr std::int64_t kVm = 4, kImm = 16;
 };
 

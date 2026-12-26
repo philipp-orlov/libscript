@@ -892,13 +892,27 @@ struct GraphEmit
             a.rawBranch(bad);
             return;
         }
-        (void)i;
+        // (Or of the class whose arrays the site has met, by its record: `VM::noteHoleShape`.)
+        const HoleRec* const rec = i < code.holeRecs.size() ? code.holeRecs[i] : nullptr;
+        ValidityCell* const other = rec && rec->shape && rec->cell && rec->cell->valid && rec->cell->holes == 1 ? rec->cell : nullptr;
+        Label& known = labels.emplace_back();
+        Label& of = labels.emplace_back();
         B.hold(cell);
         ld(At::LdrW, kT3, arr, 0);
         a.rawImm(kT2, B.vm_.rootShapeFor(ap, 0)->id);
         cmpW(kT3, kT2);
-        cond(graph::NE, bad);
+        cond(graph::NE, other ? of : bad);
         a.rawImm(kT2, reinterpret_cast<std::uint64_t>(cell));
+        if (other) {
+            B.hold(other);
+            a.rawBranch(known);
+            a.bind(of);
+            a.rawImm(kT2, rec->shape);
+            cmpW(kT3, kT2);
+            cond(graph::NE, bad);
+            a.rawImm(kT2, reinterpret_cast<std::uint64_t>(other));
+            a.bind(known);
+        }
         ld(At::LdrW, kT3, kT2, kValidityValid);
         a.rawZero(false, false, kT3, bad);
         if (ap->cls() == ObjClass::Array) {

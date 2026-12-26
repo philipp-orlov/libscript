@@ -466,6 +466,7 @@ struct CodeBlock : CodeHead
         /// merging inliner runs in place behind a test of `call` or `apply`. Apart from `uid`, whose first entry the call templates take for the callee
         /// register's guess.
         std::uint64_t viaUid = 0;
+        std::uint64_t viaMore[3] = {0, 0, 0};  ///< of an `f.call(...)`: the second to the fourth function that ran here
         /// What one call in 4096 ran here (`noteHot`): the block that most of the last ones ran, and by how many more.
         std::uint64_t hot = 0;
         std::uint64_t refused = 0;  ///< a block that merging did not take here: not asked for again

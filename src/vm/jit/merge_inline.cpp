@@ -605,16 +605,20 @@ std::vector<CodeBlock*> hotCallee(VM& vm, const CodeBlock& c, std::uint32_t at)
     return C ? std::vector<CodeBlock*>{C} : std::vector<CodeBlock*>{};
 }
 
-/// The function `f.call(...)` at `at` has run, when it was one: as its block is now.
+/// The functions `f.call(...)` at `at` has run, when they were few (of an `f.apply`: the one): as their blocks are now.
 std::vector<CodeBlock*> viaCallee(VM& vm, const CodeBlock& c, std::uint32_t at)
 {
     std::vector<CodeBlock*> out;
-    const std::uint64_t uid = c.callTargets[c.callTargetAt[at] - 1].viaUid;
-    CodeBlock* C = uid && uid != ~std::uint64_t(0) ? vm.codeByUid(uid) : nullptr;
-    while (C && C->mergedCopy && C->made == 1)
-        C = C->mergedCopy;
-    if (C)
-        out.push_back(C);
+    const CodeBlock::CallTargets& t = c.callTargets[c.callTargetAt[at] - 1];
+    if (t.viaUid == ~std::uint64_t(0))
+        return out;
+    for (const std::uint64_t uid : {t.viaUid, t.viaMore[0], t.viaMore[1], t.viaMore[2]}) {
+        CodeBlock* C = uid ? vm.codeByUid(uid) : nullptr;
+        while (C && C->mergedCopy && C->made == 1)
+            C = C->mergedCopy;
+        if (C && std::none_of(out.begin(), out.end(), [&](const CodeBlock* o) { return o->rootUid == C->rootUid; }))
+            out.push_back(C);
+    }
     return out;
 }
 
@@ -1220,7 +1224,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                 closureAt = closureOf(*c, writers, j, in.b, C);
             }
             // One of several functions of its code that reads its variables: through the function the call names.
-            const bool viaFn = ssaTier && closureAt < 0 && !inEngineLoop && !list && !via && !apply && bound.isUndefined() && C != c &&
+            const bool viaFn = ssaTier && closureAt < 0 && !inEngineLoop && !list && !apply && bound.isUndefined() && C != c &&
                                (C->made != 1 || !C->only || C->only->code != C) && !restArray(C) && !argumentsObject(C) && takesSelf(C);
             if (C == c || !sameGlobals(*c, *C) || !mergeable(vm, C, list ? C->nparams : in.c - (via ? 1u : 0u) + nbound, ssaTier, false,
                                      closureAt >= 0 ? 1 : viaFn ? 2 : 0)) {
@@ -1608,7 +1612,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                 // (A getter's frame goes past the caller's registers, the receiver as its `this` in its first.)
                 // (A step's too, with the generator's function before them: a call in the step takes the registers past its own.)
                 const unsigned given = site->step ? c->nregs + 1u : site->getter ? c->nregs : in.b + 1u + via;
-                const auto fnReg = std::uint16_t(site->step ? c->nregs : in.b);
+                const auto fnReg = std::uint16_t(site->step ? c->nregs : in.b + via);
                 const unsigned argc = site->step ? 1u : site->setter ? 1u : site->getter ? 0u : site->list ? C->nparams : in.c - via + site->nbound;
                 // (A store's receiver is its first operand, the value its third.)
                 const std::uint16_t recv = site->setter ? in.a : in.b;

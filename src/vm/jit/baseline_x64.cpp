@@ -1755,8 +1755,20 @@ CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::
     if (!(f->flags & JSFunction::kNative) && index < code->callProf.size() && !shifted)
         noteCallee(code, index, f->code->uid);
     if (shifted && !(f->flags & JSFunction::kNative) && index < code->callTargetAt.size() && code->callTargetAt[index]) {
-        std::uint64_t& via = code->callTargets[code->callTargetAt[index] - 1].viaUid;
-        via = via == 0 || via == f->code->uid ? f->code->uid : ~std::uint64_t(0);
+        CodeBlock::CallTargets& t = code->callTargets[code->callTargetAt[index] - 1];
+        // (A function has another block once calls run in place in it: the last one is kept.)
+        auto fits = [&](std::uint64_t uid) {
+            if (uid == 0 || uid == f->code->uid)
+                return true;
+            const CodeBlock* had = uid == ~std::uint64_t(0) ? nullptr : vm.codeByUid(uid);
+            return had && had->rootUid == f->code->rootUid;
+        };
+        std::uint64_t* const to = fits(t.viaUid) ? &t.viaUid : fits(t.viaMore[0]) ? &t.viaMore[0] : fits(t.viaMore[1]) ? &t.viaMore[1]
+                                  : fits(t.viaMore[2]) ? &t.viaMore[2] : nullptr;
+        if (to && t.viaUid != ~std::uint64_t(0))
+            *to = f->code->uid;
+        else
+            t.viaUid = ~std::uint64_t(0);
     }
     if (isNew && !(f->flags & JSFunction::kNative) && (f->code->flags & CodeBlock::kImplicit)) {
         // `new` of a class with no constructor of its own over a typed array's (a Buffer): the typed array, with the

@@ -427,6 +427,7 @@ struct GraphEmit
         case NOp::LooseEq: w.outEarly = true; break;  // (its way out is taken after the call: what it was given is still there)
         case NOp::ArrCall: w.early = bit(8) | bit(3) | bit(2) | bit(1) | bit(0) | bit(32) | bit(33); w.outEarly = true; break;
         case NOp::TabFind: w.early = bit(8) | bit(3) | bit(2) | bit(1) | bit(0); w.outEarly = true; break;
+        case NOp::Join: case NOp::Append: w.early = bit(8) | bit(3) | bit(2) | bit(1) | bit(0); w.outEarly = true; w.regIn = 0; break;
         case NOp::CallC:
             w.outEarly = true;
             w.regIn = 0;
@@ -597,7 +598,7 @@ struct GraphEmit
         case NOp::AddIO: case NOp::SubIO: case NOp::MulIO: case NOp::DivIO: case NOp::ModIO: case NOp::NonNeg: case NOp::AbsIO: return note::Overflow;
         case NOp::CkBound: case NOp::CkNotBits: case NOp::CkHoleF: case NOp::LdChar: case NOp::CharStr: return note::Miss;
         case NOp::StPoly: return n.flag & kFRun ? note::Other : note::Miss;
-        case NOp::CallC: return note::Shape | note::Miss;
+        case NOp::CallC: case NOp::Join: case NOp::Append: return note::Shape | note::Miss;
         case NOp::PutElem: return n.aux & 2 ? note::Shape | note::Miss : note::Shape;
         case NOp::LdPoly: return n.flag & kFMega ? note::Shape | note::Miss : note::Shape;
         case NOp::LdElemAny: return note::Miss | note::Overflow;
@@ -1660,6 +1661,20 @@ struct GraphEmit
             movX(d, kT3);
             break;
         }
+        case NOp::Join: case NOp::Append: joinTexts(v); break;
+        case NOp::Unshare: {
+            const int s = gpr(n.in[0], kT0);
+            ld(At::LdrB, kT3, s, kStrBits);
+            std::uint32_t f = 0;
+            A64::rawLogical(~std::uint32_t(StringCell::kSole), false, &f);
+            Label shared;
+            a.raw(0x12000000u | f | unsigned(kT3) << 5 | unsigned(kT2));
+            cmpW(kT3, kT2);
+            cond(EQ, shared);
+            ld(At::StrB, kT2, s, kStrBits);
+            a.bind(shared);
+            return;
+        }
         case NOp::LdUpBox:
             ld(At::LdrX, kT3, kFr, kFrameFn);
             ld(At::LdrX, outG(v), kT3, kFnUpvals + std::int32_t(8 * n.imm));
@@ -2243,6 +2258,21 @@ struct GraphEmit
                 a.rawBranch(no);
                 return;
             }
+            if (loose) {
+                // Two strings of different lengths, or both in the table of names: they differ.
+                Label call;
+                rrr(0xAA000000u, kT3, x, y);
+                tstX(kT3, kNotCell);
+                cond(NE, call);
+                ld(At::LdrB, kT3, x, kGcKind);
+                ld(At::LdrB, kT2, y, kGcKind);
+                cmpWI(kT3, int(detail::CellKind::String));
+                cond(NE, call);
+                cmpWI(kT2, int(detail::CellKind::String));
+                cond(NE, call);
+                textsDiffer(x, y, no);
+                a.bind(call);
+            }
             // Two cells, neither an object: their contents. (Any two primitives, for `==`.)
             if (!loose) {
                 rrr(0xAA000000u, kT3, x, y);
@@ -2269,14 +2299,7 @@ struct GraphEmit
                 ld(At::LdrB, kT3, y, kGcKind);
                 cmpWI(kT3, int(detail::CellKind::String));
                 cond(NE, no);
-                ld(At::LdrW, kT3, x, kStrLength);
-                ld(At::LdrW, kT2, y, kStrLength);
-                cmpW(kT3, kT2);
-                cond(NE, no);
-                ld(At::LdrB, kT3, x, kStrInterned);
-                ld(At::LdrB, kT2, y, kStrInterned);
-                rrr(0x6A000000u, kZ, kT3, kT2);
-                cond(NE, no);
+                textsDiffer(x, y, no);
                 a.bind(call);
             }
             const graph::List<int> r = kept(live & ~(ol >= 0 ? 1ull << ol : 0));
@@ -2298,6 +2321,19 @@ struct GraphEmit
             a.rawBranch(yes);
         });
         return kAlways;
+    }
+    /// On to `no` for two strings of different lengths, or both in the table of names.
+    void textsDiffer(int x, int y, Label& no)
+    {
+        using namespace graph;
+        ld(At::LdrW, kT3, x, kStrLength);
+        ld(At::LdrW, kT2, y, kStrLength);
+        cmpW(kT3, kT2);
+        cond(NE, no);
+        ld(At::LdrB, kT3, x, kStrInterned);
+        ld(At::LdrB, kT2, y, kStrInterned);
+        rrr(0x6A000000u, kZ, kT3, kT2);
+        cond(NE, no);
     }
     /// `x == y` of two that differ in their bits, not two numbers. Undefined and null, and two
     /// objects, are done here; an object and another primitive leaves; two primitives go on.
@@ -3291,6 +3327,37 @@ struct GraphEmit
         movX(kT3, 8);
         restore(r, room);
     }
+    /// `Join`, `Append` of two values that are no objects: of strings the routine all code shares, and the runtime for what it leaves.
+    void joinTexts(Id v)
+    {
+        const Node& n = nd(v);
+        const bool append = n.op == NOp::Append;
+        const graph::List<int> r = kept(keptFor(v));
+        const int d = outG(v);
+        Label& leave = out(v);
+        Label& slow = labels.emplace_back();
+        Label& end = labels.emplace_back();
+        movX(kT0, gpr(n.in[0], kT0));
+        movX(kT1, gpr(n.in[1], kT1));
+        for (int k = 0; k < 2; ++k)
+            if (const std::uint16_t t = nd(n.in[k]).type; !(t && !(t & ~graph::ty::Str)))
+                checkType(k ? kT1 : kT0, graph::ty::Str, false, slow);
+        tableCall(append ? textStubs(B.vm_).append : textStubs(B.vm_).join, slow);
+        movX(d, kT3);
+        a.bind(end);
+        later.push_back([this, r, append, d, &leave, &slow, &end] {
+            a.bind(slow);
+            const std::int32_t room = save(r);
+            movX(0, kVm);
+            movX(1, kT0);
+            movX(2, kT1);
+            cCall(append ? reinterpret_cast<std::uint64_t>(&graphAppend) : reinterpret_cast<std::uint64_t>(&graphJoin));
+            cAnswer(r, room);
+            a.rawZero(false, true, kT3, leave);
+            movX(d, kT3);
+            a.rawBranch(end);
+        });
+    }
     void callC(Id v)
     {
         using namespace graph;
@@ -3938,8 +4005,19 @@ struct GraphEmit
             a.rawZero(false, false, kT3, look);
             a.bind(have);
             const graph::List<int> r = kept(A.across[place_]);
-            later.push_back([this, r, &look, &have, &rest] {
+            later.push_back([this, r, lengths = s.lengths, &look, &have, &rest] {
                 a.bind(look);
+                if (lengths) {
+                    ld(At::LdrW, kT3, kT1, kStrLength);
+                    cmpWI(kT3, 63);
+                    cond(HI, rest);
+                    a.rawImm(kT2, lengths);
+                    rrr(0x9AC02400u, kT2, kT2, kT3);  // lsr
+                    std::uint32_t f = 0;
+                    A64::rawLogical(1, false, &f);
+                    a.raw(0x72000000u | f | unsigned(kT2) << 5 | kZ);
+                    cond(EQ, rest);
+                }
                 const std::int32_t room = save(r);
                 movX(0, kT1);
                 movX(1, kVm);
@@ -4621,12 +4699,13 @@ void GraphEmit::look(VM& vm, GraphJob& job)
             B.hold(r->cell);
             s.holes.push_back({i, r->shape, r->cell});
         }
-    bool names = false, texts = false, tables = false;
+    bool names = false, texts = false, tables = false, joins = false;
     for (const auto& p : job.pieces) {
         for (const Node& n : p->lower->G.nodes) {
             switch (n.op) {
             case NOp::TypeOf: names = true; break;
             case NOp::CharStr: texts = true; break;
+            case NOp::Join: case NOp::Append: joins = true; break;
             case NOp::LdPoly: case NOp::StPoly: tables = true; break;
             case NOp::ArrCall: s.sites.push_back({n.bc, vm.holeRecAt(code, n.bc), 0, 0, 0}); break;
             case NOp::NewArr: s.sites.push_back({n.bc, nullptr, vm.arraySiteOf(code, n.bc), 0, 0}); break;
@@ -4658,6 +4737,8 @@ void GraphEmit::look(VM& vm, GraphJob& job)
         B.ssaSmallStrings();
     if (tables)
         graphStubs();  // (they are code of their own, made at the first use)
+    if (joins)
+        textStubs(vm);
 }
 
 /// The machine code of a compile whose graphs are ready, but for the pieces in `last` and what is behind them.

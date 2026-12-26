@@ -676,8 +676,9 @@ collector does not see counts, with `hold` and `unhold` (`script::Value` does it
 
 ### Allocating a cell
 
-`Baseline::allocCellHere(bytes, header, slow, shapeInR8)` is the only place in compiled code that knows how a cell is made. C++
-code uses `VM::allocCell`. Compiled code does this:
+`Baseline::allocCellHere(bytes, header, slow, shapeInR8)` is the only place in compiled code that knows how a cell of the vm core
+is made. The routines that join strings (text_stubs.inc) make string cells in the same way, with the words that
+`ContextImpl::newTraced` writes. C++ code uses `VM::allocCell`. Compiled code does this:
 
 1. Load `bump` of the `TraceHeap::Room` for the size (`TraceHeap::room(Space::Cells, bytes)`). Its address is a constant for
    as long as the context lives.

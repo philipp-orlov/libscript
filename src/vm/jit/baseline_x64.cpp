@@ -11799,6 +11799,7 @@ void Baseline::ret(std::uint32_t i, const Ins& in, bool numberInRax, const std::
 #include "site_stubs.inc"
 #include "lir_build.inc"
 #if defined(__aarch64__)
+#include "text_stubs.inc"
 #include "graph_lower.inc"
 #include "graph_emit.inc"
 #endif

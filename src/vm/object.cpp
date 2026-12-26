@@ -718,25 +718,22 @@ void patchEpochSites(Tier2Code* t) noexcept
 
 void VM::noteMoved(const void* what) noexcept
 {
-    if (!moved.compiles || moved.all)
+    if (!moved.compiles)
         return;
     try {
-        if (what)
-            moved.what.push_back(what);
-        else
-            moved.all = true;
+        moved.what.push_back(what);
     } catch (...) {
-        moved.all = true;
+        moved.full = true;
     }
 }
 
-bool VM::compileEnds(const Vec<const void*>& rests) noexcept
+bool VM::compileEnds(const Vec<const void*>& rests, std::size_t since) noexcept
 {
-    const bool holds = !moved.all && std::none_of(moved.what.begin(), moved.what.end(), [&](const void* m) {
-        return std::binary_search(rests.begin(), rests.end(), m, std::less<const void*>());
+    const bool holds = !moved.full && std::none_of(moved.what.begin() + std::ptrdiff_t(since), moved.what.end(), [&](const void* m) {
+        return !m || std::binary_search(rests.begin(), rests.end(), m, std::less<const void*>());
     });
     if (--moved.compiles == 0) {
-        moved.all = false;
+        moved.full = false;
         moved.what.clear();
     }
     return holds;

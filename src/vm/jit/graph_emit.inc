@@ -3327,6 +3327,7 @@ struct GraphJob
     std::vector<std::unique_ptr<Piece>> pieces;
     const char* why = nullptr;
     bool begun = false;
+    std::size_t since = 0;  ///< `VM::compileBegins`
     bool single = false;  ///< `CodeBlock::singleAssumed` as the graphs were made
     std::atomic<bool> done{false};
 
@@ -3342,11 +3343,11 @@ struct GraphJob
     {
         rests.assign(vm.compileRests->begin(), vm.compileRests->end());
         std::sort(rests.begin(), rests.end(), std::less<const void*>());
-        vm.compileBegins();
+        since = vm.compileBegins();
         begun = true;
     }
     /// False when something that they rest on has moved.
-    bool ends(VM& vm) noexcept { return !std::exchange(begun, false) || vm.compileEnds(rests); }
+    bool ends(VM& vm) noexcept { return !std::exchange(begun, false) || vm.compileEnds(rests, since); }
     /// Lets go of what the graphs hold. (`vm` null: the heap is gone already.)
     void drop(VM* vm)
     {

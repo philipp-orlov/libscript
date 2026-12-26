@@ -1256,20 +1256,20 @@ bool installTier2(VM* vm, CodeBlock* code, const WaitingFrame& frame, bool* late
 #endif
     Vec<const void*> rests;
     rests.push_back(code);  // (it has one function, or none of its variables is a constant)
-    vm->compileBegins();
+    const std::size_t since = vm->compileBegins();
     vm->compileRests = &rests;
     Tier2Code* t = nullptr;
     try {
         t = compileOptimizedCode(*vm, code, frame);
     } catch (...) {
         vm->compileRests = nullptr;
-        vm->compileEnds(rests);
+        vm->compileEnds(rests, since);
         throw;
     }
     vm->compileRests = nullptr;
     std::sort(rests.begin(), rests.end(), std::less<const void*>());
     rests.erase(std::unique(rests.begin(), rests.end()), rests.end());
-    const bool holds = vm->compileEnds(rests);
+    const bool holds = vm->compileEnds(rests, since);
     *later = t == kCompileLater;
     if (!t || *later)
         return false;

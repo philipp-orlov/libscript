@@ -347,11 +347,6 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitSuspend(VM* vm, std::uint32_t
     }
 }
 
-extern "C" SCRIPT_JIT_ABI void* scriptVmJitGenEnter(VM* vm, std::uint32_t index) noexcept
-{
-    return jitGenEnter(*vm, index);
-}
-
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitGenLeave(VM* vm, std::uint32_t index, std::uint64_t bits)
 {
     try {
@@ -1202,6 +1197,15 @@ bool installTier2(VM* vm, CodeBlock* code, const WaitingFrame& frame)
     return true;
 }
 
+/// Where the block is named that the calls like the one of frame `fr`, which runs `code`, run: in its function, or for a generator's
+/// step in the generator's plan.
+CodeBlock** codeOwner(Frame* fr, CodeBlock* code) noexcept
+{
+    if (code->gen && code->gen->of)
+        return &code->gen->of->gen->step;
+    return fr->fn ? &fr->fn->code : nullptr;
+}
+
 /// `scriptVmJitTier2` at loop head `header` of `code`, which frame `fr` runs while its function runs `code`'s copy
 /// (`mergedCopy`): the frame made the copy's (its registers past `code`'s undefined, as they are past a frame's own), the
 /// copy's optimized code made if it is not there; the way into it at that loop head, or null to stay.
@@ -1211,16 +1215,17 @@ void* enterCopiedLoop(VM* vm, Frame* fr, CodeBlock* code, std::uint32_t header)
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     if (std::getenv("T2COPY"))
         std::fprintf(stderr, "copy loop %u: copy %d tier1 %d fn %d heads %zu\n", header, d != nullptr, d && d->tier1 != nullptr,
-                     d && fr->fn && fr->fn->code == d, d ? d->suspendAt.size() / 2 : 0);
+                     d && fr->fn && fr->fn->code == d, d ? d->loopHeads.size() / 2 : 0);
 #endif
     // (Handlers are found by the frame's code and pc: the copy has each of the block's, moved as its code was.)
-    if (!d || !d->tier1 || fr->construct || !fr->fn || fr->fn->code != d || d->handlers.size() < code->handlers.size() ||
-        d->nregs < code->nregs || (code->flags & CodeBlock::kGenerator))
+    CodeBlock** const owner = codeOwner(fr, code);
+    if (!d || !d->tier1 || fr->construct || !owner || *owner != d || d->handlers.size() < code->handlers.size() ||
+        d->nregs < code->nregs || !generatorTakes(*vm, fr, d))
         return nullptr;
     std::uint32_t at = ~0u;
-    for (std::size_t k = 0; k + 1 < d->suspendAt.size(); k += 2)
-        if (d->suspendAt[k] == header)
-            at = d->suspendAt[k + 1];
+    for (std::size_t k = 0; k + 1 < d->loopHeads.size(); k += 2)
+        if (d->loopHeads[k] == header)
+            at = d->loopHeads[k + 1];
     if (at == ~0u || fr->R + d->nregs + 16 > vm->stackEnd)
         return nullptr;
     if (!d->tier2 || d->tier2->retired) {
@@ -1267,6 +1272,8 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
         // code is entered at its loops only, so that the function's entry keeps counting and each of those functions
         // comes here.
         CodeBlock* const copy = code->mergedCopy;
+        // (A generator's step has its place in the generator's plan, which `mergeInline` gave the copy already.)
+        CodeBlock** const owner = codeOwner(fr, code);
         const bool copied = copy && copy->tier1;
         if (copied) {
             bool taken = false;
@@ -1302,17 +1309,21 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
         // A function turning hot for the first time takes in the code of the functions its calls reached; its function runs
         // the new block from its next call on. Entered hot, this call finishes in the baseline code it is in; a loop that
         // turned hot is compiled below for this call as usual.
-        if (!active && vm->mergeInlining && !code->mergeTried && !code->tier2 && !fr->construct && fr->fn &&
-            fr->fn->code == code) {
-            if (CodeBlock* d = mergeInline(*vm, code, header)) {
+        if (!active && vm->mergeInlining && !code->mergeTried && !code->tier2 && !fr->construct && owner &&
+            *owner == code) {
+            const bool atStop = header != 0xFFFFFFFFu && (code->flags & CodeBlock::kGenerator) && header > 0 &&
+                                ssa::stops(code->code[header - 1].opcode());
+            if (CodeBlock* d = mergeInline(*vm, code, atStop ? 0xFFFFFFFFu : header)) {
                 compileTier1(*vm, d);
                 if (d->tier1) {
-                    if (code->only == fr->fn)
-                        code->only = nullptr;
-                    vm->functionMade(d, fr->fn);
+                    if (owner == &fr->fn->code) {
+                        if (code->only == fr->fn)
+                            code->only = nullptr;
+                        vm->functionMade(d, fr->fn);
+                    }
                     code->mergedInto = d->uid;
                     code->mergedCopy = d;
-                    fr->fn->code = d;  // the function's count of `code` is now `d`'s
+                    *owner = d;  // the function's count of `code` is now `d`'s
                     // A small one, with the profile of what was hot already, is optimized soon.
                     if (vm->tier2Threshold > 0 && d->code.size() <= 200)
                         d->tier2Counter = vm->tier2Threshold / 8 + 1;
@@ -2136,6 +2147,7 @@ constexpr std::int32_t kFnCode = std::int32_t(offsetof(JSFunction, code));
 constexpr std::int32_t kFnFlags = std::int32_t(offsetof(JSFunction, flags));
 constexpr std::int32_t kCbTier1 = std::int32_t(offsetof(CodeBlock, tier1));
 constexpr std::int32_t kCbAge = std::int32_t(offsetof(CodeBlock, codeAge));  // 0 on each call (`VM::dropColdCode`)
+constexpr std::int32_t kCbGen = std::int32_t(offsetof(CodeBlock, gen));
 constexpr std::int32_t kCbUid = std::int32_t(offsetof(CodeBlock, uid));
 constexpr std::int32_t kCbMergedFrom = std::int32_t(offsetof(CodeBlock, mergedFrom));
 constexpr std::int32_t kCbConstructor = std::int32_t(offsetof(CodeBlock, constructor));
@@ -2461,6 +2473,13 @@ const KindStubs& kindStubs()
         return st;
     }();
     return result;
+}
+
+/// Where a generator stops, in one word (`GenState::pcIndex` and the three fields after it): suspended, to go on at instruction
+/// `pc` with what it is sent in register `dst`.
+std::uint64_t genStopWord(std::uint32_t pc, std::uint32_t dst, bool delegating) noexcept
+{
+    return std::uint64_t(pc) | std::uint64_t(dst) << 32 | std::uint64_t(genLayout().suspended) << 48 | std::uint64_t(delegating) << 56;
 }
 
 /// A value of an inlined function (opt_inline.inc): a typed variable of the caller, a register of the caller's frame, a
@@ -4978,7 +4997,12 @@ private:
     /// R11 = the frame after the top one (R13): from the address, so that nothing waits on the top's last store.
     void topFrame() { a_.lea(R11, mem(R13, std::int32_t(sizeof(Frame)))); }
     void genStep(std::uint32_t i, const Ins& in, Label& other, Label& done);
-    void genEnterInLine(std::uint32_t i, const Ins& in, Label& viaRuntime, Label& enter);
+    void genOp(std::uint32_t i, const Ins& in);
+    void generatorTest(Reg gen, Reg next, JSValue uid, Label& no);
+    void noteMade(std::uint32_t i);
+    void noteCalled(std::uint32_t i);
+    void ssaGenOp(std::uint32_t i, const ssa::Bits& liveAfter);
+    static Mem genField(Reg obj, std::int32_t field);
     void yieldInLine(std::uint32_t i, const Ins& in);
     void call(std::uint32_t i, const Ins& in);
     void getGlobal(std::uint32_t i, const Ins& in);
@@ -6048,17 +6072,18 @@ void Baseline::emit(std::uint32_t i)
         a_.bind(done);
         return;
     }
-    case Op::DelegateCall:
-        if (def_) {
-            Label other, done;
-            genStep(i, in, other, done);
-            a_.bind(other);
-            helperOrStep(i, &helperThunk<jitDelegateCall>);
-            a_.bind(done);
-            return;
-        }
-        helperOrStep(i, &helperThunk<jitDelegateCall>);
+    case Op::GenAt: case Op::GenGet: case Op::GenPut: case Op::GenRun: case Op::GenStop: case Op::GenRaw: case Op::GenEnd: case Op::GenFn:
+        genOp(i, in);
         return;
+    case Op::GenStep: {
+        Label other, done;
+        genStep(i, in, other, done);
+        a_.bind(other);
+        helperOrStep(i, &helperThunk<jitGenStep>);
+        a_.bind(done);
+        return;
+    }
+    case Op::DelegateCall: helperOrStep(i, &helperThunk<jitDelegateCall>); return;
     case Op::DelegateCallAsync: helperOrStep(i, &helperThunk<jitDelegateCall>); return;
     case Op::DelegateDone: helperOrStep(i, &helperThunk<jitDelegateDone>); return;
     case Op::GetIteratorObj: helperOrStep(i, &helperThunk<jitGetIteratorObj>); return;
@@ -6253,7 +6278,7 @@ void Baseline::emit(std::uint32_t i)
         compare(i, in);
         return;
     case Op::Jmp: case Op::JTrue: case Op::JFalse: case Op::JNullish: case Op::JNotNullish: case Op::JUndefined:
-    case Op::JNotUndefined: case Op::JHole: case Op::JNotCallee: case Op::JNotCode: case Op::JNotArrayIter: case Op::JNotScriptFn: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter:
+    case Op::JNotUndefined: case Op::JHole: case Op::JNotCallee: case Op::JNotCode: case Op::JNotArrayIter: case Op::JNotScriptFn: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter: case Op::JNotGen:
     case Op::JLt: case Op::JLe: case Op::JGt: case Op::JGe: case Op::JNotLt: case Op::JNotLe: case Op::JNotGt:
     case Op::JNotGe: case Op::JStrictNe: case Op::JStrictEq: case Op::JEq: case Op::JNe:
     case Op::JLtI: case Op::JLeI: case Op::JGtI: case Op::JGeI: case Op::JNotLtI: case Op::JNotLeI: case Op::JNotGtI:
@@ -7494,6 +7519,17 @@ void Baseline::jumps(std::uint32_t i, const Ins& in)
         a_.jmp(yes);
         a_.bind(no);
         go(i, target);
+        a_.bind(yes);
+        return;
+    }
+    case Op::JNotGen: {
+        Label no, yes;
+        a_.mov(RSI, R(in.a));
+        a_.mov(RAX, R(in.a + 1u));
+        generatorTest(RSI, RAX, code_->consts[in.b], no);
+        a_.jmp(yes);
+        a_.bind(no);
+        go(i, i + 1 + std::uint32_t(std::int32_t(in.jump16())));
         a_.bind(yes);
         return;
     }
@@ -9063,30 +9099,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
                 code_->callTargets[code_->callTargetAt[i] - 1].uid[1] != 0)
                 note = false;
             if (note) {
-                if (code_->callProf.empty())
-                    code_->callProf.assign(code_->code.size(), 0);
-                if (code_->callTargetAt.empty()) {
-                    // One place for each call (made whole now: the code has their addresses).
-                    code_->callTargetAt.assign(code_->code.size(), 0);
-                    std::uint32_t calls = 0;
-                    for (std::uint32_t j = 0; j < n_; j += length(j))
-                        if (code_->code[j].opcode() == Op::Call)
-                            code_->callTargetAt[j] = ++calls;
-                    code_->callTargets.resize(calls);
-                }
-                a_.mov(RDI, mem(RCX, kCbUid));
-                a_.movImm(RSI, reinterpret_cast<std::uint64_t>(&code_->callProf[i]));
-                Label same;
-                a_.cmp(RDI, mem(RSI, 0));
-                a_.jcc(CE, same);
-                if (code_->callTargetAt[i]) {
-                    a_.movImm(RDX, reinterpret_cast<std::uint64_t>(&code_->callTargets[code_->callTargetAt[i] - 1]));
-                    a_.movImm(R9, reinterpret_cast<std::uint64_t>(stubs().noteCallee));
-                    a_.callReg(R9);
-                } else {
-                    a_.mov(mem(RSI, 0), RDI);
-                }
-                a_.bind(same);
+                noteCalled(i);
             }
             a_.mov(RDX, mem(RCX, kCbTier1));
             a_.test(RDX, RDX);
@@ -9818,20 +9831,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
         // What the call made goes to its profile (`profBit`), as the interpreter notes it: the optimized code takes a
         // result that has been numbers only for one, and a loop that runs here for long would else never say that a
         // result has turned from an int32 into a double.
-        Label isInt, other, noted;
-        a_.movImm(RDX, reinterpret_cast<std::uint64_t>(&code_->prof[i]));
-        a_.cmp(RAX, R14);
-        a_.jcc(CAE, isInt);
-        a_.test(RAX, R14);
-        a_.jcc(CE, other);
-        a_.orI8(mem(RDX, 0), 2);
-        a_.jmp(noted);
-        a_.bind(other);
-        a_.orI8(mem(RDX, 0), 8);
-        a_.jmp(noted);
-        a_.bind(isInt);
-        a_.orI8(mem(RDX, 0), 1);
-        a_.bind(noted);
+        noteMade(i);
     }
     write(in.a, RAX);
     a_.bind(afterCall);
@@ -9843,12 +9843,10 @@ void Baseline::call(std::uint32_t i, const Ins& in)
 /// value (`GenState::unboxed`) and not an inner result object. Anything else goes on to what follows.
 void Baseline::yieldInLine(std::uint32_t i, const Ins& in)
 {
-    if (!def_ || optimizing() || ssa_ || i + 1 >= code_->suspendAt.size())
+    if (!def_ || optimizing() || ssa_ || !code_->gen || code_->suspendMax > 24)
         return;
-    const std::uint16_t* live = code_->suspendRegs.data() + code_->suspendAt[i + 1];
-    const std::uint32_t n = *live++;
-    if (n > 24)
-        return;
+    const std::uint16_t* live = code_->gen->liveAt(i + 1);
+    const std::uint32_t n = code_->suspendMax;
     const GenLayout& L = genLayout();
     Label other;
     // The state, in rsi: after the generator's slots.
@@ -9874,7 +9872,10 @@ void Baseline::yieldInLine(std::uint32_t i, const Ins& in)
         // A kept register takes its count when it changes (`GenState::suspend`).
         Label same;
         const std::int32_t at = L.regs + std::int32_t(8 * k);
-        a_.mov(RAX, R(live[k]));
+        if (live[k] == GenPlan::kDead)
+            a_.movImm(RAX, kUndefined);
+        else
+            a_.mov(RAX, R(live[k]));
         a_.mov(RCX, mem(RSI, at));
         a_.cmp(RAX, RCX);
         a_.jcc(CE, same);
@@ -9884,81 +9885,245 @@ void Baseline::yieldInLine(std::uint32_t i, const Ins& in)
         state();
         a_.bind(same);
     }
-    a_.movImm(RCX, delegating);
-    a_.mov8(mem(RSI, L.delegating), RCX);
     a_.movImm(RCX, 0);
     a_.mov8(mem(RSI, L.raw), RCX);
     a_.mov8(mem(RSI, L.unboxed), RCX);
     a_.mov8(mem(R12, vmOffset(&vm_.suspendedOnAwait)), RCX);
-    a_.movImm(RCX, L.suspended);
-    a_.mov8(mem(RSI, L.state), RCX);
-    a_.movImm(RCX, in.a);
-    a_.mov16(mem(RSI, L.resumeDst), RCX);
-    a_.mov32(mem(RSI, L.pcIndex), std::int32_t(i + 1));
+    a_.movImm(RCX, genStopWord(i + 1, in.a, delegating));
+    a_.mov(mem(RSI, L.pcIndex), RCX);
     a_.movImm(RCX, reinterpret_cast<std::uint64_t>(code_));
     a_.mov(mem(RSI, L.resumeCode), RCX);
-    a_.movImm(RCX, reinterpret_cast<std::uint64_t>(&code_->code[i + 1]));
-    a_.mov(mem(RSI, L.resumePc), RCX);
-    a_.movImm(RCX, reinterpret_cast<std::uint64_t>(live));
-    a_.mov(mem(RSI, L.resumeLive), RCX);
     a_.mov(RAX, R(in.b));
     a_.mov(mem(R12, kVmFrameTop), R13);
     a_.jmp(exit_);
     a_.bind(other);
 }
 
-/// `IterNext` or `DelegateCall` along a generator with its own `next`: its compiled code is entered from here, as a
-/// call's is, and `done` reached with the result written. Another iterator goes to `other`, with nothing done.
+/// The block in rcx, which instruction `i` is about to run, to its profile (`callProf`, `callTargets`). Clobbers rsi, rdi, rdx, r9.
+void Baseline::noteCalled(std::uint32_t i)
+{
+    if (code_->callProf.empty())
+        code_->callProf.assign(code_->code.size(), 0);
+    if (code_->callTargetAt.empty()) {
+        // One place for each call (made whole now: the code has their addresses).
+        code_->callTargetAt.assign(code_->code.size(), 0);
+        std::uint32_t calls = 0;
+        for (std::uint32_t j = 0; j < n_; j += length(j))
+            if (const Op op = code_->code[j].opcode(); op == Op::Call || op == Op::IterNext || op == Op::GenStep)
+                code_->callTargetAt[j] = ++calls;
+        code_->callTargets.resize(calls);
+    }
+    a_.mov(RDI, mem(RCX, kCbUid));
+    a_.movImm(RSI, reinterpret_cast<std::uint64_t>(&code_->callProf[i]));
+    Label same;
+    a_.cmp(RDI, mem(RSI, 0));
+    a_.jcc(CE, same);
+    if (code_->callTargetAt[i]) {
+        a_.movImm(RDX, reinterpret_cast<std::uint64_t>(&code_->callTargets[code_->callTargetAt[i] - 1]));
+        a_.movImm(R9, reinterpret_cast<std::uint64_t>(stubs().noteCallee));
+        a_.callReg(R9);
+    } else {
+        a_.mov(mem(RSI, 0), RDI);
+    }
+    a_.bind(same);
+}
+
+/// What instruction `i` made, in rax, to its profile (`profBit`). Clobbers rdx.
+void Baseline::noteMade(std::uint32_t i)
+{
+    Label isInt, other, noted;
+    a_.movImm(RDX, reinterpret_cast<std::uint64_t>(&code_->prof[i]));
+    a_.cmp(RAX, R14);
+    a_.jcc(CAE, isInt);
+    a_.test(RAX, R14);
+    a_.jcc(CE, other);
+    a_.orI8(mem(RDX, 0), 2);
+    a_.jmp(noted);
+    a_.bind(other);
+    a_.orI8(mem(RDX, 0), 8);
+    a_.jmp(noted);
+    a_.bind(isInt);
+    a_.orI8(mem(RDX, 0), 1);
+    a_.bind(noted);
+}
+
+/// The state of the generator in `obj`, of a step's block (whose generators all have it in their cells), at `field`.
+Mem Baseline::genField(Reg obj, std::int32_t field)
+{
+    return mem(obj, std::int32_t(JSObject::kHeaderBytes) + field);
+}
+
+/// The test of `JNotGen`: `gen` and `next` hold its two registers. Clobbers rax, rcx, rdx.
+void Baseline::generatorTest(Reg gen, Reg next, JSValue uid, Label& no)
+{
+    const GenLayout& L = genLayout();
+    a_.movImm(RCX, vm_.origGeneratorNext.bits);
+    a_.cmp(next, RCX);
+    a_.jcc(CNE, no);
+    a_.test(gen, R15);
+    a_.jcc(CNE, no);
+    a_.cmpI8(mem(gen, kHdrCls), std::uint8_t(ObjClass::Generator));
+    a_.jcc(CNE, no);
+    a_.testI8(mem(gen, kHdrFlags), cellflags::kHasRare);
+    a_.jcc(CNE, no);
+    a_.cmpI8(genField(gen, L.state), L.suspended);  // (or not started)
+    a_.jcc(CA, no);
+    a_.mov(RDX, genField(gen, L.resumeCode));
+    a_.movImm(RCX, std::uint64_t(uid.asInt32()));
+    a_.cmp(RCX, mem(RDX, kCbUid));
+    a_.jcc(CNE, no);
+}
+
+/// `GenAt` to `GenFn`, of a deferred frame.
+void Baseline::genOp(std::uint32_t i, const Ins& in)
+{
+    const GenLayout& L = genLayout();
+    switch (in.opcode()) {
+    case Op::GenAt:
+        a_.mov(RSI, R(in.b));
+        a_.mov32(RAX, genField(RSI, L.pcIndex));
+        a_.or_(RAX, R14);
+        write(in.a, RAX);
+        return;
+    case Op::GenGet:
+        a_.mov(RSI, R(in.b));
+        a_.mov(RAX, genField(RSI, L.regs + std::int32_t(8 * in.c)));
+        if (!ssa_ && i < code_->prof.size())
+            noteMade(i);
+        write(in.a, RAX);
+        return;
+    case Op::GenFn:
+        a_.mov(RSI, R(in.b));
+        a_.mov(RAX, genField(RSI, L.callee));
+        write(in.a, RAX);
+        return;
+    case Op::GenPut: {
+        Label same;
+        a_.mov(RSI, R(in.a));
+        a_.mov(RAX, R(in.c));
+        a_.mov(RCX, genField(RSI, L.regs + std::int32_t(8 * in.b)));
+        a_.cmp(RAX, RCX);
+        a_.jcc(CE, same);
+        a_.mov(genField(RSI, L.regs + std::int32_t(8 * in.b)), RAX);
+        retain(RAX);
+        release(RCX);
+        a_.bind(same);
+        return;
+    }
+    case Op::GenRun:
+        a_.mov(RSI, R(in.a));
+        a_.movImm(RCX, L.running);
+        a_.mov8(genField(RSI, L.state), RCX);
+        return;
+    case Op::GenStop:
+        a_.mov(RSI, R(in.a));
+        a_.movImm(RCX, genStopWord(in.b, in.c & 0x7FFF, (in.c & 0x8000) != 0));
+        a_.mov(genField(RSI, L.pcIndex), RCX);
+        return;
+    default:
+        helperOp(i, &helperThunk<jitGenOp>);
+        return;
+    }
+}
+
+/// `IterNext` or `GenStep` along a generator with its own `next`: its step (`GenPlan::step`) is called from here, and `done`
+/// reached with the result written. Another iterator, and a generator that has no compiled step, go to `other`, with nothing
+/// done.
 void Baseline::genStep(std::uint32_t i, const Ins& in, Label& other, Label& done)
 {
+    const GenLayout& L = genLayout();
+    const bool delegate = in.opcode() == Op::GenStep;
+    Label no, leave;
+    savePool(i);
+    a_.mov(RSI, R(in.b));
     a_.movImm(RAX, vm_.origGeneratorNext.bits);
     a_.cmp(RAX, R(in.b + 1u));
-    a_.jcc(CNE, other);
-    savePool(i);
-    Label notGen, viaRuntime, enter, leaveViaRuntime;
-    const bool delegate = in.opcode() == Op::DelegateCall;
-    genEnterInLine(i, in, viaRuntime, enter);
-    a_.bind(viaRuntime);
-    a_.mov(RDI, R12);
-    a_.movImm(RSI, i);
-    a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmJitGenEnter));
-    a_.callC(RAX);
-    a_.test(RAX, RAX);
-    a_.jcc(CE, notGen);
-    a_.mov(RDX, RAX);
+    a_.jcc(CNE, no);
+    a_.test(RSI, R15);
+    a_.jcc(CNE, no);
+    a_.cmpI8(mem(RSI, kHdrCls), std::uint8_t(ObjClass::Generator));
+    a_.jcc(CNE, no);
+    a_.testI8(mem(RSI, kHdrFlags), cellflags::kHasRare);
+    a_.jcc(CNE, no);
+    a_.cmpI8(genField(RSI, L.state), L.suspended);  // (or not started)
+    a_.jcc(CA, no);
+    // rcx its step, r8 the step's compiled code. (A plan is there from the generator's making on.)
+    a_.mov(RCX, genField(RSI, L.resumeCode));
+    a_.mov(RCX, mem(RCX, kCbGen));
+    a_.mov(RCX, mem(RCX, std::int32_t(offsetof(GenPlan, step))));
+    a_.test(RCX, RCX);
+    a_.jcc(CE, no);
+    a_.mov(R8, mem(RCX, kCbTier1));
+    a_.test(R8, R8);
+    a_.jcc(CE, no);
+    // r9 its registers, above this frame's; filled already, and one past them (`VM::fillStack`).
+    a_.lea(R9, R(code_->nregs));
+    a_.mov32(R10, mem(RCX, kCbNregs));
+    a_.lea(R10, mem(R9, R10, 8, 8));
+    a_.alu(7, R10, mem(R12, kVmStackInit));
+    a_.jcc(CA, no);
     topFrame();
-    a_.mov(RSI, R11);
-    a_.mov(RDI, mem(R11, kFrameR));
-    a_.bind(enter);
-    a_.movImm(RAX, reinterpret_cast<std::uint64_t>(stubs().osrEnter));
-    a_.callReg(RAX);
-    {
-        // Back with what it yielded, from its own state (not one of a `yield*`'s inner results): written here.
-        const GenLayout& L = genLayout();
-        a_.test(RAX, RAX);
-        a_.jcc(CE, leaveViaRuntime);
-        a_.mov(RSI, R(in.b));
-        a_.testI8(mem(RSI, kHdrFlags), cellflags::kHasRare);
-        a_.jcc(CNE, leaveViaRuntime);
-        a_.movzx8(RCX, mem(RSI, kHdrAux));
-        a_.lea(RDX, mem(RSI, RCX, 8, std::int32_t(JSObject::kHeaderBytes)));
-        a_.cmpI8(mem(RDX, L.state), L.suspended);
-        a_.jcc(CNE, leaveViaRuntime);
-        a_.cmpI8(mem(RDX, L.raw), 0);
-        a_.jcc(CNE, leaveViaRuntime);
-        if (delegate) {
-            // As `delegateCall`: a value with no result object around it, which this generator's `yield*` then yields.
-            a_.mov(RSI, mem(R13, kFrameGen));
-            a_.movzx8(RCX, mem(RSI, kHdrAux));
-            a_.lea(RDX, mem(RSI, RCX, 8, std::int32_t(JSObject::kHeaderBytes)));
-            a_.movImm(RCX, 1);
-            a_.mov8(mem(RDX, L.unboxed), RCX);
-        }
-        write(in.a, RAX);
-        restorePool(i);
-        a_.jmp(done);
+    a_.alu(7, R11, mem(R12, kVmFrameLimit));
+    a_.jcc(CAE, no);
+    a_.cmpI32(mem(R12, kVmTicks), 1);
+    a_.jcc(CBE, no);
+    a_.alu(7, RSP, mem(R12, kVmStackFloor));
+    a_.jcc(CB, no);
+    a_.mov(RAX, genField(RSI, L.callee));
+    a_.mov32(RDI, mem(RAX, kFnFlags));
+    a_.aluI32(4, RDI, std::int32_t(JSFunction::kRealmMask));
+    a_.aluI32(7, RDI, std::int32_t(vm_.realmBits));
+    a_.jcc(CNE, no);
+    // Taken: from here on nothing goes back.
+    a_.dec32(mem(R12, kVmTicks));
+    if (!delegate && !optimizing() && i < code_->prof.size()) {
+        a_.movImm(RDI, reinterpret_cast<std::uint64_t>(&code_->prof[i]));
+        a_.orI8(mem(RDI, 0), opt::kProfFailed);  // (as `jitIterNext` notes it)
     }
-    a_.bind(leaveViaRuntime);
+    if (!optimizing())
+        noteCalled(i);
+    a_.mov(RSI, R(in.b));
+    a_.lea(R9, R(code_->nregs));
+    a_.movImm(RDI, reinterpret_cast<std::uint64_t>(&code_->code[i + 1]));
+    a_.mov(mem(R13, kFramePc), RDI);
+    // The generator, and what it is sent.
+    a_.mov(mem(R9, 0), RSI);
+    if (delegate)
+        a_.mov(RDX, R(in.c));
+    else
+        a_.movImm(RDX, kUndefined);
+    a_.mov(mem(R9, 8), RDX);
+    a_.lea(RDI, mem(R11, std::int32_t(sizeof(Frame))));
+    a_.mov(mem(R12, kVmFrameTop), RDI);
+    a_.mov(mem(R11, kFrameCode), RCX);
+    a_.mov(mem(R11, kFrameFn), RAX);
+    a_.mov(mem(R11, kFrameR), R9);
+    a_.mov(mem(R11, kFrameRetDst), 0);
+    a_.mov(mem(R11, kFrameEntry - 1), std::int32_t(0x100));
+    a_.mov(mem(R11, kFrameNewTarget), std::int32_t(kUndefined));
+    a_.mov(mem(R11, kFrameGen), std::int32_t(kUndefined));
+    a_.movImm(RDX, 0);
+    a_.mov8(mem(RCX, kCbAge), RDX);
+    a_.mov(RAX, mem(R8, kTierEntry));
+    a_.mov(RSI, R11);
+    a_.mov(RDI, R9);
+    a_.callReg(RAX);
+    // Back with a value and suspended, nothing else to look at: written here.
+    a_.test(RAX, RAX);
+    a_.jcc(CE, leave);
+    a_.mov(RSI, R(in.b));
+    a_.cmpI8(genField(RSI, L.state), L.suspended);
+    a_.jcc(CNE, leave);
+    a_.cmpI8(genField(RSI, L.raw), 0);
+    a_.jcc(CNE, leave);
+    write(in.a, RAX);
+    if (delegate) {
+        a_.movImm(RAX, JSValue::int32(0).bits);
+        write(in.c + 1u, RAX);
+    }
+    restorePool(i);
+    a_.jmp(done);
+    a_.bind(leave);
     a_.mov(RDX, RAX);
     a_.mov(RDI, R12);
     a_.movImm(RSI, i);
@@ -9968,137 +10133,9 @@ void Baseline::genStep(std::uint32_t i, const Ins& in, Label& other, Label& done
     a_.jcc(CE, exception(i));
     restorePool(i);
     a_.jmp(done);
-    a_.bind(notGen);
+    a_.bind(no);
     restorePool(i);
     a_.jmp(other);
-}
-
-/// What `jitGenEnter` does, here, for a generator suspended at a `yield` or a `yield*` whose state is in its cell and
-/// whose code is compiled, with room on the stack and for a frame: its frame pushed with its kept registers, and `enter`
-/// reached with rsi the frame, rdi its registers, rdx where its code goes on. Anything else goes to `viaRuntime`.
-void Baseline::genEnterInLine(std::uint32_t i, const Ins& in, Label& viaRuntime, Label& enter)
-{
-    const GenLayout& L = genLayout();
-    const bool delegate = in.opcode() == Op::DelegateCall;
-    if (delegate) {
-        // A `yield*` of a generator with its state in its cell, resumed with a `next`.
-        a_.mov(RSI, mem(R13, kFrameGen));
-        a_.test(RSI, R15);
-        a_.jcc(CNE, viaRuntime);
-        a_.testI8(mem(RSI, kHdrFlags), cellflags::kHasRare);
-        a_.jcc(CNE, viaRuntime);
-        a_.mov(RSI, R(in.c + 1u));
-        a_.movImm(RAX, JSValue::int32(0).bits);
-        a_.cmp(RSI, RAX);
-        a_.jcc(CNE, viaRuntime);
-    }
-    a_.mov(RSI, R(in.b));
-    a_.test(RSI, R15);
-    a_.jcc(CNE, viaRuntime);
-    a_.cmpI8(mem(RSI, kHdrCls), std::uint8_t(ObjClass::Generator));
-    a_.jcc(CNE, viaRuntime);
-    a_.testI8(mem(RSI, kHdrFlags), cellflags::kHasRare);
-    a_.jcc(CNE, viaRuntime);
-    // rdx: the state, after the generator's slots.
-    a_.movzx8(RCX, mem(RSI, kHdrAux));
-    a_.lea(RDX, mem(RSI, RCX, 8, std::int32_t(JSObject::kHeaderBytes)));
-    // Suspended, or not started (whose first registers are kept as at a suspension).
-    Label started;
-    a_.cmpI8(mem(RDX, L.state), L.suspended);
-    a_.jcc(CE, started);
-    a_.cmpI8(mem(RDX, L.state), L.start);
-    a_.jcc(CNE, viaRuntime);
-    a_.bind(started);
-    // rcx its code, r8 the code's compiled code; the place it stopped must be in that code.
-    a_.mov(RAX, mem(RDX, L.callee));
-    a_.mov(RCX, mem(RAX, kFnCode));
-    a_.cmp(RCX, mem(RDX, L.resumeCode));
-    a_.jcc(CNE, viaRuntime);
-    a_.mov(R8, mem(RCX, kCbTier1));
-    a_.test(R8, R8);
-    a_.jcc(CE, viaRuntime);
-    // r9 its registers, above this frame's; filled already, and one past them (`VM::fillStack`).
-    a_.lea(R9, R(code_->nregs));
-    a_.mov32(R10, mem(RCX, kCbNregs));
-    a_.lea(R10, mem(R9, R10, 8, 8));
-    a_.alu(7, R10, mem(R12, kVmStackInit));
-    a_.jcc(CA, viaRuntime);
-    topFrame();
-    a_.alu(7, R11, mem(R12, kVmFrameLimit));
-    a_.jcc(CAE, viaRuntime);
-    a_.cmpI32(mem(R12, kVmTicks), 1);
-    a_.jcc(CBE, viaRuntime);
-    a_.alu(7, RSP, mem(R12, kVmStackFloor));
-    a_.jcc(CB, viaRuntime);
-    // Taken: from here on nothing goes back.
-    a_.dec32(mem(R12, kVmTicks));
-    if (!delegate && i < code_->prof.size()) {
-        a_.movImm(RDI, reinterpret_cast<std::uint64_t>(&code_->prof[i]));
-        a_.orI8(mem(RDI, 0), opt::kProfFailed);  // (as `jitIterNext` notes it)
-    }
-    a_.movImm(RDI, reinterpret_cast<std::uint64_t>(&code_->code[i + 1]));
-    a_.mov(mem(R13, kFramePc), RDI);
-    {
-        // The kept registers to where they live: r10 the list of them, rsi the values, r11 how many.
-        Label loop, copied;
-        a_.mov(R10, mem(RDX, L.resumeLive));
-        a_.lea(RSI, mem(RDX, L.regs));
-        a_.mov32(R11, mem(RDX, L.count));
-        a_.test32(R11, R11);
-        a_.jcc(CE, copied);
-        a_.bind(loop);
-        a_.movzx16(RDI, mem(R10, 0));
-        a_.mov(RAX, mem(RSI, 0));
-        a_.mov(mem(R9, RDI, 8, 0), RAX);
-        a_.aluI(0, R10, 2);
-        a_.aluI(0, RSI, 8);
-        a_.aluI32(5, R11, 1);
-        a_.jcc(CNE, loop);
-        a_.bind(copied);
-    }
-    {
-        // What `next` sent, to a suspended one: undefined, or what this generator was resumed with.
-        Label notSent;
-        a_.cmpI8(mem(RDX, L.state), L.suspended);
-        a_.jcc(CNE, notSent);
-        a_.movzx16(RDI, mem(RDX, L.resumeDst));
-        if (delegate)
-            a_.mov(RAX, R(in.c));
-        else
-            a_.movImm(RAX, kUndefined);
-        a_.mov(mem(R9, RDI, 8, 0), RAX);
-        // At a `yield*`: a `next` for the inner iterator.
-        a_.cmpI8(mem(RDX, L.delegating), 0);
-        a_.jcc(CE, notSent);
-        a_.movImm(RAX, JSValue::int32(0).bits);
-        a_.mov(mem(R9, RDI, 8, 8), RAX);
-        a_.bind(notSent);
-    }
-    a_.movImm(RAX, L.running);
-    a_.mov8(mem(RDX, L.state), RAX);
-    // The frame, as the interpreter's is (`jitGenEnter`).
-    topFrame();
-    a_.lea(RDI, mem(R11, std::int32_t(sizeof(Frame))));
-    a_.mov(mem(R12, kVmFrameTop), RDI);
-    a_.mov(mem(R11, kFrameCode), RCX);
-    a_.mov(RAX, mem(RDX, L.callee));
-    a_.mov(mem(R11, kFrameFn), RAX);
-    a_.mov(RAX, mem(RDX, L.resumePc));
-    a_.mov(mem(R11, kFramePc), RAX);
-    a_.mov(mem(R11, kFrameR), R9);
-    a_.mov(mem(R11, kFrameRetDst), 0);
-    a_.mov(mem(R11, kFrameEntry - 1), std::int32_t(0x100));
-    a_.mov(mem(R11, kFrameNewTarget), std::int32_t(kUndefined));
-    a_.mov(RAX, R(in.b));
-    a_.mov(mem(R11, kFrameGen), RAX);
-    // Where its code goes on: rx + startAt[pcIndex].
-    a_.mov32(RDI, mem(RDX, L.pcIndex));
-    a_.mov(RAX, mem(R8, std::int32_t(offsetof(Tier1Code, startAt))));
-    a_.mov32(RDX, mem(RAX, RDI, 4, 0));
-    a_.alu(0, RDX, mem(R8, std::int32_t(offsetof(Tier1Code, rx))));
-    a_.mov(RSI, R11);
-    a_.mov(RDI, R9);
-    a_.jmp(enter);
 }
 
 /// `ret` of a deferred frame: the result goes back as the frame holds it, without a count (`enterTier1` takes one for C++),
@@ -10544,7 +10581,7 @@ void VM::dropColdCode() noexcept
 // Kept outside the compiler: a build with no compiled code still lets go of the shape ids its caches hold.
 /// Everything that holds a shape id lets go of it (`recycleShapeIds`). Compiled code compares and stores ids as
 /// immediates, so all of it goes, generators' too (a suspended one resumes at the address its block's code has for its
-/// bytecode index when it resumes: `jitGenEnter`, `enterTier1`); the caches of the blocks are cleared where they are
+/// bytecode index when it resumes: `enterTier1`); the caches of the blocks are cleared where they are
 /// (compiled code names them by address), and so are the VM's tables. A new place that keeps a shape id past a call
 /// must be cleared here.
 bool VM::forgetShapeIds() noexcept
@@ -10705,6 +10742,8 @@ void compileTier1(VM& vm, CodeBlock* code)
     if (vm.ctx.options.helperThreads)
         prepareCode();
     (void)codeRoomRefused();
+    if ((code->flags & CodeBlock::kGenerator) && !code->suspendMax)
+        opt::planSuspends(*code);  // (an async function that has not waited yet)
     // A conditional branch that did not reach (a very large function) is made long, and only that one: the compile goes again
     // until none is out of reach. If a round finds none to name, every branch is made long.
     Tier1Code* t = nullptr;
@@ -10856,6 +10895,7 @@ CodeBlock::~CodeBlock()
         releaseTier2(tier2, nullptr);
     if (tier1)
         releaseTier1(tier1, nullptr);
+    delete gen;
 }
 
 int ssaTierMode() noexcept

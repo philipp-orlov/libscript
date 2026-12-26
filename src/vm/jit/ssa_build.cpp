@@ -76,6 +76,10 @@ bool stops(Op op) noexcept
 
 bool guardExits(const CodeBlock& code, std::uint32_t i)
 {
+    if (code.code[i].opcode() == Op::JNotGen) {
+        const Op slow = code.code[std::size_t(opt::jumpTarget(code, i))].opcode();
+        return (slow == Op::IterNext || slow == Op::GenStep) && !(i < code.prof.size() && (code.prof[i] & opt::kProfFailed));
+    }
     return code.code[i].opcode() == Op::JNotCode && guardCall(code, i) >= 0 &&
            !(i < code.prof.size() && (code.prof[i] & opt::kProfFailed));
 }
@@ -98,6 +102,10 @@ opt::Effects effects(const CodeBlock& code, std::uint32_t i)
         e.wr.clear();
         return e;
     }
+    if (op == Op::JNotGen && guardExits(code, i))
+        for (std::uint16_t r : opt::effectsOf(code, std::uint32_t(opt::jumpTarget(code, i))).rd)
+            if (std::find(e.rd.begin(), e.rd.end(), r) == e.rd.end())
+                e.rd.push_back(r);
     if (op == Op::JNotCode) {
         e.rd.push_back(std::uint16_t(in.a + 1u));
         // One that leaves goes on in the baseline code at the call it guards: what that call reads is live here.
@@ -132,7 +140,7 @@ opt::Effects effects(const CodeBlock& code, std::uint32_t i)
     e.rd.clear();
     e.wr.clear();
     e.ok = true;
-    if (stops(op) && i + 1 < code.suspendAt.size()) {
+    if (stops(op) && code.gen) {
         // A generator (an async function is one) stops here, in the baseline code: it reads every register the suspended frame keeps.
         if (op != Op::GenStart) {
             e.rd.push_back(in.b);
@@ -140,9 +148,9 @@ opt::Effects effects(const CodeBlock& code, std::uint32_t i)
             if (op == Op::YieldDelegate)
                 e.wr.push_back(std::uint16_t(in.a + 1u));  // how it was resumed
         }
-        const std::uint16_t* live = code.suspendRegs.data() + code.suspendAt[i + 1];
-        for (std::uint32_t k = 1; k <= live[0]; ++k)
-            if (std::find(e.rd.begin(), e.rd.end(), live[k]) == e.rd.end())
+        const std::uint16_t* live = code.gen->liveAt(i + 1);
+        for (std::uint32_t k = 0; k < code.suspendMax; ++k)
+            if (live[k] != GenPlan::kDead && std::find(e.rd.begin(), e.rd.end(), live[k]) == e.rd.end())
                 e.rd.push_back(live[k]);
         return e;
     }

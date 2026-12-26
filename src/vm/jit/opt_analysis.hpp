@@ -163,7 +163,9 @@ Effects effectsOf(const CodeBlock& code, std::uint32_t i);
 /// counted; false when `effects` does not know an instruction.
 bool liveBefore(const CodeBlock& code, Effects (*effects)(const CodeBlock&, std::uint32_t), std::vector<std::uint64_t>& live,
                 std::size_t& words);
-/// Fills in `CodeBlock::suspendAt` and the rest of a generator's block: which registers each suspension has to keep.
+/// The same for a generator's block, with the instructions that only a generator has (not its stops).
+Effects suspendEffects(const CodeBlock& code, std::uint32_t i);
+/// Makes the `GenPlan` of a generator's block: which registers each suspension has to keep.
 void planSuspends(CodeBlock& code);
 /// Instruction index after `i` (skips the cache word).
 std::uint32_t nextOf(const CodeBlock& code, std::uint32_t i);

@@ -2005,9 +2005,11 @@ namespace {
 /// A suspended generator: the registers of its frame, and where to go on.
 struct GenState : NativeState
 {
-    enum State : std::uint8_t { Start, Suspended, Running, Done };
-    /// What a suspended frame keeps of its registers, in the same allocation as the state (`new (room) GenState`): the first
-    /// `count` values are those of the registers that `planSuspends` lists for where it resumes; at the start, of the first
+    /// `Returning`: suspended in a `finally` block that its `return` runs. Only its own code goes on from there: a step does not
+    /// know the marker that block throws on (`isReturnMarker`).
+    enum State : std::uint8_t { Start, Suspended, Returning, Running, Done };
+    /// What a suspended frame keeps of its registers, in the same allocation as the state (`new (room) GenState`): `count`
+    /// values, each of the register that `planSuspends` gives the slot where it resumes; before `GenStart`, of the first
     /// registers. A running generator of a deferred frame keeps them, with the counts its registers do not have.
     std::uint32_t count = 0;
     JSValue* regs() noexcept { return reinterpret_cast<JSValue*>(this + 1); }
@@ -2028,37 +2030,29 @@ struct GenState : NativeState
     static void operator delete(void* p, std::uint32_t) noexcept { operator delete(p); }
     /// Keep the live registers `R` of the frame, which stops before instruction `pc` of `code`; the registers are undefined then.
     template <bool Def>
-    void suspend(const CodeBlock* code, JSValue* R, std::uint32_t pc) noexcept
+    void suspend(CodeBlock* code, JSValue* R, std::uint32_t pc) noexcept
     {
-        const std::uint16_t* live = code->suspendRegs.data() + code->suspendAt[pc];
-        const std::uint32_t n = *live++;
-        const std::uint32_t had = count;
+        const std::uint16_t* live = code->gen->liveAt(pc);
+        const std::uint32_t n = code->suspendMax, had = count;
         JSValue* kept = regs();
+        count = n;
         for (std::uint32_t k = 0; k < n; ++k) {
-            JSValue& slot = R[live[k]];
-            const JSValue v = slot, old = k < had ? kept[k] : JSValue::undefined();
-            if constexpr (!Def)
-                slot = JSValue::undefined();
+            const JSValue old = k < had ? kept[k] : JSValue::undefined();
+            JSValue v = JSValue::undefined();
+            if (live[k] != GenPlan::kDead) {
+                v = R[live[k]];
+                if constexpr (!Def)
+                    R[live[k]] = JSValue::undefined();
+            }
+            kept[k] = v;
             if constexpr (Def) {
-                kept[k] = v;
                 if (v == old)
                     continue;
                 retain(v);
-                release(old);
-            } else {
-                kept[k] = v;
             }
-        }
-        count = std::max(n, had);
-        for (std::uint32_t k = n; k < had; ++k) {
-            const JSValue old = kept[k];
-            kept[k] = JSValue::undefined();
             release(old);
         }
-        count = n;
         resumeCode = code;
-        resumePc = code->code.data() + pc;
-        resumeLive = live;
         if constexpr (!Def)  // (a deferred frame's registers stay as they are)
             for (std::uint32_t r = 0; r < code->nregs; ++r) {
                 const JSValue old = R[r];
@@ -2068,15 +2062,15 @@ struct GenState : NativeState
         pcIndex = pc;
     }
     JSValue callee = JSValue::undefined();
-    /// Where it stopped, as compiled code finds it (`suspend`): the code, its instruction, the registers `count` lists.
-    const CodeBlock* resumeCode = nullptr;
-    const Ins* resumePc = nullptr;
-    const std::uint16_t* resumeLive = nullptr;
-    std::uint32_t pcIndex = 0;
+    /// The code it runs, which `pcIndex` is an index in: the callee's, or the one a merged copy in the callee now was made
+    /// from, which the copy holds.
+    CodeBlock* resumeCode = nullptr;
+    // (These four in eight bytes: compiled code writes them at once, `Op::GenStop`.)
+    alignas(8) std::uint32_t pcIndex = 0;
     std::uint16_t resumeDst = 0;
     State state = Start;
-    bool prologue = false;  ///< running the parameters and declarations, up to `GenStart`
     bool delegating = false;  ///< suspended at a `yield*`: a resumption is handed to the inner iterator
+    bool prologue = false;  ///< running the parameters and declarations, up to `GenStart`
     bool raw = false;         ///< what it yielded is an inner iterator result, to be given out as it is
     bool unboxed = false;     ///< what a `yield*` got is an inner generator's value, with no result object made for it
     std::uint32_t room = 0;   ///< registers there is room for, where the state is in the generator's cell
@@ -2102,6 +2096,13 @@ struct GenState : NativeState
 
 using bi::iteratorStep;
 
+/// Whether `v`, an exception, is what a generator's `return(v)` throws at the `yield` it waits in: a box of that value, which
+/// no program can throw. `finally` blocks see it, and `catch` blocks do not.
+bool isReturnMarker(JSValue v) noexcept
+{
+    return v.isCell() && kindOf(v.asCell()) == Kind::Box;
+}
+
 }  // namespace
 
 const GenLayout& genLayout() noexcept
@@ -2110,9 +2111,8 @@ const GenLayout& genLayout() noexcept
         GenState g;
         auto at = [&](const void* field) { return std::int32_t(static_cast<const char*>(field) - reinterpret_cast<const char*>(&g)); };
         return GenLayout{at(&g.count), std::int32_t(sizeof(GenState)), at(&g.pcIndex), at(&g.resumeDst), at(&g.state),
-                         at(&g.delegating), at(&g.raw), at(&g.unboxed), at(&g.callee), at(&g.resumeCode), at(&g.resumePc),
-                         at(&g.resumeLive), at(&g.room), std::uint8_t(GenState::Start), std::uint8_t(GenState::Suspended),
-                         std::uint8_t(GenState::Running)};
+                         at(&g.delegating), at(&g.raw), at(&g.unboxed), at(&g.callee), at(&g.resumeCode), at(&g.room), std::uint8_t(GenState::Start), std::uint8_t(GenState::Suspended),
+                         std::uint8_t(GenState::Running), std::uint8_t(GenState::Done)};
     }();
     return layout;
 }
@@ -2125,12 +2125,17 @@ GenState* genStateOf(JSObject* o) noexcept
     return static_cast<GenState*>(r && r->ext ? r->ext : o->embeddedState());
 }
 
+std::size_t generatorBytes(const CodeBlock* c) noexcept
+{
+    return JSObject::bytesFor(0) + sizeof(GenState) + 8u * std::size_t(c->suspendMax);
+}
+
 /// A generator object, owned, whose state keeps no registers yet.
 JSValue newGenerator(VM& vm, JSFunction* f, CodeBlock* c, JSObject* proto)
 {
     if (!c->suspendMax)
         opt::planSuspends(*c);
-    const std::size_t bytes = JSObject::bytesFor(0) + sizeof(GenState) + 8u * std::size_t(c->suspendMax);
+    const std::size_t bytes = generatorBytes(c);
     if (bytes <= mem::LocalHeap::kMaxSmall) {
         const std::uint32_t shape = vm.rootShapeIdFor(proto, c->generatorShape);
         auto* o = static_cast<JSObject*>(vm.allocCell(bytes, Kind::Object, ObjClass::Generator, 0));
@@ -2138,6 +2143,7 @@ JSValue newGenerator(VM& vm, JSFunction* f, CodeBlock* c, JSObject* proto)
         o->slots = nullptr;
         auto* g = ::new (static_cast<void*>(o->embeddedState())) GenState();
         g->room = c->suspendMax;
+        g->resumeCode = c;
         g->callee = toJSValue(f);
         retain(g->callee);
         return toJSValue(o);
@@ -2148,6 +2154,8 @@ JSValue newGenerator(VM& vm, JSFunction* f, CodeBlock* c, JSObject* proto)
     auto* g = new (c->suspendMax) GenState();
     o->h.cls = std::uint8_t(ObjClass::Generator);
     r.ext = g;
+    g->room = c->suspendMax;
+    g->resumeCode = c;
     g->callee = toJSValue(f);
     retain(g->callee);
     return keep.take();
@@ -2286,21 +2294,21 @@ bi::IteratorState* pairIterator(VM& vm, JSValue iterator, JSValue next)
 }
 
 /// GetIterator(src): the iterator and its `next`, owned; false with an exception pending.
-/// The `next` an iterator opcode keeps beside its iterator: one that cannot be called is kept as `returnMarker` (a cell
+/// The `next` an iterator opcode keeps beside its iterator: one that cannot be called is kept as `noNext` (a cell
 /// that is no function), so that the iterator, not yet finished, is still closed; a step then throws (`nextMissing`).
 static JSValue keptNext(VM& vm, JSValue next) noexcept
 {
     if (isFunction(next))
         return next;
     release(next);
-    retain(vm.returnMarker);
-    return vm.returnMarker;
+    retain(vm.noNext);
+    return vm.noNext;
 }
 
 /// (The caller clears the register first: the iterator then counts as finished, and nothing closes it.)
 static bool nextMissing(VM& vm, JSValue next)
 {
-    if (next != vm.returnMarker)
+    if (next != vm.noNext)
         return false;
     vm.throwError(ErrorCode::TypeError, "iterator.next is not a function");
     return true;
@@ -2345,6 +2353,85 @@ bool iteratorOf(VM& vm, JSValue src, JSValue* iterator, JSValue* next)
     }
     *iterator = it;
     *next = n;
+    return true;
+}
+
+/// `GenAt` to `GenFn`, of a deferred frame: its registers hold no counts, the generator's slots do.
+void genOp(VM& vm, JSValue* R, const Ins& in)
+{
+    const Op op = in.opcode();
+    const bool reads = op == Op::GenAt || op == Op::GenGet || op == Op::GenFn;
+    GenState* g = genStateOf(asObject(R[reads ? in.b : in.a]));
+    switch (op) {
+    case Op::GenAt: R[in.a] = JSValue::int32(std::int32_t(g->pcIndex)); break;
+    case Op::GenGet: R[in.a] = g->regs()[in.c]; break;
+    case Op::GenFn: R[in.a] = g->callee; break;
+    case Op::GenPut: {
+        const JSValue old = g->regs()[in.b];
+        g->regs()[in.b] = R[in.c];
+        retain(R[in.c]);
+        release(old);
+        break;
+    }
+    case Op::GenRun: g->state = GenState::Running; break;
+    case Op::GenRaw: g->raw = R[in.b].bits == JSValue::int32(2).bits; break;
+    case Op::GenStop:
+        g->pcIndex = in.b;
+        g->resumeDst = in.c & 0x7FFF;
+        g->delegating = (in.c & 0x8000) != 0;
+        g->state = GenState::Suspended;
+        break;
+    default:
+        g->state = GenState::Done;
+        g->clear(vm);
+        break;
+    }
+}
+
+/// `GenStep`: false for an exception. (What `delegateCall` and `delegateDone` do for a `next`, and the read of the last value.)
+bool genStepOp(VM& vm, JSValue* R, const Ins& in)
+{
+    const JSValue iterator = R[in.b], nextFn = R[in.b + 1];
+    JSValue sent = R[in.c], out;
+    int what = 0;
+    if (!isFunction(nextFn)) {
+        vm.throwError(ErrorCode::TypeError, describe(vm, nextFn) + " is not a function");
+        return false;
+    }
+    if (nextFn.bits == vm.origGeneratorNext.bits && isObject(iterator) && asObject(iterator)->cls() == ObjClass::Generator) {
+        JSValue raw = JSValue::undefined();
+        bool done = false;
+        if (!vm.resumeRaw(iterator, 0, sent, &out, &done, &raw))
+            return false;
+        what = isObject(raw) ? 2 : done ? 1 : 0;
+        if (what == 2)
+            out = raw;
+    } else {
+        out = vm.call(nextFn, iterator, &sent, 1);
+        if (out.isException())
+            return false;
+        if (!isObject(out)) {
+            const std::string text = describe(vm, out);
+            release(out);
+            vm.throwError(ErrorCode::TypeError, "Iterator result " + text + " is not an object");
+            return false;
+        }
+        Handle result = Handle::adopt(out);
+        const JSValue done = getProperty(vm, out, vm.atoms.done);
+        if (done.isException())
+            return false;
+        what = toBoolean(done) ? 1 : 2;
+        release(done);
+        if (what == 1) {
+            out = getProperty(vm, out, vm.atoms.value);
+            if (out.isException())
+                return false;
+        } else {
+            (void)result.take();
+        }
+    }
+    setReg(vm, R[in.a], out);
+    R[in.c + 1] = JSValue::int32(what);
     return true;
 }
 
@@ -2926,6 +3013,14 @@ L_TrapResult:
             FAIL();
     }
     NEXT();
+L_GenAt: L_GenGet: L_GenPut: L_GenRun: L_GenStop: L_GenRaw: L_GenEnd: L_GenFn:
+    genOp(vm, R, *ins);
+    NEXT();
+L_GenStep:
+    fr->pc = pc;
+    if (!genStepOp(vm, R, *ins))
+        FAIL();
+    NEXT();
 L_ArgCount:
     COPY(ins->a, JSValue::int32(std::int32_t(fr->argc)));
     NEXT();
@@ -2952,6 +3047,18 @@ L_JNotBuiltin:
     if (R[ins->a].bits != vm.builtinFor(ins->b).bits)
         pc += ins->jump16();
     NEXT();
+L_JNotGen: {
+    const JSValue v = R[ins->a];
+    bool same = isObject(v) && asObject(v)->cls() == ObjClass::Generator && !(asObject(v)->h.flags & cellflags::kHasRare) &&
+                R[ins->a + 1] == vm.origGeneratorNext;
+    if (same) {
+        const GenState* g = genStateOf(asObject(v));
+        same = g->state <= GenState::Suspended && g->resumeCode->uid == std::uint64_t(K[ins->b].asInt32());
+    }
+    if (!same)
+        pc += ins->jump16();
+    NEXT();
+}
 L_JNotGetter:
 L_JNotSetter:
     if (!getterIs(code, pc->a, R[ins->a], K[ins->b], ins->opcode() == Op::JNotSetter))
@@ -5117,7 +5224,7 @@ L_CheckObject:
     NEXT();
 L_IterClose: {
     const std::uint32_t it = ins->a;
-    if (!isFunction(R[it + 1]) && R[it + 1] != vm.returnMarker)
+    if (!isFunction(R[it + 1]) && R[it + 1] != vm.noNext)
         NEXT();
     const bool quiet = ins->b != 0;
     const JSValue iterator = R[it];
@@ -5172,7 +5279,7 @@ throw_: {
         const std::size_t at = std::size_t(fr->pc - code->code.data()) - 1;
         const Handler* found = nullptr;
         for (const Handler& h : code->handlers)
-            if (at >= h.start && at < h.end && !(h.isCatch && vm.exception == vm.returnMarker)) {
+            if (at >= h.start && at < h.end && !(h.isCatch && isReturnMarker(vm.exception))) {
                 found = &h;
                 break;
             }
@@ -6584,50 +6691,28 @@ int jitIterNext(VM& vm, std::uint32_t index)
     return 1;
 }
 
-void* jitGenEnter(VM& vm, std::uint32_t index)
+bool generatorInCell(const CodeBlock* c) noexcept { return generatorBytes(c) <= mem::LocalHeap::kMaxSmall; }
+
+bool generatorTakes(VM&, const Frame* fr, CodeBlock* d)
 {
-    // Only a deferred frame: its registers hold no counts, so the values go in and out as they are.
-    if (!vm.deferred)
-        return nullptr;
+    if (!(d->flags & CodeBlock::kGenerator) || fr->gen.isUndefined())
+        return true;
+    if (!d->suspendMax)
+        opt::planSuspends(*d);
+    return genStateOf(asObject(fr->gen))->room >= d->suspendMax;
+}
+
+int jitGenOp(VM& vm, std::uint32_t index)
+{
     Frame* fr = vm.frameTop - 1;
-    const Ins* ins = fr->code->code.data() + index;
-    const JSValue generator = fr->R[ins->b];
-    if (fr->R[ins->b + 1u] != vm.origGeneratorNext || !isObject(generator) || asObject(generator)->cls() != ObjClass::Generator)
-        return nullptr;
-    // A `yield*`'s step goes on with what its own generator was resumed with, when that was a `next`.
-    const bool delegate = ins->opcode() == Op::DelegateCall;
-    if (delegate && (fr->gen.isUndefined() || fr->R[ins->c + 1u] != JSValue::int32(0)))
-        return nullptr;
-    if (!delegate)
-        noteNotArray(fr->code, index);  // (as `jitIterNext` notes it: optimized code takes this way too)
-    GenState* g = genStateOf(asObject(generator));
-    if (g->state != GenState::Suspended && g->state != GenState::Start)
-        return nullptr;
-    auto* f = static_cast<JSFunction*>(asObject(g->callee));
-    CodeBlock* c = f->code;
-    JSValue* R = fr->R + fr->code->nregs;
-    // (Optimized loops count nothing down while the host has no interrupt handler: the steps they make count again here.)
-    if (vm.ticks <= 1 && !*vm.interruptSet)
-        vm.ticks = 4096;
-    if (!c->tier1 || vm.ticks <= 1 || vm.frameTop >= vm.frameLimit || R + c->nregs + 8 > vm.stackEnd || nativeStackLow() ||
-        otherRealm(vm, f))
-        return nullptr;
-    --vm.ticks;
-    fr->pc = ins + 1;
-    vm.stackTop = R;
-    vm.fillStack(R + c->nregs + 1);
-    // (The caller's register keeps the generator while it runs.)
-    const std::uint16_t* live = c->suspendRegs.data() + c->suspendAt[g->pcIndex] + 1;
-    for (std::uint32_t k = 0; k < g->count; ++k)
-        R[live[k]] = g->regs()[k];
-    if (g->state == GenState::Suspended) {
-        R[g->resumeDst] = delegate ? fr->R[ins->c] : JSValue::undefined();
-        if (g->delegating)
-            R[g->resumeDst + 1] = JSValue::int32(0);  // at a `yield*`: a `next` for the inner iterator
-    }
-    g->state = GenState::Running;
-    *vm.frameTop++ = Frame{c, f, c->code.data() + g->pcIndex, R, 0, 0, 0, false, true, 0, JSValue::undefined(), generator};
-    return c->tier1->startFor(g->pcIndex);
+    genOp(vm, fr->R, fr->code->code[index]);
+    return 1;
+}
+
+int jitGenStep(VM& vm, std::uint32_t index)
+{
+    JitCtx c = jitCtx(vm, index, false);
+    return genStepOp(vm, c.R, *c.ins);
 }
 
 int jitGenLeave(VM& vm, std::uint32_t index, std::uint64_t bits)
@@ -6637,25 +6722,17 @@ int jitGenLeave(VM& vm, std::uint32_t index, std::uint64_t bits)
     JSValue* R = fr->R;
     GenState* g = genStateOf(asObject(R[ins->b]));
     vm.stackTop = R + fr->code->nregs;
-    const bool finished = g->state == GenState::Running;
-    if (finished) {
+    const bool finished = g->state != GenState::Suspended;
+    if (g->state == GenState::Running) {  // it threw
         g->state = GenState::Done;
         g->clear(vm);
     }
-    if (ins->opcode() == Op::DelegateCall) {
-        // As `delegateCall`: a value with no result object around it, or the inner iterator's own, or the last.
+    if (ins->opcode() == Op::GenStep) {
         if (!bits)
             return 0;
-        if (finished) {
-            retain(JSValue::raw(bits));
-            setReg(vm, R[ins->a], bi::iterResult(vm, JSValue::raw(bits), true));
-        } else if (g->raw) {
-            g->raw = false;
-            R[ins->a] = JSValue::raw(bits);
-        } else {
-            genStateOf(asObject(fr->gen))->unboxed = true;
-            R[ins->a] = JSValue::raw(bits);
-        }
+        R[ins->a] = JSValue::raw(bits);
+        R[ins->c + 1] = JSValue::int32(finished ? 1 : g->raw ? 2 : 0);
+        g->raw = false;
         return 1;
     }
     if (!bits) {
@@ -6690,7 +6767,7 @@ int jitGenLeave(VM& vm, std::uint32_t index, std::uint64_t bits)
 int jitIterClose(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
-    if (!isFunction(c.R[c.ins->a + 1]) && c.R[c.ins->a + 1] != vm.returnMarker)
+    if (!isFunction(c.R[c.ins->a + 1]) && c.R[c.ins->a + 1] != vm.noNext)
         return 1;
     noteNotArray(c.code, index);
     return 2;
@@ -7331,9 +7408,8 @@ JSValue VM::makeGenerator(JSFunction* f, JSValue thisValue, const JSValue* args,
         }
         Handle keep = Handle::adopt(newGenerator(*this, f, c, proto));
         GenState* g = genStateOf(asObject(keep.get()));
-        const std::uint16_t* live = c->suspendRegs.data() + c->suspendAt[1];
-        const std::uint32_t n = *live++;
-        for (std::uint32_t k = 0; k < n; ++k) {
+        const std::uint16_t* live = c->gen->liveAt(1);
+        for (std::uint32_t k = 0; k < c->suspendMax; ++k) {
             const std::uint32_t r = live[k];
             JSValue v = JSValue::undefined();
             if (r == 0)
@@ -7348,9 +7424,6 @@ JSValue VM::makeGenerator(JSFunction* f, JSValue thisValue, const JSValue* args,
             g->count = k + 1;
         }
         g->pcIndex = 1;
-        g->resumeCode = c;
-        g->resumePc = c->code.data() + 1;
-        g->resumeLive = live;
         if (c->flags & CodeBlock::kAsyncGen)
             return bi::asyncGeneratorStart(*this, keep.take(), proto);
         return keep.take();
@@ -7447,6 +7520,85 @@ JSValue VM::resumeGenerator(JSValue generator, int mode, JSValue sent)
     return bi::iterResult(*this, value, done);
 }
 
+namespace {
+
+/// `c`'s step (`stepBlock`), compiled, once the generator has gone on as often as another function is called before it is
+/// compiled; null before.
+CodeBlock* stepOf([[maybe_unused]] VM& vm, [[maybe_unused]] CodeBlock* c)
+{
+#if SCRIPT_VM_TIERS
+    if (c->gen->stepTried)
+        return c->gen->step;
+    if (!vm.tier1Threshold || (c->flags & CodeBlock::kAsync) || ++c->hotness < vm.tier1Threshold)
+        return nullptr;
+    CodeBlock* step = stepBlock(vm, c);
+    if (step)
+        compileTier1(vm, step);
+    return step;
+#else
+    return nullptr;
+#endif
+}
+
+/// What `resumeRaw` returns when the generator stopped, or ended, with `result` (owned).
+bool yielded(VM& vm, GenState* g, JSValue result, bool finished, JSValue* out, bool* done, JSValue* rawResult)
+{
+    if (g->raw && !finished) {
+        // What a `yield*` passes on is the inner iterator's own result object.
+        g->raw = false;
+        *done = false;
+        if (rawResult) {
+            *rawResult = result;
+            *out = JSValue::undefined();
+            return true;
+        }
+        JSValue v = getProperty(vm, result, vm.atoms.value);
+        release(result);
+        if (v.isException())
+            return false;
+        *out = v;
+        return true;
+    }
+    g->raw = false;
+    *out = result;
+    *done = finished;
+    return true;
+}
+
+/// `resumeRaw` for a `next`: by the generator's step.
+bool stepGenerator(VM& vm, JSValue generator, GenState* g, CodeBlock* step, JSValue sent, JSValue* out, bool* done, JSValue* rawResult)
+{
+    JSValue* R = vm.stackTop;
+    if (vm.frameTop >= vm.frameLimit || R + step->nregs + 8 > vm.stackEnd) {
+        vm.throwError(ErrorCode::StackOverflow, "Maximum call stack size exceeded");
+        return false;
+    }
+    vm.fillStack(R + step->nregs + 1);
+    // (Optimized loops count nothing down while the host has no interrupt handler: the steps they make count again here.)
+    if (vm.ticks <= 1 && !*vm.interruptSet)
+        vm.ticks = 4096;
+    R[0] = generator;
+    R[1] = sent;
+    if (!step->tier1)
+        for (std::uint32_t i = 2; i < step->nregs; ++i)
+            R[i] = JSValue::undefined();
+    *vm.frameTop++ = Frame{step, static_cast<JSFunction*>(asObject(g->callee)), nullptr, R, 0, 0, 1, false, true, 0, JSValue::undefined()};
+    const JSValue result = step->tier1 ? enterTier1(vm, step->tier1, 0) : run(vm);
+    vm.stackTop = R;
+    if (vm.frameTop == vm.frameBase)
+        vm.atHost();
+    const bool finished = g->state != GenState::Suspended;
+    if (g->state == GenState::Running) {  // it threw
+        g->state = GenState::Done;
+        g->clear(vm);
+    }
+    if (result.isException())
+        return false;
+    return yielded(vm, g, result, finished, out, done, rawResult);
+}
+
+}  // namespace
+
 bool VM::resumeRaw(JSValue generator, int mode, JSValue sent, JSValue* out, bool* done, JSValue* rawResult)
 {
     GenState* g = nullptr;
@@ -7501,7 +7653,10 @@ bool VM::resumeRaw(JSValue generator, int mode, JSValue sent, JSValue* out, bool
         RealmBack back{*this, from};
         return resumeRaw(generator, mode, sent, out, done, rawResult);
     }
-    CodeBlock* c = f->code;
+    CodeBlock* c = g->resumeCode;
+    if (mode == 0 && g->pcIndex && g->state == GenState::Suspended)
+        if (CodeBlock* step = stepOf(*this, c))
+            return stepGenerator(*this, generator, g, step, sent, out, done, rawResult);
     JSValue* R = stackTop;
     if (frameTop >= frameLimit || R + c->nregs + 8 > stackEnd) {
         throwError(ErrorCode::StackOverflow, "Maximum call stack size exceeded");
@@ -7518,21 +7673,23 @@ bool VM::resumeRaw(JSValue generator, int mode, JSValue sent, JSValue* out, bool
         }
     {
         // A deferred register has no count: the generator keeps the value with its own (`GenState::suspend`).
-        const std::uint16_t* live = g->pcIndex ? c->suspendRegs.data() + c->suspendAt[g->pcIndex] + 1 : nullptr;
+        const std::uint16_t* live = g->pcIndex ? c->gen->liveAt(g->pcIndex) : nullptr;
         for (std::uint32_t k = 0; k < g->count; ++k) {
-            R[live ? live[k] : k] = g->regs()[k];
+            if (const std::uint32_t r = live ? live[k] : k; r != GenPlan::kDead)
+                R[r] = g->regs()[k];
             if (!deferred)
                 g->regs()[k] = JSValue::undefined();
         }
         if (!deferred)
             g->count = 0;
     }
-    if (g->state == GenState::Suspended && g->delegating) {
+    const bool returning = g->state == GenState::Returning || (mode == 2 && g->state == GenState::Suspended);
+    if (g->state != GenState::Start && g->delegating) {
         // At a `yield*`: what came in goes to the inner iterator, with what kind of resumption it was.
         setReg(*this, R[g->resumeDst], sent);
         retain(sent);
         setReg(*this, R[g->resumeDst + 1], JSValue::int32(mode));
-    } else if (g->state == GenState::Suspended) {
+    } else if (g->state != GenState::Start) {
         if (mode == 0) {
             setReg(*this, R[g->resumeDst], sent);
             retain(sent);
@@ -7544,13 +7701,11 @@ bool VM::resumeRaw(JSValue generator, int mode, JSValue sent, JSValue* out, bool
             resumeThrow = true;
         } else {
             // `return(v)`: a throw only `finally` blocks see; what it ends in is `v`.
+            retain(sent);
+            Box* const marker = newBox(sent);
             release(exception);
-            exception = returnMarker;
-            retain(exception);
+            exception = JSValue::cell(reinterpret_cast<CellPtr>(marker));
             exceptionCode = ErrorCode::Exception;
-            release(returnValue);
-            returnValue = sent;
-            retain(returnValue);
             resumeThrow = true;
         }
     }
@@ -7571,38 +7726,21 @@ bool VM::resumeRaw(JSValue generator, int mode, JSValue sent, JSValue* out, bool
         g->state = GenState::Done;
         g->clear(*this);
         clearRegs(*this, R, 0, 1);
+    } else if (returning) {
+        g->state = GenState::Returning;
     }
     if (result.isException()) {
-        if (finished && exception == returnMarker) {
+        if (finished && isReturnMarker(exception)) {
+            const JSValue v = reinterpret_cast<Box*>(exception.asCell())->value;
+            retain(v);
             clearException();
-            *out = returnValue;
-            returnValue = JSValue::undefined();
+            *out = v;
             *done = true;
             return true;
         }
         return false;
     }
-    if (g->raw && !finished) {
-        // What a `yield*` passes on is the inner iterator's own result object.
-        g->raw = false;
-        if (rawResult) {
-            *rawResult = result;
-            *out = JSValue::undefined();
-            *done = false;
-            return true;
-        }
-        JSValue v = getProperty(*this, result, atoms.value);
-        release(result);
-        if (v.isException())
-            return false;
-        *out = v;
-        *done = false;
-        return true;
-    }
-    g->raw = false;
-    *out = result;
-    *done = finished;
-    return true;
+    return yielded(*this, g, result, finished, out, done, rawResult);
 }
 
 JSValue VM::construct(JSValue callee, const JSValue* args, std::uint32_t argc, JSValue target)

@@ -1854,9 +1854,8 @@ void VM::releaseRoots() noexcept
     jsonToJson = nullptr;
     release(exception);
     exception = JSValue::undefined();
-    release(returnMarker);
-    release(returnValue);
-    returnMarker = returnValue = JSValue::undefined();
+    release(noNext);
+    noNext = JSValue::undefined();
     for (CodeBlock** slot : codeRoots_)
         if (*slot) {
             releaseCode(*slot);

@@ -1450,10 +1450,8 @@ struct VM : EngineRuntime, RealmState
     /// `rawResult`, when given, receives the iterator result a `yield*` passes on as it is (owned), and `*out` is then unset.
     JSValue startAsync(JSFunction* f, JSValue thisValue, const JSValue* args, std::uint32_t argc, bool awaited = false);
     bool resumeRaw(JSValue generator, int mode, JSValue sent, JSValue* out, bool* done, JSValue* rawResult = nullptr);
-    /// What a generator'"'"'s `return(v)` throws at the `yield` it waits in, so that `finally` blocks run and `catch` blocks do
-    /// not; `returnValue` is `v`. Both owned.
-    JSValue returnMarker = JSValue::undefined();
-    JSValue returnValue = JSValue::undefined();
+    /// The `next` that stands for one that cannot be called (`keptNext`): a cell that is no function. Owned.
+    JSValue noNext = JSValue::undefined();
     /// Set while a `throw` is being delivered to a suspended generator.
     bool resumeThrow = false;
     /// The generator (owned) that an async function became when it came to its first `await`, for `startAsync`.

@@ -361,6 +361,21 @@ struct CodeHead
     bool loopShapesVary = false;  ///< a loop of its optimized code was refused an object for its shape
 };
 
+struct CodeBlock;
+/// A generator's suspensions. Each register that is live at some stop has a slot of its own in the generator's state.
+struct GenPlan
+{
+    static constexpr std::uint16_t kDead = 0xFFFF;
+    LeanVec<std::uint32_t> at;    ///< for the instruction it resumes at, where in `regs` that stop's list is
+    LeanVec<std::uint16_t> regs;  ///< lists of `CodeBlock::suspendMax` entries: the register of each slot, `kDead` where it is not live
+    /// One step of the generator as an ordinary function (`stepBlock`), or null; it holds a count. In that block's own plan,
+    /// `of` is the generator's block.
+    CodeBlock* step = nullptr;
+    CodeBlock* of = nullptr;
+    bool stepTried = false;
+    const std::uint16_t* liveAt(std::uint32_t pc) const noexcept { return regs.data() + at[pc]; }
+};
+
 struct CodeBlock : CodeHead
 {
 
@@ -439,15 +454,12 @@ struct CodeBlock : CodeHead
     CodeBlock* inlinedFrom = nullptr;
     CodeBlock* selfInlined = nullptr;  ///< the block `selfInline` made from this one, while it lives
     LeanVec<InlineSite> inlineSites;
-    /// A generator's suspensions (`planSuspends`): for the instruction it resumes at, where in `suspendRegs` its live registers
-    /// are: how many, then which. `suspendMax`: the most values a suspended frame keeps; 0 until planned.
-    /// A block `mergeInline` made is no generator: there it holds pairs instead, each loop head of the block it was made
-    /// from (`mergedFrom`) and where that loop head is in this one, so that a frame running a loop of the other moves here
-    /// (`enterCopiedLoop`).
-    LeanVec<std::uint32_t> suspendAt;
-    LeanVec<std::uint16_t> suspendRegs;
-    std::uint32_t suspendMax = 0;
+    struct GenPlan* gen = nullptr;  ///< what a suspended frame of a generator keeps (`planSuspends`); owned
+    std::uint32_t suspendMax = 0;   ///< how many values that is; 0 until planned
     std::uint32_t generatorShape = 0;  ///< the root shape of its generators' prototype, when last made (`VM::rootShapeIdFor`)
+    /// Of a block `mergeInline` made: pairs, each loop head of the block it was made from (`mergedFrom`) and where that loop
+    /// head is in this one, so that a frame running a loop of the other moves here (`enterCopiedLoop`).
+    LeanVec<std::uint32_t> loopHeads;
 
     CodeBlock() = default;
     ~CodeBlock();

@@ -281,3 +281,22 @@ OP(JNotScriptFn, "RJ")
 // value in a, which the trap gave for the name c of the proxy in b, checked against the target's own property (a TypeError).
 OP(ProxyPart, "RRN")
 OP(TrapResult, "RRA")
+// One step of a generator as a function (`stepBlock`), of the generator in a (in b for GenAt, GenGet and GenFn). GenAt a b:
+// the instruction it goes on at, an int32. GenGet a b c, GenPut a b c: the value it keeps in slot c, into a; slot b set to c.
+// GenRun: it runs. GenStop a b c: it stopped, to go on at instruction b with what it is sent in register c & 0x7FFF, at a
+// `yield*` when bit 15 is set. GenRaw a b: what it yields is an inner iterator's result as it is when b is 2. GenEnd a b: it is
+// done, and its b slots keep nothing. GenFn a b: its function.
+OP(GenAt, "RR-")
+OP(GenGet, "RRN")
+OP(GenPut, "RNR")
+OP(GenRun, "R--")
+OP(GenStop, "RNN")
+OP(GenRaw, "RR-")
+OP(GenEnd, "RN-")
+OP(GenFn, "RR-")
+// GenStep a b c: a step of `yield*` along the iterator in b (its `next` in b + 1) with c sent. Into a what it gives, and into
+// c + 1 what that is: 0 a value, 1 the last value, 2 the iterator's own result object, which is not done.
+OP(GenStep, "RRR")
+// JNotGen a b ->slow: jumps unless register a holds a generator that can go on, of the code whose uid is the constant b, with
+// its state in its cell, and register a + 1 the language's own `next`: its step runs in place (`mergeInline`).
+OP(JNotGen, "RKJ")

@@ -65,7 +65,8 @@ includes what it calls), and an exception handler is entered by looking its labe
 - Helpers (`jitGetProp` and the rest, in `interp.cpp`) are what the interpreter does for one instruction without the
   dispatch; stubs and templates without a fast path use them.
 - Generators, async functions and async generators are compiled too. A `yield` or an `await` writes the state into the
-  generator's cell; a resumption enters the compiled code at the instruction after it (`jitGenEnter`).
+  generator's cell; a resumption enters the compiled code at the instruction after it. Each register that is live at some
+  stop has one slot of its own in the generator (`GenPlan`, made by `planSuspends`).
 - Not compiled: functions of more than 20,000 instructions, and functions past `jit.codeCacheLimit` (tried again later).
 - A C++ exception cannot cross compiled frames (they carry no unwind information), so it is parked in a thread-local and the
   compiled frames leave as for a script exception; `enterTier1` throws it again.
@@ -294,8 +295,19 @@ that the baseline code enters: a stub for each stop reads the address from `Tier
 code when it is null. A way in reads every value from the frame, so no register, fact or loaded value is kept across a
 stop. A stop is a barrier for every loop analysis. A function whose way in would need a register that the stop does not
 keep is refused. `Tier1Code::starts` holds the addresses a resumption jumps to. An exit goes to the plain address of its
-instruction, so a guard that fails right after a way in cannot come back to the same way in. Calls in the body of a
-generator are not merged (`mergeInline` refuses generators). `SCRIPT_VM_SSA` sets the mode: 0 off (tier 2 only), 1 every instruction through the baseline templates, 2 (the
+instruction, so a guard that fails right after a way in cannot come back to the same way in. A merged copy of a generator
+does not serve the generators that began before it: each goes on in the block it stopped in (`GenState::resumeCode`).
+
+**Steps of a generator.** After 200 resumptions `stepBlock` (gen_step.cpp) makes one step of a generator into an ordinary
+function of the generator and the value sent (`GenPlan::step`). It begins with a search for the stop, reads the live slots,
+and ends at the next `yield`, whose slots it writes back. Each loop with a `yield` in it is copied for the ways in, so that
+every loop keeps one head. `next()`, `for...of` and `yield*` call the step from compiled code (`genStep`), and `mergeInline`
+runs it in place behind a guard (`JNotGen`) in a loop that steps one generator. A handler around the copy ends the generator
+when the step throws. The generator's own code does what a step does not: the first run up to `GenStart`, `throw(e)`,
+`return(v)`, and all that follows a `return(v)` whose `finally` block yields (`GenState::Returning`). Async functions and
+async generators have no steps.
+
+`SCRIPT_VM_SSA` sets the mode: 0 off (tier 2 only), 1 every instruction through the baseline templates, 2 (the
 default) with its own fast paths. On x86-64, whose code is not patched (`Asm::kPatches`), what arm64 writes over with a
 jump is checked against the VM's epoch, which moves instead (`VM::functionMade`).
 
@@ -862,7 +874,7 @@ The host API (`Value`, `Context`, `Object`, `call`, `construct`, wrappers, `decl
 `StackOverflow`, memory limits) works on it; `javascript.*`, `typescript.*`, `python.*`, `lua.*`, `core.*` and `vm.*` pass.
 
 Generators keep their registers in a copy and resume through a nested `run`; an async function is a generator that a promise
-drives; a generator's `return(v)` throws a marker that `finally` blocks see and `catch` blocks do not.
+drives; a generator's `return(v)` throws a marker (a box of `v`) that `finally` blocks see and `catch` blocks do not.
 
 ## test262
 

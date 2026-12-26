@@ -441,6 +441,8 @@ void VM::releaseCode(CodeBlock* code) noexcept
     for (const InlineSite& s : code->inlineSites)
         if (s.callee)
             releaseCode(s.callee);
+    if (code->gen && code->gen->step)
+        releaseCode(code->gen->step);
     if (code->tier2) {
         releaseTier2(code->tier2, this);
         code->tier2 = nullptr;

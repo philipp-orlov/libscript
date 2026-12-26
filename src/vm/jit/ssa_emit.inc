@@ -1231,6 +1231,7 @@ bool Baseline::ssaLoopKeepsShapes(std::uint32_t h, bool stores) const
         case Op::Nop: case Op::Cache: case Op::Mov: case Op::LoadK: case Op::LoadInt: case Op::LoadUndef: case Op::LoadNull:
         case Op::LoadTrue: case Op::LoadFalse: case Op::LoadHole: case Op::LoadUninit: case Op::CheckInit: case Op::GetGlobal:
         case Op::FnBox: case Op::ProxyPart: case Op::TrapResult:
+        case Op::GenAt: case Op::GenGet: case Op::GenPut: case Op::GenRun: case Op::GenStop: case Op::GenRaw: case Op::GenEnd: case Op::GenFn:
         case Op::GetBox: case Op::GetUpval: case Op::Add: case Op::Sub: case Op::Mul: case Op::Div: case Op::Mod:
         case Op::BitAnd: case Op::BitOr: case Op::BitXor: case Op::Shl: case Op::Shr: case Op::UShr: case Op::Lt: case Op::Le:
         case Op::Gt: case Op::Ge: case Op::StrictEq: case Op::StrictNe: case Op::AddI: case Op::SubI: case Op::MulI:
@@ -2002,6 +2003,12 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                     ssaGeneric(i, liveAfter[b][k]);
                 else if (!ssaSmall(i, liveAfter[b][k]))
                     a_.jmp(ssaExit(i));
+                break;
+            case Op::GenAt: case Op::GenGet: case Op::GenPut: case Op::GenRun: case Op::GenStop: case Op::GenRaw: case Op::GenEnd: case Op::GenFn:
+                if (!native_[i])
+                    ssaGeneric(i, liveAfter[b][k]);
+                else
+                    ssaGenOp(i, liveAfter[b][k]);
                 break;
             case Op::GenStart: case Op::Yield: case Op::Await: case Op::YieldDelegate: {
                 // The generator stops in the baseline code, which enters the block after this one when it is resumed. The
@@ -3590,6 +3597,23 @@ bool Baseline::ssaBranch(std::uint32_t b, std::uint32_t i)
         Label& bad = ssaExit(i);
         ssaRelation(i, va, vb, imm ? std::int32_t(std::int16_t(in.b)) : 0, imm, bad,
                     [&](Cond c, bool last) { ssaCondEdges(b, c, last); });
+        return true;
+    }
+    case Op::JNotGen: {
+        Label away;
+        const bool exits = bl.succs.size() == 1;
+        Label& no = exits ? ssaExit(i) : away;
+        loadValue(name_[in.a], RSI);
+        loadValue(name_[in.a + 1u], RAX);
+        generatorTest(RSI, RAX, code_->consts[in.b], no);
+        ssaKnow(name_[in.a], kVObj);
+        const std::vector<std::uint32_t> st = frame_;
+        ssaEdge(b, bl.succs[0], exits);
+        if (!exits) {
+            a_.bind(no);
+            frame_ = st;
+            ssaEdge(b, bl.succs[1], true);
+        }
         return true;
     }
     case Op::JNotCallee: {
@@ -9126,6 +9150,10 @@ bool Baseline::ssaNative(std::uint32_t i)
         return true;
     case Op::IterNextPair: case Op::ForInHas:
         return !failed;
+    case Op::JNotGen:
+        return true;
+    case Op::GenAt: case Op::GenGet: case Op::GenPut: case Op::GenRun: case Op::GenStop: case Op::GenRaw: case Op::GenEnd: case Op::GenFn:
+        return true;
     case Op::GenStart: case Op::Yield: case Op::Await: case Op::YieldDelegate:
         return false;  // (whatever runs before the generator goes on may change anything)
     case Op::IterInit:
@@ -9222,6 +9250,8 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
     std::vector<std::uint8_t> elemRep(n_, 3);
     for (std::uint32_t i = 0; i < n_; i = opt::nextOf(*code_, i)) {
         ElemKind kind;
+        if (code_->code[i].opcode() == Op::GenAt)
+            elemRep[i] = 1;
         if (code_->code[i].opcode() != Op::GetElem)
             continue;
         const int plan = ssaElemPlan(i, false, &kind);
@@ -11947,7 +11977,7 @@ bool Baseline::ssaSpecCall(std::uint32_t i)
     return p == 1 || p == 2 || p == 3;
 }
 
-/// Whether load `i` (a data property, an upvalue, a box) is taken for a number by what it has made (`CodeBlock::prof`):
+/// Whether load `i` (a data property, an upvalue, a box, a value a generator keeps) is taken for a number by what it has made (`CodeBlock::prof`):
 /// it reads only (a failed check leaves before it), and has made int32s only, or numbers only.
 bool Baseline::ssaSpecLoad(std::uint32_t i)
 {
@@ -11958,7 +11988,7 @@ bool Baseline::ssaSpecLoad(std::uint32_t i)
         return false;
     const Ins& in = code_->code[i];
     switch (in.opcode()) {
-    case Op::GetUpval: case Op::GetBox:
+    case Op::GetUpval: case Op::GetBox: case Op::GenGet:
         return !sval_[ssa_->defBase[i]].isConst;
     case Op::GetGlobal:
         return !sval_[ssa_->defBase[i]].isConst && ssaGlobalFast(i);
@@ -12969,6 +12999,96 @@ void Baseline::ssaRelation(std::uint32_t i, std::uint32_t va, std::uint32_t vb, 
     a_.bind(dbl);
     frame_ = st;
     doubles();
+}
+
+/// `GenAt` to `GenFn`: loads and stores of a generator's state, in its cell. What a slot held is let go of, and counted out
+/// of line where it is a cell.
+void Baseline::ssaGenOp(std::uint32_t i, const ssa::Bits& liveAfter)
+{
+    const Ins& in = code_->code[i];
+    const Op op = in.opcode();
+    const GenLayout& L = genLayout();
+    const bool reads = op == Op::GenAt || op == Op::GenGet || op == Op::GenFn;
+    const std::uint32_t v = name_[reads ? in.b : in.a];
+    const auto slot = [&](std::uint32_t k) { return genField(RSI, L.regs + std::int32_t(8 * k)); };
+    if (reads) {
+        loadValue(v, RSI);
+        if (op == Op::GenAt) {
+            a_.mov32(RAX, genField(RSI, L.pcIndex));
+            a_.or_(RAX, R14);
+        } else {
+            a_.mov(RAX, op == Op::GenGet ? slot(in.c) : genField(RSI, L.callee));
+        }
+        ssaDef(i, op == Op::GenAt ? kVInt | kVNotCell : 0);
+        return;
+    }
+    if (op == Op::GenPut || op == Op::GenEnd) {
+        Label& cold = coldLabels_.emplace_back();
+        Label& join = coldLabels_.emplace_back();
+        const std::vector<std::uint32_t> frameBefore = frame_;
+        ssaColdCall(i, &helperThunk<jitGenOp>, liveAfter, cold, join);
+        if (ssaFailed_)
+            return;
+        const std::vector<std::uint32_t> frameAfter = frame_;
+        frame_ = frameBefore;
+        loadValue(v, RSI);
+        // One count fewer for the cell in rdi, which something else holds; the last count is let go of by the runtime.
+        const auto drop = [&](bool cell) {
+            Label none;
+            if (!cell) {
+                a_.test(RDI, R15);
+                a_.jcc(CNE, none);
+            }
+            a_.cmpI32(mem(RDI, kHdrRc), 1);
+            a_.jcc(CBE, cold);
+            a_.dec32(mem(RDI, kHdrRc));
+            a_.bind(none);
+        };
+        if (op == Op::GenPut) {
+            const std::uint32_t x = name_[in.c];
+            loadValue(x, RCX);
+            a_.mov(RDI, slot(in.b));
+            drop(false);
+            if (mayBeCell(x))
+                retain(RCX);
+            a_.mov(slot(in.b), RCX);
+        } else if (in.b > 8) {
+            a_.jmp(cold);
+        } else {
+            a_.movImm(RCX, kUndefined);
+            for (std::uint32_t k = 0; k < in.b; ++k) {
+                a_.mov(RDI, slot(k));
+                drop(false);
+                a_.mov(slot(k), RCX);
+            }
+            a_.mov(RDI, genField(RSI, L.callee));
+            drop(true);
+            a_.mov(genField(RSI, L.callee), RCX);
+            a_.movImm(RCX, L.done);
+            a_.mov8(genField(RSI, L.state), RCX);
+        }
+        a_.bind(join);
+        frame_ = frameAfter;
+        return;
+    }
+    loadValue(v, RSI);
+    if (op == Op::GenStop) {
+        a_.movImm(RCX, genStopWord(in.b, in.c & 0x7FFF, (in.c & 0x8000) != 0));
+        a_.mov(genField(RSI, L.pcIndex), RCX);
+    } else if (op == Op::GenRun) {
+        a_.movImm(RCX, L.running);
+        a_.mov8(genField(RSI, L.state), RCX);
+    } else {
+        Label no;
+        loadValue(name_[in.b], RAX);
+        a_.movImm(RDX, JSValue::int32(2).bits);
+        a_.movImm(RCX, 0);
+        a_.cmp(RAX, RDX);
+        a_.jcc(CNE, no);
+        a_.movImm(RCX, 1);
+        a_.bind(no);
+        a_.mov8(genField(RSI, L.raw), RCX);
+    }
 }
 
 /// Upvalues and boxes (borrowed reads; a store gives every live value an owner first, as the old value is let go of),

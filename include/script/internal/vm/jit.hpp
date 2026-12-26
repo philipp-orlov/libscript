@@ -238,6 +238,9 @@ void releaseTier1(Tier1Code* code, VM* vm) noexcept;
 /// A copy of `code` that runs the function's calls of itself in place one level deep, made once and kept while a function
 /// holds it (null when the function is not one for it); it comes with no count of its own. See self_inline.cpp.
 CodeBlock* selfInline(VM& vm, CodeBlock* code);
+/// One step of the generator whose code is `code` as an ordinary function, made once; null when it is not one for it. See
+/// gen_step.cpp.
+CodeBlock* stepBlock(VM& vm, CodeBlock* code);
 /// The registers of `c` some path from the entry reads before writing, past `this` and the parameters; `reached` gets which
 /// instructions a path from the entry reaches.
 std::vector<bool> readBeforeWritten(const CodeBlock& c, std::vector<bool>& reached);
@@ -275,15 +278,17 @@ JSValue jitSuspend(VM& vm, std::uint32_t index);
 /// the state, `regs` that of the kept registers, and the value of `state` for a suspended one.
 struct GenLayout
 {
-    std::int32_t count, regs, pcIndex, resumeDst, state, delegating, raw, unboxed, callee, resumeCode, resumePc, resumeLive, room;
-    std::uint8_t start, suspended, running;
+    std::int32_t count, regs, pcIndex, resumeDst, state, delegating, raw, unboxed, callee, resumeCode, room;
+    std::uint8_t start, suspended, running, done;
 };
 const GenLayout& genLayout() noexcept;
-/// `IterNext` at `index` of the top frame along a suspended generator with its own `next`: the generator's frame pushed,
-/// with its registers, and the address of its compiled code to go on at. Null, with nothing done, when it is not such a step.
-void* jitGenEnter(VM& vm, std::uint32_t index);
-/// After `jitGenEnter`: the generator's code came back with `bits` (0 on an exception). The step's result written; 0 on an
-/// exception.
+/// Whether the generators of `c` have their state in their own cells, after the header.
+bool generatorInCell(const CodeBlock* c) noexcept;
+/// Whether frame `fr` may go on in block `d`, a copy of its own with more registers: the state of its generator, when it has
+/// one, must have room for what `d` keeps at a stop.
+bool generatorTakes(VM& vm, const Frame* fr, CodeBlock* d);
+/// `IterNext` or `GenStep` at `index` of the top frame stepped a generator (`GenPlan::step`), which came back with `bits` (0
+/// on an exception) and is not simply suspended with a value. The step's result written; 0 on an exception.
 int jitGenLeave(VM& vm, std::uint32_t index, std::uint64_t bits);
 /// Records in the element profile of instruction `index` (elemprof, and the typed kind) what `base` is.
 void noteElemBase(CodeBlock* code, std::uint32_t index, JSValue base);
@@ -345,6 +350,8 @@ int jitFreshThisIfBound(VM& vm, std::uint32_t index);
 JSValue jitNewThisValue(VM& vm, JSValue callee);
 int jitNewThis(VM& vm, std::uint32_t index);
 int jitProxyPart(VM& vm, std::uint32_t index);
+int jitGenOp(VM& vm, std::uint32_t index);  ///< `GenAt` to `GenFn`
+int jitGenStep(VM& vm, std::uint32_t index);
 int jitTrapResult(VM& vm, std::uint32_t index);
 int jitCallSpread(VM& vm, std::uint32_t index);
 /// `IterNextPair` from compiled code: 1 done (the pair's elements in their registers, or the hole), 2 when the

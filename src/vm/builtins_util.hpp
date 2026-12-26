@@ -124,13 +124,28 @@ void mergeRuns(T* first, T* mid, T* last, Vec<T>& scratch, Less& less)
 /// merged in the order of the "powersort" of J. Ian Munro and S. Wild: few calls of `less`, which may be the program's, and
 /// about one for each element of an array in order. In memory of the payload pool (`std::stable_sort` asks the general
 /// allocator). `less` may give any answers.
+constexpr std::size_t kSortRun = 24;
 template <class T, class Less>
 void mergeSort(T* first, T* last, Less less)
 {
-    static constexpr std::size_t kRun = 24;
     const std::size_t n = std::size_t(last - first);
-    if (n < 2)
+    if (n <= kSortRun) {
+        // Few: each after the one before it, or where a search in those finds its place (as `sort` in builtins_array.cpp).
+        for (std::size_t end = 1; end < n; ++end) {
+            T v = first[end];
+            std::size_t low = 0, high = end, at = end - 1;
+            do {
+                if (less(v, first[at]))
+                    high = at;
+                else
+                    low = at + 1;
+                at = (low + high) / 2;
+            } while (low < high);
+            std::copy_backward(first + low, first + end, first + end + 1);
+            first[low] = v;
+        }
         return;
+    }
     struct Run
     {
         T* first;
@@ -159,7 +174,7 @@ void mergeSort(T* first, T* last, Less less)
             }
         }
         // Each more by a search in what is sorted.
-        for (T* const to = at + std::min<std::size_t>(kRun, last - at); end < to; ++end) {
+        for (T* const to = at + std::min<std::size_t>(kSortRun, last - at); end < to; ++end) {
             T v = *end;
             T *low = at, *high = end;
             while (low < high) {
@@ -496,6 +511,9 @@ inline bool protoElements(VM& vm, JSValue self)
     return hasElems(self) && !vm.plainHoles(static_cast<JSArray*>(asObject(self)));
 }
 JSValue arraySortGeneric(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc);
+/// `Array.prototype.sort`, and the part of it in C++.
+JSValue arraySort(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc, void* data);
+JSValue arraySortNative(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc, void* data);
 /// Sort a dense array in place with `compare` (or by default); an owned value, or the exception sentinel.
 JSValue sortDenseArray(VM& vm, JSValue array, JSValue compare);
 /// `JSON.parse` of text in bytes (UTF-8, or Latin-1), with no string made of the text; owned, or the exception sentinel.

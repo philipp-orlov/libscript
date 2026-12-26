@@ -915,6 +915,9 @@ A literal `InitProp` (`{a: 1, b: 2}`) in baseline code whose cache was empty at 
   the first are the same, is not called either (`sort_keys.cpp`). Its bytecode is run on imagined pairs, one for each
   order of the parts, and the sort compares the parts, read once. An item without that part as a plain property of its
   own makes the sort call it.
+- A sort of 24 elements or fewer looks at the element before, then searches. With a comparison to call it is a JavaScript
+  loop (`kSortFew` in builtins_array.cpp), so that compiled code takes the comparison in; it makes the same calls as
+  `mergeSort`. A comparison that changes the array makes the sort store element by element, as the language does.
 
 ## BigInts
 

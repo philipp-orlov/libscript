@@ -2391,12 +2391,11 @@ NATIVE(arraySortImpl)
             release(v);
         return JSValue::exception();
     }
-    // Write back: sorted values, then undefined, then holes. Each slot gets the count the item carries. A comparator that
-    // shortened the array does not shorten what is written: the array is as long as that again (and its buffer too).
+    // Write back: sorted values, then undefined, then holes. Each slot gets the count the item carries.
     const std::uint64_t total = std::uint64_t(items.size()) + undefinedCount + holes;
-    if (holes && !vm.plainHoles(a)) {
-        // The comparison gave the array an index property with attributes of its own. Each place is set or deleted as
-        // the language does it: a hole that is now a property that cannot go is a TypeError.
+    if (!hasElems(self) || a->length != total || elementsFrozen(a) || (a->h.flags & cellflags::kNotExtensible) || protoElements(vm, self)) {
+        // The comparison changed the array: another length, frozen, an index property with attributes of its own. Each
+        // place is set or deleted as the language does it: a hole that is now a property that cannot go is a TypeError.
         bool ok = true;
         for (std::uint64_t i = 0; i < total && ok; ++i) {
             Key k = toPropertyKey(vm, JSValue::boxNumber(double(i)));
@@ -2415,15 +2414,6 @@ NATIVE(arraySortImpl)
             return JSValue::exception();
         retain(self);
         return self;
-    }
-    if (a->length < total) {
-        try {
-            a->resize(vm, std::uint32_t(total));
-        } catch (...) {
-            for (JSValue v : items)
-                release(v);
-            throw;
-        }
     }
     const std::uint32_t n = a->length;
     if (!a->boxed() && items.size() == n &&
@@ -2600,12 +2590,14 @@ NATIVE(arrayCopyWithin)
     return mutateGeneric(vm, self, args, argc, data, arrayCopyWithinImpl);
 }
 
-NATIVE(arraySort)
+}  // namespace
+NATIVE(bi::arraySortNative)
 {
     if (!hasElems(self) || (asObject(self)->h.flags & (cellflags::kFrozen | cellflags::kNotExtensible)) || protoElements(vm, self))
         return arraySortGeneric(vm, self, args, argc);
     return mutateGeneric(vm, self, args, argc, data, arraySortImpl);
 }
+namespace {
 
 
 
@@ -5935,11 +5927,11 @@ void VM::installBuiltins()
     method(*this, ap, "toString", arrayToString, 0);
     method(*this, ap, "slice", arraySlice, 2);
     method(*this, ap, "splice", arraySplice, 2);
+    method(*this, ap, "sort", bi::arraySort, 1);
     method(*this, ap, "concat", arrayConcat, 1);
     method(*this, ap, "reverse", arrayReverse, 0);
     method(*this, ap, "copyWithin", arrayCopyWithin, 2);
     method(*this, ap, "fill", arrayFill, 1);
-    method(*this, ap, "sort", arraySort, 1);
     {
         // Array.prototype[Symbol.unscopables]: the names `with` does not take from an array.
         JSObject* un = newObject(static_cast<JSObject*>(nullptr), 7);

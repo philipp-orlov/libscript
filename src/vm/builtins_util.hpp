@@ -293,8 +293,8 @@ inline JSFunction* constructor(VM& vm, const char* name, FastNative fn, std::uin
 struct IteratorState : NativeState
 {
     int family = 0;  ///< an `IteratorFamily`, set by `newNativeIterator`
-    /// What compiled code knows of its steps (`iterLayout`): nothing, or the values or the pairs of a table, or other pairs.
-    enum How : std::uint8_t { kAny, kTableValues, kTablePairs, kPairs };
+    /// What compiled code knows of its steps (`iterLayout`): nothing, or the values of an array or a table, or their pairs.
+    enum How : std::uint8_t { kAny, kArrayValues, kTableValues, kTablePairs, kArrayPairs };
     How how = kAny;
     /// 1: `*out` is the next value; 0: finished; -1: an exception is pending.
     virtual int step(VM& vm, JSValue* out) = 0;
@@ -334,6 +334,10 @@ JSValue tableWalkItem(VM& vm, JSValue src, JSValue* state);
 /// All that a Map, a Set or an iterator of one still gives, at the end of `to`; false, and nothing done, where a program could
 /// see it being iterated.
 bool appendTable(VM& vm, JSArray* to, JSValue src);
+/// Whether `v` as a string is what `Array.prototype.join` gives with no object asked: a short array of primitive values with
+/// no properties of its own, while its prototypes have their `toString` and `join` as made. `arrayText`: that string.
+bool arrayTextPristine(VM& vm, JSValue v);
+JSValue arrayText(VM& vm, JSValue v);
 /// For the end of a walk before its last entry: the iterator it stands for, when something gave its prototypes a `return`;
 /// undefined otherwise.
 JSValue tableWalkIterator(VM& vm, JSValue src, JSValue state);

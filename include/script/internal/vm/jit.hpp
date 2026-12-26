@@ -265,6 +265,15 @@ struct IterLayout
     std::uint8_t tableValues, tablePairs;
 };
 IterLayout iterLayout() noexcept;
+/// The rest of an array's iterator: the array, the index of the next element, and whether it came to its end.
+struct ArrayIterLayout
+{
+    std::int32_t target, index, finished;
+    std::uint8_t arrayValues, arrayPairs;
+};
+namespace bi {
+ArrayIterLayout arrayIterLayout() noexcept;
+}
 /// `Array.prototype.push` and `pop`: compiled code does the usual case itself.
 FastNative objectCtorNative() noexcept;
 FastNative arrayPushNative() noexcept;

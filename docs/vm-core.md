@@ -686,6 +686,12 @@ entries move up over deleted ones, so compiled code finds the next entry by a su
 entry the runtime searches. A table with gaps gets the iterator, which knows its place. `IterClose` of a walk makes the iterator
 only when something gave its prototypes a `return`.
 
+**A built-in iterator walked by `for...of`** (`a.values()`, `m.entries()`): one shared routine of the process does its step
+(`iterStubs`, baseline_x64.cpp), for `IterNext` and for `IterPair`. The templates of the baseline and of the tiers above call it.
+It knows the values and the pairs of a plain array and of a table (`IteratorState::How`), and compares `next` with the one the
+iterator was made with. It leaves a hole, another array, a deleted entry and a table whose entries moved to the runtime, and has
+changed nothing then. The first step at a place is the runtime's, which notes what the place walks.
+
 **`Map`, `Set` and the weak ones** (`ssaTableCall`): `get` and `has` with an int32, an object or an atom look in the table in
 compiled code. Another key, or an entry whose key could be equal with other bits, goes to `scriptVmSsaTableFind`. `set`, `add`
 and `delete` are plain C calls (`scriptVmSsaTablePut`), with the registers kept.

@@ -5633,6 +5633,39 @@ bool isJsonParse(JSValue fn) noexcept
     return (f->flags & JSFunction::kNative) && f->rare() && f->rare()->native == jsonParse && !f->rare()->nativeData;
 }
 
+bool arrayTextPristine(VM& vm, JSValue v)
+{
+    if (!isArray(v))
+        return false;
+    const Shape* const shape = asObject(v)->shapeOf(vm);
+    JSObject* const ap = vm.protos.array;
+    auto* const a = static_cast<JSArray*>(asObject(v));
+    if (shape->isDictionary() || shape->count || shape->proto != ap || a->length > 32)
+        return false;
+    for (std::uint32_t i = 0; i < a->length; ++i)
+        if (isObject(a->get(i)))
+            return false;
+    if (vm.arrayTextEpoch == vm.globalEpoch)
+        return true;
+    JSObject* const op = vm.protos.object;
+    const auto made = [&](Key key, FastNative fn) {
+        std::uint8_t attrs = 0;
+        const JSValue* const slot = ap->findOwn(vm, key, &attrs);
+        if (!slot || (attrs & attr::kAccessor) || !isFunction(*slot))
+            return false;
+        const Rare* const r = asObject(*slot)->rare();
+        return r && r->native == fn;
+    };
+    if (!made(vm.atoms.toString_, arrayToString) || !made(vm.atoms.join, arrayJoin) || ap->proto(vm) != op ||
+        ap->findOwn(vm, vm.atoms.symToPrimitive) || op->findOwn(vm, vm.atoms.symToPrimitive))
+        return false;
+    if (vm.watchMethod(ap, op))
+        vm.arrayTextEpoch = vm.globalEpoch;
+    return true;
+}
+
+JSValue arrayText(VM& vm, JSValue v) { return arrayJoin(vm, v, nullptr, 0, nullptr); }
+
 }  // namespace bi
 
 // ------------------------------------------------------------------ install ---

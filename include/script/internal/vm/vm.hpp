@@ -611,6 +611,7 @@ struct RealmState
     /// `[Symbol.iterator]` of Set's and Map's prototypes as made, and where `globalEpoch` was when they were found so.
     JSValue tableIterators[2] = {JSValue::undefined(), JSValue::undefined()};
     std::uint32_t tableEpoch[2] = {~0u, ~0u};
+    std::uint32_t tableNextEpoch[2] = {~0u, ~0u};  ///< the same for the iterators of Sets and Maps (`bi::appendTable`)
     std::uint32_t tableShapes[2][2] = {};  ///< the shapes of such tables, for compiled code (`bi::tableWalk`)
     /// The slot of `Array[Symbol.species]` as made, and where `globalEpoch` was when arrays were found to make plain arrays.
     JSValue arraySpecies = JSValue::undefined();
@@ -677,6 +678,7 @@ struct RealmState
         return regexpLiterals[((pattern.bits ^ (flags.bits << 9)) * 0x9E3779B97F4A7C15u) >> 55];
     }
     std::uint32_t arrayRootShape = 0;
+    std::uint32_t arrayTextEpoch = ~0u;  ///< where `globalEpoch` was when `bi::arrayTextPristine` found its methods as made
     std::uint32_t argumentsCalleeShape = 0;  ///< of one with `callee` and nothing else (a sloppy function's)
     std::uint32_t argumentsRootShape = 0;  ///< of an arguments object with no property of its own (0: not known yet)
     /// `Object.assign` onto an empty object: a source's shape none of whose names `Object.prototype` has, with the shape

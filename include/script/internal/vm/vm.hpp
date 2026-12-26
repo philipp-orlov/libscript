@@ -989,6 +989,7 @@ struct VM : EngineRuntime, RealmState
         std::unique_ptr<RealmState> state;  ///< what the realm has while another runs (made with the second realm)
         JSObject* global = nullptr;         ///< its global object while another runs (not counted: `state` holds it)
         bool gone = false;                  ///< let go of (`releaseRealm`): a call of one of its functions throws
+        bool hostGone = false;              ///< `retireRealm`: a call of one of its host functions throws
         std::uint32_t entered = 0;          ///< how many times it is entered and not yet left
         /// A realm that `new ShadowRealm` made: let go of when no realm that lives holds it (`releaseIdleShadowRealms`).
         bool shadow = false;
@@ -1021,6 +1022,13 @@ struct VM : EngineRuntime, RealmState
     /// Lets go of what realm `id` has, once nothing runs in it. Its objects live on while something holds them, but a
     /// call of one of its functions throws from then on.
     void releaseRealm(std::uint32_t id);
+    /// The host functions of realm `id` throw from now on; the rest of it goes on until `kMaxRetired` others retired.
+    void retireRealm(std::uint32_t id);
+    static constexpr std::size_t kMaxRetired = 8;
+    std::vector<std::uint32_t> retired_;  ///< the oldest first
+    /// Whether the host of the realm that runs is gone.
+    bool hostGone() const noexcept { return realmBits && hostGoneElsewhere(); }
+    bool hostGoneElsewhere() const noexcept;
     /// Makes realm `id` the one that runs. False, with an error pending, when the realm is gone.
     bool enterRealm(std::uint32_t id);
     /// Back to realm `id`, which was left by `enterRealm`.

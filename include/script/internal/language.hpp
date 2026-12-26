@@ -88,6 +88,10 @@ struct LanguageInfo
     /// build and of `source`. `bytesStay` as `Context::loadImage`.
     std::shared_ptr<CompiledUnit> (*loadImage)(ContextImpl& rt, const void* data, std::size_t bytes, std::string_view source,
                                                std::string_view name, bool bytesStay) = nullptr;
+    /// `parseScript`, on any thread, and the compile of its result; null when the language has no such steps.
+    std::shared_ptr<void> (*parseAhead)(std::string_view source, std::string_view name) = nullptr;
+    std::shared_ptr<CompiledUnit> (*compileParsed)(ContextImpl& rt, std::string_view source, std::string_view name,
+                                                   const std::shared_ptr<void>& parsed) = nullptr;
 };
 
 /// The languages compiled into this build, in `Auto` preference order.

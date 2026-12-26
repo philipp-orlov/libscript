@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "lang.hpp"
@@ -1137,6 +1138,58 @@ TEST(aRealmLetGoOfLeavesItsNumberToANewOne)
     while (many.createRealm())
         ++made;
     CHECK_EQ(made, 255);
+}
+
+TEST(aRetiredRealmKeepsItsLanguageAndLosesItsHost)
+{
+    js::Context ctx;
+    const auto make = [&](js::Value& fn, js::Value& host) {
+        const script::Context::Realm realm = ctx.createRealm();
+        script::Context::RealmScope scope(ctx, realm);
+        ctx.global().set("host", ctx.function("host", [](script::CallInfo&) { return js::Value(5); }));
+        host = ctx.global().get("host");
+        fn = ctx.eval("(function (b) { try { if (b) return host(); } catch (e) { return e instanceof TypeError ? 'type' : 'other'; } return [3, 1].sort().join(); })");
+        return realm;
+    };
+    js::Value fn, host;
+    const script::Context::Realm realm = make(fn, host);
+    CHECK_EQ(fn.call({js::Value(true)}).toDouble(), 5.0);
+    ctx.retireRealm(realm);
+    ctx.retireRealm(realm);
+    CHECK_EQ(fn.call({js::Value(false)}).toString(), std::string("1,3"));
+    CHECK_EQ(fn.call({js::Value(true)}).toString(), std::string("type"));
+    // (A TypeError of that realm: to the host, an error of a realm that does not run has the general code.)
+    CHECK_THROWS(host.call({}), script::ErrorCode::Exception);
+    // The last 8 stay.
+    for (int i = 0; i < 7; ++i) {
+        js::Value f, h;
+        ctx.retireRealm(make(f, h));
+    }
+    CHECK_EQ(fn.call({js::Value(false)}).toString(), std::string("1,3"));
+    js::Value f, h;
+    ctx.retireRealm(make(f, h));
+    CHECK_THROWS(fn.call({js::Value(false)}), script::ErrorCode::TypeError);
+    CHECK_EQ(f.call({js::Value(false)}).toString(), std::string("1,3"));
+}
+
+TEST(aProgramIsParsedOnAnotherThread)
+{
+    // Large enough that its tree is freed on a thread of its own too.
+    std::string source = "var total = 0;\n";
+    for (int i = 0; i < 12000; ++i)
+        source += "function f" + std::to_string(i) + "(a) { let b = a + " + std::to_string(i) + "; return () => b; }\n";
+    source += "total = f1(1)() + f11999(1)(); total";
+    script::ParsedScript parsed, bad;
+    std::thread([&] {
+        parsed = script::parseScript(source, "large.js");
+        bad = script::parseScript("let = ;", "bad.js");
+    }).join();
+    CHECK(bool(parsed));
+    CHECK(!bad);
+    js::Context ctx;
+    CHECK_EQ(ctx.eval(source, "large.js", std::move(parsed)).toDouble(), 12002.0);
+    CHECK_EQ(ctx.eval("f2(3)()").toDouble(), 5.0);  // (compiled at its first call, from the text)
+    CHECK_THROWS(ctx.eval("let = ;", "bad.js", std::move(bad)), script::ErrorCode::SyntaxError);
 }
 
 TEST(aProgramRunsInOneRealm)

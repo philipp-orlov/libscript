@@ -5,6 +5,7 @@
 // result in the global scope.
 #include <cstdio>
 #include <cstdlib>
+#include <thread>
 
 #include "script/internal/ecmascript/parser.hpp"
 #include "script/config.hpp"
@@ -65,26 +66,68 @@ void throughImage(VM& vm, CodeBlock*& code, std::string_view name)
 }
 #endif
 
-std::shared_ptr<CompiledUnit> compileJavaScript(ContextImpl& ctx, std::string_view source, std::string_view name,
-                                                std::vector<Diagnostic>&)
+/// The tree of a large source is freed on a thread of its own, as `transpile` does it: that takes a sixth of the time of
+/// the compile. Nodes may be freed on any thread (`Node::operator delete`).
+void freeTree(ecmascript::NodePtr tree, std::shared_ptr<CaptureCache> captures, std::size_t sourceBytes)
+{
+    if (sourceBytes < std::size_t(512) << 10)
+        return;
+    std::thread([doomed = std::move(tree), captures = std::move(captures)]() mutable {
+        captures.reset();
+        doomed.reset();
+        compilePool().trim();
+    }).detach();
+}
+
+std::shared_ptr<CompiledUnit> compileTree(ContextImpl& ctx, std::string_view source, std::string_view name,
+                                          ecmascript::NodePtr tree, std::shared_ptr<CaptureCache> captures)
 {
     VM& vm = ctx.vm();
-    ecmascript::Parser parser(source, std::string(name), /*typescript=*/false);
-    ecmascript::NodePtr tree = parser.parseProgram();
     auto unit = std::make_shared<Program>();
     unit->language = Language::JavaScript;
     unit->name = std::string(name);
     unit->context = &ctx;
     unit->alive = ctx.alive;
     unit->vm = &vm;
-    unit->code = compileProgram(vm, *tree, name, ownSource(source), /*lazy=*/true);
+    unit->code = compileProgram(vm, *tree, name, ownSource(source), /*lazy=*/true, /*typescript=*/false, captures.get());
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     throughImage(vm, unit->code, name);
     if (std::getenv("SCRIPT_VM_DUMP"))
         std::fputs(dump(*unit->code).c_str(), stderr);
 #endif
     vm.addCodeRoot(&unit->code);
+    freeTree(std::move(tree), std::move(captures), source.size());
     return unit;
+}
+
+std::shared_ptr<CompiledUnit> compileJavaScript(ContextImpl& ctx, std::string_view source, std::string_view name,
+                                                std::vector<Diagnostic>&)
+{
+    ecmascript::Parser parser(source, std::string(name), /*typescript=*/false);
+    return compileTree(ctx, source, name, parser.parseProgram(), nullptr);
+}
+
+/// What `parseScript` keeps for the compile.
+struct Parsed
+{
+    ecmascript::NodePtr tree;
+    std::shared_ptr<CaptureCache> captures;
+};
+
+std::shared_ptr<void> parseJavaScript(std::string_view source, std::string_view name)
+{
+    ecmascript::Parser parser(source, std::string(name), /*typescript=*/false);
+    auto parsed = std::make_shared<Parsed>();
+    parsed->tree = parser.parseProgram();
+    parsed->captures = captureNames(*parsed->tree);
+    return parsed;
+}
+
+std::shared_ptr<CompiledUnit> compileParsedJavaScript(ContextImpl& ctx, std::string_view source, std::string_view name,
+                                                      const std::shared_ptr<void>& parsed)
+{
+    Parsed& p = *static_cast<Parsed*>(parsed.get());
+    return compileTree(ctx, source, name, std::move(p.tree), std::move(p.captures));
 }
 
 /// `Context::compileModule` for both languages: the module made into one function (`ecmascript::Parser::parseModule`).
@@ -444,6 +487,8 @@ const LanguageInfo& javascriptLanguage() noexcept
         l.run = &runProgram;
         l.compileModule = &compileJavaScriptModule;
         l.loadImage = &loadJavaScriptImage;
+        l.parseAhead = &parseJavaScript;
+        l.compileParsed = &compileParsedJavaScript;
         return l;
     }();
     return info;

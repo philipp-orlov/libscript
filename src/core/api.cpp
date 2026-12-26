@@ -2389,6 +2389,34 @@ Value Context::eval(std::string_view source, std::string_view name, Language lan
     return run(assembly);
 }
 
+ParsedScript parseScript(std::string_view source, std::string_view name)
+{
+    ParsedScript parsed;
+    const LanguageInfo* front = internal::languageInfo(Language::JavaScript);
+    if (front && front->parseAhead) {
+        try {
+            parsed.tree_ = front->parseAhead(source, name);
+        } catch (const std::exception&) {
+            // (Context::eval parses it again and gives the error.)
+        }
+    }
+    return parsed;
+}
+
+Value Context::eval(std::string_view source, std::string_view name, ParsedScript parsed)
+{
+    if (!parsed)
+        return eval(source, name, Language::JavaScript);
+    Lock lock(*this);
+    const LanguageInfo& front = frontEndFor(*impl_, name, Language::JavaScript);
+    impl_->lastEngine = front.engine;
+    std::shared_ptr<CompiledUnit> unit = front.compileParsed(*impl_, source, name, parsed.tree_);
+    unit->context = impl_.get();
+    unit->alive = impl_->alive;
+    Assembly assembly(unit);
+    return run(assembly);
+}
+
 Value Context::evalFile(const std::string& path, Language language)
 {
     Lock lock(*this);
@@ -2439,6 +2467,12 @@ void Context::releaseRealm(Realm realm)
     vm::host::releaseRealm(*impl_, realm);
 }
 
+void Context::retireRealm(Realm realm)
+{
+    Lock lock(*this);
+    vm::host::retireRealm(*impl_, realm);
+}
+
 Context::RealmScope::RealmScope(Context& ctx, Realm realm) : ctx_(&ctx), back_(vm::host::currentRealm(*ctx.impl_))
 {
     if (ctx_->impl_->options.threadSafe)
@@ -2474,6 +2508,8 @@ Context::Realm Context::realm() const
 }
 
 void Context::releaseRealm(Realm) {}
+
+void Context::retireRealm(Realm) {}
 
 Context::RealmScope::RealmScope(Context& ctx, Realm) : ctx_(&ctx), back_(0) {}
 

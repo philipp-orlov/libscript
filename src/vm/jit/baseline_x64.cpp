@@ -5424,7 +5424,8 @@ void Baseline::emitTails()
 void Baseline::emit(std::uint32_t i)
 {
     const Ins& in = code_->code[i];
-    if (const char* off = std::getenv("JT_OFF")) {
+    static const char* const off = std::getenv("JT_OFF");
+    if (off) {
         if (std::strstr(off, opName(in.opcode()))) {
             emitStep(i);
             return;

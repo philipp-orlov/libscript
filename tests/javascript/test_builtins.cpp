@@ -1570,7 +1570,8 @@ TEST(aHostGivesDatesTheLongNameOfTheZoneFromIcu)
     const std::string named = run("new Date(0).toString()");
     const std::string offset = run("String(new Date(0).getTimezoneOffset())");
     script::setLocalZone(script::LocalZone{});
-    CHECK_EQ(named.substr(0, named.find('(')), before.substr(0, before.find('(')));
+    // (The C library of Windows gives no name at all.)
+    CHECK_EQ(named.substr(0, named.find(" (")), before.substr(0, before.find(" (")));
     CHECK_EQ(offset, run("String(new Date(0).getTimezoneOffset())"));
     const std::string name = script::icuZoneName(0, nullptr);
     if (!name.empty())

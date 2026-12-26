@@ -14,8 +14,15 @@ namespace vm {
 /// Compile a whole program. The block has one count, which the caller owns. Throws `Error(SyntaxError)` for what the
 /// language forbids and `Error(NotSupported)` for what this core does not compile yet.
 /// `typescript`: the tree came from TypeScript source (its types erased), so a stub's text is parsed again as TypeScript.
+/// `captures`: what `captureNames` gave for the tree.
+struct CaptureCache;
 CodeBlock* compileProgram(VM& vm, const ecmascript::Node& program, std::string_view file,
-                          std::shared_ptr<const std::string_view> source = nullptr, bool lazy = false, bool typescript = false);
+                          std::shared_ptr<const std::string_view> source = nullptr, bool lazy = false, bool typescript = false,
+                          CaptureCache* captures = nullptr);
+
+/// The part of the compile that reads only the tree: which names each nested function takes from the code around it. It may
+/// run on any thread. The result has views of the tree's names.
+std::shared_ptr<CaptureCache> captureNames(const ecmascript::Node& program);
 
 /// Compile the body of a stub (`CodeBlock::kLazy`) in place: the text is parsed again from `source` (as TypeScript, its
 /// types erased, when the program was TypeScript). Throws what `compileProgram` throws. `lazy` false compiles the functions

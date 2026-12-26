@@ -342,6 +342,24 @@ void VM::releaseRealm(std::uint32_t id)
     slot.global = nullptr;
 }
 
+void VM::retireRealm(std::uint32_t id)
+{
+    if (id == 0 || id >= realms_.size() || realms_[id].gone || realms_[id].hostGone)
+        return;
+    realms_[id].hostGone = true;
+    retired_.push_back(id);
+    if (retired_.size() > kMaxRetired) {
+        const std::uint32_t oldest = retired_.front();
+        retired_.erase(retired_.begin());
+        releaseRealm(oldest);
+    }
+}
+
+bool VM::hostGoneElsewhere() const noexcept
+{
+    return realms_[realmBits >> JSFunction::kRealmShift].hostGone;
+}
+
 JSValue VM::callAcross(JSFunction* f, JSValue thisValue, const JSValue* args, std::uint32_t argc, int how, JSValue target)
 {
     const std::uint32_t from = realmBits >> JSFunction::kRealmShift;

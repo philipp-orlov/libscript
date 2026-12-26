@@ -211,10 +211,14 @@ bool isFunctionNode(const Node& n) noexcept
 /// as views of the tree's own names) and a function nested d deep is walked a few times, not d times.
 using NameViews = std::vector<std::u16string_view>;
 
+}  // namespace
+
 struct CaptureCache
 {
     std::unordered_map<const Node*, NameViews> below[2];  ///< by the arrow chain the node is reached with
 };
+
+namespace {
 
 void capturedWalk(const Node& n, NameViews& out, bool nested, bool arrowChain, CaptureCache& cache, bool self);
 
@@ -332,6 +336,9 @@ void collectCaptured(const Node& n, std::set<String>& out, CaptureCache& cache)
 {
     NameViews names;
     capturedWalk(n, names, false, true, cache, false);
+    // (Each name once and in the order of the set: a large program mentions the same names many thousand times.)
+    std::sort(names.begin(), names.end());
+    names.erase(std::unique(names.begin(), names.end()), names.end());
     for (std::u16string_view name : names)
         out.emplace_hint(out.end(), name);
 }
@@ -1021,8 +1028,10 @@ void executorUses(const Node& n, const String& name, unsigned& out, bool nested,
 class Compiler
 {
 public:
-    Compiler(VM& vm, std::string_view file, std::shared_ptr<const std::string_view> source, bool lazy = false, bool typescript = false)
-        : vm_(vm), ctx_(vm.ctx), file_(std::make_shared<const String>(fromUtf8(file))), source_(std::move(source)), lazy_(lazy), typescript_(typescript)
+    Compiler(VM& vm, std::string_view file, std::shared_ptr<const std::string_view> source, bool lazy = false, bool typescript = false,
+             CaptureCache* captures = nullptr)
+        : vm_(vm), ctx_(vm.ctx), file_(std::make_shared<const String>(fromUtf8(file))), source_(std::move(source)), lazy_(lazy), typescript_(typescript),
+          captures_(captures ? *captures : ownCaptures_)
     {
     }
 
@@ -1062,7 +1071,8 @@ private:
     bool typescript_ = false;          ///< the source is TypeScript: what a stub records for its second parse
     std::unordered_set<const Node*> calledAtOnce_;  ///< function expressions called where they stand: compiled at once
     bool discard_ = false;  ///< the expression about to be compiled has its value thrown away
-    CaptureCache captures_;  ///< what each nested function captures, by node, for the whole tree being compiled
+    CaptureCache ownCaptures_;
+    CaptureCache& captures_;  ///< what each nested function captures, by node, for the whole tree being compiled
 
     // ---------------------------------------------------------------- emit ---
     std::uint32_t pc() const noexcept { return std::uint32_t(fn_->block->code.size()); }
@@ -7220,10 +7230,18 @@ CodeBlock* compileEval(VM& vm, const ecmascript::Node& program, std::string_view
 }
 
 CodeBlock* compileProgram(VM& vm, const ecmascript::Node& program, std::string_view file, std::shared_ptr<const std::string_view> source, bool lazy,
-                          bool typescript)
+                          bool typescript, CaptureCache* captures)
 {
-    Compiler compiler(vm, file, std::move(source), lazy, typescript);
+    Compiler compiler(vm, file, std::move(source), lazy, typescript, captures);
     return compiler.program(program);
+}
+
+std::shared_ptr<CaptureCache> captureNames(const ecmascript::Node& program)
+{
+    auto captures = std::make_shared<CaptureCache>();
+    std::set<String> names;
+    collectCaptured(program, names, *captures);
+    return captures;
 }
 
 void compileLazy(VM& vm, CodeBlock* stub, bool lazy)

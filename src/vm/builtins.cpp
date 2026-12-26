@@ -17,6 +17,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <random>
 
 #include "base/hash.hpp"
 #include "base/number.hpp"
@@ -5570,7 +5571,12 @@ NATIVE(mathAtan2)
 NATIVE(mathRandom)
 {
     UNUSED();
-    static std::uint64_t state = base::kGoldenRatio64;
+    // (Another sequence in each process; the state of xorshift is never 0.)
+    static std::uint64_t state = [] {
+        std::random_device entropy;
+        const std::uint64_t seed = std::uint64_t(entropy()) << 32 | entropy();
+        return seed ? seed : base::kGoldenRatio64;
+    }();
     state ^= state << 13;
     state ^= state >> 7;
     state ^= state << 17;

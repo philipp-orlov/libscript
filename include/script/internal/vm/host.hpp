@@ -68,6 +68,7 @@ Value global(ContextImpl& ctx);
 /// `Context::createRealm` and what goes with it; `enterRealm` and `leaveRealm` are for two different realms.
 std::uint32_t createRealm(ContextImpl& ctx);
 void releaseRealm(ContextImpl& ctx, std::uint32_t realm);
+void retireRealm(ContextImpl& ctx, std::uint32_t realm);
 std::uint32_t currentRealm(ContextImpl& ctx);
 void enterRealm(ContextImpl& ctx, std::uint32_t realm);
 void leaveRealm(ContextImpl& ctx, std::uint32_t realm) noexcept;

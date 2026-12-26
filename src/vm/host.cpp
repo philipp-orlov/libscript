@@ -738,6 +738,10 @@ struct HostInstance : HostState
 /// What a host function does with an exception of its own.
 JSValue hostCall(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc, void* data)
 {
+    if (vm.hostGone()) [[unlikely]] {
+        vm.throwError(ErrorCode::TypeError, "The host of the function is gone");
+        return JSValue::exception();
+    }
     auto* state = static_cast<HostFunction*>(data);
     ContextImpl& ctx = vm.ctx;
     ContextImpl::ArgBuffer buffer(ctx);
@@ -792,6 +796,10 @@ struct NumberHost : HostState
 
 JSValue numberCall(VM& vm, JSValue, const JSValue* args, std::uint32_t argc, void* data)
 {
+    if (vm.hostGone()) [[unlikely]] {
+        vm.throwError(ErrorCode::TypeError, "The host of the function is gone");
+        return JSValue::exception();
+    }
     auto* state = static_cast<NumberHost*>(data);
     double small[8];
     Vec<double> large;
@@ -949,6 +957,13 @@ void releaseRealm(ContextImpl& ctx, std::uint32_t realm)
     VM& vm = ctx.vm();
     Locked lock(ctx);
     vm.releaseRealm(realm);
+}
+
+void retireRealm(ContextImpl& ctx, std::uint32_t realm)
+{
+    VM& vm = ctx.vm();
+    Locked lock(ctx);
+    vm.retireRealm(realm);
 }
 
 std::uint32_t currentRealm(ContextImpl& ctx)

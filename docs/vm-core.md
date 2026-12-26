@@ -689,6 +689,8 @@ realm is an ordinary object in every other.
 - A function has the number of its realm in the top 8 bits of `JSFunction::flags`, next to the native bit. Compiled
   code of the first realm tests both with one instruction. A function of another realm goes through
   `VM::callAcross`: it enters the realm, makes the call and comes back. A generator goes on in its realm likewise.
+- `VM::retireRealm` is for a realm whose host goes. Its host functions throw, and its other functions still run. The
+  last 8 such realms stay; older ones are let go of (`VM::releaseRealm`).
 - Code blocks, inline caches and compiled code belong to one realm. The optimizing tiers take no function of another
   realm for a callee, and the call profile records none. A program (`Assembly`) runs in one realm only.
 - `globalEpoch` is one counter for all realms: a change of a watched object of any realm moves it.

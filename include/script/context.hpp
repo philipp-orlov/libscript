@@ -119,6 +119,22 @@ private:
     friend class Context;
 };
 
+/// A JavaScript program that is parsed and not yet compiled (`parseScript`). `Context::eval` takes it, once.
+class ParsedScript
+{
+public:
+    explicit operator bool() const noexcept { return tree_ != nullptr; }
+
+private:
+    std::shared_ptr<void> tree_;
+    friend class Context;
+    friend ParsedScript parseScript(std::string_view source, std::string_view name);
+};
+
+/// Parse a JavaScript program on any thread, with no context: a host keeps the parse of a large program off the thread
+/// that runs its scripts. Empty when the source does not parse: `Context::eval` then parses it again and gives the error.
+ParsedScript parseScript(std::string_view source, std::string_view name);
+
 // --------------------------------------------------------------- module ---
 
 /// What a JavaScript or TypeScript module needs from its host (`Context::compileModule`). The compiled program's value is a
@@ -385,6 +401,8 @@ public:
     /// value of `Main`, or the completion value of the last statement.
     Value eval(std::string_view source, std::string_view name = "<eval>",
                Language language = Language::Auto);
+    /// The same for a JavaScript program that `parseScript` parsed from this `source` and `name`.
+    Value eval(std::string_view source, std::string_view name, ParsedScript parsed);
     Value evalFile(const std::string& path, Language language = Language::Auto);
     /// Run an assembly's entry point.
     Value run(const Assembly& assembly, const std::vector<Value>& args = {});
@@ -415,6 +433,10 @@ public:
     /// Lets go of what `realm` has, once nothing runs in it. Objects of the realm live on while something holds them.
     /// A call of a function of the realm throws a TypeError from then on.
     void releaseRealm(Realm realm);
+    /// The host of `realm` goes: a call of one of its host functions throws a TypeError from then on. Its other functions,
+    /// the built-in ones and those of its scripts, go on for whoever holds them (as in a browser, where a function of a
+    /// removed frame can still be called). The context keeps the last 8 such realms, and lets go of the older ones.
+    void retireRealm(Realm realm);
     /// While it lives, the context works in `realm`: `global`, `eval`, `run`, `function` and the class bindings are
     /// that realm's. Throws a TypeError for a realm that is gone.
     class RealmScope

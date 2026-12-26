@@ -4492,19 +4492,20 @@ bool Baseline::ssaPutProp(std::uint32_t i, const ssa::Bits& liveAfter)
 /// Whether `new` instruction `i` can be made in place (`SsaNew`): its constructor, as the register's last global or upvalue
 /// read found it, is a plain function whose body stores arguments or constants into new properties of `this` (each an
 /// add its cache saw, into an inline slot) and returns undefined.
-bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out)
+/// `of`: only the object `new` of that function makes, whose code then runs as it is.
+bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out, JSFunction* of)
 {
     const Ins& in = code_->code[i];
     // `NewThis`: only the object (the constructor's body follows in the code).
-    const bool thisOnly = in.opcode() == Op::NewThis;
-    if (ssaOn_ < 2 || (in.opcode() != Op::New && !thisOnly) || (i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed)))
+    const bool thisOnly = of || in.opcode() == Op::NewThis;
+    if (ssaOn_ < 2 || (in.opcode() != Op::New && !thisOnly) || (!of && i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed)))
         return false;
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     static const bool noNew = std::getenv("SSA_NONEW") != nullptr;
     if (noNew)
         return false;
 #endif
-    const JSValue known = guessBefore(i, in.b);
+    const JSValue known = of ? toJSValue(of) : guessBefore(i, in.b);
     if (!isFunction(known))
         return false;
     auto* f = static_cast<JSFunction*>(asObject(known));

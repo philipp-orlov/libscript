@@ -80,6 +80,7 @@ includes what it calls), and an exception handler is entered by looking its labe
   own, takes the long way (`RestList`). A call with more than four makes the array, in the register after them.
   The same holds for `arguments` in a function with no parameter that uses it only in `f.apply(that, arguments)`: `f` is
   called with the registers (`Compiler::applyInPlace`). `JNotBuiltin` guards `apply`, and the long way makes the object.
+  A caller that runs such a function in place (`merge_inline.cpp`) knows the count: its copy has no `JNotRest`.
 - Helpers (`jitGetProp` and the rest, in `interp.cpp`) are what the interpreter does for one instruction without the
   dispatch; stubs and templates without a fast path use them.
 - Generators, async functions and async generators are compiled too. A `yield` or an `await` writes the state into the

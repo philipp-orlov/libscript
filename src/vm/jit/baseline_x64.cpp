@@ -11096,7 +11096,7 @@ void compileTier1(VM& vm, CodeBlock* code)
     {
         bool reads = false;
         for (std::uint32_t j = 0; j < code->code.size() && !reads; j = opt::nextOf(*code, j)) {
-            const opt::Effects e = opt::effectsOf(*code, j);
+            const opt::Effects e = ssa::effects(*code, j);
             reads = !e.ok;
             for (std::uint16_t r : e.rd)
                 reads = reads || r == 0;

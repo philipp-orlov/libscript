@@ -122,6 +122,34 @@ bool argumentsObject(const CodeBlock* C)
 {
     return (C->flags & (CodeBlock::kNeedsArgs | CodeBlock::kRestOnly)) == CodeBlock::kNeedsArgs;
 }
+/// Whether the arguments past `C`'s parameters have registers instead (`CodeBlock::kRestRegs`), to be handed on as they are: the
+/// copy calls with as many as its call gave, with no test of their number (`JNotRest`).
+bool restRegs(const CodeBlock* C)
+{
+    return (C->flags & CodeBlock::kRestRegs) != 0;
+}
+/// Whether a frame of `C` holds its arguments in one of these ways.
+bool anyRest(const CodeBlock* C)
+{
+    return restArray(C) || argumentsObject(C) || restRegs(C);
+}
+/// Whether each `JNotRest` of `C` has its call right after it. (In a copy where such a call is run in place it has not, and
+/// that code is for the count the test names.)
+bool restCallsStand(const CodeBlock* C)
+{
+    for (std::uint32_t j = 0; j + 1 < C->code.size(); j = opt::nextOf(*C, j))
+        if (const Op next = C->code[j + 1].opcode(); C->code[j].opcode() == Op::JNotRest && next != Op::Call && next != Op::New)
+            return false;
+    return true;
+}
+/// The instructions a copy of `C` adds, about: those that pass its arguments on by registers are left out of it.
+std::uint32_t copySize(const CodeBlock* C)
+{
+    auto n = std::uint32_t(C->code.size());
+    for (std::uint32_t j = 0; restRegs(C) && j < C->code.size(); j = opt::nextOf(*C, j))
+        n -= C->code[j].opcode() == Op::JNotRest ? CodeBlock::kRestRoom + 4u : 0u;
+    return n;
+}
 /// Whether the register that holds that array (`restArray`, `argumentsObject`) is read only for its `length` and its
 /// elements (`a[i]`), and never written, in what `C` runs (`reached`): a copy then keeps the elements in registers of
 /// their own and makes no array (`length` is their count; `a[i]` compares `i` with each position, and only another index
@@ -289,19 +317,28 @@ bool mergeable(VM& vm, const CodeBlock* C, unsigned argc, bool extraArgs = false
     const std::uint32_t n = std::uint32_t(C->code.size());
     if (forNew && !C->constructor)
         return false;
-    const bool rest = restArray(C) || argumentsObject(C);
+    const bool rest = anyRest(C);
     extraArgs = extraArgs || rest || argc <= C->nparams + 8u;
-    if (!n || (n > kMergeMaxCallee && runSize(C) > kMergeMaxCallee) || !C->handlers.empty() || !C->evalScopes.empty() || C->lines.size() != n ||
+    if (!n || (copySize(C) > kMergeMaxCallee && runSize(C) > kMergeMaxCallee) || !C->handlers.empty() || !C->evalScopes.empty() || C->lines.size() != n ||
         (C->prof.empty() && !(C->flags & CodeBlock::kBuiltin)) || (argc > C->nparams && !extraArgs) || C->uid > 0x7fffffffu ||
         C->inlinedFrom || JSFunction::outOfLine(C->upvals.size()))
         return false;
     if (C->flags & (CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | (rest ? 0u : std::uint32_t(CodeBlock::kNeedsArgs)) |
-                    CodeBlock::kArgCount | CodeBlock::kRestRegs | (forNew ? 0u : std::uint32_t(CodeBlock::kClassConstructor)) | CodeBlock::kProgram | CodeBlock::kDerived |
+                    CodeBlock::kArgCount | (forNew ? 0u : std::uint32_t(CodeBlock::kClassConstructor)) | CodeBlock::kProgram | CodeBlock::kDerived |
                     CodeBlock::kLazy))
         return false;
+    if (restRegs(C)) {
+        if (argc > restFrom(C) + 16)
+            return false;
+        const std::uint32_t given = argc > restFrom(C) ? argc - restFrom(C) : 0;
+        const bool stand = restCallsStand(C);
+        for (std::uint32_t j = 0; !stand && j < n; j = opt::nextOf(*C, j))
+            if (C->code[j].opcode() == Op::JNotRest && C->code[j].a != given)
+                return false;
+    }
     const auto restReg = std::uint16_t(1u + C->nparams);
     bool spreads = false;
-    for (std::uint32_t j = 0; rest && j < n; j = opt::nextOf(*C, j))
+    for (std::uint32_t j = 0; rest && !restRegs(C) && j < n; j = opt::nextOf(*C, j))
         spreads = spreads || C->code[j].opcode() == Op::CallSpread;
     if ((argumentsObject(C) && (C->flags & CodeBlock::kArgsCallee)) || spreads) {
         // An arguments object that is made has the function as its `callee`, which a copy of the code does not know:
@@ -326,12 +363,14 @@ bool mergeable(VM& vm, const CodeBlock* C, unsigned argc, bool extraArgs = false
             // (Through the caller's boxes.)
         } else if (upvals == 2 && op == Op::LoadCallee) {
             // (The function is in the call's register.)
-        } else if (op == Op::CallSpread && rest && j > 0 && handsOn(*C, j - 1, restReg)) {
+        } else if (op == Op::CallSpread && rest && j > 0 && (handsOn(*C, j - 1, restReg) || C->code[j - 1].opcode() == Op::RestList)) {
             // (A call with those arguments.)
+        } else if (op == Op::RestList || op == Op::JNotRest || (op == Op::JNotBuiltin && C->code[j].b == 1)) {
+            // (The registers that have them, passed on.)
         } else if (needsSelf(op) || (forNew && op == Op::FieldInit) ? C->made != 1 || !C->only || C->only->code != C : !mergeOp(op)) {
             return false;
         }
-        if (!opt::effectsOf(*C, j).ok)
+        if (op != Op::RestList && op != Op::CallSpread && !opt::effectsOf(*C, j).ok)
             return false;
         // A function made in the callee: of its variables only (`Closure`'s base names them in the copy's registers),
         // none of the callee's own, which the copy has no function to take from.
@@ -945,7 +984,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
     unsigned normal = 0;
     // With the SSA tier, which inlines nothing itself, a tiny callee (`uint` in compiled C) is taken in at many more sites.
     const bool ssaTier = ssaTierMode() >= 2;
-    auto tiny = [&](const CodeBlock* C) { return ssaTier && C->code.size() <= kMergeTinyCallee; };
+    auto tiny = [&](const CodeBlock* C) { return ssaTier && copySize(C) <= kMergeTinyCallee; };
     // `Function.prototype.call` as the engine made it, for the `f.call(...)` sites: the first test of their guard.
     JSValue callNative = JSValue::undefined();
     if (ssaTier && vm.protos.function) {
@@ -990,7 +1029,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
             CodeBlock* C = getterAt(vm, *c, j, &fn, set);
             if (C && otherRealm(vm, static_cast<JSFunction*>(asObject(fn))))
                 C = nullptr;
-            const std::uint32_t cost = C ? std::uint32_t(C->code.size()) + C->nregs + 6 : 0;
+            const std::uint32_t cost = C ? copySize(C) + C->nregs + 6 : 0;
             if (C && C != c && sameGlobals(*c, *C) && mergeable(vm, C, set ? 1u : 0u)) {
                 if (tiny(C) ? sites.size() < kMergeMaxTinySites && addedTiny + cost <= kMergeMaxTinyAdded
                             : normal < kMergeMaxSites && added + cost <= kMergeMaxAdded) {
@@ -1005,7 +1044,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
             if (!C && !set && c->callProf[j]) {
                 const std::vector<CodeBlock*> traps = calleesAt(vm, *c, j);
                 CodeBlock* T = traps.size() == 1 ? traps[0] : nullptr;
-                const bool viaFn = T && (T->made != 1 || !T->only || T->only->code != T) && !restArray(T) && !argumentsObject(T) && takesSelf(T);
+                const bool viaFn = T && (T->made != 1 || !T->only || T->only->code != T) && !anyRest(T) && takesSelf(T);
                 const std::uint32_t size = T ? std::uint32_t(T->code.size()) + T->nregs + 14 : 0;
                 if (T && T != c && sameGlobals(*c, *T) && mergeable(vm, T, 3u, true, false, viaFn ? 2 : 0) && normal < kMergeMaxSites && added + size <= kMergeMaxAdded) {
                     added += size;
@@ -1039,7 +1078,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                     if (readAfterCall(*c, j, in.b + 1u + in.c, in.b + 2u + in.c + C->nregs + 32u))
                         continue;
                 }
-                const std::uint32_t cost = std::uint32_t(C->code.size()) + C->nregs + 5;
+                const std::uint32_t cost = copySize(C) + C->nregs + 5;
                 if (normal >= kMergeMaxSites || added + cost > kMergeMaxAdded)
                     continue;
                 added += cost;
@@ -1062,6 +1101,9 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
         const bool via = isFunction(callNative) && in.c >= 1 && targets && targets->viaCall;
         const bool apply = !via && isFunction(applyNative) && in.c == 2 && targets && targets->viaApply;
         const std::uint8_t list = spread ? 1 : apply ? 2 : 0;
+        // (The arguments that have no registers: a caller that takes this function in calls with all of them instead.)
+        if (list && j > 0 && c->code[j - 1].opcode() == Op::RestList)
+            continue;
         // A bound function was called here: the profile names its target, which a guard on the code of the function at the
         // site never finds (and whose copy would lack the bound arguments). The call's own bound path runs it.
         JSValue bound = JSValue::undefined();
@@ -1094,12 +1136,12 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
             // (A list's length is tested against the callee's parameters: a few, each an element.)
             if (list && (C->nparams > kMergeMaxListed || inEngineLoop))
                 continue;
-            if (inEngineLoop && (restArray(C) || argumentsObject(C)))
+            if ((inEngineLoop && anyRest(C)) || (list && restRegs(C)))
                 continue;
             if (!bound.isUndefined()) {
                 // The bound function's target, with the bound and the given arguments as its parameters.
                 const CodeBlock* T = static_cast<JSFunction*>(asObject(static_cast<JSFunction*>(asObject(bound))->rare()->boundTarget))->code;
-                if ((T != C && T->mergedInto != C->uid) || restArray(C) || argumentsObject(C) || in.c + nbound > C->nparams)
+                if ((T != C && T->mergedInto != C->uid) || anyRest(C) || in.c + nbound > C->nparams)
                     continue;
             }
             // A callback made for the call, of the variables around it: run in place through their boxes.
@@ -1113,7 +1155,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
             }
             // One of several functions of its code that reads its variables: through the function the call names.
             const bool viaFn = ssaTier && closureAt < 0 && !inEngineLoop && !list && !via && !apply && bound.isUndefined() && C != c &&
-                               (C->made != 1 || !C->only || C->only->code != C) && !restArray(C) && !argumentsObject(C) && takesSelf(C);
+                               (C->made != 1 || !C->only || C->only->code != C) && !anyRest(C) && takesSelf(C);
             if (C == c || !sameGlobals(*c, *C) || !mergeable(vm, C, list ? C->nparams : in.c - (via ? 1u : 0u) + nbound, inEngineLoop, false,
                                      closureAt >= 0 ? 1 : viaFn ? 2 : 0)) {
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
@@ -1156,7 +1198,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                 if (readAfterCall(*c, j, in.b + 2u + in.c, in.b + 2u + in.c + C->nregs + 32u))
                     continue;
             }
-            const std::uint32_t cost = std::uint32_t(C->code.size()) + C->nregs + 4;
+            const std::uint32_t cost = copySize(C) + C->nregs + 4;
             if (tiny(C)) {
                 if (sites.size() >= kMergeMaxTinySites || addedTiny + cost > kMergeMaxTinyAdded)
                     continue;
@@ -1485,16 +1527,18 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                 const std::uint16_t recv = site->setter ? in.a : in.b;
                 // (A list is held in the two registers past the callee's while its elements are taken, with their index.)
                 // (And the rest parameter's array while it is made, past those.)
-                const bool args = argumentsObject(C), rest = restArray(C) || args;
+                const bool regs = restRegs(C), args = argumentsObject(C) || (regs && !(C->flags & CodeBlock::kRestOnly)), rest = anyRest(C);
+                const unsigned params = regs ? vm::restFrom(C) : C->nparams;
+                const auto restReg = std::uint16_t(regs ? C->nparams : 1u + C->nparams);
                 const unsigned past = (site->list ? 2u : 0u) + (rest ? 1u : 0u);
                 SCRIPT_VM_CENSUS(MergedSites);
                 std::vector<bool> reached;
                 const std::vector<bool> needInit = readBeforeWritten(*C, reached);
                 // (The array's elements in registers of their own: where the caller put them, with the callee's registers past
                 // them, so that no call it makes has its frame there.)
-                const unsigned restFrom = args ? 0u : C->nparams;
+                const unsigned restFrom = args ? 0u : params;
                 const unsigned restCount = argc > restFrom ? argc - restFrom : 0u;
-                const bool inPlace = rest && restCount <= 16 && argsReadInPlace(vm, *C, reached, restCount);
+                const bool inPlace = rest && restCount <= 16 && (regs || argsReadInPlace(vm, *C, reached, restCount));
                 const auto saveAt = std::uint16_t(given + 1 + restFrom);
                 const unsigned inner = inPlace ? given + argc + 1 : given;
                 // (All of that is past the arguments too: there may be more of them than the callee has registers.)
@@ -1607,32 +1651,32 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                     put(Ins::make(Op::LoadUndef, held), line, *c, n);
                     put(Ins::make(Op::LoadUndef, at), line, *c, n);
                 }
+                const auto literal = literals.find(k);
+                if (literal != literals.end() && site->hand < 0) {
+                    const Ins& lit = c->code[literal->second.at];
+                    put(Ins::make(Op::NewRegExp, literal->second.reg, lit.b, lit.c), line, *c, literal->second.at);
+                }
                 // The arguments past the parameters, into the rest parameter's array before the callee's registers they lie
                 // in are set.
                 // (Or all of them, into its `arguments` object: `NewArray` with c 2 makes one.)
                 if (rest && inPlace) {
-                    for (unsigned p = 0; p <= std::min<unsigned>(argc, C->nparams); ++p)
+                    for (unsigned p = 0; p <= std::min(argc, params); ++p)
                         put(Ins::make(Op::Mov, std::uint16_t(inner + p), std::uint16_t(given + p)), line, *c, n);
                 } else if (rest) {
                     put(Ins::make(Op::NewArray, restAt, std::uint16_t(restCount), args ? 2 : 0), line, *c, n);
                     for (unsigned p = restFrom; p < argc; ++p)
                         put(Ins::make(Op::ArrayPush, restAt, std::uint16_t(inner + 1 + p)), line, *c, n);
                 }
-                for (unsigned p = argc; p < C->nparams; ++p)
+                for (unsigned p = argc; p < params; ++p)
                     put(Ins::make(Op::LoadUndef, std::uint16_t(inner + 1 + p)), line, *c, k);
                 for (unsigned r = 1u + C->nparams; r < C->nregs; ++r)
                     if (needInit[r])
                         put(Ins::make(Op::LoadUndef, std::uint16_t(inner + r)), line, *c, k);
                 if (rest && inPlace) {
-                    put(Ins::make(Op::LoadUndef, std::uint16_t(inner + 1 + C->nparams)), line, *c, n);
+                    put(Ins::make(Op::LoadUndef, std::uint16_t(inner + restReg)), line, *c, n);
                 } else if (rest) {
-                    put(Ins::make(Op::Mov, std::uint16_t(inner + 1 + C->nparams), restAt), line, *c, n);
+                    put(Ins::make(Op::Mov, std::uint16_t(inner + restReg), restAt), line, *c, n);
                     put(Ins::make(Op::LoadUndef, restAt), line, *c, n);
-                }
-                const auto literal = literals.find(k);
-                if (literal != literals.end() && site->hand < 0) {
-                    const Ins& lit = c->code[literal->second.at];
-                    put(Ins::make(Op::NewRegExp, literal->second.reg, lit.b, lit.c), line, *c, literal->second.at);
                 }
                 const std::uint32_t body = std::uint32_t(d->code.size());
                 const std::uint32_t cn = std::uint32_t(C->code.size());
@@ -1685,7 +1729,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                         for (unsigned q = 0; q <= argc; ++q)
                             put(Ins::make(Op::LoadUndef, std::uint16_t(given + q)), C->lines[m], *C, m);
                 };
-                const auto restReg = std::uint16_t(1u + C->nparams);
+                const bool stand = regs && restCallsStand(C);
                 bool lengthRead = false;
                 for (std::uint32_t m = 0; m < cn; ++m) {
                     cmoved[m] = std::uint32_t(d->code.size());
@@ -1701,7 +1745,68 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                         put(Ins::make(Op::Nop), C->lines[m], *C, m);
                         continue;
                     }
-                    if (inPlace && op == Op::GetProp && ci.b == restReg) {
+                    if (regs && op == Op::JNotRest)
+                        continue;
+                    if (regs && op == Op::Mov && ci.b > params && ci.b < restReg) {
+                        // (Not needed where the call itself takes the arguments from where they are.)
+                        const unsigned q = ci.b - params - 1u;
+                        if (!stand)
+                            put(q < restCount ? Ins::make(Op::Mov, std::uint16_t(ci.a + inner), std::uint16_t(saveAt + q))
+                                              : Ins::make(Op::LoadUndef, std::uint16_t(ci.a + inner)), C->lines[m], *C, m);
+                        continue;
+                    }
+                    if (stand && m > 0 && C->code[m - 1].opcode() == Op::JNotRest) {
+                        const std::uint32_t lead = ci.c - C->code[m - 1].a, at = ci.b + inner + 2u + lead;
+                        for (unsigned q = 0; q < restCount; ++q)
+                            put(Ins::make(Op::Mov, std::uint16_t(at + q), std::uint16_t(saveAt + q)), C->lines[m], *C, ~0u);
+                        put(Ins::make(op, std::uint16_t(ci.a + inner), std::uint16_t(ci.b + inner), std::uint16_t(lead + restCount)), C->lines[m], *C, m);
+                        d->nregs = std::max<std::uint32_t>(d->nregs, at + restCount + 1);
+                        continue;
+                    }
+                    if (regs && op == Op::JNotBuiltin) {
+                        retain(vm.functionApplyFn);
+                        d->consts.push_back(vm.functionApplyFn);
+                        calleeJumps.emplace_back(put(Ins::make(Op::JNotCode, std::uint16_t(ci.a + inner), std::uint16_t(d->consts.size() - 1), 0), C->lines[m], *C, ~0u),
+                                                 std::uint32_t(opt::jumpTarget(*C, m)));
+                        if (d->consts.size() > 0xFFFF)
+                            tooFar = true;
+                        continue;
+                    }
+                    if (regs && op == Op::RestList) {
+                        // The array of them (one, however often it is asked for): the arguments object goes on as it is, and what
+                        // the array of a rest parameter iterates goes behind the arguments before it.
+                        const auto own = std::uint16_t(inner + restReg), to = std::uint16_t(ci.b + inner);
+                        const std::uint32_t made = put(Ins::make(Op::JNotUndefined, own), C->lines[m], *C, ~0u);
+                        put(Ins::make(Op::NewArray, own, std::uint16_t(restCount), args ? 2 : 0), C->lines[m], *C, ~0u);
+                        for (unsigned q = 0; q < restCount; ++q)
+                            put(Ins::make(Op::ArrayPush, own, std::uint16_t(saveAt + q)), C->lines[m], *C, ~0u);
+                        if (args && (C->flags & CodeBlock::kArgsCallee)) {
+                            detail::incRef(vm.atoms.callee);
+                            d->atoms.push_back(vm.atoms.callee);
+                            put(Ins::make(Op::DefMethod, own, std::uint16_t(d->atoms.size() - 1), std::uint16_t(in.b + via)), C->lines[m], *C, ~0u);
+                            if (d->atoms.size() > 0xFFFF)
+                                tooFar = true;
+                        }
+                        jumpTo(made, std::uint32_t(d->code.size()));
+                        if (args) {
+                            put(Ins::make(Op::Mov, to, own), C->lines[m], *C, ~0u);
+                            continue;
+                        }
+                        const auto list = std::uint16_t(to + ci.c), it = std::uint16_t(list + 1), v = std::uint16_t(it + 2);
+                        put(Ins::make(Op::NewArray, list, 0), C->lines[m], *C, ~0u);
+                        for (unsigned q = 0; q < ci.c; ++q)
+                            put(Ins::make(Op::ArrayPush, list, std::uint16_t(to + q)), C->lines[m], *C, ~0u);
+                        put(Ins::make(Op::IterInit, it, own), C->lines[m], *C, ~0u);
+                        const std::uint32_t top = put(Ins::make(Op::IterNext, v, it, 0), C->lines[m], *C, ~0u);
+                        const std::uint32_t end = put(Ins::make(Op::JHole, v), C->lines[m], *C, ~0u);
+                        put(Ins::make(Op::ArrayPush, list, v), C->lines[m], *C, ~0u);
+                        jumpTo(put(Ins::make(Op::Jmp), C->lines[m], *C, ~0u), top);
+                        jumpTo(end, std::uint32_t(d->code.size()));
+                        put(Ins::make(Op::Mov, to, list), C->lines[m], *C, ~0u);
+                        d->nregs = std::max<std::uint32_t>(d->nregs, v + 1u);
+                        continue;
+                    }
+                    if (inPlace && !regs && op == Op::GetProp && ci.b == restReg) {
                         // (`argsReadInPlace`: its `length`.)
                         put(Ins::make(Op::LoadInt, std::uint16_t(ci.a + inner), std::uint16_t(restCount)), C->lines[m], *C, m);
                         lengthRead = true;
@@ -1733,7 +1838,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                         put(Ins::make(Op::LoadUndef, std::uint16_t(ci.a + inner)), C->lines[m], *C, m);
                         continue;
                     }
-                    if (inPlace && (op == Op::Call || op == Op::CallSpread) && m > 0 && handsOn(*C, m - 1, restReg)) {
+                    if (inPlace && !regs && (op == Op::Call || op == Op::CallSpread) && m > 0 && handsOn(*C, m - 1, restReg)) {
                         // `f.apply(that, list)` with `apply` as made (`f(...list)` with the iteration of arrays as made): `f`
                         // called with the elements. Otherwise the list is made, and the call is as it was.
                         const bool apply = op == Op::Call;

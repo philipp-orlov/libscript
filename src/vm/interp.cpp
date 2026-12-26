@@ -6945,7 +6945,9 @@ void learnRest(CodeBlock* c, std::uint32_t argc) noexcept
     if (n > CodeBlock::kRestRoom)
         return;
     for (std::size_t i = 0; i + 1 < c->code.size(); ++i)
-        if (c->code[i].opcode() == Op::JNotRest) {
+        // (In a copy with the call after it run in place, that call's count is part of the copy.)
+        if (const Op next = c->code[i + 1].opcode();
+            c->code[i].opcode() == Op::JNotRest && (next == Op::Call || next == Op::New || next == Op::SuperCall)) {
             c->code[i + 1].c = std::uint16_t(c->code[i + 1].c - c->code[i].a + n);
             c->code[i].a = std::uint16_t(n);
         }

@@ -266,6 +266,66 @@ TEST(argumentsThatAreOnlyPassedOnNeedNoObject)
                          "ents]2false12false true true [object Arguments]6false123456true[object Arguments]6false123456false true true [object Arguments]1false7true true 81009000 4  NaN 3 ReferenceError TypeError object:0|1 object:1|2 f,this object:4|5 mine2 mine6 object:1|2 0 true"));
 }
 
+TEST(functionsThatPassTheirArgumentsOnRunInPlace)
+{
+    // The same in the copy a loop makes of such a function (merge_inline.cpp): `apply`, the iterator of arrays and the function
+    // called change in the middle of a run.
+    js::Context ctx;
+    CHECK_EQ(ctx.eval(R"JS(
+        const log = [];
+        // Each loop takes the function in; then what the copy rests on changes in the middle of a run.
+        const o = { f(x, y, z) { return x + y + (z || 0); } };
+        const saw = [];
+        function pass() { return o.f.apply(o, arguments); }
+        function rest(...a) { return o.f(...a); }
+        function restAfter(p, ...a) { return o.f(p, ...a); }
+        function both(p, ...a) { return o.f(p, ...a) + o.f(...a, p); }
+        function none(...a) { return o.f(...a, 1); }
+        function New(...a) { return new Pt(...a).x; }
+        function Pt(x, y) { this.x = x + (y || 0); }
+        const loops = {
+            pass(n, at) { let s = 0; for (let i = 0; i < n; i++) { if (i === at) change(); s += +pass(i, 1); } return s; },
+            pass6(n, at) { let s = 0; for (let i = 0; i < n; i++) { if (i === at) change(); s += +pass(i, 1, 2, 3, 4, 5); } return s; },
+            rest(n, at) { let s = 0; for (let i = 0; i < n; i++) { if (i === at) change(); s += +rest(i, 1); } return s; },
+            rest6(n, at) { let s = 0; for (let i = 0; i < n; i++) { if (i === at) change(); s += +rest(i, 1, 2, 3, 4, 5); } return s; },
+            restAfter(n, at) { let s = 0; for (let i = 0; i < n; i++) { if (i === at) change(); s += +restAfter(i, 1, 2); } return s; },
+            restNone(n, at) { let s = 0; for (let i = 0; i < n; i++) { if (i === at) change(); s += restAfter(i) !== restAfter(i) ? 1 : 0; } return s; },
+            both(n, at) { let s = 0; for (let i = 0; i < n; i++) { if (i === at) change(); s += +both(i, 1, 2); } return s; },
+            none(n, at) { let s = 0; for (let i = 0; i < n; i++) { if (i === at) change(); s += +none(i); } return s; },
+            news(n, at) { let s = 0; for (let i = 0; i < n; i++) { if (i === at) change(); s += +New(i, 1); } return s; },
+        };
+        let change = () => {};
+        const all = () => Object.keys(loops).map(k => loops[k](9000, 5000)).join();
+        const plain = all(); log.push(plain, all() === plain);
+        // `apply` is another function: it gets an arguments object, of the function that ran.
+        const apply = Function.prototype.apply;
+        change = () => { Function.prototype.apply = function (that, a) { if (saw.length < 3) saw.push(Object.prototype.toString.call(a) + a.length, a.callee === pass); return this.call(that, a[0], 2); }; };
+        log.push(loops.pass(9000, 8000)); Function.prototype.apply = apply;
+        log.push(loops.pass6(9000, 8000)); Function.prototype.apply = apply;
+        log.push(saw.join());
+        // An `apply` of the object's own, and one that keeps the object.
+        const f = o.f, kept = [];
+        change = () => { o.f = { apply(that, a) { if (kept.length < 2) kept.push(a); a[0] = 1; return a.length + a[0]; } }; };
+        log.push(loops.pass(9000, 8000), kept[0] !== kept[1], kept[0].length, kept[1][1]); o.f = f;
+        // The iterator of arrays is another: what it gives is what the call gets.
+        const proto = Object.getPrototypeOf([][Symbol.iterator]()), next = proto.next;
+        change = () => { proto.next = function () { const r = next.call(this); return r.done ? r : { done: false, value: r.value * 2 }; }; };
+        for (const k of ['rest', 'rest6', 'restAfter', 'both', 'none', 'news']) { log.push(loops[k](9000, 8000)); proto.next = next; }
+        const iterator = Array.prototype[Symbol.iterator];
+        change = () => { Array.prototype[Symbol.iterator] = function* () { yield 3; yield 4; }; };
+        for (const k of ['rest', 'rest6', 'restAfter', 'both', 'none', 'news']) { log.push(loops[k](9000, 8000)); Array.prototype[Symbol.iterator] = iterator; }
+        // Another function in the property, a bound one, none at all.
+        change = () => { o.f = (x, y) => x - y; }; log.push(loops.pass(9000, 8000)); o.f = f; log.push(loops.rest(9000, 8000)); o.f = f;
+        change = () => { o.f = f.bind(o, 5); }; log.push(loops.pass(9000, 8000)); o.f = f; log.push(loops.rest6(9000, 8000)); o.f = f;
+        change = () => { o.f = 1; };
+        for (const k of ['pass', 'pass6', 'rest', 'rest6', 'restAfter']) { try { loops[k](9000, 8000); log.push('no'); } catch (e) { log.push(e.name); } o.f = f; }
+        change = () => {}; log.push(all() === plain);
+        log.join(' ')
+    )JS").toString(),
+             std::string("40504500,40522500,40504500,40522500,40522500,9000,81045000,40504500,40504500 true 40505500 40521500 [object Arguments]2,true,[object Arguments]2,true 32007000 true 2 1 49005000 49025000 40525500 81051000 49004000 49005000 32011000 32027000 40526500 8"
+                         "1053000 32012000 32011000 40502500 40502500 40509500 40525500 TypeError TypeError TypeError TypeError TypeError true"));
+}
+
 TEST(anEntryFoundLastIsNoAnswerOnceItIsGone)
 {
     // Map, Set and an object of many names look at the entry they found last, and the one after it, before their index:

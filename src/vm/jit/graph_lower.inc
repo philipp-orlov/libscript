@@ -2452,7 +2452,9 @@ struct GraphLower
             const FastNative nat = f->rare()->native;
             if (nat == stringCompareNative()) {
                 callee(f);
-                def(pureC(ty::Int, reinterpret_cast<std::uint64_t>(&graphLocaleCompare), {0, 1}, arg(0), arg(1)));
+                const Id v = make(NOp::StrOrder, ty::Int, arg(0), arg(1));
+                at(v).aux = !localeByUnits();
+                def(v);
                 return true;
             }
             if (nat == stringCharNative()) {
@@ -2751,16 +2753,6 @@ struct GraphLower
                                                  : mode == 2 ? std::isfinite(d)
                                                              : std::isfinite(d) && std::trunc(d) == d && (!mode || std::fabs(d) <= 9007199254740991.0)))
             .bits;
-    }
-    static std::uint64_t graphLocaleCompare(std::uint64_t a, std::uint64_t b) noexcept
-    {
-        if (!isString(JSValue::raw(a)) || !isString(JSValue::raw(b)))
-            return 0;
-        try {
-            return JSValue::int32(compareStrings(JSValue::raw(a), JSValue::raw(b))).bits;
-        } catch (...) {
-            return 0;
-        }
     }
     static std::uint64_t graphCharAt(VM* vm, std::uint64_t s, std::uint64_t at) noexcept
     {

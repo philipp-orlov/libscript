@@ -497,6 +497,7 @@ enum : std::uint16_t {
     X(LdChar, I32, nf::Pure | nf::Guard)                          \
     X(CharStr, Tag, nf::Pure | nf::Guard)                         \
     X(Join, Tag, nf::Pure | nf::Guard | nf::Cold)                 \
+    X(StrOrder, I32, nf::Pure | nf::Guard | nf::Cold)             \
     X(Append, Tag, nf::Effect | nf::Guard | nf::Cold)             \
     X(Unshare, None, nf::Effect | nf::Cold)                       \
     X(LdUpBox, Tag, nf::Pure)                                     \

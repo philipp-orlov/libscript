@@ -2483,10 +2483,12 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmJitCall(VM* vm, std::uint32_t index
 /// The SSA tier's `new` made in place, when the heap's current block has no room or a collection is due: the object as
 /// `VM::newObject` makes it, with the shape the constructor gives it (its slots are filled by the caller). Null when the
 /// runtime refused.
-/// -1, 0 or 1 (as an int32 in the low half) for two strings (a rope is joined for it).
+/// -1, 0 or 1 (as an int32 in the low half) for two strings by `localeCompare` (a rope is joined for it); 2 when a collator has
+/// to say.
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaCompareStrings(std::uint64_t a, std::uint64_t b)
 {
-    return std::uint32_t(compareStrings(JSValue::raw(a), JSValue::raw(b)));
+    int order;
+    return localeOrder(JSValue::raw(a), JSValue::raw(b), &order) ? std::uint32_t(order) : 2;
 }
 
 /// A rope's characters joined into a buffer of its own (`StringCell::text`), for the SSA tier: nothing is collected.

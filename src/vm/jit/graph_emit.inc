@@ -439,7 +439,7 @@ struct GraphEmit
         case NOp::LooseEq: w.outEarly = true; break;  // (its way out is taken after the call: what it was given is still there)
         case NOp::ArrCall: w.early = bit(8) | bit(3) | bit(2) | bit(1) | bit(0) | bit(32) | bit(33); w.outEarly = true; break;
         case NOp::TabFind: w.early = bit(8) | bit(3) | bit(2) | bit(1) | bit(0); w.outEarly = true; break;
-        case NOp::Join: case NOp::Append: w.early = bit(8) | bit(3) | bit(2) | bit(1) | bit(0); w.outEarly = true; w.regIn = 0; break;
+        case NOp::Join: case NOp::Append: case NOp::StrOrder: w.early = bit(8) | bit(3) | bit(2) | bit(1) | bit(0); w.outEarly = true; w.regIn = 0; break;
         case NOp::CallC:
             w.outEarly = true;
             w.regIn = 0;
@@ -626,7 +626,7 @@ struct GraphEmit
         case NOp::AddIO: case NOp::SubIO: case NOp::MulIO: case NOp::DivIO: case NOp::ModIO: case NOp::NonNeg: case NOp::AbsIO: return note::Overflow;
         case NOp::CkBound: case NOp::CkNotBits: case NOp::CkHoleF: case NOp::LdChar: case NOp::CharStr: return note::Miss;
         case NOp::StPoly: return n.flag & kFRun ? note::Other : note::Miss;
-        case NOp::CallC: case NOp::Join: case NOp::Append: return note::Shape | note::Miss;
+        case NOp::CallC: case NOp::Join: case NOp::Append: case NOp::StrOrder: return note::Shape | note::Miss;
         case NOp::PutElem: return n.aux & 2 ? note::Shape | note::Miss : note::Shape;
         case NOp::LdPoly: return n.flag & kFMega ? note::Shape | note::Miss : note::Shape;
         case NOp::LdElemAny: return note::Miss | note::Overflow;
@@ -1872,6 +1872,7 @@ struct GraphEmit
             break;
         }
         case NOp::Join: case NOp::Append: joinTexts(v); break;
+        case NOp::StrOrder: orderTexts(v); break;
         case NOp::Unshare: {
             const int s = gpr(n.in[0], kT0);
             ld(At::LdrB, kT3, s, kStrBits);
@@ -3693,6 +3694,37 @@ struct GraphEmit
             a.rawBranch(end);
         });
     }
+    /// `StrOrder`: below, at or above zero as the first string comes before, is or comes behind the second, by their units or
+    /// (`aux`) by `localeCompare`.
+    void orderTexts(Id v)
+    {
+        const Node& n = nd(v);
+        const graph::List<int> r = kept(keptFor(v));
+        const int d = outG(v);
+        Label& leave = out(v);
+        Label& slow = labels.emplace_back();
+        Label& have = labels.emplace_back();
+        movX(kT0, gpr(n.in[0], kT0));
+        movX(kT1, gpr(n.in[1], kT1));
+        for (int k = 0; k < 2; ++k)
+            if (const std::uint16_t t = nd(n.in[k]).type; !(t && !(t & ~graph::ty::Str)))
+                checkType(k ? kT1 : kT0, graph::ty::Str, false, leave);
+        const bool locale = n.aux;
+        tableCall(locale ? textStubs(B.vm_).locale : textStubs(B.vm_).order, slow);
+        a.bind(have);
+        a.raw(0x51000800u | unsigned(kT3) << 5 | unsigned(d));  // sub d, x17, #2
+        later.push_back([this, r, locale, &leave, &slow, &have] {
+            a.bind(slow);
+            const std::int32_t room = save(r);
+            movX(0, kT0);
+            movX(1, kT1);
+            cCall(reinterpret_cast<std::uint64_t>(locale ? &graphLocaleOrder : &graphTextOrder));
+            cAnswer(r, room);
+            if (locale)
+                a.rawZero(false, true, kT3, leave);
+            a.rawBranch(have);
+        });
+    }
     void callC(Id v)
     {
         using namespace graph;
@@ -5141,7 +5173,7 @@ void GraphEmit::look(VM& vm, GraphJob& job)
             switch (n.op) {
             case NOp::TypeOf: names = true; break;
             case NOp::CharStr: texts = true; break;
-            case NOp::Join: case NOp::Append: joins = true; break;
+            case NOp::Join: case NOp::Append: case NOp::StrOrder: joins = true; break;
             case NOp::LdPoly: case NOp::StPoly: tables = true; break;
             case NOp::ArrCall: s.sites.push_back({n.bc, vm.holeRecAt(code, n.bc), 0, 0, 0}); break;
             case NOp::NewArr: s.sites.push_back({n.bc, nullptr, vm.arraySiteOf(code, n.bc), 0, 0}); break;

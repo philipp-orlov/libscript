@@ -132,6 +132,9 @@ std::size_t formatNumberInto(JSValue v, Char* out) noexcept;
 std::size_t numberTextLength(JSValue v) noexcept;
 /// Code-unit order, as `<` on strings.
 int compareStrings(JSValue a, JSValue b) noexcept;
+/// The order of ICU's collator for en-US, where the first unit that differs settles it: two letters or digits (ASCII) that are
+/// not the same letter, or the end of one string before a printable ASCII unit of the other. False when that is not so.
+bool compareLetters(JSValue a, JSValue b, int* order) noexcept;
 bool stringsEqual(JSValue a, JSValue b) noexcept;
 
 }  // namespace vm

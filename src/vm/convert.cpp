@@ -475,6 +475,24 @@ int compareStrings(JSValue a, JSValue b) noexcept
     return x.size() < y.size() ? -1 : x.size() > y.size() ? 1 : 0;
 }
 
+bool compareLetters(JSValue a, JSValue b, int* order) noexcept
+{
+    const StringView x = asString(a)->text();
+    const StringView y = asString(b)->text();
+    const std::size_t n = std::min(x.size(), y.size());
+    std::size_t i = 0;
+    while (i < n && x[i] == y[i])
+        ++i;
+    if (i == n) {
+        *order = x.size() < y.size() ? -1 : x.size() > y.size();
+        return x.size() == y.size() || std::uint32_t((x.size() > n ? x : y)[n]) - 0x20u < 0x5F;
+    }
+    const std::uint32_t p = x[i] | 0x20u, q = y[i] | 0x20u;
+    *order = p < q ? -1 : 1;
+    const auto letter = [](std::uint32_t u, std::uint32_t low) { return u - u'0' < 10 || low - u'a' < 26; };
+    return p != q && letter(x[i], p) && letter(y[i], q);
+}
+
 bool stringsEqual(JSValue a, JSValue b) noexcept
 {
     if (a == b)

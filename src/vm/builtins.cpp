@@ -3514,6 +3514,9 @@ NATIVE(stringLocaleCompare)
     if (t.isException())
         return t;
     const Handle that = Handle::adopt(t);
+    int order;
+    if (arg(args, argc, 1).isUndefined() && arg(args, argc, 2).isUndefined() && localeOrder(s.get(), t, &order))
+        return JSValue::int32(order);
     const JSValue forIntl[] = {s.get(), t, arg(args, argc, 1), arg(args, argc, 2)};
     if (JSValue out; intlCall(vm, "localeCompare", forIntl, 4, &out))
         return out;
@@ -6335,6 +6338,14 @@ FastNative stringCharNative() noexcept
 FastNative stringCompareNative() noexcept
 {
     return stringLocaleCompare;
+}
+bool localeByUnits() noexcept { return !bi::intlLoaded(); }
+bool localeOrder(JSValue a, JSValue b, int* order) noexcept
+{
+    if (!localeByUnits())
+        return compareLetters(a, b, order);
+    *order = compareStrings(a, b);
+    return true;
 }
 
 JSValue stringSearchQuick(JSValue self, JSValue needle, JSValue from, int how)

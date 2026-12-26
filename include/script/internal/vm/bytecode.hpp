@@ -105,6 +105,10 @@ inline constexpr std::uint16_t kNamed = 1024;  ///< an object without elements r
 inline constexpr std::uint8_t kTableIter = 1, kOtherIter = 2, kGenIter = 4;
 }  // namespace elemprof
 
+/// The index of an array's or a string's iteration whose end a pattern has met (`IterNext` with a c): no element is there, also
+/// after the array has grown.
+inline constexpr std::int32_t kIterEnded = 0x7FFFFFFF;
+
 /// `CodeBlock::thisSlots`, counted on first use from the properties the code stores into `this`.
 inline std::uint8_t thisSlotsOf(CodeBlock* c) noexcept;
 

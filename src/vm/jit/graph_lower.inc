@@ -1711,10 +1711,15 @@ struct GraphLower
             const Id v = make(NOp::LdElemAny, ty::Any & ~(ty::Uninit | ty::Box | (in.c ? ty::Hole : 0)), o, at0, ckCell(o));
             at(v).aux = elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray;
             at(v).cond = in.c ? 2 : 1;  // (past the end: undefined, or the mark of the end)
-            // Past the end the index stays, which only a pattern asks for again.
-            const Id one = in.c ? cmp(NOp::CmpI, GT, make(NOp::LdLenAny, ty::Int, o, ckCell(o)), at0) : kint(1);
+            // Past the end, which only a pattern asks for again, the index is `kIterEnded`.
             def(v, 0);
-            def(make(NOp::AddI, ty::Int, at0, one), 1);
+            if (!in.c) {
+                def(make(NOp::AddI, ty::Int, at0, kint(1)), 1);
+                return true;
+            }
+            const Id one = cmp(NOp::CmpI, GT, make(NOp::LdLenAny, ty::Int, o, ckCell(o)), at0);
+            const Id ended = make(NOp::AndI, ty::Int, make(NOp::SubI, ty::Int, one, kint(1)), kint(kIterEnded));
+            def(make(NOp::OrI, ty::Int, make(NOp::AddI, ty::Int, at0, one), ended), 1);
             return true;
         }
         // A plain array of the shape arrays start with, while arrays iterate as made.

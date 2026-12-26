@@ -7043,6 +7043,10 @@ void Baseline::emit(std::uint32_t i)
         write(in.a, RAX);
         a_.jmp(done);
         a_.bind(end);
+        if (in.c) {
+            a_.movImm(RAX, JSValue::int32(kIterEnded).bits);
+            a_.mov(R(in.b + 1u), RAX);
+        }
         a_.movImm(RAX, in.c ? kUndefined : kHole);
         write(in.a, RAX);
         if (viaGen) {
@@ -7059,7 +7063,8 @@ void Baseline::emit(std::uint32_t i)
             a_.bind(ended);
             a_.movImm(RAX, kUndefined);
             a_.mov(R(in.b + 1u), RAX);
-            a_.jmp(end);
+            a_.movImm(RAX, in.c ? kUndefined : kHole);
+            write(in.a, RAX);
             a_.jmp(done);
             a_.bind(gen);
             Label notGen, notNative;

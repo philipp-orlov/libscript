@@ -5538,6 +5538,8 @@ L_IterNext: {
         // A pattern reads undefined past the end; a loop is told to stop by the hole.
         if (!ins->c)
             out = JSValue::hole();
+        else
+            R[it + 1] = JSValue::int32(kIterEnded);
     } else {
         R[it + 1] = JSValue::int32(index + step);
     }
@@ -7628,6 +7630,8 @@ int jitIterNext(VM& vm, std::uint32_t index)
     if (done) {
         if (!ins->c)
             out = JSValue::hole();
+        else
+            R[it + 1] = JSValue::int32(kIterEnded);
     } else {
         R[it + 1] = JSValue::int32(at + step);
     }

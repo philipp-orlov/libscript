@@ -116,6 +116,9 @@ struct EvalVar
     /// The call is in a parameter's default value, and this is a parameter (or the `arguments`) of that function, or this
     /// is a lexical declaration of the calling function: a `var` of the eval code cannot have its name.
     bool param = false;
+    /// A parameter that an arguments object maps: its index, and the name of the hidden variable with the object.
+    std::int16_t mapIndex = -1;
+    std::uint32_t margs = 0;
     /// kOuter: a function around the calling function declares it (a `var` of sloppy eval code with its name is a new
     /// variable of the calling function). kConst, kFnName: a constant; the own name of a function expression. kChecked:
     /// a read needs the check of the dead zone. kCatch: the parameter of a catch clause (a `var` with its name is also a

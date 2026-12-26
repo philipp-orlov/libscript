@@ -6970,3 +6970,81 @@ r.join(" ")
 )js", "<test>").toString(),
              std::string("[1]false SyntaxError SyntaxError SyntaxError SyntaxError [1]false [1,2]false {\"a\":1}false SyntaxError [1]false [1]false {}true 1 [2]false 1 1 \"12\" [1]false undefined SyntaxError SyntaxError {\"a\":2}false [1]false [1]false [1]false"));
 }
+
+TEST(aLargeScriptThatComesAgainIsTheSameProgram)
+{
+    // The functions of a large script that the scripts before it had are stepped over (`FunctionTexts`): each evaluation gives
+    // what the first one gave, lines and columns too, and a known text is refused where a function cannot stand.
+    js::Context::Options options;
+    options.runtimeCode = true;  // (`eval`)
+    js::Context ctx(options);
+    CHECK_EQ(ctx.eval(R"js(
+const pad = "/* " + "wide ".repeat(30) + "*/";
+function program(salt) {
+  let s = "var salt" + salt + " = " + salt + "; var out = [];\n";
+  s += "function declared(a, b, c) { " + pad + "\n\n return a + (b || 0) + salt" + salt + " - " + salt + " }\n";
+  s += "function same(a, b = 2, ...rest) { " + pad + "\n return [a, b, rest.length, same.length, typeof outer].join() }\n";
+  s += "var expr = function named(n) { " + pad + " return n ? n * named(n - 1) : 1 }; out.push(expr(5), expr.name, expr.length);\n";
+  s += "var anon = function (x) {\r\n" + pad + "\r\n return new Error(x).stack.split('\\n')[1] };\n out.push(anon('e').replace(/^.*?:(\\d+:\\d+).*$/, '$1'));\n";
+  s += "function mapped(p, q) { var f = function () { " + pad + " p = 'stored' }; f(); return arguments[0] + q } out.push(mapped(1, 2));\n";
+  s += "function kept(p, q) { var f = function () { " + pad + " return p }; arguments[0] = 9; return f() + q } out.push(kept(1, 2));\n";
+  s += "function* gen(n) { " + pad + " for (let i = 0; i < n; i++) yield i } out.push([...gen(4)].join());\n";
+  s += "async function later(n) { " + pad + " await n; return n } out.push(later(1) instanceof Promise, later.name);\n";
+  s += "function counter() { var n = 0; return function () { " + pad + " return ++n } } var c1 = counter(), c2 = counter(); c1(); out.push(c1(), c2());\n";
+  s += "function strict() { 'use strict'; return (function () { " + pad + " return this === undefined }) } out.push(strict()());\n";
+  s += "function sloppy() { return (function () { " + pad + " return this === undefined }) } out.push(sloppy()());\n";
+  s += "class K { m() { return (function () { " + pad + " return this === undefined })() } } out.push(new K().m());\n";
+  s += "out.push((function () { " + pad + " return this === undefined })());\n";
+  s += "var o = { f: function () { " + pad + " return this === o } }; out.push(o.f(), o.f.name);\n";
+  s += "{ function inner() { " + pad + " return 'block' } } out.push(inner());\n";
+  s += "var d = function () { " + pad + " return 1 } / 2; out.push(d !== d);\n";
+  s += "var e = function () { " + pad + " return 7 }\n(3); out.push(e);\n";
+  s += "function text() { " + pad + " return 8 } out.push(text.toString().length, String(text).slice(-12));\n";
+  s += "with ({ hidden: 5 }) { var w = function () { " + pad + " return hidden } } out.push(w());\n";
+  s += "function shadow(q) { var r = [q].map(function (q) { " + pad + " q = q + 1; return q }); return arguments[0] + r[0] } out.push(shadow(3));\n";
+  for (let i = 0; i < 330; i++) s += "function f" + i + "(a) { " + pad + " return a + " + i + " }\n";
+  s += "out.push(declared(1), declared(1, 2), same(1), f7(1), f329(1), new Error().stack.split('\\n')[1].replace(/^.*?:(\\d+:\\d+).*$/, '$1'));\n";
+  return s + "out.join('|')";
+}
+const seen = [];
+for (let salt = 1; salt <= 6; salt++) seen.push((0, eval)(program(salt)));
+let bad = 0;
+for (const s of seen) if (s !== seen[0]) bad++;
+// A text that is known where a function of it cannot stand, or stands for something else.
+const known = "(function () { " + pad + " return this === undefined })";
+let errors = [];
+for (const s of [known.slice(1, -1), "class A { static { " + known.slice(1, -1) + " } }", "for (;;) label: " + known.slice(1, -1), known + known.slice(1, -2)])
+  try { (0, eval)(program(9) + ";" + s); errors.push("none") } catch (e) { errors.push(e.name) }
+[seen[0], bad, errors.join()].join("\n");
+)js", "<test>").toString(),
+             std::string("120|named|1|10:13|stored2|11|0,1,2,3|true|later|2|1|true|false|true|false|true|f|block|true|7|184|/ return 8 }|5|7|1|3|1,2,0,1,undefined|8|330|359:68\n0\nSyntaxError,SyntaxError,SyntaxError,SyntaxError"));
+}
+
+TEST(directEvalStoresToMappedParameters)
+{
+    // The parameters of a sloppy function that its arguments object maps, stored to and read by eval code, also by eval code in
+    // a template.
+    js::Context::Options options;
+    options.runtimeCode = true;  // (`eval`)
+    js::Context ctx(options);
+    CHECK_EQ(ctx.eval(R"js(
+const out=[];const t=(n,f)=>{let v;try{v=f()}catch(e){v=e.message}out.push(n+" "+v)};
+t("arrow template",()=>{function g(a){const h=()=>`${eval("a=7")}`;h();return a}return g(1)});
+t("arrow plain",()=>{function g(a){const h=()=>eval("a=7");h();return a}return g(1)});
+t("own template",()=>{function g(a){`${eval("a=7")}`;return a}return g(1)});
+t("own plain",()=>{function g(a){eval("a=7");return a}return g(1)});
+t("let",()=>{function g(){let a=1;`${eval("a=7")}`;return a}return g()});
+t("fn",()=>{function g(a){const h=function(){eval("a=7")};h();return a}return g(1)});
+t("used template",()=>{function g(a){const q=`${eval("a=7")}`;return a+q}return g(1)});
+t("var",()=>{function g(){`${eval("var zz=7")}`;return zz}return g()});
+t("leak",()=>typeof zz);
+t("two maps",()=>{function g(a){return (function(b){eval("a=a+10;b=b+20;a+=b");return [a,b,arguments[0]]})(2).concat(a,arguments[0])}return g(1).join()});
+t("nested eval",()=>{function g(a){eval("eval('a=5');a+=1");return [a,arguments[0]].join()}return g(1)});
+t("closure in eval",()=>{function g(a){var f=eval("(function(){return ++a})");f();arguments[0]+=5;return [a,f(),a].join()}return g(1)});
+t("strict",()=>{function g(a){"use strict";eval("a=5");return [a,arguments[0]].join()}return g(1)});
+t("var again",()=>{function g(a){eval("var a=5");return [a,arguments[0]].join()}return g(1)});
+t("missing",()=>{function g(a,b){eval("b=5");return [a,b,arguments.length,arguments[1]].join()}return g(1)});
+out.join("; ")
+)js", "<test>").toString(),
+             std::string("arrow template 7; arrow plain 7; own template 7; own plain 7; let 7; fn 7; used template 77; var 7; leak undefined; two maps 33,22,22,33,33; nested eval 6,6; closure in eval 7,8,8; strict 5,1; var again 5,5; missing 1,5,1,"));
+}

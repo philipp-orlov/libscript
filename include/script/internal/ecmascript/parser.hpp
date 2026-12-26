@@ -67,6 +67,8 @@ struct ModuleSyntax
     bool topLevelAwait = false;
 };
 
+class FunctionTexts;
+
 class Parser
 {
 public:
@@ -103,6 +105,8 @@ public:
     /// `parseModule` then makes the function of a module a generator function (`ModuleInfo::twoStep`): the compiler has
     /// it stop after its call of `%module.export`.
     void twoStepModule() noexcept { twoStep_ = true; }
+    /// The functions that `texts` knows are stepped over (`NodeExtra::known`): for a script in JavaScript.
+    void useTexts(FunctionTexts* texts) noexcept { texts_ = texts; }
 
 private:
     bool checkRegExps_ = true;
@@ -110,6 +114,8 @@ private:
     bool dropUnread_ = false;
     bool legacyDecorators_ = false;  ///< TypeScript's old decorators: "/* @experimentalDecorators " is in the source
     bool twoStep_ = false;
+    FunctionTexts* texts_ = nullptr;
+    std::uint32_t blockEndLine_ = 0;  ///< the line of the last block's closing brace
     // ---- token plumbing ----
     void advance();
     bool at(Tok t) const noexcept { return cur_.type == t; }
@@ -250,6 +256,7 @@ private:
     {
         lexer_.next(cur_, regexAllowed);
         t_nodeColumn = cur_.col;
+        argumentsNames_ += cur_.type == Tok::Identifier && cur_.text.size() == 9 && cur_.text == u"arguments";
     }
     /// Where a call of `callee` is reported: a method's name, else where the callee starts.
     static std::uint32_t calleeColumn(const Node& callee)
@@ -285,6 +292,8 @@ private:
     bool noIn_ = false;      ///< parsing a for-in head: `in` ends the expression
     /// How many calls of a name `eval` have been parsed: a function holds one if the count moved while it was parsed.
     std::uint32_t evalCalls_ = 0;
+    /// The same for the functions and classes, the name `arguments` and the assignments that `Node::noAppends` is about.
+    std::uint32_t functions_ = 0, argumentsNames_ = 0, appends_ = 0;
     void noteCallee(const Node& callee)
     {
         if (callee.kind == NK::Identifier && callee.text == u"eval")
@@ -348,6 +357,7 @@ private:
         {
             labels.swap(p.labels_);
             ++p.fnDepth_;
+            ++p.functions_;
             arrow = isArrow;
             if (!isArrow)
                 ++p.plainFnDepth_;

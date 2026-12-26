@@ -28,16 +28,24 @@ void compileLazy(VM& vm, CodeBlock* stub, bool lazy = true);
 CodeBlock* lazyBuiltin(VM& vm, std::string_view text, std::shared_ptr<const String> file, std::string_view name,
                        std::uint32_t length, std::uint16_t nparams, const std::vector<std::u16string>& upvalNames);
 
+/// A caller's variable that is a parameter its arguments object maps (EvalVar::mapIndex, -1: none), and the name of the
+/// variable with that object.
+struct EvalMapped
+{
+    std::int16_t index = -1;
+    String margs;
+};
+
 /// Compile the text of a direct `eval` as a function that reads the caller's variables `names` through upvalues: upvalue `i`
 /// is the box of `names[i]`, and it keeps the caller's `this`. Its result is the program's completion value.
 /// `depths[i]` is the caller's scope of `names[i]` (EvalVar::depth); empty: all in one scope. `flags[i]` is
 /// EvalVar::flags of `names[i]`. `home`: 1 when the caller is in a method (`super.x` is allowed), 2 when it is in a derived
 /// constructor (`super()` is allowed). `lazy`: the code of an indirect `eval`, which has no caller's variables; its
-/// functions that qualify are left as stubs, as a program's are.
+/// functions that qualify are left as stubs, as a program's are. `mapped[i]` is of `names[i]`; it may end before them.
 CodeBlock* compileEval(VM& vm, const ecmascript::Node& program, std::string_view file, std::shared_ptr<const std::string_view> source,
                        const std::vector<String>& names, bool strict, std::uint8_t home = 0,
                        const std::vector<std::uint16_t>& depths = {}, const std::vector<String>& params = {},
-                       const std::vector<std::uint8_t>& flags = {}, bool lazy = false);
+                       const std::vector<std::uint8_t>& flags = {}, bool lazy = false, const std::vector<EvalMapped>& mapped = {});
 
 }  // namespace vm
 }  // namespace internal

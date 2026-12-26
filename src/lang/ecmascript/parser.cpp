@@ -12,6 +12,7 @@
 
 #include "base/utf16.hpp"
 #include "script/internal/ecmascript/parser.hpp"
+#include "script/internal/ecmascript/function_texts.hpp"
 #include "script/internal/ecmascript/bigint.hpp"
 #include "script/internal/ecmascript/numconv.hpp"
 #include "script/internal/ecmascript/regexp.hpp"
@@ -1357,6 +1358,7 @@ NodePtr Parser::block()
             fail("unterminated block");
         n->list.push_back(statement());
     }
+    blockEndLine_ = cur_.line;
     advance();
     return n;
 }
@@ -2578,6 +2580,7 @@ NodePtr Parser::assignment()
         checkTarget(*left);
     n->a = (n->op == Tok::Assign) ? toPattern(std::move(left)) : std::move(left);
     n->b = assignment();
+    appends_ += n->op == Tok::PlusAssign || (n->op == Tok::Assign && n->b->kind == NK::Binary && n->b->op == Tok::Plus);
     return n;
 }
 
@@ -3058,6 +3061,21 @@ NodePtr Parser::functionExpression(bool isDeclaration)
     const std::uint32_t start = cur_.start;
     const std::uint32_t evalBefore = evalCalls_;
     NodePtr n = makeNode(NK::FunctionExpr, cur_.line);
+    if (texts_ && !noSourceRanges_ && !typescript_ && !module_ && !jsx_.enabled)
+        if (const FunctionText* known = texts_->find(source_.substr(start), isDeclaration)) {
+            n->isAsync = known->isAsync;
+            n->isGenerator = known->isGenerator;
+            n->text = known->name;
+            n->namedExpr = known->namedExpr;
+            n->evalInside = 0;
+            n->nameCol = known->lines;
+            n->writeExtra().known = known;
+            ++functions_;
+            lexer_.seek(start + known->size, n->line + known->lines);
+            prevEnd_ = start + known->size;
+            lexNext(false);
+            return withSource(std::move(n), start);
+        }
     n->isAsync = eat(Tok::Async);
     expect(Tok::Function, "'function'");
     n->isGenerator = eat(Tok::Star);
@@ -3075,6 +3093,7 @@ NodePtr Parser::functionExpression(bool isDeclaration)
         fail("a function declaration needs a name");
     }
     const FunctionKind kind(*this, n->isGenerator, n->isAsync);
+    const std::uint32_t functions = functions_, argumentsNames = argumentsNames_, appends = appends_;
     if (typescript_ && at(Tok::Lt))
         n->setTypeParams(typeParameterList());
     n->list = parameterList();
@@ -3086,7 +3105,13 @@ NodePtr Parser::functionExpression(bool isDeclaration)
         return n;
     }
     n->d = block();
+    n->nameCol = blockEndLine_ - n->line;
     n->evalInside = evalCalls_ != evalBefore;
+    if (!typescript_ && !module_) {
+        n->noArguments = argumentsNames_ == argumentsNames && !n->evalInside;
+        n->noFunctions = functions_ == functions && !n->evalInside;
+        n->noAppends = appends_ == appends;
+    }
     return withSource(std::move(n), start);
 }
 
@@ -3145,6 +3170,7 @@ NodePtr Parser::classExpression(bool isDeclaration, bool isAbstract)
         decorators = decoratorList();
     }
     NodePtr n = makeNode(NK::ClassExpr, cur_.line);
+    ++functions_;
     n->isAbstract = isAbstract;
     n->d = std::move(decorators);
     expect(Tok::Class, "'class'");
@@ -3520,6 +3546,10 @@ NodePtr Parser::templateLiteral()
         NodePtr e = sub.expression();
         jsxUsed_ |= sub.jsxUsed_;
         scriptNamesUsed_ |= sub.scriptNamesUsed_;
+        evalCalls_ += sub.evalCalls_;
+        functions_ += sub.functions_;
+        argumentsNames_ += sub.argumentsNames_;
+        appends_ += sub.appends_;
         n->list.push_back(std::move(e));
     }
     advance();

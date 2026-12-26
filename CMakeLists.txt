@@ -198,6 +198,7 @@ set(SCRIPT_DYNAMIC_SOURCES
     src/lang/ecmascript/bigint.cpp
     src/lang/ecmascript/regexp.cpp
     src/lang/ecmascript/unicode.cpp
+    src/lang/ecmascript/function_texts.cpp
     src/lang/ecmascript/lexer.cpp
     src/lang/ecmascript/parser.cpp
     src/lang/ecmascript/printer.cpp

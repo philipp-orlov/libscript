@@ -22,6 +22,9 @@
 
 namespace script {
 namespace internal {
+namespace ecmascript {
+class FunctionTexts;
+}
 namespace vm {
 
 struct Tier2Code;
@@ -1364,6 +1367,8 @@ struct VM : EngineRuntime, RealmState
         std::size_t start = 0;
     };
     LazyLine lazyLines[8];
+    /// The functions of large scripts compiled before, for the next one (made by the first large script).
+    std::shared_ptr<ecmascript::FunctionTexts> functionTexts;
     std::uint32_t lazyLineNext = 0;  ///< the entry of `lazyLines` written next
     /// Image bytes that stubs read at their first call (`readImage` with `lazy`) and that the VM keeps; bytes the host
     /// keeps for as long as the VM lives are not here.

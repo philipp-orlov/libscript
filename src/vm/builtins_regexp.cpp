@@ -36,11 +36,18 @@ struct RegExpText
     /// program makes many literals that it never uses at its start.
     std::shared_ptr<const regex::Program> program;
     String source;
+    /// Of a RegExp the constructor made: what its program may take outside the heap, charged to `vm`, so that a collection
+    /// comes before many of them wait for one.
+    VM* vm = nullptr;
+    std::size_t charge = 0;
     void compile();
     void release() noexcept
     {
-        if (--refs == 0)
-            delete this;
+        if (--refs != 0)
+            return;
+        if (vm)
+            vm->unchargeExternal(charge);
+        delete this;
     }
     // One per `new RegExp`: from the payload pool, not the general allocator.
     static void* operator new(std::size_t bytes) { return payload_cache::take(bytes); }
@@ -216,7 +223,11 @@ RegExpText* textFor(VM& vm, StringView pattern, StringView flagText)
         vm.throwError(ErrorCode::SyntaxError, "Invalid regular expression: /" + toUtf8(pattern) + "/: " + error);
         return nullptr;
     }
+    const std::size_t charge = sizeof(regex::Program) + 4 * program->code.capacity() + sizeof(regex::CodeSet) * program->sets.capacity() + 256;
+    vm.chargeExternal(charge);
     auto* text = new RegExpText();
+    text->vm = &vm;
+    text->charge = charge;
     text->program = std::move(program);
     text->source = String(pattern);
     text->flags = bits;
@@ -247,6 +258,7 @@ JSObject* newRegExpCell(VM& vm, RegExpText* text, const Shape* shape)
     o->slots = nullptr;
     ::new (static_cast<void*>(o->embeddedState())) RegExpData(text);
     static_cast<RegExpData*>(o->embeddedState())->realm = std::uint8_t(vm.realmBits >> JSFunction::kRealmShift);
+    vm.needsFinalizer(o);  // (its count of `text`)
     return o;
 }
 

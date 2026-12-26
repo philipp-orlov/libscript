@@ -1743,6 +1743,20 @@ struct GraphLower
         RegExpKnown known;
         return at(v).op == NOp::KTag && regexpKnown(JSValue::raw(at(v).imm), &known);
     }
+    /// Notes for the emitter that the call `v` is `exec` (1), `test` (2) or `match` (3) of the RegExp `re`.
+    void regexpCall(Id v, std::uint8_t kind, Id re)
+    {
+        graph::CCallee& c = G.callees[at(v).aux];
+        c.regexp = kind;
+        c.header = regexpHeader(B.vm_);
+        RegExpKnown known;
+        if (at(re).op == graph::NOp::KTag && regexpKnown(JSValue::raw(at(re).imm), &known) && !known.moves) {
+            c.site = true;
+            c.starts = known.starts;
+            if (c.starts)
+                std::copy_n(c.starts, std::size(c.units), c.units);
+        }
+    }
     /// The one RegExp of a literal's site as a constant: for `test` or `exec` (`SharedRegExp`), or as the first argument of a
     /// method of strings that does not show it to the program.
     bool literalRegExp()
@@ -1863,8 +1877,8 @@ struct GraphLower
                 const Id v = callC(kind == 2 ? ty::Bool : kind ? ty::Obj | ty::Null : ty::Str, reinterpret_cast<std::uint64_t>(whole),
                                    kind ? std::vector<std::int64_t>{kVm, 0, 1} : std::vector<std::int64_t>{kVm, 0, 1, 2}, arg(0), arg(1), kind ? kNo : arg(2));
                 at(v).cond = 1;
-                G.callees[at(v).aux].regexp = kind;
-                G.callees[at(v).aux].site = kind && ofSite(arg(kind == 3));
+                if (kind)
+                    regexpCall(v, kind, arg(kind == 3));
                 def(v);
                 return true;
             }
@@ -1882,9 +1896,8 @@ struct GraphLower
             ckObj(o);
             ckType(s, ty::Str);
             const Id v = callC(ty::Bool, reinterpret_cast<std::uint64_t>(regexpCallOf(f, 1)), {kVm, 0, 1}, o, s);
-            G.callees[at(v).aux].site = ofSite(o);
             at(v).cond = 1;
-            G.callees[at(v).aux].regexp = 2;
+            regexpCall(v, 2, o);
             def(v);
             return true;
         }

@@ -139,16 +139,15 @@ using WholeCall = std::uint64_t (*)(VM*, std::uint64_t, std::uint64_t, std::uint
 /// `replace` of strings; null for any other native. (With one argument, the last parameter says that compiled code has looked
 /// at both: see `GraphEmit::refuses`.)
 WholeCall regexpCallOf(JSFunction* f, std::uint32_t argc) noexcept;
-/// Where compiled code finds what `Program::refuses` reads, from a RegExp as a literal makes it: such an object has `header`
-/// in its first eight bytes, but for its flags. `text`, `plain`: pointers, one from the other; `moves`: a byte of the text,
+/// The first eight bytes, but for its flags, of a RegExp as a literal makes it; 0 while none was made.
+std::uint64_t regexpHeader(VM& vm) noexcept;
+/// Where compiled code finds what `Program::refuses` reads, from such an object. `text`, `plain`: pointers, one from the other; `moves`: a byte of the text,
 /// whether its `lastIndex` counts; the rest are of the program.
 struct RegExpPlaces
 {
-    std::uint64_t header;
     std::int32_t lastIndex, text, moves, plain, oneStart, starts;
 };
-/// False while no literal has made one.
-bool regexpPlaces(VM& vm, RegExpPlaces* out) noexcept;
+RegExpPlaces regexpPlaces() noexcept;
 /// The one RegExp of a literal's site (`bi::sharedRegExpLiteral`) for a constant of the code that is compiled, which then
 /// rests on `RegExp.prototype` as made (`VM::compileRests`): false when there is none, or it may not be one.
 bool regexpOfSite(VM& vm, JSValue pattern, JSValue flags, JSValue* out);

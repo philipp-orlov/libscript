@@ -2965,23 +2965,30 @@ int regexpTestQuick(VM& vm, JSValue self, JSValue str)
     return bi::regexpTestQuick(vm, self, str);
 }
 
-bool regexpPlaces(VM& vm, RegExpPlaces* out) noexcept
+std::uint64_t regexpHeader(VM& vm) noexcept
 {
     if (!vm.regexpLiteralShape)
-        return false;
+        return 0;
     CellHeader h{};
     h.shape = vm.regexpLiteralShape->id;
     h.cls = std::uint8_t(ObjClass::RegExpCell);
     h.aux = bi::kRegExpSlots;
     h.kind = std::uint8_t(0x80 | std::uint8_t(Kind::Object));
-    std::memcpy(&out->header, &h, sizeof out->header);
-    out->lastIndex = std::int32_t(JSObject::kHeaderBytes);
-    out->text = std::int32_t(JSObject::bytesFor(bi::kRegExpSlots)) + std::int32_t(offsetof(bi::RegExpData, text));
-    out->moves = std::int32_t(offsetof(bi::RegExpText, moves));
-    out->plain = std::int32_t(offsetof(bi::RegExpText, plain));
-    out->oneStart = std::int32_t(offsetof(ecmascript::regex::Program, oneStart));
-    out->starts = std::int32_t(offsetof(ecmascript::regex::Program, starts));
-    return true;
+    std::uint64_t bits;
+    std::memcpy(&bits, &h, sizeof bits);
+    return bits;
+}
+
+RegExpPlaces regexpPlaces() noexcept
+{
+    RegExpPlaces p;
+    p.lastIndex = std::int32_t(JSObject::kHeaderBytes);
+    p.text = std::int32_t(JSObject::bytesFor(bi::kRegExpSlots)) + std::int32_t(offsetof(bi::RegExpData, text));
+    p.moves = std::int32_t(offsetof(bi::RegExpText, moves));
+    p.plain = std::int32_t(offsetof(bi::RegExpText, plain));
+    p.oneStart = std::int32_t(offsetof(ecmascript::regex::Program, oneStart));
+    p.starts = std::int32_t(offsetof(ecmascript::regex::Program, starts));
+    return p;
 }
 
 bool regexpOfSite(VM& vm, JSValue pattern, JSValue flags, JSValue* out)

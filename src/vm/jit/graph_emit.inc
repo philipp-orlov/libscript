@@ -3014,7 +3014,7 @@ struct GraphEmit
         Label& bad = out(v);
         Label end;
         if (c.regexp)
-            c.site ? refusesSite(v, c.regexp, end) : refuses(v, c.regexp, end);
+            c.site ? refusesSite(v, c, end) : refuses(v, c, end);
         const std::int32_t room = save(r);
         std::vector<Move> m;
         for (std::size_t k = 0; k < c.args.size(); ++k) {
@@ -3046,14 +3046,15 @@ struct GraphEmit
     /// when the unit at `lastIndex` (at 0, for an expression that has no use for it) can begin no match. All else goes on to
     /// the call: with x8 not zero when the RegExp is as a literal makes it, with an int32 in `lastIndex` and a `plain`
     /// program, the string has its units, and the first unit fits.
-    void refuses(Id v, unsigned kind, Label& end)
+    void refuses(Id v, const graph::CCallee& c, Label& end)
     {
         using namespace graph;
-        RegExpPlaces p;
-        if (!regexpPlaces(B.vm_, &p)) {
+        const unsigned kind = c.regexp;
+        if (!c.header) {
             a.rawImm(8, 0);
             return;
         }
+        const RegExpPlaces p = regexpPlaces();
         const Node& n = nd(v);
         const int o = gpr(n.in[kind == 3], kT0), s = gpr(n.in[kind != 3], kT1), x = 8;
         Label slow, call, still, inside;
@@ -3071,7 +3072,7 @@ struct GraphEmit
         ld(At::LdrX, kT2, o, 0);
         A64::rawLogical(~(std::uint64_t(0xFF) << 40), true, &f);  // (but for its flags)
         a.raw(0x92000000u | f | unsigned(kT2) << 5 | kT2);
-        a.rawImm(kT3, p.header);
+        a.rawImm(kT3, c.header);
         cmpX(kT2, kT3);
         cond(NE, slow);
         ld(At::LdrB, kT2, s, kStrBits);
@@ -3127,16 +3128,12 @@ struct GraphEmit
         a.bind(call);
     }
     /// `refuses` for the RegExp of a literal's site, a constant: nothing to look at but the text.
-    void refusesSite(Id v, unsigned kind, Label& end)
+    void refusesSite(Id v, const graph::CCallee& c, Label& end)
     {
         using namespace graph;
+        const unsigned kind = c.regexp;
         const Node& n = nd(v);
         const int s = gpr(n.in[kind != 3], kT1), x = 8;
-        RegExpKnown re;
-        if (!regexpKnown(JSValue::raw(nd(n.in[kind == 3]).imm), &re) || re.moves) {
-            a.rawImm(x, 0);
-            return;
-        }
         Label slow, call, inside, no;
         std::uint32_t f = 0;
         const auto any = [&](int r, unsigned bits) {  // (`bits`: ones side by side)
@@ -3149,7 +3146,7 @@ struct GraphEmit
         any(kT2, StringCell::kLatin1);
         cond(NE, slow);
         a.rawImm(x, 1);
-        if (re.starts) {
+        if (c.starts) {
             ld(At::LdrW, kT3, s, kStrLength);
             a.rawZero(false, false, kT3, no);
             any(kT2, StringCell::kFlattened | StringCell::kSlice);
@@ -3160,7 +3157,7 @@ struct GraphEmit
             ld(At::LdrH, kT3, kT3, 0);
             int only = -1, count = 0;
             for (int u = 0; u < 256; ++u)
-                if (re.starts[u >> 5] >> (u & 31) & 1) {
+                if (c.units[u >> 5] >> (u & 31) & 1) {
                     only = u;
                     ++count;
                 }
@@ -3171,7 +3168,7 @@ struct GraphEmit
             cmpWI(kT3, 256);
             cond(HS, call);
             if (count > 1) {
-                a.rawImm(kT2, reinterpret_cast<std::uint64_t>(re.starts));
+                a.rawImm(kT2, reinterpret_cast<std::uint64_t>(c.starts));
                 a.raw(0x8B400000u | unsigned(kT3) << 16 | 3u << 10 | unsigned(kT2) << 5 | unsigned(kT2));  // add x16, x16, unit >> 3
                 ld(At::LdrB, kT2, kT2, 0);
                 A64::rawLogical(7, false, &f);

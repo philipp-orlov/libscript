@@ -983,10 +983,11 @@ struct GraphLower
     }
     /// The check that `idx` is in the typed array `o` of kind `kind`, and where its elements are. Of a known array both are
     /// constants while the epoch stands: what resizes or detaches a buffer moves it.
-    Id inTyped(Id o, ElemKind kind, Id idx, Id* data)
+    Id inTyped(Id o, ElemKind kind, Id idx, bool put, Id* data)
     {
         using namespace graph;
-        if (const JSValue* const k = constant(o); k && isObject(*k) && asObject(*k)->cls() == ObjClass::TypedArray) {
+        if (const JSValue* const k = constant(o); k && isObject(*k) && asObject(*k)->cls() == ObjClass::TypedArray &&
+                                                 !(put && asObject(*k)->h.cls != std::uint8_t(ObjClass::TypedArray))) {  // (one that may not be written)
             const auto* const t = static_cast<const JSTypedArray*>(asObject(*k));
             const BufferState* const b = isObject(t->buffer) ? static_cast<const BufferState*>(asObject(t->buffer)->rare()->ext) : nullptr;
             if (t->kind == kind && t->length && t->length <= 0x7FFFFFFF && t->data && !t->tracking && (!b || !b->resizable)) {
@@ -1676,7 +1677,7 @@ struct GraphLower
                 return false;
             const Id idx = index(in.c);
             Id data;
-            const Id in1 = inTyped(o, kind, idx, &data);
+            const Id in1 = inTyped(o, kind, idx, false, &data);
             Node n;
             n.op = NOp::LdTyped;
             n.aux = std::uint32_t(kind);
@@ -1769,7 +1770,7 @@ struct GraphLower
             const Id idx = index(in.b);
             const Id x = flt ? asF64(reg(in.c)) : asBits(reg(in.c));
             Id data;
-            inTyped(o, kind, idx, &data);
+            inTyped(o, kind, idx, true, &data);
             const Id v = make(NOp::StTyped, 0, data, idx, x);
             at(v).aux = std::uint32_t(kind);
             return true;
@@ -1940,6 +1941,33 @@ struct GraphLower
         const std::uint32_t index = slot >= inl && slot < inl + g->h.aux ? std::uint32_t(slot - inl) : std::uint32_t(slot - g->slots) + g->h.aux;
         const Id tok = ckEpoch();
         def(ldSlot(konst(toJSValue(g)), 0, index, g->h.aux, tok));
+        return true;
+    }
+
+    /// A write of a global that has run here and that no code takes for a constant: from now on none will.
+    bool putGlobal()
+    {
+        using namespace graph;
+        VM& vm = B.vm_;
+        const Ins& in = code.code[i_];
+        std::uint8_t attrs = 0;
+        JSObject* const g = vm.global;
+        JSValue* const slot = vm.globalVar(code, code.atoms[in.a], &attrs);
+        if (!slot || !(attrs & attr::kWritable) || (attrs & attr::kAccessor) || i_ >= code.globalRecs.size() || code.globalRecs[i_].epoch == kNo ||
+            (g->rare() && g->rare()->watched))
+            return false;
+        const std::uint32_t index = vm.globalSlotIndex(slot);
+        if (vm.globalWatch && index < VM::kWatchable) {
+            if (vm.globalWatch[index] & VM::kWatched)
+                return false;
+            vm.globalWatch[index] |= VM::kNotConstant;
+        }
+        const Id tok = ckEpoch(), o = konst(toJSValue(g)), x = asTag(reg(in.b));
+        const Id v = make(NOp::StSlot, 0, o, x, tok);
+        const Id out = index >= g->h.aux ? ldOut(o, tok, v) : kNo;
+        at(v).in[3] = out;
+        at(v).imm = index;
+        at(v).aux = g->h.aux;
         return true;
     }
 
@@ -3313,6 +3341,10 @@ struct GraphLower
         case Op::LoadCallee: def(make(NOp::LdFn, ty::Obj)); return;
         case Op::GetGlobal:
             if (!getGlobal())
+                generic();
+            return;
+        case Op::PutGlobal:
+            if (!putGlobal())
                 generic();
             return;
         case Op::Call:

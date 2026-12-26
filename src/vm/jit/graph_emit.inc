@@ -230,7 +230,7 @@ struct GraphEmit
     const char* why = nullptr;
     struct Out { std::uint32_t exit; Label label; };
     std::deque<Out>& outs;
-    std::deque<std::function<void()>>& later;
+    graph::Later& later;
     std::deque<Label>& labels;
     Label& exit;
 
@@ -3729,7 +3729,7 @@ Tier2Code* GraphEmit::finish(VM& vm, GraphJobPtr job, const char** why)
     table->code = code;
     table->notes = job->notes;
     std::deque<GraphEmit::Out> outs;
-    std::deque<std::function<void()>> later;
+    graph::Later later;
     std::deque<Label> labels;
     Label exit;
     std::uint32_t slots = 0;
@@ -3813,15 +3813,13 @@ Tier2Code* GraphEmit::finish(VM& vm, GraphJobPtr job, const char** why)
         }
         e.blocks();
         while (!later.empty() && !e.why) {
-            std::function<void()> f = std::move(later.front());
-            later.pop_front();
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
             if (GraphEmit::maps() && !GraphEmit::lateMarks.empty()) {
                 e.mark(GraphEmit::lateMarks.front().c_str());
                 GraphEmit::lateMarks.pop_front();
             }
 #endif
-            f();
+            later.run();
         }
         if (e.why)
             return fail(e.why);

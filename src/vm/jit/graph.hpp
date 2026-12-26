@@ -159,6 +159,45 @@ using Map = std::map<K, V, std::less<K>, ListAlloc<std::pair<const K, V>>>;
 template <class K, class V, class H = std::hash<K>>
 using HashMap = std::unordered_map<K, V, H, std::equal_to<K>, ListAlloc<std::pair<const K, V>>>;
 
+/// Pieces of code to be made later: calls kept in buffers of its own, made in their order. One may add more.
+class Later
+{
+public:
+    Later() = default;
+    Later(const Later&) = delete;
+    Later& operator=(const Later&) = delete;
+    ~Later()
+    {
+        for (const Call& c : calls_)
+            c.end(c.f);
+    }
+    template <class F>
+    void push_back(F f)
+    {
+        static_assert(alignof(F) <= 8, "");
+        calls_.push_back({::new (room_.make<char>(sizeof(F))) F(std::move(f)), [](void* p) { (*static_cast<F*>(p))(); },
+                          [](void* p) { static_cast<F*>(p)->~F(); }});
+    }
+    std::size_t size() const noexcept { return calls_.size() - next_; }
+    bool empty() const noexcept { return size() == 0; }
+    void run()
+    {
+        const Call c = calls_[next_++];
+        c.run(c.f);
+    }
+
+private:
+    struct Call
+    {
+        void* f;
+        void (*run)(void*);
+        void (*end)(void*);
+    };
+    Arena room_;
+    std::vector<Call> calls_;
+    std::size_t next_ = 0;
+};
+
 /// A list in an `Arena` that does not grow.
 template <class T>
 struct Span

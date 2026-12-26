@@ -3531,13 +3531,13 @@ private:
     }
     /// Code that seldom runs, emitted after the function's own (`emitTails`), so that the code that runs stays together.
     /// Each block is made with the variables' state as it was where it is entered.
-    std::deque<std::function<void()>> cold_;
+    graph::Later cold_;
     std::deque<Label> coldLabels_;
-    void deferCold(std::uint32_t i, std::function<void()> body)
+    template <class F>
+    void deferCold(std::uint32_t i, F body)
     {
         sideDoor();  // counted where it is reached from, for the loops around it
-        std::vector<std::uint8_t> dirty = dirty_;
-        cold_.push_back([this, i, dirty, body = std::move(body)]() {
+        cold_.push_back([this, i, dirty = dirty_, body = std::move(body)]() {
             dirty_ = dirty;
             factAt_ = i;
             forgetFacts();
@@ -4030,7 +4030,8 @@ private:
     {
         sideDoor();
         slows_.push_back(Slow{i, Label{}, helper, saved, back_, way_});
-        slowNext_.insert(i + length(i));
+        if (plan_)
+            slowNext_.insert(i + length(i));
         return slows_.back().label;
     }
     /// The flags of a callee that may want an array of a call's `argc` arguments (`capturesArgs`).
@@ -5624,8 +5625,8 @@ private:
 
 void Baseline::emitTails()
 {
-    for (std::size_t k = 0; k < cold_.size(); ++k)
-        cold_[k]();
+    while (!cold_.empty())
+        cold_.run();
     // One stub per template that can give up: run the instruction in the interpreter, then go on after it.
     for (std::size_t k = 0; k < slows_.size(); ++k) {
         Slow& s = slows_[k];

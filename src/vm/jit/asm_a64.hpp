@@ -161,6 +161,13 @@ public:
     std::size_t size() const noexcept { return size_; }
     const std::uint8_t* data() const noexcept { return data_.get(); }
     std::uint8_t& operator[](std::size_t i) noexcept { return data_[i]; }
+    void add(std::uint32_t v)
+    {
+        if (size_ + 4 > room_)
+            grow(size_ + 4);
+        std::memcpy(&data_[size_], &v, 4);
+        size_ += 4;
+    }
     void resize(std::size_t n)
     {
         if (n > room_)
@@ -267,9 +274,10 @@ private:
         if (movedAt_ != buf.size() || movedFp_ != fp || movedTo_ != rd || *rn != rd || movedFrom_ == rd)
             return;
         // A 32-bit move cleared the upper half: a 64-bit reader may take the source only if its upper half is clear too.
-        if (wide && !movedWide_ && !(zext_ >> movedFrom_ & 1))
+        if (wide && !movedWide_ && !(zextNow() >> movedFrom_ & 1))
             return;
         buf.resize(buf.size() - 4);
+        tracked_ = std::min(tracked_, buf.size());
         *rn = movedFrom_;
         if (rm && *rm == rd)
             *rm = movedFrom_;
@@ -289,6 +297,7 @@ private:
     /// The registers whose upper half is known to be zero: written last by a 32-bit operation, with no label and no
     /// call since. A 64-bit use of one reads what its 32 bits say.
     mutable std::uint32_t zext_ = 0;
+    mutable std::size_t tracked_ = 0;  ///< up to where in the code: what is after it is looked at when one asks (`zextNow`)
     // The last instruction, when it is a load or a store of a 64-bit register that the next may join.
     mutable std::size_t pairAt_ = ~std::size_t(0);
     std::uint32_t pairOp_ = 0;
@@ -300,6 +309,15 @@ private:
     // Constants loaded from behind the code (`usePool`): the instruction's place and the value.
     bool pool_ = false;
     std::vector<std::pair<std::size_t, std::uint64_t>> literals_;
+    std::uint32_t zextNow() noexcept
+    {
+        for (; tracked_ < buf.size(); tracked_ += 4) {
+            std::uint32_t v;
+            std::memcpy(&v, &buf[tracked_], 4);
+            track(v);
+        }
+        return zext_;
+    }
     /// Keeps `zext_` through instruction `v`. Whatever is not known to leave a register zero-extended takes it off.
     void track(std::uint32_t v) noexcept
     {
@@ -336,10 +354,7 @@ private:
     }
     void ins(std::uint32_t v)
     {
-        track(v);
-        const std::size_t at = buf.size();
-        buf.resize(at + 4);
-        std::memcpy(&buf[at], &v, 4);
+        buf.add(v);
     }
     void fail(const char* why)
     {
@@ -511,7 +526,7 @@ private:
                     const std::uint32_t v = (fp ? 0x6D000000u : 0xA9000000u) | (store ? 0u : 0x400000u) |
                                             ((std::uint32_t(lo / 8) & 0x7F) << 15) | (t2 << 10) | b | t1;
                     std::memcpy(&buf[at - 4], &v, 4);
-                    if (!store && !fp)
+                    if (!store && !fp && tracked_ == at)
                         zext_ &= ~(1u << rt);
                     pairAt_ = ~std::size_t(0);
                     return;
@@ -789,6 +804,7 @@ public:
     {
         movedAt_ = ~std::size_t(0);
         zext_ = 0;  // the position may be entered from elsewhere
+        tracked_ = buf.size();
         valAt_ = ~std::size_t(0);
         pairAt_ = ~std::size_t(0);
         immAt_ = ~std::size_t(0);
@@ -1664,6 +1680,7 @@ public:
     {
         ins(0x1E7E0000u | (std::uint32_t(V(x)) << 5) | std::uint32_t(X(r)));
         flags_ = Flags::None;
+        zextNow();
         zext_ |= 1u << X(r);
     }
     /// As `toInt32`; the flags say whether the double is that int32 (CE; not -0).

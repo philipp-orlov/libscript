@@ -2031,11 +2031,14 @@ struct GraphLower
         if (noted(i_, note::Miss) && noted(i_, note::Overflow))
             return false;
         const Id idx = index(in.b);
-        const Id x = asTag(reg(in.c));
+        // (A number leaves an array of numbers of its kind what it is.)
+        const Node y = at(reg(in.c));
+        const bool stays = cls == ObjClass::NumArray ? y.rep == Rep::F64 || within(y.type, ty::Num) : cls == ObjClass::IntArray ? y.type == ty::Int : true;
+        const Id x = cls == ObjClass::NumArray && stays ? asF64(reg(in.c)) : asTag(reg(in.c));
         const Id tok = ckCls(o, cls);
         const Id v = make(NOp::PutElem, 0, o, idx, x);
         at(v).in[3] = tok;
-        at(v).aux = cls != ObjClass::Array;  // (its class may change)
+        at(v).aux = !stays;
         at(v).cond = std::uint8_t(cls);
         at(v).state = here();
         return true;
@@ -2841,19 +2844,7 @@ struct GraphLower
 #endif
             return false;
         }
-        const std::uint32_t c = callFrame(in.b);
-        // `this` and two arguments go in registers too.
-        const Id f = asTag(reg(in.b));
-        const Id t = asTag(reg(in.b + 1u));
-        const Id x = in.c >= 1 ? asTag(reg(in.b + 2u)) : konst(JSValue::undefined());
-        const Id y = in.c >= 2 ? asTag(reg(in.b + 3u)) : konst(JSValue::undefined());
-        const Id v = make(NOp::CallJs, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), f, t, x);
-        at(v).in[3] = y;
-        at(v).aux = c;
-        at(v).imm = C->uid;
-        at(v).state = here();
-        need = std::max(need, in.b + 1u + C->nregs + 1u);
-        def(v);
+        def(callJs(C, asTag(reg(in.b)), asTag(reg(in.b + 1u)), ty::Any & ~(ty::Hole | ty::Uninit | ty::Box)));
         return true;
     }
     std::uint32_t need = 0;  ///< registers from the frame's first to past the largest frame a direct call pushes
@@ -2953,6 +2944,47 @@ struct GraphLower
         }
         return true;
     }
+    /// `new` of a constructor in script that runs as it is: its object made here, then a direct call.
+    bool construct()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        if (noted(i_, note::Shape) || !inPlace() || i_ >= code.callProf.size() || !code.callProf[i_])
+            return false;
+        JSFunction* const f = onlyFunctionOf(B.vm_.codeByUid(code.callProf[i_]));
+        CodeBlock* const C = f ? f->code : nullptr;
+        if (!C || (C->flags & (CodeBlock::kImplicit | CodeBlock::kProgram)) || capturesArgs(C, in.c))
+            return false;
+        Baseline::SsaNew p;
+        if (!B.ssaNewPlan(i_, &p, f))
+            return false;
+        newGuards(asTag(reg(in.b)), p);
+        const Id t = make(NOp::NewObj, ty::Obj);
+        at(t).imm = p.shape;
+        at(t).aux = p.aux;
+        at(t).state = here();
+        const Id v = callJs(C, konst(p.fn), t, ty::Obj);
+        at(v).cond = 1;
+        def(v);
+        return true;
+    }
+    /// The direct call of code `C` with the window of the instruction in hand: `f` on `t`.
+    Id callJs(const CodeBlock* C, Id f, Id t, std::uint16_t type)
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        const std::uint32_t c = callFrame(in.b);
+        // `this` and two arguments go in registers too.
+        const Id x = in.c >= 1 ? asTag(reg(in.b + 2u)) : konst(JSValue::undefined());
+        const Id y = in.c >= 2 ? asTag(reg(in.b + 3u)) : konst(JSValue::undefined());
+        const Id v = make(NOp::CallJs, type, f, t, x);
+        at(v).in[3] = y;
+        at(v).aux = c;
+        at(v).imm = C->uid;
+        at(v).state = here();
+        need = std::max(need, in.b + 1u + C->nregs + 1u);
+        return v;
+    }
     /// `aux`: the slots in the object, and from bit 8 on a bit for each that is stored just after.
     Id newObject(std::uint32_t shape, std::uint32_t aux)
     {
@@ -3012,13 +3044,75 @@ struct GraphLower
         if (f.isUndefined() || f.bits != B.vm_.arrayConstructor.bits)
             return false;
         ckBits(asTag(reg(in.b)), f.bits);
+        newArray();
+        return true;
+    }
+    /// `super(...)` where `Object` or `Array` is what runs in the end.
+    bool superCall()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        const Id v = asTag(reg(in.b));
+        if (at(v).op != NOp::KTag || !isFunction(JSValue::raw(at(v).imm)) || noted(i_, note::Shape))
+            return false;
+        // (Classes with no constructor of their own pass the arguments on: the parent of each is in its shape.)
+        auto* f = static_cast<JSFunction*>(asObject(JSValue::raw(at(v).imm)));
+        graph::List<JSFunction*> passed;
+        while (!(f->flags & JSFunction::kNative)) {
+            JSObject* const up = f->isDictionary(B.vm_) ? nullptr : f->proto(B.vm_);
+            const bool init = (f->h.flags & cellflags::kHasRare) && isFunction(f->rare()->fieldInit);
+            if (!(f->code->flags & CodeBlock::kImplicit) || init || !up || up->cls() != ObjClass::Function)
+                return false;
+            passed.push_back(f);
+            f = static_cast<JSFunction*>(up);
+        }
+        const bool array = toJSValue(f).bits == B.vm_.arrayConstructor.bits;
+        if (!array && f->rare()->native != objectCtorNative())
+            return false;
+        Baseline::SsaNew p;
+        if (array && !superArray(&p))
+            return false;
+        for (JSFunction* c : passed) {
+            B.holdValue(toJSValue(c));
+            ckShape(konst(toJSValue(c)), c->h.shape);
+        }
+        const Id t = asTag(reg(in.b + 1u));
+        if (array) {
+            // The array, with the prototype `this` was made with.
+            ckShape(t, p.shape);
+            const Id made = newArray();
+            at(made).imm = std::uint64_t(B.vm_.rootShapeFor(asObject(p.proto), 0)->id) << 32;
+        } else {
+            defAs(in.b + 1u);  // (`Object` leaves the object as it is)
+        }
+        if (F.eff[i_].wr.size() > 1)
+            def(t, 1);
+        return true;
+    }
+    /// Whether `super(n)` of `Array` is made here, for the object of `p`.
+    bool superArray(Baseline::SsaNew* p)
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        JSFunction* const only = onlyFunctionOf(&code);
+        if (in.c > 1 || noted(i_, note::Shape | note::NotInt | note::NotNum) || !inPlace() || !only ||
+            !B.ssaNewPlan(i_, p, only))
+            return false;
+        B.holdValue(p->proto);
+        return true;
+    }
+    /// The array `Array` makes with the instruction's arguments.
+    Id newArray()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
         const Id n = in.c ? asI32(reg(in.b + 2u)) : kNo;
         const std::uint16_t ep = i_ < code.elemProf.size() ? code.elemProf[i_] : 0;
         const Id v = make(NOp::NewArr, ty::Obj, n);
         at(v).aux = std::uint32_t(!B.vm_.arrayKinds || (ep & elemprof::kArray) ? ObjClass::Array : ep & elemprof::kNumArray ? ObjClass::NumArray : ObjClass::IntArray);
         at(v).state = here();
         def(v);
-        return true;
+        return v;
     }
     /// `v instanceof f` for a function whose `prototype` is where it is made: a walk along the shapes' prototypes.
     bool instanceOf()
@@ -3562,22 +3656,33 @@ struct GraphLower
             def(konst(toJSValue(up)));
             return;
         }
-        case Op::SuperCall: {
-            // `Object` leaves the object as it is.
-            const Id v = asTag(reg(in.b));
-            const JSValue f = at(v).op == NOp::KTag ? JSValue::raw(at(v).imm) : JSValue::undefined();
-            if (isFunction(f) && (static_cast<JSFunction*>(asObject(f))->flags & JSFunction::kNative) &&
-                asObject(f)->rare()->native == objectCtorNative())
-                return defAs(in.b + 1u);
-            generic();
+        case Op::GetSuperCtor: {
+            // (As in the baseline code: a function of that shape has that parent.)
+            const JSFunction* only = onlyFunctionOf(&code);
+            JSObject* const up = only && !noted(i_, note::Shape) && !only->isDictionary(B.vm_) ? only->proto(B.vm_) : nullptr;
+            if (!up || up->cls() != ObjClass::Function || !constructorFunction(static_cast<JSFunction*>(up)))
+                return generic();
+            B.holdValue(toJSValue(only));
+            B.holdValue(toJSValue(up));
+            ckShape(make(NOp::LdFn, ty::Obj), only->h.shape);
+            def(konst(toJSValue(up)));
             return;
         }
+        case Op::SetNewTarget: make(NOp::StTarget, 0, asTag(reg(in.a))); return;
+        case Op::SuperCall:
+            if (!superCall())
+                generic();
+            return;
         case Op::CheckDerivedRet: {
             const Id v = asTag(reg(in.a));
             if (at(v).type == ty::Obj)
                 return;
-            if (at(v).type != ty::Undef || noted(i_, note::Shape))
+            if (noted(i_, note::Shape))
                 return generic();
+            if (at(v).type != ty::Undef) {
+                ckObj(v);
+                return;
+            }
             ckBits(asTag(reg(in.b)), JSValue::boolean(true).bits);
             return;
         }
@@ -3590,7 +3695,7 @@ struct GraphLower
         }
         case Op::FieldInit: {
             // The function running is most often the only one of its code: what it has is a constant then.
-            const JSFunction* only = code.made == 1 && code.only && code.only->code == &code ? code.only : nullptr;
+            const JSFunction* only = onlyFunctionOf(&code);
             if (!only || noted(i_, note::Shape))
                 return quiet();
             B.holdValue(toJSValue(only));
@@ -3654,7 +3759,7 @@ struct GraphLower
                 generic();
             return;
         case Op::New:
-            if (!newOf() && !newNative())
+            if (!newOf() && !newNative() && !construct())
                 generic();
             return;
         // ---- jumps ----

@@ -1797,10 +1797,10 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                         for (unsigned q = 0; q < ci.c; ++q)
                             put(Ins::make(Op::ArrayPush, list, std::uint16_t(to + q)), C->lines[m], *C, ~0u);
                         put(Ins::make(Op::IterInit, it, own), C->lines[m], *C, ~0u);
-                        const std::uint32_t top = put(Ins::make(Op::IterNext, v, it, 0), C->lines[m], *C, ~0u);
+                        const std::uint32_t next = put(Ins::make(Op::IterNext, v, it, 0), C->lines[m], *C, ~0u);
                         const std::uint32_t end = put(Ins::make(Op::JHole, v), C->lines[m], *C, ~0u);
                         put(Ins::make(Op::ArrayPush, list, v), C->lines[m], *C, ~0u);
-                        jumpTo(put(Ins::make(Op::Jmp), C->lines[m], *C, ~0u), top);
+                        jumpTo(put(Ins::make(Op::Jmp), C->lines[m], *C, ~0u), next);
                         jumpTo(end, std::uint32_t(d->code.size()));
                         put(Ins::make(Op::Mov, to, list), C->lines[m], *C, ~0u);
                         d->nregs = std::max<std::uint32_t>(d->nregs, v + 1u);

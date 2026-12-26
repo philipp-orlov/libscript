@@ -14,8 +14,11 @@
 // registers it reads and each live cell, which a scan must find.
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
+#include <memory>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <unordered_map>
 #include <vector>
@@ -48,29 +51,101 @@ std::uint16_t typeOf(JSValue v) noexcept;
 // ---------------------------------------------------------------------------------------------------------------------
 // The front: SSA names over the bytecode.
 
+/// Memory for what one compile makes and drops as a whole: taken from the front of large pieces, given back with them.
+/// Nothing in it is destroyed.
+class Arena
+{
+public:
+    Arena() = default;
+    Arena(const Arena&) = delete;
+    Arena& operator=(const Arena&) = delete;
+    template <class T>
+    T* make(std::size_t n)
+    {
+        static_assert(std::is_trivially_destructible<T>::value && alignof(T) <= 8, "");
+        const std::size_t bytes = (n * sizeof(T) + 7) & ~std::size_t(7);
+        if (bytes > std::size_t(end_ - at_))
+            more(bytes);
+        T* const p = reinterpret_cast<T*>(at_);
+        at_ += bytes;
+        return p;
+    }
+    template <class T>
+    T* make(std::size_t n, T v)
+    {
+        T* const p = make<T>(n);
+        std::uninitialized_fill_n(p, n, v);
+        return p;
+    }
+
+private:
+    void more(std::size_t bytes)
+    {
+        const std::size_t size = std::max(bytes, kPiece);
+        pieces_.emplace_back(new char[size]);
+        at_ = pieces_.back().get();
+        end_ = at_ + size;
+    }
+    static constexpr std::size_t kPiece = 60 * 1024;
+    std::vector<std::unique_ptr<char[]>> pieces_;
+    char* at_ = nullptr;
+    char* end_ = nullptr;
+};
+
+/// A list in an `Arena`.
+template <class T>
+struct Span
+{
+    T* data = nullptr;
+    std::uint32_t n = 0;
+    T* begin() const noexcept { return data; }
+    T* end() const noexcept { return data + n; }
+    std::uint32_t size() const noexcept { return n; }
+    bool empty() const noexcept { return n == 0; }
+    T& operator[](std::size_t i) const noexcept { return data[i]; }
+    void add(T v) noexcept { data[n++] = v; }  // (into room that was made)
+};
+
 struct FVal
 {
     enum Kind : std::uint8_t { Entry, Def, Phi, Undef } kind = Def;
     std::uint16_t reg = 0;
     std::uint32_t at = 0;  ///< Def: the instruction; Phi: the block
-    std::vector<Id> in;    ///< Phi: per predecessor
     Id alias = kNo;        ///< a phi of one value only: that value
+    Id* in = nullptr;      ///< Phi: per predecessor of the block
+};
+
+/// Values named one after the other.
+struct IdRange
+{
+    Id from = 0, to = 0;
+    struct At
+    {
+        Id v;
+        Id operator*() const noexcept { return v; }
+        At& operator++() noexcept { ++v; return *this; }
+        bool operator!=(At o) const noexcept { return v != o.v; }
+    };
+    At begin() const noexcept { return {from}; }
+    At end() const noexcept { return {to}; }
 };
 
 struct FBlock
 {
     std::uint32_t start = 0, end = 0;  ///< instructions [start, end); none for the root and for a block an edge got
     std::uint32_t last = kNo;          ///< its last instruction
-    std::vector<std::uint32_t> preds, succs;  ///< succs[0]: the way on, succs[1]: the jump's
+    Span<std::uint32_t> preds, succs;  ///< succs[0]: the way on, succs[1]: the jump's
     std::uint32_t idom = kNo;
     std::uint32_t loop = kNo;    ///< the head of the innermost loop it is in (itself, for a head)
     std::uint32_t depth = 0;
     bool header = false;
     bool cold = false;           ///< never run as far as the caches say: the code leaves where it starts
     Id defs = 0;                 ///< the values its instructions make: from this on, in order
-    std::vector<Id> phis;
-    std::vector<Id> nameIn, nameOut;  ///< per register: its value (kNo: not live)
-    ssa::Bits liveIn, liveOut;
+    IdRange phis;
+    Id* nameIn = nullptr;        ///< per register: its value (kNo: not live)
+    Id* nameOut = nullptr;
+    const std::uint64_t* liveIn = nullptr;  ///< registers, 64 to a word
+    const std::uint64_t* liveOut = nullptr;
 };
 
 /// What the code after an instruction wants of the number it makes (`Front::wants`).
@@ -82,6 +157,44 @@ enum : std::uint8_t {
 };
 }
 
+/// The registers an instruction reads and writes (`ssa::effects`).
+struct Eff
+{
+    Span<const std::uint16_t> rd, wr;
+};
+
+/// What the code from every root of a block takes from its bytecode: the blocks, their loops, what is live, what is wanted.
+/// It looks at the block, its caches and its profile, and at no cell.
+struct Facts
+{
+    const CodeBlock* code = nullptr;
+    const char* why = nullptr;  ///< refused: why
+    std::uint32_t whyAt = kNo;
+    std::uint32_t n = 0, nregs = 0, words = 0;
+    struct Block { std::uint32_t start, end, last; };
+    Span<Block> bbs;
+    std::uint32_t* bbOf = nullptr;       ///< per instruction: its block
+    struct Ways { std::uint32_t n, to[2]; };
+    Ways* succs = nullptr;               ///< per block
+    std::uint8_t* header = nullptr;      ///< per block
+    std::uint32_t* reached = nullptr;    ///< per block: `kNo` when no way from the entry leads there
+    std::uint8_t* never = nullptr;       ///< per block: has an instruction that has not run, by the notes nor by its traces
+    std::uint32_t* loop = nullptr;       ///< per block: the head of the innermost loop
+    std::uint32_t* outer = nullptr;      ///< per head: the head around it
+    const Eff* eff = nullptr;            ///< per instruction
+    std::uint8_t* wants = nullptr;       ///< per instruction that computes a number: `want`
+    std::uint64_t* in = nullptr;         ///< per block, `words` each: the registers live before and after it
+    std::uint64_t* out = nullptr;
+    std::uint64_t* def = nullptr;        ///< the registers it writes
+    std::uint64_t* scratch = nullptr;    ///< room for one such set
+    std::vector<std::vector<std::uint16_t>> heldSets;
+    std::vector<std::uint32_t> heldAt;   ///< as `ssa::Graph::heldAt`
+
+    const std::vector<std::uint16_t>& held(std::uint32_t i) const { return heldSets[heldAt.empty() ? 0 : heldAt[i]]; }
+};
+/// `notes`: per instruction, what earlier code from this tier found out (`note`).
+Facts factsOf(const CodeBlock& code, const std::vector<std::uint8_t>& notes, Arena& arena);
+
 struct Front
 {
     const CodeBlock* code = nullptr;
@@ -90,11 +203,9 @@ struct Front
     std::uint32_t whyAt = kNo;
     std::vector<FBlock> blocks;  ///< in the order the code is laid out: a block after its dominator
     std::vector<FVal> vals;
-    std::vector<opt::Effects> eff;       ///< per instruction
-    std::vector<std::uint8_t> wants;     ///< per instruction that computes a number: `want`
-    std::vector<Id> defOf;               ///< per instruction: the value of the first register it writes
-    std::vector<std::vector<std::uint16_t>> heldSets;
-    std::vector<std::uint32_t> heldAt;   ///< as `ssa::Graph::heldAt`
+    const Eff* eff = nullptr;             ///< per instruction
+    const std::uint8_t* wants = nullptr;  ///< per instruction that computes a number: `want`
+    const Facts* facts = nullptr;
 
     Id real(Id v) const
     {
@@ -102,12 +213,14 @@ struct Front
             v = vals[v].alias;
         return v;
     }
-    const std::vector<std::uint16_t>& held(std::uint32_t i) const { return heldSets[heldAt.empty() ? 0 : heldAt[i]]; }
-    std::vector<ssa::Bits> liveAfter(std::uint32_t b) const;
+    Span<Id> in(Id v) const { return {vals[v].in, blocks[vals[v].at].preds.n}; }  ///< a phi's
+    const std::vector<std::uint16_t>& held(std::uint32_t i) const { return facts->held(i); }
+    /// Into `out`, `Facts::words` for each instruction of block `b`: the registers live after it.
+    void liveAfter(std::uint32_t b, std::vector<std::uint64_t>& out) const;
 };
 
-/// `notes`: per instruction, what earlier code from this tier found out (`note`).
-Front buildFront(const CodeBlock& code, std::uint32_t root, const std::vector<std::uint8_t>& notes);
+/// The code from `root` on. It names what `facts` and `arena` hold.
+Front buildFront(const Facts& facts, std::uint32_t root, Arena& arena);
 
 /// What an exit teaches about an instruction (`Tier1Code::graphNotes`).
 namespace note {

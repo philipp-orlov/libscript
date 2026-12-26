@@ -12,11 +12,6 @@ namespace internal {
 namespace vm {
 namespace opt {
 
-std::uint32_t nextOf(const CodeBlock& code, std::uint32_t i)
-{
-    return i + ((i + 1 < code.code.size() && code.code[i + 1].opcode() == Op::Cache) ? 2 : 1);
-}
-
 bool isConditionalJump(Op op)
 {
     switch (op) {
@@ -27,23 +22,6 @@ bool isConditionalJump(Op op)
         return true;
     default:
         return false;
-    }
-}
-
-std::int64_t jumpTarget(const CodeBlock& code, std::uint32_t i)
-{
-    const Ins& in = code.code[i];
-    switch (in.opcode()) {
-    case Op::Jmp: case Op::JTrue: case Op::JFalse: case Op::JNullish: case Op::JNotNullish: case Op::JUndefined:
-    case Op::JNotUndefined: case Op::JHole: case Op::JNotCallee: case Op::JNotArrayIter: case Op::JNotRest: case Op::JNotScriptFn: case Op::JNotPromise:
-        return std::int64_t(i) + 1 + in.jump();
-    case Op::JLt: case Op::JLe: case Op::JGt: case Op::JGe: case Op::JNotLt: case Op::JNotLe: case Op::JNotGt: case Op::JNotGe:
-    case Op::JStrictNe: case Op::JStrictEq: case Op::JEq: case Op::JNe: case Op::JLtI: case Op::JLeI: case Op::JGtI: case Op::JGeI: case Op::JNotLtI:
-    case Op::JNotLeI: case Op::JNotGtI: case Op::JNotGeI: case Op::JStrictNeI: case Op::JStrictEqI: case Op::JNotCode:
-    case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter: case Op::IterNextPair: case Op::ForInHas:
-        return std::int64_t(i) + 1 + in.jump16();
-    default:
-        return -1;
     }
 }
 

@@ -195,6 +195,13 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
 }
 
 struct GraphJob;
+/// Ends a job. `helpers`: whether the context lets helpers work.
+struct EndGraphJob
+{
+    bool helpers = false;
+    void operator()(GraphJob* j) const noexcept;
+};
+using GraphJobPtr = std::unique_ptr<GraphJob, EndGraphJob>;
 
 struct GraphEmit
 {
@@ -3415,7 +3422,7 @@ struct GraphEmit
         a.rawMem(At::StrX, kT3, kSp, stackMark);
     }
     static Tier2Code* compile(VM& vm, CodeBlock* code, const WaitingFrame& frame, const char** why);
-    static Tier2Code* finish(VM& vm, std::unique_ptr<GraphJob> job, const char** why);
+    static Tier2Code* finish(VM& vm, GraphJobPtr job, const char** why);
 };
 
 /// Whether the graph tier compiles at all here.
@@ -3442,6 +3449,8 @@ struct GraphJob
     };
     CodeBlock* code;
     std::vector<std::uint8_t> notes;
+    graph::Arena arena;  ///< what the front makes is in it
+    graph::Facts facts;
     Vec<const void*> rests;  ///< the watched things that the graphs rest on (`VM::compileRests`)
     Baseline B;
     std::vector<std::unique_ptr<Piece>> pieces;
@@ -3450,6 +3459,19 @@ struct GraphJob
     std::size_t since = 0;  ///< `VM::compileBegins`
     bool single = false;  ///< `CodeBlock::singleAssumed` as the graphs were made
     std::atomic<bool> done{false};
+    GraphJob* next = nullptr;  ///< in `dead`
+
+    /// Jobs done with, of any context, which hold nothing of a heap: each is thousands of pieces to free. The helper that
+    /// has the next compile frees them, or one asked to when there are several.
+    static std::atomic<GraphJob*> dead;
+    static std::atomic<unsigned> waiting;  ///< how many, about
+    static constexpr unsigned kDead = 4;
+    static void sweep(void* = nullptr) noexcept
+    {
+        waiting.store(0, std::memory_order_relaxed);
+        for (GraphJob* j = dead.exchange(nullptr, std::memory_order_acquire); j;)
+            delete std::exchange(j, j->next);
+    }
 
     GraphJob(VM& vm, CodeBlock* c)
         : code(c), notes(c->tier1->graphNotes.begin(), c->tier1->graphNotes.end()),
@@ -3515,9 +3537,27 @@ struct GraphJob
         } catch (...) {
             j->why = "memory";
         }
-        j->done.store(true, std::memory_order_release);
+        const bool helping = j->begun;
+        j->done.store(true, std::memory_order_release);  // (the job may be gone from here on)
+        if (helping)
+            sweep();
     }
 };
+std::atomic<GraphJob*> GraphJob::dead{nullptr};
+std::atomic<unsigned> GraphJob::waiting{0};
+
+void EndGraphJob::operator()(GraphJob* j) const noexcept
+{
+    if (!helpers) {
+        delete j;
+        return;
+    }
+    j->next = GraphJob::dead.load(std::memory_order_relaxed);
+    while (!GraphJob::dead.compare_exchange_weak(j->next, j, std::memory_order_release, std::memory_order_relaxed)) {
+    }
+    if (GraphJob::waiting.fetch_add(1, std::memory_order_relaxed) + 1 == GraphJob::kDead && !giveHelper(&GraphJob::sweep, &GraphJob::dead))
+        GraphJob::sweep();
+}
 
 /// The compile a helper has of a block whose baseline code goes: waited for when it has begun.
 void dropGraphJob(void* job, VM* vm) noexcept
@@ -3543,10 +3583,10 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
         if (j->ends(vm) && (!j->single || code->singleAssumed) && !*vm.interruptSet) {
             for (const void* r : j->rests)
                 vm.restOn(r);
-            return finish(vm, std::unique_ptr<GraphJob>(j), why);
+            return finish(vm, GraphJobPtr(j, {true}), why);
         }
         j->drop(&vm);
-        delete j;
+        EndGraphJob{true}(j);
         if (code->tier1->graphDrops < 255)
             ++code->tier1->graphDrops;
     }
@@ -3588,7 +3628,7 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
             heads.erase(heads.begin());
     }
     code->tier1->graphWait = 0;
-    auto job = std::make_unique<GraphJob>(vm, code);
+    GraphJobPtr job(new GraphJob(vm, code), {vm.ctx.options.helperThreads});
     Baseline& B = job->B;
     B.ssaOn_ = 2;
     B.waiting_ = frame;
@@ -3604,10 +3644,13 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
     for (std::uint32_t h : code->tier1->graphHeads)
         if (h != 0)
             roots.push_back(h);
+    job->facts = graph::factsOf(*code, job->notes, job->arena);
+    if (job->facts.why)
+        return fail(job->facts.why);
     for (std::uint32_t root : roots) {
         auto p = std::make_unique<GraphJob::Piece>();
         p->root = root;
-        p->front = graph::buildFront(*code, root, job->notes);
+        p->front = graph::buildFront(job->facts, root, job->arena);
         if (p->front.why)
             return fail(p->front.why);
         WaitingFrame w = frame;
@@ -3648,7 +3691,7 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
 }
 
 /// The machine code of a compile whose graphs are ready.
-Tier2Code* GraphEmit::finish(VM& vm, std::unique_ptr<GraphJob> job, const char** why)
+Tier2Code* GraphEmit::finish(VM& vm, GraphJobPtr job, const char** why)
 {
     CodeBlock* const code = job->code;
     Baseline& B = job->B;

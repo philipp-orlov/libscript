@@ -16,7 +16,6 @@
 #include <algorithm>
 #include <cstdio>
 #include <map>
-#include <tuple>
 
 namespace script {
 namespace internal {
@@ -33,65 +32,73 @@ bool terminates(Op op)
 /// Blocks as the analysis below wants them, bytecode blocks or copies of them.
 struct Shape
 {
-    std::vector<std::vector<std::uint32_t>> succs, preds;
-    std::vector<std::uint32_t> order;   ///< reachable blocks, each after its dominator, a loop's together
-    std::vector<std::uint32_t> placeOf; ///< per block: its place in `order` (kNo: not reached)
-    std::vector<std::uint32_t> idom, loop, depth;  ///< per block; `loop`: the innermost loop's head
-    std::vector<std::uint8_t> header;
+    std::uint32_t n = 0;
+    const Facts::Ways* succs = nullptr;
+    std::uint32_t* predAt = nullptr;    ///< per block: its predecessors in `pred` (the next one's place ends them)
+    std::uint32_t* pred = nullptr;
+    std::uint32_t* order = nullptr;     ///< reachable blocks, each after its dominator, a loop's together
+    std::uint32_t reached = 0;          ///< how many
+    std::uint32_t* placeOf = nullptr;   ///< per block: its place in `order` (kNo: not reached)
+    std::uint32_t *idom = nullptr, *loop = nullptr, *depth = nullptr;  ///< per block; `loop`: the innermost loop's head
+    std::uint32_t* outer = nullptr;     ///< per head: the head of the loop around it
+    std::uint8_t* header = nullptr;
     bool reducible = true;
 
-    std::uint32_t outerOf(std::uint32_t head) const { return outer[head]; }
-    std::vector<std::uint32_t> outer;   ///< per head: the head of the loop around it
-    bool inLoop(std::uint32_t b, std::uint32_t head) const
-    {
-        for (std::uint32_t h = loop[b]; h != kNo; h = outer[h])
-            if (h == head)
-                return true;
-        return false;
-    }
+    Span<std::uint32_t> preds(std::uint32_t b) const { return {pred + predAt[b], predAt[b + 1] - predAt[b]}; }
 
-    void analyze(std::uint32_t root)
+    Shape(const Facts::Ways* ways, std::uint32_t count, std::uint32_t root, Arena& arena)
+        : n(count), succs(ways)
     {
-        const std::uint32_t n = std::uint32_t(succs.size());
-        preds.assign(n, {});
-        placeOf.assign(n, kNo);
-        idom.assign(n, kNo);
-        loop.assign(n, kNo);
-        depth.assign(n, 0);
-        outer.assign(n, kNo);
-        header.assign(n, 0);
-        std::vector<std::uint32_t> post;
-        std::vector<std::pair<std::uint32_t, std::size_t>> stack{{root, 0}};
-        std::vector<std::uint8_t> seen(n, 0);
+        placeOf = arena.make<std::uint32_t>(n, kNo);
+        idom = arena.make<std::uint32_t>(n, kNo);
+        loop = arena.make<std::uint32_t>(n, kNo);
+        outer = arena.make<std::uint32_t>(n, kNo);
+        depth = arena.make<std::uint32_t>(n, 0u);
+        header = arena.make<std::uint8_t>(n, std::uint8_t(0));
+        order = arena.make<std::uint32_t>(n);
+        std::uint32_t* const rpo = arena.make<std::uint32_t>(n);
+        struct Step { std::uint32_t b, k; };
+        Step* const stack = arena.make<Step>(n + 1);
+        std::uint32_t* const seen = arena.make<std::uint32_t>(n, 0u);
+        std::uint32_t top = 0, first = n;
+        stack[top++] = {root, 0};
         seen[root] = 1;
-        while (!stack.empty()) {
-            auto& [b, k] = stack.back();
+        while (top) {
+            Step& s = stack[top - 1];
             // The jump's way first: it then comes after the way on.
-            if (k < succs[b].size()) {
-                const std::uint32_t s = succs[b][succs[b].size() - 1 - k++];
-                if (!seen[s]) {
-                    seen[s] = 1;
-                    stack.emplace_back(s, 0);
+            if (s.k < succs[s.b].n) {
+                const std::uint32_t to = succs[s.b].to[succs[s.b].n - 1 - s.k++];
+                if (!seen[to]) {
+                    seen[to] = 1;
+                    stack[top++] = {to, 0};
                 }
             } else {
-                post.push_back(b);
-                stack.pop_back();
+                rpo[--first] = s.b;
+                --top;
             }
         }
-        std::vector<std::uint32_t> rpo(post.rbegin(), post.rend());
-        for (std::uint32_t p = 0; p < rpo.size(); ++p)
-            placeOf[rpo[p]] = p;
-        for (std::uint32_t b : rpo)
-            for (std::uint32_t s : succs[b])
-                preds[s].push_back(b);
+        reached = n - first;
+        const std::uint32_t *const from = rpo + first, *const end = rpo + n;
+        for (std::uint32_t p = 0; p < reached; ++p)
+            placeOf[from[p]] = p;
+        predAt = arena.make<std::uint32_t>(n + 2, 0u);
+        for (const std::uint32_t* b = from; b != end; ++b)
+            for (std::uint32_t k = 0; k < succs[*b].n; ++k)
+                ++predAt[succs[*b].to[k] + 2];
+        for (std::uint32_t b = 2; b < n + 2; ++b)
+            predAt[b] += predAt[b - 1];
+        pred = arena.make<std::uint32_t>(predAt[n + 1] + 1);
+        for (const std::uint32_t* b = from; b != end; ++b)
+            for (std::uint32_t k = 0; k < succs[*b].n; ++k)
+                pred[predAt[succs[*b].to[k] + 1]++] = *b;
         idom[root] = root;
         for (bool changed = true; changed;) {
             changed = false;
-            for (std::uint32_t b : rpo) {
-                if (b == root)
+            for (const std::uint32_t* b = from; b != end; ++b) {
+                if (*b == root)
                     continue;
                 std::uint32_t d = kNo;
-                for (std::uint32_t p : preds[b]) {
+                for (std::uint32_t p : preds(*b)) {
                     if (idom[p] == kNo)
                         continue;
                     if (d == kNo) {
@@ -106,74 +113,75 @@ struct Shape
                             d = idom[d];
                     }
                 }
-                if (d != idom[b]) {
-                    idom[b] = d;
+                if (d != idom[*b]) {
+                    idom[*b] = d;
                     changed = true;
                 }
             }
         }
-        // Natural loops, the inner ones last in `heads` (a head comes after the head of the loop around it).
-        std::vector<std::uint32_t> heads;
-        for (std::uint32_t b : rpo)
-            for (std::uint32_t p : preds[b])
-                if (placeOf[p] >= placeOf[b]) {
+        // Natural loops, the inner ones last (a head comes after the head of the loop around it).
+        std::uint32_t* const work = arena.make<std::uint32_t>(n);
+        std::fill(seen, seen + n, kNo);  // the head whose loop has the block already
+        for (const std::uint32_t* h = from; h != end; ++h) {
+            for (std::uint32_t p : preds(*h))
+                if (placeOf[p] >= placeOf[*h]) {
                     std::uint32_t x = p;
-                    while (placeOf[x] > placeOf[b])
+                    while (placeOf[x] > placeOf[*h])
                         x = idom[x];
-                    if (x != b) {
+                    if (x != *h) {
                         reducible = false;
                         return;
                     }
-                    if (!header[b]) {
-                        header[b] = 1;
-                        heads.push_back(b);
-                    }
+                    header[*h] = 1;
                 }
-        for (std::uint32_t h : heads) {
-            outer[h] = loop[h];  // (what an outer head, done before, has put there)
-            std::vector<std::uint32_t> work;
-            std::vector<std::uint8_t> in(n, 0);
-            in[h] = 1;
-            for (std::uint32_t p : preds[h])
-                if (placeOf[p] >= placeOf[h] && !in[p]) {
-                    in[p] = 1;
-                    work.push_back(p);
-                }
-            while (!work.empty()) {
-                const std::uint32_t b = work.back();
-                work.pop_back();
-                for (std::uint32_t p : preds[b])
-                    if (!in[p]) {
-                        in[p] = 1;
-                        work.push_back(p);
-                    }
-            }
-            for (std::uint32_t b : rpo)
-                if (in[b]) {
-                    loop[b] = h;
+            if (!header[*h])
+                continue;
+            outer[*h] = loop[*h];  // (what an outer head, done before, has put there)
+            std::uint32_t todo = 0;
+            auto put = [&](std::uint32_t b) {
+                if (seen[b] != *h) {
+                    seen[b] = *h;
+                    loop[b] = *h;
                     ++depth[b];
+                    if (b != *h)
+                        work[todo++] = b;
                 }
+            };
+            put(*h);
+            for (std::uint32_t p : preds(*h))
+                if (placeOf[p] >= placeOf[*h])
+                    put(p);
+            while (todo)
+                for (std::uint32_t p : preds(work[--todo]))
+                    put(p);
         }
-        // A loop's blocks together, where its head is.
-        std::map<std::uint32_t, std::vector<std::uint32_t>> kids;  // per head (kNo: none): its own blocks and inner heads
-        for (std::uint32_t b : rpo)
-            kids[header[b] ? outer[b] : loop[b]].push_back(b);
-        order.clear();
-        std::vector<std::pair<std::uint32_t, std::size_t>> walk{{kNo, 0}};
-        while (!walk.empty()) {
-            auto& [h, k] = walk.back();
-            auto& list = kids[h];
-            if (k == list.size()) {
-                walk.pop_back();
+        // A loop's blocks together, where its head is: per head (`n`: none) its own blocks and inner heads.
+        auto kidOf = [&](std::uint32_t b) {
+            const std::uint32_t h = header[b] ? outer[b] : loop[b];
+            return h == kNo ? n : h;
+        };
+        std::uint32_t* const kidAt = arena.make<std::uint32_t>(n + 3, 0u);
+        std::uint32_t* const kid = arena.make<std::uint32_t>(n);
+        for (const std::uint32_t* b = from; b != end; ++b)
+            ++kidAt[kidOf(*b) + 2];
+        for (std::uint32_t h = 2; h < n + 3; ++h)
+            kidAt[h] += kidAt[h - 1];
+        for (const std::uint32_t* b = from; b != end; ++b)
+            kid[kidAt[kidOf(*b) + 1]++] = *b;
+        std::uint32_t at = 0;
+        stack[top++] = {n, kidAt[n]};
+        while (top) {
+            Step& s = stack[top - 1];
+            if (s.k == kidAt[s.b + 1]) {
+                --top;
                 continue;
             }
-            const std::uint32_t b = list[k++];
-            order.push_back(b);
+            const std::uint32_t b = kid[s.k++];
+            placeOf[b] = at;
+            order[at++] = b;
             if (header[b])
-                walk.emplace_back(b, 0);
+                stack[top++] = {b, kidAt[b]};
         }
-        for (std::uint32_t p = 0; p < order.size(); ++p)
-            placeOf[order[p]] = p;
     }
 };
 
@@ -200,105 +208,89 @@ bool neverRan(const CodeBlock& code, std::uint32_t i)
 }
 
 /// Per instruction that computes a number: what the code after it wants to know of the number (`want`), whichever way it goes on
-/// from there, in this tier or in the baseline code. An instruction the walk does not know wants all of what it reads.
-std::vector<std::uint8_t> wantsOf(const CodeBlock& code, const std::vector<opt::Effects>& known)
+/// from there, in this tier or in the baseline code. An instruction of `unknown` effects wants all there is.
+std::uint8_t* wantsOf(const Facts& f, const std::uint32_t* target, const std::uint8_t* unknown, const std::uint8_t* guarded, bool any, Arena& arena)
 {
-    const std::uint32_t n = std::uint32_t(code.code.size()), nregs = code.nregs;
-    std::vector<std::uint8_t> out(n, want::All);
-    std::vector<std::uint32_t> starts;
-    std::vector<std::uint8_t> leader(n + 1, 0);
-    leader[0] = 1;
-    bool any = false;
-    for (std::uint32_t i = 0; i < n; i = opt::nextOf(code, i)) {
-        const std::int64_t t = opt::jumpTarget(code, i);
-        const Op op = code.code[i].opcode();
-        any = any || op == Op::Add || op == Op::Sub || op == Op::Mul || op == Op::MulI || op == Op::AddI || op == Op::SubI || op == Op::UShr || op == Op::UShrI;
-        if (t >= 0)
-            leader[std::size_t(t)] = 1;
-        if (t >= 0 || terminates(op))
-            leader[opt::nextOf(code, i)] = 1;
-    }
-    for (const Handler& h : code.handlers)
-        leader[h.target] = leader[h.start] = leader[h.end] = 1;
+    const CodeBlock& code = *f.code;
+    const std::uint32_t n = f.n, nregs = f.nregs, nb = f.bbs.n;
+    std::uint8_t* const out = arena.make<std::uint8_t>(n, std::uint8_t(want::All));
     if (!any)
         return out;
-    std::vector<std::uint32_t> blockOf(n, kNo);
-    for (std::uint32_t i = 0; i < n; i = opt::nextOf(code, i))
-        if (leader[i]) {
-            blockOf[i] = std::uint32_t(starts.size());
-            starts.push_back(i);
+    // Which registers hold a whole number below 2^32, no minus zero, before each sum: 1: `b` is such a number, 2: `c`.
+    std::uint8_t* const sums = arena.make<std::uint8_t>(n, std::uint8_t(0));
+    std::uint8_t* const whole = arena.make<std::uint8_t>(nregs);
+    for (const Facts::Block& bb : f.bbs) {
+        std::fill(whole, whole + nregs, std::uint8_t(0));
+        for (std::uint32_t i = bb.start; i < bb.end; i = opt::nextOf(code, i)) {
+            const Ins& x = code.code[i];
+            if (guarded && guarded[i] & 2)
+                std::fill(whole, whole + nregs, std::uint8_t(0));
+            std::uint8_t w = 0;
+            switch (x.opcode()) {
+            case Op::Mov: w = whole[x.b]; break;
+            case Op::LoadInt: w = 1; break;
+            case Op::BitAnd: case Op::BitOr: case Op::BitXor: case Op::Shl: case Op::Shr: case Op::UShr: case Op::BitAndI: case Op::BitOrI:
+            case Op::BitXorI: case Op::ShlI: case Op::ShrI: case Op::UShrI: case Op::BitNot:
+                // (Of a BigInt a BigInt.)
+                w = !(i < code.prof.size() && (code.prof[i] & 8));
+                break;
+            case Op::Add: case Op::Sub:
+                sums[i] = std::uint8_t((whole[x.b] ? 1 : 0) | (whole[x.c] ? 2 : 0));
+                w = sums[i] == 3 && whole[x.b] + whole[x.c] < 16 ? std::uint8_t(whole[x.b] + whole[x.c]) : 0;
+                break;
+            default: break;
+            }
+            if (unknown[i])
+                std::fill(whole, whole + nregs, std::uint8_t(0));
+            else
+                for (std::uint16_t r : f.eff[i].wr)
+                    whole[r] = 0;
+            if (w)
+                whole[x.a] = w;
         }
-    const std::uint32_t nb = std::uint32_t(starts.size());
-    starts.push_back(n);
+    }
     // Per register: `want` bits, and above them through how many sums of the block the low half is wanted.
     constexpr std::uint8_t kStep = 4;
-    std::vector<std::uint8_t> in(std::size_t(nb) * nregs, 0), at(nregs), whole(nregs);
-    std::vector<std::uint32_t> ins;
-    // What handlers find is wanted whole: the code of a `try` is left as it is.
-    auto guarded = [&](std::uint32_t i) {
-        for (const Handler& h : code.handlers)
-            if (i >= h.start && i < h.end)
-                return true;
-        return false;
-    };
+    std::uint8_t* const in = arena.make<std::uint8_t>(std::size_t(nb) * nregs, std::uint8_t(0));
+    std::uint8_t* const at = whole;
+    // A block is walked again when what is wanted where it goes has grown since.
+    std::uint32_t* const grown = arena.make<std::uint32_t>(nb, 1u);
+    std::uint32_t* const walked = arena.make<std::uint32_t>(nb, 0u);
+    std::uint32_t* const ins = arena.make<std::uint32_t>(n);
+    std::uint32_t now = 1;
     for (bool changed = true; changed;) {
         changed = false;
         for (std::uint32_t b = nb; b-- > 0;) {
-            ins.clear();
-            for (std::uint32_t i = starts[b]; i < starts[b + 1]; i = opt::nextOf(code, i))
-                ins.push_back(i);
-            std::fill(at.begin(), at.end(), 0);
-            const std::uint32_t last = ins.back();
-            auto from = [&](std::uint32_t t) {
-                if (t < n)
-                    for (std::uint32_t r = 0; r < nregs; ++r)
-                        at[r] |= in[std::size_t(blockOf[t]) * nregs + r];
-            };
+            const std::uint32_t last = f.bbs[b].last;
+            std::uint32_t to[2], ways = 0;
             if (!terminates(code.code[last].opcode()))
-                from(opt::nextOf(code, last));
-            if (const std::int64_t t = opt::jumpTarget(code, last); t >= 0)
-                from(std::uint32_t(t));
-            const bool held = !code.handlers.empty() && guarded(starts[b]);
-            // (Which registers hold a whole number below 2^32, no minus zero, before each instruction: made on the way down.)
-            std::vector<std::uint8_t> sums(ins.size(), 0);  // 1: `b` is such a number, 2: `c`
-            std::fill(whole.begin(), whole.end(), 0);
-            for (std::size_t k = 0; k < ins.size(); ++k) {
-                const Ins& x = code.code[ins[k]];
-                const Op op = x.opcode();
-                std::uint8_t w = 0;
-                switch (op) {
-                case Op::Mov: w = whole[x.b]; break;
-                case Op::LoadInt: w = 1; break;
-                case Op::BitAnd: case Op::BitOr: case Op::BitXor: case Op::Shl: case Op::Shr: case Op::UShr: case Op::BitAndI: case Op::BitOrI:
-                case Op::BitXorI: case Op::ShlI: case Op::ShrI: case Op::UShrI: case Op::BitNot:
-                    // (Of a BigInt a BigInt.)
-                    w = !(ins[k] < code.prof.size() && (code.prof[ins[k]] & 8));
-                    break;
-                case Op::Add: case Op::Sub:
-                    sums[k] = std::uint8_t((whole[x.b] ? 1 : 0) | (whole[x.c] ? 2 : 0));
-                    w = sums[k] == 3 && whole[x.b] + whole[x.c] < 16 ? std::uint8_t(whole[x.b] + whole[x.c]) : 0;
-                    break;
-                default: break;
-                }
-                if (op == Op::Cache)
-                    continue;
-                if (known[ins[k]].ok)
-                    for (std::uint16_t r : known[ins[k]].wr)
-                        whole[r] = 0;
-                else
-                    std::fill(whole.begin(), whole.end(), 0);
-                if (w)
-                    whole[x.a] = w;
+                to[ways++] = f.bbOf[f.bbs[b].end];
+            if (target[last] != kNo)
+                to[ways++] = f.bbOf[target[last]];
+            bool again = !walked[b];
+            for (std::uint32_t k = 0; k < ways; ++k)
+                again = again || grown[to[k]] > walked[b];
+            if (!again)
+                continue;
+            walked[b] = now;
+            std::fill(at, at + nregs, std::uint8_t(0));
+            for (std::uint32_t k = 0; k < ways; ++k) {
+                const std::uint8_t* const wanted = in + std::size_t(to[k]) * nregs;
+                for (std::uint32_t r = 0; r < nregs; ++r)
+                    at[r] |= wanted[r];
             }
-            for (std::size_t k = ins.size(); k-- > 0;) {
-                const std::uint32_t i = ins[k];
+            std::uint32_t count = 0;
+            for (std::uint32_t i = f.bbs[b].start; i < f.bbs[b].end; i = opt::nextOf(code, i))
+                ins[count++] = i;
+            while (count) {
+                const std::uint32_t i = ins[--count];
                 const Ins& x = code.code[i];
                 const Op op = x.opcode();
-                const opt::Effects& e = known[i];
-                if (!e.ok) {
-                    std::fill(at.begin(), at.end(), std::uint8_t(want::All));
+                if (unknown[i]) {
+                    std::fill(at, at + nregs, std::uint8_t(want::All));
                     continue;
                 }
+                const Eff& e = f.eff[i];
                 const std::uint8_t r = e.wr.empty() ? 0 : at[e.wr[0]];
                 for (std::uint16_t w : e.wr)
                     at[w] = 0;
@@ -319,15 +311,15 @@ std::vector<std::uint8_t> wantsOf(const CodeBlock& code, const std::vector<opt::
                     break;
                 case Op::Add:
                     out[i] = r & want::All;
-                    sum(x.b, (sums[k] & 2) != 0);
-                    sum(x.c, (sums[k] & 1) != 0);
+                    sum(x.b, (sums[i] & 2) != 0);
+                    sum(x.c, (sums[i] & 1) != 0);
                     break;
                 case Op::Sub:
                     out[i] = r & want::All;
-                    sum(x.b, (sums[k] & 2) != 0);
-                    if (sums[k] & 2)
+                    sum(x.b, (sums[i] & 2) != 0);
+                    if (sums[i] & 2)
                         at[x.b] |= r & want::Zero;  // (minus zero less zero is minus zero)
-                    sum(x.c, (sums[k] & 1) != 0);
+                    sum(x.c, (sums[i] & 1) != 0);
                     break;
                 case Op::AddI: case Op::SubI:
                     out[i] = r & want::All;
@@ -363,16 +355,19 @@ std::vector<std::uint8_t> wantsOf(const CodeBlock& code, const std::vector<opt::
                         at[w] |= want::All;
                     break;
                 }
-                if (held)
-                    std::fill(at.begin(), at.end(), std::uint8_t(want::All));
+                if (guarded && guarded[i] & 1)
+                    std::fill(at, at + nregs, std::uint8_t(want::All));  // (what a handler finds is wanted whole)
             }
+            std::uint8_t* const had = in + std::size_t(b) * nregs;
+            std::uint8_t fresh = 0;
             for (std::uint32_t r = 0; r < nregs; ++r) {
-                const std::uint8_t v = std::uint8_t((at[r] & want::All) | (at[r] / kStep ? want::Exact : 0));
-                std::uint8_t& had = in[std::size_t(b) * nregs + r];
-                if ((v | had) != had) {
-                    had |= v;
-                    changed = true;
-                }
+                const std::uint8_t v = std::uint8_t((at[r] & want::All) | (at[r] >= kStep ? want::Exact : 0));
+                fresh |= std::uint8_t(v & ~had[r]);
+                had[r] |= v;
+            }
+            if (fresh) {
+                grown[b] = ++now;
+                changed = true;
             }
         }
     }
@@ -402,34 +397,40 @@ std::uint16_t typeOf(JSValue v) noexcept
     return ty::Sym | ty::Big | ty::Box;
 }
 
-std::vector<ssa::Bits> Front::liveAfter(std::uint32_t b) const
+void Front::liveAfter(std::uint32_t b, std::vector<std::uint64_t>& out) const
 {
     const FBlock& bl = blocks[b];
-    std::vector<ssa::Bits> out;
-    std::vector<std::uint32_t> ins;
+    const std::uint32_t words = facts->words;
+    std::uint32_t count = 0;
     for (std::uint32_t i = bl.start; i < bl.end; i = opt::nextOf(*code, i))
-        ins.push_back(i);
-    out.resize(ins.size());
-    ssa::Bits live = bl.liveOut;
-    for (std::size_t k = ins.size(); k-- > 0;) {
-        out[k] = live;
-        for (std::uint16_t r : eff[ins[k]].wr)
-            ssa::bitClear(live, r);
-        for (std::uint16_t r : eff[ins[k]].rd)
-            ssa::bitSet(live, r);
-        for (std::uint16_t r : held(ins[k]))
-            ssa::bitSet(live, r);
+        ++count;
+    out.resize(std::size_t(count) * words);
+    // (Backward: what follows each instruction is found while the next one's place is known only on the way down.)
+    std::uint32_t at = 0;
+    for (std::uint32_t i = bl.start; i < bl.end; i = opt::nextOf(*code, i))
+        out[std::size_t(at++) * words] = i;
+    if (!count)
+        return;
+    std::copy(bl.liveOut, bl.liveOut + words, facts->scratch);
+    while (at-- > 0) {
+        std::uint64_t* const live = &out[std::size_t(at) * words];
+        const std::uint32_t i = std::uint32_t(live[0]);
+        std::copy(facts->scratch, facts->scratch + words, live);
+        for (std::uint16_t r : eff[i].wr)
+            ssa::bitClear(facts->scratch, r);
+        for (std::uint16_t r : eff[i].rd)
+            ssa::bitSet(facts->scratch, r);
+        for (std::uint16_t r : held(i))
+            ssa::bitSet(facts->scratch, r);
     }
-    return out;
 }
 
-Front buildFront(const CodeBlock& code, std::uint32_t root, const std::vector<std::uint8_t>& notes)
+Facts factsOf(const CodeBlock& code, const std::vector<std::uint8_t>& notes, Arena& arena)
 {
-    Front f;
+    Facts f;
     f.code = &code;
-    f.root = root;
-    const std::uint32_t n = std::uint32_t(code.code.size());
-    const std::uint32_t nregs = code.nregs;
+    const std::uint32_t n = f.n = std::uint32_t(code.code.size());
+    const std::uint32_t nregs = f.nregs = code.nregs;
     auto refuse = [&](const char* why, std::uint32_t at = kNo) {
         f.why = why;
         f.whyAt = at;
@@ -439,75 +440,231 @@ Front buildFront(const CodeBlock& code, std::uint32_t root, const std::vector<st
         return refuse("size");
     if (code.flags & CodeBlock::kGenerator)
         return refuse("generator");
-    const std::size_t words = (nregs + 63) / 64;
+    const std::uint32_t words = f.words = (nregs + 63) / 64;
+    f.scratch = arena.make<std::uint64_t>(words);
 
-    // ---- bytecode blocks ----
-    std::vector<std::uint8_t> leader(n + 1, 0), isIns(n + 1, 0);
-    f.eff.resize(n);
+    // ---- blocks ----
+    std::uint8_t* const leader = arena.make<std::uint8_t>(n + 1, std::uint8_t(0));
+    std::uint32_t* const target = arena.make<std::uint32_t>(n);  // per instruction: where it jumps
     leader[0] = 1;
-    for (std::uint32_t i = 0; i < n; i = opt::nextOf(code, i)) {
-        isIns[i] = 1;
+    std::uint32_t nb = 1;
+    bool sums = false;
+    auto lead = [&](std::uint32_t i) {
+        nb += !leader[i];
+        leader[i] = 1;
+    };
+    for (std::uint32_t i = 0; i < n;) {
         const std::uint32_t nx = opt::nextOf(code, i);
+        const Op op = code.code[i].opcode();
         const std::int64_t t = opt::jumpTarget(code, i);
+        sums = sums || op == Op::Add || op == Op::Sub || op == Op::Mul || op == Op::MulI || op == Op::AddI || op == Op::SubI || op == Op::UShr || op == Op::UShrI;
+        target[i] = kNo;
         if (t >= 0) {
             if (t >= std::int64_t(n))
                 return refuse("jump", i);
-            leader[std::size_t(t)] = 1;
-            leader[nx] = 1;
-        } else if (terminates(code.code[i].opcode())) {
-            leader[nx] = 1;
+            target[i] = std::uint32_t(t);
+            lead(std::uint32_t(t));
+            lead(nx);
+        } else if (terminates(op)) {
+            lead(nx);
         }
+        i = nx;
     }
-    struct BB { std::uint32_t start, end, last; };
-    std::vector<BB> bbs;
-    std::vector<std::uint32_t> bbOf(n, kNo);
-    for (std::uint32_t i = 0; i < n; i = opt::nextOf(code, i)) {
+    f.bbs.data = arena.make<Facts::Block>(nb);
+    f.bbOf = arena.make<std::uint32_t>(n, kNo);
+    for (std::uint32_t i = 0; i < n;) {
+        const std::uint32_t nx = opt::nextOf(code, i);
         if (leader[i])
-            bbs.push_back({i, i, i});
-        bbOf[i] = std::uint32_t(bbs.size() - 1);
-        bbs.back().last = i;
-        bbs.back().end = opt::nextOf(code, i);
+            f.bbs.add({i, i, i});
+        f.bbOf[i] = f.bbs.n - 1;
+        f.bbs[f.bbs.n - 1].last = i;
+        f.bbs[f.bbs.n - 1].end = nx;
+        i = nx;
     }
-    Shape whole;
-    whole.succs.resize(bbs.size());
-    for (std::uint32_t b = 0; b < bbs.size(); ++b) {
-        const std::uint32_t i = bbs[b].last;
-        const Op op = code.code[i].opcode();
-        const std::int64_t t = opt::jumpTarget(code, i);
-        if (t >= 0 && !isIns[std::size_t(t)])
+    nb = f.bbs.n;  // (a jump into the middle of an instruction and the end lead none)
+    f.succs = arena.make<Facts::Ways>(nb);
+    for (std::uint32_t b = 0; b < nb; ++b) {
+        const std::uint32_t i = f.bbs[b].last;
+        Facts::Ways& w = f.succs[b] = {0, {0, 0}};
+        if (target[i] != kNo && f.bbOf[target[i]] == kNo)
             return refuse("jump", i);
-        if (!terminates(op)) {
-            if (bbs[b].end >= n)
+        if (!terminates(code.code[i].opcode())) {
+            if (f.bbs[b].end >= n)
                 return refuse("falls off", i);
-            whole.succs[b].push_back(bbOf[bbs[b].end]);
+            w.to[w.n++] = f.bbOf[f.bbs[b].end];
         }
-        if (t >= 0 && !ssa::guardExits(code, i))
-            whole.succs[b].push_back(bbOf[std::size_t(t)]);
+        if (target[i] != kNo && !ssa::guardExits(code, i))
+            w.to[w.n++] = f.bbOf[target[i]];
     }
-    whole.analyze(0);
+    const Shape whole(f.succs, nb, 0, arena);
     if (!whole.reducible)
         return refuse("irreducible");
-    const std::uint32_t rootBb = bbOf[root];
-    if (rootBb == kNo || bbs[rootBb].start != root || whole.placeOf[rootBb] == kNo)
+    f.header = whole.header;
+    f.loop = whole.loop;
+    f.outer = whole.outer;
+    f.reached = whole.placeOf;
+    f.never = arena.make<std::uint8_t>(nb, std::uint8_t(0));
+    for (std::uint32_t b = 0; b < nb; ++b)
+        // (The way out that takes the place of such a block notes it at its first instruction.)
+        if (f.reached[b] != kNo && !(f.bbs[b].start < notes.size() && (notes[f.bbs[b].start] & note::Ran)))
+            for (std::uint32_t i = f.bbs[b].start; i < f.bbs[b].end && !f.never[b]; i = opt::nextOf(code, i))
+                f.never[b] = neverRan(code, i);
+
+    // ---- effects, liveness (of the bytecode, whatever is compiled of it) ----
+    Eff* const eff = arena.make<Eff>(n);
+    std::uint8_t* const unknown = arena.make<std::uint8_t>(n, std::uint8_t(0));
+    f.eff = eff;
+    for (std::uint32_t b = 0; b < nb; ++b) {
+        const bool reached = f.reached[b] != kNo;
+        for (std::uint32_t i = f.bbs[b].start; i < f.bbs[b].end; i = opt::nextOf(code, i)) {
+            const opt::Effects e = ssa::effects(code, i);
+            const Op op = code.code[i].opcode();
+            unknown[i] = !e.ok;
+            if (reached && (!e.ok || ssa::stops(op) || ((op == Op::EnvGet || op == Op::EnvHas) && !code.evalScopes.empty())))
+                return refuse("op", i);
+            std::uint16_t* const regs = arena.make<std::uint16_t>(e.rd.size() + e.wr.size());
+            const std::uint32_t reads = std::uint32_t(e.rd.size()), writes = std::uint32_t(e.wr.size());
+            std::copy(e.rd.begin(), e.rd.end(), regs);
+            std::copy(e.wr.begin(), e.wr.end(), regs + reads);
+            eff[i] = {{regs, reads}, {regs + reads, writes}};
+            for (std::uint32_t k = 0; k < reads + writes; ++k)
+                if (regs[k] >= nregs) {
+                    if (reached)
+                        return refuse("register", i);
+                    unknown[i] = 1;
+                }
+        }
+    }
+    f.heldSets.emplace_back();
+    std::uint8_t* guarded = nullptr;  // per instruction: 1: a handler covers it, 2: one starts there
+    if (!code.handlers.empty()) {
+        guarded = arena.make<std::uint8_t>(n + 1, std::uint8_t(0));
+        for (const Handler& h : code.handlers) {
+            for (std::uint32_t i = h.start; i < h.end && i < n; ++i)
+                guarded[i] |= 1;
+            guarded[std::min(h.target, n)] |= 2;
+        }
+        std::vector<std::uint64_t> live;
+        std::size_t w = 0;
+        if (!opt::liveBefore(code, ssa::effects, live, w))
+            return refuse("handlers");
+        f.heldAt.assign(n, 0);
+        std::map<std::vector<std::uint16_t>, std::uint32_t> sets;
+        std::vector<std::uint32_t> over, before;
+        std::uint32_t same = 0;
+        for (std::uint32_t i = 0; i < n; i = opt::nextOf(code, i)) {
+            if (!(guarded[i] & 1))
+                continue;
+            over.clear();
+            for (std::uint32_t h = 0; h < code.handlers.size(); ++h)
+                if (i >= code.handlers[h].start && i < code.handlers[h].end)
+                    over.push_back(h);
+            if (over != before) {
+                std::vector<std::uint16_t> regs;
+                for (std::uint32_t r = 0; r < nregs; ++r)
+                    for (std::uint32_t k : over)
+                        if (const Handler& h = code.handlers[k]; r != h.reg && (live[w * h.target + r / 64] >> (r % 64) & 1)) {
+                            regs.push_back(std::uint16_t(r));
+                            break;
+                        }
+                same = 0;
+                if (!regs.empty()) {
+                    auto [it, fresh] = sets.emplace(regs, std::uint32_t(f.heldSets.size()));
+                    if (fresh)
+                        f.heldSets.push_back(regs);
+                    same = it->second;
+                }
+                before = over;
+            }
+            f.heldAt[i] = same;
+        }
+    }
+    f.wants = wantsOf(f, target, unknown, guarded, sums, arena);
+    f.in = arena.make<std::uint64_t>(std::size_t(nb) * words, std::uint64_t(0));
+    f.out = arena.make<std::uint64_t>(std::size_t(nb) * words, std::uint64_t(0));
+    f.def = arena.make<std::uint64_t>(std::size_t(nb) * words, std::uint64_t(0));
+    std::uint64_t* const use = arena.make<std::uint64_t>(std::size_t(nb) * words, std::uint64_t(0));
+    for (std::uint32_t b = 0; b < nb; ++b) {
+        if (f.reached[b] == kNo)
+            continue;
+        std::uint64_t *const u = use + std::size_t(b) * words, *const d = f.def + std::size_t(b) * words;
+        for (std::uint32_t i = f.bbs[b].start; i < f.bbs[b].end; i = opt::nextOf(code, i)) {
+            for (std::uint16_t r : eff[i].rd)
+                if (!ssa::bitTest(d, r))
+                    ssa::bitSet(u, r);
+            for (std::uint16_t r : f.held(i))
+                if (!ssa::bitTest(d, r))
+                    ssa::bitSet(u, r);
+            for (std::uint16_t r : eff[i].wr)
+                ssa::bitSet(d, r);
+        }
+    }
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (std::uint32_t p = whole.reached; p-- > 0;) {
+            const std::size_t b = whole.order[p], at = b * words;
+            for (std::uint32_t k = 0; k < words; ++k) {
+                std::uint64_t out = 0;
+                for (std::uint32_t s = 0; s < f.succs[b].n; ++s)
+                    out |= f.in[std::size_t(f.succs[b].to[s]) * words + k];
+                const std::uint64_t in = use[at + k] | (out & ~f.def[at + k]);
+                f.out[at + k] = out;
+                changed = changed || in != f.in[at + k];
+                f.in[at + k] = in;
+            }
+        }
+    }
+    return f;
+}
+
+Front buildFront(const Facts& facts, std::uint32_t root, Arena& arena)
+{
+    const CodeBlock& code = *facts.code;
+    const std::uint32_t nregs = facts.nregs, words = facts.words, nb = facts.bbs.n;
+    Front f;
+    f.code = &code;
+    f.root = root;
+    f.eff = facts.eff;
+    f.wants = facts.wants;
+    f.facts = &facts;
+    auto refuse = [&](const char* why, std::uint32_t at = kNo) {
+        f.why = why;
+        f.whyAt = at;
+        return f;
+    };
+    const std::uint32_t rootBb = facts.bbOf[root];
+    if (rootBb == kNo || facts.bbs[rootBb].start != root || facts.reached[rootBb] == kNo)
         return refuse("root");
-    if (root != 0 && !whole.header[rootBb])
+    if (root != 0 && !facts.header[rootBb])
         return refuse("root is no loop");
 
     // ---- copies: (block, which): 2k the whole of loop k of the chain outward, 2k - 1 the rest of its turn ----
     std::vector<std::uint32_t> chain;
     if (root != 0)
-        for (std::uint32_t h = rootBb; h != kNo; h = whole.outer[h])
+        for (std::uint32_t h = rootBb; h != kNo; h = facts.outer[h])
             chain.push_back(h);
     const std::uint32_t nk = std::uint32_t(chain.size());  // (nk itself: the function around all loops)
-    std::map<std::pair<std::uint32_t, std::uint32_t>, std::uint32_t> made;
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> copies;
+    const std::size_t rows = 2 * std::size_t(nk) + 1;
+    struct Copy { std::uint32_t b, which; };
+    std::uint32_t* const made = arena.make<std::uint32_t>(rows * nb, kNo);
+    Copy* const copies = arena.make<Copy>(rows * nb);
+    std::uint32_t nc = 0;
     auto copyOf = [&](std::uint32_t b, std::uint32_t which) {
-        auto [it, fresh] = made.emplace(std::make_pair(b, which), std::uint32_t(copies.size()));
-        if (fresh)
-            copies.emplace_back(b, which);
-        return it->second;
+        std::uint32_t& at = made[std::size_t(which) * nb + b];
+        if (at == kNo) {
+            at = nc;
+            copies[nc++] = {b, which};
+        }
+        return at;
     };
-    auto within = [&](std::uint32_t b, std::uint32_t k) { return k >= nk || whole.inLoop(b, chain[k]); };
+    auto within = [&](std::uint32_t b, std::uint32_t k) {
+        if (k >= nk)
+            return true;
+        for (std::uint32_t h = facts.loop[b]; h != kNo; h = facts.outer[h])
+            if (h == chain[k])
+                return true;
+        return false;
+    };
     auto goes = [&](std::uint32_t which, std::uint32_t to) {
         std::uint32_t k = (which + 1) / 2;
         const bool full = (which & 1) == 0;
@@ -525,309 +682,196 @@ Front buildFront(const CodeBlock& code, std::uint32_t root, const std::vector<st
             return copyOf(to, 2 * k);
         return copyOf(to, 2 * k - 1);
     };
-    Shape part;
     copyOf(rootBb, 0);
     std::size_t total = 0;
-    std::vector<std::uint8_t> cold;
-    std::vector<std::vector<std::uint32_t>> allSuccs;
-    for (std::uint32_t c = 0; c < copies.size(); ++c) {
-        const auto [b, which] = copies[c];
-        total += bbs[b].end - bbs[b].start;
+    Facts::Ways* const ways = arena.make<Facts::Ways>(rows * nb);
+    auto cold = [&](std::uint32_t c) { return facts.never[copies[c].b] && copies[c].b != rootBb; };
+    for (std::uint32_t c = 0; c < nc; ++c) {
+        const Copy k = copies[c];
+        total += facts.bbs[k.b].end - facts.bbs[k.b].start;
         if (total > 16000)
             return refuse("size");
-        bool never = false;
-        // (The way out that takes the place of such a block notes it at its first instruction.)
-        if (!(bbs[b].start < notes.size() && (notes[bbs[b].start] & note::Ran)))
-            for (std::uint32_t i = bbs[b].start; i < bbs[b].end && !never; i = opt::nextOf(code, i))
-                never = neverRan(code, i);
-        cold.push_back(never && b != rootBb);
-        part.succs.emplace_back();
-        if (!cold[c])
-            for (std::uint32_t s : whole.succs[b])
-                part.succs[c].push_back(goes(which, s));
-    }
-
-    // ---- effects, liveness (of the bytecode, whatever is compiled of it) ----
-    for (std::uint32_t b = 0; b < bbs.size(); ++b) {
-        if (whole.placeOf[b] == kNo)
-            continue;
-        for (std::uint32_t i = bbs[b].start; i < bbs[b].end; i = opt::nextOf(code, i)) {
-            f.eff[i] = ssa::effects(code, i);
-            const Op op = code.code[i].opcode();
-            if (!f.eff[i].ok || ssa::stops(op) || ((op == Op::EnvGet || op == Op::EnvHas) && !code.evalScopes.empty()))
-                return refuse("op", i);
-            for (std::uint16_t r : f.eff[i].rd)
-                if (r >= nregs)
-                    return refuse("register", i);
-            for (std::uint16_t r : f.eff[i].wr)
-                if (r >= nregs)
-                    return refuse("register", i);
-        }
-    }
-    f.heldSets.emplace_back();
-    if (!code.handlers.empty()) {
-        std::vector<std::uint64_t> live;
-        std::size_t w = 0;
-        if (!opt::liveBefore(code, ssa::effects, live, w))
-            return refuse("handlers");
-        f.heldAt.assign(n, 0);
-        std::map<std::vector<std::uint16_t>, std::uint32_t> sets;
-        for (std::uint32_t i = 0; i < n; i = opt::nextOf(code, i)) {
-            std::vector<std::uint16_t> regs;
-            for (std::uint32_t r = 0; r < nregs; ++r)
-                for (const Handler& h : code.handlers)
-                    if (i >= h.start && i < h.end && r != h.reg && (live[w * h.target + r / 64] >> (r % 64) & 1)) {
-                        regs.push_back(std::uint16_t(r));
-                        break;
-                    }
-            if (regs.empty())
-                continue;
-            auto [it, fresh] = sets.emplace(regs, std::uint32_t(f.heldSets.size()));
-            if (fresh)
-                f.heldSets.push_back(regs);
-            f.heldAt[i] = it->second;
-        }
-    }
-    // (The blocks no way here leads to run after a way out.)
-    for (std::uint32_t b = 0; b < bbs.size(); ++b)
-        if (whole.placeOf[b] == kNo)
-            for (std::uint32_t i = bbs[b].start; i < bbs[b].end; i = opt::nextOf(code, i))
-                f.eff[i] = ssa::effects(code, i);
-    f.wants = wantsOf(code, f.eff);
-    std::vector<ssa::Bits> bbIn(bbs.size(), ssa::Bits(words, 0)), bbOut = bbIn;
-    {
-        std::vector<ssa::Bits> use = bbIn, def = bbIn;
-        for (std::uint32_t b = 0; b < bbs.size(); ++b)
-            if (whole.placeOf[b] != kNo)
-                for (std::uint32_t i = bbs[b].start; i < bbs[b].end; i = opt::nextOf(code, i)) {
-                    for (std::uint16_t r : f.eff[i].rd)
-                        if (!ssa::bitTest(def[b], r))
-                            ssa::bitSet(use[b], r);
-                    for (std::uint16_t r : f.held(i))
-                        if (!ssa::bitTest(def[b], r))
-                            ssa::bitSet(use[b], r);
-                    for (std::uint16_t r : f.eff[i].wr)
-                        ssa::bitSet(def[b], r);
-                }
-        for (bool changed = true; changed;) {
-            changed = false;
-            for (std::size_t p = whole.order.size(); p-- > 0;) {
-                const std::uint32_t b = whole.order[p];
-                ssa::Bits out(words, 0), in(words, 0);
-                for (std::uint32_t s : whole.succs[b])
-                    for (std::size_t k = 0; k < words; ++k)
-                        out[k] |= bbIn[s][k];
-                for (std::size_t k = 0; k < words; ++k)
-                    in[k] = use[b][k] | (out[k] & ~def[b][k]);
-                if (in != bbIn[b] || out != bbOut[b]) {
-                    bbIn[b] = std::move(in);
-                    bbOut[b] = std::move(out);
-                    changed = true;
-                }
-            }
-        }
+        ways[c] = {0, {0, 0}};
+        if (!cold(c))
+            for (std::uint32_t s = 0; s < facts.succs[k.b].n; ++s)
+                ways[c].to[ways[c].n++] = goes(k.which, facts.succs[k.b].to[s]);
     }
 
     // ---- the blocks of the code: the copies, one before all, one before each loop, one on each edge that needs its own ----
-    part.analyze(0);
+    const Shape part(ways, nc, 0, arena);
     if (!part.reducible)
         return refuse("irreducible");
-    struct Mid { std::uint32_t from, slot, to; };  // a block on an edge
-    std::vector<FBlock>& bl = f.blocks;
-    const std::uint32_t np = std::uint32_t(part.order.size());
-    std::vector<std::uint32_t> newOf(copies.size(), kNo), preOf(copies.size(), kNo);
-    // Placed in order, with the blocks of edges before their target (a loop's) or after their source.
-    std::map<std::pair<std::uint32_t, std::uint32_t>, std::uint32_t> midOf;  // (from, slot) -> block
-    auto add = [&]() {
-        bl.emplace_back();
-        return std::uint32_t(bl.size() - 1);
+    struct New { std::uint32_t start, end, last; bool cold; };
+    const std::uint32_t np = part.reached, room = 1 + 4 * np;
+    New* const bl = arena.make<New>(room);
+    Facts::Ways* const to = arena.make<Facts::Ways>(room, Facts::Ways{0, {0, 0}});
+    std::uint32_t count = 0;
+    auto add = [&](New b) {
+        bl[count] = b;
+        return count++;
     };
-    add();  // the root's own: what the frame or the caller hands over
+    std::uint32_t* const newOf = arena.make<std::uint32_t>(nc, kNo);
+    std::uint32_t* const preOf = arena.make<std::uint32_t>(nc, kNo);
+    std::uint32_t* const midOf = arena.make<std::uint32_t>(2 * std::size_t(nc), kNo);
+    // Placed in order, with the blocks of edges before their target (a loop's) or after their source.
+    add({root, root, kNo, false});  // the root's own: what the frame or the caller hands over
     for (std::uint32_t p = 0; p < np; ++p) {
         const std::uint32_t c = part.order[p];
+        const Facts::Block s = facts.bbs[copies[c].b];
         if (part.header[c])
-            preOf[c] = add();
-        newOf[c] = add();
-        FBlock& b = bl.back();
-        const BB& s = bbs[copies[c].first];
-        b.start = s.start;
-        b.end = s.end;
-        b.last = s.last;
-        b.cold = cold[c] != 0;
-        b.header = part.header[c] != 0;
-        for (std::uint32_t k = 0; k < part.succs[c].size() && part.succs[c].size() > 1; ++k) {
-            const std::uint32_t t = part.succs[c][k];
-            const bool back = part.placeOf[t] <= p;
-            if (back || part.preds[t].size() > 1)
-                midOf[{c, k}] = add();
-        }
+            preOf[c] = add({s.start, s.start, kNo, false});
+        newOf[c] = add({s.start, s.end, s.last, cold(c)});
+        if (ways[c].n > 1)
+            for (std::uint32_t k = 0; k < ways[c].n; ++k) {
+                const std::uint32_t t = ways[c].to[k];
+                if (part.placeOf[t] <= p || part.preds(t).n > 1) {
+                    const std::uint32_t at = facts.bbs[copies[t].b].start;
+                    midOf[2 * c + k] = add({at, at, kNo, false});
+                }
+            }
     }
+    struct Link { std::uint32_t from, to; };
+    Link* const links = arena.make<Link>(2 * std::size_t(room));
+    std::uint32_t nl = 0;
     auto link = [&](std::uint32_t a, std::uint32_t b) {
-        bl[a].succs.push_back(b);
-        bl[b].preds.push_back(a);
+        to[a].to[to[a].n++] = b;
+        links[nl++] = {a, b};
     };
     link(0, preOf[0] != kNo ? preOf[0] : newOf[0]);
     for (std::uint32_t p = 0; p < np; ++p) {
         const std::uint32_t c = part.order[p];
-        if (preOf[c] != kNo) {
+        if (preOf[c] != kNo)
             link(preOf[c], newOf[c]);
-            bl[preOf[c]].start = bl[preOf[c]].end = bl[newOf[c]].start;
-        }
-        for (std::uint32_t k = 0; k < part.succs[c].size(); ++k) {
-            const std::uint32_t t = part.succs[c][k];
-            const bool back = part.placeOf[t] <= p;
-            const std::uint32_t to = part.header[t] && !back ? preOf[t] : newOf[t];
-            const auto m = midOf.find({c, k});
-            if (m == midOf.end()) {
-                link(newOf[c], to);
-            } else {
-                bl[m->second].start = bl[m->second].end = bl[newOf[t]].start;  // (`to` may be a block before a loop, not placed yet)
-                link(newOf[c], m->second);
-                link(m->second, to);
-            }
+        for (std::uint32_t k = 0; k < ways[c].n; ++k) {
+            const std::uint32_t t = ways[c].to[k];
+            const std::uint32_t next = part.header[t] && part.placeOf[t] > p ? preOf[t] : newOf[t];
+            const std::uint32_t mid = midOf[2 * c + k];
+            link(newOf[c], mid == kNo ? next : mid);
+            if (mid != kNo)
+                link(mid, next);
         }
     }
-    bl[0].start = bl[0].end = root;
-    // Dominators, loops and depths of these.
+    // Dominators, loops and depths of these, and their order as the analysis gives it.
     {
-        Shape s;
-        for (const FBlock& b : bl)
-            s.succs.push_back(b.succs);
-        s.analyze(0);
-        if (!s.reducible || s.order.size() != bl.size())
+        const Shape s(to, count, 0, arena);
+        if (!s.reducible || s.reached != count)
             return refuse("shape");
-        // Their order as the analysis gives it.
-        std::vector<FBlock> sorted(bl.size());
-        for (std::uint32_t b = 0; b < bl.size(); ++b) {
-            FBlock& t = sorted[s.placeOf[b]];
-            t = std::move(bl[b]);
-            for (std::uint32_t& x : t.preds)
-                x = s.placeOf[x];
-            for (std::uint32_t& x : t.succs)
-                x = s.placeOf[x];
+        std::uint32_t* const lists = arena.make<std::uint32_t>(2 * std::size_t(nl));
+        std::uint32_t at = 0;
+        f.blocks.resize(count);
+        for (std::uint32_t b = 0; b < count; ++b) {
+            FBlock& t = f.blocks[s.placeOf[b]];
+            t.start = bl[b].start;
+            t.end = bl[b].end;
+            t.last = bl[b].last;
+            t.cold = bl[b].cold;
+            t.header = s.header[b] != 0;
             t.idom = b == 0 ? kNo : s.placeOf[s.idom[b]];
             t.loop = s.loop[b] == kNo ? kNo : s.placeOf[s.loop[b]];
             t.depth = s.depth[b];
-            t.header = s.header[b] != 0;
+            t.succs.data = lists + at;
+            for (std::uint32_t k = 0; k < to[b].n; ++k)
+                t.succs.add(s.placeOf[to[b].to[k]]);
+            at += to[b].n;
+            t.preds.data = lists + at;
+            at += s.preds(b).n;
+            const std::uint32_t bb = facts.bbOf[t.start];
+            t.liveIn = facts.in + std::size_t(bb) * words;
+            t.liveOut = t.last == kNo ? t.liveIn : facts.out + std::size_t(bb) * words;
         }
-        bl = std::move(sorted);
+        for (std::uint32_t k = 0; k < nl; ++k)
+            f.blocks[s.placeOf[links[k].to]].preds.add(s.placeOf[links[k].from]);
     }
-    for (FBlock& b : bl) {
-        const std::uint32_t s = bbOf[b.start];
-        b.liveIn = bbIn[s];
-        b.liveOut = b.last == kNo ? bbIn[s] : bbOut[s];
-    }
+    std::vector<FBlock>& blocks = f.blocks;
 
     // ---- values ----
-    std::vector<ssa::Bits> writes(bl.size(), ssa::Bits(words, 0));  // per head: what its loop writes
-    for (const FBlock& b : bl)
-        if (!b.cold)
-            for (std::uint32_t h = b.loop; h != kNo;) {
-                for (std::uint32_t i = b.start; i < b.end; i = opt::nextOf(code, i))
-                    for (std::uint16_t r : f.eff[i].wr)
-                        ssa::bitSet(writes[h], r);
-                // (the loop around: that of the block before the head)
-                h = bl[bl[h].idom].loop;
-            }
-    for (std::uint32_t r = 0; r < nregs; ++r) {
-        FVal v;
-        v.kind = FVal::Entry;
-        v.reg = std::uint16_t(r);
-        f.vals.push_back(v);
+    std::uint64_t* const writes = arena.make<std::uint64_t>(std::size_t(count) * words, std::uint64_t(0));  // per head: what its loop writes
+    std::size_t values = nregs;
+    for (const FBlock& b : blocks) {
+        if (b.cold || b.last == kNo)
+            continue;
+        const std::uint64_t* const d = facts.def + std::size_t(facts.bbOf[b.start]) * words;
+        // (The loop around: that of the block before the head.)
+        for (std::uint32_t h = b.loop; h != kNo; h = blocks[blocks[h].idom].loop)
+            for (std::uint32_t k = 0; k < words; ++k)
+                writes[std::size_t(h) * words + k] |= d[k];
+        values += b.end - b.start;
     }
+    f.vals.reserve(values + values / 4);
     const std::uint32_t firstLocal = 1u + code.nparams + ((code.flags & CodeBlock::kNeedsArgs) ? 1u : 0u);
-    if (root == 0)
-        for (std::uint32_t r = firstLocal; r < nregs; ++r)
-            f.vals[r].kind = FVal::Undef;
-    // An instruction in several copies has a value in each: `defOf` names the first of the block being walked.
-    auto newPhi = [&](std::uint32_t b, std::uint32_t r) {
-        FVal v;
-        v.kind = FVal::Phi;
-        v.reg = std::uint16_t(r);
-        v.at = b;
-        f.vals.push_back(v);
-        bl[b].phis.push_back(Id(f.vals.size() - 1));
-        return Id(f.vals.size() - 1);
-    };
-    f.defOf.assign(n, kNo);
-    for (std::uint32_t b = 0; b < bl.size(); ++b) {
-        FBlock& k = bl[b];
-        k.nameIn.assign(nregs, kNo);
-        if (b == 0) {
-            for (std::uint32_t r = 0; r < nregs; ++r)
-                if (ssa::bitTest(k.liveIn, r))
+    for (std::uint32_t r = 0; r < nregs; ++r)
+        f.vals.push_back({root == 0 && r >= firstLocal ? FVal::Undef : FVal::Entry, std::uint16_t(r), 0, kNo, nullptr});
+    for (std::uint32_t b = 0; b < count; ++b) {
+        FBlock& k = blocks[b];
+        k.nameIn = k.nameOut = arena.make<Id>(nregs, kNo);
+        k.phis = {Id(f.vals.size()), Id(f.vals.size())};
+        for (std::uint32_t w = 0; w < words; ++w)
+            for (std::uint64_t bits = k.liveIn[w]; bits; bits &= bits - 1) {
+                const std::uint32_t r = w * 64 + std::uint32_t(__builtin_ctzll(bits));
+                if (b == 0) {
                     k.nameIn[r] = r;
-            k.nameOut = k.nameIn;
-            continue;
-        }
-        for (std::uint32_t r = 0; r < nregs; ++r) {
-            if (!ssa::bitTest(k.liveIn, r))
-                continue;
-            if (k.header && ssa::bitTest(writes[b], r)) {
-                k.nameIn[r] = newPhi(b, r);
-                continue;
-            }
-            Id one = kNo;
-            bool many = false;
-            for (std::uint32_t p : k.preds) {
-                if (p >= b)
                     continue;
-                const Id v = bl[p].nameOut[r];
-                if (v == kNo) {
-                    static thread_local char why[120];
-                    std::snprintf(why, sizeof why, "no value: r%u at B%u @%u from B%u @%u last %d cold %d %d", r, b, k.start, p, bl[p].start, int(bl[p].last), int(bl[p].cold), int(k.cold));
-                    return refuse(why, k.start);
                 }
-                if (one == kNo)
-                    one = v;
-                else if (v != one)
-                    many = true;
+                Id one = kNo;
+                bool many = k.header && ssa::bitTest(writes + std::size_t(b) * words, r);
+                if (!many)
+                    for (std::uint32_t p : k.preds) {
+                        if (p >= b)
+                            continue;
+                        const Id v = blocks[p].nameOut[r];
+                        if (v == kNo) {
+                            static thread_local char why[120];
+                            std::snprintf(why, sizeof why, "no value: r%u at B%u @%u from B%u @%u last %d cold %d %d", r, b, k.start, p, blocks[p].start, int(blocks[p].last), int(blocks[p].cold), int(k.cold));
+                            return refuse(why, k.start);
+                        }
+                        many = many || (one != kNo && v != one);
+                        one = one == kNo ? v : one;
+                    }
+                if (many) {
+                    one = Id(f.vals.size());
+                    f.vals.push_back({FVal::Phi, std::uint16_t(r), b, kNo, arena.make<Id>(k.preds.n)});
+                }
+                k.nameIn[r] = one;
             }
-            k.nameIn[r] = many ? newPhi(b, r) : one;
-        }
-        k.nameOut = k.nameIn;
-        if (k.cold)
+        k.phis.to = Id(f.vals.size());
+        if (b == 0 || k.cold || k.last == kNo)
             continue;
+        k.nameOut = arena.make<Id>(nregs);
+        std::copy(k.nameIn, k.nameIn + nregs, k.nameOut);
         k.defs = Id(f.vals.size());
         for (std::uint32_t i = k.start; i < k.end; i = opt::nextOf(code, i)) {
-            if (code.code[i].opcode() == Op::Mov) {
-                k.nameOut[code.code[i].a] = k.nameOut[code.code[i].b];
+            const Ins& in = code.code[i];
+            if (in.opcode() == Op::Mov) {
+                k.nameOut[in.a] = k.nameOut[in.b];
                 continue;
             }
             for (std::uint16_t r : f.eff[i].wr) {
-                FVal v;
-                v.kind = FVal::Def;
-                v.reg = r;
-                v.at = i;
-                f.vals.push_back(v);
-                k.nameOut[r] = Id(f.vals.size() - 1);
+                k.nameOut[r] = Id(f.vals.size());
+                f.vals.push_back({FVal::Def, r, i, kNo, nullptr});
             }
         }
     }
-    for (std::uint32_t b = 0; b < bl.size(); ++b)
-        for (Id v : bl[b].phis)
-            for (std::uint32_t p : bl[b].preds) {
-                const Id in = bl[p].nameOut[f.vals[v].reg];
-                if (in == kNo)
-                    return refuse("no phi input", bl[b].start);
-                f.vals[v].in.push_back(in);
+    for (const FBlock& b : blocks)
+        for (Id v : b.phis)
+            for (std::uint32_t p = 0; p < b.preds.n; ++p) {
+                f.vals[v].in[p] = blocks[b.preds[p]].nameOut[f.vals[v].reg];
+                if (f.vals[v].in[p] == kNo)
+                    return refuse("no phi input", b.start);
             }
     for (bool changed = true; changed;) {
         changed = false;
-        for (FBlock& b : bl)
+        for (const FBlock& b : blocks)
             for (Id v : b.phis) {
                 if (f.vals[v].alias != kNo)
                     continue;
                 Id one = kNo;
                 bool many = false;
-                for (Id in : f.vals[v].in) {
+                for (Id in : f.in(v)) {
                     const Id u = f.real(in);
                     if (u == v)
                         continue;
-                    if (one == kNo)
-                        one = u;
-                    else if (u != one)
-                        many = true;
+                    many = many || (one != kNo && u != one);
+                    one = one == kNo ? u : one;
                 }
                 if (!many && one != kNo) {
                     f.vals[v].alias = one;

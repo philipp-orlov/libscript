@@ -71,7 +71,9 @@ struct GraphLower
     std::unordered_map<std::uint16_t, std::uint8_t> propKinds_;  // per name: the same of what is read under it
     std::vector<std::uint8_t> asked_;   // per value: whether an instruction asks for its kind (`typeof`, `===`, a truth test)
     std::vector<std::uint8_t> baseKinds_;  // per value: the kinds of array (`elemprof`, low byte) its element sites met
-    std::vector<ssa::Bits> after_;
+    std::vector<std::uint64_t> after_;  // per instruction of the block: the registers live after it (`words_` each)
+    std::vector<std::uint64_t> live_;
+    std::uint32_t words_ = 0;
     std::uint32_t b_ = 0, i_ = 0, k_ = 0;
     std::uint32_t state_ = kNo;
     std::uint32_t defAt_ = 0;           // the front's next value
@@ -296,11 +298,11 @@ struct GraphLower
             for (const FBlock& b : F.blocks) {
                 for (Id v : b.phis)
                     if (F.vals[v].alias == kNo)
-                        for (Id in : F.vals[v].in)
+                        for (Id in : F.in(v))
                             join(v, guessOf(in));
                 if (b.cold)
                     continue;
-                name = b.nameIn;
+                name.assign(b.nameIn, b.nameIn + nregs);
                 Id def = b.defs;
                 for (std::uint32_t i = b.start; i < b.end; i = opt::nextOf(code, i)) {
                     const Ins& in = code.code[i];
@@ -437,22 +439,37 @@ struct GraphLower
         G.states.push_back(s);
         return std::uint32_t(G.states.size() - 1);
     }
+    /// The registers live after instruction `k` of the block.
+    const std::uint64_t* afterOf(std::uint32_t k) const
+    {
+        const std::size_t at = std::size_t(k) * words_;
+        return at < after_.size() ? &after_[at] : F.blocks[b_].liveOut;
+    }
+    /// Into `regs`: each register of the set `live` that has a value in `name`, with that value.
+    void eachLive(const std::uint64_t* live, const Id* name, std::vector<std::pair<std::uint16_t, Id>>& regs)
+    {
+        for (std::uint32_t w = 0; w < words_; ++w)
+            for (std::uint64_t bits = live[w]; bits; bits &= bits - 1) {
+                const std::uint32_t r = w * 64 + std::uint32_t(__builtin_ctzll(bits));
+                if (name[r] != kNo)
+                    regs.emplace_back(std::uint16_t(r), val(name[r]));
+            }
+    }
     /// The registers as they are before the instruction in hand.
     std::uint32_t here()
     {
         if (state_ != kNo)
             return state_;
         std::vector<std::pair<std::uint16_t, Id>> regs;
-        ssa::Bits live = k_ < after_.size() ? after_[k_] : F.blocks[b_].liveOut;
+        const std::uint64_t* const after = afterOf(k_);
+        live_.assign(after, after + words_);
         for (std::uint16_t r : F.eff[i_].wr)
-            ssa::bitClear(live, r);
+            ssa::bitClear(live_.data(), r);
         for (std::uint16_t r : F.eff[i_].rd)
-            ssa::bitSet(live, r);
+            ssa::bitSet(live_.data(), r);
         for (std::uint16_t r : F.held(i_))
-            ssa::bitSet(live, r);
-        for (std::uint32_t r = 0; r < code.nregs; ++r)
-            if (ssa::bitTest(live, r) && name_[r] != kNo)
-                regs.emplace_back(std::uint16_t(r), val(name_[r]));
+            ssa::bitSet(live_.data(), r);
+        eachLive(live_.data(), name_.data(), regs);
         return state_ = addState(i_, 0, regs);
     }
     /// The registers at the start of block `s`, come from block `p`: `with` stands for the phis' own.
@@ -668,20 +685,20 @@ struct GraphLower
     {
         using namespace graph;
         CallFrame f;
-        const opt::Effects& e = F.eff[i_];
+        const graph::Eff& e = F.eff[i_];
         std::vector<std::uint8_t> want(code.nregs, 0);
         for (std::uint16_t r : e.rd)
             want[r] = 1;
         for (std::uint16_t r : F.held(i_))
             want[r] = 1;
-        ssa::Bits live = after_[k_];
+        live_.assign(afterOf(k_), afterOf(k_) + words_);
         for (std::uint16_t r : e.wr)
-            ssa::bitClear(live, r);
+            ssa::bitClear(live_.data(), r);
         for (std::uint32_t r = 0; r < code.nregs; ++r) {
             if (name_[r] == kNo)
                 continue;
             if (!want[r]) {
-                if (!ssa::bitTest(live, r))
+                if (!ssa::bitTest(live_.data(), r))
                     continue;
                 const Node& n = at(reg(r));
                 // (Not a cell: nothing a scan looks for.)
@@ -2573,6 +2590,7 @@ struct GraphLower
     const char* run()
     {
         using namespace graph;
+        words_ = F.facts->words;
         guess();
         const std::uint32_t nb = std::uint32_t(F.blocks.size());
         G.blocks.resize(nb);
@@ -2580,8 +2598,8 @@ struct GraphLower
         for (std::uint32_t b = 0; b < nb; ++b) {
             const FBlock& f = F.blocks[b];
             GBlock& g = G.blocks[b];
-            g.preds = f.preds;
-            g.succs = f.succs;
+            g.preds.assign(f.preds.begin(), f.preds.end());
+            g.succs.assign(f.succs.begin(), f.succs.end());
             g.idom = f.idom;
             g.loop = f.loop;
             g.depth = f.depth;
@@ -2596,7 +2614,7 @@ struct GraphLower
             k_ = 0;
             state_ = kNo;
             ended_ = false;
-            name_ = f.nameIn;
+            name_.assign(f.nameIn, f.nameIn + code.nregs);
             for (Id v : f.phis) {
                 if (F.vals[v].alias != kNo)
                     continue;
@@ -2616,15 +2634,13 @@ struct GraphLower
                 n.op = NOp::Leave;
                 n.aux = note::Ran;
                 std::vector<std::pair<std::uint16_t, Id>> regs;
-                for (std::uint32_t r = 0; r < code.nregs; ++r)
-                    if (ssa::bitTest(f.liveIn, r) && f.nameIn[r] != kNo)
-                        regs.emplace_back(std::uint16_t(r), val(f.nameIn[r]));
+                eachLive(f.liveIn, f.nameIn, regs);
                 n.state = addState(f.start, 1, regs);
                 put(n);
                 G.blocks[b].succs.clear();
                 continue;
             }
-            after_ = F.liveAfter(b);
+            F.liveAfter(b, after_);
             defAt_ = f.defs;
             for (std::uint32_t i = f.start; i < f.end && !ended_; i = opt::nextOf(code, i), ++k_) {
                 i_ = i;
@@ -2640,9 +2656,7 @@ struct GraphLower
                     name_[r] = defAt_++;
                 if (!ended_ && defAt_ != made && asked_[F.real(made)] && within(guessOf(made), ty::Num)) {
                     std::vector<std::pair<std::uint16_t, Id>> regs;
-                    for (std::uint32_t r = 0; r < code.nregs; ++r)
-                        if (ssa::bitTest(after_[k_], r) && name_[r] != kNo)
-                            regs.emplace_back(std::uint16_t(r), val(name_[r]));
+                    eachLive(afterOf(k_), name_.data(), regs);
                     settleKind(made, i, addState(opt::nextOf(code, i), 1, regs));
                 }
             }
@@ -2664,7 +2678,7 @@ struct GraphLower
             for (Id v : to.phis) {
                 if (F.vals[v].alias != kNo)
                     continue;
-                const Id in = F.real(F.vals[v].in[way]);
+                const Id in = F.real(F.in(v)[way]);
                 const FVal& from = F.vals[in];
                 const std::uint32_t teach = from.kind == FVal::Def ? from.at : from.kind == FVal::Entry ? std::uint32_t(code.code.size() + from.reg) : to.start;
                 const std::uint16_t t = guess_[v];

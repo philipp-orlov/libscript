@@ -538,6 +538,7 @@ struct RealmState
     JSValue promiseThen = JSValue::undefined(), promiseSpecies = JSValue::undefined();
     JSValue promiseResolveFn = JSValue::undefined();  ///< `Promise.resolve` as made (Promise.all's way with no functions)
     JSValue promiseWithResolversFn = JSValue::undefined();  ///< `Promise.withResolvers` as made (`Op::JNotBuiltin` 0)
+    JSValue functionApplyFn = JSValue::undefined();  ///< `Function.prototype.apply` as made (`Op::JNotBuiltin` 1)
     std::uint32_t promiseEpoch = ~0u;
     /// The root shape of a promise of `protos.promise` (three slots), which lives as long as that prototype: found once.
     Shape* promiseRoot = nullptr;
@@ -1317,7 +1318,10 @@ struct VM : EngineRuntime, RealmState
     std::shared_ptr<struct BigModuli> bigModuli;  ///< made at the first remainder that wants it (bigint_fast.cpp)
     std::vector<struct ImageStrings*> imageStrings;  ///< of the images read with `lazy`; freed with the VM (`releaseImageStrings`)
     /// The built-in function `Op::JNotBuiltin` names by `which`.
-    JSValue builtinFor(std::uint32_t which) const noexcept { return which == 0 ? promiseWithResolversFn : JSValue::undefined(); }
+    JSValue builtinFor(std::uint32_t which) const noexcept
+    {
+        return which == 0 ? promiseWithResolversFn : which == 1 ? functionApplyFn : JSValue::undefined();
+    }
     /// The slot header and `Rare` (one block each) that all resolve functions of promises share, and all reject functions
     /// (`SlotsHeader::pad` 1): such a function is one cell, its promise and its flag in its two variables. Freed with the VM.
     void* resolverShared[2] = {nullptr, nullptr};

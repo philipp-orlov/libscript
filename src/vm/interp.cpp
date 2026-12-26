@@ -1801,7 +1801,7 @@ JSArray* captureArguments(VM& vm, const JSValue* args, std::uint32_t argc)
 
 JSArray* captureArgumentsFor(VM& vm, const CodeBlock* c, const JSValue* args, std::uint32_t argc, JSValue callee)
 {
-    if (!(c->flags & (CodeBlock::kRestOnly | CodeBlock::kRestRegs))) {
+    if (!(c->flags & CodeBlock::kRestOnly)) {
         JSArray* all = captureArguments(vm, args, argc);
         if ((c->flags & CodeBlock::kArgsCallee) && isFunction(callee)) {
             // (A function that is not sloppy, or has other than plain parameters, finds the accessor that throws on
@@ -1832,6 +1832,15 @@ bool restList(VM& vm, Frame* fr, const Ins* ins)
     JSValue* R = fr->R;
     const std::uint32_t fixed = restFrom(fr->code), lead = ins->c;
     JSValue& own = R[ins->a];
+    if (!(fr->code->flags & CodeBlock::kRestOnly)) {
+        if (fr->argc < fr->code->nparams) {
+            setReg(vm, own, toJSValue(captureArgumentsFor(vm, fr->code, R + 1, fr->argc, toJSValue(fr->fn))));
+            fr->argc = fr->code->nparams;
+            vm.argsHigh = std::max(vm.argsHigh, &own + 1);  // (as an argument its caller lets go of)
+        }
+        copyReg(vm, R[ins->b], own);
+        return true;
+    }
     const bool plain = arrayIterationProtosIntact(vm);
     std::uint32_t n = 0;
     const JSValue* from = R + 1 + fixed;

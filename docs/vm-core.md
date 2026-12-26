@@ -78,6 +78,8 @@ includes what it calls), and an exception handler is entered by looking its labe
   first four arguments arrive in registers, as parameters do. The call of `g` is an ordinary `Call` with the count that the
   calls of `f` were seen to pass (`learnRest`). `JNotRest` guards it. Another count, or an array iterator of the program's
   own, takes the long way (`RestList`). A call with more than four makes the array, in the register after them.
+  The same holds for `arguments` in a function with no parameter that uses it only in `f.apply(that, arguments)`: `f` is
+  called with the registers (`Compiler::applyInPlace`). `JNotBuiltin` guards `apply`, and the long way makes the object.
 - Helpers (`jitGetProp` and the rest, in `interp.cpp`) are what the interpreter does for one instruction without the
   dispatch; stubs and templates without a fast path use them.
 - Generators, async functions and async generators are compiled too. A `yield` or an `await` writes the state into the

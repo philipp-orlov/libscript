@@ -201,6 +201,71 @@ TEST(sloppyArgumentsMapTheirParameters)
              37507500.0);
 }
 
+TEST(argumentsThatAreOnlyPassedOnNeedNoObject)
+{
+    // `f.apply(that, arguments)` in a function with no parameter: the call takes the registers (`CodeBlock::kRestRegs`). A
+    // count that is not the usual one, more than fit in registers, an `apply` of the program's own and a function that
+    // cannot be called take the long way.
+    js::Context ctx;
+    CHECK_EQ(ctx.eval(R"JS(
+        const log = [];
+        function show(...a) { return (this === undefined ? 'u' : typeof this) + ':' + a.join('|'); }
+        function pass() { return show.apply(this, arguments); }
+        function strict() { 'use strict'; return show.apply(this, arguments); }
+        function twice() { return show.apply(1, arguments) + show.apply(this, arguments); }
+        function most() { return Math.max.apply(null, arguments); }
+        const calls = [() => pass(), () => pass(1), () => pass(1, 2), () => pass(1, 2, 3, 4), () => pass(1, 2, 3, 4, 5), () => pass(1, 2, 3, 4, 5, 6, 7),
+                       () => strict(), () => strict.call(7, 'x'), () => strict('x', 'y', 'z', 'v', 'w'), () => twice(1), () => twice(1, 2, 3, 4, 5, 6),
+                       () => most(3, 9, 4), () => most(), () => pass.call('s', 8), () => pass.apply(null, [1, , 3])];
+        const first = calls.map(f => f()).join(';');
+        let same = true;
+        for (let i = 0; i < 9000; i++) { const k = i % 7 ? 2 : i % calls.length; if (String(calls[k]()) !== first.split(';')[k]) same = false; }
+        log.push(first, same, calls.map(f => f()).join(';') === first);
+
+        // The object, where somebody sees it.
+        const seen = [];
+        const own = { apply(that, a) { seen.push(a); return Object.prototype.toString.call(a) + a.length + Array.isArray(a) + [...a].join('') + (that === 5); } };
+        function other() { return own.apply(5, arguments) + own.apply(6, arguments); }
+        function otherStrict() { 'use strict'; return own.apply(5, arguments); }
+        for (let i = 0; i < 300; i++) { other(1, 2); other(1, 2, 3, 4, 5, 6); otherStrict(7); seen.length = 0; }
+        log.push(other(1, 2), seen[0] === seen[1], seen[0].callee === other, other(1, 2, 3, 4, 5, 6), seen[2] === seen[3], seen[2].callee === other, otherStrict(7));
+        try { seen[4].callee; log.push('no'); } catch (e) { log.push(e instanceof TypeError); }
+
+        // Constructors that pass theirs on, as compilers of classes write them.
+        function Base(x, y) { this.x = x; this.y = y; }
+        function Sub() { Sub.base.apply(this, arguments); if (this.constructor === Sub) this.more.apply(this, arguments); }
+        Sub.base = Base; Sub.prototype.more = function (x, y) { this.z = x + y; };
+        let sum = 0;
+        for (let i = 0; i < 9000; i++) { const s = new Sub(i, 1); sum += s.x + s.y + s.z; }
+        const few = new Sub(4); log.push(sum, few.x, few.y, few.z);
+        class A { constructor(a, b) { this.s = a + b; } }
+        class B extends A { constructor() { const early = () => { try { show.apply(this, arguments); } catch (e) { return e.name; } }; super(1, 2); } }
+        class C extends A { constructor() { show.apply(this, arguments); super(1, 2); } }
+        log.push(new B(1).s); try { new C(1); } catch (e) { log.push(e.name); }
+
+        // What is applied is no function, or a bound one, or a proxy; and the receiver is read before the arguments.
+        function bad() { return Object.create(Function.prototype).apply(this, arguments); }
+        try { bad(1); } catch (e) { log.push(e.name); }
+        const bound = show.bind('b', 0), px = new Proxy(show, {});
+        function toBound() { return bound.apply(this, arguments); } function toProxy() { return px.apply(3, arguments); }
+        for (let i = 0; i < 300; i++) { toBound(1); toProxy(1, 2); }
+        log.push(toBound(1), toProxy(1, 2));
+        const order = [];
+        function inOrder() { return (order.push('f'), show).apply((order.push('this'), this), arguments); }
+        inOrder(1); log.push(order.join());
+        function shadow() { return (function (arguments) { return show.apply(1, arguments); })([4, 5]); }
+        log.push(shadow(9));
+        const saved = Function.prototype.apply;
+        Function.prototype.apply = function (that, a) { return 'mine' + a.length; };
+        log.push(pass(1, 2), pass(1, 2, 3, 4, 5, 6));
+        Function.prototype.apply = saved;
+        log.push(pass(1, 2), pass.length, pass.toString().length > 20);
+        log.join(' ')
+    )JS").toString(),
+             std::string("object:;object:1;object:1|2;object:1|2|3|4;object:1|2|3|4|5;object:1|2|3|4|5|6|7;object:;object:x;object:x|y|z|v|w;object:1object:1;object:1|2|3|4|5|6object:1|2|3|4|5|6;9;-Infinity;object:8;object:1||3 true true [object Arguments]2false12true[object Argum"
+                         "ents]2false12false true true [object Arguments]6false123456true[object Arguments]6false123456false true true [object Arguments]1false7true true 81009000 4  NaN 3 ReferenceError TypeError object:0|1 object:1|2 f,this object:4|5 mine2 mine6 object:1|2 0 true"));
+}
+
 TEST(anEntryFoundLastIsNoAnswerOnceItIsGone)
 {
     // Map, Set and an object of many names look at the entry they found last, and the one after it, before their index:

@@ -335,7 +335,8 @@ struct CodeHead
         kHostScope = 2097152,
         /// A rest parameter that is only passed on (`f(x, ...rest)`): a call makes no array of the arguments past the fixed
         /// parameters. The next `kRestRoom` registers take them as parameters do, and `nparams` counts those and one more,
-        /// where the array is of a call with more (`capturesArgs`).
+        /// where the array is of a call with more (`capturesArgs`). With `kRestOnly`; without it, a function with no parameter
+        /// that only passes its `arguments` on (`f.apply(that, arguments)`), and the array is the arguments object.
         kRestRegs = 8388608,
         kOrphan = 4194304,  ///< nothing counts it: in `VM::orphanCode_` until a collection finds no function of it
     };

@@ -210,7 +210,7 @@ OP(SharedRegExp, "RKK")
 OP(JNotPromise, "RJ")
 OP(PromiseNew, "RN-")
 OP(PromiseSettle, "RRN")
-// JNotBuiltin jumps when the register is not the built-in function b names (0: `Promise.withResolvers`, as made).
+// JNotBuiltin jumps when the register is not the built-in function b names (as made; 0: `Promise.withResolvers`, 1: `apply`).
 OP(JNotBuiltin, "RNJ")
 // JNotArgs jumps unless the register holds a plain array of exactly b & 0x7FFF elements, of the shape arrays start with,
 // whose iteration is as made when bit 15 of b asks for it: the list of a spread call or of `apply` that a function run in
@@ -278,7 +278,8 @@ OP(JNotArrayIter, "NJ")
 // `f(x, ...rest)` of a rest parameter that is only passed on (`CodeBlock::kRestRegs`), its registers moved behind x: JNotRest a
 // ->slow jumps unless the call gave exactly a arguments past the fixed parameters; the call of f that follows has that count
 // (`learnRest` writes both). RestList a b c, there: the array of the c registers from b on and what the rest parameter iterates,
-// into b; the array of the rest parameter itself, once there has to be one, is in a.
+// into b; the array of the rest parameter itself, once there has to be one, is in a. Without `kRestOnly` it is the arguments
+// object, for `f.apply(that, arguments)` (c 0): into b as it is.
 OP(JNotRest, "NJ")
 OP(RestList, "RRN")
 // JNotScriptFn a ->slow: jumps unless the register holds a function in JavaScript of this realm. `for...of` calls the `next`

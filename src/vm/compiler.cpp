@@ -182,6 +182,7 @@ struct Fn
     std::uint16_t top = 1;
     bool isArrow = false;
     std::set<String> annexB;   ///< the functions of blocks that are `var`s of this function too (`annexBNames`)
+    bool argsPassedOn = false;  ///< `arguments` is only passed on (`appliesArguments`), and there is no object of it
     bool isProgram = false;
     bool isEval = false;       ///< the text of a direct `eval`: arrow-like, with a completion value
     String margsName;  ///< a function whose arguments object maps its parameters: the hidden variable that holds the object
@@ -589,6 +590,38 @@ bool onlyPassedOn(const Node& n, const String& name, unsigned& calls)
             return false;
     for (std::size_t i = 0; i < args; ++i)
         if (n.list[i] && !onlyPassedOn(*n.list[i], name, calls))
+            return false;
+    return true;
+}
+
+/// `f.apply(that, arguments)`.
+bool appliesArguments(const Node& n)
+{
+    return n.kind == NK::Call && !n.optional && n.a && n.a->kind == NK::Member && !n.a->computed && !n.a->optional && n.a->text == u"apply" &&
+           n.a->a && n.a->a->kind != NK::SuperExpr && n.list.size() == 2 && n.list[0] && n.list[0]->kind != NK::Spread && n.list[1] &&
+           n.list[1]->kind == NK::Identifier && n.list[1]->text == u"arguments";
+}
+
+/// Whether `arguments` is only passed on in `n`, each time so: `calls` counts them. (As `onlyPassedOn`.)
+bool onlyApplies(const Node& n, unsigned& calls)
+{
+    checkNativeStack();
+    if ((n.kind == NK::Identifier || n.kind == NK::FunctionDecl || n.kind == NK::ClassDecl) && n.text == u"arguments")
+        return false;
+    if (n.kind == NK::With)
+        return false;
+    if (isFunctionNode(n))
+        return true;
+    std::size_t args = n.list.size();
+    if (appliesArguments(n)) {
+        ++calls;
+        --args;
+    }
+    for (const ecmascript::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
+        if (*child && !onlyApplies(**child, calls))
+            return false;
+    for (std::size_t i = 0; i < args; ++i)
+        if (n.list[i] && !onlyApplies(*n.list[i], calls))
             return false;
     return true;
 }
@@ -1917,6 +1950,7 @@ private:
     /// `Promise.withResolvers()`: while the method and its `this` are the built-ins, the promise and its functions made
     /// in place and the object made as a literal `{promise, resolve, reject}` is.
     std::uint16_t withResolversInPlace(const Node& n, int dst);
+    std::uint16_t applyInPlace(const Node& n, int dst);
     /// A parameter of such an executor that is only ever its resolve (or reject) function: a call of it settles the
     /// promise in `promise` (`Op::PromiseSettle`).
     struct Settler
@@ -4891,8 +4925,47 @@ std::uint16_t Compiler::withResolversInPlace(const Node& n, int dst)
     return d;
 }
 
+/// `f.apply(that, arguments)` in a function with no parameter that uses its arguments in no other way (`kRestRegs`): `f` is
+/// called with the registers that have them, unless `apply` is another function or the count is a new one.
+std::uint16_t Compiler::applyInPlace(const Node& n, int dst)
+{
+    const std::uint16_t mark = fn_->top;
+    const std::uint16_t base = temps(3);
+    const Node& callee = *n.a;
+    if (isFunctionNode(*callee.a))
+        calledAtOnce_.insert(callee.a.get());
+    expr(*callee.a, base + 1);
+    emitCached(Op::GetProp, base, base + 1, atom(callee.text));
+    Label* savedChain = chain_;
+    chain_ = nullptr;
+    expr(*n.list[0], base + 2);
+    chain_ = savedChain;
+    const std::uint16_t d = dst >= 0 ? std::uint16_t(dst) : base;
+    const std::uint16_t first = temps(CodeBlock::kRestRoom);
+    Label slow, done;
+    for (std::uint32_t k = 0; k < CodeBlock::kRestRoom; ++k)
+        emit(Op::Mov, std::uint16_t(first + k), std::uint16_t(1 + k));
+    emitFusedJump(Op::JNotBuiltin, base, 1, slow);
+    emitJump(Op::JNotRest, 0, slow);
+    emit(Op::Call, d, base + 1u, 0);
+    jump(done);
+    bind(slow);
+    emit(Op::RestList, 1 + CodeBlock::kRestRoom, first, 0);
+    emit(Op::Call, d, base, 2);
+    bind(done);
+    fn_->top = mark;
+    if (dst < 0) {
+        fn_->top = mark + 1;
+        if (fn_->top > fn_->block->nregs)
+            fn_->block->nregs = fn_->top;
+    }
+    return d;
+}
+
 std::uint16_t Compiler::call(const Node& n, int dst, bool isNew)
 {
+    if (!isNew && fn_->argsPassedOn && appliesArguments(n))
+        return applyInPlace(n, dst);
     if (isNew && promiseInPlaceFits(n))
         return promiseInPlace(n, dst);
     if (!isNew && !n.optional && n.list.empty() && n.a && n.a->kind == NK::Member && !n.a->computed && !n.a->optional &&
@@ -6917,9 +6990,15 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
             passedOn = onlyPassedOn(*n.list[i], name, calls);
         passedOn = passedOn && !calls && onlyPassedOn(*n.d, name, calls) && calls;
     }
-    if (passedOn) {
+    // The same for the arguments of a function with no parameter.
+    if (needsArgs && !hasRest && n.list.empty() && argsUsed && !n.evalInside && !fn_->captured.count(String(u"%all")) &&
+        !fn_->captured.count(String(u"arguments")) && !(block->flags & (CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen))) {
+        unsigned calls = 0;
+        fn_->argsPassedOn = onlyApplies(*n.d, calls) && calls;
+    }
+    if (passedOn || fn_->argsPassedOn) {
         needsArgs = false;
-        block->flags |= CodeBlock::kRestRegs;
+        block->flags |= CodeBlock::kRestRegs | (passedOn ? CodeBlock::kRestOnly : fn_->strict ? 0 : CodeBlock::kArgsCallee);
         block->nparams = std::uint16_t(fixed + CodeBlock::kRestRoom + 1);
         fn_->top = std::uint16_t(1 + block->nparams);
     } else

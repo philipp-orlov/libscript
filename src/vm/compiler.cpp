@@ -6899,6 +6899,8 @@ CodeBlock* Compiler::functionHeader(const Node& n, const String& name, std::uint
     Key nameKey = name.empty() ? nullptr : vm_.internKey(StringView(name));
     const bool constructor = !arrow && !n.isGenerator && !n.isAsync && (!n.isMethod || (extraFlags & CodeBlock::kClassConstructor));
     CodeBlock* block = stub ? vm_.newCodeStub(nameKey, constructor) : vm_.newCodeBlock(nameKey, 0, constructor);
+    if (stub)
+        ctx_.hastenCollection(sizeof(CodeHead) + sizeof(LazyInfo));
     if (n.isGenerator || n.isAsync)
         block->flags |= CodeBlock::kGenerator;
     if (n.isAsync)

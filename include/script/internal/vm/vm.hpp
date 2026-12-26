@@ -1748,7 +1748,13 @@ private:
     internal::Vec<CodeBlock*> orphanCode_;
     void freeOrphanCode(bool all) noexcept;
     std::uint16_t nextMarkEpoch() noexcept;
-    void destroyCode(CodeBlock* code) noexcept;
+    /// What a collection has cut off (`cutCode`) and not freed: a program that brings its code again and again leaves tens of
+    /// thousands of blocks to one collection. Each new block frees a few, the next collection what is left.
+    internal::Vec<CodeBlock*> deadCode_;
+    static constexpr std::size_t kDeadPerNew = 2;
+    void freeDeadCode(std::size_t most) noexcept;
+    void cutCode(CodeBlock* code) noexcept;
+    void freeCode(CodeBlock* code) noexcept;
     friend void finalize(VM& vm, JSObject* o) noexcept;
     /// Uids of blocks with optimized code no longer in use (`noteRetiredCode`); a block that dies first is not found.
     Vec<std::uint64_t> retiredCode_;

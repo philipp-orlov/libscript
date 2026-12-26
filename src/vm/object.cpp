@@ -296,6 +296,7 @@ GetterSetter* VM::newGetterSetter(JSValue getter, JSValue setter)
 
 CodeBlock* VM::newCodeBlock(Key name, std::uint32_t length, bool constructor, bool listed)
 {
+    freeDeadCode(kDeadPerNew);
     auto* code = ::new (PoolAlloc<CodeBlock>().allocate(1)) CodeBlock();
     code->length = length;
     code->constructor = constructor;
@@ -351,6 +352,7 @@ void freeStub(CodeHead* head) noexcept
 CodeBlock* VM::newCodeStub(Key name, bool constructor)
 {
     static_assert(sizeof(CodeHead) % alignof(CodeBlock) == 0 && sizeof(CodeHead) <= 192, "a stub is one block of 192 bytes");
+    freeDeadCode(kDeadPerNew);
     auto* head = ::new (allocStub()) CodeHead();
     head->flags = CodeBlock::kSmall;
     head->constructor = constructor;
@@ -411,30 +413,39 @@ void VM::freeOrphanCode(bool all) noexcept
             continue;
         }
         code->flags &= ~std::uint32_t(CodeBlock::kOrphan);
-        if (!code->refs)
-            destroyCode(code);
+        if (code->refs)
+            continue;
+        cutCode(code);
+        try {
+            deadCode_.push_back(code);
+        } catch (...) {
+            freeCode(code);
+        }
     }
     orphanCode_.resize(kept);
+    if (all)
+        freeDeadCode(deadCode_.size());
 }
 
-void VM::destroyCode(CodeBlock* code) noexcept
+void VM::freeDeadCode(std::size_t most) noexcept
+{
+    for (; most && !deadCode_.empty(); --most) {
+        CodeBlock* const code = deadCode_.back();
+        deadCode_.pop_back();
+        freeCode(code);
+    }
+}
+
+/// `code` is dead: from here on nothing leads to it, and it holds nothing that others count.
+void VM::cutCode(CodeBlock* code) noexcept
 {
     if (!keyPairs.empty())
         keyPairs.erase(code);
-    if (code->flags & CodeBlock::kSmall) {
-        // A stub: a head and no more (no code, no children, in no list).
-        if (code->name)
-            detail::decRef(code->name);
-        release(code->sourceText);
-        delete code->lazy;
-        CodeHead* head = code;
-        head->~CodeHead();
-        freeStub(head);
-        return;
-    }
     if (code->name)
         detail::decRef(code->name);
     release(code->sourceText);
+    if (code->flags & CodeBlock::kSmall)
+        return;  // a stub: a head and no more (no code, no children, in no list)
     for (JSValue v : code->consts)
         release(v);
     for (Key k : code->atoms)
@@ -494,7 +505,6 @@ void VM::destroyCode(CodeBlock* code) noexcept
         } catch (...) {  // (the number is not given again)
         }
     }
-    delete code->lazy;
     if (CodeBlock* from = code->mergedFrom) {
         if (from->mergedCopy == code)
             from->mergedCopy = nullptr;
@@ -504,6 +514,17 @@ void VM::destroyCode(CodeBlock* code) noexcept
         if (from->selfInlined == code)
             from->selfInlined = nullptr;
         releaseCode(from);
+    }
+}
+
+void VM::freeCode(CodeBlock* code) noexcept
+{
+    delete code->lazy;
+    if (code->flags & CodeBlock::kSmall) {
+        CodeHead* head = code;
+        head->~CodeHead();
+        freeStub(head);
+        return;
     }
     code->~CodeBlock();
     PoolAlloc<CodeBlock>().deallocate(code, 1);

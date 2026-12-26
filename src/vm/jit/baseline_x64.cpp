@@ -11188,7 +11188,7 @@ void Baseline::genStep(std::uint32_t i, const Ins& in, Label& other, Label& done
     const GenLayout& L = genLayout();
     const bool isAsync = in.opcode() == Op::AsyncGenNext;
     const bool delegate = in.opcode() != Op::IterNext && !isAsync;
-    Label no, leave, leaveMoved;
+    Label no, leave, leaveMoved, over;
     savePool(i);
     a_.mov(RSI, R(in.b));
     a_.movImm(RAX, isAsync ? vm_.origAsyncGenNext.bits : vm_.origGeneratorNext.bits);
@@ -11281,7 +11281,7 @@ void Baseline::genStep(std::uint32_t i, const Ins& in, Label& other, Label& done
     a_.jcc(CE, leave);
     a_.mov(RSI, R(in.b));
     a_.cmpI8(genField(RSI, L.state), L.suspended);
-    a_.jcc(CNE, leave);
+    a_.jcc(CNE, isAsync ? leave : over);
     a_.cmpI8(genField(RSI, L.raw), 0);
     a_.jcc(CNE, leave);
     if (isAsync) {
@@ -11309,6 +11309,25 @@ void Baseline::genStep(std::uint32_t i, const Ins& in, Label& other, Label& done
     }
     restorePool(i);
     a_.jmp(done);
+    if (!isAsync) {
+        // It has returned (`jitGenLeave`).
+        a_.bind(over);
+        a_.cmpI8(genField(RSI, L.raw), 0);
+        a_.jcc(CNE, leave);
+        if (delegate) {
+            write(in.a, RAX);
+            a_.movImm(RAX, JSValue::int32(1).bits);
+            write(in.c + 1u, RAX);
+        } else {
+            a_.movImm(RAX, kUndefined);
+            write(in.b + 1u, RAX);
+            if (!in.c)
+                a_.movImm(RAX, kHole);
+            write(in.a, RAX);
+        }
+        restorePool(i);
+        a_.jmp(done);
+    }
     a_.bind(leave);
     a_.mov(RDX, RAX);
     a_.bind(leaveMoved);

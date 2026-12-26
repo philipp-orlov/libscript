@@ -7992,7 +7992,7 @@ void Baseline::ssaCharCode(std::uint32_t i, JSFunction* f)
     loadValue(name_[in.b + 1u], RSI);
     needStringV(name_[in.b + 1u], RSI, bad);
     if (f->rare()->native == stringCompareNative()) {
-        // `localeCompare`: two flat strings compared by their units, the live registers saved.
+        // `localeCompare`: two flat strings (`localeOrder`), the live registers saved.
         stringChars(RSI, RCX, bad);
         loadValue(name_[in.b + 2u], RDX);
         needString(RDX, bad);
@@ -8004,6 +8004,8 @@ void Baseline::ssaCharCode(std::uint32_t i, JSFunction* f)
         a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmSsaCompareStrings));
         a_.callC(RAX);
         ssaRestoreRegs(keep);
+        a_.aluI32(7, RAX, 2);
+        a_.jcc(CE, bad);
     } else {
     {
         // A rope is joined here, not left for (a string built by `+` and then read through); a string kept as bytes is

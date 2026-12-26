@@ -113,6 +113,10 @@ FastNative stringCharNative() noexcept;
 FastNative stringCodePointNative() noexcept;
 /// `String.prototype.localeCompare`: compiled code compares two flat strings itself.
 FastNative stringCompareNative() noexcept;
+/// The order `localeCompare` gives two strings, where no collator has to be asked: false when one has to.
+bool localeOrder(JSValue a, JSValue b, int* order) noexcept;
+/// Whether that is always the order of their units (a system without ICU).
+bool localeByUnits() noexcept;
 /// What a native that is `JSFunction::kTame` answers when it does not throw: 1 a string, 2 a truth value, 3 a number, 0 some primitive.
 int tameAnswers(JSFunction* f) noexcept;
 /// `String.prototype.indexOf` and its family (`startsWith` is data 3, `endsWith` 4): compiled code compares a short constant

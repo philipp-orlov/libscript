@@ -99,6 +99,8 @@ bool intlImage(VM& vm, std::vector<std::uint8_t>& out)
     return builtinModuleImage(vm, moduleText(), "<intl>", "intl", out);
 }
 
+bool intlLoaded() noexcept { return icu::api().loaded; }
+
 bool intlCall(VM& vm, const char* name, const JSValue* args, std::uint32_t argc, JSValue* out)
 {
     const JSValue exports = intlExports(vm);

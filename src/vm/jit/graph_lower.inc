@@ -880,12 +880,6 @@ struct GraphLower
         def(v);
     }
 
-    /// How two strings compare: -1, 0 or 1.
-    static std::uint64_t graphStringOrder(std::uint64_t a, std::uint64_t b) noexcept
-    {
-        const int c = compareStrings(JSValue::raw(a), JSValue::raw(b));
-        return JSValue::int32((c > 0) - (c < 0)).bits;
-    }
     /// What `v` is as a number, if no string has to be read and no script run for it; else 0.
     static std::uint64_t graphPlainNumber(std::uint64_t v) noexcept
     {
@@ -926,7 +920,7 @@ struct GraphLower
             if (!imm && (within(ta, ty::Str) || within(tb, ty::Str))) {
                 ckType(asTag(a()), ty::Str);
                 ckType(asTag(b()), ty::Str);
-                return cmp(NOp::CmpI, cc, asI32(pureC(ty::Int, reinterpret_cast<std::uint64_t>(&graphStringOrder), {0, 1}, asTag(a()), asTag(b()))), kint(0));
+                return cmp(NOp::CmpI, cc, make(NOp::StrOrder, ty::Int, asTag(a()), asTag(b())), kint(0));
             }
             if (!big && within(fa, ty::Num) != within(fb, ty::Num)) {
                 const auto number = [&](Id v) {
@@ -2484,7 +2478,9 @@ struct GraphLower
             const FastNative nat = f->rare()->native;
             if (nat == stringCompareNative()) {
                 callee(f);
-                def(pureC(ty::Int, reinterpret_cast<std::uint64_t>(&graphLocaleCompare), {0, 1}, arg(0), arg(1)));
+                const Id v = make(NOp::StrOrder, ty::Int, arg(0), arg(1));
+                at(v).aux = !localeByUnits();
+                def(v);
                 return true;
             }
             if (nat == stringCharNative()) {
@@ -2783,16 +2779,6 @@ struct GraphLower
                                                  : mode == 2 ? std::isfinite(d)
                                                              : std::isfinite(d) && std::trunc(d) == d && (!mode || std::fabs(d) <= 9007199254740991.0)))
             .bits;
-    }
-    static std::uint64_t graphLocaleCompare(std::uint64_t a, std::uint64_t b) noexcept
-    {
-        if (!isString(JSValue::raw(a)) || !isString(JSValue::raw(b)))
-            return 0;
-        try {
-            return JSValue::int32(compareStrings(JSValue::raw(a), JSValue::raw(b))).bits;
-        } catch (...) {
-            return 0;
-        }
     }
     static std::uint64_t graphCharAt(VM* vm, std::uint64_t s, std::uint64_t at) noexcept
     {

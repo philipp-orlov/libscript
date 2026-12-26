@@ -4988,28 +4988,33 @@ using JsonReader = JsonReaderOf<char16_t>;
 JSValue evalLiteral(VM& vm, StringView source)
 {
     const char16_t* p = source.data();
-    const char16_t* const end = p + source.size();
-    const auto skip = [&]() {
-        while (p < end && (*p == u' ' || *p == u'\t' || *p == u'\n' || *p == u'\r'))
+    const char16_t* end = p + source.size();
+    const auto blank = [](char16_t c) { return c == u' ' || c == u'\t' || c == u'\n' || c == u'\r'; };
+    const auto trim = [&]() {
+        while (p < end && blank(*p))
             ++p;
-        return p < end ? *p : u'\0';
+        while (p < end && blank(end[-1]))
+            --end;
     };
-    const bool paren = skip() == u'(';
-    p += paren;
-    if (const char16_t c = skip(); !(c == u'[' || (paren && c == u'{')))
-        return JSValue::hole();
-    JsonFastReader<char16_t> reader{vm, p, std::size_t(end - p), false, true};
-    Handle value = Handle::adopt(reader.read(p, &p));
-    if (value.get().isHole())
-        return JSValue::hole();
+    trim();
+    if (p < end && end[-1] == u';') {
+        --end;
+        trim();
+    }
+    const bool paren = p < end && *p == u'(';
     if (paren) {
-        if (skip() != u')')
+        if (end[-1] != u')')
             return JSValue::hole();
         ++p;
+        --end;
+        trim();
     }
-    p += skip() == u';';
-    skip();
-    return p == end ? value.take() : JSValue::hole();
+    if (p >= end || !(*p == u'[' || (paren && *p == u'{')))
+        return JSValue::hole();
+    // (The reader wants a text that ends with the bracket of its value.)
+    JsonFastReader<char16_t> reader{vm, p, std::size_t(end - p), false, true};
+    Handle value = Handle::adopt(reader.read(p, &p));
+    return !value.get().isHole() && p == end ? value.take() : JSValue::hole();
 }
 
 /// What JSON.parse made of one value of its text, for a reviver: the value, and the place of its text when it is a

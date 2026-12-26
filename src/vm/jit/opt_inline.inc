@@ -1108,7 +1108,7 @@ void Baseline::planDirectCalls()
                 f = constantBefore(i, base);
                 JSObject* gl = vm_.global;
                 std::uint8_t attrs = 0;
-                JSValue* slot = gl->findOwn(vm_, code_->atoms[code_->code[std::size_t(d)].b], &attrs);
+                JSValue* slot = vm_.globalVar(*code_, code_->atoms[code_->code[std::size_t(d)].b], &attrs);
                 if (!slot || (attrs & attr::kAccessor) || *slot != f)
                     continue;
                 JSValue* inl = gl->inl();
@@ -1214,7 +1214,7 @@ void Baseline::planDirectCalls()
             // The global's slot.
             JSObject* g = vm_.global;
             std::uint8_t attrs = 0;
-            JSValue* slot = g->findOwn(vm_, code_->atoms[code_->code[std::size_t(d)].b], &attrs);
+            JSValue* slot = vm_.globalVar(*code_, code_->atoms[code_->code[std::size_t(d)].b], &attrs);
             if (!slot || (attrs & attr::kAccessor) || *slot != f)
                 continue;
             JSValue* inl = g->inl();
@@ -2183,7 +2183,7 @@ void Baseline::emitChain(std::uint32_t i)
         }
         JSObject* g = vm_.global;
         std::uint8_t attrs = 0;
-        JSValue* slot = g->findOwn(vm_, code_->atoms[in.b], &attrs);
+        JSValue* slot = vm_.globalVar(*code_, code_->atoms[in.b], &attrs);
         if (!slot || (attrs & attr::kAccessor)) {
             a_.jmp(bad);  // (nothing to read at an index of its own)
             break;

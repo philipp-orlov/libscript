@@ -1107,11 +1107,17 @@ int regexpTestQuick(VM& vm, JSValue self, JSValue str)
     if (!isObject(self) || !isString(str))
         return -1;
     JSObject* const o = asObject(self);
-    if (!(vm.regexpLiteralShape && o->h.shape == vm.regexpLiteralShape->id && o->cls() == ObjClass::RegExpCell &&
-          o->slotAt(0)->isInt32() && vm.regexpEpoch == vm.globalEpoch)) [[unlikely]]
-        return -1;
-    // (A RegExp cell: its state right after its slots in place, `embeddedState` without the class tests.)
-    const RegExpData* const d = reinterpret_cast<RegExpData*>(reinterpret_cast<char*>(o) + JSObject::bytesFor(o->h.aux));
+    const RegExpData* d;
+    if (vm.regexpLiteralShape && o->h.shape == vm.regexpLiteralShape->id && o->cls() == ObjClass::RegExpCell &&
+        o->slotAt(0)->isInt32() && vm.regexpEpoch == vm.globalEpoch) [[likely]] {
+        // (A RegExp cell: its state right after its slots in place, `embeddedState` without the class tests.)
+        d = reinterpret_cast<RegExpData*>(reinterpret_cast<char*>(o) + JSObject::bytesFor(o->h.aux));
+    } else {
+        // One the constructor made, or something watched has changed since.
+        if (!execPristineLong(vm, self) || !o->slotAt(0)->isInt32())
+            return -1;
+        d = dataOf(self);
+    }
     const regex::Program& program = d->program();
     JSValue* const lastIndex = o->slotAt(0);
     const bool useIndex = (d->flags() & (regex::kGlobal | regex::kSticky)) != 0;

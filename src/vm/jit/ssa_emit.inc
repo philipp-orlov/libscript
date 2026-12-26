@@ -306,10 +306,8 @@ void Baseline::emitColdPaths()
                 name[c.dst2] = frame[c.dst2] = c.def2;
             ssaExits_.push_back(SsaExit{c.i, name, frame, c.liveAfter, Label{}, 8});
             Label& after = ssaExits_.back().label;
-            if (c.epoch) {
-                a_.cmpI32(mem(R12, kVmGlobalEpoch), std::int32_t(vm_.globalEpoch));
-                a_.jcc(CNE, after);
-            }
+            if (c.epoch)
+                ssaEpochSite(after);
             for (const KindGuard& k : c.kinds) {
                 loadValue(k.first, RAX);
                 a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(k.second == kVNumArr ? ObjClass::NumArray : ObjClass::IntArray));
@@ -2518,6 +2516,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
     t->argsEntry = def_ ? t->rx + argsAt : nullptr;
     t->osr.assign(osr.begin(), osr.end()); osr.clear();
     t->ctor = ssaCtor_;
+    t->patched = Asm::kPatches;
     for (const auto& [at, bad] : epochSites_)
         t->epochSites.emplace_back(std::uint32_t(at), std::uint32_t(bad->pos));
     for (const auto& [at, out] : pollSites_)
@@ -2771,7 +2770,7 @@ bool Baseline::ssaUpvalConst(std::uint32_t i, std::uint64_t* bits)
     const JSValue v = box->value;
     if ((box->h.aux & Box::kNotConstant) || (box->h.aux & Box::kWrites) == Box::kWrites || v.isUndefined() || v.isHole() || v.isUninit())
         return false;
-    box->h.aux |= Box::kWatched;
+    vm_.watchBox(box);
     if (in.opcode() == Op::GetUpval)
         code_->singleAssumed = true;
     if (v.isCell())
@@ -3895,7 +3894,7 @@ bool Baseline::ssaGetterRead(const PolyEntry& pe, std::uint32_t* index) const
     if (at < 0 || (attrs & attr::kAccessor) || !vm_.watchMethod(s->proto, pe.holder))
         return false;
     if (box)
-        box->h.aux |= Box::kWatched;
+        vm_.watchBox(box);
     *index = std::uint32_t(at);
     return true;
 }
@@ -6536,12 +6535,18 @@ void Baseline::ssaLeafCall(std::uint32_t i, JSFunction* f)
         return;
     }
     if (nat == parseIntNative()) {
-        // `parseInt(s)` or `parseInt(s, radix)` of a string and a radix that is an int32 or absent: what the native finds,
-        // a number, from a direct call with the live registers kept (the text is read, nothing else runs; a rope is joined).
+        // `parseInt(s)` or `parseInt(s, radix)` of a number or a string and a radix that is an int32 or absent: what the
+        // native finds, a number, from a direct call with the live registers kept (the text is read, nothing else runs; a
+        // rope is joined). An int32 is its own.
         const std::uint32_t a1 = in.c > 1 ? name_[in.b + 3u] : ssa::kNone;
+        Label other, same;
         loadValue(a0, RSI);
-        needString(RSI, bad);
         if (a1 == ssa::kNone) {
+            a_.cmp(RSI, R14);
+            a_.jcc(CB, other);
+            a_.mov(RAX, RSI);
+            a_.jmp(same);
+            a_.bind(other);
             a_.movImm(RDX, kUndefined);
         } else {
             loadI32(a1, RDX, &bad);
@@ -6556,6 +6561,8 @@ void Baseline::ssaLeafCall(std::uint32_t i, JSFunction* f)
         ssaRestoreRegs(keep);
         a_.test(RAX, RAX);
         a_.jcc(CE, bad);
+        if (a1 == ssa::kNone)
+            a_.bind(same);
         ssaDef(i, kVNotCell);
         return;
     }
@@ -7605,8 +7612,10 @@ void Baseline::ssaLength(std::uint32_t i)
     }
     if (!typedProto && vm_.typedLengthKnown(vm_.typedLengthProto[0]))
         typedProto = vm_.typedLengthProto[0];
-    if (typedProto)
+    if (typedProto) {
+        vm_.restOnChain(typedProto);
         ssaEpochCheck(i);  // (where every way passes: what follows takes the epoch for checked)
+    }
     if (typedShape) {
         // A constant whose bytes stay where they are (`ssaKnownTyped`): its length too, while the epoch stands (a buffer
         // detached or resized moves it). Only a name of its own would change what `length` reads.
@@ -7646,8 +7655,10 @@ void Baseline::ssaLength(std::uint32_t i)
     // such an array is made with (one compare), or is looked at (no name, no dictionary, that prototype).
     // (A value known for a typed array of one kind: that kind's prototype, when it is one of the two the runtime knows.)
     if (typedProto && known(v, kVTyped) && typedKind_[v] < std::size(vm_.protos.typedArrays))
-        if (JSObject* kp = vm_.protos.typedArrays[typedKind_[v]]; vm_.typedLengthKnown(kp))
+        if (JSObject* kp = vm_.protos.typedArrays[typedKind_[v]]; vm_.typedLengthKnown(kp)) {
             typedProto = kp;
+            vm_.restOnChain(kp);
+        }
     std::uint32_t siteShape = 0;
     if (typedProto) {
         // (The shape a typed array of that prototype is made with, `VM::newTypedArray`.)
@@ -11514,22 +11525,10 @@ bool Baseline::ssaGetGlobal(std::uint32_t i)
     }
     if (!ssaGlobalFast(i))
         return false;
-    JSObject* g = vm_.global;
-    std::uint8_t attrs = 0;
-    JSValue* slot = g->findOwn(vm_, code_->atoms[in.b], &attrs);
-    if (!slot || (attrs & attr::kAccessor))
-        return false;
-    std::uint32_t index;
-    JSValue* inlineBase = g->inl();
-    if (slot >= inlineBase && slot < inlineBase + g->h.aux)
-        index = std::uint32_t(slot - inlineBase);
-    else
-        index = std::uint32_t(slot - g->slots) + g->h.aux;
     if (ssaHoisted_[i]) {
         name_[in.a] = ssa_->defBase[i];  // read on the way into the loop
         return true;
     }
-    (void)index;
     Label& bad = ssaExit(i);
     ssaGlobalRead(i, bad);
     ssaDef(i, 0);
@@ -11540,7 +11539,7 @@ void Baseline::ssaGlobalRead(std::uint32_t i, Label& bad)
 {
     JSObject* g = vm_.global;
     std::uint8_t attrs = 0;
-    JSValue* slot = g->findOwn(vm_, code_->atoms[code_->code[i].b], &attrs);
+    JSValue* slot = vm_.globalVar(*code_, code_->atoms[code_->code[i].b], &attrs);
     if (!slot || (attrs & attr::kAccessor)) {
         a_.jmp(bad);  // (nothing to read at an index of its own)
         return;

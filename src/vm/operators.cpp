@@ -658,7 +658,7 @@ bool argsListIs(VM& vm, JSValue v, std::uint32_t want)
 
 bool arrayIterationProtosIntact(VM& vm)
 {
-    if (vm.arrayIterationEpoch == vm.globalEpoch)
+    if (vm.arrayIterationEpoch == vm.globalEpoch && !vm.compileRests)  // (a compile notes what it rests on, below)
         return true;
     JSValue* it = vm.protos.array->findOwn(vm, vm.atoms.symIterator);
     if (!it || *it != vm.origArrayValues)

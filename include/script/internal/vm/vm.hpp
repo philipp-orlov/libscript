@@ -1016,8 +1016,22 @@ struct VM : EngineRuntime, RealmState
     /// Counts the changes to the global object that can move or remove a property it already has (a delete, new attributes);
     /// compiled code that reads a global from a fixed place checks it.
     std::uint32_t globalEpoch = 0;
-    /// Moves it: optimized code that relies on it (`epochCodes`) is made to leave where it next would.
-    void epochMoved() noexcept;
+    /// Moves it: optimized code that relies on it (`epochCodes`) is made to leave where it next would. `what`, when one
+    /// watched thing changed: only code that rests on that (`Tier2Code::rests`) is.
+    void epochMoved(const void* what = nullptr) noexcept;
+    /// While optimized code is compiled, the watched things it rests on go here: the byte of a global's slot in a
+    /// `globalWatch`, a `Box`, the `Rare` of a prototype.
+    Vec<const void*>* compileRests = nullptr;
+    void restOn(const void* what)
+    {
+        if (compileRests)
+            compileRests->push_back(what);
+    }
+    /// The code being compiled rests on the prototypes from `first` on that are watched already.
+    void restOnChain(const JSObject* first);
+    /// It takes what `box` holds for a constant.
+    void watchBox(Box* box);
+    const void* movedBox = nullptr;  ///< the box a compiled write is about to change (`Stubs::boxMoved`)
     /// The host has set an interrupt handler: the loops of optimized code made without a look at the flag
     /// (`Tier2Code::pollSites`) leave for the baseline code, which counts down to the handler.
     void interruptArmed() noexcept;
@@ -1051,7 +1065,7 @@ struct VM : EngineRuntime, RealmState
     void watchedChanged(Rare& r) noexcept;
     void globalWritten(const JSValue* slot) noexcept;
     /// Optimized code may take the value of the global object's slot `index` for a constant: watched from now on.
-    bool watchGlobal(std::uint32_t index) noexcept;
+    bool watchGlobal(std::uint32_t index);
     // ---- realms ----
     /// The number of the realm that runs, in the bits a function's flags have its realm's (`JSFunction::kRealmMask`).
     std::uint32_t realmBits = 0;

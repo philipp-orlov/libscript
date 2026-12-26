@@ -6810,3 +6810,87 @@ bad+":"+said.join();
 )js"),
              std::string("0:TypeError7,TypeErrorfalse,5,TypeError,5,false,TypeError,9,8,TypeError7,4"));
 }
+
+TEST(eachFunctionLeavesWhenWhatItRestsOnChanges)
+{
+    // Optimized code takes globals, variables and methods that stay as they are for constants, and leaves once the one it
+    // rests on changes (`VM::epochMoved`), not when another does. Then a function whose callees are its closure's own, and
+    // `parseInt` of what is no string.
+    CHECK_EQ(run(R"js(
+// Each function rests on something of its own that stays as it is, until it does not.
+const said=[];
+var plain=3;let lexical=4;class Kept{constructor(v){this.v=v}twice(){return this.v*2}get half(){return this.v/2}}
+class Other{constructor(v){this.v=v}twice(){return this.v*3}}
+let {read,write}=(()=>{let box=5;return {read:i=>i+box,write:v=>{box=v}}})();
+const typed=new Float64Array(8);function Old(v){this.v=v}
+const fs={
+ plain:i=>i+plain, lexical:i=>i+lexical, box:i=>read(i),
+ method:(()=>{const k=new Kept(7);return i=>i+k.twice()})(), getter:(()=>{const k=new Kept(8);return i=>i+k.half})(),
+ other:(()=>{const k=new Other(7);return i=>i+k.twice()})(),
+ iterate:(()=>{const a=[1,2,3];return i=>{let s=i;for(const x of a)s+=x;return s}})(),
+ length:i=>i+typed.length, instance:(()=>{const o=new Old(1);return i=>i+(o instanceof Old?1:0)})(),
+ absent:i=>{const o={a:i};return o.missing===undefined?i:-1},
+ test:(()=>{const re=new RegExp("b+");return i=>i+(re.test("abc")?1:0)})(),
+};
+const names=Object.keys(fs);
+function all(){let out="";for(let q=0;q<names.length;q++){const n=names[q],f=fs[n];let s=0;for(let i=0;i<3000;i++)s+=f(i);out+=n+(s-4498500)/3000+" "}return out}
+let last=all();said.push(last);
+function step(what,change){change();for(let k=0;k<3;k++){const now=all();if(k===0){const a=last.split(" "),b=now.split(" ");said.push(what+":"+b.filter((x,i)=>x!==a[i]).join())}else if(now!==last)said.push("unsteady "+what);last=now}}
+step("plain",()=>{plain=13});
+step("lexical",()=>{lexical=14});
+step("box",()=>{write(15)});
+step("method",()=>{Kept.prototype.twice=function(){return 100}});
+step("other",()=>{Other.prototype.twice=function(){return 200}});
+step("getter",()=>{Object.defineProperty(Kept.prototype,"half",{get(){return 300},configurable:true})});
+step("absent",()=>{Object.prototype.missing=1});
+step("absent back",()=>{delete Object.prototype.missing});
+step("instance",()=>{Object.defineProperty(Old,Symbol.hasInstance,{value:()=>false})});
+const next=Object.getPrototypeOf([][Symbol.iterator]()).next;
+step("iterate",()=>{const p=Object.getPrototypeOf([][Symbol.iterator]());p.next=function(){const r=next.call(this);if(!r.done)r.value*=10;return r}});
+step("iterate back",()=>{Object.getPrototypeOf([][Symbol.iterator]()).next=next});
+step("length",()=>{Object.defineProperty(Object.getPrototypeOf(Float64Array.prototype),"length",{get(){return 1000}})});
+step("test",()=>{RegExp.prototype.exec=()=>null});
+step("plain again",()=>{plain=23});step("method again",()=>{Kept.prototype.twice=()=>1});
+said.push(delete globalThis.nothing);
+// A function whose callees are those of its closure.
+function field(k){return{add:(a,b)=>a+b+k,mul:(a,b)=>a*b+k,neg:a=>k-a,sq:a=>a*a-k}}
+function point(F){return class{constructor(x,y){this.x=x;this.y=y}step(o){const a=F.mul(this.x,o.y),b=F.add(this.y,o.x),c=F.neg(F.sq(a%100)),d=F.add(F.mul(b%10,c%7),F.sq(b%5));return (a+b+c+d)%1000}}}
+const A=point(field(1)),B=point(field(2)),C=point(field(3));let sum=0;
+for(let i=0;i<9000;i++)sum+=new A(i%50,3).step(new A(2,i%9));
+for(let i=0;i<9000;i++)sum+=new B(i%50,3).step(new B(2,i%9))+new C(i%40,5).step(new C(1,i%7))-new A(i%50,3).step(new A(2,i%9));
+said.push(sum);
+// `parseInt` of what is no string.
+let p=0;function whole(v,r){return r===undefined?parseInt(v):parseInt(v,r)}
+const vs=[7,-3.9,"12px",1e21,"0x1f",null,undefined,0.0000005,-0,{toString(){return "42"}}];let bad=0;
+for(let i=0;i<9000;i++){const x=whole(vs[i%10]);if(x!==x)bad++;else p+=x}
+said.push(p,bad,whole("zz",36),whole(255,16));
+said.join("; ");
+)js"),
+             std::string("plain3 lexical4 box5 method14 getter4 other21 iterate6 length8 instance1 absent0 test1 ; plain:plain13; lexical:lexical14; box:box15; method:method100; other:other200; getter:getter300; absent:absent-1500.5; absent back:absent0; instance:instance0; iterate:iterate60; iterate back:iterate6; length:length1000; test:test0; plain again:plain23; method again:method1; true; -6284170; 85500; 1800; 1295; 597"));
+}
+
+TEST(topLevelNamesHideTheGlobalsOfCompiledGenerators)
+{
+    // A `const` of the program that hides a function of the global object, read and written in a loop of a generator.
+    CHECK_EQ(run(R"js(
+const parseInt=i=>i+5;let print=10,s=0;
+function* g(n){for(let i=0;i<n;i++){s+=parseInt(i);print=i;if(i%1000===999)yield print}}
+let t=0;for(let r=0;r<30;r++)for(const v of g(3000))t+=v;
+[s,t,print,globalThis.parseInt("12")].join();
+)js"),
+             std::string("135405000,179910,2999,12"));
+}
+
+TEST(evalReadsALiteralThatIsJson)
+{
+    // The text of an array or an object, in parentheses or not, is read as JSON; what only starts like one is a program.
+    js::Context::Options options;
+    options.runtimeCode = true;  // (`eval`)
+    js::Context ctx(options);
+    CHECK_EQ(ctx.eval(R"js(
+const r=[];for(const s of ['([1])','(','()','([1]','([1]));','([1]);;',' ( [1 , 2 ] ) ; ','({"a":1}) ','{"a":1}','[1];','[1]\n;\n','({"__proto__":null})','([1])[0]','([1],[2])','[1][0]','({"a":1}).a','([1]+[2])','(([1]))',';','[','([)])','({"a":1,"a":2})','[1,]',"([1])//x",'[1]\u2028'])
+{let v;try{v=eval(s);v=JSON.stringify(v)+(v&&typeof v==="object"?Object.getPrototypeOf(v)===null:"")}catch(e){v=e.name}r.push(v)}
+r.join(" ")
+)js", "<test>").toString(),
+             std::string("[1]false SyntaxError SyntaxError SyntaxError SyntaxError [1]false [1,2]false {\"a\":1}false SyntaxError [1]false [1]false {}true 1 [2]false 1 1 \"12\" [1]false undefined SyntaxError SyntaxError {\"a\":2}false [1]false [1]false [1]false"));
+}

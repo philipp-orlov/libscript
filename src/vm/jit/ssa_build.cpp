@@ -74,10 +74,13 @@ bool stops(Op op) noexcept
     return op == Op::GenStart || op == Op::Yield || op == Op::Await || op == Op::YieldDelegate;
 }
 
+/// The failures of a callee test in the baseline code that say it fails for good: a site that settles has fewer.
+constexpr std::uint64_t kGuardMisses = 400;
+
 bool guardExits(const CodeBlock& code, std::uint32_t i)
 {
     return code.code[i].opcode() == Op::JNotCode && guardCall(code, i) >= 0 &&
-           !(i < code.prof.size() && (code.prof[i] & opt::kProfFailed));
+           !(i < code.prof.size() && (code.prof[i] & opt::kProfFailed)) && !(i < code.callProf.size() && code.callProf[i] >= kGuardMisses);
 }
 
 bool constructs(const CodeBlock& code)

@@ -304,6 +304,18 @@ generator are not merged (`mergeInline` refuses generators). `SCRIPT_VM_SSA` set
 default) with its own fast paths. On x86-64, whose code is not patched (`Asm::kPatches`), what arm64 writes over with a
 jump is checked against the VM's epoch, which moves instead (`VM::functionMade`).
 
+**What code rests on.** Optimized code takes a global, a variable of a closure or a method for a constant while it stays as
+it is. Each such thing it used is in `Tier2Code::rests` (`VM::restOn`: the watch byte of a global's slot, a `Box`, the
+`Rare` of a prototype). When a watched thing changes, `VM::epochMoved` writes the jumps into the code that rests on it, and
+other code goes on. A change that is not of one such thing (a global deleted, a buffer detached) names none, and all code
+leaves. On x86-64 and in tier 2 the code compares the epoch, so it leaves for any change.
+
+**When code is made again.** An exit teaches its site what it did not know, and the code is retired to be compiled with that
+(`scriptVmOptExit`). A large function has many such sites, and a compile for each would cost more than the exits do. So a
+function may leave some times first (`exitsAllowed`, by its length), and one compile then knows all of the sites that left.
+A site whose inline cache is full is read as a cold read from the first compile (`fullReadShapes`), and a callee test that
+failed in the baseline code keeps its long way (`ssa::guardExits`).
+
 **The graph.** One value per instruction and register it writes, per register at the entry, and per phi. A `Mov` is a second
 name for a value. A loop head has a phi for each register the loop writes; phis that join one value only are removed.
 
@@ -435,7 +447,7 @@ Not with typed arrays of doubles, int32s or bytes, which the template does in pl
 **`instanceof` in place.** `a instanceof F` with `F` a constant ordinary constructor whose `prototype` is an object in
 its usual slot is a walk up the prototypes of `a` by their shapes (`ssaInstanceOf`). The code checks that `F` has the
 shape and the `prototype` it was found with. It relies on no object having a `Symbol.hasInstance` and no proxy being a
-prototype: the first of either moves the epoch. A left operand that is a proxy or a function leaves the code.
+prototype: the first of either makes all optimized code leave. A left operand that is a proxy or a function leaves the code.
 `F` may be one of the runtime's constructors (`Uint8Array`, `Array`, `Error`, `Map`): their `prototype` is in slot 2 as
 well (`Shape::kProtoAt2`). The template's cache (`VM::instanceCache`) takes them too, by the shape's flag where the
 function is no constructor of the program; before, each such test called the runtime (about 28 ns, now 4 to 8). A
@@ -804,7 +816,8 @@ realm is an ordinary object in every other.
   `VM::callAcross`: it enters the realm, makes the call and comes back. A generator goes on in its realm likewise.
 - Code blocks, inline caches and compiled code belong to one realm. The optimizing tiers take no function of another
   realm for a callee, and the call profile records none. A program (`Assembly`) runs in one realm only.
-- `globalEpoch` is one counter for all realms: a change of a watched object of any realm moves it.
+- `globalEpoch` is one counter for all realms: a change of a watched object of any realm moves it. The code that leaves is
+  the code that rests on the object (`Tier2Code::rests`).
 - A write to the global object of a realm that does not run goes through the runtime (`VM::protoWritten`), which
   keeps that realm's record of its slots (`globalWatch`).
 - A new target of another realm with no `prototype` gives the object the prototype of its own realm

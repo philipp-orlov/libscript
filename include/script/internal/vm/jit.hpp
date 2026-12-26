@@ -202,6 +202,13 @@ struct Tier2Code
     /// Where it relies on that: the offset of an instruction, and of the way out a jump there goes to once the epoch moves.
     Vec<std::pair<std::uint32_t, std::uint32_t>> epochSites;
     VM* listed = nullptr;                                         ///< whose `epochCodes` it is in
+    Vec<const void*> rests;                                       ///< the watched things it rests on (`VM::compileRests`), sorted
+    bool patched = false;  ///< its epoch checks are `epochSites`, written over once it no longer holds; else it compares `epoch`
+    /// Whether something it took for constant has changed since it was made.
+    bool outdated(std::uint32_t globalEpoch) const noexcept
+    {
+        return patched ? !epochSites.empty() && !listed : epoch != globalEpoch;
+    }
     /// Where a loop of it goes round with no look at the host's interrupt flag (made while the host had no interrupt
     /// handler): the offset of an instruction, and of the way out a jump there goes to once the host sets a handler.
     Vec<std::pair<std::uint32_t, std::uint32_t>> pollSites;
@@ -213,7 +220,7 @@ struct Tier2Code
     Vec<std::pair<std::uint32_t, std::uint32_t>> osr;     ///< (loop header, offset from `rx` of the way in)
     Vec<ValidityCell*> validities;
     Vec<JSValue> held;                                    ///< values the code compares against, each counted
-    Vec<std::uint8_t> siteExits;                          ///< exits so far at each instruction
+    Vec<std::uint8_t> siteExits;                          ///< exits so far at each instruction; 128 more: it has noted a kind this code does not know
     /// Calls whose callee it runs in place and whose guards leave before another instruction: (that one, the call).
     Vec<std::pair<std::uint32_t, std::uint32_t>> inlined;
     bool ctor = false;                                            ///< a frame `new` made may run it

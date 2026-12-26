@@ -177,7 +177,7 @@ struct GraphEmit
         case NOp::Generic: case NOp::BrGen: w.early = caller; w.regIn = 0; break;
         case NOp::CallJs: w.late = caller; w.regIn = 0; w.out = 8; break;
         case NOp::CallF1: case NOp::CallF2: w.regIn = 0; w.out = 32; break;
-        case NOp::StrictEq: case NOp::LooseEq: w.outEarly = true; break;
+        case NOp::StrictEq: case NOp::LooseEq: case NOp::TypeOf: case NOp::IsTypeOf: w.outEarly = true; break;
         case NOp::ArrCall: w.early = bit(8) | bit(3) | bit(2) | bit(1) | bit(0) | bit(32) | bit(33); w.outEarly = true; break;
         case NOp::TabFind: w.early = bit(8) | bit(3) | bit(2) | bit(1) | bit(0); w.outEarly = true; break;
         case NOp::CallC: w.outEarly = true; w.regIn = 0; break;
@@ -1109,6 +1109,8 @@ struct GraphEmit
             break;
         }
         case NOp::StrictEq: case NOp::LooseEq: strictEq(v); break;
+        case NOp::TypeOf: typeOfValue(v); break;
+        case NOp::IsTypeOf: isTypeOf(v); break;
         case NOp::CkType: {
             const std::uint16_t t = nd(n.in[0]).type;
             checkType(gpr(n.in[0], kT0), std::uint16_t(n.aux), t && !(t & ~ty::Cell), out(v));
@@ -1474,6 +1476,110 @@ struct GraphEmit
             a.rawBranch(end);
         });
     }
+    /// `typeof v`: the VM's own string for it.
+    void typeOfValue(Id v)
+    {
+        using namespace graph;
+        const Node& n = nd(v);
+        const int x = gpr(n.in[0], kT0), d = outG(v);
+        const auto name = [&](unsigned k) {
+            const JSValue s = B.vm_.typeofName(k);  // (kept by the VM for its life)
+            release(s);
+            a.rawImm(d, s.bits);
+        };
+        Label end, notNumber, notCell, notObject;
+        name(3);
+        cmpX(x, kOff);
+        cond(HS, end);
+        tstX(x, kNotCell);
+        cond(NE, notCell);
+        ld(At::LdrB, kT3, x, kHdrKind);
+        cmpWI(kT3, kObjectKind);
+        cond(NE, notObject);
+        name(7);
+        ld(At::LdrB, kT3, x, kHdrCls);
+        cmpWI(kT3, int(ObjClass::Function));
+        cond(EQ, end);
+        name(1);
+        a.rawBranch(end);
+        a.bind(notObject);
+        {
+            Label other;
+            std::uint32_t f = 0;
+            A64::rawLogical(0x80, false, &f);
+            a.raw(0x72000000u | f | unsigned(kT3) << 5 | kZ);
+            cond(NE, other);
+            ld(At::LdrB, kT3, x, kGcKind);
+            cmpWI(kT3, int(detail::CellKind::String));
+            name(4);
+            cond(EQ, end);
+            a.bind(other);
+            const std::vector<int> r = kept(keptFor(v));
+            movX(kT0, x);
+            const std::int32_t room = save(r);
+            movX(0, kVm);
+            movX(1, kT0);
+            cCall(reinterpret_cast<std::uint64_t>(&graphTypeOf));
+            cAnswer(r, room);
+            movX(d, kT3);
+            a.rawBranch(end);
+        }
+        a.bind(notCell);
+        name(1);
+        cmpXI(x, kNull);
+        cond(EQ, end);
+        name(2);
+        std::uint32_t f = 0;
+        A64::rawLogical(~std::uint64_t(1), true, &f);
+        a.raw(0x92000000u | f | unsigned(x) << 5 | unsigned(kT3));
+        cmpXI(kT3, kFalse);
+        cond(EQ, end);
+        name(0);
+        a.bind(end);
+    }
+    static std::uint64_t graphTypeOf(VM* vm, std::uint64_t v) noexcept
+    {
+        const JSValue s = typeOf(*vm, JSValue::raw(v));
+        release(s);  // (the VM keeps it)
+        return s.bits;
+    }
+    void isTypeOf(Id v)
+    {
+        using namespace graph;
+        const Node& n = nd(v);
+        const int x = gpr(n.in[0], kT0), d = outG(v);
+        std::uint32_t f = 0;
+        Label no, yes, end;
+        switch (n.aux) {
+        case 0: cmpXI(x, kUndefined); cset(d, EQ); return;
+        case 2:
+            A64::rawLogical(~std::uint64_t(1), true, &f);
+            a.raw(0x92000000u | f | unsigned(x) << 5 | unsigned(kT3));
+            cmpXI(kT3, kFalse);
+            cset(d, EQ);
+            return;
+        case 3: cmpX(x, kOff); cset(d, HS); return;
+        case 4: checkType(x, ty::Str, false, no); break;
+        default: {
+            if (n.aux == 1) {
+                cmpXI(x, kNull);
+                cond(EQ, yes);
+            }
+            checkType(x, ty::Obj, false, no);
+            ld(At::LdrB, kT3, x, kHdrCls);
+            cmpWI(kT3, int(ObjClass::Function));
+            cset(d, n.aux == 1 ? NE : EQ);
+            a.rawBranch(end);
+            break;
+        }
+        }
+        a.bind(yes);
+        a.rawImm(d, 1);
+        a.rawBranch(end);
+        a.bind(no);
+        a.rawImm(d, 0);
+        a.bind(end);
+    }
     void strictEq(Id v)
     {
         using namespace graph;
@@ -1577,6 +1683,23 @@ struct GraphEmit
                 ld(At::LdrB, kT3, y, kHdrKind);
                 a.raw(0x72000000u | f | unsigned(kT3) << 5 | kZ);
                 cond(NE, end);
+                // Two strings of different lengths, or both in the table of names: they differ.
+                Label call;
+                ld(At::LdrB, kT3, x, kGcKind);
+                cmpWI(kT3, int(detail::CellKind::String));
+                cond(NE, call);
+                ld(At::LdrB, kT3, y, kGcKind);
+                cmpWI(kT3, int(detail::CellKind::String));
+                cond(NE, end);
+                ld(At::LdrW, kT3, x, kStrLength);
+                ld(At::LdrW, kT2, y, kStrLength);
+                cmpW(kT3, kT2);
+                cond(NE, end);
+                ld(At::LdrB, kT3, x, kStrInterned);
+                ld(At::LdrB, kT2, y, kStrInterned);
+                rrr(0x6A000000u, kZ, kT3, kT2);
+                cond(NE, end);
+                a.bind(call);
                 }
                 const std::vector<int> r = kept(live & ~(ol >= 0 ? 1ull << ol : 0));
                 const std::int32_t room = save(r);

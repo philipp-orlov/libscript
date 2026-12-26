@@ -195,6 +195,8 @@ enum : std::uint16_t {
     X(Nullish, I32, nf::Pure)                                     \
     X(Truth, I32, nf::Pure)                                       \
     X(IsType, I32, nf::Pure)                                      \
+    X(TypeOf, Tag, nf::Pure | nf::CCall)                          \
+    X(IsTypeOf, I32, nf::Pure)                                    \
     X(StrictEq, I32, nf::Pure | nf::CCall)                        \
     X(LooseEq, I32, nf::Pure | nf::CCall | nf::Guard)             \
     X(CkType, None, nf::Pure | nf::Guard)                         \

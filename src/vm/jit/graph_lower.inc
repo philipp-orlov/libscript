@@ -1668,6 +1668,7 @@ struct GraphLower
             if (!putElem())
                 generic();
             return;
+        case Op::TypeOf: def(make(NOp::TypeOf, ty::Str, asTag(reg(in.b)))); return;
         case Op::GetUpval: case Op::GetBox: getBox(); return;
         case Op::PutUpval: case Op::PutBox: putBox(); return;
         case Op::FnBox: {

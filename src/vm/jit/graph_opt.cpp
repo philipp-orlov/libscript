@@ -12,6 +12,8 @@
 //   dead       what nothing uses
 
 #include "graph.hpp"
+#include "script/internal/vm/convert.hpp"
+#include "script/internal/vm/object.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -390,6 +392,28 @@ struct Pass
             if (x->op == NOp::KTag) toBool(n, JSValue::raw(x->imm).isNullish());
             else if (x->type && !(x->type & (ty::Undef | ty::Null))) toBool(n, false);
             break;
+        case NOp::StrictEq: {
+            // `typeof v === "number"`: a look at v. (The names, by `VM::typeofName`'s numbers; symbols and BigInts are left.)
+            if (!y || x->op != NOp::TypeOf || y->op != NOp::KTag || !isString(JSValue::raw(y->imm)))
+                break;
+            static constexpr const char16_t* names[8] = {u"undefined", u"object", u"boolean", u"number", u"string", nullptr, nullptr, u"function"};
+            const StringView want = asString(JSValue::raw(y->imm))->text();
+            for (std::uint32_t which = 0; which < 8; ++which)
+                if (names[which] && want == StringView(names[which])) {
+                    n.op = NOp::IsTypeOf;
+                    n.aux = which;
+                    n.in[0] = x->in[0];
+                    n.in[1] = kNo;
+                    return fold(v);
+                }
+            break;
+        }
+        case NOp::IsTypeOf: {
+            static constexpr std::uint16_t of[8] = {ty::Undef | ty::Hole | ty::Uninit, ty::Null | ty::Obj, ty::Bool, ty::Num, ty::Str, 0, 0, ty::Obj};
+            if (x->type && !(x->type & of[n.aux])) toBool(n, false);
+            else if (x->type && !(x->type & ~of[n.aux]) && !(x->type & ty::Obj)) toBool(n, true);
+            break;
+        }
         case NOp::IsType:
             if (x->type && !(x->type & n.aux)) toBool(n, false);
             else if (x->type && !(x->type & ~n.aux)) toBool(n, true);

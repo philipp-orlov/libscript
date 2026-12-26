@@ -6535,18 +6535,12 @@ void Baseline::ssaLeafCall(std::uint32_t i, JSFunction* f)
         return;
     }
     if (nat == parseIntNative()) {
-        // `parseInt(s)` or `parseInt(s, radix)` of a number or a string and a radix that is an int32 or absent: what the
-        // native finds, a number, from a direct call with the live registers kept (the text is read, nothing else runs; a
-        // rope is joined). An int32 is its own.
+        // `parseInt(s)` or `parseInt(s, radix)` of a string and a radix that is an int32 or absent: what the native finds,
+        // a number, from a direct call with the live registers kept (the text is read, nothing else runs; a rope is joined).
         const std::uint32_t a1 = in.c > 1 ? name_[in.b + 3u] : ssa::kNone;
-        Label other, same;
         loadValue(a0, RSI);
+        needString(RSI, bad);
         if (a1 == ssa::kNone) {
-            a_.cmp(RSI, R14);
-            a_.jcc(CB, other);
-            a_.mov(RAX, RSI);
-            a_.jmp(same);
-            a_.bind(other);
             a_.movImm(RDX, kUndefined);
         } else {
             loadI32(a1, RDX, &bad);
@@ -6561,8 +6555,6 @@ void Baseline::ssaLeafCall(std::uint32_t i, JSFunction* f)
         ssaRestoreRegs(keep);
         a_.test(RAX, RAX);
         a_.jcc(CE, bad);
-        if (a1 == ssa::kNone)
-            a_.bind(same);
         ssaDef(i, kVNotCell);
         return;
     }

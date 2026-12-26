@@ -312,8 +312,6 @@ struct ContextImpl
     /// A string of `length` characters kept as bytes (`StringCell::kLatin1`), which the caller writes (`latin1()`) before
     /// anything reads the string. For a long text only: a short string is interned.
     StringCell* newStringLatin1(std::size_t length);
-    /// The same of `bytes`, a buffer of the payload pool of `length` bytes, which the string owns from now on.
-    StringCell* adoptLatin1(std::uint8_t* bytes, std::size_t length);
     /// From this length a text of characters below 256 is kept as bytes (`Context::strFill8`).
     static constexpr std::size_t kLatin1Length = 1024;
     /// A string value. Short strings are interned: a program makes them by the

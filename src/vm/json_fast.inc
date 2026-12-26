@@ -1143,7 +1143,7 @@ struct JsonFastWriter
         if (void* whole = payload_cache::regrow(data, cap, n)) {
             data = static_cast<std::uint8_t*>(whole);
             cap = n;
-            StringCell* cell = vm.ctx.adoptLatin1(data, n);
+            StringCell* cell = vm.ctx.newCellSized<StringCell>(StringCell::kRopeBytes, StringCell::Latin1{}, data, std::uint32_t(n));
             data = nullptr;
             return fromValue(vm, detail::Access::adopt(Type::String, cell));
         }

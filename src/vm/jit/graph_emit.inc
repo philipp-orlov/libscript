@@ -1430,6 +1430,18 @@ struct GraphEmit
             a.raw(0x1E22C000u | unsigned(d) << 5 | unsigned(d));
             break;
         }
+        case NOp::RandomF: {
+            // As `mathRandom` does it.
+            a.rawImm(kT0, reinterpret_cast<std::uint64_t>(mathRandomState()));
+            ld(At::LdrX, kT1, kT0, 0);
+            rrr(0xCA000000u | 13u << 10, kT1, kT1, kT1);              // eor t1, t1, t1, lsl #13
+            rrr(0xCA400000u | 7u << 10, kT1, kT1, kT1);               // eor t1, t1, t1, lsr #7
+            rrr(0xCA000000u | 17u << 10, kT1, kT1, kT1);              // eor t1, t1, t1, lsl #17
+            a.rawMem(At::StrX, kT1, kT0, 0);
+            a.raw(0xD34BFC00u | unsigned(kT1) << 5 | unsigned(kT1));  // lsr t1, t1, #11
+            a.raw(0x9E432C00u | unsigned(kT1) << 5 | unsigned(outF(v)));  // ucvtf d, t1, #53
+            break;
+        }
         case NOp::MathFn: {
             // Of a function of `Math` that takes a number (`mathUnaryNative`): the C function behind it.
             const int f = gpr(n.in[0], kT0);

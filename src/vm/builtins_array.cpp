@@ -1425,6 +1425,85 @@ NATIVE(scriptReduceSlow)
     return arrayReduceLoop(vm, args[0], args + 1, argc - 1, nullptr);
 }
 
+/// The most elements an array that JavaScript sorts has: with more, the sort looks for a way without the calls
+/// (`sortByParts`), and with more than a run of `mergeSort` it merges.
+constexpr std::uint32_t kScriptSort = 11;
+
+/// Whether the elements of `v` are all there and none is undefined: an array of two to `kScriptSort` that may be changed.
+bool sortsShort(JSValue v) noexcept
+{
+    if (!isArray(v) || (asObject(v)->h.flags & (cellflags::kFrozen | cellflags::kNotExtensible)))
+        return false;
+    const auto* a = static_cast<const JSArray*>(asObject(v));
+    if (a->length < 2 || a->length > kScriptSort)
+        return false;
+    for (std::uint32_t i = 0; i < a->length; ++i)
+        if (const JSValue e = a->get(i); e.isHole() || e.isUndefined())
+            return false;
+    return true;
+}
+
+/// A new array of the elements of `args[0]`, when JavaScript may sort it (`sortsShort`); else undefined.
+JSValue sortTaken(VM& vm, JSValue v)
+{
+    if (!sortsShort(v))
+        return JSValue::undefined();
+    const auto* const from = static_cast<const JSArray*>(asObject(v));
+    const std::uint32_t n = from->length;
+    JSArray* const out = vm.newArray(vm.protos.array, 0, n);
+    for (std::uint32_t i = 0; i < n; ++i)
+        out->store[i] = from->get(i);
+    out->length = n;
+    out->repack();
+    return toJSValue(out);
+}
+NATIVE(scriptTaken)
+{
+    UNUSED();
+    return sortTaken(vm, args[0]);
+}
+SCRIPT_JIT_ABI std::uint64_t directTaken(VM* vm, const JSValue* thisAndArgs, std::uint32_t) noexcept
+{
+    try {
+        return sortTaken(*vm, thisAndArgs[1]).bits;
+    } catch (...) {
+        return 0;
+    }
+}
+
+/// The array `args[0]` with the elements of `args[1]`, which `sortTaken` made of it: the end of `sort`.
+JSValue sortPut(VM& vm, JSValue self, JSValue sorted)
+{
+    auto* const to = static_cast<JSArray*>(asObject(self));
+    const auto* const from = static_cast<const JSArray*>(asObject(sorted));
+    if (isArray(self) && to->boxed() && to->length == from->length && !(to->h.flags & cellflags::kFrozen)) [[likely]] {
+        std::copy_n(from->store, from->length, to->store);
+        to->packed = from->packed;
+        return self;
+    }
+    return sortedBack(vm, self, Vec<JSValue>(from->store, from->store + from->length), 0, 0);
+}
+NATIVE(scriptPut)
+{
+    UNUSED();
+    return sortPut(vm, args[0], args[1]);
+}
+SCRIPT_JIT_ABI std::uint64_t directPut(VM* vm, const JSValue* thisAndArgs, std::uint32_t) noexcept
+{
+    try {
+        return sortPut(*vm, thisAndArgs[1], thisAndArgs[2]).bits;
+    } catch (...) {
+        return 0;
+    }
+}
+
+/// `sort` as `arraySortLoop` does it, for `this` in `args[0]` and the comparison after it.
+NATIVE(scriptSortSlow)
+{
+    UNUSED();
+    return arraySortLoop(vm, args[0], args + 1, argc - 1, nullptr);
+}
+
 /// The methods that call back for each element, in JavaScript, for an array that is worth it (`takesScript`):
 /// compiled code runs the loop and the call of the callback, with no native frame between them (the native loop
 /// pays about 355 instructions for each element). A program never sees these functions: the native methods are what
@@ -1438,7 +1517,7 @@ NATIVE(scriptReduceSlow)
 const struct
 {
     const char* name;
-    std::uint8_t helpers;  ///< a bit for each of own, filled, cut, slow, slowReduce, hole, zeros that the text names
+    std::uint16_t helpers;  ///< a bit for each of own, filled, cut, slow, slowReduce, hole, zeros, taken, put, slowSort that the text names
     std::string_view text;
 } kArrayCallbacks[] = {
     {"forEach", 9, R"JS(function (callback, thisArg = void 0) {
@@ -1572,6 +1651,40 @@ const struct
         out[k] = callback(items[k], k);
     return out;
 })JS"},
+    // (`mergeSort` for one run, comparison for comparison: what the first calls sort in C++ and the later ones here is
+    // the same for a comparison that contradicts itself too. In a copy: what it does to the array is lost.)
+    {"sort", 896, R"JS(function (compare) {
+    let a;
+    if (typeof compare !== 'function' || (a = taken(this)) === void 0)
+        return slowSort(this, compare);
+    const len = a.length;
+    let end = 1;
+    if (+compare(a[1], a[0]) < 0) {
+        while (++end < len && +compare(a[end], a[end - 1]) < 0);
+        for (let i = 0, k = end - 1; i < k; i++, k--) {
+            const v = a[i];
+            a[i] = a[k];
+            a[k] = v;
+        }
+    } else {
+        while (++end < len && !(+compare(a[end], a[end - 1]) < 0));
+    }
+    for (; end < len; end++) {
+        const v = a[end];
+        let low = 0, high = end;
+        while (low < high) {
+            const half = low + high >> 1;
+            if (+compare(v, a[half]) < 0)
+                high = half;
+            else
+                low = half + 1;
+        }
+        for (let k = end; k > low; k--)
+            a[k] = a[k - 1];
+        a[low] = v;
+    }
+    return put(this, a);
+})JS"},
 };
 
 /// Method `index` of `kArrayCallbacks` as a function the VM keeps. All are made at the first use of one, as stubs:
@@ -1579,26 +1692,32 @@ const struct
 JSValue scriptCallback(VM& vm, std::size_t index)
 {
     if (vm.scriptCallbacks[index].isUndefined()) {
-        static constexpr const char16_t* kNames[7] = {u"own", u"filled", u"cut", u"slow", u"slowReduce", u"hole", u"zeros"};
-        const FastNative natives[7] = {scriptOwnElements, scriptFilledLike, scriptCutTo, scriptIterateSlow, scriptReduceSlow, scriptHole, scriptZeros};
-        Box* boxes[7];
-        for (int i = 0; i < 7; ++i)
+        static constexpr const char16_t* kNames[] = {u"own",  u"filled", u"cut",   u"slow", u"slowReduce",
+                                                      u"hole", u"zeros",  u"taken", u"put",  u"slowSort"};
+        constexpr int kHelpers = int(std::size(kNames));
+        const FastNative natives[kHelpers] = {scriptOwnElements, scriptFilledLike, scriptCutTo, scriptIterateSlow, scriptReduceSlow,
+                                              scriptHole,        scriptZeros,      scriptTaken, scriptPut,         scriptSortSlow};
+        const DirectNative directs[kHelpers] = {directOwnElements, directFilledLike, nullptr,     nullptr,   nullptr,
+                                                nullptr,           nullptr,          directTaken, directPut, nullptr};
+        Box* boxes[kHelpers];
+        for (int i = 0; i < kHelpers; ++i)
         {
             JSFunction* const f = vm.newNativeFunction(vm.protos.function, natives[i], nullptr, nullptr, 0);
-            f->rare()->direct = i == 0 ? directOwnElements : i == 1 ? directFilledLike : nullptr;
+            f->rare()->direct = directs[i];
             boxes[i] = vm.newBox(toJSValue(f));
         }
         const auto file = std::make_shared<const String>(u"<array>");
         for (std::size_t m = 0; m < std::size(kArrayCallbacks); ++m) {
             std::vector<std::u16string> names;
-            Box* given[7];
+            Box* given[kHelpers];
             std::uint32_t n = 0;
-            for (int i = 0; i < 7; ++i)
+            for (int i = 0; i < kHelpers; ++i)
                 if (kArrayCallbacks[m].helpers & (1 << i)) {
                     names.emplace_back(kNames[i]);
                     given[n++] = boxes[i];
                 }
-            CodeBlock* code = lazyBuiltin(vm, kArrayCallbacks[m].text, file, kArrayCallbacks[m].name, 1, m == 10 ? 1 : m == 11 ? 3 : 2, names);
+            const std::uint16_t params = m == 10 || m == 12 ? 1 : m == 11 ? 3 : 2;
+            CodeBlock* code = lazyBuiltin(vm, kArrayCallbacks[m].text, file, kArrayCallbacks[m].name, 1, params, names);
             vm.scriptCallbacks[m] = toJSValue(vm.newFunction(vm.protos.function, code, given, n));
             vm.releaseCode(code);  // the function has its own count
         }
@@ -1674,6 +1793,14 @@ NATIVE(arrayReduce)
 }
 
 }  // namespace
+
+NATIVE(arraySort)
+{
+    if (argc && isFunction(args[0]) && scriptLoopMode() && sortsShort(self) && !numericComparator(args[0]) &&
+        worthScript(vm, 8 * static_cast<JSArray*>(asObject(self))->length))
+        return vm.call(scriptCallback(vm, 12), self, args, 1);
+    return arraySortLoop(vm, self, args, argc, data);
+}
 
 void installArrayCallbacks(VM& vm)
 {
@@ -1759,6 +1886,8 @@ JSFunction* arrayScriptLoop(VM& vm, JSValue method, unsigned argc)
         index = std::size_t(reinterpret_cast<std::intptr_t>(r->nativeData));
     else if (r->native == bi::arrayReduce && !r->nativeData && (argc == 1 || argc == 2))
         index = argc == 2 ? 9 : 10;
+    else if (r->native == bi::arraySort && argc == 1)
+        index = 12;
     return index < std::size(bi::kArrayCallbacks) ? static_cast<JSFunction*>(asObject(bi::scriptCallback(vm, index))) : nullptr;
 }
 

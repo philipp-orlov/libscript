@@ -498,6 +498,12 @@ inline bool protoElements(VM& vm, JSValue self)
 JSValue arraySortGeneric(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc);
 /// Sort a dense array in place with `compare` (or by default); an owned value, or the exception sentinel.
 JSValue sortDenseArray(VM& vm, JSValue array, JSValue compare);
+/// The end of `Array.prototype.sort`: `items`, then as many undefineds and holes, are the elements of the array `self` (the
+/// comparison may have changed it); an owned value, or the exception sentinel.
+JSValue sortedBack(VM& vm, JSValue self, const Vec<JSValue>& items, std::uint32_t undefinedCount, std::uint32_t holes);
+/// `Array.prototype.sort`, and as it is when it is not left to JavaScript.
+JSValue arraySort(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc, void* data);
+JSValue arraySortLoop(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc, void* data);
 /// `JSON.parse` of text in bytes (UTF-8, or Latin-1), with no string made of the text; owned, or the exception sentinel.
 JSValue parseJsonBytes(VM& vm, const std::uint8_t* bytes, std::size_t size, bool utf8);
 /// Whether `fn` is the engine's own `JSON.parse`.

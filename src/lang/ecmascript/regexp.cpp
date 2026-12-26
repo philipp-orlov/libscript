@@ -40,7 +40,8 @@ void normalize(Ranges& r)
 {
     if (r.size() < 2)
         return;
-    std::sort(r.begin(), r.end());
+    if (!std::is_sorted(r.begin(), r.end()))
+        std::sort(r.begin(), r.end());
     std::size_t out = 0;
     for (std::size_t i = 1; i < r.size(); ++i) {
         if (r[i].first <= r[out].second || r[i].first == r[out].second + 1)
@@ -231,7 +232,7 @@ struct BadPattern
 class PatternParser
 {
 public:
-    /// `onlyChecks`: the tree is not used, and its sets are left without the other case.
+    /// `onlyChecks`: the tree is not used, and its sets are left as they come.
     PatternParser(std::u16string_view source, unsigned flags, std::vector<NamedGroup>& names, bool onlyChecks = false)
         : s_(source), flags_(flags), names_(names), unicode_(flags & (kUnicode | kUnicodeSets)), sets_(flags & kUnicodeSets),
           onlyChecks_(onlyChecks && !sets_)
@@ -974,7 +975,9 @@ private:
 
     void finishSet(Node& n)
     {
-        if ((flags_ & kIgnoreCase) && !onlyChecks_)
+        if (onlyChecks_)
+            return;
+        if (flags_ & kIgnoreCase)
             closeOverCase(n.set, foldMode());
         normalize(n.set);
     }
@@ -1014,10 +1017,12 @@ private:
                 addMember(set, a, aSet);
             }
         }
-        if ((flags_ & kIgnoreCase) && !onlyChecks_)
+        Node* n = node(Kind::Set);
+        if (onlyChecks_)
+            return n;
+        if (flags_ & kIgnoreCase)
             closeOverCase(set, foldMode());
         normalize(set);
-        Node* n = node(Kind::Set);
         n->set = negated ? complementOf(set, topCode()) : std::move(set);
         return n;
     }

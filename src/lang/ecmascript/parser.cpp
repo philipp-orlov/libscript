@@ -2437,7 +2437,7 @@ NodePtr Parser::assignment()
         }
         return n;
     }
-    if (known_ && (at(Tok::LParen) || identifierLike(cur_.type)))
+    if (known_ && (at(Tok::LParen) || at(Tok::Async) || (identifierLike(cur_.type) && lexer_.mayStart('='))))
         if (const FunctionSummary* known = knownInner(true))
             return stepOver(*known, NK::ArrowExpr);
     const BeforeFunction before = beforeFunction();

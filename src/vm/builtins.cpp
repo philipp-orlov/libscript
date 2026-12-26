@@ -973,6 +973,8 @@ JSValue defineOrdinaryImpl(VM& vm, JSObject* o, Key key, const PropDesc& desc, b
             throw;
         }
         replaceValue(JSValue::cell(reinterpret_cast<CellPtr>(gs)), std::uint8_t(attrs | attr::kAccessor));
+        if (o->isProto())
+            vm.invalidateChain(o);  // (what the getter answers may be known without it: `megaLearnRead`)
         return JSValue::undefined();
     }
     if (desc.isData() || !curAccessor) {

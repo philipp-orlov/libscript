@@ -149,6 +149,8 @@ struct ContextImpl
     /// The traced cells that had such a holder at some time since the last collection. A collection starts from those of them
     /// that still have one.
     GcList held;
+    std::size_t heldRoom_ = 512;  ///< how many cells `held` takes before those without a count leave it
+    void dropHeld() noexcept;
     /// The traced cells of the core that own something outside `traced`: symbols, and strings with a large buffer.
     GcList owners;
     std::uint32_t noCollect = 0;  ///< above zero: nothing may be collected now
@@ -156,8 +158,13 @@ struct ContextImpl
     struct NoCollectScope
     {
         ContextImpl& ctx;
-        explicit NoCollectScope(ContextImpl& c) noexcept : ctx(c) { ++ctx.noCollect; }
-        ~NoCollectScope() { --ctx.noCollect; }
+        const std::uint64_t lookAt;  ///< a look at the time meanwhile could not collect: the next allocation looks again
+        explicit NoCollectScope(ContextImpl& c) noexcept : ctx(c), lookAt(c.timeCheckAt_) { ++ctx.noCollect; }
+        ~NoCollectScope()
+        {
+            --ctx.noCollect;
+            ctx.timeCheckAt_ = lookAt;
+        }
         NoCollectScope(const NoCollectScope&) = delete;
         NoCollectScope& operator=(const NoCollectScope&) = delete;
     };

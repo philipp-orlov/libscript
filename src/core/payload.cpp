@@ -18,8 +18,9 @@ mem::SizeClassPool& payloadPool()
         // Four classes for each doubling from 256 bytes, and 16, 32, 48, 64, 128 and 192 below: a name of 10 characters
         // takes 32 bytes and a vector of 4 pointers 48, not 256. (The tree of a source of 9 MB held 55 MB of such names.)
         options.classes = mem::ClassTable::quarterSteps(16, std::size_t{1} << 30);
-        options.smallLimit = std::size_t{16} << 10;
-        options.slabBytes = std::size_t{256} << 10;
+        // A string built by appending passes through sizes up to this, and a mapping for each is a system call and fresh pages.
+        options.smallLimit = std::size_t{128} << 10;
+        options.slabBytes = std::size_t{2} << 20;
         options.maxSlabsPerClass = std::size_t{1} << 16;
         options.maxLargeBlocks = std::size_t{1} << 16;
         options.threadCacheBlocks = 32;
@@ -277,6 +278,12 @@ void flushThisThread() noexcept
 void* takeLarge(std::size_t bytes)
 {
     return mem::PoolAllocator<char, &payloadPool>().allocate(bytes);
+}
+
+std::size_t blockBytes(std::size_t bytes) noexcept
+{
+    const mem::ClassTable& classes = payloadPool().classes();
+    return bytes <= classes.maxBytes() ? classes.bytesOf(classes.classOf(bytes)) : bytes;
 }
 
 void giveLarge(void* p, std::size_t bytes) noexcept

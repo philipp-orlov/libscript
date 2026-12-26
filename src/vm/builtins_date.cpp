@@ -432,6 +432,8 @@ JSObject* cloneDate(VM& vm, JSObject* from)
 JSObject* newNativeThis(VM& vm, JSFunction* f, Shape* root)
 {
     const Rare* r = f->rare();
+    if (r && r->native == tableCtorNative())
+        return newTableObject(vm, f, root);
     if (!r || r->native != bi::dateCtor)
         return vm.newObject(root, 3);
     return bi::newDateCell(vm, root);

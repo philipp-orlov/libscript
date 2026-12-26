@@ -115,6 +115,8 @@ void* take(std::size_t bytes);
 void give(void* p, std::size_t bytes) noexcept;
 /// Past the cache: straight to `payloadPool`, or the OS beyond its classes.
 void* takeLarge(std::size_t bytes);
+/// The size of the block that a buffer of `bytes` has.
+std::size_t blockBytes(std::size_t bytes) noexcept;
 /// Hand what this thread's cache holds back to `payloadPool`, as a trim does.
 void flushThisThread() noexcept;
 void giveLarge(void* p, std::size_t bytes) noexcept;

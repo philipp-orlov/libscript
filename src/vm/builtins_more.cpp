@@ -788,7 +788,7 @@ NATIVE(reflectOp)
     switch (mode) {
         case 0:
             // (A data property the caches may know: whoever the receiver is.)
-            if (megaGet(vm, o, k, &result)) {
+            if (!megaByGetter(vm, o, k) && megaGet(vm, o, k, &result)) {
                 retain(result);
                 break;
             }
@@ -866,6 +866,8 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmReflect(VM* vm, std::uint64_t ta
             if (!megaGet(*vm, o, k.asCell(), &found))
                 return 0;
         }
+        if (!how && megaByGetter(*vm, o, k.asCell()))  // (the getter answers for the receiver)
+            return 0;
         return how ? JSValue::boolean(vm->megaRead[VM::megaSlot(o->h.shape, k.asCell())].index != VM::kMegaAbsent).bits : found.bits;
     } catch (...) {
         return 0;

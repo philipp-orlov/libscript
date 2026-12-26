@@ -159,7 +159,7 @@ struct StringCell : GCObject
     enum Bits : std::uint8_t
     {
         kInSource = 1,   ///< a name some compiled program spells out; there are only as many of those as the source has
-        kRope = 2,       ///< two halves follow the cell, not yet joined
+        kRope = 2,       ///< its parts (two halves, or more in a traced heap) follow the cell, not yet joined
         kFlattened = 4,  ///< a rope whose characters are in a buffer of its own
         kSlice = 8,      ///< part of another string, whose characters it points into and which it holds a count of
         /// A buffer that only slices show (a string appended to piece by piece): its `length` is how much of its room is
@@ -197,6 +197,18 @@ struct StringCell : GCObject
         halves()[0] = head;
         halves()[1] = tail;
     }
+    /// A rope of `count` strings (`length` units in all) in a traced heap. `site`: the place in a program that made it, which
+    /// hears of the first look at its characters (`vm::VM::noteSite`).
+    StringCell(StringCell* const* parts, std::uint32_t count, std::uint32_t units, std::uint32_t site) : bits(kRope), length(units)
+    {
+        kind = CellKind::String;
+        for (std::uint32_t i = 0; i < count; ++i)
+            halves()[i] = parts[i];
+        std::memcpy(static_cast<void*>(halves() + count), &site, sizeof site);
+    }
+    static constexpr std::size_t ropeBytes(std::uint32_t count) noexcept { return count * sizeof(void*) + sizeof(std::uint32_t); }
+    /// How many parts a rope has.
+    std::uint32_t parts() const noexcept { return std::uint32_t((cellBytes - sizeof(*this)) / sizeof(void*)); }
     /// `count` characters of `whole`, a string that is not a slice, from `chars` within it. The count of `whole` is the
     /// caller's work, as a rope's.
     StringCell(StringCell* whole, const Char* chars, std::uint32_t count) : bits(kSlice), length(count)
@@ -263,8 +275,8 @@ struct StringCell : GCObject
     void trace(F&& visit, G&& text) noexcept
     {
         if (bits & kRope) {
-            visit(halves()[0]);
-            visit(halves()[1]);
+            for (std::uint32_t i = 0, n = parts(); i < n; ++i)
+                visit(halves()[i]);
         } else if (bits & kSlice) {
             visit(halves()[1]);
         } else if (bits & (kFlattened | kLatin1)) {

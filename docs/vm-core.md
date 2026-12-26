@@ -825,7 +825,16 @@ stay cached. A program that makes more than 512 new shapes in this way gets dict
 objects do.
 
 A site that sees more shapes than that is marked megamorphic (`InlineCache::flags`) and reads through one table for the VM
-(2,048 entries, `VM::kMegaBits`), keyed by shape and name. Only marked sites use the table.
+(4,096 entries, `VM::kMegaBits`), keyed by shape and name. An entry says where the value is: a slot of the object, a slot of
+an object it inherits from, or nowhere. It also answers for an inherited getter that returns one field or one constant
+(`plainGetter`): `MegaEntry::getter` marks it, because the answer is not the same for another receiver
+(`Reflect.get(o, k, receiver)`, `megaByGetter`). An entry with a validity cell holds while the cell is valid. A new getter
+on a prototype ends the validity of its chain.
+In optimized code, a read (`LdPoly`) or a store (`StPoly`) of more shapes than its cases goes on in the tables. A marked site
+goes to the table at once (`kFMega`). `o[k]` under names uses the same nodes, with the key from a register.
+Stores one after another that give an object new names are one step (`megaPutRun`).
+`LdPoly` never answers for elements or the length of an array, because it does not say that it reads them. Sites that see
+arrays and other objects under names call `graphReadKeyed`, which the optimizer does not move.
 A store site is marked in the same way and stores through a table of its own (`VM::megaStores`): a write to an own slot, or
 an add with the shape after it and the validity cell of the chain. Compiled code calls one routine for it (`storeStub`),
 which leaves the last count of an old value to the runtime. A constructor that many classes extend is such a site.
@@ -848,6 +857,8 @@ A literal `InitProp` (`{a: 1, b: 2}`) in baseline code whose cache was empty at 
   slow path, which widens it. No engine operation makes such a string, so a program that uses none sees no change.
 - `String.prototype.repeat` writes the result once into its own cell (the text, then what is written so far again).
 - `String(i)` of an integer in [0, 65536) gives the existing atom of that index, when one exists.
+- A sum of strings in one expression (`concatAll`) of 33 to 255 units is a rope that has all its parts (`StringCell::parts`).
+  The first look at the characters of such a rope tells the place that made it (`VM::noteSite`), which copies from then on.
 - `s += t` on a local that only strings reach appends in place (`Append`, `Unshare`; "Registers of frames", rule 5).
 - `s += a + b + c` with a string among the pieces is one instruction (`AppendAll`): it writes the pieces at the end of
   `s`, and makes no string of them first. A chain of `+` keeps its numbers as numbers until the text is written

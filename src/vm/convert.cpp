@@ -88,6 +88,13 @@ Key toPropertyKey(VM& vm, JSValue v)
         s = vm.atoms.null_;
     } else if (v.isUndefined()) {
         s = vm.atoms.undefined_;
+    } else if (isBigInt(v)) {
+        const JSValue text = toStringValue(vm, v);
+        if (text.isException())
+            return nullptr;
+        s = toPropertyKey(vm, text);
+        release(text);
+        return s;
     } else {
         vm.throwError(ErrorCode::TypeError, "Cannot convert an object to a property key without converting it first");
         return nullptr;
@@ -356,7 +363,7 @@ struct Pieces
 
 }  // namespace
 
-JSValue concatAll(VM& vm, const JSValue* v, std::uint32_t n)
+JSValue concatAll(VM& vm, const JSValue* v, std::uint32_t n, CodeBlock* code, std::uint32_t index)
 {
     // Up to `kFlat` units in one new string; more, and the pieces are joined in pairs as `+` joins them.
     Pieces pieces;
@@ -371,6 +378,15 @@ JSValue concatAll(VM& vm, const JSValue* v, std::uint32_t n)
                 retain(v[only]);
                 return v[only];
             }
+        }
+        // (Where the cell with its parts is half of the one with the text.)
+        if (code && !pieces.anyNumber && pieces.total > ContextImpl::kInternedLength && pieces.total >= 8 * n &&
+            !(index < code->elemProf.size() && code->elemProf[index] & elemprof::kRead)) {
+            StringCell* parts[Pieces::kMost];
+            for (std::uint32_t i = 0; i < n; ++i)
+                parts[i] = asString(v[i]);
+            return JSValue::cell(vm.ctx.newCellSized<StringCell>(StringCell::ropeBytes(n), parts, n, std::uint32_t(pieces.total),
+                                                                 vm.arraySiteOf(code, index)));
         }
         pieces.reach(v);
         StringCell* cell = vm.ctx.newStringUnset(pieces.total);

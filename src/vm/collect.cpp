@@ -189,6 +189,8 @@ struct VM::Tracer
 
         void state(JSObject* o, NativeState* s)
         {
+            if (o->cls() >= ObjClass::Map && o->cls() <= ObjClass::WeakSet)
+                tableStorage(s, [](void* m, const void* at, std::size_t bytes) { static_cast<Marker*>(m)->storage(at, bytes); }, this);
             if (s->ephemeron()) {
                 found.push_back(reinterpret_cast<detail::GCObject*>(o));
                 return;
@@ -203,6 +205,8 @@ struct VM::Tracer
         {
             SlotsHeader* const h = o->slotsHeader();
             Rare* const r = h->rare;
+            if (!h->pad)
+                storage(r, sizeof(Rare));
             pointer(r->fnName);
             value(r->boundTarget);
             value(r->boundThis);
@@ -252,6 +256,9 @@ struct VM::Tracer
                     }
                     if (o->h.cls >= std::uint8_t(ObjClass::IntArray))
                         break;  // (int32s, or doubles as they are)
+                    // The numbers at the front are not looked at again: neither by the next collection nor by a store over one.
+                    if (o->h.cls == std::uint8_t(ObjClass::Array))
+                        a->repack(a->packed);
                     const JSValue* const store = a->store;
                     for (std::uint32_t i = a->firstCell(), length = a->length; i < length; ++i)
                         value(store[i]);
@@ -457,18 +464,9 @@ struct VM::Tracer
     template <class M>
     void roots(M& m)
     {
-        std::size_t kept = 0;
-        for (detail::GCObject* c : ctx.held) {
-            if (detail::cellCount(c)) {
-                ctx.held[kept++] = c;
-                m.cell(c);
-            } else if (isVmCell(c)) {
-                headerOf(c)->gc = 0;
-            } else {
-                c->listed = 0;
-            }
-        }
-        ctx.held.resize(kept);
+        ctx.dropHeld();
+        for (detail::GCObject* c : ctx.held)
+            m.cell(c);
 
         // The VM itself: whatever it keeps in a field of its own. Not the views made lately, which it does not keep alive.
         std::fill(std::begin(vm.rootHits_), std::end(vm.rootHits_), RootHit{});

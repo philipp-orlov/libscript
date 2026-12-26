@@ -2486,7 +2486,7 @@ constexpr std::int32_t kSuperSlot = std::int32_t(offsetof(SuperCache, slot));
 constexpr std::int32_t kMegaShape = std::int32_t(offsetof(MegaEntry, shape)), kMegaIndex = std::int32_t(offsetof(MegaEntry, index)),
                        kMegaKey = std::int32_t(offsetof(MegaEntry, key)), kMegaHolder = std::int32_t(offsetof(MegaEntry, holder)),
                        kMegaValid = std::int32_t(offsetof(MegaEntry, validity)),
-                       kMegaNoKey = std::int32_t(offsetof(MegaEntry, absent));
+                       kMegaNoKey = std::int32_t(offsetof(MegaEntry, absent)), kMegaVal = std::int32_t(offsetof(MegaEntry, value));
 constexpr std::int32_t kIcShape = std::int32_t(offsetof(InlineCache, shape));
 constexpr std::int32_t kIcIndex = std::int32_t(offsetof(InlineCache, index));
 constexpr std::int32_t kIcNext = std::int32_t(offsetof(InlineCache, next));
@@ -3428,19 +3428,19 @@ private:
     }
     /// An empty array of `Array.prototype`, its elements in place, made as `VM::newArray` does; else `slow`. The array,
     /// owned, in rax; clobbers rcx, rdx, rsi. False when it cannot be done here at all. `cls`: its kind, and `site`:
-    /// the place that makes it (`JSArray::site`).
-    bool allocArray(Label& slow, ObjClass cls = ObjClass::Array, std::uint32_t site = 0)
+    /// the place that makes it (`JSArray::site`). `places`: for how many elements, `kSmall` to `kMostSmall`.
+    bool allocArray(Label& slow, ObjClass cls = ObjClass::Array, std::uint32_t site = 0, std::uint32_t places = JSArray::kSmall)
     {
         CellHeader h{};
         h.shape = vm_.rootShapeFor(cls == ObjClass::Arguments ? vm_.protos.arguments : vm_.protos.array, 0)->id;
         h.cls = std::uint8_t(cls);
         h.kind = std::uint8_t(0x80 | std::uint8_t(Kind::Object));
-        allocCellHere(sizeof(JSArray), h, slow, false);
+        allocCellHere(JSArray::bytesFor(places), h, slow, false);
         static_assert(offsetof(JSArray, capacity) == offsetof(JSArray, length) + 4, "length and capacity in one store");
         a_.mov(mem(RAX, kObjSlots), 0);
         a_.lea(RDX, mem(RAX, std::int32_t(offsetof(JSArray, small))));
         a_.mov(mem(RAX, kArrayElems), RDX);
-        a_.movImm(RDX, std::uint64_t(JSArray::kSmall) << 32);
+        a_.movImm(RDX, std::uint64_t(places) << 32);
         a_.mov(mem(RAX, kArrayLength), RDX);
         static_assert(offsetof(JSArray, site) == offsetof(JSArray, packed) + 4, "packed and site in one store");
         a_.movImm(RDX, std::uint64_t(site) << 32);
@@ -7088,7 +7088,7 @@ void Baseline::emit(std::uint32_t i)
             break;
         }
         // A literal of a few elements: the array made here, its elements in place.
-        if (in.b > JSArray::kSmall) {
+        if (in.b > (in.c ? JSArray::kSmall : JSArray::kMostSmall)) {
             helperOp(i, &helperThunk<jitNewArray>);
             break;
         }
@@ -7114,7 +7114,7 @@ void Baseline::emit(std::uint32_t i)
             a_.mov8(mem(RAX, kHdrCls), RCX);
             a_.bind(made);
         } else {
-            allocArray(sl);
+            allocArray(sl, ObjClass::Array, 0, std::max<std::uint32_t>(in.b, JSArray::kSmall));
         }
         write(in.a, RAX);
         break;
@@ -8622,13 +8622,16 @@ void Baseline::megaFind(const std::uint32_t* mix, Label& bad)
     a_.jcc(CNE, bad);
     a_.cmp(RCX, mem(RDX, kMegaKey));
     a_.jcc(CNE, bad);
-    Label own;
+    Label own, same;
+    a_.mov(RSI, mem(RDX, kMegaValid));  // (none for what the shape alone says)
+    a_.test(RSI, RSI);
+    a_.jcc(CE, same);
+    a_.cmpI32(mem(RSI, kValidityValid), 0);
+    a_.jcc(CE, bad);
+    a_.bind(same);
     a_.mov(RDI, mem(RDX, kMegaHolder));
     a_.test(RDI, RDI);
     a_.jcc(CE, own);
-    a_.mov(RSI, mem(RDX, kMegaValid));
-    a_.cmpI32(mem(RSI, kValidityValid), 0);
-    a_.jcc(CE, bad);
     a_.mov(RSI, mem(RDX, kMegaNoKey));
     a_.test(RSI, RSI);
     a_.jcc(CE, own);
@@ -8655,8 +8658,8 @@ void Baseline::megaLoad()
     a_.mov32(RSI, mem(RDX, kMegaIndex));
     a_.test(RDI, RDI);
     a_.jcc(CE, own);
-    a_.aluI32(7, RSI, std::int32_t(VM::kMegaAbsent));
-    a_.jcc(CE, absent);
+    a_.aluI32(7, RSI, std::int32_t(VM::kMegaValue));
+    a_.jcc(CAE, absent);
     a_.mov(RAX, RDI);
     a_.bind(own);
     a_.movzx8(RDI, mem(RAX, kHdrAux));
@@ -8670,7 +8673,7 @@ void Baseline::megaLoad()
     a_.mov(RAX, mem(RDX, RSI, 8));
     a_.jmp(have);
     a_.bind(absent);
-    a_.movImm(RAX, kUndefined);
+    a_.mov(RAX, mem(RDX, kMegaVal));
     a_.bind(have);
 }
 
@@ -8689,7 +8692,7 @@ const ReadStubs& readStubs()
     static ReadStubs result = [] {
         ReadStubs st;
         Asm a;
-        Label table, miss, out, own, held, slots, absent;
+        Label table, miss, out, own, held, slots, absent, same;
         a.mov32(RSI, mem(RCX, kIcShape));
         a.alu32(7, RSI, mem(RAX, 0));
         a.jcc(CNE, table);
@@ -8735,12 +8738,15 @@ const ReadStubs& readStubs()
         a.jcc(CNE, miss);
         a.cmp(RCX, mem(RDX, kMegaKey));
         a.jcc(CNE, miss);
+        a.mov(RSI, mem(RDX, kMegaValid));  // (none for what the shape alone says)
+        a.test(RSI, RSI);
+        a.jcc(CE, same);
+        a.cmpI32(mem(RSI, kValidityValid), 0);
+        a.jcc(CE, miss);
+        a.bind(same);
         a.mov(RDI, mem(RDX, kMegaHolder));
         a.test(RDI, RDI);
         a.jcc(CE, own);
-        a.mov(RSI, mem(RDX, kMegaValid));
-        a.cmpI32(mem(RSI, kValidityValid), 0);
-        a.jcc(CE, miss);
         a.mov(RSI, mem(RDX, kMegaNoKey));
         a.test(RSI, RSI);
         a.jcc(CE, held);
@@ -8749,8 +8755,8 @@ const ReadStubs& readStubs()
         // What the entry says the object has (`Baseline::megaLoad`).
         a.bind(held);
         a.mov32(RSI, mem(RDX, kMegaIndex));
-        a.aluI32(7, RSI, std::int32_t(VM::kMegaAbsent));
-        a.jcc(CE, absent);
+        a.aluI32(7, RSI, std::int32_t(VM::kMegaValue));
+        a.jcc(CAE, absent);
         a.mov(RAX, RDI);
         a.jmp(slots);
         a.bind(own);
@@ -8763,7 +8769,7 @@ const ReadStubs& readStubs()
         a.movImm(RDX, 1);
         a.ret();
         a.bind(absent);
-        a.movImm(RAX, kUndefined);
+        a.mov(RAX, mem(RDX, kMegaVal));
         a.movImm(RDX, 1);
         a.ret();
         a.bind(miss);

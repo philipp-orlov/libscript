@@ -88,6 +88,7 @@ const char* opName(Op op) noexcept;
 
 namespace elemprof {
 inline constexpr std::uint8_t kArray = 1;
+inline constexpr std::uint8_t kRead = 1;  ///< of a `StrCat`: the characters of a string it made were looked at
 inline constexpr std::uint8_t kFloat64 = 2;
 inline constexpr std::uint8_t kInt32 = 4;
 inline constexpr std::uint8_t kUint8 = 8;
@@ -175,12 +176,14 @@ struct Handler
 struct InlineCache
 {
     static constexpr std::uint8_t kMegaSite = 1;
+    static constexpr std::uint8_t kPrimitive = 8;
     std::uint32_t shape = 0;
     std::uint32_t index = 0;
     std::uint32_t next = 0;
     std::uint16_t pad = 0;     ///< index + 1 of the site's `PolyCache`, 0 for none
     std::uint8_t aux = 0;      ///< the inline slot count of the receiver it learned on, + 1 (0: not known)
-    std::uint8_t flags = 0;    ///< kMegaSite: reads or stores here go to the megamorphic table (they outgrow or escape this cache)
+    std::uint8_t flags = 0;    ///< kMegaSite: reads or stores here go to the megamorphic table (they outgrow or escape this cache);
+                               ///< kPrimitive: a read here was of a number or a truth value
     JSObject* holder = nullptr;
     ValidityCell* validity = nullptr;  ///< holds a count
 };

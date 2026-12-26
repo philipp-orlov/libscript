@@ -964,6 +964,8 @@ bool defineAccessor(VM& vm, JSObject* object, Key key, JSValue getter, JSValue s
     // Accessors have no `writable`.
     object->putOwn(vm, key, JSValue::cell(reinterpret_cast<CellPtr>(gs)),
                    std::uint8_t((attrs & ~attr::kWritable) | attr::kAccessor));
+    if (object->isProto())
+        vm.invalidateChain(object);  // (what the getter answers may be known without it: `megaLearnRead`)
     return true;
 }
 

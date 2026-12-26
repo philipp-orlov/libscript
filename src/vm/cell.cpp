@@ -34,9 +34,8 @@ void* VM::allocPayload(std::size_t bytes)
 {
     ctx.reserve(bytes);
     void* p = PoolAlloc<std::uint8_t>().allocate(bytes);
-    ctx.heapBytes += bytes;
+    ctx.charge(bytes);
     ownedBytes_ += bytes;
-    ctx.totalAllocated += bytes;
     return p;
 }
 
@@ -85,8 +84,7 @@ void VM::holdForeign(detail::GCObject* cell)
 void VM::chargeExternal(std::size_t bytes)
 {
     ctx.reserve(bytes);
-    ctx.heapBytes += bytes;
-    ctx.totalAllocated += bytes;
+    ctx.charge(bytes);
 }
 
 void VM::unchargeExternal(std::size_t bytes) noexcept { ctx.heapBytes -= bytes; }

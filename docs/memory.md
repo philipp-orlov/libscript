@@ -67,8 +67,10 @@ A collection runs in an allocation, when one of these is true:
 
 - The heap grew by `Options::gcThreshold` (16 MiB by default) since the last
   collection, and it doubled if it was larger than that. If collections take more
-  than a twentieth of the time, the growth is twice as much, until they take less
-  than an eightieth.
+  than a twentieth of the time, both are twice as much: 32 MiB, and three times
+  the heap. They go back when collections take less than an eightieth. A large
+  buffer that crosses the limit makes the next cell ask for the collection
+  (`TraceHeap::cutRuns`).
 - A second has passed since the last collection, and the last collection took
   less than a thirty-second part of that time. So a program that makes little
   still lets go of its garbage.

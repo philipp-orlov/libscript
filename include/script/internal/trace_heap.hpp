@@ -83,6 +83,9 @@ public:
     /// Another run for this size: the bytes of it. Never collects. Throws `std::bad_alloc`.
     std::size_t refill(Space space, std::size_t bytes);
 
+    /// The next cell of every size asks for `refill`, which goes on where the run was cut: the bytes of what was cut.
+    std::size_t cutRuns() noexcept;
+
     /// A buffer goes back before a collection finds it: the next of its size takes it. Its owner names it no more.
     void freeBuffer(void* p, std::size_t bytes) noexcept;
     /// A buffer given back by `freeBuffer`, or null.

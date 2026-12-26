@@ -612,6 +612,12 @@ void ContextImpl::charge(std::size_t bytes) noexcept
 {
     heapBytes += bytes;
     totalAllocated += bytes;
+    // A collection is asked for where a cell is made, and a few cells can own a lot: the next one asks.
+    if (traced && heapBytes >= nextGcBytes) {
+        const std::size_t cut = traced->cutRuns();
+        heapBytes -= cut;
+        tracedBytes_ -= cut;
+    }
 }
 
 void ContextImpl::recharge(GCObject* cell) noexcept
@@ -672,8 +678,8 @@ void ContextImpl::collectIfDue()
         throw Error(ErrorCode::OutOfMemory, "the context exceeded its memory limit");
 }
 
-/// A program that makes a lot and keeps little spends its time collecting a small heap again and again: twice the budget
-/// halves that. It goes back once collections are rare or cheap.
+/// A program that makes a lot and keeps little spends its time collecting a small heap again and again: twice the budget,
+/// and twice the growth of a large heap, halves that. It goes back once collections are rare or cheap.
 void ContextImpl::paceBudget(std::uint64_t took, std::uint64_t ran) noexcept
 {
     if (took * kDearShare > ran && budgetShare_ < kMaxBudgetShare)
@@ -690,7 +696,7 @@ void ContextImpl::armBudgets() noexcept
     if (traced)
         baseBytes *= options.cycles == Context::Options::Cycles::Manual ? kManualShare : budgetShare_;
     // What survived is walked each time, so a small heap waits for a fixed growth: twice a small number comes too soon.
-    nextGcBytes = std::max<std::uint64_t>(heapBytes + baseBytes, heapBytes * 2);
+    nextGcBytes = std::max<std::uint64_t>(heapBytes + baseBytes, heapBytes * (1 + (traced ? budgetShare_ : 1)));
     const std::uint64_t alive = liveObjects + liveStrings;
     nextGcCells = std::max<std::uint64_t>({kMinCellBudget, alive * 2, alive + gcCellRoom()});
     lowGcBytes = heapBytes * 2 >= kBurstBytes ? heapBytes / 8 : 0;

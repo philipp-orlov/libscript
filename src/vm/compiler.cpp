@@ -1215,11 +1215,11 @@ std::size_t skimProgramBytes() noexcept
     return ecmascript::FunctionTexts::kProgramBytes;
 }
 
-/// The table for the functions of a program. `again`: programs come again, and most of its functions are known.
-std::shared_ptr<ecmascript::ProgramFunctions> programFunctions(bool again = false)
+/// The table for the functions of a program.
+std::shared_ptr<ecmascript::ProgramFunctions> programFunctions()
 {
     auto functions = std::make_shared<ecmascript::ProgramFunctions>();
-    functions->least = again ? ecmascript::FunctionTexts::kKnownBytes : ecmascript::FunctionTexts::kFunctionBytes;
+    functions->least = ecmascript::FunctionTexts::kFunctionBytes;
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     if (const char* t = std::getenv("SCRIPT_VM_LAZY"); t && (*t == '1' || *t == '2'))
         functions->least = 0;
@@ -7776,10 +7776,10 @@ CodeBlock* compileProgram(VM& vm, const ecmascript::Node& program, std::string_v
     return compiler.program(program);
 }
 
-FunctionNotes::FunctionNotes(std::string_view source, const ecmascript::FunctionTexts* texts)
+FunctionNotes::FunctionNotes(std::string_view source)
 {
     if (source.size() >= skimProgramBytes())
-        functions_ = programFunctions(texts && texts->repeats());
+        functions_ = programFunctions();
 }
 
 void FunctionNotes::watch(ecmascript::Parser& parser)

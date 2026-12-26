@@ -41,7 +41,7 @@ void FunctionTexts::begin(std::size_t bytes)
 
 const FunctionText* FunctionTexts::find(std::string_view rest, bool isDeclaration)
 {
-    if (!count_ || rest.size() < kKnownBytes)
+    if (!count_ || rest.size() < kFunctionBytes)
         return nullptr;
     const auto it = functions_.find(hashOf(rest));
     if (it == functions_.end())
@@ -56,7 +56,7 @@ const FunctionText* FunctionTexts::find(std::string_view rest, bool isDeclaratio
 
 bool FunctionTexts::wanted(std::string_view text)
 {
-    if (!open_ || text.size() < kKnownBytes)
+    if (!open_ || text.size() < kFunctionBytes)
         return false;
     const std::uint64_t h = hashOf(text);
     const std::size_t word = (h >> 6) % kSeenWords;

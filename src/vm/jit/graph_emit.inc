@@ -50,7 +50,7 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
     CodeBlock* const code = table->code;
     const char* const sp = reinterpret_cast<const char*>(saved) + kGraphSave;
     if (x.undo)
-        saved[x.undoReg] = std::uint32_t(std::uint32_t(saved[x.undoReg]) - std::uint32_t(x.undoBy));
+        saved[x.undoReg] = JSValue::int32(std::int32_t(std::uint32_t(saved[x.undoReg]) - std::uint32_t(x.undoBy))).bits;  // (tagged: the state may have it as a value)
     auto valueOf = [&](const GraphSlot& s) noexcept {
         if (graph::Rep(s.rep) == graph::Rep::None)
             return JSValue::raw(s.bits);
@@ -295,6 +295,8 @@ struct GraphEmit
         } else if (k < 0 && k > -4096) {
             a.raw(0x31000000u | unsigned(-k) << 10 | unsigned(n) << 5 | kZ);
         } else {
+            if (n == kT3)
+                why = "a comparison of the register its constant goes to";
             a.rawImm(kT3, std::uint32_t(k));
             cmpW(n, kT3);
         }
@@ -304,6 +306,8 @@ struct GraphEmit
         if (k < 4096) {
             a.raw(0xF1000000u | unsigned(k) << 10 | unsigned(n) << 5 | kZ);
         } else {
+            if (n == kT3)
+                why = "a comparison of the register its constant goes to";
             a.rawImm(kT3, k);
             cmpX(n, kT3);
         }
@@ -1146,8 +1150,8 @@ struct GraphEmit
             return;
         case NOp::CkFn: checkFn(gpr(n.in[0], kT0), n.imm, out(v)); return;
         case NOp::CkPair:
-            ld(At::LdrX, kT3, gpr(n.in[0], kT0), std::int32_t(n.aux));
-            cmpXI(kT3, n.imm);
+            ld(At::LdrX, kT2, gpr(n.in[0], kT0), std::int32_t(n.aux));
+            cmpXI(kT2, n.imm);
             cond(NE, out(v));
             return;
         case NOp::IsTest: {

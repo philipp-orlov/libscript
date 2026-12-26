@@ -1259,7 +1259,9 @@ struct GraphLower
             const Id o = arg(0), s = arg(1);
             ckObj(o);
             ckType(s, ty::Str);
-            def(callC(ty::Bool, reinterpret_cast<std::uint64_t>(&scriptVmSsaRegexpTest), {kVm, 0, 1}, o, s));
+            const Id v = callC(ty::Bool, reinterpret_cast<std::uint64_t>(&scriptVmSsaRegexpTest), {kVm, 0, 1}, o, s);
+            at(v).cond = 1;
+            def(v);
             return true;
         }
         if (nat == stringCharNative()) {

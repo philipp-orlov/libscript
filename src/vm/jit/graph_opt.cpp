@@ -70,6 +70,7 @@ std::uint16_t writesOf(const Node& n) noexcept
     case NOp::PutElem: return mm::Elem | mm::Len | (n.aux ? mm::Shape : 0);
     case NOp::ArrCall: return mm::Elem | mm::Len;
     case NOp::StFrame: return mm::Frame;
+    case NOp::CallC: return n.cond ? mm::Slot : 0;  // (a regular expression's `lastIndex`)
     // (What a cold allocation runs is a scan at most: nothing the code has looked at changes.)
     case NOp::NewObj: case NOp::NewArr: case NOp::NewClos: case NOp::NewBox: return 0;
     case NOp::Generic: case NOp::CallJs: case NOp::BrGen: return mm::All | mm::Frame;

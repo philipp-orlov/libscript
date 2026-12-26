@@ -264,7 +264,56 @@ using GraphJobPtr = std::unique_ptr<GraphJob, EndGraphJob>;
 struct GraphStubs
 {
     void* store = nullptr;  ///< `x14[x15] = x16`. x17: 1 when it is done, else 0 and nothing is. Uses x1.
+    /// The entry of the key x15 in the table x14, an object, of the class in x16 (`TabFind`): x17 as `scriptVmTableEntry` says.
+    /// Uses x0-x3, x8 and x16.
+    void* find = nullptr;
 };
+
+/// What a key of a Map or a Set is, for the probe of its index (`KeyIndex::find`).
+enum class TabKey { Int, Object, Text };
+
+/// The probe itself, for the key in `key`, whose table's state is `off` bytes after `base`: x17 is the end of the entry at
+/// `have`, and 0 at `none`, which are behind it. An entry of another key, which is in x16, goes to `other`, if there is one; the
+/// search goes on at `next`. Uses x1-x3, x8 and x16.
+static void tableProbe(A64& a, TabKey kind, int base, std::int32_t off, int key, const TableLayout& l, Label& next, Label& none, Label& have, Label* other)
+{
+    using At = A64::At;
+    constexpr int kHash = 1, kMask = 2, kSlots = 3, kEntries = 8, kGot = 16, kAt = 17;
+    const auto rrr = [&a](std::uint32_t op, int d, int n, int m) { a.raw(op | unsigned(m) << 16 | unsigned(n) << 5 | unsigned(d)); };
+    a.rawMem(At::LdrX, kSlots, base, off + l.slots);
+    a.rawMem(At::LdrX, kMask, base, off + l.slots + 8);
+    a.rawZero(false, true, kSlots, none);  // (no index yet)
+    a.rawMem(At::LdrX, kEntries, base, off + l.entries);
+    // `KeyIndex::spread`
+    a.rawImm(kGot, base::kGoldenRatio64);
+    if (kind == TabKey::Int)
+        a.raw(0x93407C00u | unsigned(key) << 5 | kHash);  // sxtw
+    else if (kind == TabKey::Text)
+        a.rawMem(At::LdrX, kHash, key, kStrHash);
+    rrr(0x9B007C00u, kHash, kind == TabKey::Object ? key : kHash, kGot);
+    rrr(0xCA400000u | (kind == TabKey::Int ? 32u : 29u) << 10, kHash, kHash, kHash);  // eor x1, x1, x1, lsr #n
+    rrr(0xCB000000u, kMask, kMask, kSlots);
+    a.rawAdd(kMask, kMask, -4);
+    rrr(0x8A000800u, kHash, kMask, kHash);  // and x1, x2, x1, lsl #2
+    Label loop;
+    a.bind(loop);
+    a.raw(0xB8606800u | unsigned(kHash) << 16 | unsigned(kSlots) << 5 | unsigned(kAt));  // ldr w17, [x3, x1]
+    a.rawZero(false, false, kAt, none);
+    rrr(0x8B001400u, kAt, kEntries, kAt);  // add x17, x8, x17, lsl #5
+    a.rawMem(At::LdrX, kGot, kAt, l.key - 32);
+    rrr(0xEB000000u, 31, kGot, key);
+    a.rawCond(0, have);  // (the key of an entry that was deleted is undefined)
+    if (other)
+        a.rawBranch(*other);
+    a.bind(next);
+    a.rawAdd(kHash, kHash, 4);
+    rrr(0x8A000000u, kHash, kHash, kMask);
+    a.rawBranch(loop);
+    a.bind(none);
+    a.rawImm(kAt, 0);
+    a.bind(have);
+}
+
 
 const GraphStubs& graphStubs()
 {
@@ -357,12 +406,130 @@ const GraphStubs& graphStubs()
             a.rawImm(kOut, 0);
             leave();
         }
+        const std::int32_t stored = a.here();
+        a.align(16);
+        const std::int32_t find = a.here();
+        if (const TableLayout l = tableLayout(); l.ok) {
+            constexpr int kKeyOf = 16, EQ = 0, LO = 3, LT = 11, kTag = 23, kNotCell = 24;
+            Label unknown, inCell, state, object, text;
+            const auto tst = [&](int n, int m) { rrr(0xEA000000u, 31, n, m); };
+            const auto cmpWI = [&](int r, unsigned v) { a.raw(0x7100001Fu | v << 10 | unsigned(r) << 5); };
+            a.rawMem(At::LdrB, kOut, kObj, kHdrCls);
+            cmpW(kOut, 16);
+            a.rawCond(NE, unknown);
+            a.rawMem(At::LdrB, kOut, kObj, kHdrFlags);
+            a.rawImm(0, cellflags::kHasRare);
+            tst(kOut, 0);
+            a.rawCond(EQ, inCell);
+            a.rawMem(At::LdrX, kOut, kObj, kObjSlots);
+            a.rawMem(At::LdrX, kOut, kOut, -16);
+            a.rawMem(At::LdrX, 0, kOut, kRareExt);
+            a.rawZero(true, true, 0, state);
+            a.bind(inCell);
+            a.rawMem(At::LdrB, kOut, kObj, kHdrAux);
+            cmpWI(kOut, 3);
+            a.rawCond(NE, unknown);
+            a.rawAdd(0, kObj, std::int64_t(JSObject::bytesFor(3)));
+            a.bind(state);
+            {
+                // Two int32s are one key only as one value; a double may be the same number.
+                Label number, next, none, have, other;
+                tst(kKey, kTag);
+                a.rawCond(EQ, number);
+                rrr(0xEB000000u, 31, kKey, kTag);
+                a.rawCond(LO, unknown);
+                tableProbe(a, TabKey::Int, 0, 0, kKey, l, next, none, have, &other);
+                a.ret();
+                a.bind(other);
+                tst(kKeyOf, kTag);
+                a.rawCond(EQ, next);
+                rrr(0xEB000000u, 31, kKeyOf, kTag);
+                a.rawCond(HS, next);
+                a.rawBranch(unknown);
+                a.bind(number);
+            }
+            tst(kKey, kNotCell);
+            a.rawCond(NE, unknown);
+            a.rawMem(At::LdrSB, kOut, kKey, 7);
+            cmpWI(kOut, 0);
+            a.rawCond(LT, object);
+            a.rawMem(At::LdrB, kOut, kKey, kGcKind);
+            cmpWI(kOut, unsigned(detail::CellKind::String));
+            a.rawCond(NE, unknown);
+            a.rawMem(At::LdrX, kOut, kKey, kStrHash);
+            a.rawZero(false, true, kOut, unknown);
+            {
+                Label next, none, have, other, four, last, same;
+                tableProbe(a, TabKey::Text, 0, 0, kKey, l, next, none, have, &other);
+                a.ret();
+                a.bind(other);
+                tst(kKeyOf, kNotCell);
+                a.rawCond(NE, next);
+                a.rawMem(At::LdrSB, 0, kKeyOf, 7);
+                cmpWI(0, 0);
+                a.rawCond(LT, next);
+                a.rawMem(At::LdrB, 0, kKeyOf, kGcKind);
+                cmpWI(0, unsigned(detail::CellKind::String));
+                a.rawCond(NE, next);
+                a.rawMem(At::LdrX, 0, kKeyOf, kStrHash);
+                a.rawMem(At::LdrX, 17, kKey, kStrHash);
+                rrr(0xEB000000u, 31, 0, 17);
+                a.rawCond(NE, next);
+                // Of one hash: of one text, as good as always. The entry again, in x1.
+                a.raw(0xB8606800u | 1u << 16 | 3u << 5 | 1u);  // ldr w1, [x3, x1]
+                rrr(0x8B001400u, 1, 8, 1);
+                a.rawMem(At::LdrW, 0, kKeyOf, kStrLength);
+                a.rawMem(At::LdrW, 2, kKey, kStrLength);
+                cmpW(0, 2);
+                a.rawCond(NE, unknown);
+                a.rawMem(At::LdrB, 2, kKeyOf, kStrBits);
+                a.rawMem(At::LdrB, 3, kKey, kStrBits);
+                rrr(0x2A000000u, 2, 2, 3);
+                a.rawImm(3, StringCell::kOutOfLine);
+                tst(2, 3);
+                a.rawCond(NE, unknown);
+                a.rawAdd(kKeyOf, kKeyOf, kStrChars);
+                a.rawAdd(3, kKey, kStrChars);
+                a.bind(four);
+                a.raw(0x71001000u);  // subs w0, w0, #4
+                a.rawCond(LO, last);
+                a.raw(0xF8408400u | unsigned(kKeyOf) << 5 | 2u);  // ldr x2, [x16], #8
+                a.raw(0xF8408400u | 3u << 5 | 8u);
+                rrr(0xEB000000u, 31, 2, 8);
+                a.rawCond(EQ, four);
+                a.rawBranch(unknown);
+                a.bind(last);
+                // (One to three more: a cell takes whole words.)
+                a.raw(0x31001000u);  // adds w0, w0, #4
+                a.rawCond(EQ, same);
+                a.rawMem(At::LdrX, 2, kKeyOf, 0);
+                a.rawMem(At::LdrX, 8, 3, 0);
+                rrr(0xCA000000u, 2, 2, 8);
+                a.raw(0x4B0013E0u);  // neg w0, w0, lsl #4
+                rrr(0x9AC02000u, 2, 2, 0);  // lsl x2, x2, x0
+                a.rawZero(true, true, 2, unknown);
+                a.bind(same);
+                a.rawAdd(kOut, 1, 0);
+                a.ret();
+            }
+            a.bind(object);
+            {
+                Label next, none, have;
+                tableProbe(a, TabKey::Object, 0, 0, kKey, l, next, none, have, nullptr);
+                a.ret();
+            }
+            a.bind(unknown);
+        }
+        a.rawImm(kOut, 1);
+        a.ret();
         const CodeSpan span = allocateCode(a.buf.size());
         if (!span)
             return st;
         commitCode(span, a.buf.data(), a.buf.size());
         st.store = span.rx;
-        perfMapStub(st.store, a.buf.size(), "megaStore");
+        st.find = span.rx + find;
+        perfMapStub(st.store, std::size_t(stored), "megaStore");
+        perfMapStub(st.find, a.buf.size() - std::size_t(find), "tableFind");
         return st;
     }();
     return result;
@@ -2084,6 +2251,7 @@ struct GraphEmit
         case NOp::LdArgc: ld(At::LdrW, outG(v), kFr, kFrameArgc); break;
         case NOp::ArrCall: arrCall(v); break;
         case NOp::TabFind: tabFind(v); break;
+        case NOp::TabVal: tabValue(v); break;
         case NOp::CallC: case NOp::PureC: callC(v); break;
         case NOp::FnUid: functionUid(v); break;
         case NOp::PxPart: proxyPartOf(v); break;
@@ -3909,31 +4077,92 @@ struct GraphEmit
         a.rawImm(x, 0);
         a.bind(call);
     }
+    /// `TabFind`: where the entry of a key ends, 0 without one. An object and an int32 are looked for here, in a table in its cell.
     void tabFind(Id v)
     {
         using namespace graph;
         const Node& n = nd(v);
-        const int o = gpr(n.in[0], kT0), key = gpr(n.in[1], kT1), d = outG(v);
-        const bool has = n.aux & 1;
-        Label& bad = out(v);
-        Label& call = labels.emplace_back();
-        Label& done = labels.emplace_back();
-        movX(0, o);
-        movX(1, key);
-        B.tableProbe(has, ObjClass(n.aux >> 1), call, done);
-        a.bind(call);
-        // (The object and the key where they were: no register of the probe's holds either.)
         const graph::List<int> r = kept(keptFor(v));
-        movX(0, o);
-        movX(1, key);
-        const std::int32_t room = save(r);
-        a.rawImm(2, n.aux);
-        cCall(reinterpret_cast<std::uint64_t>(&scriptVmSsaTableFind));
-        cAnswer(r, room);
-        a.rawZero(false, true, kT3, bad);
-        movX(8, kT3);
-        a.bind(done);
-        movX(d, 8);
+        const int o = gpr(n.in[0], kT0), key = gpr(n.in[1], kT1), d = outG(v);
+        Label& leave = out(v);
+        Label& shared = labels.emplace_back();
+        Label& end = labels.emplace_back();
+        const std::uint16_t t = nd(n.in[1]).type;
+        const TableLayout l = tableLayout();
+        const bool number = t == ty::Int;
+        const auto find = [this, cls = n.aux] {
+            a.rawImm(kT2, cls);
+            a.rawImm(kT3, reinterpret_cast<std::uint64_t>(graphStubs().find));
+            a.raw(0xAA1E03FBu);  // mov x27, x30
+            a.raw(0xD63F0000u | unsigned(kT3) << 5);  // blr
+            a.raw(0xAA1B03FEu);  // mov x30, x27
+        };
+        const bool here = l.ok && (number || t == ty::Obj);
+        if (here) {
+            // An object of the class, with its state after 3 slots and nothing on the side.
+            static_assert(kHdrAux == 4 && kHdrFlags == 5 && kHdrCls == 6);
+            Label none, have;
+            Label& next = labels.emplace_back();
+            Label& other = labels.emplace_back();
+            ld(At::LdrW, kT3, o, kHdrAux);
+            a.rawImm(kT2, 0xFF0000u | std::uint32_t(cellflags::kHasRare) << 8 | 0xFFu);
+            rrr(0x0A000000u, kT3, kT3, kT2);
+            a.rawImm(kT2, n.aux << 16 | 3u);
+            cmpW(kT3, kT2);
+            cond(NE, shared);
+            tableProbe(a, number ? TabKey::Int : TabKey::Object, o, std::int32_t(JSObject::bytesFor(3)), key, l, next, none, have, number ? &other : nullptr);
+            if (number)
+                later.push_back([this, &next, &other, &shared] {
+                    a.bind(other);
+                    rrr(0xEA000000u, kZ, kT2, kTag);
+                    cond(EQ, next);
+                    cmpX(kT2, kTag);
+                    cond(HS, next);
+                    a.rawBranch(shared);  // (a double may be the same number)
+                });
+        } else {
+            movX(kT0, o);
+            movX(kT1, key);
+            find();
+            a.raw(0xF100041Fu | unsigned(kT3) << 5);  // cmp x17, #1
+            cond(EQ, shared);
+        }
+        a.bind(end);
+        movX(d, kT3);
+        later.push_back([this, r, here, o, key, find, cls = n.aux, &leave, &shared, &end] {
+            a.bind(shared);
+            movX(kT0, o);
+            movX(kT1, key);
+            if (here) {
+                find();
+                a.raw(0xF100041Fu | unsigned(kT3) << 5);  // cmp x17, #1
+                cond(NE, end);
+            }
+            const std::int32_t room = save(r);
+            movX(0, kT0);
+            movX(1, kT1);
+            a.rawImm(2, cls);
+            cCall(reinterpret_cast<std::uint64_t>(&scriptVmTableEntry));
+            cAnswer(r, room);
+            a.raw(0xF100041Fu | unsigned(kT3) << 5);
+            cond(EQ, leave);
+            a.rawBranch(end);
+        });
+    }
+    /// `TabVal`: the value of the entry that ends there, undefined for 0.
+    void tabValue(Id v)
+    {
+        const int e = gpr(nd(v).in[0], kT3), d = outG(v);
+        Label& none = labels.emplace_back();
+        Label& end = labels.emplace_back();
+        a.rawZero(false, true, e, none);
+        ld(At::LdrX, d, e, tableLayout().value - 32);
+        a.bind(end);
+        later.push_back([this, d, &none, &end] {
+            a.bind(none);
+            a.rawImm(d, kUndefined);
+            a.rawBranch(end);
+        });
     }
     /// `remainderOf` of a dividend that has no sign: in place where the quotient is exact enough.
     void remainder(Id v)
@@ -5176,7 +5405,7 @@ void GraphEmit::look(VM& vm, GraphJob& job)
             case NOp::TypeOf: names = true; break;
             case NOp::CharStr: texts = true; break;
             case NOp::Join: case NOp::Append: case NOp::StrOrder: joins = true; break;
-            case NOp::LdPoly: case NOp::StPoly: tables = true; break;
+            case NOp::LdPoly: case NOp::StPoly: case NOp::TabFind: tables = true; break;
             case NOp::ArrCall: s.sites.push_back({n.bc, vm.holeRecAt(code, n.bc), 0, 0, 0}); break;
             case NOp::NewArr: s.sites.push_back({n.bc, nullptr, vm.arraySiteOf(code, n.bc), 0, 0}); break;
             case NOp::NewClos: {

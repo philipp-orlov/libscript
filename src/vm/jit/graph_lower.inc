@@ -2507,9 +2507,10 @@ struct GraphLower
                 const bool has = nat == tableHasNative();
                 const Id o = arg(0);
                 const Id tok = ckObj(o);
-                const Id v = make(NOp::TabFind, has ? std::uint16_t(ty::Bool) : std::uint16_t(ty::Any & ~(ty::Hole | ty::Uninit | ty::Box)), o, arg(1), tok);
-                at(v).aux = std::uint32_t(tableClassOf(f->rare()->nativeData)) << 1 | (has ? 1u : 0u);
-                def(v);
+                const Id e = make(NOp::TabFind, 0, o, arg(1), tok);
+                at(e).aux = std::uint32_t(tableClassOf(f->rare()->nativeData));
+                // (The value takes the key too: a weak table keeps an entry only while its key lives.)
+                def(has ? cmpBits(NE, e, 0) : make(NOp::TabVal, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), e, o, arg(1)));
                 return true;
             }
             if (nat == hasOwnPropertyNative() || nat == objectHasOwnNative()) {
@@ -2524,6 +2525,7 @@ struct GraphLower
                 const Id v = callC(nat == tableSetNative() ? ty::Obj : ty::Bool, reinterpret_cast<std::uint64_t>(&scriptVmTablePut),
                                    {kVm, 0, 1, pair ? 2 : kImm, kImm + (std::int64_t(tableClassOf(f->rare()->nativeData)) << 1 | (nat == tableDeleteNative()))},
                                    arg(0), arg(1), pair ? arg(2) : kNo);
+                at(v).cond = 3;
                 def(v);
                 return true;
             }

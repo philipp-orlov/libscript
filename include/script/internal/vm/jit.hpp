@@ -215,6 +215,8 @@ ObjClass tableClassOf(void* data) noexcept;
 /// true or false) where self is a Map or Set of class `clsAndHas >> 1`; the value is borrowed from the table. Nothing is
 /// made or let go of. The bits of `JSValue::exception()` when that cannot be answered so.
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaTableFind(std::uint64_t self, std::uint64_t key, std::uint64_t clsAndHas);
+/// Where the entry of `key` ends in the table `self`, an object: 0 for none, 1 where the native has to look (`scriptVmSsaTableFind`).
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmTableEntry(std::uint64_t self, std::uint64_t key, std::uint64_t cls) noexcept;
 /// The same for `self.set(key, value)` or `self.add(key)` (what it returns: self), and with bit 0 of `clsAndDelete` for
 /// `self.delete(key)`. No script runs and no cell is made; a key or a table for which one would be is not answered.
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaTablePut(std::uint64_t self, std::uint64_t key, std::uint64_t value,

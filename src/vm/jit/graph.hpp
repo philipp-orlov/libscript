@@ -521,7 +521,8 @@ enum : std::uint16_t {
     X(StLit, None, nf::Effect)                                    \
     X(PutElem, None, nf::Effect | nf::Cold)                       \
     X(ArrCall, Tag, nf::Effect | nf::Cold)                        \
-    X(TabFind, Tag, nf::Effect | nf::Guard | nf::CCall)           \
+    X(TabFind, Ptr, nf::Load | nf::Guard | nf::CCall)             \
+    X(TabVal, Tag, nf::Load)                                      \
     X(PxPart, Tag, nf::Load | nf::CCall)                          \
     X(PxOpen, None, nf::Load | nf::Guard | nf::CCall)             \
     X(IsGen, I32, nf::Effect)                                     \

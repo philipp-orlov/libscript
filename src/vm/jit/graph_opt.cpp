@@ -1414,6 +1414,7 @@ struct Pass
         // The value at a block's start, made on demand; a check's fact is a `Proof` where the ways bring different ones.
         std::unordered_map<std::uint64_t, Id> at;
         std::vector<std::vector<Id>> newPhis(nb);
+        std::vector<std::pair<Id, std::vector<Id>>> newProofs;  // with what comes in, as a phi's list
         std::vector<std::uint32_t> badPlace(np, 0);
         std::function<Id(std::uint32_t, std::uint32_t)> atStart, atEnd;
         atEnd = [&](std::uint32_t b, std::uint32_t p) {
@@ -1457,6 +1458,7 @@ struct Pass
             (void)type;
             if (n.op == NOp::Proof) {
                 n.imm = first == kNo ? 0 : shapeOf(first);
+                newProofs.emplace_back(phi, std::move(from2));
             } else {
                 n.ext = std::uint32_t(g.lists.size());
                 g.lists.push_back(from2);
@@ -1514,6 +1516,25 @@ struct Pass
                 code.insert(std::find_if_not(code.begin(), code.end(), isPhi), mid, newPhis[b].end());
                 code.insert(code.begin(), newPhis[b].begin(), mid);
             }
+        // (A proof of one fact is that fact, as a phi of one value is: the check of a loop that the one before it made needless.)
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (const auto& [v, list] : newProofs) {
+                if (g.nodes[v].alias != kNo)
+                    continue;
+                Id one = kNo;
+                bool many = false;
+                for (Id x : list) {
+                    x = g.real(x);
+                    many = many || (x != v && one != kNo && x != one);
+                    one = x == v ? one : x;
+                }
+                if (!many && one != kNo) {
+                    replace(v, one);
+                    changed = true;
+                }
+            }
+        }
         settle();
         phis();
         if (any)

@@ -22,6 +22,9 @@ inline constexpr std::uint32_t kNone = ~0u;
 
 using Bits = opt::SmallList<std::uint64_t, 2>;  ///< a set of registers, 64 to a word
 inline bool bitTest(const Bits& b, std::size_t i) { return (b[i >> 6] >> (i & 63)) & 1; }
+inline bool bitTest(const std::uint64_t* b, std::size_t i) { return (b[i >> 6] >> (i & 63)) & 1; }
+inline void bitSet(std::uint64_t* b, std::size_t i) { b[i >> 6] |= std::uint64_t(1) << (i & 63); }
+inline void bitClear(std::uint64_t* b, std::size_t i) { b[i >> 6] &= ~(std::uint64_t(1) << (i & 63)); }
 inline void bitSet(Bits& b, std::size_t i) { b[i >> 6] |= std::uint64_t(1) << (i & 63); }
 inline void bitClear(Bits& b, std::size_t i) { b[i >> 6] &= ~(std::uint64_t(1) << (i & 63)); }
 

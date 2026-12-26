@@ -341,7 +341,8 @@ struct CodeHead
         kHostScope = 2097152,
         /// A rest parameter that is only passed on (`f(x, ...rest)`): a call makes no array of the arguments past the fixed
         /// parameters. The next `kRestRoom` registers take them as parameters do, and `nparams` counts those and one more,
-        /// where the array is of a call with more (`capturesArgs`).
+        /// where the array is of a call with more (`capturesArgs`). With `kRestOnly`; without it, a function with no parameter
+        /// that only passes its `arguments` on (`f.apply(that, arguments)`), and the array is the arguments object.
         kRestRegs = 8388608,
         kOrphan = 4194304,  ///< nothing counts it: in `VM::orphanCode_` until a collection finds no function of it
     };
@@ -499,7 +500,15 @@ struct CodeBlock : CodeHead
     std::uint32_t optExits = 0;     ///< guards of the optimizing code that failed
     /// Runs left of optimized-code sites that had learned nothing when it was made, before it makes way for a new compile.
     std::int32_t tier2Budget = 0;
+    /// Runs before there is baseline code. Then `tier2Counter` as it was when a call last entered that code, or when it was
+    /// set in a loop: how many rounds the call has made as the counter runs out (`scriptVmJitTier2`).
     std::uint32_t hotness = 0;
+    /// Counts a call without compiled code: whether it is time to make it (`VM::tier1Threshold`). Long code waits longer: the
+    /// time to compile grows with its length, and code that runs straight through gains little from each call.
+    bool callsMature(std::uint32_t threshold) noexcept
+    {
+        return threshold && ++hotness >= threshold + (threshold > 1 ? std::uint32_t(code.size() / 64) : 0);
+    }
     /// The block this one was made from by `selfInline`, which runs the function's calls of itself in place one level deep;
     /// holds a count. Null for a block the compiler made.
     CodeBlock* inlinedFrom = nullptr;

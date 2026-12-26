@@ -1817,7 +1817,7 @@ JSArray* captureArguments(VM& vm, const JSValue* args, std::uint32_t argc)
 
 JSArray* captureArgumentsFor(VM& vm, const CodeBlock* c, const JSValue* args, std::uint32_t argc, JSValue callee)
 {
-    if (!(c->flags & (CodeBlock::kRestOnly | CodeBlock::kRestRegs))) {
+    if (!(c->flags & CodeBlock::kRestOnly)) {
         JSArray* all = captureArguments(vm, args, argc);
         if ((c->flags & CodeBlock::kArgsCallee) && isFunction(callee)) {
             // (A function that is not sloppy, or has other than plain parameters, finds the accessor that throws on
@@ -1848,6 +1848,15 @@ bool restList(VM& vm, Frame* fr, const Ins* ins)
     JSValue* R = fr->R;
     const std::uint32_t fixed = restFrom(fr->code), lead = ins->c;
     JSValue& own = R[ins->a];
+    if (!(fr->code->flags & CodeBlock::kRestOnly)) {
+        if (fr->argc < fr->code->nparams) {
+            setReg(vm, own, toJSValue(captureArgumentsFor(vm, fr->code, R + 1, fr->argc, toJSValue(fr->fn))));
+            fr->argc = fr->code->nparams;
+            vm.argsHigh = std::max(vm.argsHigh, &own + 1);  // (as an argument its caller lets go of)
+        }
+        copyReg(vm, R[ins->b], own);
+        return true;
+    }
     const bool plain = arrayIterationProtosIntact(vm);
     std::uint32_t n = 0;
     const JSValue* from = R + 1 + fixed;
@@ -5066,7 +5075,7 @@ do_call: {
         SET(ins->a, made);
         NEXT();
     }
-    if (!c->tier1 && !c->tier1Failed && vm.callsMature(c)) {
+    if (!c->tier1 && !c->tier1Failed && c->callsMature(vm.tier1Threshold)) {
         CodeBlock* d = tierUpBlock(vm, f, c);
         if (d == c)
             compileTier1(vm, c);
@@ -7536,7 +7545,9 @@ void learnRest(CodeBlock* c, std::uint32_t argc) noexcept
     if (n > CodeBlock::kRestRoom)
         return;
     for (std::size_t i = 0; i + 1 < c->code.size(); ++i)
-        if (c->code[i].opcode() == Op::JNotRest) {
+        // (In a copy with the call after it run in place, that call's count is part of the copy.)
+        if (const Op next = c->code[i + 1].opcode();
+            c->code[i].opcode() == Op::JNotRest && (next == Op::Call || next == Op::New || next == Op::SuperCall)) {
             c->code[i + 1].c = std::uint16_t(c->code[i + 1].c - c->code[i].a + n);
             c->code[i].a = std::uint16_t(n);
         }
@@ -8254,7 +8265,7 @@ JSValue VM::callInternal(JSValue callee, JSValue thisValue, const JSValue* args,
     JSValue* savedTop = stackTop;
     *frameTop++ = Frame{c, f, nullptr, R, 0, 0, argc, construct, true, 0,
                                           construct ? (target.isUndefined() ? callee : target) : JSValue::undefined()};
-    if (!c->tier1 && !c->tier1Failed && callsMature(c))
+    if (!c->tier1 && !c->tier1Failed && c->callsMature(tier1Threshold))
         compileTier1(*this, c);
     const JSValue result = c->tier1 ? enterTier1(*this, c->tier1, 0) : run(*this);
     stackTop = savedTop;
@@ -8377,7 +8388,7 @@ JSValue VM::makeGenerator(JSFunction* f, JSValue thisValue, const JSValue* args,
 {
     CodeBlock* c = f->code;
 #if SCRIPT_VM_TIERS
-    if (c->gen && c->gen->start ? true : deferred && !(c->gen && c->gen->startTried) && callsMature(c))
+    if (c->gen && c->gen->start ? true : deferred && !(c->gen && c->gen->startTried) && c->callsMature(tier1Threshold))
         if (CodeBlock* d = startBlock(*this, c)) {
             // Its functions run the block that starts it from now on, as an ordinary function.
             if (c->only == f)
@@ -8476,7 +8487,7 @@ JSValue VM::startAsync(JSFunction* f, JSValue thisValue, const JSValue* args, st
     if (argsArray)
         setReg(*this, R[1 + c->nparams], toJSValue(argsArray));
     *frameTop++ = Frame{c, f, nullptr, R, 0, 0, argc, false, true, 0, JSValue::undefined()};
-    if (!c->tier1 && !c->tier1Failed && callsMature(c))
+    if (!c->tier1 && !c->tier1Failed && c->callsMature(tier1Threshold))
         compileTier1(*this, c);
     const JSValue result = c->tier1 ? enterTier1(*this, c->tier1, 0) : run(*this);
     stackTop = R;
@@ -8512,11 +8523,11 @@ CodeBlock* stepOf([[maybe_unused]] VM& vm, [[maybe_unused]] CodeBlock* c)
 #if SCRIPT_VM_TIERS
     if (c->gen->stepTried) {
         CodeBlock* step = c->gen->step;
-        if (step && !step->tier1 && !step->tier1Failed && vm.callsMature(step))
+        if (step && !step->tier1 && !step->tier1Failed && step->callsMature(vm.tier1Threshold))
             compileTier1(vm, step);  // (its code went cold and was let go of)
         return step;
     }
-    if (!vm.callsMature(c))
+    if (!c->callsMature(vm.tier1Threshold))
         return nullptr;
     CodeBlock* step = stepBlock(vm, c);
     if (step)
@@ -8728,7 +8739,7 @@ bool VM::resumeRaw(JSValue generator, int mode, JSValue sent, JSValue* out, bool
     *frameTop++ = Frame{c, f, c->code.data() + g->pcIndex, R, 0, 0, 0, false, true, 0, JSValue::undefined(), generator};
     // A body resumed often runs in compiled code from where it stopped (a `yield` or `await` there is one instruction of
     // the interpreter's, which leaves the frame as it does). A resumption that throws starts in the interpreter.
-    if (!c->tier1 && !c->tier1Failed && callsMature(c))
+    if (!c->tier1 && !c->tier1Failed && c->callsMature(tier1Threshold))
         compileTier1(*this, c);
     const JSValue result = c->tier1 && !resumeThrow ? enterTier1(*this, c->tier1, g->pcIndex) : run(*this);
     stackTop = savedTop;

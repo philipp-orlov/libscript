@@ -41,7 +41,8 @@ struct Tier1Code
     /// What code of the graph tier found out as it left (graph.hpp, `note`): per instruction, then per register for what the
     /// code was entered with. Empty until there is something.
     LeanVec<std::uint8_t> graphNotes;
-    LeanVec<std::uint32_t> graphHeads;  ///< the loop heads that code is wanted from, the last asked for last
+    LeanVec<std::uint32_t> graphHeads;  ///< the loop heads that code is wanted from, the last asked for last (two at most)
+    std::uint32_t graphUses[2] = {};    ///< how often a frame went in at each
     std::uint32_t graphWait = 0;        ///< rounds of loops it has no way into, since it was made
     void* graphJob = nullptr;           ///< a compile of the graph tier a helper is at (`GraphJob`)
     std::uint8_t graphDrops = 0;        ///< how many of them came too late: what they had taken for constant had moved

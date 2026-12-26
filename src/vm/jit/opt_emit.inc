@@ -2707,7 +2707,12 @@ void Baseline::emitCounter(std::uint32_t i, std::int64_t target)
     counterStubs_.push_back(CounterStub{i, target, Label{}, Label{}});
     CounterStub& c = counterStubs_.back();
     a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&code_->tier2Counter));
+#if defined(__aarch64__)
+    const Mem atEntry = mem(RAX, std::int32_t(offsetof(CodeBlock, hotness)) - std::int32_t(offsetof(CodeBlock, tier2Counter)));
+    a_.dec32(mem(RAX, 0), target < 0 ? &atEntry : nullptr);
+#else
     a_.dec32(mem(RAX, 0));
+#endif
     a_.jcc(CLE, c.stub);
     a_.bind(c.back);
 }

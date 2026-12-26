@@ -2666,6 +2666,7 @@ Tier2Code* Baseline::compileOptimized()
         borrowInfo_ = nullptr;
         return nullptr;
     }
+    a_.linkSites(span.rx, vm_.siteCode);
     commitCode(span, a_.buf.data(), a_.buf.size());
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     if (const char* dumpFile = std::getenv("T2DUMP")) {

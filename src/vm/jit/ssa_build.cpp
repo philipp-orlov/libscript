@@ -208,7 +208,9 @@ opt::Effects effects(const CodeBlock& code, std::uint32_t i)
             e.wr.push_back(std::uint16_t(in.b + 1u));
         break;
     case Op::CallSpread: case Op::NewSpread: case Op::SuperSpread:
-        e.rd = {in.b, std::uint16_t(in.b + 1u), std::uint16_t(in.b + 2u)};
+        // (The list comes after the arguments before it: half of the count.)
+        for (unsigned r = in.b; r <= in.b + 2u + (in.c >> 1); ++r)
+            e.rd.push_back(std::uint16_t(r));
         e.wr = {in.a};
         if (in.a != in.b + 1u)
             e.wr.push_back(std::uint16_t(in.b + 1u));

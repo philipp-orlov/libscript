@@ -367,6 +367,11 @@ public:
         test32(r, r);
         jcc(nz ? CNE : CE, l);
     }
+    void jz(Reg r, Label& l, bool nz = false)
+    {
+        test(r, r);
+        jcc(nz ? CNE : CE, l);
+    }
     void testI(Reg a, std::int32_t imm)
     {
         opReg(true, 0xF7, 0, a);
@@ -661,6 +666,13 @@ public:
     }
     void siteEnter() {}
     void siteRet() { ret(); }
+    void siteCallReg(Reg r, Reg keep)
+    {
+        push(keep);
+        callReg(r);
+        pop(keep);
+    }
+    void siteBack() { ret(); }
     /// The calls and jumps to them in code that will run from `rx`, `table` with the address of each piece.
     void linkSites(const std::uint8_t* rx, void* const* table) noexcept
     {

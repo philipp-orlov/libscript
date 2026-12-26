@@ -338,6 +338,10 @@ struct CodeHead
         /// A program that has run (`runProgram`): the bits of `JSFunction::kRealmMask` have the realm it ran in, which
         /// its caches and its compiled code have learned. It runs in no other realm.
         kRealmKnown = 1048576,
+        /// While there is baseline code (`VM::plainCall`): a call does nothing but push the frame and enter it, `kPlainThis` when
+        /// `this` is an object. (Of no program, whose bits here are its realm's.)
+        kPlain = 16777216,
+        kPlainThis = 33554432,
         /// Code of the host (`ModuleInfo::hostScope`): its global names are the global object's properties, never the
         /// `let`, `const` and `class` that a program's scripts declare. So are those of the engine's own (`kBuiltin`).
         kHostScope = 2097152,
@@ -360,9 +364,6 @@ struct CodeHead
     bool selfInlineTried = false;  ///< see `selfInlined`
     bool mergeTried = false;       ///< see `mergedFrom`
     bool constructed = false;      ///< a frame `new` made of it has turned hot
-    /// The optimized code made soon after the baseline code, with no calls run in place, which `tier2Budget` ends (`Tier2Code::early`):
-    enum class Early : std::uint8_t { Wanted, Asked, Used, Done } early = Early::Done;
-    std::uint8_t earlyMade = 0;    ///< how many of them there were
     std::uint32_t flags = 0;
     std::uint16_t nparams = 0;
     std::uint8_t made = 0;       ///< see `only`
@@ -404,7 +405,14 @@ struct CodeHead
     std::uint32_t stubIndex = 0;
     /// Full collections since its compiled code was last entered (0 on each call into it): `VM::dropColdCode`.
     std::uint8_t codeAge = 0;
-    bool loopShapesVary = false;  ///< a loop of its optimized code was refused an object for its shape
+    /// The optimized code made soon after the baseline code, with no calls run in place, which `tier2Budget` ends (`Tier2Code::early`):
+    enum class Early : std::uint8_t { Wanted, Asked, Used, Done };
+    struct Tries
+    {
+        Early early : 2;
+        std::uint8_t earlyMade : 5;  ///< how many of them there were
+        bool loopShapesVary : 1;     ///< a loop of its optimized code was refused an object for its shape
+    } tries{Early::Done, 0, false};
     std::uint8_t remerged = 0;  ///< how often merging took in a callee found hot later (`noteHot`)
     struct Kin
     {
@@ -500,7 +508,8 @@ struct CodeBlock : CodeHead
     /// What the instructions have made so far (profBit: 1 int32, 2 double, 8 anything else), one byte per instruction, then
     /// one per parameter for what calls passed: the optimizing compiler's type feedback. Empty until the code first runs.
     LeanVec<std::uint8_t> prof;
-    /// What `GetElem` and `PutElem` have indexed (`elemprof` bits), one byte per instruction; made with the baseline code.
+    /// What `GetElem` and `PutElem` have indexed (`elemprof` bits), one entry per instruction; made with the baseline code. Of a
+    /// `CallSpread`: how many elements its list has had, a bit for each count below 15, which is any other.
     LeanVec<std::uint16_t> elemProf;
     /// Which typed-array kinds below Float64 (`ElemKind` Int8 to Float32, which `elemprof::kOtherTyped` lumps together) each
     /// of those instructions has indexed: a bit per kind, so the optimizing compiler can take the one a site sees.

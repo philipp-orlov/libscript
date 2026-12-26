@@ -702,7 +702,7 @@ struct RealmState
 struct VM : EngineRuntime, RealmState
 {
     /// The code that the baseline code of all functions shares (jit/site_stubs.inc), set with the first of it.
-    void* siteCode[119] = {};
+    void* siteCode[120] = {};
     void* siteHeap = nullptr;  ///< `ctx.traced`, for that code
     internal::ContextImpl* siteContext = nullptr;  ///< `&ctx`
     explicit VM(ContextImpl& context);
@@ -828,14 +828,15 @@ struct VM : EngineRuntime, RealmState
     };
     RootHit rootHits_[32];
     /// What `text.replace(re, with)` gave lately, by the three cells (`with` without a `$`, `re` as a literal makes it):
-    /// programs clean the same texts over and over. Made by optimized code's first such call, emptied by each collection.
+    /// programs clean the same texts over and over. Made by optimized code's first such call. A collection takes
+    /// out what names a cell that goes: the texts a program keeps are looked through once, not once in each round.
     struct ReplaceHit
     {
         std::uint64_t text = 0, re = 0, with = 0, result = 0;
         std::uint32_t at = 0;  ///< where the last match began to look; `kNoMatch`: there was none
         static constexpr std::uint32_t kNoMatch = ~0u;
     };
-    static constexpr std::size_t kReplaceHits = 512;
+    static constexpr std::size_t kReplaceHits = 2048;  // (the 53 of `replaceMade`)
     std::unique_ptr<ReplaceHit[]> replaceHits;
     /// The table of shapes by id; it never moves, so compiled code can name it.
     Shape* const* shapeTable() const noexcept { return shapeTable_; }
@@ -1267,6 +1268,7 @@ struct VM : EngineRuntime, RealmState
     /// The realms by number; empty while the first one is the only one.
     std::vector<RealmSlot> realms_;
     static constexpr std::uint32_t kMaxRealms = 256;
+    void plainCall(CodeBlock* code) const noexcept;
     /// A new realm: a global object and built-in objects of its own. Its number, or 0 when none is free.
     std::uint32_t createRealm();
     /// The number of a realm that is gone and has left no function, to be used again; 0 when there is none.

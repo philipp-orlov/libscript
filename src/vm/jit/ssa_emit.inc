@@ -1852,7 +1852,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
         {
             // What every edge in knows (a loop's head: not the shapes, which its body may change, unless it changes none:
             // then those of values made before the loop hold all through it).
-            const bool keepShapes = bl.loopHeader && !code_->loopShapesVary && ssaLoopKeepsShapes(b, true);
+            const bool keepShapes = bl.loopHeader && !code_->tries.loopShapesVary && ssaLoopKeepsShapes(b, true);
             auto madeBefore = [&](std::uint32_t v) {
                 const ssa::Value& sv = g.values[v];
                 return sv.kind == ssa::Value::Entry ||
@@ -2545,6 +2545,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
     CodeSpan span = a_.failed() ? CodeSpan{} : allocateCode(a_.buf.size());
     if (!span)
         return fail();
+    a_.linkSites(span.rx, vm_.siteCode);
     commitCode(span, a_.buf.data(), a_.buf.size());
     if (const char* mapFile = std::getenv("T2MAP")) {
         // One line per instruction: code address, function, line, opcode, offset, bytecode index, and n (native), g

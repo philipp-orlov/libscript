@@ -646,6 +646,8 @@ Not done yet: property access and arithmetic as nodes, loop-invariant motion, ra
 **What leaves for the runtime.** An instruction the code does not do in place runs as the baseline template, or as one
 step of the interpreter (`scriptVmJitStep`, counted by `SCRIPT_VM_STEPS`). A relational or truth jump whose site failed is
 decided by `ssaStepJump`: two strings by `compareStrings`, any other value by `truth`, with the live registers saved.
+The baseline code orders two strings, and values that are numbers without a string being read, by `siteOrder`; the graph
+tier does so with `graphStringOrder` and `graphPlainNumber` where a comparison has met something that is no number.
 `charCodeAt` and `codePointAt` of a rope join it by a call (`scriptVmSsaFlatten`). `+` of two strings calls
 `scriptVmJitConcat` from the template directly.
 
@@ -671,7 +673,12 @@ before the way through the code parts, is not made. An exit that finds it alive 
   an error there does not close the iterator. A built-in iterator goes the general way (`IterNext`).
 - The start and the early end of an iteration are the same: `iterBegin` calls the `Symbol.iterator` method of an ordinary object
   or a proxy (`JNotPlainIter`), and `iterEnd` calls `return`. An error in the body closes the iterator by `IterClose`.
-  `[...a]`, the spread of a call and `yield*` take the same steps. `Array.from` does so in a loop in JavaScript (`given`).
+  `[...a]` and `yield*` take the same steps. `Array.from` does so in a loop in JavaScript (`given`).
+- A call `f(a, b, ...list)` with one spread, the last, makes no array: `CallSpread` finds `a`, `b` and the list in the registers
+  after `this` (its count is odd: 1, and 2 for each argument before the list). A plain array goes over the registers as it is;
+  of anything else the runtime makes an array first. Other spread calls collect their arguments in an array (count 0).
+  Compiled code of every tier copies up to 14 elements itself and goes on as a call does (`Site::CallSpread`). The site notes
+  the lengths it meets (`elemProf`); a callee is run in place for one or two of them, behind a test of the length (`JNotArgs`).
 
 **The walk of a Map or a Set** (`bi::tableWalk`): `IterInit` of one that iterates as made makes no iterator. The two registers
 hold the table and, as a number, the sequence of the entry given last. The sequences of a table's entries have no gaps until

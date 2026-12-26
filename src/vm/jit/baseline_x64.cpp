@@ -526,12 +526,12 @@ void endEarly(VM& vm, CodeBlock* code, bool over) noexcept
     retireTier2(vm, code);
     code->tier2Tries = tries;
     code->optExits = 0;
-    if (!over && code->earlyMade < kEarlyMost && code->tier2Budget > kEarlyRest) {
-        code->early = CodeBlock::Early::Wanted;
+    if (!over && code->tries.earlyMade < kEarlyMost && code->tier2Budget > kEarlyRest) {
+        code->tries.early = CodeBlock::Early::Wanted;
         code->tier2Counter = kEarlyAgain;
     } else {
         // (The baseline code sees for a while what runs now.)
-        code->early = CodeBlock::Early::Done;
+        code->tries.early = CodeBlock::Early::Done;
         code->tier2Counter = std::max(code->tier2Budget, kEarlyRest);
     }
 }
@@ -1180,8 +1180,8 @@ static void optEntryFail(VM* vm, std::uint32_t header)
                                  noteLoopElems(code, header, unsigned(blame - 1), fr->R[blame - 1]);
             // Every kind was known: the object is of another shape than the loop's code takes as checked. From now on this
             // function's loops check shapes where they use them.
-            const bool shapes = !learned && !code->loopShapesVary && isObject(fr->R[blame - 1]);
-            code->loopShapesVary = code->loopShapesVary || shapes;
+            const bool shapes = !learned && !code->tries.loopShapesVary && isObject(fr->R[blame - 1]);
+            code->tries.loopShapesVary = code->tries.loopShapesVary || shapes;
             widened = widened || learned || shapes;
             stale = !learned && !shapes;
         } catch (...) {
@@ -1642,16 +1642,16 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
         }
 #endif
         // For the time until the block is hot: what its calls run is taken in then, when more is known of them.
-        if (code->early == CodeBlock::Early::Wanted || code->early == CodeBlock::Early::Asked || (code->early == CodeBlock::Early::Used && wanted)) {
-            if (code->early == CodeBlock::Early::Wanted) {
-                if (!code->earlyMade)
+        if (code->tries.early == CodeBlock::Early::Wanted || code->tries.early == CodeBlock::Early::Asked || (code->tries.early == CodeBlock::Early::Used && wanted)) {
+            if (code->tries.early == CodeBlock::Early::Wanted) {
+                if (!code->tries.earlyMade)
                     code->tier2Budget = vm->tier2Threshold - kEarlyAt - kEarlyRest;
-                ++code->earlyMade;
+                ++code->tries.earlyMade;
             }
-            code->early = CodeBlock::Early::Asked;
+            code->tries.early = CodeBlock::Early::Asked;
             bool later = false;
             if (installTier2(vm, code, {fr->R, header, fr->argc, brief, true}, &later)) {
-                code->early = CodeBlock::Early::Used;
+                code->tries.early = CodeBlock::Early::Used;
                 void* const to = header == 0xFFFFFFFFu || (fr->construct && !code->tier2->ctor) ? nullptr : code->tier2->osrAddress(header);
                 if (to)
                     noteLoopEntered(*code->tier1, header);
@@ -1662,7 +1662,7 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
                 code->tier2Counter = std::min(lookAgain(*vm, *code), kEarlyLook);
                 code->tier2Budget -= code->tier2Counter;
             } else {
-                code->early = CodeBlock::Early::Done;
+                code->tries.early = CodeBlock::Early::Done;
                 code->tier2Counter = std::max(code->tier2Budget, kEarlyRest);
             }
             return nullptr;
@@ -2857,7 +2857,7 @@ struct KindStubs
 /// every register. The registers compiled code keeps fixed are kept; no other is.
 enum class Site : unsigned
 {
-    Call, New, GetElem, PutElem, GetProp, PutProp, GetGlobal, TypeOf, InstanceOf, Truth, Strict, Loose, Lt, Le, Gt, Ge,
+    Call, New, GetElem, PutElem, GetProp, PutProp, GetGlobal, TypeOf, InstanceOf, Truth, Strict, Loose, Lt, Le, Gt, Ge, CallSpread,
     Arith,                    // Add to UShr, then the same with an immediate, Inc and Dec (`arithSites`)
     Helper = Arith + 24,      // the helpers of `siteHelpers`: rdx 0 or 1, or 2 for what the interpreter is to run
     Step = Helper + 72, Throw, Tier2, Tail, Ret, RetNew, BoxWritten,
@@ -3169,8 +3169,9 @@ public:
         : vm_(vm), code_(code), n_(std::uint32_t(code->code.size())), at_(n_ + 1)
     {
         def_ = vm.deferred;
-        for (const std::uint8_t p : code->prof)
-            big_ = big_ || (p & kProfBig);
+        // (Of a store of an element the bit says another thing: `opt::kProfAppends`.)
+        for (std::size_t i = 0; i < code->prof.size(); ++i)
+            big_ = big_ || ((code->prof[i] & kProfBig) && !(i < n_ && code->code[i].opcode() == Op::PutElem));
     }
 
     /// The optimizing tier for the function this was made for, given the analysis of it; null when there is no room.
@@ -3215,6 +3216,11 @@ public:
         const bool readsThis = emitEntryUndefs();
         if (vm_.tier2Threshold > 0)
             emitCounter(0, -1);
+        std::vector<bool> joins(n_ + 1);  // jumped to
+        if (sites_)
+            for (std::uint32_t i = 0; i < n_; i += length(i))
+                if (const std::int64_t t = opt::jumpTarget(*code_, i); t >= 0)
+                    joins[std::size_t(t)] = true;
         for (std::uint32_t i = 0; i < n_;) {
             if (std::size_t(a_.here()) > kMaxFunctionCode) {
                 for (ValidityCell* v : validities_)
@@ -3222,10 +3228,25 @@ public:
                 validities_.clear();
                 return nullptr;  // too large to be worth its room (below): left to the interpreter
             }
-            a_.bind(at_[i]);
+            have_ = made_ != kNoReg && !joins[i] && takes(i, made_) ? made_ : kNoReg;
+            haveIn_ = madeIn_;
+            made_ = kNoReg;
+            if (have_ != kNoReg) {
+                // (Whoever comes here from elsewhere has it in the frame only.)
+                Label& on = coldLabels_.emplace_back();
+                a_.bind(on);
+                cold_.push_back([this, i, r = have_, v = haveIn_, &on] {
+                    a_.bind(at_[i]);
+                    a_.mov(v, R(r));
+                    a_.jmp(on);
+                });
+            } else {
+                a_.bind(at_[i]);
+            }
             emit(i);
             i += length(i);
         }
+        have_ = kNoReg;
         a_.bind(at_[n_]);
         a_.int3();  // the code never falls off its end
         for (std::size_t k = 0; k < resumeIndex_.size(); ++k) {
@@ -5826,6 +5847,19 @@ private:
     void returnCode(bool constructs, bool numberInRax);
     static bool siteOf(HelperFn helper, Site& s);
     bool shortSite(std::uint32_t i, const Ins& in);
+    static constexpr unsigned kNoReg = ~0u;
+    unsigned have_ = kNoReg, made_ = kNoReg;  ///< the frame register whose value is in `haveIn_` too; what this instruction leaves so
+    Reg haveIn_ = RAX, madeIn_ = RAX;
+    void operands(unsigned x, unsigned y = kNoReg, unsigned z = kNoReg);
+    void result(unsigned dst, Reg v = RAX);
+    /// Register `dst` was written from rax.
+    void makes(unsigned dst)
+    {
+        if (sites_)
+            made_ = dst, madeIn_ = RAX;
+    }
+    bool takes(std::uint32_t i, unsigned r) const;
+    bool spreadSite(std::uint32_t i, Label& exc);
     bool shortGet(std::uint32_t i, const Ins& in);
     bool shortPut(std::uint32_t i, const Ins& in);
     bool shortCompare(std::uint32_t i, const Ins& in);
@@ -5833,7 +5867,7 @@ private:
     void emitLeft();
     void plainHoles(Reg tmp, Label& bad);
     void writeSites(void** table);
-    void writeCallSite(std::int32_t* at, Label& interpreter);
+    void writeCallSite(std::int32_t* at, Label& interpreter, bool spread);
     void writeElemSites(std::int32_t* at, Label& helper, Label& helperRead);
     friend void* const* siteTable(VM& vm, CodeBlock* code);
     void ssaGenOp(std::uint32_t i);
@@ -6671,6 +6705,11 @@ void Baseline::emit(std::uint32_t i)
     case Op::Nop:
         return;
     case Op::Mov:
+        if (sites_) {
+            operands(in.b);
+            result(in.a);
+            return;
+        }
         a_.mov(RAX, R(in.b));
         writeCounting(in.a);
         return;
@@ -6678,11 +6717,13 @@ void Baseline::emit(std::uint32_t i)
         const JSValue k = code_->consts[in.kIndex()];
         a_.movImm(RAX, k.bits);
         write(in.a, RAX);
+        makes(in.a);
         return;
     }
     case Op::LoadInt:
         a_.movImm(RAX, kNumberTag | std::uint32_t(std::int32_t(in.imm())));
         write(in.a, RAX);
+        makes(in.a);
         return;
     case Op::LoadUndef:
     case Op::LoadNull:
@@ -7340,6 +7381,7 @@ void Baseline::emit(std::uint32_t i)
         a_.mov(RAX, R(in.b));
         a_.mov(RAX, mem(RAX, kBoxValue));
         deliver(i, in.a);
+        makes(in.a);
         return;
     case Op::ToNumeric: {
         // A number and a BigInt are themselves; anything else converts in the interpreter.
@@ -7436,6 +7478,7 @@ void Baseline::emit(std::uint32_t i)
         a_.mov(RAX, mem(RAX, kFnUpvals + std::int32_t(8 * in.b)));
         a_.mov(RAX, mem(RAX, kBoxValue));
         deliver(i, in.a);
+        makes(in.a);
         return;
     case Op::PutUpval:
         a_.mov(RAX, mem(R13, kFrameFn));
@@ -10128,11 +10171,19 @@ void Baseline::callSpread(std::uint32_t i, const Ins& in)
     // (The runtime notes a script callee for the merging inliner, which runs it in place behind a test of the list.)
     if (code_->callProf.empty())
         code_->callProf.assign(code_->code.size(), 0);
+    if (code_->elemProf.empty())
+        code_->elemProf.assign(code_->code.size(), 0);
     sideDoor();
     throws_.emplace_back(i, Label{});
     Label& exc = throws_.back().second;
     Label stepIt, native, done;
     savePool(i);
+    if (in.opcode() == Op::CallSpread && spreadSite(i, exc)) {
+        write(in.a, RAX);
+        restorePool(i);
+        afterGeneric(i);
+        return;
+    }
     a_.mov(RDI, R12);
     a_.movImm(RSI, i);
     a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmJitCallSpread));
@@ -12248,11 +12299,14 @@ void Baseline::retDeferred(std::uint32_t i, const Ins& in, bool numberInRax, boo
 {
     (void)i;
     (void)dirty;
-    if (!numberInRax)
-        a_.mov(RAX, R(in.a));
     if (sites_) {
-        a_.jmpSite(unsigned(constructs ? Site::RetNew : Site::Ret));
-        return;
+        operands(in.a);
+        if (constructs) {
+            a_.jmpSite(unsigned(Site::RetNew));
+            return;
+        }
+    } else if (!numberInRax) {
+        a_.mov(RAX, R(in.a));
     }
     returnCode(constructs, numberInRax);
 }
@@ -12740,6 +12794,7 @@ void VM::dropColdCode() noexcept
         dropped += code->tier1->bytes;
         releaseTier1(code->tier1, this);
         code->tier1 = nullptr;
+        code->flags &= ~std::uint32_t(CodeBlock::kPlain);
         code->hotness = 0;
         code->tier1Failed = false;
         code->tier2Counter = 0x40000000;
@@ -12795,6 +12850,7 @@ bool VM::forgetShapeIds() noexcept
             codeDropped_ += code->tier1->bytes;
             releaseTier1(code->tier1, this);
             code->tier1 = nullptr;
+            code->flags &= ~std::uint32_t(CodeBlock::kPlain);
             code->hotness = 0;
             code->tier1Failed = false;
             code->tier2Counter = 0x40000000;
@@ -12970,13 +13026,14 @@ void compileTier1(VM& vm, CodeBlock* code)
         return;
     }
     code->tier1 = t;
+    vm.plainCall(code);
     thisSlotsOf(code);
     code->tier1Failed = false;
     code->tier2Counter = vm.tier2Threshold > 0 ? vm.tier2Threshold : 0x40000000;
 #if defined(__aarch64__)
     if (graphTierOn() && vm.tier2Threshold >= 4 * kEarlyAt && vm.deferred && vm.ctx.options.helperThreads && !*vm.interruptSet && !code->mergedFrom &&
         !(code->flags & CodeBlock::kGenerator) && code->code.size() >= kEarlyLeast && code->code.size() <= kEarlyLargest) {
-        code->early = CodeBlock::Early::Wanted;
+        code->tries.early = CodeBlock::Early::Wanted;
         code->tier2Counter = kEarlyAt;
     }
 #endif

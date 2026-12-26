@@ -5310,12 +5310,19 @@ std::uint16_t Compiler::call(const Node& n, int dst, bool isNew)
             const std::uint16_t r = temp();
             expr(*n.list[i], r);
         }
-    } else if (spread && !isNew && !superCall && n.list.size() == 1 && !n.list[0]->declared && n.list[0]->kind == NK::Spread) {
-        // `f(...src)`: the source itself goes where the array would, and the call (count 1) spreads a plain array as it is
-        // or makes the array of what the source iterates.
-        const std::uint16_t arr = temp();
-        expr(*n.list[0]->a, arr);
-        argc = 1;
+    } else if (spread && n.list.back()->kind == NK::Spread && !n.list.back()->declared && n.list.size() < 0x4000 &&
+               std::none_of(n.list.begin(), n.list.end() - 1, [](const ecmascript::NodePtr& arg) { return arg->declared || arg->kind == NK::Spread; })) {
+        // `f(a, b, ...src)`: the arguments before it, then the source itself, which the call (count 1, and 2 for each argument
+        // before it) spreads as it is when it is a plain array, or makes the array of what it iterates.
+        for (const ecmascript::NodePtr& arg : n.list) {
+            const std::uint16_t r = temp();
+            expr(arg->kind == NK::Spread ? *arg->a : *arg, r);
+        }
+        argc = 2 * argc - 1;
+        // (Room for a few elements in the frame: more go past its registers, which the runtime sees to.)
+        const std::uint16_t inner = fn_->top;
+        temps(4);
+        fn_->top = inner;
     } else if (spread) {
         // The arguments are collected into an array, which the call spreads over its window.
         const std::uint16_t arr = temp();

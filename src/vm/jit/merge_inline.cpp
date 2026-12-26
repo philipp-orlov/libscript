@@ -1133,9 +1133,9 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
         /// `f.call(that, ...)`: the call's callee is `Function.prototype.call` (the guard's first test), the register after it
         /// holds the function run in place, and its window starts one register later.
         bool viaCall = false;
-        /// The arguments come from a list (`JNotArgs` tests it, then the callee's parameters are its elements): 1 `f(...list)`
-        /// (a `CallSpread`), 2 `f.apply(that, list)` (as `viaCall`, with `apply` the call's callee).
-        std::uint8_t list = 0;
+        /// The last arguments come from a list (`JNotArgs` tests its length, then they are its elements): 1 `f(a, ...list)`
+        /// (a `CallSpread`), 2 `f.apply(that, list)` (as `viaCall`, with `apply` the call's callee). `listed` arguments in all.
+        std::uint8_t list = 0, listed = 0;
         /// `o.name` whose cache has found one inherited getter, the script function `getterFn`: `JNotGetter` tests it,
         /// `this` is the receiver.
         bool getter = false;
@@ -1337,8 +1337,8 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
             }
             continue;
         }
-        // `f(...list)`: the source itself (count 1) or an array the code made (count 0) in the register after `this`.
-        const bool spread = ssaTier && in.opcode() == Op::CallSpread && in.c <= 1;
+        // `f(a, ...list)`: the source itself (an odd count) or an array the code made (count 0) after the arguments before it.
+        const bool spread = ssaTier && in.opcode() == Op::CallSpread;
         if ((in.opcode() != Op::Call && !spread) || in.a > in.b)
             continue;
         if ((spread && !c->callProf[j]) || (hot && in.opcode() != Op::Call))
@@ -1381,9 +1381,19 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
         if (deeper || hot)
             for (const InlineSite& s : c->inlineSites)
                 inEngineLoop = inEngineLoop || (j >= s.start && j < s.end && s.callee && (s.callee->flags & CodeBlock::kBuiltin));
-        for (CodeBlock* C : hot ? hotCallee(vm, *c, j) : via || apply ? viaCallee(vm, *c, j) : calleesAt(vm, *c, j)) {
-            // (A list's length is tested against the callee's parameters: a few, each an element.)
-            if (list && (C->nparams > kMergeMaxListed || inEngineLoop))
+        // The one or two numbers of elements a spread list has had: a copy for each.
+        std::vector<std::uint8_t> lengths;
+        const unsigned met = spread && j < c->elemProf.size() ? c->elemProf[j] : 0u;
+        for (unsigned k = 0; k < 15 && __builtin_popcount(met) <= 2; ++k)
+            if (met >> k & 1)
+                lengths.push_back(std::uint8_t(k));
+        if (!spread)
+            lengths.push_back(0);
+        for (CodeBlock* C : hot ? hotCallee(vm, *c, j) : via || apply ? viaCallee(vm, *c, j) : calleesAt(vm, *c, j))
+        for (const std::uint8_t length : lengths) {
+            // (Of a list that `apply` takes: as many as the callee's parameters.)
+            const unsigned listed = apply ? C->nparams : (in.c >> 1) + length;
+            if (list && (listed > kMergeMaxListed || inEngineLoop))
                 continue;
             if ((inEngineLoop && anyRest(C)) || (list && restRegs(C)))
                 continue;
@@ -1405,7 +1415,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
             // One of several functions of its code that reads its variables: through the function the call names.
             const bool viaFn = ssaTier && closureAt < 0 && !inEngineLoop && !list && !apply && bound.isUndefined() && C != c &&
                                (C->made != 1 || !C->only || C->only->code != C) && !anyRest(C) && takesSelf(C);
-            if (C == c || !sameGlobals(*c, *C) || (writesNewTarget(C) && readsNewTarget(c)) || !mergeable(vm, C, list ? C->nparams : in.c - (via ? 1u : 0u) + nbound, ssaTier, false,
+            if (C == c || !sameGlobals(*c, *C) || (writesNewTarget(C) && readsNewTarget(c)) || !mergeable(vm, C, list ? listed : in.c - (via ? 1u : 0u) + nbound, ssaTier, false,
                                      closureAt >= 0 ? 1 : viaFn ? 2 : 0)) {
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
                 // The audit of callees too large to run in place (docs/jit.md, "Inlining"): each named once.
@@ -1459,6 +1469,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                 sites.push_back(Site{j, C});
                 sites.back().viaCall = via;
                 sites.back().list = list;
+                sites.back().listed = std::uint8_t(listed);
                 sites.back().bound = bound;
                 sites.back().nbound = nbound;
                 sites.back().closureAt = closureAt, sites.back().viaFn = viaFn;
@@ -1479,6 +1490,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
             sites.push_back(Site{j, C});
             sites.back().viaCall = via;
             sites.back().list = list;
+            sites.back().listed = std::uint8_t(listed);
             sites.back().bound = bound;
             sites.back().nbound = nbound;
             sites.back().closureAt = closureAt, sites.back().viaFn = viaFn;
@@ -1803,7 +1815,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                 // (A step's too, with the generator's function before them: a call in the step takes the registers past its own.)
                 const unsigned given = site->step ? c->nregs + 1u : site->getter ? c->nregs : in.b + 1u + via;
                 const auto fnReg = std::uint16_t(site->step ? c->nregs : in.b + via);
-                const unsigned argc = site->step ? 1u : site->setter ? 1u : site->getter ? 0u : site->list ? C->nparams : in.c - via + site->nbound;
+                const unsigned argc = site->step ? 1u : site->setter ? 1u : site->getter ? 0u : site->list ? site->listed : in.c - via + site->nbound;
                 // (A store's receiver is its first operand, the value its third.)
                 const std::uint16_t recv = site->setter ? in.a : in.b;
                 // (A list is held in the two registers past the callee's while its elements are taken, with their index.)
@@ -1979,16 +1991,17 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                         tooFar = true;
                     continue;
                 }
-                // The list (in the first parameter's register): of the length the callee takes, then each element in its
+                // The list (behind the arguments before it): of the length this copy is for, then each element in its
                 // parameter's register, read as `list[k]` is. (These instructions have no profile of their own yet.)
                 std::int64_t guardList = -1;
                 if (site->list) {
-                    const auto list = std::uint16_t(given + 1), held = std::uint16_t(beyond), at = std::uint16_t(held + 1);
-                    const std::uint16_t want = std::uint16_t(argc | (site->list == 1 && (in.c & 1) ? 0x8000u : 0u));
+                    const unsigned before = site->list == 1 ? in.c >> 1 : 0u;
+                    const auto list = std::uint16_t(given + 1 + before), held = std::uint16_t(beyond), at = std::uint16_t(held + 1);
+                    const std::uint16_t want = std::uint16_t((argc - before) | (site->list == 1 && (in.c & 1) ? 0x8000u : 0u));
                     guardList = put(Ins::make(Op::JNotArgs, list, want, 0), line, *c, n);
                     put(Ins::make(Op::Mov, held, list), line, *c, n);
-                    for (unsigned p = 0; p < argc; ++p) {
-                        put(Ins::make(Op::LoadInt, at, std::uint16_t(p)), line, *c, n);
+                    for (unsigned p = before; p < argc; ++p) {
+                        put(Ins::make(Op::LoadInt, at, std::uint16_t(p - before)), line, *c, n);
                         put(Ins::make(Op::GetElem, std::uint16_t(given + 1 + p), held, at), line, *c, n);
                     }
                     put(Ins::make(Op::LoadUndef, held), line, *c, n);

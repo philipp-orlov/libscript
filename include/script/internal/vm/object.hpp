@@ -354,6 +354,9 @@ JSValue proxyGet(VM& vm, JSObject* proxy, Key key, JSValue receiver, CodeBlock* 
 /// function's code it has met, or ~0 once there were several.
 void noteTrap(CodeBlock* code, std::uint32_t index, JSValue trap);
 bool proxySet(VM& vm, JSObject* proxy, Key key, JSValue value, JSValue receiver, bool strict);
+/// The proxy of `new Proxy(target, handler)`; the exception marker where one of them is no object.
+JSValue makeProxy(VM& vm, JSValue target, JSValue handler);
+FastNative proxyCtorNative() noexcept;
 /// What `p.key` (`which` is `TrapSet::kGet`), `p.key = value` (`kSet`: whether it was stored) or `key in p` gives once the trap
 /// has answered `answer`: the exception marker where the target does not let it.
 JSValue trapAnswered(VM& vm, JSObject* proxy, Key key, JSValue answer, JSValue value, TrapSet::Which which);

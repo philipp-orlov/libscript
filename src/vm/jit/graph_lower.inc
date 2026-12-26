@@ -2192,6 +2192,21 @@ struct GraphLower
         using namespace graph;
         const Ins& in = code.code[i_];
         const JSValue f = noted(i_, note::Shape | note::NotInt | note::NotNum) || !inPlace() ? JSValue::undefined() : B.ssaNewArrayPlan(i_);
+        const JSValue guess = in.c == 2 && !noted(i_, note::Shape | note::Miss) && inPlace() ? B.guessBefore(i_, in.b) : JSValue::undefined();
+        if (isFunction(guess) && (static_cast<JSFunction*>(asObject(guess))->flags & JSFunction::kNative) &&
+            static_cast<JSFunction*>(asObject(guess))->rare()->native == proxyCtorNative() &&
+            !otherRealm(B.vm_, static_cast<JSFunction*>(asObject(guess)))) {
+            B.holdValue(guess);
+            ckBits(asTag(reg(in.b)), guess.bits);
+            def(callC(ty::Obj, reinterpret_cast<std::uint64_t>(&scriptVmGraphNewProxy), {CCallee::kVm, 0, 1}, asTag(reg(in.b + 2u)), asTag(reg(in.b + 3u))));
+            return true;
+        }
+        if (isFunction(f) && !noted(i_, note::Miss) && static_cast<JSFunction*>(asObject(f))->rare()->native == tableCtorNative()) {
+            B.holdValue(f);
+            ckBits(asTag(reg(in.b)), f.bits);
+            def(callC(ty::Obj, reinterpret_cast<std::uint64_t>(&scriptVmSsaNewTable), {CCallee::kVm, 0}, asTag(reg(in.b))));
+            return true;
+        }
         if (f.isUndefined() || f.bits != B.vm_.arrayConstructor.bits)
             return false;
         ckBits(asTag(reg(in.b)), f.bits);
@@ -2667,6 +2682,15 @@ struct GraphLower
         case Op::TypeOf: def(make(NOp::TypeOf, ty::Str, asTag(reg(in.b)))); return;
         case Op::GetUpval: case Op::GetBox: getBox(); return;
         case Op::PutUpval: case Op::PutBox: putBox(); return;
+        case Op::ProxyPart:
+            def(make1(NOp::PxPart, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), asTag(reg(in.b)), 0, in.c));
+            return;
+        case Op::TrapResult:
+            // (In the block where the trap was found to be known: only there is this a proxy.)
+            if (noted(i_, note::Miss))
+                return generic();
+            at(make1(NOp::PxOpen, 0, asTag(reg(in.b)), reinterpret_cast<std::uint64_t>(code.atoms[in.c]))).flag |= kFPin;
+            return;
         case Op::FnBox: {
             // It moves no further out of a loop than the check that this is a function with that variable; where a branch asked,
             // it stays.

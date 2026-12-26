@@ -47,6 +47,9 @@ std::uint16_t readsOf(const Node& n) noexcept
     case NOp::LdLenAny: return mm::Shape | mm::Len | (n.aux ? mm::TyHdr : 0);
     case NOp::LdElemAny: return mm::Shape | mm::Len | mm::Elem | mm::Glob | (n.aux & ~0xC1u ? mm::Typed | mm::TyHdr : 0);
     case NOp::CkValid: return mm::Glob;
+    // (A proxy's state changes in calls only. What limits a trap's answer are the attributes of the target's properties.)
+    case NOp::PxPart: return mm::Shape | mm::Slot | mm::Glob;
+    case NOp::PxOpen: return mm::Shape | mm::Slot;
     case NOp::CkEpoch: return mm::Epoch;
     case NOp::CkTyped: return mm::TyHdr;
     case NOp::LdSlot: return mm::Slot;

@@ -423,6 +423,9 @@ int jitPromiseSettle(VM& vm, std::uint32_t index);
 int jitRestSlice(VM& vm, std::uint32_t index);
 int jitSpreadObj(VM& vm, std::uint32_t index);
 int jitSpreadArr(VM& vm, std::uint32_t index);
+int jitInitElem(VM& vm, std::uint32_t index);
+int jitToKey(VM& vm, std::uint32_t index);
+int jitSetFnName(VM& vm, std::uint32_t index);
 int jitKeysOf(VM& vm, std::uint32_t index);
 int jitForInHas(VM& vm, std::uint32_t index);
 /// `a.push(v)` or `a.pop()` the optimized code did not finish in place: the native (checked by the caller) called.

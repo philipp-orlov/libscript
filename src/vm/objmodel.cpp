@@ -890,26 +890,39 @@ bool objOwnKeysFiltered(VM& vm, JSObject* o, bool strings, bool symbols, bool on
 
 JSValue descriptorToObject(VM& vm, const PropDesc& d)
 {
-    JSObject* r = vm.newObject(vm.protos.object);
+    const bool accessor = d.hasGet && d.hasSet && !d.hasValue && !d.hasWritable;
+    const bool whole = (accessor || (d.hasValue && d.hasWritable && !d.hasGet && !d.hasSet)) && d.hasEnumerable && d.hasConfigurable;
+    JSObject* r = vm.newObject(vm.protos.object, 5);
+    if (whole && vm.descriptorShapes[accessor]) {
+        // The same four properties in the same order: the shape they made before.
+        r->h.shape = vm.descriptorShapes[accessor];
+        const JSValue all[] = {accessor ? d.get.get() : d.value.get(), accessor ? d.set.get() : JSValue::boolean(d.writable),
+                               JSValue::boolean(d.enumerable), JSValue::boolean(d.configurable), JSValue::undefined()};
+        for (unsigned k = 0; k < 5; ++k) {
+            retain(all[k]);
+            r->inl()[k] = all[k];
+        }
+        return toJSValue(r);
+    }
     Handle keep = Handle::adopt(toJSValue(r));
-    auto put = [&](const char* name, JSValue v) {
-        Key k = vm.internKey(std::string_view(name));
+    auto put = [&](Key k, JSValue v) {
         retain(v);
         r->putOwn(vm, k, v, attr::kDefault);
-        detail::decRef(k);
     };
     if (d.hasValue)
-        put("value", d.value.get());
+        put(vm.atoms.value, d.value.get());
     if (d.hasWritable)
-        put("writable", JSValue::boolean(d.writable));
+        put(vm.atoms.writable, JSValue::boolean(d.writable));
     if (d.hasGet)
-        put("get", d.get.get());
+        put(vm.atoms.get, d.get.get());
     if (d.hasSet)
-        put("set", d.set.get());
+        put(vm.atoms.set, d.set.get());
     if (d.hasEnumerable)
-        put("enumerable", JSValue::boolean(d.enumerable));
+        put(vm.atoms.enumerable, JSValue::boolean(d.enumerable));
     if (d.hasConfigurable)
-        put("configurable", JSValue::boolean(d.configurable));
+        put(vm.atoms.configurable, JSValue::boolean(d.configurable));
+    if (whole && !r->slots && !r->isDictionary(vm))
+        vm.descriptorShapes[accessor] = r->h.shape;
     return keep.take();
 }
 
@@ -1063,11 +1076,17 @@ bool checkGetTrap(VM& vm, JSObject* proxy, Key key, JSValue result)
     return true;
 }
 
+/// `target` is `unpinned`: compiled code does not ask again about one with the same header.
+static void noteOpenTarget(VM& vm, const JSObject* target) noexcept
+{
+    std::memcpy(&vm.openTargets[target->h.shape % std::size(vm.openTargets)], &target->h, sizeof vm.openTargets[0]);
+}
+
 JSValue trapAnswered(VM& vm, JSObject* proxy, Key key, JSValue answer, JSValue value, TrapSet::Which which)
 {
     JSObject* const target = targetOf(proxyOf(proxy));
     if (unpinned(vm, target))
-        std::memcpy(&vm.openTargets[target->h.shape % std::size(vm.openTargets)], &target->h, sizeof vm.openTargets[0]);
+        noteOpenTarget(vm, target);
     if (which == TrapSet::kGet)
         return checkGetTrap(vm, proxy, key, answer) ? answer : JSValue::exception();
     const bool yes = toBoolean(answer);
@@ -1084,7 +1103,13 @@ JSValue proxyPart(VM& vm, JSValue v, unsigned which) noexcept
         return which == 1 ? ps->handler : ps->target;
     try {
         JSValue trap;
-        return quickTrap(ps, TrapSet::kGet, &trap) || knownTrap(vm, ps, trapKeyOf(vm, "get"), &trap) ? trap : JSValue::undefined();
+        if (quickTrap(ps, TrapSet::kGet, &trap))
+            return trap;
+        VM::TrapKey* const t = trapKeyOf(vm, "get");
+        if (!knownTrap(vm, ps, t, &trap))
+            return JSValue::undefined();
+        learnTrap(vm, ps, TrapSet::kGet, t->key);
+        return trap;
     } catch (...) {
         return JSValue::undefined();
     }
@@ -1095,7 +1120,11 @@ bool trapAnswersFreely(VM& vm, JSValue proxy, Key key) noexcept
     bool own;
     // (A function's own properties may be made at the first look: not here.)
     JSObject* const target = targetOf(proxyOf(asObject(proxy)));
-    return unpinned(vm, target) || openProperty(vm, target, key, &own);
+    if (unpinned(vm, target)) {
+        noteOpenTarget(vm, target);
+        return true;
+    }
+    return openProperty(vm, target, key, &own);
 }
 
 bool proxySet(VM& vm, JSObject* proxy, Key key, JSValue value, JSValue receiver, bool strict)

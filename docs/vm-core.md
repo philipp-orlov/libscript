@@ -190,6 +190,7 @@ that instruction (an "exit"), and the next compile does not guess there. What it
 - Any other trap in script, of a `get`, `set` or `has` with a property key, is called by a routine all optimized code shares
   (`trapStub`). It finds the trap in the `TrapSet` and pushes the frame, as a call of a getter does. The runtime checks the
   answer (`trapAnswered`) unless the target is known to limit none (`VM::openTargets`).
+  Optimized code does both checks in place: the trap it knows (`Op::PxPart`) and the target of the answer (`Op::PxOpen`).
 - A function run in place keeps its own mode, strict or not: `CodeBlock::strictAt` asks the innermost `InlineSite`.
 - Code of the host and code of the program do not run in one copy when the callee reads a global: the two may mean
   different things by one name (`CodeBlock::kHostScope`, `sameGlobals`).

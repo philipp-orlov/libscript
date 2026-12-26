@@ -1742,6 +1742,11 @@ CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::
     auto* f = static_cast<JSFunction*>(asObject(callee));
     if (otherRealm(vm, f)) [[unlikely]]
         return {0, 0};  // the interpreter's call changes the realm
+    if (isNew && argc == 2 && (f->flags & JSFunction::kNative) && f->rare()->native == proxyCtorNative()) {
+        fr->pc = ins + 1;
+        vm.stackTop = R + code->nregs;
+        return {handOver(vm, makeProxy(vm, R[base + 2], R[base + 3]).bits), 1};
+    }
     if (isNew && !vm.prototypeAt2(f))
         return {0, 0};
     if (isNew && ((f->flags & JSFunction::kNative) ? !(f->flags & JSFunction::kConstructor) : !f->code->constructor))
@@ -2247,6 +2252,18 @@ extern "C" SCRIPT_JIT_ABI JSObject* scriptVmSsaNewTable(VM* vm, JSFunction* f)
         return made;
     } catch (...) {
         return nullptr;
+    }
+}
+
+/// `new Proxy(target, handler)` for the graph tier: owned, or 0 (an argument that is no object, no memory).
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmGraphNewProxy(VM* vm, std::uint64_t target, std::uint64_t handler) noexcept
+{
+    if (!isObject(JSValue::raw(target)) || !isObject(JSValue::raw(handler)))
+        return 0;
+    try {
+        return handOver(*vm, makeProxy(*vm, JSValue::raw(target), JSValue::raw(handler)).bits);
+    } catch (...) {
+        return 0;
     }
 }
 
@@ -6319,6 +6336,9 @@ void Baseline::emit(std::uint32_t i)
     case Op::RestSlice: helperOp(i, &helperThunk<jitRestSlice>); return;
     case Op::SpreadObj: helperOp(i, &helperThunk<jitSpreadObj>); return;
     case Op::SpreadArr: helperOp(i, &helperThunk<jitSpreadArr>); return;
+    case Op::InitElem: helperOp(i, &helperThunk<jitInitElem>); return;
+    case Op::ToKey: helperOp(i, &helperThunk<jitToKey>); return;
+    case Op::SetFnName: helperOp(i, &helperThunk<jitSetFnName>); return;
     case Op::KeysOf: keysOf(i, in); return;
     case Op::LoadCallee:
         // The frame's function, as a register copy is written (`JNotCallee` compares the same word).
@@ -11805,6 +11825,7 @@ bool VM::forgetShapeIds() noexcept
         s.matchRoot = s.matchShape = 0;
         s.withResolversShape = 0;
         s.iterResultShape = 0;
+        s.descriptorShapes[0] = s.descriptorShapes[1] = 0;
     };
     forgetIn(*this);
     for (RealmSlot& r : realms_)

@@ -659,6 +659,8 @@ struct RealmState
     std::uint32_t resolverShape = 0;  ///< the root shape of a promise's resolve and reject functions, once made
     /// The shape of an iterator result `{value, done}` with its two slots in place (0: none made yet).
     std::uint32_t iterResultShape = 0;
+    /// The shapes of a data property's and an accessor's descriptor, their four slots in place (0: none made yet).
+    std::uint32_t descriptorShapes[2] = {};
     /// `VM::holeValidity`: the cell of Array.prototype and Object.prototype with no element, and whether that holds.
     ValidityCell* holeCell_ = nullptr;
     ValidityCell* noProtoCell_ = nullptr;
@@ -1274,6 +1276,19 @@ struct VM : EngineRuntime, RealmState
     /// From the low bits of the handler's shape on, within `kTrapProbe` places. A set is made over when a shape finds these
     /// taken: proxies point to it, and look at its shape.
     TrapSet trapSets[32];
+    /// What `Object.prototype.toString` answered for the value of a `Symbol.toStringTag` (undefined: of a plain object without
+    /// one; `true`: of an array), by the low bits of that value's cell.
+    struct TagText
+    {
+        JSValue tag = JSValue::hole(), text;
+    };
+    TagText tagTexts[8];
+    /// The name `bind` gave a function of name `of` (null: none), by the low bits of `of`.
+    struct BoundName
+    {
+        Key of = nullptr, name = nullptr;
+    };
+    BoundName boundNames[16];
     static constexpr std::uint32_t kTrapProbe = 8;
     /// The set for handlers of `shape`; `make`: else a free one, or one made over, which is `shape`'s from now on. Null: none.
     TrapSet* trapSetFor(std::uint32_t shape, bool make) noexcept

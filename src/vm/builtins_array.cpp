@@ -206,7 +206,7 @@ JSValue arraySpeciesCreate(VM& vm, JSValue original, double length)
         if (ctor.get().isNull())
             ctor = Handle();
     }
-    if (ctor.get().isUndefined())
+    if (ctor.get().isUndefined() || ctor.get().bits == vm.arrayConstructor.bits)
         return arrayCreate(vm, length);
     if (!isConstructor(ctor.get()))
         return vm.throwError(ErrorCode::TypeError, "object.constructor[Symbol.species] is not a constructor");
@@ -515,6 +515,12 @@ NATIVE(arrayFrom)
                 made->store[i] = v;
             }
         return out.take();
+    }
+    if (mapFn.isUndefined() && !viaCtor && isObject(items) &&
+        (asObject(items)->cls() == ObjClass::Set || asObject(items)->cls() == ObjClass::Map || asObject(items)->cls() == ObjClass::Iterator)) {
+        out = Handle::adopt(toJSValue(vm.newArray(vm.protos.array)));
+        if (appendTable(vm, static_cast<JSArray*>(asObject(out.get())), items))
+            return out.take();
     }
     Handle method = Handle::adopt(getProperty(vm, items, vm.atoms.symIterator));
     if (method.get().isException())

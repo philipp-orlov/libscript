@@ -34,9 +34,8 @@ void* VM::allocPayload(std::size_t bytes)
 {
     ctx.reserve(bytes);
     void* p = PoolAlloc<std::uint8_t>().allocate(bytes);
-    ctx.heapBytes += bytes;
+    ctx.charge(bytes);
     ownedBytes_ += bytes;
-    ctx.totalAllocated += bytes;
     return p;
 }
 
@@ -85,8 +84,7 @@ void VM::holdForeign(detail::GCObject* cell)
 void VM::chargeExternal(std::size_t bytes)
 {
     ctx.reserve(bytes);
-    ctx.heapBytes += bytes;
-    ctx.totalAllocated += bytes;
+    ctx.charge(bytes);
 }
 
 void VM::unchargeExternal(std::size_t bytes) noexcept { ctx.heapBytes -= bytes; }
@@ -126,7 +124,7 @@ std::size_t cellBytesOf(const detail::GCObject* cell) noexcept
                 case ObjClass::Array:
                 case ObjClass::Arguments:
                 case ObjClass::SlowArguments:
-                case ObjClass::SparseArray: return sizeof(JSArray);
+                case ObjClass::SparseArray: return TraceHeap::slotBytesAt(cell);
                 case ObjClass::TypedArray: return sizeof(JSTypedArray);
                 case ObjClass::Function: return JSFunction::bytesFor(static_cast<const JSFunction*>(o)->nUpvals);
                 case ObjClass::Promise: return JSObject::bytesFor(o->h.aux) + JSObject::kPromiseStateBytes;
@@ -157,7 +155,7 @@ std::size_t heapSizeOf(const detail::GCObject* cell) noexcept
         bytes += sizeof(SlotsHeader) + 8u * o->slotCapacity();
     if (Rare* r = o->rare())
         bytes += sizeof(Rare) + (r->dict ? sizeof(Dictionary) + r->dict->entries.capacity() * sizeof(Entry) : 0);
-    if (hasElems(o))
+    if (hasElems(o) && static_cast<JSArray*>(o)->ownsElems())
         bytes += 8u * static_cast<JSArray*>(o)->capacity;
     return bytes;
 }
@@ -222,7 +220,6 @@ void finalize(VM& vm, JSObject* o) noexcept
                 vm.freeShape(s);  // a cached dictionary's own (the shared one goes with its root)
         }
         r->~Rare();
-        vm.freePayload(r, sizeof(Rare));
     }
     if (o->slots)
         if (const std::size_t bytes = sizeof(SlotsHeader) + 8u * std::size_t(o->slotsHeader()->capacity); bytes > TraceHeap::kMaxSmall)

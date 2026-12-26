@@ -347,7 +347,7 @@ void resolvePromise(VM& vm, JSValue promise, JSValue resolution)
 JSFunction* closureFn(VM& vm, FastNative fn, JSValue a, JSValue b, std::uint32_t n, std::uint32_t length = 1)
 {
     JSFunction* f = vm.newNativeFunction(vm.protos.function, fn, nullptr, nullptr, length);
-    Rare& r = f->rareOf(vm);
+    Rare& r = f->leafRareOf(vm);
     r.nativeData = f;
     retain(a);
     retain(b);

@@ -260,15 +260,17 @@ JSArray* VM::newArray(JSObject* proto, std::uint32_t length, std::uint32_t capac
     Shape* root = rootShapeFor(proto, 0);
     if (capacity < length)
         capacity = length;
-    auto* a = static_cast<JSArray*>(allocCell(sizeof(JSArray), Kind::Object, ObjClass::Array, 0));
+    const std::uint32_t inCell = capacity > JSArray::kSmall && capacity <= JSArray::kMostSmall ? capacity : JSArray::kSmall;
+    auto* a = static_cast<JSArray*>(allocCell(JSArray::bytesFor(inCell), Kind::Object, ObjClass::Array, 0));
     a->h.shape = root->id;
     a->slots = nullptr;
     a->store = a->small;
     a->length = 0;
     a->packed = 0;
     a->site = 0;
-    a->capacity = JSArray::kSmall;
-    a->reserve(*this, capacity);
+    a->capacity = inCell;
+    if (capacity > inCell)
+        a->reserve(*this, capacity);
     if (length) {
         for (std::uint32_t i = 0; i < length; ++i)
             a->store[i] = JSValue::hole();
@@ -659,7 +661,7 @@ JSFunction* VM::newNativeFunction(JSObject* proto, FastNative fn, void* data, Ke
     f->flags = JSFunction::kLazyProps | JSFunction::kNative | realmBits;
     f->nUpvals = 0;
     try {
-        Rare& r = f->rareOf(*this);
+        Rare& r = f->leafRareOf(*this);
         r.native = fn;
         r.nativeData = data;
         r.fnLength = length;
@@ -693,7 +695,7 @@ void JSObject::growSlots(VM& vm, std::uint32_t capacity)
         const Rare* from = header->rare;
         Rare* own;
         try {
-            own = ::new (vm.allocPayload(sizeof(Rare))) Rare();
+            own = ::new (vm.allocStorage(this, sizeof(Rare))) Rare();
         } catch (...) {
             vm.freeStorage(header, sizeof(SlotsHeader) + 8u * capacity);
             throw;
@@ -703,7 +705,6 @@ void JSObject::growSlots(VM& vm, std::uint32_t capacity)
         own->fnLength = from->fnLength;
         own->fnState = from->fnState;
         header->rare = own;
-        vm.needsFinalizer(this);
     } else if (slots) {
         vm.freeStorage(slotsHeader(), sizeof(SlotsHeader) + 8u * old);
     }
@@ -723,7 +724,7 @@ void JSObject::reserveSlot(VM& vm, std::uint32_t index)
     growSlots(vm, have == 0 ? (needed < 4 ? 4 : needed) : (needed > have * 2 ? needed : have * 2));
 }
 
-Rare& JSObject::rareOf(VM& vm)
+Rare& JSObject::leafRareOf(VM& vm)
 {
     if (h.flags & cellflags::kHasRare) {
         if (slotsHeader()->pad) [[unlikely]]
@@ -732,8 +733,7 @@ Rare& JSObject::rareOf(VM& vm)
     }
     if (!slots)
         growSlots(vm, 0);
-    vm.needsFinalizer(this);
-    auto* r = ::new (vm.allocPayload(sizeof(Rare))) Rare();
+    auto* r = ::new (vm.allocStorage(this, sizeof(Rare))) Rare();
     slotsHeader()->rare = r;
     h.flags |= cellflags::kHasRare;
     return *r;
@@ -1064,6 +1064,16 @@ JSValue* JSObject::findOwn(VM& vm, Key key, std::uint8_t* attrs)
     return i < 0 ? nullptr : slotAt(std::uint32_t(i));
 }
 
+void JSObject::wantsRoom(Shape* s) noexcept
+{
+    if (s->count >= h.aux && !isProto() && cls() == ObjClass::Plain) {
+        const std::uint32_t want = s->count + 1;
+        const std::uint8_t hint = want <= 8 ? 8 : want <= 16 ? 16 : 24;
+        if (s->root && s->root->base && s->root->base->slotHint < hint)
+            s->root->base->slotHint = hint;
+    }
+}
+
 void JSObject::addProperty(VM& vm, Key key, JSValue value, std::uint8_t attrs)
 {
     if (key == vm.atoms.symHasInstance) [[unlikely]]
@@ -1084,13 +1094,7 @@ void JSObject::addProperty(VM& vm, Key key, JSValue value, std::uint8_t attrs)
             addProperty(vm, key, value, attrs);
             return;
         }
-        if (s->count >= h.aux && !isProto() && cls() == ObjClass::Plain) {
-            // Past the slots in place: `new` gives the next objects of this tree more (an add then stays a cached one).
-            const std::uint32_t want = s->count + 1;
-            const std::uint8_t hint = want <= 8 ? 8 : want <= 16 ? 16 : 24;
-            if (s->root && s->root->base && s->root->base->slotHint < hint)
-                s->root->base->slotHint = hint;
-        }
+        wantsRoom(s);
         reserveSlot(vm, s->count);
         *slotAt(s->count) = value;
         h.shape = next->id;
@@ -1403,9 +1407,10 @@ std::uint32_t VM::arraySiteOf(CodeBlock* code, std::uint32_t index)
     return id;
 }
 
-void VM::noteKindChange(const JSArray* a, std::uint8_t to) noexcept
+void VM::noteKindChange(const JSArray* a, std::uint8_t to) noexcept { noteSite(a->site & ~JSArray::kFronted, to); }
+
+void VM::noteSite(std::uint32_t site, std::uint8_t to) noexcept
 {
-    const std::uint32_t site = a->site & ~JSArray::kFronted;
     if (!site || site >= arraySites_.size())
         return;
     const ArraySite& s = arraySites_[site];

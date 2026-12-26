@@ -30,8 +30,8 @@ for huge pages.
 takes the start of the run: a load, a compare and a store, which compiled code
 does itself. Only a used-up run calls C++, and only there can a collection start.
 
-**Buffers.** Property slots, array elements and the characters of built strings
-are in the traced heap up to 8 KiB. The collector marks them from their owner,
+**Buffers.** Property slots, array elements, the tables of Maps and Sets and the
+characters of built strings are in the traced heap up to 8 KiB. The collector marks them from their owner,
 and nobody frees them. Larger ones come from the payload pool. The collector
 gives them back when it finds the owner dead.
 
@@ -39,7 +39,8 @@ gives them back when it finds the owner dead.
 
 1. Traced cells that something outside holds: a `script::Value`, a C# object, a
    state of the runtime in C++. Only these holders count (`rc`), and a cell that
-   gets its first count goes on a list (`ContextImpl::held`).
+   gets its first count goes on a list (`ContextImpl::held`). Cells whose count
+   went back to 0 leave the list when it is full, and at a collection.
 2. The fields and tables of the VM and its realms, and the queue of jobs.
 3. The registers of all frames.
 4. The machine stack and the saved registers. A word there that points into a
@@ -67,8 +68,10 @@ A collection runs in an allocation, when one of these is true:
 
 - The heap grew by `Options::gcThreshold` (16 MiB by default) since the last
   collection, and it doubled if it was larger than that. If collections take more
-  than a twentieth of the time, the growth is twice as much, until they take less
-  than an eightieth.
+  than a twentieth of the time, both are twice as much: 32 MiB, and three times
+  the heap. They go back when collections take less than an eightieth. A large
+  buffer that crosses the limit makes the next cell ask for the collection
+  (`TraceHeap::cutRuns`).
 - A second has passed since the last collection, and the last collection took
   less than a thirty-second part of that time. So a program that makes little
   still lets go of its garbage.
@@ -171,9 +174,10 @@ with a cache per thread, shared by the contexts of a process. Those buffers are
 single contiguous blocks: property tables, `Dictionary<K,V>` and `Map`/`Set`
 indexes are flat, open-addressed arrays whose tombstones are compacted once they
 outnumber the living, so a table used as a queue does not grow for ever.
-An array of numbers takes 8 bytes an element, and one of up to a few elements keeps them in its own cell.
+An array of numbers takes 8 bytes an element. An array made for up to 58 elements
+has them in its own cell, and gets a buffer when it grows past them.
 Containers that shrink well below their capacity hand it back. Buffers above
-16 KiB, and cells above 8 KiB, are mappings of their own whose idle pages go back
+128 KiB, and cells above 8 KiB, are mappings of their own whose idle pages go back
 to the OS; a collection ages them out.
 
 The bytes of an `ArrayBuffer` come from the same pool and count as heap bytes

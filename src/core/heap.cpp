@@ -13,6 +13,7 @@
 #include "script/internal/typed/runtime.hpp"
 #endif
 #if SCRIPT_VM
+#include "script/internal/vm/bytecode.hpp"
 #include "script/internal/vm/vm.hpp"
 #endif
 
@@ -123,12 +124,36 @@ void noteHeld(GCObject* cell) noexcept
         cell->listed = 1;
         rt = cell->rt;
     }
+    if (rt->held.size() >= rt->heldRoom_)
+        rt->dropHeld();
     rt->held.push_back(cell);
 }
 
 }  // namespace detail
 
 namespace internal {
+
+/// Most counts are taken for the length of a call. Their cells are still in the caches when this comes every few hundred,
+/// and in none when a collection does it for all.
+void ContextImpl::dropHeld() noexcept
+{
+    std::size_t kept = 0;
+    for (GCObject* c : held) {
+        if (detail::cellCount(c)) {
+            held[kept++] = c;
+            continue;
+        }
+#if SCRIPT_VM
+        if (vm::isVmCell(c)) {
+            vm::headerOf(c)->gc = 0;
+            continue;
+        }
+#endif
+        c->listed = 0;
+    }
+    held.resize(kept);
+    heldRoom_ = std::max<std::size_t>(512, kept * 2);
+}
 
 // --------------------------------------------------------- shared cells ---
 
@@ -247,16 +272,16 @@ StringView StringCell::outOfLine() noexcept
         for (;;) {
             if (piece->bits & kRope) {
                 auto* const* parts = reinterpret_cast<StringCell* const*>(piece + 1);
-                if (parts[1]->bits & kRope) {
-                    pending.push(parts[0]);
-                    piece = parts[1];
-                    continue;
+                std::uint32_t last = piece->parts() - 1;
+                for (; last && !(parts[last]->bits & kRope); --last) {
+                    const StringView right = parts[last]->text();
+                    at -= right.size();
+                    if (!right.empty())
+                        std::memcpy(chars + at, right.data(), right.size() * sizeof(Char));
                 }
-                const StringView right = parts[1]->text();
-                at -= right.size();
-                if (!right.empty())
-                    std::memcpy(chars + at, right.data(), right.size() * sizeof(Char));
-                piece = parts[0];
+                for (std::uint32_t i = 0; i < last; ++i)
+                    pending.push(parts[i]);
+                piece = parts[last];
                 continue;
             }
             const StringView text = piece->text();
@@ -269,6 +294,13 @@ StringView StringCell::outOfLine() noexcept
         }
         StringCell* head = halves()[0];
         StringCell* tail = halves()[1];
+#if SCRIPT_VM
+        if ((cellBytes - sizeof(*this)) % sizeof(void*)) {
+            std::uint32_t site;
+            std::memcpy(&site, static_cast<const void*>(halves() + parts()), sizeof site);
+            rt->vmIfAny()->noteSite(site, vm::elemprof::kRead);
+        }
+#endif
         buffer() = chars;
         halves()[1] = nullptr;
         bits = std::uint8_t((bits & ~kRope) | kFlattened);
@@ -292,8 +324,8 @@ bool StringCell::eachPiece(bool (*piece)(void* context, const Char* units, const
         const StringCell* s = pending.pop();
         if (s->bits & kRope) {
             auto* const* parts = reinterpret_cast<StringCell* const*>(s + 1);
-            pending.push(parts[1]);
-            pending.push(parts[0]);
+            for (std::uint32_t i = s->parts(); i-- > 0;)
+                pending.push(parts[i]);
             continue;
         }
         if (!s->length)
@@ -604,6 +636,12 @@ void ContextImpl::charge(std::size_t bytes) noexcept
 {
     heapBytes += bytes;
     totalAllocated += bytes;
+    // A collection is asked for where a cell is made, and a few cells can own a lot: the next one asks.
+    if (traced && heapBytes >= nextGcBytes) {
+        const std::size_t cut = traced->cutRuns();
+        heapBytes -= cut;
+        tracedBytes_ -= cut;
+    }
 }
 
 void ContextImpl::recharge(GCObject* cell) noexcept
@@ -664,8 +702,8 @@ void ContextImpl::collectIfDue()
         throw Error(ErrorCode::OutOfMemory, "the context exceeded its memory limit");
 }
 
-/// A program that makes a lot and keeps little spends its time collecting a small heap again and again: twice the budget
-/// halves that. It goes back once collections are rare or cheap.
+/// A program that makes a lot and keeps little spends its time collecting a small heap again and again: twice the budget,
+/// and twice the growth of a large heap, halves that. It goes back once collections are rare or cheap.
 void ContextImpl::paceBudget(std::uint64_t took, std::uint64_t ran) noexcept
 {
     if (took * kDearShare > ran && budgetShare_ < kMaxBudgetShare)
@@ -682,7 +720,7 @@ void ContextImpl::armBudgets() noexcept
     if (traced)
         baseBytes *= options.cycles == Context::Options::Cycles::Manual ? kManualShare : budgetShare_;
     // What survived is walked each time, so a small heap waits for a fixed growth: twice a small number comes too soon.
-    nextGcBytes = std::max<std::uint64_t>(heapBytes + baseBytes, heapBytes * 2);
+    nextGcBytes = std::max<std::uint64_t>(heapBytes + baseBytes, heapBytes * (1 + (traced ? budgetShare_ : 1)));
     const std::uint64_t alive = liveObjects + liveStrings;
     nextGcCells = std::max<std::uint64_t>({kMinCellBudget, alive * 2, alive + gcCellRoom()});
     lowGcBytes = heapBytes * 2 >= kBurstBytes ? heapBytes / 8 : 0;
@@ -707,6 +745,8 @@ void ContextImpl::useTracedHeap()
 
 void ContextImpl::collectTracedIfDue()
 {
+    if (tearingDown || noCollect)
+        return;  // (the look at the time is for one that can collect)
     bool due = heapBytes >= nextGcBytes;
     if (!due && totalAllocated >= timeCheckAt_) {
         timeCheckAt_ = totalAllocated + kTimeCheckBytes;
@@ -719,7 +759,7 @@ void ContextImpl::collectTracedIfDue()
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     due = due || (gcStress && ++stressed % gcStress == 0);
 #endif
-    if (due && !tearingDown && !noCollect)
+    if (due)
         collectCycles(false, true);
 }
 

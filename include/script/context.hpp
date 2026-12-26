@@ -249,7 +249,7 @@ public:
     {
         std::size_t memoryLimit = 0;         ///< bytes; 0 means unbounded
         std::size_t stackLimit = 512;        ///< maximum call depth
-        std::size_t gcThreshold = 16u << 20;  ///< heap growth between cycle collections, or a cell for each 64 bytes of it
+        std::size_t gcThreshold = 16u << 20;  ///< heap growth between collections (C#: or a cell for each 64 bytes of it)
         bool threadSafe = true;              ///< take the lock on every entry point
         /// The language of a source whose name has no telling extension.
         /// `Auto` means the first language this build contains, in the order
@@ -276,29 +276,25 @@ public:
         /// `Error.prototype`, as the proposal has it, whose setter takes strings only: an error has no `stack` of its
         /// own until one is assigned.
         bool ownErrorStack = false;
-        /// How memory is managed. `Counted`: every reference holds a count, and a value is freed the moment its last
-        /// reference goes; for tight memory and real-time hosts. `Deferred`: references from script frames hold none
-        /// (scans of the frames find them), which makes compiled code faster; a value is freed at the next scan. Fixed for
-        /// the life of the context. (On x86-64, `Deferred` manages memory as `Counted` does; the vm core's values.)
+        /// Accepted, and without effect: the vm core's values are traced, not counted (docs/memory.md).
         enum class Memory : std::uint8_t
         {
             Counted,
             Deferred,
         };
         Memory memory = Memory::Deferred;
-        /// `Counted`: at most this many values freed at a time, so the pause of letting go of a large structure is
-        /// bounded; the rest wait and are freed a part at a time as the program allocates, or by `collectGarbage`. 0: no
-        /// bound. (The vm core's values.)
+        /// Accepted, and without effect, for the same reason: letting go of a structure costs nothing.
         std::size_t freeBudget = 0;
-        /// When unreachable cycles are collected. `Auto`: as the heap grows. `Manual`: only when the host calls
-        /// `collectGarbage` (a program over `memoryLimit` fails with `OutOfMemory` instead of collecting).
+        /// When garbage is collected. `Auto`: as the heap grows, and about once a second in a program that makes little.
+        /// `Manual`: when the host calls `collectGarbage`. The vm core's values are collected without it only after four
+        /// times `gcThreshold` of growth.
         enum class Cycles : std::uint8_t
         {
             Auto,
             Manual,
         };
         Cycles cycles = Cycles::Auto;
-        /// Threads that may help this one with a full collection of a large heap, which waits for them; one of them also
+        /// Threads that may help this one with a collection of a large heap, which waits for them; one of them also
         /// makes the pages ready that compiled code will go to. They belong to the process and sleep between uses. 0: the
         /// engine starts no thread. (The vm core's values.)
         unsigned helperThreads = 4;
@@ -678,8 +674,8 @@ public:
     /// Run queued promise reactions until the queue drains. Returns the number
     /// of jobs executed. Call this after `eval` if a script uses promises.
     std::size_t runJobs();
-    /// Free unreachable cycles. Everything acyclic is reclaimed immediately by
-    /// reference counting and does not need this.
+    /// Free what nothing refers to. Values of the dynamic languages wait for a collection, this one or one that the
+    /// growth of the heap brings; a C# object goes at its last release, and only a cycle waits.
     void collectGarbage();
     Stats stats() const;
     /// The active code generator, e.g. "interpreter" or "arm64".

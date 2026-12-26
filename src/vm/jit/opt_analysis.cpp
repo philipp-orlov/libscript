@@ -121,6 +121,12 @@ Effects effectsOf(const CodeBlock& code, std::uint32_t i)
             rd(r);
         wr(in.a);
         break;
+    case Op::AppendAll:
+        rd(in.a);
+        for (unsigned r = in.b; r < unsigned(in.b) + in.c; ++r)
+            rd(r);
+        wr(in.a);
+        break;
     case Op::GetSuperProp:
         rd(in.c); wr(in.a);
         break;

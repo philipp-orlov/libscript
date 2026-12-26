@@ -2607,7 +2607,7 @@ void Baseline::emitSsaTails()
                 } else {
                     recs.push_back(r | (std::uint64_t(7) << 16) | (oldFlags << 24) | (std::uint64_t(vo.fields.size()) << 32));
                     recs.push_back(std::uint64_t(vo.shape) | (std::uint64_t(vo.aux) << 32));
-                    recs.push_back(std::uint64_t(vm_.allocSiteFor(code_, vo.at)) | (std::uint64_t(v) << 32));
+                    recs.push_back(std::uint64_t(v) << 32);
                     for (const VirtField& f : vo.fields)
                         field(f);
                 }
@@ -4359,19 +4359,7 @@ bool Baseline::ssaPutProp(std::uint32_t i, const ssa::Bits& liveAfter)
         const Mem slot = place(o, bad);
         ssaKnow(v, kVObj, one);
         loadValue(x, RCX);
-        Label yng, stored;
-        ifYoung(o, yng);  // a young object counts nothing
-        if (mayBeCell(x))
-            retain(RCX);
-        a_.mov(RDI, slot);
         a_.mov(slot, RCX);
-        release(RDI);
-        if (youngStores()) {
-            a_.jmp(stored);
-            a_.bind(yng);
-            a_.mov(slot, RCX);
-            a_.bind(stored);
-        }
         return true;
     }
     const Reg o = valueReg(v);
@@ -4405,14 +4393,6 @@ bool Baseline::ssaPutProp(std::uint32_t i, const ssa::Bits& liveAfter)
     frame_ = frameBefore;
     const Mem slot = one ? slotMem(one, es[0].second, o) : place(o, bad);
     loadValue(x, RCX);
-    Label yng;
-    ifYoung(o, yng);  // a young object counts nothing, and lets go of nothing
-    a_.mov(RDI, slot);
-    a_.test(RDI, R15);
-    a_.jcc(CE, cold);  // a cell
-    if (mayBeCell(x))
-        retain(RCX);
-    a_.bind(yng);
     a_.mov(slot, RCX);
     a_.bind(join);
     frame_ = frameAfter;  // the runtime's store over a data property of that shape changes no shape
@@ -5366,8 +5346,7 @@ void Baseline::ssaMakeVirtual(std::uint32_t from, std::uint32_t v, unsigned r)
     Label& failed = ssaExit(last);  // (the jump runs again in the baseline code, which makes it)
     exitAt_ = -1;
     Label slowAlloc, allocated, after;
-    const std::uint32_t site = vm_.allocSiteFor(code_, vo.at);
-    allocObject(vo.shape, vo.aux, slowAlloc, false, site);
+    allocObject(vo.shape, vo.aux, slowAlloc);
     a_.bind(allocated);
     for (const VirtField& f : vo.fields) {
         const Mem slot = mem(RAX, kObjInline + std::int32_t(8 * f.index));
@@ -5399,7 +5378,6 @@ void Baseline::ssaMakeVirtual(std::uint32_t from, std::uint32_t v, unsigned r)
         a_.mov(RDI, R12);
         a_.movImm(RSI, vo.shape);
         a_.movImm(RDX, vo.aux);
-        a_.movImm(RCX, site);
         a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmSsaNewObject));
         a_.callC(RAX);
         ssaRestoreRegs(keep);
@@ -5754,7 +5732,7 @@ bool Baseline::ssaNew(std::uint32_t i, const ssa::Bits& liveAfter)
     Label& failed = ssaExit(i);  // the runtime could not make it: the instruction runs again in the interpreter
     exitAt_ = -1;
     Label slowAlloc, allocated, after;
-    allocObject(p.shape, p.aux, slowAlloc, false, vm_.allocSiteFor(code_, i));
+    allocObject(p.shape, p.aux, slowAlloc);
     a_.bind(allocated);
     for (const SsaNew::Store& st : p.stores) {
         const Mem slot = mem(RAX, kObjInline + std::int32_t(8 * st.index));
@@ -5770,7 +5748,6 @@ bool Baseline::ssaNew(std::uint32_t i, const ssa::Bits& liveAfter)
                 a_.mov(RDX, mem(RDX, 0));
                 a_.mov(RCX, mem(RDX, std::int32_t(8 * (st.own - fn->slots))));
             }
-            retainInto(RAX, RCX);  // (the runtime's object may be old)
             a_.mov(slot, RCX);
             continue;
         }
@@ -5780,7 +5757,6 @@ bool Baseline::ssaNew(std::uint32_t i, const ssa::Bits& liveAfter)
                 // A function a private method names: held by the code, counted for the object.
                 holdValue(st.c);
                 a_.movImm(RCX, st.c.bits);
-                retainInto(RAX, RCX);
                 a_.mov(slot, RCX);
             } else if (bits >= INT32_MIN && bits <= INT32_MAX) {
                 a_.mov(slot, std::int32_t(bits));
@@ -5792,8 +5768,6 @@ bool Baseline::ssaNew(std::uint32_t i, const ssa::Bits& liveAfter)
         }
         const std::uint32_t v = name_[in.b + 2u + unsigned(st.arg)];
         loadValue(v, RCX);
-        if (mayBeCell(v))
-            retainInto(RAX, RCX);
         a_.mov(slot, RCX);
     }
     // Into the result's slot, which owns it (a deferred one holds it without a count, as the table does).
@@ -5813,7 +5787,6 @@ bool Baseline::ssaNew(std::uint32_t i, const ssa::Bits& liveAfter)
         a_.mov(RDI, R12);
         a_.movImm(RSI, p.shape);
         a_.movImm(RDX, p.aux);
-        a_.movImm(RCX, vm_.allocSiteFor(code_, i));
         a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmSsaNewObject));
         a_.callC(RAX);
         ssaRestoreRegs(keep);
@@ -5897,7 +5870,7 @@ void Baseline::ssaNewArray(std::uint32_t i, const ssa::Bits& liveAfter)
             a_.aluI32(7, RSI, std::int32_t(JSArray::kSmall));
             a_.jcc(CA, viaRuntime);
         }
-        inPlace = allocArray(viaRuntime, born, values ? 0 : vm_.arraySiteOf(code_, i), vm_.allocSiteFor(code_, i));
+        inPlace = allocArray(viaRuntime, born, values ? 0 : vm_.arraySiteOf(code_, i));
         if (inPlace) {
             a_.movImm(RCX, born == ObjClass::NumArray ? JSArray::kNumHole : kHole);
             for (std::uint32_t k = 0; k < JSArray::kSmall; ++k)
@@ -6101,8 +6074,6 @@ void Baseline::ssaPutAdd(std::uint32_t i)
     }
     addSlot(ic.shape, ic.index, bad);
     loadValue(x, RCX);
-    if (mayBeCell(x))
-        retainInto(RAX, RCX);
     a_.mov(mem(RDX, 0), RCX);
     a_.mov32(mem(RAX, 0), std::int32_t(ic.next));
     ssaKnow(v, kVObj, ic.next);
@@ -7352,32 +7323,6 @@ void Baseline::ssaArrayCall(std::uint32_t i, JSFunction* f, const ssa::Bits& liv
         a_.mov(RAX, mem(RDX, RCX, 8));
         a_.cmpI(RAX, std::int32_t(kHole));
         a_.jcc(CE, cold);
-        // A cell loses the array's count. A deferred frame holds it without one: at zero it goes into the zero-count table,
-        // unless it is there or young. The native's way: a counted frame, a full table, a cell that has a table of its own.
-        Label taken;
-        a_.test(RAX, R15);
-        a_.jcc(CNE, taken);
-        if (def_) {
-            Label counted;
-            a_.cmpI32(mem(RAX, kHdrRc), 1);
-            a_.jcc(CNE, counted);
-            a_.testI8(mem(RAX, kHdrKind), 0x80);
-            a_.jcc(CE, cold);
-            a_.cmpI32(mem(RAX, kHdrGc), 0);
-            a_.jcc(CNE, counted);
-            a_.mov(RDI, mem(R12, vmOffset(&vm_.zctTop_)));
-            a_.cmp(RDI, mem(R12, vmOffset(&vm_.zctEnd_)));
-            a_.jcc(CAE, cold);
-            a_.mov(mem(RDI, 0), RAX);
-            a_.aluI(0, RDI, 8);
-            a_.mov(mem(R12, vmOffset(&vm_.zctTop_)), RDI);
-            a_.mov32(mem(RAX, kHdrGc), std::int32_t(VM::kInZct));
-            a_.bind(counted);
-            a_.dec32(mem(RAX, kHdrRc));
-        } else {
-            a_.jmp(cold);
-        }
-        a_.bind(taken);
         a_.mov32(mem(RSI, kArrayLength), RCX);
         unpackAt(RSI, RCX);
         a_.jmp(done);
@@ -8495,8 +8440,6 @@ void Baseline::ssaDirectCall(std::uint32_t i, CodeBlock* C, Label& slow)
         a_.cmpI(RAX, std::int32_t(kNull));
         a_.jcc(CNE, someThis);
         a_.movImm(RAX, reinterpret_cast<std::uint64_t>(vm_.global));
-        if (!def_)
-            a_.inc32(mem(RAX, kHdrRc));
         a_.mov(R(base + 1), RAX);
         a_.jmp(thisOk);
         a_.bind(someThis);
@@ -13074,7 +13017,7 @@ bool Baseline::ssaSmall(std::uint32_t i, const ssa::Bits& liveAfter)
         boxWrite(RAX);
         epochSeen_ = false;
         loadValue(name_[in.b], RCX);
-        storeBoxCounted(mayBeCell(name_[in.b]));
+        storeBox();
         return true;
     }
     case Op::ToNumeric: {

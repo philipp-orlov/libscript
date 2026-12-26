@@ -712,6 +712,11 @@ public:
         abiLeave();
     }
     /// What a function called from C++ does first and last beyond its pushes: nothing here.
+    void store32x2(Reg base, std::int32_t disp, Reg lo, Reg hi)
+    {
+        mov32(mem(base, disp), lo);
+        mov32(mem(base, disp + 4), hi);
+    }
     void abiEnter() {}
     void abiLeave() {}
     /// Whether the code cannot be used; never, here.

@@ -807,6 +807,7 @@ void installExtras(VM& vm)
     if (mapCtor && isObject(*mapCtor))
         method(vm, asObject(*mapCtor), "groupBy", groupBy, 2, reinterpret_cast<void*>(1));
     installArrayCallbacks(vm);
+    installDirect(vm);
     recordRegExpOriginals(vm);
 }
 

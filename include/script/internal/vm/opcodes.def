@@ -196,9 +196,11 @@ OP(Append, "RR-")
 OP(Unshare, "R--")
 // A sum of three or more pieces whose left side is a string by then (`'a' + x + 'b' + y`, a template): each piece is
 // made a string where it is evaluated (ToConcat: ToPrimitive with no hint, then ToString, as `+` does with a string
-// on its left), and StrCat joins registers b .. b + c - 1 into a.
+// on its left; a number stays one), and StrCat joins registers b .. b + c - 1 into a. AppendAll is StrCat and the Append
+// of what it makes to a.
 OP(ToConcat, "RR-")
 OP(StrCat, "RRN")
+OP(AppendAll, "RRN")
 OP(ArgCount, "R--")
 OP(SharedRegExp, "RKK")
 // `new Promise(executor)` with the executor's body in place (`Compiler::promiseInPlace`). JNotPromise jumps when the

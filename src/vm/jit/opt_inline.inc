@@ -707,49 +707,16 @@ bool Baseline::inlineBody(InlineCtx& cx, CodeBlock* C, const IVal& callee, JSVal
                 return false;
             if (emit && boxInRdi == std::int64_t(ci.a)) {
                 // The box the read before found, in rdi: the value stored through it.
-                // (A young box counts nothing: the store alone.)
                 inlineBoxed(v);
                 boxWrite(RDI);
-                Label yng, stored;
-                ifYoung(RDI, yng);
-                if (v.kind == IVal::Box || (v.kind == IVal::Const && v.c.isCell()))
-                    retain(RAX);
-                if (upNumber[ci.a] == std::int64_t(cx.epoch)) {
-                    a_.mov(mem(RDI, kBoxValue), RAX);  // over a number seen since the last effect
-                } else {
-                    a_.mov(RSI, mem(RDI, kBoxValue));
-                    a_.mov(mem(RDI, kBoxValue), RAX);
-                    release(RSI);
-                }
-                if (youngStores()) {
-                    a_.jmp(stored);
-                    a_.bind(yng);
-                    a_.mov(mem(RDI, kBoxValue), RAX);
-                    a_.bind(stored);
-                }
+                a_.mov(mem(RDI, kBoxValue), RAX);
             } else if (emit) {
                 inlineBoxed(v);
                 a_.mov(RCX, RAX);
                 loadCallee();
                 a_.mov(RAX, mem(RAX, kFnUpvals + std::int32_t(8 * ci.a)));
                 boxWrite(RAX);
-                Label yng, stored;
-                ifYoung(RAX, yng);
-                if (v.kind == IVal::Box || (v.kind == IVal::Const && v.c.isCell()))
-                    retain(RCX);
-                if (upNumber[ci.a] == std::int64_t(cx.epoch)) {
-                    a_.mov(mem(RAX, kBoxValue), RCX);  // over a number seen since the last effect
-                } else {
-                    a_.mov(RSI, mem(RAX, kBoxValue));
-                    a_.mov(mem(RAX, kBoxValue), RCX);
-                    release(RSI);
-                }
-                if (youngStores()) {
-                    a_.jmp(stored);
-                    a_.bind(yng);
-                    a_.mov(mem(RAX, kBoxValue), RCX);
-                    a_.bind(stored);
-                }
+                a_.mov(mem(RAX, kBoxValue), RCX);
             }
             boxInRdi = -1;
             cx.sideEffect = true;
@@ -1728,8 +1695,6 @@ void Baseline::writePending(std::uint32_t point)
         return;
     for (const auto& [reg, v] : it->second) {
         a_.movImm(RAX, v.bits);
-        if (v.isCell() && !def_)
-            a_.inc32(mem(RAX, kHdrRc));
         write(reg, RAX);
     }
 }
@@ -1868,8 +1833,6 @@ void Baseline::emitDirectCall(std::uint32_t i)
             a_.cmpI(RDI, std::int32_t(kNull));
             a_.jcc(CNE, someThis);
             a_.movImm(RDI, reinterpret_cast<std::uint64_t>(vm_.global));
-            if (!def_)
-                a_.inc32(mem(RDI, kHdrRc));
             a_.mov(R(base + 1), RDI);
             a_.jmp(thisOk);
             a_.bind(someThis);
@@ -2726,7 +2689,7 @@ bool Baseline::inlineNew(std::uint32_t i, bool decideOnly)
         }
     }
     // No room without a collection: the call the long way (to the constructor just checked).
-    allocObject(shape, aux, slowPath, false, vm_.allocSiteFor(code_, i));
+    allocObject(shape, aux, slowPath);
     // Constants that are no cell go straight into the object; the rest through rax, the object kept on the stack.
     std::vector<std::uint8_t> inPlace(stores.size(), 0);
     bool rest = false;
@@ -2761,7 +2724,6 @@ bool Baseline::inlineNew(std::uint32_t i, bool decideOnly)
                 a_.mov(RAX, mem(RDX, std::int32_t(8 * (own - f->slots))));
             }
             a_.mov(RCX, inlineSlot(0));
-            retainInto(RCX, RAX);  // a young object counts nothing
             a_.mov(mem(RCX, kObjInline + std::int32_t(8 * stores[k].index)), RAX);
             continue;
         }
@@ -2784,8 +2746,6 @@ bool Baseline::inlineNew(std::uint32_t i, bool decideOnly)
         } else {
             inlineBoxed(v);
             a_.mov(RCX, inlineSlot(0));
-            if (v.kind == IVal::Box || (v.kind == IVal::Const && v.c.isCell()))
-                retainInto(RCX, RAX);  // a young object counts nothing
         }
         a_.mov(RCX, inlineSlot(0));
         a_.mov(mem(RCX, kObjInline + std::int32_t(8 * stores[k].index)), RAX);

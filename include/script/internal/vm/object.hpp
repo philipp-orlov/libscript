@@ -59,6 +59,7 @@ struct Rare
     // Functions.
     FastNative native = nullptr;
     void* nativeData = nullptr;
+    DirectNative direct = nullptr;        ///< the usual case of `native` for compiled code
     Key fnName = nullptr;                 ///< holds a count
     std::uint32_t fnLength = 0;
     std::uint32_t fnState = 0;            ///< a native closure's own number, apart from its `length`

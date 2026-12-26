@@ -23,27 +23,28 @@ struct Fixture
     VM& vm;
 
     /// What the built-ins hold, which the tests do not count.
-    std::uint64_t baseCells, baseObjects, baseBytes;
+    std::uint64_t baseCells;
 
-    Fixture() : ctx(options()), vm(ctx.impl()->vm())
-    {
-        baseCells = vm.liveCells;
-        baseObjects = ctx.impl()->liveObjects;
-        baseBytes = ctx.impl()->heapBytes;
-    }
+    Fixture() : ctx(options()), vm(ctx.impl()->vm()) { baseCells = allCells(); }
     static script::Context::Options options()
     {
         script::Context::Options o;
         o.language = script::Language::JavaScript;
-        o.memory = script::Context::Options::Memory::Counted;  // these tests watch counts and frees as they happen
         return o;
     }
 
     /// An interned name; the fixture's context keeps it alive.
     Key key(const std::string& name) { return vm.internKey(std::string_view(name)); }
-    std::uint64_t liveObjects() const { return ctx.impl()->liveObjects - baseObjects; }
-    std::uint64_t cells() const { return vm.liveCells - baseCells; }
-    std::uint64_t heapBytes() const { return ctx.impl()->heapBytes; }
+    /// The cells of the vm core alive now, after a collection: what a test keeps past this it holds (`hold`, a `Value`).
+    std::uint64_t cells() { return allCells() - baseCells; }
+    std::uint64_t heapBytes() const { return ctx.impl()->usedBytes(); }
+
+private:
+    std::uint64_t allCells()
+    {
+        ctx.collectGarbage();
+        return ctx.impl()->traced->countCells(TraceHeap::Space::Cells);
+    }
 };
 
 inline JSValue num(std::int32_t i)

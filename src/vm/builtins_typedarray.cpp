@@ -5,6 +5,9 @@
 // shrink or grow while a callback runs, so each element is read as it is then (undefined past the end).
 #include <cstring>
 #include <algorithm>
+#include <cmath>
+#include <limits>
+#include <type_traits>
 
 #include "script/internal/vm/typed.hpp"
 #include "builtins_util.hpp"
@@ -737,6 +740,67 @@ bool sortElements(VM& vm, Vec<Handle>& items, JSValue compare)
     return !failed;
 }
 
+/// The elements of `t` sorted where they are, by value (`backwards`: from the highest down). False, with nothing changed, when
+/// `compared` (by a comparison that subtracts) and a value is not all there is to it: a NaN, or a -0.
+template <class Word, class T>
+bool sortValues(JSTypedArray* t, bool backwards, bool compared)
+{
+    // Each as a word without a sign in the same order: -0 before 0, and the NaNs last.
+    constexpr Word kTop = Word(1) << (8 * sizeof(Word) - 1);
+    T* const data = reinterpret_cast<T*>(t->data);
+    const std::uint32_t n = t->length;
+    Vec<Word> keys(n);
+    for (std::uint32_t i = 0; i < n; ++i) {
+        T v;
+        std::memcpy(&v, data + i, sizeof v);
+        if constexpr (std::is_floating_point<T>::value) {
+            if (compared && (v != v || (v == 0 && std::signbit(v))))
+                return false;
+            if (v != v)
+                v = std::numeric_limits<T>::quiet_NaN();
+            std::memcpy(&keys[i], &v, sizeof v);
+            keys[i] ^= Word(0 - (keys[i] >> (8 * sizeof(Word) - 1))) | kTop;
+        } else {
+            keys[i] = Word(v) ^ (std::is_signed<T>::value ? kTop : 0);
+        }
+    }
+    sortWords(keys);
+    for (std::uint32_t i = 0; i < n; ++i) {
+        Word k = keys[backwards ? n - 1 - i : i];
+        if constexpr (std::is_floating_point<T>::value) {
+            k ^= Word(0 - (k >> (8 * sizeof(Word) - 1) ^ 1)) | kTop;
+            std::memcpy(data + i, &k, sizeof k);
+        } else {
+            const T v = T(k ^ (std::is_signed<T>::value ? kTop : 0));
+            std::memcpy(data + i, &v, sizeof v);
+        }
+    }
+    return true;
+}
+
+/// `sortValues` for a sort without a comparison, or with one that subtracts.
+bool sortInPlace(JSTypedArray* t, JSValue compare)
+{
+    const int numeric = compare.isUndefined() ? 1 : numericComparator(compare);
+    if (!numeric)
+        return false;
+    const bool back = numeric < 0, compared = !compare.isUndefined();
+    switch (t->kind) {
+    case ElemKind::Int8: return sortValues<std::uint32_t, std::int8_t>(t, back, compared);
+    case ElemKind::Uint8:
+    case ElemKind::Uint8Clamped: return sortValues<std::uint32_t, std::uint8_t>(t, back, compared);
+    case ElemKind::Int16: return sortValues<std::uint32_t, std::int16_t>(t, back, compared);
+    case ElemKind::Uint16: return sortValues<std::uint32_t, std::uint16_t>(t, back, compared);
+    case ElemKind::Int32: return sortValues<std::uint32_t, std::int32_t>(t, back, compared);
+    case ElemKind::Uint32: return sortValues<std::uint32_t, std::uint32_t>(t, back, compared);
+    case ElemKind::Float32: return sortValues<std::uint32_t, float>(t, back, compared);
+    case ElemKind::Float64: return sortValues<std::uint64_t, double>(t, back, compared);
+    case ElemKind::BigInt64: return !compared && sortValues<std::uint64_t, std::int64_t>(t, back, compared);
+    case ElemKind::BigUint64: return !compared && sortValues<std::uint64_t, std::uint64_t>(t, back, compared);
+    default: return false;
+    }
+}
+
 NATIVE(typedSort)
 {
     UNUSED();
@@ -746,6 +810,10 @@ NATIVE(typedSort)
     JSTypedArray* t = validate(vm, self, true);
     if (!t)
         return JSValue::exception();
+    if (sortInPlace(t, compare)) {
+        retain(self);
+        return self;
+    }
     const double len = t->length;
     Handle keep = Handle::retained(self);
     Vec<Handle> items;
@@ -792,6 +860,10 @@ NATIVE(typedToSorted)
     if (!out)
         return JSValue::exception();
     Handle keep = Handle::adopt(toJSValue(out));
+    if (len)
+        std::memcpy(out->data, t->data, std::size_t(len) * kElemSize[std::size_t(t->kind)]);
+    if (sortInPlace(out, compare))
+        return keep.take();
     Handle selfKeep = Handle::retained(self);
     Vec<Handle> items;
     for (std::uint32_t k = 0; k < len; ++k)

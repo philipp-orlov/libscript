@@ -27,7 +27,12 @@ class Gen:
         return '[' + ('^' if self.r.random() < 0.3 else '') + ''.join(parts) + ']'
 
     def atom(self, d):
-        k = self.r.randint(0, 19)
+        k = self.r.randint(0, 21)
+        if k == 20:
+            return '(?:' + '|'.join(self.r.choice(['ab', 'abc', 'b1', 'ba', 'B', 'a+', '\\d+', '^a', 'c$', '\\s', '_', '$'])
+                                    for _ in range(self.r.randint(2, 12))) + ')'
+        if k == 21:
+            return self.r.choice(['[\\u{1f0a1}\\u{1f0a5}]', '(?:\\u{1f0a1}|\\u{1f0a2}a)', '[\\u{1f0a2}-\\u{1f0ae}]']) if self.unicode else 'ab'
         if k < 7 or d <= 0:
             return self.ch()
         if k < 10:

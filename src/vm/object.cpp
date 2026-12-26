@@ -44,7 +44,7 @@ void BufferState::dropBytes() noexcept
         release = nullptr;
         fn(data, owner);
     } else if (data) {
-        vm->freePayload(data, capacity ? capacity : 1);
+        vm->freeStorage(data, capacity ? capacity : 1);
     }
     data = nullptr;
 }
@@ -122,23 +122,22 @@ JSObject* VM::newArrayBuffer(std::size_t bytes, std::size_t maxBytes, bool resiz
     // The bytes come from the payload pool and count as heap bytes: a program that drops large buffers reaches the next
     // scan and the collector by them (`noteLarge`), and the general allocator is not called. Only the bytes in use are
     // zeroed; a resize zeroes what it adds.
-    std::uint8_t* data;
+    // (The object first: until it has the bytes, nothing says that they are in use.)
+    JSObject* o = newObject(protos.arrayBuffer);
+    o->h.cls = std::uint8_t(ObjClass::ArrayBuffer);
+    auto* state = new BufferState();
+    state->vm = this;
+    o->rareOf(*this).ext = state;
     try {
-        data = static_cast<std::uint8_t*>(allocPayload(capacity ? capacity : 1));
+        state->data = static_cast<std::uint8_t*>(allocStorage(nullptr, capacity ? capacity : 1));
     } catch (const std::bad_alloc&) {
         throwError(ErrorCode::RangeError, "Array buffer allocation failed");
         return nullptr;
     }
-    std::memset(data, 0, bytes);
-    auto* state = new BufferState();
-    state->vm = this;
+    std::memset(state->data, 0, bytes);
     state->resizable = resizable;
     state->capacity = capacity;
-    state->data = data;
     state->size = bytes;
-    JSObject* o = newObject(protos.arrayBuffer);
-    o->h.cls = std::uint8_t(ObjClass::ArrayBuffer);
-    o->rareOf(*this).ext = state;
     return o;
 }
 
@@ -188,6 +187,7 @@ JSTypedArray* VM::newViewOfShape(std::uint32_t shape, ElemKind kind, JSObject* b
     // (Last, and the place read here: making the cell can free others. The view whose place this takes goes to its
     // buffer's list, which can fail for want of memory: this one is then in neither, and no one has it.)
     t->viewIndex = 0;
+    needsFinalizer(t);
     const std::uint32_t place = freshViewNext;
     if (freshViews[place])
         settleView(place);
@@ -206,30 +206,31 @@ JSTypedArray* VM::newTypedArray(JSObject* proto, ElemKind kind, std::uint32_t le
 JSTypedArray* VM::newTypedArrayOfShape(std::uint32_t shape, ElemKind kind, std::uint32_t length, bool clear)
 {
     const std::size_t bytes = std::size_t(length) * kElemSize[std::size_t(kind)];
-    std::uint8_t* data = nullptr;
-    if (bytes <= (std::size_t(1) << 31)) {
-        try {
-            data = static_cast<std::uint8_t*>(allocPayload(bytes ? bytes : 1));
-        } catch (const std::bad_alloc&) {
-        }
-    }
-    if (!data) {
-        throwError(ErrorCode::RangeError, "Array buffer allocation failed");
-        return nullptr;
-    }
-    if (clear)
-        std::memset(data, 0, bytes);
+    // (The cell first, with no elements: until it has the bytes, nothing says that they are in use.)
     auto* t = static_cast<JSTypedArray*>(allocCell(sizeof(JSTypedArray), Kind::Object, ObjClass::TypedArray, 0));
     t->h.shape = shape;
     t->slots = nullptr;
-    t->data = data;
-    t->length = length;
+    t->data = nullptr;
+    t->length = 0;
     t->kind = kind;
     t->byteOffset = 0;
-    t->fixedLength = length;
+    t->fixedLength = 0;
     t->tracking = false;
     t->buffer = JSValue::undefined();
     t->viewIndex = 0;
+    if (bytes <= (std::size_t(1) << 31)) {
+        try {
+            t->data = static_cast<std::uint8_t*>(allocStorage(t, bytes ? bytes : 1));
+        } catch (const std::bad_alloc&) {
+        }
+    }
+    if (!t->data) {
+        throwError(ErrorCode::RangeError, "Array buffer allocation failed");
+        return nullptr;
+    }
+    t->length = t->fixedLength = length;
+    if (clear)
+        std::memset(t->data, 0, bytes);
     return t;
 }
 
@@ -249,6 +250,7 @@ JSObject* VM::bufferOfTyped(JSTypedArray* t)
     o->rareOf(*this).ext = state;
     t->buffer = toJSValue(o);
     t->viewIndex = 0;
+    needsFinalizer(t);
     state->views.push_back(t);
     return o;
 }
@@ -266,13 +268,7 @@ JSArray* VM::newArray(JSObject* proto, std::uint32_t length, std::uint32_t capac
     a->packed = 0;
     a->site = 0;
     a->capacity = JSArray::kSmall;
-    try {
-        a->reserve(*this, capacity);
-    } catch (...) {
-        a->h.rc = 0;
-        destroyNow(reinterpret_cast<CellPtr>(a));
-        throw;
-    }
+    a->reserve(*this, capacity);
     if (length) {
         for (std::uint32_t i = 0; i < length; ++i)
             a->store[i] = JSValue::hole();
@@ -307,6 +303,7 @@ CodeBlock* VM::newCodeBlock(Key name, std::uint32_t length, bool constructor, bo
     code->uid = nextCodeUid_++;
     if (listed)
         codeByUid_.insert(code->uid, code);
+    ctx.hastenCollection(sizeof(CodeBlock));
     return code;
 }
 
@@ -371,6 +368,8 @@ CodeBlock* VM::fullCode(CodeBlock* code)
         head.stubParent->children[head.stubIndex] = full;
     if (full->only)
         full->only->code = full;
+    if (full->flags & CodeBlock::kOrphan)
+        *std::find(orphanCode_.begin(), orphanCode_.end(), code) = full;
     head.~CodeHead();
     freeStub(&head);
     return full;
@@ -383,8 +382,35 @@ void VM::listCode(CodeBlock* code)
 
 void VM::releaseCode(CodeBlock* code) noexcept
 {
-    if (--code->refs != 0)
+    if (--code->refs != 0 || (code->flags & CodeBlock::kOrphan))
         return;
+    try {
+        orphanCode_.push_back(code);
+        code->flags |= CodeBlock::kOrphan;
+    } catch (...) {
+        // (Out of memory: it stays until the context ends.)
+    }
+}
+
+void VM::freeOrphanCode(bool all) noexcept
+{
+    // (A block that goes may leave others behind, at the end of the list.)
+    std::size_t kept = 0;
+    for (std::size_t i = 0; i < orphanCode_.size(); ++i) {
+        CodeBlock* const code = orphanCode_[i];
+        if (!all && !code->refs && code->markedAt == markEpoch_) {
+            orphanCode_[kept++] = code;
+            continue;
+        }
+        code->flags &= ~std::uint32_t(CodeBlock::kOrphan);
+        if (!code->refs)
+            destroyCode(code);
+    }
+    orphanCode_.resize(kept);
+}
+
+void VM::destroyCode(CodeBlock* code) noexcept
+{
     if (!keyPairs.empty())
         keyPairs.erase(code);
     if (code->flags & CodeBlock::kSmall) {
@@ -397,14 +423,6 @@ void VM::releaseCode(CodeBlock* code) noexcept
         freeStub(head);
         return;
     }
-    for (std::uint32_t site : code->allocSites)
-        if (site) {
-            try {
-                freeSites_.push_back(site);
-            } catch (...) {
-                // Out of memory: the site's record stays unused.
-            }
-        }
     if (code->name)
         detail::decRef(code->name);
     release(code->sourceText);
@@ -488,30 +506,32 @@ JSFunction* VM::newFunction(JSObject* proto, CodeBlock* code, Box* const* upvalu
     // A stub has one function at most: its place is known when the whole block takes it.
     if ((code->flags & CodeBlock::kSmall) && code->made)
         code = fullCode(code);
-    // The copy of the block with its calls run in place, when a function of it has one.
-    if (code->mergedInto) [[unlikely]]
-        if (CodeBlock* d = codeByUid(code->mergedInto))
-            code = d;
-    ++code->refs;  // (what the allocation frees may have held it)
     JSFunction* f;
     Box** outside = nullptr;  // the variables of a closure of more than its cell holds (`JSFunction::outOfLine`)
     try {
         if (JSFunction::outOfLine(n))
-            outside = static_cast<Box**>(allocPayload(8u * n));
+            outside = static_cast<Box**>(allocStorage(nullptr, 8u * n));
         Shape* root = rootShapeFor(proto, 0);
         f = static_cast<JSFunction*>(allocCell(bytes, Kind::Object, ObjClass::Function, 0));
         f->h.shape = root->id;
     } catch (...) {
         if (outside)
-            freePayload(outside, 8u * n);
-        releaseCode(code);
+            freeStorage(outside, 8u * n);
         throw;
     }
+    // The copy of the block with its calls run in place, when a function of it has one (asked now: making the cell may have
+    // freed a copy that no function was left of).
+    if (code->mergedInto) [[unlikely]]
+        if (CodeBlock* d = codeByUid(code->mergedInto))
+            code = d;
     f->slots = nullptr;
     f->code = code;
     f->flags = JSFunction::kLazyProps | (code->constructor ? JSFunction::kConstructor : 0u) | realmBits;
-    if (outside)
+    if (outside) {
         *reinterpret_cast<Box***>(f + 1) = outside;
+        if (8u * std::size_t(n) > TraceHeap::kMaxSmall)
+            needsFinalizer(f);
+    }
     f->nUpvals = n;
     functionMade(code, f);
     for (std::uint32_t i = 0; i < n; ++i) {
@@ -567,8 +587,7 @@ JSFunction* VM::newNativeFunction(JSObject* proto, FastNative fn, void* data, Ke
         if (name)
             detail::incRef(name);
     } catch (...) {
-        f->h.rc = 0;
-        destroyNow(reinterpret_cast<CellPtr>(f));
+        f->h.cls = std::uint8_t(ObjClass::Plain);  // (a function without what it runs)
         throw;
     }
     return f;
@@ -579,7 +598,7 @@ JSFunction* VM::newNativeFunction(JSObject* proto, FastNative fn, void* data, Ke
 void JSObject::growSlots(VM& vm, std::uint32_t capacity)
 {
     const std::uint32_t old = slotCapacity();
-    auto* header = static_cast<SlotsHeader*>(vm.allocPayload(sizeof(SlotsHeader) + 8u * capacity));
+    auto* header = static_cast<SlotsHeader*>(vm.allocStorage(this, sizeof(SlotsHeader) + 8u * capacity));
     header->rare = slots ? slotsHeader()->rare : nullptr;
     header->capacity = capacity;
     header->pad = 0;
@@ -596,7 +615,7 @@ void JSObject::growSlots(VM& vm, std::uint32_t capacity)
         try {
             own = ::new (vm.allocPayload(sizeof(Rare))) Rare();
         } catch (...) {
-            vm.freePayload(header, sizeof(SlotsHeader) + 8u * capacity);
+            vm.freeStorage(header, sizeof(SlotsHeader) + 8u * capacity);
             throw;
         }
         own->native = from->native;
@@ -604,8 +623,9 @@ void JSObject::growSlots(VM& vm, std::uint32_t capacity)
         own->fnLength = from->fnLength;
         own->fnState = from->fnState;
         header->rare = own;
+        vm.needsFinalizer(this);
     } else if (slots) {
-        vm.freePayload(slotsHeader(), sizeof(SlotsHeader) + 8u * old);
+        vm.freeStorage(slotsHeader(), sizeof(SlotsHeader) + 8u * old);
     }
     slots = fresh;
     // Compiled code finds an out-of-line slot of the global object through `slots` each time (`Baseline::globalSlot`):
@@ -625,7 +645,6 @@ void JSObject::reserveSlot(VM& vm, std::uint32_t index)
 
 Rare& JSObject::rareOf(VM& vm)
 {
-    vm.makeOldIfYoung(this);
     if (h.flags & cellflags::kHasRare) {
         if (slotsHeader()->pad) [[unlikely]]
             growSlots(vm, slotCapacity());  // a shared header and `Rare` (a promise's resolver): its own from now on
@@ -633,6 +652,7 @@ Rare& JSObject::rareOf(VM& vm)
     }
     if (!slots)
         growSlots(vm, 0);
+    vm.needsFinalizer(this);
     auto* r = ::new (vm.allocPayload(sizeof(Rare))) Rare();
     slotsHeader()->rare = r;
     h.flags |= cellflags::kHasRare;
@@ -925,10 +945,8 @@ void JSObject::setProto(VM& vm, JSObject* next)
             h.shape = t->id;
         }
     }
-    if (next) {
-        vm.makeOldIfYoung(next);
+    if (next)
         next->h.flags |= cellflags::kIsProto;
-    }
     if (isProto()) {
         vm.noteProtoChain(next);
         if (vm.hasInstanceSeen && vm.inheritsHasInstance(next))
@@ -948,7 +966,6 @@ std::uint32_t JSObject::propertyCount(VM& vm) noexcept
 
 JSValue* JSObject::findOwn(VM& vm, Key key, std::uint8_t* attrs)
 {
-    vm.makeOldIfYoung(this);
     if (h.cls == std::uint8_t(ObjClass::Function) && (static_cast<JSFunction*>(this)->flags & JSFunction::kLazyProps)) {
         // While the properties are not made, the own ones are exactly these three: another name finds nothing, and asking
         // for it must not make a slot buffer, a `prototype` object and the cycle between it and the function.
@@ -972,7 +989,6 @@ JSValue* JSObject::findOwn(VM& vm, Key key, std::uint8_t* attrs)
 
 void JSObject::addProperty(VM& vm, Key key, JSValue value, std::uint8_t attrs)
 {
-    vm.makeOldIfYoung(this);
     if (key == vm.atoms.symHasInstance) [[unlikely]]
         vm.hasInstanceGained();  // (each time: a function that inherits from this object may have had none until now)
     Shape* s = shapeOf(vm);
@@ -1053,16 +1069,8 @@ bool JSObject::takeAllFrom(VM& vm, JSObject* from)
         vm.takenRoot = mine->id;
         vm.takenTo = last->id;
     }
-    // A young object whose slots in place take them all stays young: it holds no counts, as a store of compiled code
-    // into it counts nothing (docs/vm-core.md, "Young cells").
-    const bool young = count <= h.aux && vm.youngHeader(headerOf(reinterpret_cast<CellPtr>(this)));
-    if (!young) {
-        vm.makeOldIfYoung(this);
-        if (count > h.aux)
-            reserveSlot(vm, count - 1);
-        for (std::uint32_t i = 0; i < count; ++i)
-            retain(*from->slotAt(i));
-    }
+    if (count > h.aux)
+        reserveSlot(vm, count - 1);
     for (std::uint32_t i = 0; i < count; ++i)
         *slotAt(i) = *from->slotAt(i);
     h.shape = last->id;
@@ -1089,7 +1097,6 @@ void JSObject::putOwn(VM& vm, Key key, JSValue value, std::uint8_t attrs)
 
 bool JSObject::setAttrs(VM& vm, Key key, std::uint8_t attrs)
 {
-    vm.makeOldIfYoung(this);
     if (vm.isGlobal(this))
         vm.epochMoved();
     materialize(vm);
@@ -1165,7 +1172,6 @@ static Shape* shapeWithout(VM& vm, Shape* s, std::uint32_t i)
 
 bool JSObject::deleteOwn(VM& vm, Key key)
 {
-    vm.makeOldIfYoung(this);
     if (vm.isGlobal(this))
         vm.epochMoved();
     materialize(vm);
@@ -1364,14 +1370,12 @@ void JSArray::reserve(VM& vm, std::uint32_t wanted)
     if (ownsElems() && front() == 0 && capacity >= 256) {
         if (void* q = vm.regrowPayload(store - 1, 8u * (std::size_t(capacity) + 1), 8u * std::size_t(grown + 1))) {
             store = static_cast<JSValue*>(q) + 1;
-            if (vm.youngHeader(&h)) [[unlikely]]
-                vm.noteYoungStore(reinterpret_cast<CellPtr>(this), 8u * std::size_t(grown - capacity));
             capacity = std::uint32_t(grown);
             return;
         }
     }
     // The front slot that holds how far `store` has moved (`front`).
-    auto* fresh = static_cast<JSValue*>(vm.allocPayload(8u * std::size_t(grown + 1)));
+    auto* fresh = static_cast<JSValue*>(vm.allocStorage(this, 8u * std::size_t(grown + 1)));
     fresh[0] = JSValue::raw(0);
     if (length)
         std::memcpy(fresh + 1, store, 8u * length);
@@ -1379,8 +1383,6 @@ void JSArray::reserve(VM& vm, std::uint32_t wanted)
         freeStore(vm);
     store = fresh + 1;
     capacity = std::uint32_t(grown);
-    if (vm.youngHeader(&h)) [[unlikely]]
-        vm.noteYoungStore(reinterpret_cast<CellPtr>(this), 8u * std::size_t(grown + 1));
 }
 
 JSArray::StoreBlock JSArray::storeBlock() const noexcept
@@ -1393,7 +1395,7 @@ JSArray::StoreBlock JSArray::storeBlock() const noexcept
 void JSArray::freeStore(VM& vm) noexcept
 {
     const StoreBlock b = storeBlock();
-    vm.freePayload(b.at, b.bytes);
+    vm.freeStorage(b.at, b.bytes);
 }
 
 void JSArray::toValues() noexcept
@@ -1608,7 +1610,7 @@ void JSArray::shrinkIfIdle(VM& vm, std::uint32_t used) noexcept
     const std::uint32_t slots = used * 2 > kSmall ? used * 2 : kSmall;
     JSValue* fresh;
     try {
-        fresh = static_cast<JSValue*>(vm.allocPayload(8u * (std::size_t(slots) + 1)));
+        fresh = static_cast<JSValue*>(vm.allocStorage(this, 8u * (std::size_t(slots) + 1)));
     } catch (...) {
         return;  // (no memory for a smaller one: keep the larger)
     }
@@ -1632,7 +1634,7 @@ void JSArray::cutTo(VM& vm, std::uint32_t newLength)
         capacity = kSmall;
         return;
     }
-    auto* fresh = static_cast<JSValue*>(vm.allocPayload(8u * (std::size_t(length) + 1)));
+    auto* fresh = static_cast<JSValue*>(vm.allocStorage(this, 8u * (std::size_t(length) + 1)));
     fresh[0] = JSValue::raw(0);
     std::memcpy(fresh + 1, store, 8u * length);
     freeStore(vm);
@@ -1661,7 +1663,7 @@ void JSArray::closeGap(VM& vm, std::uint32_t from, std::uint32_t count) noexcept
         const std::uint32_t slots = length * 2 > kSmall ? length * 2 : kSmall;
         JSValue* fresh;
         try {
-            fresh = static_cast<JSValue*>(vm.allocPayload(8u * (std::size_t(slots) + 1)));
+            fresh = static_cast<JSValue*>(vm.allocStorage(this, 8u * (std::size_t(slots) + 1)));
         } catch (...) {
             return;
         }

@@ -20,12 +20,9 @@ struct Chain
         b = f.vm.newObject(a);
         c = f.vm.newObject(b);
         a->putOwn(f.vm, f.key("m"), num(1));
+        hold(toJSValue(c));
     }
-    ~Chain()
-    {
-        for (JSObject* o : {a, b, c})
-            release(toJSValue(o));
-    }
+    ~Chain() { unhold(toJSValue(c)); }
 };
 
 }  // namespace
@@ -128,7 +125,8 @@ TEST(cellsNobodyHoldsAreReclaimedWhenAListGrows)
     for (int i = 0; i < 5000; ++i) {
         JSObject* leaf = t.f.vm.newObject(t.a);
         t.f.vm.validityOf(leaf);
-        release(toJSValue(leaf));
+        if (i % 50 == 49)
+            t.f.ctx.collectGarbage();
     }
     CHECK(t.a->rare()->protoUsers.size() < 100);
 }
@@ -140,7 +138,8 @@ TEST(aCellOutlivesItsObjectWhileSomethingHoldsIt)
     JSObject* b = f.vm.newObject(a);
     ValidityCell* cell = f.vm.validityOf(b);
     f.vm.retainValidity(cell);
-    release(toJSValue(b));
+    hold(toJSValue(a));
+    f.ctx.collectGarbage();
     // Its prototype is gone: what was learned from that chain holds no longer (a shape id it was learned with may be
     // given out again), but the cell stays readable for as long as something holds it.
     CHECK(!cell->valid);
@@ -148,7 +147,7 @@ TEST(aCellOutlivesItsObjectWhileSomethingHoldsIt)
     a->putOwn(f.vm, f.key("x"), num(1));
     CHECK(!cell->valid);
     f.vm.releaseValidity(cell);
-    release(toJSValue(a));
+    unhold(toJSValue(a));
 }
 
 TEST(cellsOfGonePrototypesLeaveEveryListOfALongChain)
@@ -159,17 +158,17 @@ TEST(cellsOfGonePrototypesLeaveEveryListOfALongChain)
     JSObject* top = f.vm.newObject(static_cast<JSObject*>(nullptr));
     JSObject* mid = f.vm.newObject(top);
     JSObject* low = f.vm.newObject(mid);
+    hold(toJSValue(low));
     for (int i = 0; i < 5000; ++i) {
         JSObject* leaf = f.vm.newObject(low);
         f.vm.validityOf(leaf);
-        release(toJSValue(leaf));
+        if (i % 50 == 49)
+            f.ctx.collectGarbage();
     }
     CHECK(low->rare()->protoUsers.size() < 100);
     CHECK(mid->rare()->protoUsers.size() < 100);
     CHECK(top->rare()->protoUsers.size() < 100);
-    release(toJSValue(low));
-    release(toJSValue(mid));
-    release(toJSValue(top));
+    unhold(toJSValue(low));
 }
 
 TEST(aCompileInFlightIsRefusedWhenWhatItRestsOnMoves)
@@ -179,7 +178,7 @@ TEST(aCompileInFlightIsRefusedWhenWhatItRestsOnMoves)
     // What a compile rests on: a method of a prototype, and a variable.
     vm::Box box{};
     box.value = num(1);
-    Vec<const void*> rests;
+    vm::Vec<const void*> rests;
     vm.compileRests = &rests;
     CHECK(vm.watchMethod(t.b, t.a));
     vm.watchBox(&box);

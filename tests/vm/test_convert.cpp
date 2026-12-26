@@ -51,17 +51,17 @@ TEST(aCellOfTheNewFamilyIsAnObject)
     o->putOwn(f.vm, f.key("a"), num(1));
     Value v = toValue(f.vm, toJSValue(o));  // adds a count
     CHECK(v.type() == Type::Object);
-    CHECK_EQ(headerOf(reinterpret_cast<CellPtr>(o))->rc, std::uint32_t(2));
+    CHECK_EQ(headerOf(reinterpret_cast<CellPtr>(o))->rc, std::uint32_t(1));  // the Value's
     release(toJSValue(o));
     CHECK_EQ(f.cells(), std::uint64_t(1));
     JSValue back = fromValue(f.vm, v);
     CHECK(back == toJSValue(o));
     release(back);
     v = Value();
-    CHECK_EQ(f.cells(), std::uint64_t(0));  // the Value's destructor went through the hook
+    CHECK_EQ(f.cells(), std::uint64_t(0));
 }
 
-TEST(symbolsAndBigIntsOfTheOldFamilyCount)
+TEST(symbolsAndBigIntsLiveInAnObject)
 {
     Fixture f;
     ContextImpl& rt = *f.ctx.impl();
@@ -72,21 +72,20 @@ TEST(symbolsAndBigIntsOfTheOldFamilyCount)
     CHECK(isBigInt(b) && !isSymbol(b));
     CHECK(typeOfCell(sym) == Type::Symbol);
     CHECK(typeOfCell(big) == Type::BigInt);
-    retain(s);
-    CHECK_EQ(sym->rc, std::uint32_t(2));
-    release(s);
+    CHECK_EQ(sym->rc, std::uint32_t(0));
     Value sv = toValue(f.vm, s);
+    CHECK_EQ(sym->rc, std::uint32_t(1));
     CHECK(sv.type() == Type::Symbol);
     Key key = toPropertyKey(f.vm, s);
     CHECK(key == sym);
     release(JSValue::cell(key));
-    // As a property key, and held by an object, it counts.
+    // As a property key, and held by an object, it stays.
     JSObject* o = f.vm.newObject(static_cast<JSObject*>(nullptr));
-    retain(b);
     o->putOwn(f.vm, sym, b);
-    CHECK_EQ(big->rc, std::uint32_t(2));
-    release(toJSValue(o));
-    CHECK_EQ(big->rc, std::uint32_t(1));
+    hold(toJSValue(o));
+    f.ctx.collectGarbage();
+    CHECK(*o->findOwn(f.vm, sym) == b && isBigInt(b));
+    unhold(toJSValue(o));
     sv = Value();
     release(s);
     release(b);

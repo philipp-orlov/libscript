@@ -39,27 +39,23 @@ constexpr std::uint32_t kMaxModulus = 32;
 }
 [[gnu::always_inline]] inline const Limb* limbsOf(const BigIntCell* c) noexcept { return reinterpret_cast<const Limb*>(c + 1); }
 
-/// A new BigInt with room for `n` limbs, which are to be written, in the zero-count table: a register of a deferred frame
-/// holds it, without a count (`VM::zeroCount`). Null when it has to go the long way. That is so when the table is full, at the
-/// latest: so whether a collection is due is asked there, and not here for each one.
+/// A new BigInt with room for `n` limbs, which are to be written. Null when the current run of cells has no room: then it
+/// has to go the long way, where a collection may come first.
 [[gnu::always_inline]] inline BigIntCell* make(VM& vm, std::uint32_t n) noexcept
 {
     ContextImpl& ctx = vm.ctx;
     const std::uint32_t bytes = std::uint32_t(sizeof(BigIntCell) + n * sizeof(Limb));
-    if (!vm.canHoldOld()) [[unlikely]]
+    static_assert(sizeof(BigIntCell) + (2 * kMaxLimbs + 1) * sizeof(Limb) <= TraceHeap::kMaxSmall, "a product is a small cell");
+    void* const memory = ctx.traced->tryAllocate(TraceHeap::Space::Leaves, bytes);
+    if (!memory) [[unlikely]]
         return nullptr;
-    void* memory;
-    try {
-        memory = ctx.heap.allocate(bytes);
-    } catch (...) {
-        return nullptr;
-    }
+    // (As `ContextImpl::newTraced`.)
     auto* cell = ::new (memory) BigIntCell(n);
     cell->rc = 0;
-    cell->inZct = 1;
-    cell->cellBytes = bytes;
-    ctx.linkKnown(cell, bytes);
-    vm.holdOld(cell);
+    cell->traced = 1;
+    cell->young = 0;
+    cell->rt = &ctx;
+    cell->cellBytes = cell->gcBytes = bytes;
     return cell;
 }
 

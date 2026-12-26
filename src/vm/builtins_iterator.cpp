@@ -31,13 +31,13 @@ struct Helper : NativeState
     double counter = 0;
     Handle innerIterator, innerNext;                     ///< flatMap's and concat's current iterable
     bool inInner = false;
-    Vec<Handle> iterables, methods;              ///< concat's; zip's iterators and their `next`s
+    internal::Vec<Handle> iterables, methods;              ///< concat's; zip's iterators and their `next`s
     std::size_t at = 0;
-    Vec<Handle> buffer;                          ///< windows' elements so far
+    internal::Vec<Handle> buffer;                          ///< windows' elements so far
     bool allowPartial = false;                   ///< windows: a last window that is not full is given too
     bool exhausted = false;                      ///< chunks, windows: the underlying iterator said it is done
     enum Mode : std::uint8_t { Shortest, Longest, Strict } mode = Shortest;  ///< zip's
-    Vec<Handle> padding, keys;                   ///< zip's: what stands for an iterator that is done; zipKeyed's names
+    internal::Vec<Handle> padding, keys;                   ///< zip's: what stands for an iterator that is done; zipKeyed's names
     bool keyed = false;
     Vec<bool> open;                              ///< zip's: the iterators not yet done or closed
 
@@ -47,14 +47,14 @@ struct Helper : NativeState
             out.push_back(h->get());
         for (const Handle& h : iterables)
             out.push_back(h.get());
-        for (const Vec<Handle>* list : {&methods, &buffer, &padding, &keys})
+        for (const internal::Vec<Handle>* list : {&methods, &buffer, &padding, &keys})
             for (const Handle& h : *list)
                 out.push_back(h.get());
     }
     void clear(VM&) noexcept override
     {
         iterator = next = fn = innerIterator = innerNext = Handle();
-        for (Vec<Handle>* list : {&iterables, &methods, &buffer, &padding, &keys})
+        for (internal::Vec<Handle>* list : {&iterables, &methods, &buffer, &padding, &keys})
             list->clear();
     }
 };
@@ -213,7 +213,8 @@ int stepDone(VM& vm, JSValue iterator, JSValue next)
     return toBoolean(done.get()) ? 0 : 1;
 }
 
-JSValue arrayOf(VM& vm, const Vec<Handle>& values)
+template <class List>
+JSValue arrayOf(VM& vm, const List& values)
 {
     JSArray* a = vm.newArray(vm.protos.array);
     for (const Handle& v : values) {

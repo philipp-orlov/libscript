@@ -379,7 +379,6 @@ JSFunction* resolverCell(VM& vm, int which, JSValue promise, std::uint32_t pair,
     f->code = nullptr;
     f->flags = JSFunction::kLazyProps | JSFunction::kNative | (pair << JSFunction::kPairShift) | vm.realmBits;
     f->nUpvals = 0;
-    vm.makeOldIfYoung(f);
     f->slots = reinterpret_cast<JSValue*>(static_cast<SlotsHeader*>(vm.resolverShared[which]) + 1);
     f->h.flags |= cellflags::kHasRare;
     retain(promise);
@@ -1952,8 +1951,8 @@ std::size_t VM::runJobs()
             break;
         // The queue is empty: a rejected promise that still has no reaction will not get one from a job. The host's
         // handler may queue more, so the loop goes on.
-        Vec<JSValue> rejected;
-        rejected.swap(rejectedUnhandled);
+        const Vec<JSValue> rejected(rejectedUnhandled.begin(), rejectedUnhandled.end());
+        rejectedUnhandled.clear();
         for (JSValue p : rejected) {
             JSValue reason;
             if (bi::promiseStateOf(p, &reason) == 2 && !bi::promiseHandled(p) && ctx.unhandledRejection) {

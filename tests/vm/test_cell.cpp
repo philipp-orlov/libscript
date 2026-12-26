@@ -21,7 +21,7 @@ TEST(aNewCellKnowsItsFamilyKindAndOwner)
     CHECK(isVmCell(cell));
     CHECK(kindOf(cell) == Kind::Box);
     CHECK_EQ(int(headerOf(cell)->kind), 0x80 | int(Kind::Box));
-    CHECK_EQ(headerOf(cell)->rc, std::uint32_t(1));
+    CHECK_EQ(headerOf(cell)->rc, std::uint32_t(0));  // nothing outside the heap holds it
     CHECK(&vmOf(cell) == &f.vm);
     CHECK_EQ(cellBytesOf(cell), sizeof(vm::Box));
     CHECK(reinterpret_cast<std::uintptr_t>(cell) % 16 == 0);
@@ -29,44 +29,47 @@ TEST(aNewCellKnowsItsFamilyKindAndOwner)
     // An old cell is not mistaken for one.
     script::Value s = f.ctx.impl()->str("hello");
     CHECK(!isVmCell(script::detail::Access::ptr(s)));
-    release(JSValue::cell(cell));
-    CHECK_EQ(f.liveObjects(), std::uint64_t(0));
+    hold(JSValue::cell(cell));
+    CHECK_EQ(headerOf(cell)->rc, std::uint32_t(1));
+    CHECK_EQ(f.cells(), std::uint64_t(1));
+    unhold(JSValue::cell(cell));
+    CHECK_EQ(f.cells(), std::uint64_t(0));
 }
 
-TEST(countsReturnToTheStartAfterAMillionBoxes)
+TEST(aMillionBoxesNobodyHoldsAreCollected)
 {
     Fixture f;
-    const std::uint64_t before = f.liveObjects();
     const std::uint64_t bytes = f.heapBytes();
     for (int i = 0; i < 1000000; ++i)
-        release(JSValue::cell(reinterpret_cast<CellPtr>(f.vm.newBox(num(i)))));
-    CHECK_EQ(f.liveObjects(), before);
-    CHECK_EQ(f.heapBytes(), bytes);
+        f.vm.newBox(num(i));
     CHECK_EQ(f.cells(), std::uint64_t(0));
+    CHECK(f.heapBytes() <= bytes + 4096);
     std::vector<JSValue> held;
-    for (int i = 0; i < 100000; ++i)
+    for (int i = 0; i < 100000; ++i) {
         held.push_back(JSValue::cell(reinterpret_cast<CellPtr>(f.vm.newBox(num(i)))));
+        hold(held.back());
+    }
     CHECK_EQ(f.cells(), std::uint64_t(100000));
-    CHECK_EQ(f.liveObjects(), before + 100000);
+    for (int i = 0; i < 100000; ++i)
+        CHECK_EQ(reinterpret_cast<vm::Box*>(held[i].asCell())->value.asInt32(), i);
     for (JSValue v : held)
-        release(v);
-    CHECK_EQ(f.liveObjects(), before);
+        unhold(v);
+    CHECK_EQ(f.cells(), std::uint64_t(0));
 }
 
-TEST(aLongChainOfBoxesFreesWithoutRecursing)
+TEST(aLongChainOfBoxesIsMarkedWithoutRecursing)
 {
     Fixture f;
-    const std::uint64_t before = f.liveObjects();
     JSValue head = JSValue::undefined();
     for (int i = 0; i < 300000; ++i)
         head = JSValue::cell(reinterpret_cast<CellPtr>(f.vm.newBox(head)));
+    hold(head);
     CHECK_EQ(f.cells(), std::uint64_t(300000));
-    release(head);
+    unhold(head);
     CHECK_EQ(f.cells(), std::uint64_t(0));
-    CHECK_EQ(f.liveObjects(), before);
 }
 
-TEST(aLongChainOfObjectsFreesWithoutRecursing)
+TEST(aLongChainOfObjectsIsMarkedWithoutRecursing)
 {
     Fixture f;
     Key next = f.key("next");
@@ -76,38 +79,38 @@ TEST(aLongChainOfObjectsFreesWithoutRecursing)
         o->putOwn(f.vm, next, head);
         head = toJSValue(o);
     }
-    release(head);
+    hold(head);
+    CHECK_EQ(f.cells(), std::uint64_t(200000));
+    unhold(head);
     CHECK_EQ(f.cells(), std::uint64_t(0));
 }
 
-TEST(aCellHoldsItsOldFamilyChildrenAndLetsThemGo)
+TEST(aCellKeepsAStringThatOnlyItKnows)
 {
     Fixture f;
     ContextImpl& rt = *f.ctx.impl();
-    const std::uint64_t strings = rt.liveStrings;
-    StringCell* text = rt.newString(u"a string only the box knows");
-    CHECK_EQ(rt.liveStrings, strings + 1);
-    vm::Box* box = f.vm.newBox(JSValue::cell(text));
-    release(JSValue::cell(reinterpret_cast<CellPtr>(box)));
-    CHECK_EQ(rt.liveStrings, strings);
+    vm::Box* box = f.vm.newBox(JSValue::undefined());
+    hold(JSValue::cell(reinterpret_cast<CellPtr>(box)));
+    f.ctx.collectGarbage();
+    const std::uint64_t strings = rt.traced->countCells(TraceHeap::Space::Leaves);
+    box->value = JSValue::cell(rt.newString(u"a string only the box knows"));
+    f.ctx.collectGarbage();
+    CHECK_EQ(rt.traced->countCells(TraceHeap::Space::Leaves), strings + 1);
+    CHECK(asString(box->value)->text() == StringView(u"a string only the box knows"));
+    unhold(JSValue::cell(reinterpret_cast<CellPtr>(box)));
+    f.ctx.collectGarbage();
+    CHECK_EQ(rt.traced->countCells(TraceHeap::Space::Leaves), strings);
 }
 
-TEST(childrenListsTheCellsAnObjectHolds)
+TEST(aCellThatOnlyTheMachineStackNamesLivesThroughACollectionTheEngineStarts)
 {
+    // A collection that a program's allocations bring looks at the stack of the C++ code that runs, and so at `o`.
     Fixture f;
     JSObject* o = f.vm.newObject(static_cast<JSObject*>(nullptr));
-    vm::Box* a = f.vm.newBox(num(1));
-    vm::Box* b = f.vm.newBox(num(2));
-    o->putOwn(f.vm, f.key("a"), JSValue::cell(reinterpret_cast<CellPtr>(a)));
-    o->putOwn(f.vm, f.key("b"), JSValue::cell(reinterpret_cast<CellPtr>(b)));
-    o->putOwn(f.vm, f.key("n"), num(7));
-    GcList out;
-    children(reinterpret_cast<CellPtr>(o), out);
-    CHECK_EQ(out.size(), std::size_t(2));
-    CHECK(out[0] == reinterpret_cast<CellPtr>(a));
-    CHECK(out[1] == reinterpret_cast<CellPtr>(b));
-    CHECK(heapSizeOf(reinterpret_cast<CellPtr>(o)) >= cellBytesOf(reinterpret_cast<CellPtr>(o)));
-    release(toJSValue(o));
+    o->putOwn(f.vm, f.key("a"), num(7));
+    f.vm.collect(true);
+    CHECK_EQ(f.ctx.impl()->traced->countCells(TraceHeap::Space::Cells) >= f.baseCells + 1, true);
+    CHECK_EQ(o->findOwn(f.vm, f.key("a"))->asInt32(), 7);
 }
 
 TEST(cellsStillAliveWhenTheContextEndsAreFreedWithIt)
@@ -127,7 +130,7 @@ TEST(cellsStillAliveWhenTheContextEndsAreFreedWithIt)
         JSArray* arr = vm.newArray(nullptr);
         arr->append(vm, toJSValue(a));
         arr->append(vm, JSValue::int32(5));
-        // `a`, `b` and `arr` keep their creation counts: forgotten.
+        hold(toJSValue(arr));  // forgotten
     }
     ctx.reset();
 }

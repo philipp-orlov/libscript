@@ -1425,6 +1425,50 @@ public:
     void push(Reg r) { pushX(X(r)); }
     void pop(Reg r) { popX(X(r)); }
     void nop() { ins(0xD503201Fu); }
+    // ---- code that keeps to the registers no call keeps (the matchers of regular expressions) ----
+    // It is called from C++ as it stands and pushes nothing, so it needs no `abiEnter` and leaves with `leafRet`.
+    /// The address of `l`, which is in this code and within a megabyte.
+    void adr(Reg d, Label& l)
+    {
+        const std::int32_t at = here();
+        if (l.bound()) {
+            ins(0x10000000u | ((std::uint32_t((l.pos - at) >> 2) & 0x7FFFFu) << 5) | std::uint32_t(X(d)));
+        } else {
+            l.uses.push_back(at);  // (`bind` fills in the distance where a conditional branch has it)
+            ins(0x10000000u | std::uint32_t(X(d)));
+        }
+    }
+    /// Both, as 32 bits, at `disp` (a multiple of 4 below 256) from `base`.
+    void store32x2(Reg base, std::int32_t disp, Reg lo, Reg hi)
+    {
+        ins(0x29000000u | ((std::uint32_t(disp / 4) & 0x7F) << 15) | (std::uint32_t(X(hi)) << 10) | (std::uint32_t(X(base)) << 5) | std::uint32_t(X(lo)));
+    }
+    /// A call into the runtime that keeps x4 to x13 but for x8, where the result goes.
+    void callKeeping(const void* fn)
+    {
+        ins(0xA9BA7BFDu);  // stp x29, x30, [sp, #-96]!
+        ins(0xA90117E4u);  // stp x4, x5, [sp, #16]
+        ins(0xA9021FE6u);  // stp x6, x7, [sp, #32]
+        ins(0xA9032BE9u);  // stp x9, x10, [sp, #48]
+        ins(0xA90433EBu);  // stp x11, x12, [sp, #64]
+        ins(0xF9002BEDu);  // str x13, [sp, #80]
+        imm(kAddr, reinterpret_cast<std::uint64_t>(fn));
+        ins(0xD63F0000u | (std::uint32_t(kAddr) << 5));  // blr
+        ins(0xAA0003E8u);                                // mov x8, x0
+        ins(0xF9402BEDu);  // ldr x13, [sp, #80]
+        ins(0xA94433EBu);  // ldp x11, x12, [sp, #64]
+        ins(0xA9432BE9u);  // ldp x9, x10, [sp, #48]
+        ins(0xA9421FE6u);  // ldp x6, x7, [sp, #32]
+        ins(0xA94117E4u);  // ldp x4, x5, [sp, #16]
+        ins(0xA8C67BFDu);  // ldp x29, x30, [sp], #96
+        flags_ = Flags::None;
+    }
+    /// The way back to C++, with rax for the result.
+    void leafRet()
+    {
+        ins(0xAA0803E0u);  // mov x0, x8
+        ret();
+    }
     /// Nops up to a boundary of `to` bytes (a loop's head: where the way round it starts in its line does not then depend
     /// on the length of what is before it; the nops run once, on the way in).
     void alignCode(std::int32_t to)

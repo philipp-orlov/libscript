@@ -108,9 +108,9 @@ struct JsonFastReader
                 release(toJSValue(levels[i].slow));
         }
         if (values != smallValues)
-            PoolAlloc<JSValue>().deallocate(values, std::size_t(limit - values));
+            LocalAlloc<JSValue>().deallocate(values, std::size_t(limit - values));
         if (levels != smallLevels)
-            PoolAlloc<Level>().deallocate(levels, levelRoom);
+            LocalAlloc<Level>().deallocate(levels, levelRoom);
     }
 
     VM& vm;
@@ -120,7 +120,8 @@ struct JsonFastReader
     const bool literal;  ///< source text of an `eval`: `__proto__` has a meaning there
     std::uint32_t depth = 0, levelRoom = kSmallLevels;
     Level* levels = smallLevels;
-    /// Values with no place yet, each counted.
+    /// Values with no place yet. (The collector sees them: this reader is on the machine stack, and the larger buffers are
+    /// `LocalAlloc`'s.)
     JSValue* values = smallValues;
     JSValue* top = smallValues;
     JSValue* limit = smallValues + kSmallValues;
@@ -143,10 +144,10 @@ struct JsonFastReader
     {
         Handle keep = Handle::adopt(v);
         const std::size_t used = std::size_t(top - values), room = std::size_t(limit - values);
-        JSValue* to = PoolAlloc<JSValue>().allocate(room * 2);
+        JSValue* to = LocalAlloc<JSValue>().allocate(room * 2);
         std::memcpy(static_cast<void*>(to), values, used * sizeof(JSValue));
         if (values != smallValues)
-            PoolAlloc<JSValue>().deallocate(values, room);
+            LocalAlloc<JSValue>().deallocate(values, room);
         values = to;
         top = to + used;
         limit = to + room * 2;
@@ -154,10 +155,10 @@ struct JsonFastReader
     }
     [[gnu::noinline]] void growLevels()
     {
-        Level* to = PoolAlloc<Level>().allocate(std::size_t(levelRoom) * 2);
+        Level* to = LocalAlloc<Level>().allocate(std::size_t(levelRoom) * 2);
         std::memcpy(static_cast<void*>(to), levels, depth * sizeof(Level));
         if (levels != smallLevels)
-            PoolAlloc<Level>().deallocate(levels, levelRoom);
+            LocalAlloc<Level>().deallocate(levels, levelRoom);
         levels = to;
         levelRoom *= 2;
     }
@@ -1139,11 +1140,17 @@ struct JsonFastWriter
         }
         if (n > 0xFFFFFFF0u)
             throw Error(ErrorCode::OutOfMemory, "string too long");
-        // The buffer becomes the string's when its block is the one a buffer of `n` has.
-        if (void* whole = payload_cache::regrow(data, cap, n)) {
+        // The buffer becomes the string's when its block is the one a buffer of `n` has. (As `ContextImpl::newStringLatin1`,
+        // with a buffer that is there. A string's smaller buffers are in the traced heap.)
+        if (void* whole = n > TraceHeap::kMaxSmall ? payload_cache::regrow(data, cap, n) : nullptr) {
             data = static_cast<std::uint8_t*>(whole);
             cap = n;
-            StringCell* cell = vm.ctx.newCellSized<StringCell>(StringCell::kRopeBytes, StringCell::Latin1{}, data, std::uint32_t(n));
+            vm.ctx.reserve(n);
+            StringCell* cell = vm.ctx.newCellSized<StringCell>(StringCell::kRopeBytes, StringCell::Latin1{}, nullptr, 0u);
+            vm.ctx.owners.push_back(cell);
+            *reinterpret_cast<void**>(cell + 1) = data;
+            cell->length = std::uint32_t(n);
+            vm.ctx.charge(n);
             data = nullptr;
             return fromValue(vm, detail::Access::adopt(Type::String, cell));
         }

@@ -406,6 +406,11 @@ NATIVE(typedCtor)
         if (!t)
             return JSValue::exception();
         Handle keep = Handle::adopt(toJSValue(t));
+        if (src->kind == kind) {
+            if (src->length)
+                std::memcpy(t->data, src->data, std::size_t(src->length) * size);
+            return keep.take();
+        }
         for (std::uint32_t i = 0; i < src->length; ++i) {
             JSValue v = typedGet(vm, src, i);
             const bool ok = typedSet(vm, t, double(i), v);
@@ -414,6 +419,34 @@ NATIVE(typedCtor)
                 return JSValue::exception();
         }
         return keep.take();
+    }
+    if (!isBigKind(kind) && hasElems(a0) && arrayIterationIntact(vm, a0)) {
+        // An array of numbers with nothing changed that iterates one: no code runs, the numbers go straight in.
+        const auto* const from = static_cast<const JSArray*>(asObject(a0));
+        const std::uint32_t n = from->length;
+        const std::uint64_t hole = from->nums() ? JSArray::kNumHole : kHole;
+        bool numbers = from->packed == n;
+        if (!numbers) {
+            numbers = true;
+            for (std::uint32_t i = 0; i < n && numbers; ++i)
+                numbers = from->store[i].bits != hole && (!from->boxed() || from->store[i].isNumber());
+        }
+        if (numbers) {
+            JSTypedArray* t = makeTyped(vm, kind, proto, n);
+            if (!t)
+                return JSValue::exception();
+            const bool words = size == 4 && kind != ElemKind::Float32;
+            for (std::uint32_t i = 0; i < n; ++i) {
+                const JSValue v = from->nums() ? from->get(i) : from->store[i];
+                if (v.isInt32() && words)
+                    reinterpret_cast<std::uint32_t*>(t->data)[i] = std::uint32_t(v.asInt32());
+                else if (v.isInt32() && kind == ElemKind::Uint8)
+                    t->data[i] = std::uint8_t(v.asInt32());
+                else
+                    storeNumber(kind, t->data + std::size_t(i) * size, v.asNumber());
+            }
+            return toJSValue(t);
+        }
     }
     JSValue method = getProperty(vm, a0, vm.atoms.symIterator);
     if (method.isException())

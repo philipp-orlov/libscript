@@ -69,7 +69,8 @@ struct ModuleSyntax
 
 class FunctionTexts;
 struct FunctionSummary;
-struct InnerFunctions;
+struct ProgramFunctions;
+class FunctionSink;
 
 class Parser
 {
@@ -109,8 +110,12 @@ public:
     void twoStepModule() noexcept { twoStep_ = true; }
     /// The functions that `texts` knows are stepped over (`NodeExtra::known`): for a script in JavaScript.
     void useTexts(FunctionTexts* texts) noexcept { texts_ = texts; }
-    /// Step over the functions of `inner` (those inside the one `parseFunctionAt` or `parseArrowAt` is about to read).
-    void useInner(const InnerFunctions* inner) noexcept { inner_ = inner; }
+    /// Step over the functions of `known`, which is of this source (those inside the one `parseFunctionAt` or
+    /// `parseArrowAt` is about to read).
+    void useKnown(const ProgramFunctions* known) noexcept { known_ = known; }
+    /// Tell `sink` of the functions read, for a source in JavaScript; a node of one it summarizes stands for it
+    /// (`NodeExtra::known`) as if it had been stepped over.
+    void useSink(FunctionSink* sink) noexcept { sink_ = sink; }
 
 private:
     bool checkRegExps_ = true;
@@ -119,12 +124,24 @@ private:
     bool legacyDecorators_ = false;  ///< TypeScript's old decorators: "/* @experimentalDecorators " is in the source
     bool twoStep_ = false;
     FunctionTexts* texts_ = nullptr;
-    const InnerFunctions* inner_ = nullptr;
+    const ProgramFunctions* known_ = nullptr;
+    FunctionSink* sink_ = nullptr;
+    std::uint32_t inClass_ = 0;       ///< the classes around the token
+    std::uint32_t keepAt_ = ~0u;      ///< where a function starts whose tree is wanted: a promise's executor, a default export
     std::uint32_t partStart_ = 0;  ///< where the function that is read again starts
     /// The function that starts at the token, if it is one to step over.
     const FunctionSummary* knownInner(bool isArrow) const;
     /// Steps over it: the node that stands for it.
     NodePtr stepOver(const FunctionSummary& known, NK kind);
+    /// What a function read may change: the state before it.
+    struct BeforeFunction
+    {
+        Node::Mark nodes;
+        std::size_t patterns;
+    };
+    BeforeFunction beforeFunction() const { return {Node::mark(), patternOnly_.size()}; }
+    /// `n`, a function just read, or what stands for it when the sink has made its summary.
+    NodePtr functionDone(NodePtr n, const BeforeFunction& before);
     std::uint32_t blockEndLine_ = 0;  ///< the line of the last block's closing brace
     // ---- token plumbing ----
     void advance();
@@ -242,7 +259,7 @@ private:
     NodePtr decoratorList();
     /// `evalBefore` is the count of `eval` calls when the arrow's text began, its parameters included.
     NodePtr arrowFromParams(std::vector<NodePtr> params, NodePtr returnType, std::uint32_t line, std::uint32_t evalBefore);
-    std::vector<NodePtr> argumentList();
+    std::vector<NodePtr> argumentList(bool executor = false);  ///< `executor`: of `new Promise`
     /// `allowModifiers` admits `private x: T` constructor parameter properties.
     std::vector<NodePtr> parameterList(bool allowModifiers = false);
 

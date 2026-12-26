@@ -282,6 +282,16 @@ public:
     /// While on, this thread's nodes come from blocks of megabytes, which the system backs with huge pages: for the
     /// tree of a large source. Turn it off when the tree is made.
     static void largeTree(bool on) noexcept;
+
+    /// Where this thread makes its next node, and how many it has. When all nodes made since are gone, `rewind` makes the
+    /// next ones in their place: the parser drops the tree of one function after another, in memory that stays in the cache.
+    struct Mark
+    {
+        const void* block;
+        std::size_t used, alive;
+    };
+    static Mark mark() noexcept;
+    static void rewind(const Mark& mark) noexcept;
 };
 
 /// The column the parser is at, which each node it makes takes (0 outside parsing).

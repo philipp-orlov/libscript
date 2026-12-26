@@ -220,52 +220,11 @@ using ecmascript::MentionedNames;
 
 struct CaptureCache
 {
+    explicit CaptureCache(ecmascript::NameTable& table) : names(table) {}
+    MentionedName* name(std::u16string_view text) { return names.name(text); }
+
     std::unordered_map<const Node*, MentionedNames> below[2];  ///< by the arrow chain the node is reached with
-    std::shared_ptr<ecmascript::NameTable> names = std::make_shared<ecmascript::NameTable>();
-
-    /// The one `MentionedName` of this text.
-    MentionedName* name(std::u16string_view text)
-    {
-        if (names->size() * 2 >= slots_.size())
-            grow();
-        const std::size_t mask = slots_.size() - 1;
-        for (std::size_t i = std::hash<std::u16string_view>()(text);; ++i) {
-            MentionedName*& slot = slots_[i & mask];
-            if (!slot) {
-                names->push_back(MentionedName{String(text)});
-                return slot = &names->back();
-            }
-            if (slot->text == text)
-                return slot;
-        }
-    }
-    /// Leaves each name of `list` from `from` on once, and none of `gone`.
-    void unique(MentionedNames& list, const std::vector<String>& gone, std::size_t from = 0)
-    {
-        ++mark_;
-        for (const String& text : gone)
-            name(text)->mark = mark_;
-        list.erase(std::remove_if(list.begin() + std::ptrdiff_t(from), list.end(),
-                                  [&](MentionedName* n) { return std::exchange(n->mark, mark_) == mark_; }),
-                   list.end());
-    }
-
-private:
-    void grow()
-    {
-        std::vector<MentionedName*> old(slots_.empty() ? 64 : slots_.size() * 4);
-        old.swap(slots_);
-        for (MentionedName* n : old)
-            if (n) {
-                std::size_t i = std::hash<std::u16string_view>()(n->text);
-                while (slots_[i & (slots_.size() - 1)])
-                    ++i;
-                slots_[i & (slots_.size() - 1)] = n;
-            }
-    }
-
-    std::vector<MentionedName*> slots_;  ///< a power of two of them
-    std::uint32_t mark_ = 0;
+    ecmascript::NameTable& names;
 };
 
 void capturedWalk(const Node& n, MentionedNames& out, bool nested, bool arrowChain, CaptureCache& cache, bool self);
@@ -307,6 +266,8 @@ const MentionedNames& capturedBelow(const Node& n, bool arrowChain, CaptureCache
     auto& slot = cache.below[arrowChain && n.kind == NK::ArrowExpr ? 1 : 0];
     if (const auto it = slot.find(&n); it != slot.end())
         return it->second;
+    if (const ecmascript::FunctionSummary* known = n.extra().known; known && known->names == &cache.names)
+        return known->mentioned;
     MentionedNames names;
     if (const ecmascript::FunctionSummary* known = n.extra().known) {
         for (const MentionedName* name : known->mentioned)
@@ -318,7 +279,7 @@ const MentionedNames& capturedBelow(const Node& n, bool arrowChain, CaptureCache
     std::vector<String> own;
     if (isFunctionNode(n) && !declaredByFunction(n, own))
         own.clear();
-    cache.unique(names, own);
+    cache.names.unique(names, own);
     names.shrink_to_fit();
     return slot.emplace(&n, std::move(names)).first->second;  // references into an unordered_map survive rehashing
 }
@@ -375,7 +336,7 @@ void collectCaptured(const Node& n, std::set<String>& out, CaptureCache& cache)
 {
     MentionedNames names;
     capturedWalk(n, names, false, true, cache, false);
-    cache.unique(names, {});
+    cache.names.unique(names, {});
     for (const MentionedName* name : names)
         out.insert(name->text);
 }
@@ -1128,12 +1089,74 @@ void executorUses(const Node& n, const String& name, unsigned& out, bool nested,
                              binding && (n.kind == NK::ArrayPattern || n.kind == NK::ObjectPattern));
 }
 
+/// The bytes of a program that leaves functions to compile, and of a function that is worth it.
+std::size_t lazyProgramBytes() noexcept
+{
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+    // SCRIPT_VM_LAZY=1: every function that qualifies, whatever the sizes, so the test suites run through the stubs.
+    // SCRIPT_VM_LAZY=0: none.
+    if (const char* t = std::getenv("SCRIPT_VM_LAZY"); t && (*t == '1' || *t == '0'))
+        return *t == '1' ? 0 : ~std::size_t(0);
+#endif
+    return 64 * 1024;
+}
+
+std::size_t lazyBytes() noexcept
+{
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+    if (const char* t = std::getenv("SCRIPT_VM_LAZY"); t && *t == '1')
+        return 0;
+#endif
+    return 128;
+}
+
+/// Whether `n`, with the names `names` it and what it contains mention, can be parsed again by itself and mean the same.
+bool mayWait(const Node& n, const MentionedNames& names)
+{
+    const bool arrow = n.kind == NK::ArrowExpr;
+    // An arrow with a body in braces is parsed again from its text; one with an expression for a body can end where the
+    // context decides (`in` in a `for` head), and one that names `super` needs the method around it.
+    if ((n.kind != NK::FunctionExpr && !arrow) || (arrow && (n.arrowExprBody || functionUsesSuper(n))) || n.isMethod ||
+        n.propKind == PropKind::Constructor || n.propKind == PropKind::Getter || n.propKind == PropKind::Setter || (!n.d && !n.extra().known))
+        return false;
+    if (n.srcEnd <= n.srcStart || n.srcEnd < n.srcStart + lazyBytes())
+        return false;
+    for (const MentionedName* name : names)
+        if (!name->text.empty() && name->text[0] == u'%' && name->text != u"%newtarget")
+            return false;  // `%all` (a direct `eval` inside), `%callee` and the hidden names of classes and derived constructors
+    return true;
+}
+
+/// The names that code in `n`, the functions inside it too, stores to (`storesToAny`). False when that may be any.
+bool storedNames(const Node& n, MentionedNames& out, CaptureCache& cache)
+{
+    checkNativeStack();
+    if (const ecmascript::FunctionSummary* known = n.extra().known) {
+        for (const MentionedName* name : known->stored)
+            out.push_back(cache.name(name->text));
+        return true;
+    }
+    std::vector<String> bound;
+    if (storesHere(n, bound))
+        return false;
+    for (const String& name : bound)
+        out.push_back(cache.name(name));
+    for (const ecmascript::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
+        if (*child && !storedNames(**child, out, cache))
+            return false;
+    for (const ecmascript::NodePtr& child : n.list)
+        if (child && !storedNames(*child, out, cache))
+            return false;
+    return true;
+}
+
 class Compiler
 {
 public:
     Compiler(VM& vm, std::string_view file, std::shared_ptr<const std::string_view> source, bool lazy = false, bool typescript = false,
-             bool hostScope = false)
-        : vm_(vm), ctx_(vm.ctx), file_(std::make_shared<const String>(fromUtf8(file))), source_(std::move(source)), lazy_(lazy), typescript_(typescript), hostScope_(hostScope)
+             bool hostScope = false, std::shared_ptr<ecmascript::ProgramFunctions> functions = nullptr)
+        : vm_(vm), ctx_(vm.ctx), file_(std::make_shared<const String>(fromUtf8(file))), source_(std::move(source)), lazy_(lazy), typescript_(typescript), hostScope_(hostScope),
+          functions_(functions ? std::move(functions) : std::make_shared<ecmascript::ProgramFunctions>())
     {
     }
 
@@ -1176,7 +1199,8 @@ private:
     bool hostScope_ = false;           ///< `CodeBlock::kHostScope`
     std::unordered_set<const Node*> calledAtOnce_;  ///< function expressions called where they stand: compiled at once
     bool discard_ = false;  ///< the expression about to be compiled has its value thrown away
-    CaptureCache captures_;  ///< what each nested function captures, by node, for the whole tree being compiled
+    std::shared_ptr<ecmascript::ProgramFunctions> functions_;  ///< `LazyInfo::functions`
+    CaptureCache captures_{functions_->names};  ///< what each nested function captures, by node, for the whole tree being compiled
 
     // ---------------------------------------------------------------- emit ---
     std::uint32_t pc() const noexcept { return std::uint32_t(fn_->block->code.size()); }
@@ -2132,13 +2156,7 @@ private:
     CodeBlock* functionHeader(const Node& n, const String& name, std::uint32_t extraFlags);
     void functionCode(const Node& n, CodeBlock* block, std::uint32_t extraFlags, const LazyInfo* resuming = nullptr);
     bool lazyEligible(const Node& n, const MentionedNames& names) const;
-    static std::size_t lazyBytes() noexcept;
-    static bool mayWait(const Node& n, const MentionedNames& names);
-    ecmascript::FunctionSummary summaryOf(const Node& n, const MentionedNames& names, MentionedNames stored) const;
-    bool noteInner(const Node& n, MentionedNames& stored, bool skip = true, bool inClass = false);
-    std::shared_ptr<ecmascript::InnerFunctions> inner_;             ///< what this compile found out
-    std::shared_ptr<const ecmascript::InnerFunctions> knownInner_;  ///< or what the one that left this function had
-    void keepText(const Node& n, const MentionedNames& names);
+    void keepText(const Node& n);
     /// `n`, or what the parser makes of its text when it stepped over it (`NodeExtra::known`).
     const Node& whole(const Node& n);
     std::vector<ecmascript::NodePtr> parsedAgain_;
@@ -4911,7 +4929,7 @@ std::uint16_t Compiler::call(const Node& n, int dst, bool isNew)
         const Node* target = &callee;
         if (target->kind == NK::Member && !target->computed && (target->text == u"call" || target->text == u"apply"))
             target = target->a.get();
-        if (target && target->kind == NK::FunctionExpr)
+        if (target && isFunctionNode(*target))
             calledAtOnce_.insert(target);
     }
     // `/^b/.test(s)`: the literal is the receiver of this call and nothing else, and without `g` and `y` the call leaves
@@ -6665,115 +6683,21 @@ void Compiler::functionCode(const Node& n, CodeBlock* block, std::uint32_t extra
     pendingLabels_.swap(savedLabels);
 }
 
-/// The bytes of a function that is worth leaving to compile.
-std::size_t Compiler::lazyBytes() noexcept
-{
-#if defined(SCRIPT_JIT_ENV_OVERRIDE)
-    // SCRIPT_VM_LAZY=1: every function that qualifies, whatever the sizes, so the test suites run through the stubs.
-    if (const char* t = std::getenv("SCRIPT_VM_LAZY"); t && *t == '1')
-        return 0;
-#endif
-    return 128;
-}
-
-/// Whether `n`, with the names `names` it and what it contains mention, can be parsed again by itself and mean the same.
-bool Compiler::mayWait(const Node& n, const MentionedNames& names)
-{
-    const bool arrow = n.kind == NK::ArrowExpr;
-    // An arrow with a body in braces is parsed again from its text; one with an expression for a body can end where the
-    // context decides (`in` in a `for` head), and one that names `super` needs the method around it.
-    if ((n.kind != NK::FunctionExpr && !arrow) || (arrow && (n.arrowExprBody || functionUsesSuper(n))) || n.isMethod ||
-        n.propKind == PropKind::Constructor || n.propKind == PropKind::Getter || n.propKind == PropKind::Setter || (!n.d && !n.extra().known))
-        return false;
-    if (n.srcEnd <= n.srcStart || n.srcEnd < n.srcStart + lazyBytes())
-        return false;
-    for (const MentionedName* name : names)
-        if (!name->text.empty() && name->text[0] == u'%' && name->text != u"%newtarget")
-            return false;  // `%all` (a direct `eval` inside), `%callee` and the hidden names of classes and derived constructors
-    return true;
-}
-
 /// Whether `n` is left to compile when it is first called: a plain function in a big program, whose names mean the same then
 /// as now. Nothing in a class, which brings private names and `super`, and nothing near a direct `eval`. Compiling later also
 /// reports what the language forbids later, so a small function (and every program of the conformance suites) is compiled at
 /// once.
 bool Compiler::lazyEligible(const Node& n, const MentionedNames& names) const
 {
-    std::size_t kProgramBytes = 64 * 1024;
-#if defined(SCRIPT_JIT_ENV_OVERRIDE)
-    if (const char* t = std::getenv("SCRIPT_VM_LAZY"); t && *t == '1')
-        kProgramBytes = 0;
-    else if (t && *t == '0')
-        return false;  // SCRIPT_VM_LAZY=0: none
-#endif
     if (!lazy_ || classDepth_ != 0 || pendingFlags_ != 0)
         return false;
-    if (!source_ || source_->size() < kProgramBytes || n.srcEnd > source_->size() || calledAtOnce_.count(&n) || openWiths_)
+    if (!source_ || source_->size() < lazyProgramBytes() || n.srcEnd > source_->size() || calledAtOnce_.count(&n) || openWiths_)
         return false;
     // (The code of an indirect `eval` has no caller: a function of it is as a program's, but an arrow of its top level.)
     for (const Fn* f = fn_; f; f = f->parent)
         if (f->isEval ? n.kind == NK::ArrowExpr && inEvalThroughArrows() : (!f->evalOuter && (f->dynamicVars || !f->evalEnvName.empty())))
             return false;
     return mayWait(n, names);
-}
-
-ecmascript::FunctionSummary Compiler::summaryOf(const Node& n, const MentionedNames& names, MentionedNames stored) const
-{
-    ecmascript::FunctionSummary s;
-    s.start = n.srcStart;
-    s.size = n.srcEnd - n.srcStart;
-    s.lines = n.nameCol;
-    s.name = n.text;
-    s.isArrow = n.kind == NK::ArrowExpr;
-    s.isDeclaration = !s.isArrow && !n.namedExpr && !n.text.empty();
-    s.namedExpr = n.namedExpr;
-    s.isAsync = n.isAsync;
-    s.isGenerator = n.isGenerator;
-    std::tie(s.nparams, s.length) = parametersOf(n);
-    s.mentioned = names;
-    s.stored = std::move(stored);
-    return s;
-}
-
-/// Notes the functions inside `n`, a function left to compile: its text is parsed again when it is first called, and theirs
-/// need not be. `stored` gets the names that code in `n` stores to; false when that may be any. `skip`: `n` itself is not noted.
-bool Compiler::noteInner(const Node& n, MentionedNames& stored, bool skip, bool inClass)
-{
-    checkNativeStack();
-    if (const ecmascript::FunctionSummary* known = n.extra().known) {
-        stored.insert(stored.end(), known->stored.begin(), known->stored.end());
-        return true;
-    }
-    const std::size_t from = stored.size();
-    std::vector<String> bound;
-    bool all = !storesHere(n, bound);
-    for (const String& name : bound)
-        stored.push_back(captures_.name(name));
-    // (An executor is compiled in place by `promiseInPlace`, and what is in a class is not left to compile.)
-    inClass = inClass || n.kind == NK::ClassExpr || n.kind == NK::ClassDecl;
-    const bool executor = n.kind == NK::NewExpr && n.a && n.a->kind == NK::Identifier && n.a->text == u"Promise";
-    for (const ecmascript::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
-        if (*child)
-            all = noteInner(**child, stored, false, inClass) && all;
-    for (const ecmascript::NodePtr& child : n.list)
-        if (child)
-            all = noteInner(*child, stored, executor, inClass) && all;
-    if (!isFunctionNode(n))
-        return all;
-    captures_.unique(stored, {}, from);
-    if (skip || inClass || !all || n.srcEnd < n.srcStart + lazyBytes())
-        return all;
-    const MentionedNames& names = capturedBelow(n, n.kind == NK::ArrowExpr, captures_);
-    // (A name that some code around it cannot have is checked where the parser reads it.)
-    if (!mayWait(n, names) || n.text == u"yield" || n.text == u"await" ||
-        (n.kind == NK::ArrowExpr && std::any_of(names.begin(), names.end(), [](const MentionedName* m) { return m->text == u"arguments"; })))
-        return all;
-    if (!inner_) {
-        inner_ = std::make_shared<ecmascript::InnerFunctions>();
-        inner_->names = captures_.names;
-    }
-    inner_->functions.emplace(n.srcStart, summaryOf(n, names, MentionedNames(stored.begin() + std::ptrdiff_t(from), stored.end())));
-    return all;
 }
 
 /// A function left to compile: its header and what makes a closure of it. It captures every variable around it that its
@@ -6844,40 +6768,24 @@ CodeBlock* Compiler::lazyStub(const Node& n, const String& name)
     for (const UpvalDesc& d : descs)
         block->upvals.push_back(d);
     block->flags |= CodeBlock::kLazy;
-    if (knownInner_) {
-        info->inner = knownInner_;
-    } else if (!typescript_ && !n.extra().known && n.srcEnd - n.srcStart >= 16 * lazyBytes()) {
-        MentionedNames stored;
-        noteInner(n, stored);
-        info->inner = inner_;
-    }
+    if (!typescript_)
+        info->functions = functions_;
     block->lazy = info.release();
-    keepText(n, names);
+    keepText(n);
     return block;
 }
 
-/// Keeps what this compile found out about `n`, a function left to compile, for the next program that has its text.
-void Compiler::keepText(const Node& n, const MentionedNames& names)
+/// Keeps what is known of `n`, a function left to compile, for the next program that has its text.
+void Compiler::keepText(const Node& n)
 {
-    // (A name that some code around it cannot have is checked where the parser reads it.)
-    if (!vm_.functionTexts || typescript_ || n.kind != NK::FunctionExpr || n.extra().known || n.text == u"yield" || n.text == u"await" ||
+    const ecmascript::FunctionSummary* known = n.extra().known;
+    if (!vm_.functionTexts || !known || known->names != &functions_->names || known->isArrow ||
         !vm_.functionTexts->wanted(source_->substr(n.srcStart, n.srcEnd - n.srcStart)))
         return;
     auto f = std::make_unique<ecmascript::FunctionText>();
-    std::set<String> stored;
-    const auto keep = [&](const String& name) {
-        stored.insert(name);
-        return false;
-    };
-    // (A `with` stores to any name.)
-    if (storesToAny(n, keep))
-        return;
-    MentionedNames list;
-    for (const String& name : stored)
-        list.push_back(captures_.name(name));
-    static_cast<ecmascript::FunctionSummary&>(*f) = summaryOf(n, names, std::move(list));
+    static_cast<ecmascript::FunctionSummary&>(*f) = *known;
     f->source = source_;
-    f->names = captures_.names;
+    f->program = functions_;
     vm_.functionTexts->add(std::move(f));
 }
 
@@ -6886,7 +6794,7 @@ const Node& Compiler::whole(const Node& n)
     if (!n.extra().known)
         return n;
     ecmascript::Parser parser(*source_, toUtf8(*file_), /*typescript=*/false);
-    parser.useInner(knownInner_.get());
+    parser.useKnown(functions_.get());
     parsedAgain_.push_back(n.kind == NK::ArrowExpr ? parser.parseArrowAt(n.srcStart, n.line)
                                                    : parser.parseFunctionAt(n.srcStart, n.line, !n.namedExpr && !n.text.empty()));
     return *parsedAgain_.back();
@@ -6897,7 +6805,6 @@ void Compiler::resume(const Node& n, CodeBlock* stub)
     const LazyInfo& info = *stub->lazy;
     globalConsts_ = info.globalConsts;
     globalDeclared_ = info.globalDeclared;
-    knownInner_ = info.inner;
     // The function around it, as the stub saw it: one box for each name it captured.
     Fn outer;
     outer.isProgram = true;
@@ -7634,17 +7541,53 @@ CodeBlock* Compiler::programOnce(const Node& program)
 CodeBlock* compileEval(VM& vm, const ecmascript::Node& program, std::string_view file, std::shared_ptr<const std::string_view> source,
                        const std::vector<String>& names, bool strict, std::uint8_t home, const std::vector<std::uint16_t>& depths,
                        const std::vector<String>& params, const std::vector<std::uint8_t>& flags, bool lazy,
-                       const std::vector<EvalMapped>& mapped)
+                       const std::vector<EvalMapped>& mapped, std::shared_ptr<ecmascript::ProgramFunctions> functions)
 {
-    Compiler compiler(vm, file, std::move(source), lazy);
+    Compiler compiler(vm, file, std::move(source), lazy, false, false, std::move(functions));
     return compiler.evalProgram(program, names, strict, home, depths, params, flags, mapped);
 }
 
 CodeBlock* compileProgram(VM& vm, const ecmascript::Node& program, std::string_view file, std::shared_ptr<const std::string_view> source, bool lazy,
-                          bool typescript, bool hostScope)
+                          bool typescript, bool hostScope, std::shared_ptr<ecmascript::ProgramFunctions> functions)
 {
-    Compiler compiler(vm, file, std::move(source), lazy, typescript, hostScope);
+    Compiler compiler(vm, file, std::move(source), lazy, typescript, hostScope, std::move(functions));
     return compiler.program(program);
+}
+
+FunctionNotes::FunctionNotes(ecmascript::Parser& parser, std::string_view source)
+{
+    if (source.size() < lazyProgramBytes())
+        return;
+    functions_ = std::make_shared<ecmascript::ProgramFunctions>();
+    parser.useSink(this);
+}
+
+const ecmascript::FunctionSummary* FunctionNotes::functionRead(const Node& n)
+{
+    if (n.srcEnd < n.srcStart + lazyBytes() || n.evalInside || n.text == u"yield" || n.text == u"await")
+        return nullptr;  // (a name that some code around it cannot have is checked where the parser reads it)
+    const bool arrow = n.kind == NK::ArrowExpr;
+    CaptureCache cache(functions_->names);
+    const MentionedNames& names = capturedBelow(n, arrow, cache);
+    if (!mayWait(n, names) || (arrow && std::any_of(names.begin(), names.end(), [](const MentionedName* m) { return m->text == u"arguments"; })))
+        return nullptr;
+    ecmascript::FunctionSummary s;
+    if (!storedNames(n, s.stored, cache))
+        return nullptr;
+    cache.names.unique(s.stored, {});
+    s.names = &functions_->names;
+    s.start = n.srcStart;
+    s.size = n.srcEnd - n.srcStart;
+    s.lines = n.nameCol;
+    s.name = n.text;
+    s.isArrow = arrow;
+    s.isDeclaration = !arrow && !n.namedExpr && !n.text.empty();
+    s.namedExpr = n.namedExpr;
+    s.isAsync = n.isAsync;
+    s.isGenerator = n.isGenerator;
+    std::tie(s.nparams, s.length) = parametersOf(n);
+    s.mentioned = names;
+    return &(functions_->functions[n.srcStart] = std::move(s));
 }
 
 void compileLazy(VM& vm, CodeBlock* stub, bool lazy)
@@ -7658,8 +7601,14 @@ void compileLazy(VM& vm, CodeBlock* stub, bool lazy)
             lineStart = hint.start;
             break;
         }
-    if (lazy)
-        parser.useInner(stub->lazy->inner.get());
+    if (!stub->lazy->functions)
+        stub->lazy->functions = std::make_shared<ecmascript::ProgramFunctions>();
+    const std::shared_ptr<ecmascript::ProgramFunctions> functions = stub->lazy->functions;
+    FunctionNotes notes(functions);
+    if (lazy && !typescript) {
+        parser.useKnown(functions.get());
+        parser.useSink(&notes);
+    }
     ecmascript::NodePtr node = stub->lazy->isArrow ? parser.parseArrowAt(stub->srcStart, line, lineStart)
                                              : parser.parseFunctionAt(stub->srcStart, line, stub->lazy->isDeclaration, lineStart);
     // A line the lexer had to look back for, and long enough that the look cost something: keep where it starts.
@@ -7681,7 +7630,7 @@ void compileLazy(VM& vm, CodeBlock* stub, bool lazy)
         node = std::move(holder->list[0]->a);
     }
 #endif
-    Compiler compiler(vm, toUtf8(*stub->file), stub->source, lazy, typescript);
+    Compiler compiler(vm, toUtf8(*stub->file), stub->source, lazy, typescript, false, functions);
     compiler.resume(*node, stub);
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     if (std::getenv("SCRIPT_VM_DUMP")) {

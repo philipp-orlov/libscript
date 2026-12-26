@@ -256,9 +256,9 @@ struct LazyInfo
     std::shared_ptr<const std::unordered_set<String>> globalConsts;
     /// The names the program's top level declares (`Compiler::globalDeclared_`), in the same way.
     std::shared_ptr<const std::unordered_set<String>> globalDeclared;
-    /// What the parser steps over when it reads the text again: the functions inside those that the program left to compile,
-    /// one table for all of them. Null: none, or not known.
-    std::shared_ptr<const ecmascript::InnerFunctions> inner;
+    /// The functions of the program that are left to compile, one table for all of them: the parser steps over them when it
+    /// reads the text of this one again. Null: not known.
+    std::shared_ptr<ecmascript::ProgramFunctions> functions;
     std::uint32_t line = 0;
     bool isDeclaration = false;
     bool isArrow = false;

@@ -100,7 +100,9 @@ struct Carver
 {
     NodeBlock* block = nullptr;
     std::size_t used = 0;
-    std::size_t bytes = 0;  ///< where the block's part for nodes ends
+    std::size_t first = 0;  ///< where the block's part for nodes starts
+    std::size_t bytes = 0;  ///< and where it ends
+    std::size_t alive = 0;  ///< the nodes this thread made less those it deleted
     std::uint32_t carved = 0;
     /// Moves on from the block: it now counts only the nodes it handed out.
     void retire() noexcept { release(block, NodeBlock::kCarving - carved); }
@@ -153,13 +155,27 @@ void* Node::operator new(std::size_t size)
             c.used = first > kFirst ? first : kFirst;
             c.bytes = ((base + raw.capacity) & ~(kHugePage - 1)) - base;
         }
+        c.first = c.used;
         c.carved = 0;
     }
     char* slot = reinterpret_cast<char*>(c.block) + c.used;
     c.used += kSlot;
     ++c.carved;
+    ++c.alive;
     *reinterpret_cast<NodeBlock**>(slot) = c.block;
     return slot + kHeader;
+}
+
+Node::Mark Node::mark() noexcept
+{
+    return Mark{carver.block, carver.used, carver.alive};
+}
+
+void Node::rewind(const Mark& mark) noexcept
+{
+    Carver& c = carver;
+    if (c.block && c.alive == mark.alive)
+        c.used = c.block == mark.block ? mark.used : c.first;
 }
 
 void Node::largeTree(bool on) noexcept
@@ -181,6 +197,7 @@ void Node::operator delete(void* p) noexcept
 #endif
     if (!p)
         return;
+    --carver.alive;
     NodeBlock* block = *reinterpret_cast<NodeBlock**>(static_cast<char*>(p) - kHeader);
     DeletedRun& run = deletedRun;
     if (run.block == block) {

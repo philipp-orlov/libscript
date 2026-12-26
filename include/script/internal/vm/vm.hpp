@@ -24,7 +24,7 @@ namespace script {
 namespace internal {
 namespace ecmascript {
 class FunctionTexts;
-struct InnerFunctions;
+struct ProgramFunctions;
 }
 namespace vm {
 

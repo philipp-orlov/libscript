@@ -201,6 +201,39 @@ TEST(sloppyArgumentsMapTheirParameters)
              37507500.0);
 }
 
+TEST(anEntryFoundLastIsNoAnswerOnceItIsGone)
+{
+    // Map, Set and an object of many names look at the entry they found last, and the one after it, before their index:
+    // entries that went, came again elsewhere or moved when the table was packed.
+    js::Context ctx;
+    CHECK_EQ(ctx.eval(R"JS(
+        const log = [], keys = [];
+        for (let i = 0; i < 200; i++) keys.push(i % 3 === 0 ? i : i % 3 === 1 ? 'k' + i : { i });
+        const m = new Map(keys.map((k, i) => [k, i])), w = new WeakMap(keys.filter(k => typeof k === 'object').map(k => [k, k.i]));
+        let bad = 0;
+        for (let round = 0; round < 3; round++)
+            for (let i = 0; i < 200; i++) if (m.get(keys[i]) !== i || !m.has(keys[i])) bad++;
+        for (let i = 0; i < 200; i += 2) { m.get(keys[i]); if (!m.delete(keys[i]) || m.has(keys[i]) || m.get(keys[i]) !== undefined || m.delete(keys[i])) bad++; }
+        for (let i = 0; i < 200; i++) if (m.get(keys[i]) !== (i % 2 ? i : undefined)) bad++;
+        for (let i = 0; i < 200; i += 2) { m.set(keys[i], -i); if (m.get(keys[i]) !== -i) bad++; }
+        for (let i = 0; i < 200; i++) if (m.get(keys[i]) !== (i % 2 ? i : -i)) bad++;
+        m.clear(); if (m.has(keys[199]) || m.has(keys[198])) bad++;
+        for (const k of keys) if (typeof k === 'object') { if (w.get(k) !== k.i) bad++; w.delete(k); if (w.has(k)) bad++; }
+        const z = new Map([[NaN, 1], [0, 2]]);
+        log.push(z.get(NaN), z.get(NaN), z.get(-0), z.get(-0), z.get(0));
+        const o = {}, name = i => i % 2 ? 'n' + i : i * 3;
+        for (let i = 0; i < 1000; i++) o[name(i)] = i;
+        const read = (o, k) => o[k];
+        for (let round = 0; round < 3; round++) for (let i = 0; i < 1000; i++) if (read(o, name(i)) !== i) bad++;
+        for (let i = 0; i < 1000; i += 5) { read(o, name(i)); delete o[name(i)]; if (read(o, name(i)) !== undefined || name(i) in o) bad++; }
+        for (let i = 0; i < 1000; i += 5) { o[name(i)] = -i; if (read(o, name(i)) !== -i) bad++; }
+        Object.defineProperty(o, 6, { get() { return 'got'; }, configurable: true });
+        log.push(read(o, 6), read(o, 6), read(o, -1), read(o, 70000)); Object.setPrototypeOf(o, { 70000: 'far', 1: 'one' });
+        log.push(read(o, 70000), read(o, 1));
+        log.push(bad); log.join()
+    )JS").toString(), std::string("1,1,2,2,2,got,got,,,far,one,0"));
+}
+
 TEST(functionsInsideAFunctionLeftToCompileAreSteppedOver)
 {
     // The text of `all` is parsed again at its first call, and not that of the functions in it: what the code around a

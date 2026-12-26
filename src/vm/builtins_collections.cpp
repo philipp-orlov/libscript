@@ -205,6 +205,7 @@ struct TableState : NativeState
     KeyIndex index;
     std::uint64_t nextSeq = 1;
     std::uint32_t dead = 0;
+    std::uint32_t last = 0;  ///< the position of the entry found last
     bool isMap;
     bool weak;
 
@@ -251,9 +252,24 @@ struct TableState : NativeState
     }
     std::size_t size() const noexcept { return entries.size() - dead; }
 
+    /// Where `key` is, or -1. Most keys are looked up twice (`has`, then `get`; `get`, then `set`), or in the order they
+    /// came in (each frame of a program goes through the same objects): the entry found last and the one after it are
+    /// looked at before the index, whose slots are all over memory.
+    int position(JSValue key)
+    {
+        for (std::size_t at = last; at < std::size_t(last) + 2 && at < entries.size(); ++at)
+            if (entries[at].key.bits == key.bits && entries[at].live) {
+                last = std::uint32_t(at);
+                return int(at);
+            }
+        const int at = index.find(entries, key);
+        if (at >= 0)
+            last = std::uint32_t(at);
+        return at;
+    }
     Entry_* find(JSValue key)
     {
-        const int at = index.find(entries, key);
+        const int at = position(key);
         return at < 0 ? nullptr : &entries[std::size_t(at)];
     }
     /// Take counts of its own on both.
@@ -280,7 +296,7 @@ struct TableState : NativeState
     }
     bool remove(JSValue key)
     {
-        const int at = index.find(entries, key);
+        const int at = position(key);
         if (at < 0)
             return false;
         Entry_& e = entries[std::size_t(at)];

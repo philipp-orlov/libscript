@@ -6985,6 +6985,20 @@ int jitGetElem(VM& vm, std::uint32_t index)
             }
         }
     }
+    if (k.isInt32() && isObject(base) && asObject(base)->cls() == ObjClass::Plain && !hasElems(asObject(base)) &&
+        asObject(base)->isDictionary(vm)) {
+        // A map by numbers with many of them: its own data property of the name, when that name has been made.
+        const std::int32_t n = k.asInt32();
+        const Key* chunk = n < 0 || n >= std::int32_t(VM::kIndexKeys) ? nullptr
+                           : n < std::int32_t(VM::kSmallIndexKeys)    ? vm.smallIndexKeys
+                                                                      : vm.indexKeyChunks[std::size_t(n) / VM::kSmallIndexKeys];
+        const Key name = chunk ? chunk[std::size_t(n) % VM::kSmallIndexKeys] : nullptr;
+        std::uint8_t attrs = 0;
+        if (JSValue* slot = name ? asObject(base)->findOwn(vm, name, &attrs) : nullptr; slot && !(attrs & attr::kAccessor)) {
+            copyReg(vm, R[ins->a], *slot);
+            return 1;
+        }
+    }
     if (k.isInt32() && k.asInt32() >= 0 && isObject(base)) {
         // An index no object has by name: no name is made for it (as `L_GetElem`); before the cache of
         // small indexes below, which would make the name to learn where it is.

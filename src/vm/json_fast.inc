@@ -81,36 +81,29 @@ template <class Ch>
 struct JsonFastReader
 {
     static constexpr std::uint32_t kMaxDepth = 2000;  ///< as `JsonReaderOf`
-    static constexpr std::size_t kTexts = 256;
-    static constexpr std::size_t kSmallValues = 128, kSmallLevels = 32;
+    static constexpr std::size_t kSmallValues = 128;
 
-    /// An array or an object that is being read. Its values wait in `values` from `base` on.
-    struct Level
+    // The cursor is a value that the functions here take and give back, so that it can stay in a register. An array is a
+    // call of `array`, an object one of `object`.
+
+    /// What a part of the text gave: the place after it, null when it is not for here, and the value, owned.
+    struct Got
     {
-        std::uint32_t base;
-        std::uint32_t shape;  ///< of an object: with the names read so far; an array has 0
-        VM::JsonStep* step;  ///< of an object: its last one, of the name whose value is read; of an array: that of the array
-        JSObject* slow;       ///< an object whose names no shape takes: it is made already, and owned
-        Key key;              ///< of `slow`: the name of the value that is read (counted), or null
+        const Ch* p;
+        JSValue v;
     };
 
     JsonFastReader(VM& vm, const Ch* begin, std::size_t size, bool utf8, bool literal)
         : vm(vm), begin(begin), end(begin + size), utf8(utf8), literal(literal)
-    {}
+    {
+        forgetTexts();
+    }
     ~JsonFastReader()
     {
         while (top > values)
             release(*--top);
-        for (std::uint32_t i = 0; i < depth; ++i) {
-            if (levels[i].key)
-                detail::decRef(levels[i].key);
-            if (levels[i].slow)
-                release(toJSValue(levels[i].slow));
-        }
         if (values != smallValues)
             LocalAlloc<JSValue>().deallocate(values, std::size_t(limit - values));
-        if (levels != smallLevels)
-            LocalAlloc<Level>().deallocate(levels, levelRoom);
     }
 
     VM& vm;
@@ -118,26 +111,14 @@ struct JsonFastReader
     const Ch* end;
     const bool utf8;     ///< bytes of 0x80 and up are parts of characters
     const bool literal;  ///< source text of an `eval`: `__proto__` has a meaning there
-    std::uint32_t depth = 0, levelRoom = kSmallLevels;
-    Level* levels = smallLevels;
-    /// Values with no place yet. (The collector sees them: this reader is on the machine stack, and the larger buffers are
-    /// `LocalAlloc`'s.)
+    std::uint32_t root = 0;  ///< the shape of an object with no name yet
+    /// The values, with no place yet, of the arrays and the objects that are being read. (The collector sees them: this
+    /// reader is on the machine stack, and the larger buffers are `LocalAlloc`'s.)
     JSValue* values = smallValues;
     JSValue* top = smallValues;
     JSValue* limit = smallValues + kSmallValues;
-    /// Texts made in this parse, by what the source has at their place: one met again is the same string. Not counted:
-    /// what is being read holds each of them, until a property is given a value a second time (then all are forgotten).
-    struct Text
-    {
-        std::uint64_t first, last;  ///< its first and its last eight bytes in the source (both the whole of a shorter one)
-        const Ch* at;
-        std::uint32_t length;
-        JSValue value;
-    };
-    std::uint64_t textsUsed[kTexts / 64] = {};
-    Text texts[kTexts];  // (where `textsUsed` has the bit)
+    VM::JsonStep outer, escaped;  ///< for the value that is the whole text; of a name with an escape
     JSValue smallValues[kSmallValues];
-    Level smallLevels[kSmallLevels];
 
     /// Room for one more: `v`, owned, waits outside.
     [[gnu::noinline]] void growValues(JSValue v)
@@ -153,16 +134,20 @@ struct JsonFastReader
         limit = to + room * 2;
         keep.take();
     }
-    [[gnu::noinline]] void growLevels()
+    [[gnu::always_inline]] void push(JSValue v)
     {
-        Level* to = LocalAlloc<Level>().allocate(std::size_t(levelRoom) * 2);
-        std::memcpy(static_cast<void*>(to), levels, depth * sizeof(Level));
-        if (levels != smallLevels)
-            LocalAlloc<Level>().deallocate(levels, levelRoom);
-        levels = to;
-        levelRoom *= 2;
+        if (top == limit) [[unlikely]]
+            growValues(v);
+        *top++ = v;
     }
 
+    static bool blank(Ch c) noexcept { return c == u' ' || c == u'\n' || c == u'\r' || c == u'\t'; }
+    static const Ch* skipped(const Ch* p) noexcept
+    {
+        while (blank(*p))
+            ++p;
+        return p;
+    }
     /// Where the characters of a string that stand for themselves end, from `p` on: at a quote, a backslash, a control
     /// character, a byte of 0x80 and up of UTF-8, or the end of the text.
     [[gnu::always_inline]] const Ch* plainEnd(const Ch* p) const noexcept
@@ -235,68 +220,86 @@ struct JsonFastReader
         p = begin + reader.i;
         return true;
     }
-    /// A string that is a value: `p` is past its first quote, and goes past the closing one. An exception when it is not
-    /// valid.
-    [[gnu::always_inline]] JSValue text(const Ch*& p)
+    /// The texts made so far are not looked for again.
+    void forgetTexts() noexcept
     {
-        const Ch* const from = p;
+        if (++vm.jsonTurn == 0)
+            for (VM::JsonText& t : vm.jsonTexts)
+                t.length = 0;
+    }
+    /// The first bytes of a text, eight at most, that are the last ones of the source.
+    [[gnu::noinline]] static std::uint64_t firstBytes(const Ch* from, std::size_t bytes) noexcept
+    {
+        std::uint64_t first = 0;
+        std::memcpy(&first, from, std::min<std::size_t>(bytes, 8));
+        return first;
+    }
+    /// A string that `text` does not take: one with an escape, or with UTF-8 past ASCII.
+    [[gnu::noinline]] Got decodedText(const Ch* p)
+    {
+        String out;
+        if (!decode(p, out))
+            return {};
+        return {p, out.size() <= 1 ? makeString(vm, StringView(out)) : fromValue(vm, vm.ctx.fresh(StringView(out)))};
+    }
+    /// A string that is a value: `from` is past its first quote.
+    [[gnu::noinline]] Got text(const Ch* const from)
+    {
         const Ch* const to = plainEnd(from);
         if (to == end) [[unlikely]]
-            return JSValue::exception();
-        if (*to != u'"') [[unlikely]] {
-            String out;
-            const Ch* at = p;  // (so that `p` can stay in a register)
-            if (!decode(at, out))
-                return JSValue::exception();
-            p = at;
-            return out.size() <= 1 ? makeString(vm, StringView(out)) : fromValue(vm, vm.ctx.fresh(StringView(out)));
-        }
-        p = to + 1;
+            return {};
+        if (*to != u'"') [[unlikely]]
+            return decodedText(from);
         const std::size_t n = std::size_t(to - from);
         if (n <= 1) {
-            const char16_t one = n ? char16_t(*from) : 0;
-            return makeString(vm, StringView(&one, n));
+            const std::size_t which = n ? from[0] : 256;
+            if (sizeof(Ch) == 1 || n == 0 || which < 256) [[likely]]
+                if (const JSValue known = vm.smallStrings[which]; !known.isUndefined()) [[likely]]
+                    return {to + 1, known};
+            return newText(from, n, 0, 0, nullptr);
         }
         const std::size_t bytes = n * sizeof(Ch);
         std::uint64_t first, last;
-        if (std::size_t(end - from) * sizeof(Ch) >= 8) [[likely]] {
+        if (std::size_t(end - from) * sizeof(Ch) >= 8) [[likely]]
             std::memcpy(&first, from, 8);
-            if (bytes >= 8)
-                std::memcpy(&last, reinterpret_cast<const char*>(from) + bytes - 8, 8);
-            else
-                last = first &= (std::uint64_t(1) << bytes * 8) - 1;  // (little endian)
-        } else {
-            first = 0;
-            std::memcpy(&first, from, bytes);
-            last = first;
-        }
-        const std::size_t hash = ((first * 0x9E3779B97F4A7C15ull) ^ (last + n) * 0xC2B2AE3D27D4EB4Full) >> 56;
-        static_assert(kTexts == 256);
-        Text& seen = texts[hash];
-        std::uint64_t& used = textsUsed[hash / 64];
-        const std::uint64_t bit = std::uint64_t(1) << hash % 64;
-        if ((used & bit) && seen.length == n && seen.first == first && seen.last == last &&
-            (bytes <= 16 || jsonSameSource(seen.at, from, n - 8 / sizeof(Ch)))) {
-            retain(seen.value);
-            return seen.value;
+        else
+            first = firstBytes(from, bytes);
+        if (bytes >= 8)
+            std::memcpy(&last, reinterpret_cast<const char*>(from) + bytes - 8, 8);
+        else
+            last = first &= (std::uint64_t(1) << bytes * 8) - 1;  // (little endian)
+        const std::size_t bucket = ((first * 0x9E3779B97F4A7C15ull) ^ (last + n) * 0xC2B2AE3D27D4EB4Full) >> 56;
+        static_assert(VM::kJsonTexts == 512);
+        VM::JsonText* const texts = &vm.jsonTexts[bucket * 2];
+        for (const VM::JsonText* seen = texts; seen < texts + 2; ++seen)
+            if (seen->first == first && seen->last == last && seen->length == n && seen->turn == vm.jsonTurn &&
+                (bytes <= 16 || jsonSameSource(static_cast<const Ch*>(seen->at), from, n - 8 / sizeof(Ch))))
+                return {to + 1, seen->value};
+        return newText(from, n, first, last, texts);
+    }
+    /// The same for `n` characters that are in no `VM::JsonText` yet: they go to `bucket`, but for one character and none.
+    [[gnu::noinline]] Got newText(const Ch* from, std::size_t n, std::uint64_t first, std::uint64_t last, VM::JsonText* bucket)
+    {
+        if (!bucket) {
+            const char16_t one = n ? char16_t(*from) : 0;
+            return {from + n + 1, makeString(vm, StringView(&one, n))};
         }
         StringCell* cell = vm.ctx.newStringUnset(n);
         widen(cell->mutableChars(), from, n);
         const JSValue v = made(cell);
-        used |= bit;
-        seen = Text{first, last, from, std::uint32_t(n), v};
-        return v;
+        bucket[1] = bucket[0];
+        bucket[0] = VM::JsonText{first, last, from, std::uint32_t(n), vm.jsonTurn, v};
+        return {from + n + 1, v};
     }
-    /// A number: `p` is at its first character (a sign or a digit), and goes past the last. An exception when it is not
-    /// valid. (The text does not end with it.)
-    [[gnu::always_inline]] JSValue number(const Ch*& at)
+    /// A number, from its first character (a sign or a digit) on. (The text does not end with it.)
+    [[gnu::noinline]] Got number(const Ch* const start)
     {
-        const Ch* p = at;
+        const Ch* p = start;
         const bool negative = *p == u'-';
         p += negative;
         const auto digit = [&]() { return unsigned(*p) - '0' < 10u; };
         if (!digit()) [[unlikely]]
-            return JSValue::exception();
+            return {};
         std::uint64_t m = 0;  // the digits as a number, right while there are 19 or fewer
         const Ch* const whole = p;
         if (*p == u'0')
@@ -307,10 +310,8 @@ struct JsonFastReader
             while (digit());
         std::ptrdiff_t digits = p - whole;
         if (*p != u'.' && (*p | 0x20) != u'e') [[likely]] {
-            if (digits <= 9 && (m || !negative)) {
-                at = p;
-                return JSValue::int32(negative ? -std::int32_t(m) : std::int32_t(m));
-            }
+            if (digits <= 9 && (m || !negative))
+                return {p, JSValue::int32(negative ? -std::int32_t(m) : std::int32_t(m))};
         }
         std::ptrdiff_t exponent = 0;
         if (*p == u'.') {
@@ -318,25 +319,26 @@ struct JsonFastReader
             const Ch* const from = p;
 #if defined(__aarch64__) || defined(__x86_64__)
             if constexpr (sizeof(Ch) == 1) {
-                // Eight digits at a time (little endian).
-                while (end - p >= 8) {
+                // Eight digits at a time, then those that are left (little endian).
+                for (int count = 8; count == 8 && end - p >= 8; p += count) {
                     std::uint64_t w;
                     std::memcpy(&w, p, 8);
                     w ^= 0x3030303030303030ull;
-                    if ((w | (w + 0x7676767676767676ull)) & 0x8080808080808080ull)
-                        break;
+                    if (const std::uint64_t other = (w | (w + 0x7676767676767676ull)) & 0x8080808080808080ull) {
+                        count = __builtin_ctzll(other) >> 3;
+                        w = w << 1 << (63 - 8 * count);
+                    }
                     w = (w * 10 + (w >> 8)) & 0x00FF00FF00FF00FFull;
                     w = (w * 100 + (w >> 16)) & 0x0000FFFF0000FFFFull;
                     w = (w * 10000 + (w >> 32)) & 0xFFFFFFFFull;
-                    m = m * 100000000 + w;
-                    p += 8;
+                    m = m * decimal::kTens[count] + w;
                 }
             }
 #endif
             while (digit())
                 m = m * 10 + (*p++ - u'0');
             if (p == from)
-                return JSValue::exception();
+                return {};
             exponent = from - p;
             digits -= exponent;
         }
@@ -345,26 +347,24 @@ struct JsonFastReader
             const bool minus = *p == u'-';
             p += *p == u'-' || *p == u'+';
             if (!digit())
-                return JSValue::exception();
+                return {};
             std::ptrdiff_t e = 0;
             do
                 e = e < 100000 ? e * 10 + (*p - u'0') : e;
             while (++p, digit());
             exponent += minus ? -e : e;
         }
-        const Ch* const start = at;
-        at = p;
-        double v;
         if (digits > 19 || (m && (exponent < -27 || exponent > decimal::Powers::kMost)))
             return numberByLibrary(start, std::size_t(p - start));
-        v = m ? decimal::toDouble(m, int(exponent)) : 0;
-        return JSValue::boxNumber(negative ? -v : v);
+        const double v = m ? decimal::toDouble(m, int(exponent)) : 0;
+        return {p, JSValue::boxNumber(negative ? -v : v)};
     }
-    [[gnu::noinline]] JSValue numberByLibrary(const Ch* from, std::size_t n)
+    [[gnu::noinline]] Got numberByLibrary(const Ch* from, std::size_t n)
     {
         JsonReaderOf<Ch> reader{vm, view(from, n), utf8};
         reader.quiet = true;
-        return reader.number();
+        const JSValue v = reader.number();
+        return {v.isException() ? nullptr : from + n, v};
     }
 
     /// Whether the text at `p`, past a quote, goes on with the name of `step` (one with no escape) and a quote.
@@ -380,104 +380,127 @@ struct JsonFastReader
             return false;
         if (step.close != shape || end - p < 16)
             return false;
+#if defined(__aarch64__)
+        const uint8x16_t other = veorq_u8(vld1q_u8(reinterpret_cast<const std::uint8_t*>(p)), vreinterpretq_u8_u64(vld1q_u64(step.text)));
+        const bool same = !vmaxvq_u32(vreinterpretq_u32_u8(vandq_u8(other, vreinterpretq_u8_u64(vld1q_u64(step.mask)))));
+#else
         std::uint64_t at[2];
         std::memcpy(at, p, 16);
-        return (((at[0] ^ step.text[0]) & step.mask[0]) | ((at[1] ^ step.text[1]) & step.mask[1])) == 0;
+        const bool same = (((at[0] ^ step.text[0]) & step.mask[0]) | ((at[1] ^ step.text[1]) & step.mask[1])) == 0;
+#endif
+        return same && (step.length <= 14 || followsLong(step, p));
+    }
+    [[gnu::noinline]] bool followsLong(const VM::JsonStep& step, const Ch* p) const noexcept
+    {
+        return follows(step, p) && p[step.length + 1] == u':';  // (the text does not end with a quote)
     }
     /// The place in `VM::jsonSteps` of the steps from `shape` by the name at `p`, of which two characters are there.
     static std::size_t stepAt(std::uint32_t shape, const Ch* p) noexcept
     {
         return std::size_t((shape * 0x9E3779B1u ^ (p[0] * 31u + p[1]) * 0x85EBCA6Bu) >> (32 - VM::kJsonStepBits)) * 2;
     }
-    /// The name at `p` (past its first quote), of which `level.step` does not say that it is next. `p` goes past the
-    /// closing quote. False when it is not for here.
-    [[gnu::noinline]] bool name(const Ch*& p, Level& level)
+    /// The place after a colon that comes next, null when none does.
+    static const Ch* pastColon(const Ch* p) noexcept
     {
-        if (end - p < 2)
-            return false;
-        if (!level.slow) {
-            VM::JsonStep* const steps = &vm.jsonSteps[stepAt(level.shape, p)];
-            for (VM::JsonStep* step = steps; step < steps + 2; ++step)
-                if (step->from == level.shape && follows(*step, p) && (!literal || step->length != 9)) {
-                    p += step->length + 1;
-                    level.shape = step->to;
-                    level.step = step;
-                    return true;
-                }
-        }
+        p = skipped(p);
+        return *p == u':' ? p + 1 : nullptr;
+    }
+    /// The characters of the name at `p` (past its first quote) in `out`; `p` goes past the closing quote. False when it is
+    /// not valid. `plain`: with no escape.
+    bool nameText(const Ch*& p, String& out, bool& plain)
+    {
         const Ch* const from = p;
         const Ch* const to = plainEnd(from);
-        const bool plain = to < end && *to == u'"';
-        String scratch;
-        if (plain) {
-            scratch.resize(std::size_t(to - from));
-            widen(scratch.data(), from, scratch.size());
-            p = to + 1;
-        } else if (!decode(p, scratch)) {
-            return false;
-        }
-        if (literal && scratch == u"__proto__")
-            return false;  // the prototype, in a literal
-        const Key key = vm.internKey(StringView(scratch));
-        if (!level.slow) {
-            Shape* shape = vm.shapeById(level.shape);
-            Shape* next = shape->findTransition(key, attr::kDefault);
-            std::uint32_t index;
-            if (!next && shape->count < kMaxFastProperties && !arrayIndexOf(key, &index) && shape->indexOf(key) < 0)
-                next = shape->after(vm, key, attr::kDefault);
-            if (next && !next->isDictionary()) {
-                level.shape = next->id;
-                // The newest step first, the one before it second: two shapes that share a bucket (or two names after
-                // one shape) are both kept. (A name with an escape may hold a quote.)
-                if (plain) {
-                    VM::JsonStep* made = &vm.jsonSteps[stepAt(shape->id, from)];
-                    if (made[1].key)
-                        detail::decRef(made[1].key);
-                    made[1] = made[0];
-                    made[0] = VM::JsonStep{};
-                    made[0].from = shape->id;
-                    made[0].to = next->id;
-                    made[0].length = std::uint32_t(scratch.size());
-                    made[0].key = key;
-                    std::uint32_t units = 0;
-                    for (const char16_t c : scratch)
-                        units |= c;
-                    made[0].ascii = units < 0x80;
-                    if (made[0].ascii && scratch.size() <= 14 && scratch != u"__proto__") {
-                        std::uint8_t text[16] = {}, mask[16] = {};
-                        for (std::size_t i = 0; i < scratch.size(); ++i)
-                            text[i] = std::uint8_t(scratch[i]);
-                        text[scratch.size()] = '"';
-                        text[scratch.size() + 1] = ':';
-                        std::memset(mask, 0xFF, scratch.size() + 2);
-                        std::memcpy(made[0].text, text, 16);
-                        std::memcpy(made[0].mask, mask, 16);
-                        made[0].close = shape->id;
-                    }
-                    level.step = made;
-                } else {
-                    detail::decRef(key);
-                }
-                return true;
-            }
-            // A name written twice, an index, or too many names: an object from here on.
-            try {
-                level.slow = object(level);
-            } catch (...) {
-                detail::decRef(key);
-                throw;
-            }
-        }
-        level.key = key;
-        level.shape = ~0u;
+        plain = to < end && *to == u'"';
+        if (!plain)
+            return decode(p, out);
+        out.resize(std::size_t(to - from));
+        widen(out.data(), from, out.size());
+        p = to + 1;
         return true;
     }
-    /// The object of the names and values of `level`, whose values are no longer waiting.
-    [[gnu::always_inline]] JSObject* object(const Level& level)
+    struct Named
     {
-        JSValue* const from = values + level.base;
+        const Ch* p;         ///< past the colon; null when the text is not for here
+        VM::JsonStep* step;  ///< null: no shape takes the name (`slowObject`)
+        std::uint32_t shape;
+    };
+    /// The name at `p` (past its first quote) of an object with `shape`, of which `last` does not say that it is next: the
+    /// step of the name before it, or of the value that the object is.
+    [[gnu::noinline]] Named name(const Ch* p, std::uint32_t from, VM::JsonStep* last)
+    {
+        Named to = stepOf(p, from);
+        if (to.p && to.step && to.step != &escaped) {
+            const std::uint16_t place = std::uint16_t(to.step - vm.jsonSteps);
+            (from == root ? last->child : last->next) = place;
+        }
+        return to;
+    }
+    Named stepOf(const Ch* p, std::uint32_t from)
+    {
+        if (end - p < 2)
+            return {};
+        VM::JsonStep* const steps = &vm.jsonSteps[stepAt(from, p)];
+        for (VM::JsonStep* step = steps; step < steps + 2; ++step)
+            if (step->from == from && follows(*step, p) && (!literal || step->length != 9))
+                return {pastColon(p + step->length + 1), step, step->to};
+        String scratch;
+        bool plain;
+        if (!nameText(p, scratch, plain))
+            return {};
+        if (literal && scratch == u"__proto__")
+            return {};  // the prototype, in a literal
+        p = pastColon(p);
+        if (!p)
+            return {};
+        const Key key = vm.internKey(StringView(scratch));
+        Shape* shape = vm.shapeById(from);
+        Shape* next = shape->findTransition(key, attr::kDefault);
+        std::uint32_t index;
+        if (!next && shape->count < kMaxFastProperties && !arrayIndexOf(key, &index) && shape->indexOf(key) < 0)
+            next = shape->after(vm, key, attr::kDefault);
+        if (!next || next->isDictionary()) {
+            detail::decRef(key);
+            return {p, nullptr, 0};  // a name written twice, an index, or too many names
+        }
+        // The newest step first, the one before it second: two shapes that share a bucket (or two names after one shape) are
+        // both kept. (A name with an escape may hold a quote: its step is for this once.)
+        VM::JsonStep* const made = plain ? steps : &escaped;
+        if (plain) {
+            if (made[1].key)
+                detail::decRef(made[1].key);
+            made[1] = made[0];
+        }
+        made[0] = VM::JsonStep{};
+        made[0].from = shape->id;
+        made[0].to = next->id;
+        if (!plain) {
+            detail::decRef(key);
+            return {p, made, next->id};
+        }
+        made[0].length = std::uint32_t(scratch.size());
+        made[0].key = key;
+        std::uint32_t units = 0;
+        for (const char16_t c : scratch)
+            units |= c;
+        made[0].ascii = units < 0x80;
+        if (made[0].ascii && scratch != u"__proto__") {
+            std::uint8_t text[16] = {}, mask[16] = {};
+            const std::size_t n = std::min<std::size_t>(scratch.size() + 2, 16);
+            for (std::size_t i = 0; i < n; ++i)
+                text[i] = i < scratch.size() ? std::uint8_t(scratch[i]) : i == scratch.size() ? '"' : ':';
+            std::memset(mask, 0xFF, n);
+            std::memcpy(made[0].text, text, 16);
+            std::memcpy(made[0].mask, mask, 16);
+            made[0].close = shape->id;
+        }
+        return {p, made, next->id};
+    }
+    /// The object with the names of `shape` and the values from `base` on, which are no longer waiting.
+    [[gnu::always_inline]] JSObject* madeObject(std::uint32_t shape, std::size_t base)
+    {
+        JSValue* const from = values + base;
         const std::uint32_t n = std::uint32_t(top - from);
-        std::uint32_t shape = level.shape;
         std::uint8_t aux = kJsonAux;
         if (n > kJsonAux) {
             const VM::JsonFinal& known = vm.jsonFinals[shape % VM::kJsonFinals];
@@ -499,16 +522,19 @@ struct JsonFastReader
             o->h.shape = shape;
         }
         const std::uint32_t inside = std::min<std::uint32_t>(n, aux);
-        for (std::uint32_t i = 0; i < inside; ++i)
-            o->inl()[i] = from[i];
+        std::uint32_t at = 0;
+        for (; at + 2 <= inside; at += 2)
+            std::memcpy(static_cast<void*>(o->inl() + at), from + at, 16);
+        if (at < inside)
+            o->inl()[at] = from[at];
         for (std::uint32_t i = inside; i < n; ++i)
             o->slots[i - aux] = from[i];
         top = from;
         return o;
     }
-    [[gnu::always_inline]] JSArray* array(const Level& level)
+    [[gnu::always_inline]] JSArray* madeArray(std::size_t base)
     {
-        JSValue* const from = values + level.base;
+        JSValue* const from = values + base;
         const std::uint32_t n = std::uint32_t(top - from);
         JSArray* a = vm.newArray(vm.protos.array, 0, n);
         std::uint32_t numbers = 0;
@@ -522,183 +548,176 @@ struct JsonFastReader
         return a;
     }
 
+    [[gnu::noinline]] Got word(const Ch* p)
+    {
+        const auto is = [&](std::u16string_view w) { return std::size_t(end - p) > w.size() && jsonSame(p, w.data(), w.size()); };
+        if (is(u"true"))
+            return {p + 4, JSValue::boolean(true)};
+        if (is(u"false"))
+            return {p + 5, JSValue::boolean(false)};
+        if (is(u"null"))
+            return {p + 4, JSValue::null()};
+        return {};
+    }
+    /// Any value, in `depth` arrays and objects: that of the name (or of an element of the array that is that) of `step`.
+    [[gnu::always_inline]] Got value(const Ch* p, VM::JsonStep* step, std::uint32_t depth)
+    {
+        if (blank(*p)) [[unlikely]]
+            p = skipped(p);
+        const Ch c = *p;
+        if (c == u'"')
+            return text(p + 1);
+        if (unsigned(c) - '0' < 10u) {
+            if (p[1] == u',' || p[1] == u'}')
+                return {p + 1, JSValue::int32(std::int32_t(c - u'0'))};
+            return number(p);
+        }
+        if (c == u'{')
+            return object(p + 1, step, depth);
+        if (c == u'[')
+            return array(p + 1, step, depth);
+        if (c == u'-')
+            return number(p);
+        return word(p);
+    }
+    /// Whether there is room for one more level.
+    [[gnu::always_inline]] static bool fits(std::uint32_t depth) noexcept
+    {
+        return depth % 8 != 0 || (depth < kMaxDepth && !nativeStackLow(2 * kStackReserve));
+    }
+    /// What comes after a value: `p` goes to where the next one (or its name) is, or past `close`, and then it is the last
+    /// one. Null when the text is not for here.
+    [[gnu::always_inline]] static const Ch* after(const Ch* p, char16_t close, bool& last) noexcept
+    {
+        if (*p != u',') {
+            if (blank(*p)) [[unlikely]]
+                p = skipped(p);
+            last = *p == close;
+            if (!last && *p != u',') [[unlikely]]
+                return nullptr;
+        }
+        return p + 1;
+    }
+    /// An array from what is past its bracket on, and an object.
+    [[gnu::noinline]] Got array(const Ch* p, VM::JsonStep* step, std::uint32_t depth)
+    {
+        if (!fits(depth)) [[unlikely]]
+            return {};
+        const std::size_t base = std::size_t(top - values);
+        if (*p <= u' ')
+            p = skipped(p);
+        bool last = *p == u']';
+        p += last;
+        while (!last) {
+            const Got got = value(p, step, depth + 1);
+            if (!got.p) [[unlikely]]
+                return got;
+            push(got.v);
+            p = after(got.p, u']', last);
+            if (!p) [[unlikely]]
+                return {};
+        }
+        if (p == end && depth) [[unlikely]]
+            return {};
+        return {p, toJSValue(madeArray(base))};
+    }
+    [[gnu::noinline]] Got object(const Ch* p, VM::JsonStep* step, std::uint32_t depth)
+    {
+        if (!fits(depth)) [[unlikely]]
+            return {};
+        const std::size_t base = std::size_t(top - values);
+        std::uint32_t shape = root;
+        if (*p <= u' ')
+            p = skipped(p);
+        bool last = *p == u'}';
+        p += last;
+        // The object like this one had a name after the last one: when it follows here too, the next shape is known with
+        // no lookup.
+        for (VM::JsonStep* expected = &vm.jsonSteps[step->child]; !last; expected = &vm.jsonSteps[step->next]) {
+            if (*p != u'"') {
+                p = skipped(p);
+                if (*p != u'"') [[unlikely]]
+                    return {};
+            }
+            ++p;
+            if (followsClose(*expected, shape, p)) [[likely]] {
+                step = expected;
+                shape = step->to;
+                p += step->length + 2;
+            } else {
+                const Named to = name(p, shape, step);
+                if (!to.p) [[unlikely]]
+                    return {};
+                if (!to.step) [[unlikely]]
+                    return slowObject(p, toJSValue(madeObject(shape, base)), step, depth);
+                step = to.step;
+                shape = to.shape;
+                p = to.p;
+            }
+            const Got got = value(p, step, depth + 1);
+            if (!got.p) [[unlikely]]
+                return got;
+            push(got.v);
+            p = after(got.p, u'}', last);
+            if (!p) [[unlikely]]
+                return {};
+        }
+        if (p == end && depth) [[unlikely]]
+            return {};
+        return {p, toJSValue(madeObject(shape, base))};
+    }
+    /// The rest of an object one of whose names no shape takes: from that name on, past its first quote. `o` has what came
+    /// before it.
+    [[gnu::noinline]] Got slowObject(const Ch* p, JSValue o, VM::JsonStep* step, std::uint32_t depth)
+    {
+        for (bool last = false; !last;) {
+            String name;
+            bool plain;
+            if (!nameText(p, name, plain) || (literal && name == u"__proto__"))
+                return {};
+            p = pastColon(p);
+            if (!p)
+                return {};
+            const Got got = value(p, step, depth + 1);
+            if (!got.p)
+                return got;
+            const Key key = vm.internKey(StringView(name));
+            defineOwn(vm, asObject(o), key, got.v, attr::kDefault);
+            detail::decRef(key);
+            forgetTexts();  // (a name met twice lets go of its first value)
+            p = after(got.p, u'}', last);
+            if (!p)
+                return {};
+            if (!last) {
+                p = skipped(p);
+                if (*p++ != u'"')
+                    return {};
+            }
+        }
+        if (p == end && depth)
+            return {};
+        return {p, o};
+    }
+
     /// The value of the text up to `*stop` (the whole of it when null): owned, or a hole when it is not for here.
     JSValue read(const Ch* p, const Ch** stop)
     {
-        const JSValue failed = JSValue::hole();
-        const auto blank = [](Ch c) { return c == u' ' || c == u'\n' || c == u'\r' || c == u'\t'; };
         while (end > begin && blank(end[-1]))
             --end;
         // What is outside an array or an object is seldom worth a short way. So the text ends with a bracket: where the
         // cursor is at a character that is not the one that closes the first level, there is another one after it.
         if (end == begin || (end[-1] != u'}' && end[-1] != u']'))
-            return failed;
-        const auto skipped = [&](const Ch* q) {
-            while (blank(*q))
-                ++q;
-            return q;
-        };
-        constexpr std::uint32_t kSlow = ~0u;  // the shape of a level with an object (`Level::slow`)
-        const std::uint32_t root = vm.rootShapeFor(vm.protos.object, kJsonAux)->id;
-        // What `levels[depth - 1]` has, but for a level that is not the last one: its shape and its step.
-        std::uint32_t shape = 0;
-        VM::JsonStep* step = &vm.jsonSteps[0];
-        VM::JsonStep* expected = step;  // the one that comes next, most likely
-        Level* level = levels;          // the last one
-        JSValue* to = top;              // (`top`, in a register)
-        JSValue v;
-        Ch c;
+            return JSValue::hole();
         p = skipped(p);
         if (*p != u'{' && *p != u'[')
-            return failed;
-    value:
-        c = *p;
-        if (c == u'"') {
-            ++p;
-            v = text(p);
-            if (v.isException()) [[unlikely]]
-                return failed;
-        } else if (unsigned(c) - '0' < 10u || c == u'-') {
-            v = number(p);
-            if (v.isException()) [[unlikely]]
-                return failed;
-        } else if (c == u'{' || c == u'[') {
-            if (depth == kMaxDepth)
-                return failed;
-            if (depth == levelRoom)
-                growLevels();
-            level = levels + depth;
-            if (depth) {
-                level[-1].shape = shape;
-                level[-1].step = step;
-            }
-            shape = 0;
-            if (c == u'{') {
-                shape = root;
-                expected = &vm.jsonSteps[step->child];
-            }
-            *level = Level{std::uint32_t(to - values), shape, step, nullptr, nullptr};
-            ++depth;
-            ++p;
-            if (*p <= u' ')
-                p = skipped(p);
-            if (*p == (shape ? u'}' : u']'))
-                goto close;
-            if (shape)
-                goto name;
-            goto value;
-        } else if (blank(c)) {
-            p = skipped(p);
-            goto value;
-        } else {
-            const auto word = [&](std::u16string_view w) {
-                if (std::size_t(end - p) <= w.size() || !jsonSame(p, w.data(), w.size()))
-                    return false;
-                p += w.size();
-                return true;
-            };
-            if (word(u"true"))
-                v = JSValue::boolean(true);
-            else if (word(u"false"))
-                v = JSValue::boolean(false);
-            else if (word(u"null"))
-                v = JSValue::null();
-            else
-                return failed;
-        }
-    have:
-        // A value is read: `v`, owned.
-        if (shape == kSlow) [[unlikely]] {
-            const Key key = level->key;
-            level->key = nullptr;
-            defineOwn(vm, level->slow, key, v, attr::kDefault);
-            detail::decRef(key);
-            std::memset(textsUsed, 0, sizeof textsUsed);  // (a name met twice lets go of its first value)
-        } else {
-            if (to == limit) [[unlikely]] {
-                growValues(v);
-                to = top;
-            }
-            *to++ = v;
-            top = to;
-        }
-    after:
-        c = *p;
-        if (c == u',') {
-            ++p;
-            if (!shape)
-                goto value;
-            if (*p != u'"')
-                p = skipped(p);
-            goto name;
-        }
-        if (c != (shape ? u'}' : u']')) {
-            if (!blank(c))
-                return failed;
-            p = skipped(p);
-            goto after;
-        }
-    close:
-        ++p;
-        level->shape = shape;
-        v = level->slow ? toJSValue(level->slow) : shape ? toJSValue(object(*level)) : toJSValue(array(*level));
-        to = top;
-        if (--depth) {
-            --level;
-            shape = level->shape;
-            step = level->step;
-            expected = &vm.jsonSteps[step->next];
-            if (p == end) [[unlikely]] {
-                release(v);
-                return failed;
-            }
-            goto have;
-        }
-        if (!stop && p != end) {
-            release(v);
-            return failed;
-        }
+            return JSValue::hole();
+        root = vm.rootShapeFor(vm.protos.object, kJsonAux)->id;
+        const Got got = value(p, &outer, 0);
+        if (!got.p || (!stop && got.p != end))
+            return JSValue::hole();
         if (stop)
-            *stop = p;
-        return v;
-    name:
-        // The object like this one had a name after the last one: when it follows here too, the next shape is known with
-        // no lookup.
-        if (*p != u'"') [[unlikely]]
-            return failed;
-        ++p;
-        if (followsClose(*expected, shape, p)) [[likely]] {
-            step = expected;
-            expected = &vm.jsonSteps[step->next];
-            p += step->length + 2;
-            shape = step->to;
-            goto value;
-        }
-        {
-            level->shape = shape;
-            VM::JsonStep* const last = step;
-            const Ch* at = p;  // (so that `p` can stay in a register)
-            if (!name(at, *level))
-                return failed;
-            p = at;
-            to = top;
-            const bool first = shape == root;
-            shape = level->shape;
-            if (!level->slow) {
-                step = level->step;
-                expected = &vm.jsonSteps[step->next];
-                const std::uint16_t place = std::uint16_t(step - vm.jsonSteps);
-                if (!first)
-                    last->next = place;
-                else if (depth > 1)
-                    level[-1].step->child = place;
-            }
-        }
-        p = skipped(p);
-        if (*p != u':') [[unlikely]]
-            return failed;
-        ++p;
-        goto value;
+            *stop = got.p;
+        return got.v;
     }
 };
 
@@ -718,41 +737,37 @@ struct JsonFastWriter
     static constexpr std::uint32_t kMaxDepth = 1000;  ///< as `jsonSerializeSlow`
     static constexpr std::size_t kShort = 48;    ///< a value takes no more, but for a long string
     static constexpr std::size_t kSlack = 96;    ///< room past what is asked for: a value, brackets, and writes in blocks
-    struct Level
-    {
-        JSObject* o;
-        std::uint32_t next;  ///< the element, or the property, that comes next
-    };
-    explicit JsonFastWriter(VM& vm, Key toJson) : vm(vm), toJson(toJson) {}
+    static constexpr std::size_t kInline = 4096;
+    explicit JsonFastWriter(VM& vm, Key toJson) : vm(vm), toJson(toJson), oneRealm(vm.realms_.empty()) {}
     ~JsonFastWriter()
     {
-        if (data)
+        if (data != small)
             PoolAlloc<std::uint8_t>().deallocate(data, cap);
     }
     VM& vm;
     const Key toJson;
-    std::uint8_t* data = nullptr;
-    std::uint8_t* to = nullptr;     ///< the end of the text, when it is whole
-    std::uint8_t* limit = nullptr;  ///< `kSlack` before the end of the room; the text may go past it
-    std::size_t cap = 0;
+    const bool oneRealm;
+    std::uint8_t* data = small;  ///< the text; a short one needs no buffer
+    std::size_t cap = kInline;
+    std::uint8_t* to = nullptr;  ///< its end, when it is whole
+    std::uint8_t* limit = small + kInline - kSlack;  ///< `kSlack` before the end of the room; the text may go past it
     std::uint32_t cleanArray = 0;  ///< a shape of arrays with no `toJSON`
-    std::uint32_t lastShape = 0;   ///< the shape of the last plain object, and what is written of one
-    const VM::JsonShapeKeys* lastKeys = nullptr;
-    Level levels[kMaxDepth];
+    JSObject* objects[kMaxDepth];  ///< those being written, the outermost first
+    std::uint8_t small[kInline];
 
-    // The cursor is a value of `write` that these take and give back, so that it can stay in a register.
+    // The cursor is a value that these take and give back, so that it can stay in a register. An object is a call of
+    // `plain`, an array one of `array`: what they keep past a value in it is then in registers too.
 
     /// Room for `more` bytes at `p`.
     [[gnu::noinline]] std::uint8_t* grow(std::uint8_t* p, std::size_t more)
     {
         const std::size_t used = std::size_t(p - data), room = std::max(used + more + kSlack, 2 * cap);
-        std::uint8_t* d = data ? static_cast<std::uint8_t*>(payload_cache::regrow(data, cap, room)) : nullptr;
+        std::uint8_t* d = data != small ? static_cast<std::uint8_t*>(payload_cache::regrow(data, cap, room)) : nullptr;
         if (!d) {
             d = PoolAlloc<std::uint8_t>().allocate(room);
-            if (data) {
-                std::memcpy(d, data, used);
+            std::memcpy(d, data, used);
+            if (data != small)
                 PoolAlloc<std::uint8_t>().deallocate(data, cap);
-            }
         }
         data = d;
         cap = room;
@@ -761,48 +776,31 @@ struct JsonFastWriter
     }
     [[gnu::always_inline]] static std::uint8_t* int32(std::uint8_t* p, std::int32_t n) noexcept
     {
-        const std::uint32_t u = n < 0 ? 0u - std::uint32_t(n) : std::uint32_t(n);
-        *p = '-';
-        p += n < 0;
-        if (u < 10) {
-            *p = std::uint8_t('0' + u);
+        if (std::uint32_t(n) < 10) {
+            *p = std::uint8_t('0' + n);
             return p + 1;
         }
-        const int count = decimal::length(u);
-        decimal::writeDigits(p, u, count);
-        return p + count;
+        *p = '-';
+        return decimal::writeWhole(p + (n < 0), n < 0 ? 0u - std::uint32_t(n) : std::uint32_t(n));
     }
-    /// A number that is no int32 (room for `kMaxNumberText` is there).
+    /// A number that is no int32 (room for `decimal::kFractionRoom` is there).
     static std::uint8_t* number(std::uint8_t* p, double d) noexcept
+    {
+        const double a = std::fabs(d);
+        if (!(a >= 1e-6 && a < 9007199254740992.0)) [[unlikely]]
+            return other(p, d);
+        const std::uint64_t whole = std::uint64_t(a);
+        if (a == double(whole)) [[unlikely]]
+            return other(p, d);
+        *p = '-';
+        return decimal::writeFraction(p + (d < 0), a, whole);
+    }
+    [[gnu::noinline]] static std::uint8_t* other(std::uint8_t* p, double d) noexcept
     {
         if (!std::isfinite(d)) {
             std::memcpy(p, "null", 4);
             return p + 4;
         }
-        const double a = std::fabs(d);
-        if (!(a >= 1e-6 && a < 9007199254740992.0) || a == std::trunc(a))
-            return other(p, d);
-        *p = '-';
-        p += d < 0;
-        int exponent = 0;
-        const std::uint64_t n = decimal::shortest(a, &exponent);
-        // (A fraction of this size has digits after its point, 21 at most, and fewer than 17 before it.)
-        const int count = decimal::length(n), point = count + exponent;
-        if (point <= 0) {
-            std::memcpy(p, "0.00000000", 10);
-            p += 2 - point;
-            decimal::writeDigits(p, n, count);
-            return p + count;
-        }
-        decimal::writeDigits(p, n, count);
-        char after[16];  // (16 digits at most)
-        std::memcpy(after, p + point, 16);
-        std::memcpy(p + point + 1, after, 16);
-        p[point] = '.';
-        return p + count + 1;
-    }
-    [[gnu::noinline]] static std::uint8_t* other(std::uint8_t* p, double d) noexcept
-    {
         char16_t text[script::internal::kMaxNumberText];
         const std::size_t n = script::internal::formatNumber(d, text);
         for (std::size_t i = 0; i < n; ++i)
@@ -811,7 +809,7 @@ struct JsonFastWriter
     }
     /// The `n` units at `s` as bytes at `p`; false when one is past 255 or has an escape.
     template <class U>
-    [[gnu::always_inline]] static bool plain(std::uint8_t* p, const U* s, std::size_t n) noexcept
+    [[gnu::always_inline]] static bool copy(std::uint8_t* p, const U* s, std::size_t n) noexcept
     {
         for (std::size_t k = 0; k < n; ++k) {
             const unsigned c = s[k];
@@ -837,6 +835,11 @@ struct JsonFastWriter
         if ((reinterpret_cast<std::uintptr_t>(at) & 4095) <= 4096 - 16) [[likely]]
             return vld1q_u16(at);  // (in one page)
 #endif
+        return eightByOne(at, n);
+    }
+    /// (Not in line: an array on the stack is a stack check at the end of the function, and that is one for each object.)
+    [[gnu::noinline]] static uint16x8_t eightByOne(const std::uint16_t* at, std::size_t n) noexcept
+    {
         std::uint16_t units[8] = {};
         for (std::size_t k = 0; k < n; ++k)
             units[k] = at[k];
@@ -848,10 +851,12 @@ struct JsonFastWriter
         return vorrq_u8(oddBytes(bytesOf(a, b)), vuzp2q_u8(vreinterpretq_u8_u16(a), vreinterpretq_u8_u16(b)));
     }
 #endif
-    /// The units at `s` in quotes; null when one is past 255. (Room for `kShort` of them is there.)
-    template <class U>
-    [[gnu::always_inline]] std::uint8_t* quote(std::uint8_t* p, const U* s, std::size_t n)
+    /// The units at `s`, of `cell`, in quotes; null when one is past 255. (Room for `kShort` of them is there.) `kKnown`:
+    /// `cell` has `kPlainJson`.
+    template <bool kKnown = false, class U>
+    [[gnu::always_inline]] std::uint8_t* quote(std::uint8_t* p, StringCell* cell, const U* s)
     {
+        const std::size_t n = cell->length;
         if (n > kShort && limit - p < std::ptrdiff_t(n)) [[unlikely]]
             p = grow(p, n);
         *p = '"';
@@ -875,14 +880,14 @@ struct JsonFastWriter
                     vst1_u8(p + 1 + n - 8, vget_high_u8(bytesOf(a, b)));
                     odd = vorrq_u8(odd, oddUnits(a, b));
                 }
-                clean = !vmaxvq_u32(vreinterpretq_u32_u8(odd));
+                clean = kKnown || !vmaxvq_u32(vreinterpretq_u32_u8(odd));
             } else {
                 const uint16x8_t a = eightAt(at, n);
                 vst1_u8(p + 1, vmovn_u16(a));
                 const uint16x8_t odd = vorrq_u16(vorrq_u16(vcgtq_u16(vsubq_u16(a, vdupq_n_u16(0x20)), vdupq_n_u16(0xDF)), vceqq_u16(a, vdupq_n_u16('"'))),
                                                  vceqq_u16(a, vdupq_n_u16('\\')));
                 const std::uint64_t each = vget_lane_u64(vreinterpret_u64_u8(vmovn_u16(odd)), 0);
-                clean = !(each & ((std::uint64_t(1) << n * 8) - 1));
+                clean = kKnown || !(each & ((std::uint64_t(1) << n * 8) - 1));
             }
         } else if (n >= 16) {
             for (std::size_t i = 0;; i = std::min(i + 16, n - 16)) {
@@ -893,13 +898,15 @@ struct JsonFastWriter
                     break;
             }
         } else {
-            clean = plain(p + 1, s, n);
+            clean = copy(p + 1, s, n);
         }
 #else
-        const bool clean = plain(p + 1, s, n);
+        const bool clean = copy(p + 1, s, n);
 #endif
         if (!clean) [[unlikely]]
             return escaped(p, s, n);
+        if (!kKnown && cell->traced && !(cell->bits & ~StringCell::kInSource)) [[unlikely]]
+            cell->bits |= StringCell::kPlainJson;
         p[n + 1] = '"';
         return p + n + 2;
     }
@@ -935,20 +942,21 @@ struct JsonFastWriter
         *p++ = '"';
         return p;
     }
-    /// The value `v` that is not undefined and no object; null when it is not for here. (Room for `kShort` bytes is there.)
+    /// The value `v` that is not undefined, no int32 and no object; null when it is not for here. (Room for `kShort` bytes
+    /// is there.)
     [[gnu::always_inline]] std::uint8_t* leaf(std::uint8_t* p, JSValue v)
     {
-        if (v.isInt32())
-            return int32(p, v.asInt32());
         if (isString(v)) {
-            const StringCell* cell = asString(v);
+            StringCell* cell = asString(v);
             const Char* units = reinterpret_cast<const Char*>(cell + 1);
             if (cell->bits & StringCell::kOutOfLine) [[unlikely]] {
                 if (const std::uint8_t* bytes = cell->latin1())
-                    return quote(p, bytes, cell->length);
+                    return quote(p, cell, bytes);
                 units = cell->text().data();
             }
-            return quote(p, units, cell->length);
+            if (cell->bits & StringCell::kPlainJson)
+                return quote<true>(p, cell, units);
+            return quote(p, cell, units);
         }
         if (v.isNumber())
             return number(p, v.asNumber());
@@ -971,114 +979,104 @@ struct JsonFastWriter
         cleanArray = o->h.shape;
         return true;
     }
-    /// What to write of `o`, a plain object; null when it is not for here.
-    const VM::JsonShapeKeys* keysOf(JSObject* o)
+    /// The names of `o`, a plain object at `depth` whose shape has none kept; null when it is not for here.
+    [[gnu::noinline]] const VM::JsonShapeKeys* learn(JSObject* o, std::uint32_t depth)
     {
-        if (o->h.flags & cellflags::kHasRare)
+        if (o->isDictionary(vm))
             return nullptr;
-        if (o->h.shape == lastShape) [[likely]]
-            return lastKeys;
-        const VM::JsonShapeKeys* keys = jsonKeysOf(vm, o->h.shape);
-        if (!keys) {
-            if (o->isDictionary(vm))
-                return nullptr;
-            keys = jsonLearnKeys(vm, o, toJson);  // (no script runs)
-        }
-        if (!keys || !keys->clean || keys->written.size() != keys->slots.size() || (!vm.realms_.empty() && o->proto(vm) != vm.protos.object))
-            return nullptr;
-        lastShape = o->h.shape;
-        lastKeys = keys;
+        // (They may take the place of others, but not of those of an object being written.)
+        const auto hold = [&](int by) {
+            for (std::uint32_t i = 0; i < depth; ++i)
+                if (objects[i]->cls() == ObjClass::Plain)
+                    jsonKeysOf(vm, objects[i]->h.shape)->busy += by;
+        };
+        hold(1);
+        const VM::JsonShapeKeys* const keys = jsonLearnKeys(vm, o, toJson);  // (no script runs)
+        hold(-1);
         return keys;
+    }
+    /// Whether `o` may be written at `depth`, a multiple of 8. A cycle comes back, at one of those, to the object at the last
+    /// power of two before it, or it is as deep as `kMaxDepth` (the long way throws for it).
+    [[gnu::noinline]] bool fits(JSObject* o, std::uint32_t depth) const
+    {
+        const std::uint32_t power = depth ? 1u << (31 - __builtin_clz(depth)) : 0;
+        return depth == power ? !nativeStackLow(2 * kStackReserve) : depth < kMaxDepth && objects[power] != o;
+    }
+    /// A value that is not undefined, in an object or an array at `depth` - 1; null when it is not for here.
+    [[gnu::always_inline]] std::uint8_t* value(std::uint8_t* p, JSValue v, std::uint32_t depth)
+    {
+        if (v.isInt32())
+            return int32(p, v.asInt32());
+        if (!isObject(v))
+            return leaf(p, v);
+        JSObject* const o = asObject(v);
+        return o->cls() == ObjClass::Plain ? plain(p, o, depth) : o->cls() == ObjClass::Array ? array(p, o, depth) : nullptr;
+    }
+    // What goes in front of an element or a property is a comma, but for the first one: the bracket.
+    [[gnu::noinline]] std::uint8_t* array(std::uint8_t* p, JSObject* o, std::uint32_t depth)
+    {
+        if (!plainArray(o) || (depth % 8 == 0 && !fits(o, depth))) [[unlikely]]
+            return nullptr;
+        objects[depth] = o;
+        std::uint8_t before = '[';
+        auto* const a = static_cast<JSArray*>(o);
+        for (std::uint32_t i = 0; i < a->length; ++i) {
+            if (p >= limit) [[unlikely]]
+                p = grow(p, 1);
+            *p++ = before;
+            before = ',';
+            const JSValue v = a->get(i);
+            p = value(p, v.isUndefined() ? JSValue::null() : v, depth + 1);
+            if (!p) [[unlikely]]
+                return nullptr;
+        }
+        return close(p, before, ']');
+    }
+    [[gnu::noinline]] std::uint8_t* plain(std::uint8_t* p, JSObject* o, std::uint32_t depth)
+    {
+        const VM::JsonShapeKeys* keys = jsonKeysOf(vm, o->h.shape);
+        if (!keys) [[unlikely]]
+            keys = learn(o, depth);
+        if (!keys || !keys->bytewise || (o->h.flags & cellflags::kHasRare) || (depth % 8 == 0 && !fits(o, depth)) ||
+            (!oneRealm && o->proto(vm) != vm.protos.object)) [[unlikely]]
+            return nullptr;
+        objects[depth] = o;
+        std::uint8_t before = '{';
+        const VM::JsonShapeKeys::Name* name = keys->written.data();
+        const VM::JsonShapeKeys::Name* const end = name + keys->written.size();
+        for (; name < end; ++name) {
+            const std::int32_t at = name->at;
+            const JSValue v = at >= 0 ? *reinterpret_cast<const JSValue*>(reinterpret_cast<const char*>(o) + at) : o->slots[~at];
+            if (v.isUndefined()) [[unlikely]]
+                continue;
+            const std::size_t n = name->length;
+            if (limit - p < std::ptrdiff_t(n)) [[unlikely]]
+                p = grow(p, n);
+            std::memcpy(p, name->start, 16);
+            for (std::size_t k = 16; k < n; k += 16) [[unlikely]]
+                std::memcpy(p + k, keys->bytes.data() + name->from + k, 16);
+            *p = before;
+            before = ',';
+            p = value(p + n, v, depth + 1);
+            if (!p) [[unlikely]]
+                return nullptr;
+        }
+        return close(p, before, '}');
+    }
+    [[gnu::always_inline]] std::uint8_t* close(std::uint8_t* p, std::uint8_t before, char bracket)
+    {
+        if (p >= limit) [[unlikely]]
+            p = grow(p, 1);
+        if (before != ',') [[unlikely]]
+            *p++ = before;
+        *p++ = std::uint8_t(bracket);
+        return p;
     }
     /// Write `root`; false when it is not for here.
     bool write(JSValue root)
     {
-        std::uint8_t* p = grow(nullptr, std::max<std::size_t>(vm.jsonRoom, 256));
-        if (!isObject(root)) {
-            p = leaf(p, root);
-            to = p;
-            return p;
-        }
-        std::uint32_t depth = 0;
-        JSObject* o = asObject(root);
-        // Each element and each property is written with its comma in front. The first one's place is `first`, where the
-        // bracket then goes; past the first one it is `none`.
-        std::uint8_t none;
-        std::uint8_t* first;
-    open:
-        // A cycle comes back to the object at the last power of two of the depth (the long way throws for it).
-        if (depth == kMaxDepth || (depth && levels[(1u << (31 - __builtin_clz(depth))) - 1].o == o)) [[unlikely]]
-            return false;
-        levels[depth++].o = o;
-        std::uint32_t next = 0;
-        first = p;
-    more:
-        if (o->cls() == ObjClass::Array) {
-            if (!plainArray(o)) [[unlikely]]
-                return false;
-            auto* a = static_cast<JSArray*>(o);
-            for (std::uint32_t i = next; i < a->length; ++i) {
-                if (p >= limit) [[unlikely]]
-                    p = grow(p, 1);
-                *p++ = i ? ',' : '[';
-                const JSValue v = a->get(i);
-                if (isObject(v)) {
-                    levels[depth - 1].next = i + 1;
-                    o = asObject(v);
-                    goto open;
-                }
-                p = leaf(p, v.isUndefined() ? JSValue::null() : v);
-                if (!p) [[unlikely]]
-                    return false;
-            }
-            if (!a->length)
-                *p++ = '[';
-            *p++ = ']';
-        } else {
-            const VM::JsonShapeKeys* const keys = o->cls() == ObjClass::Plain ? keysOf(o) : nullptr;
-            if (!keys) [[unlikely]]
-                return false;
-            const VM::JsonShapeKeys::Name* name = keys->written.data() + next;
-            const VM::JsonShapeKeys::Name* const end = keys->written.data() + keys->written.size();
-            for (; name < end; ++name) {
-                const JSValue v = *o->slotAt(name->slot);
-                if (v.isUndefined())
-                    continue;
-                const std::size_t n = name->length;
-                if (limit - p < std::ptrdiff_t(n)) [[unlikely]] {
-                    const bool begins = p == first;
-                    p = grow(p, n);
-                    first = begins ? p : &none;
-                }
-                std::memcpy(p, name->start, 16);
-                for (std::size_t k = 16; k < n; k += 16) [[unlikely]]
-                    std::memcpy(p + k, keys->bytes.data() + name->from + k, 16);
-                *first = '{';
-                first = &none;
-                p += n;
-                if (isObject(v)) {
-                    levels[depth - 1].next = std::uint32_t(name + 1 - keys->written.data());
-                    o = asObject(v);
-                    goto open;
-                }
-                p = leaf(p, v);
-                if (!p) [[unlikely]]
-                    return false;
-            }
-            if (p == first)
-                *p++ = '{';
-            *p++ = '}';
-        }
-        if (--depth) {
-            if (p >= limit) [[unlikely]]
-                p = grow(p, 1);
-            o = levels[depth - 1].o;
-            next = levels[depth - 1].next;
-            first = &none;
-            goto more;
-        }
-        to = p;
-        return true;
+        to = value(vm.jsonRoom > kInline ? grow(data, vm.jsonRoom) : data, root, 0);
+        return to;
     }
     /// What is written, as a string.
     JSValue text()
@@ -1099,7 +1097,7 @@ struct JsonFastWriter
             throw Error(ErrorCode::OutOfMemory, "string too long");
         // The buffer becomes the string's when its block is the one a buffer of `n` has. (As `ContextImpl::newStringLatin1`,
         // with a buffer that is there. A string's smaller buffers are in the traced heap.)
-        if (void* whole = n > TraceHeap::kMaxSmall ? payload_cache::regrow(data, cap, n) : nullptr) {
+        if (void* whole = data != small && n > TraceHeap::kMaxSmall ? payload_cache::regrow(data, cap, n) : nullptr) {
             data = static_cast<std::uint8_t*>(whole);
             cap = n;
             vm.ctx.reserve(n);
@@ -1108,7 +1106,7 @@ struct JsonFastWriter
             *reinterpret_cast<void**>(cell + 1) = data;
             cell->length = std::uint32_t(n);
             vm.ctx.charge(n);
-            data = nullptr;
+            data = small;
             return fromValue(vm, detail::Access::adopt(Type::String, cell));
         }
         StringCell* cell = vm.ctx.newStringLatin1(n);

@@ -444,7 +444,7 @@ struct GraphEmit
         case NOp::PutElem: w.early = bit(1) | bit(2) | bit(3); break;
         case NOp::StPoly: w.early = bit(1); break;
         case NOp::LdElemAny: case NOp::LdPoly: case NOp::LdChar: case NOp::MinF: case NOp::MaxF: case NOp::RoundF:
-        case NOp::LdLenAny: w.outEarly = true; break;
+        case NOp::LdLenAny: case NOp::LdFnId: w.outEarly = true; break;
         case NOp::Ret: w.regIn = 0; break;
         default: break;
         }
@@ -611,6 +611,7 @@ struct GraphEmit
             return op == Op::GetElem || op == Op::PutElem ? note::NotInt | note::Other : note::NotInt;  // (a fraction is no index)
         }
         case NOp::UnboxNum: case NOp::TruncTag: return note::NotNum;
+        case NOp::CkInt: return n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::Call ? note::NotInt : note::Shape;
         case NOp::WholeTag: case NOp::WholeL: return note::Miss;
         case NOp::AddIO: case NOp::SubIO: case NOp::MulIO: case NOp::DivIO: case NOp::ModIO: case NOp::NonNeg: case NOp::AbsIO: return note::Overflow;
         case NOp::CkBound: case NOp::CkNotBits: case NOp::CkHoleF: case NOp::LdChar: case NOp::CharStr: return note::Miss;
@@ -619,6 +620,7 @@ struct GraphEmit
         case NOp::PutElem: return n.aux & 2 ? note::Shape | note::Miss : note::Shape;
         case NOp::LdPoly: return n.flag & kFMega ? note::Shape | note::Miss : note::Shape;
         case NOp::LdElemAny: return note::Miss | note::Overflow;
+        case NOp::StTypedAny: return note::Miss;
         case NOp::CkShapes: return note::Shape | (n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::PutProp ? note::Other : note::Miss);
         case NOp::CkI: return n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::Neg ? note::Overflow : note::Shape;
         case NOp::CkEpoch: case NOp::Jump: case NOp::CallJs: case NOp::NewObj: case NOp::NewBox: case NOp::NewClos: return 0;
@@ -1496,6 +1498,26 @@ struct GraphEmit
         case NOp::NotB: a.raw(0x52000000u | unsigned(gpr(n.in[0], kT0)) << 5 | unsigned(outG(v))); break;  // eor w, w, 1
         case NOp::Nullish: case NOp::Truth: case NOp::IsType: case NOp::StrictEq: case NOp::LooseEq: case NOp::IsTypeOf: case NOp::IsTest:
         case NOp::IsFn: case NOp::InstOf: case NOp::IsShape: case NOp::IsGen: testValue(v); break;
+        case NOp::LdFnId: {
+            // (`checkFn`; 0 for what is no function of a script, and for a number that does not fit.)
+            const int x = gpr(n.in[0], kT0), d = outG(v);
+            const std::uint16_t t = nd(n.in[0]).type;
+            Label& end = labels.emplace_back();
+            a.rawImm(d, 0);
+            if (t != ty::Obj)
+                checkType(x, ty::Obj, t && !(t & ~ty::Cell), end);
+            ld(At::LdrB, kT3, x, kHdrCls);
+            cmpWI(kT3, int(ObjClass::Function));
+            cond(NE, end);
+            ld(At::LdrX, kT1, x, kFnCode);
+            a.rawZero(false, true, kT1, end);
+            ld(At::LdrX, kT1, kT1, kCbRootUid);
+            a.raw(0xD35FFC00u | unsigned(kT1) << 5 | unsigned(kT3));  // lsr x17, x15, #31
+            cmpXI(kT3, 0);
+            a.raw(0x1A800000u | unsigned(kZ) << 16 | unsigned(kT1) << 5 | unsigned(d));  // csel w, w15, wzr, eq
+            a.bind(end);
+            break;
+        }
         case NOp::TypeOf: typeOfValue(v); break;
         case NOp::CkType: {
             const std::uint16_t t = nd(n.in[0]).type;
@@ -1752,6 +1774,20 @@ struct GraphEmit
                 x = gpr(n.in[2], kT1);
             }
             elem(w, x, n);
+            return;
+        }
+        case NOp::StTypedAny: {
+            const int o = gpr(n.in[0], kT0), i = gpr(n.in[1], kT1);
+            Label other, end;
+            ld(At::LdrB, kT3, o, kHdrCls);
+            typedPlace(o, i, int(ElemKind::Uint8), other);
+            a.rawMemAt(At::StrB, gpr(n.in[2], kT3), kT2, i);
+            a.rawBranch(end);
+            a.bind(other);
+            ld(At::LdrB, kT3, o, kHdrCls);
+            typedPlace(o, i, int(ElemKind::Int32), out(v));
+            a.rawMemAt(At::StrW, gpr(n.in[2], kT3), kT2, i);
+            a.bind(end);
             return;
         }
         case NOp::StElemI:

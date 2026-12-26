@@ -485,6 +485,7 @@ enum : std::uint16_t {
     X(LdLenAny, I32, nf::Load | nf::Guard)                        \
     X(LdElemAny, Tag, nf::Load | nf::Guard | nf::CCall)           \
     X(IsFn, I32, nf::Load)                                        \
+    X(LdFnId, I32, nf::Load)                                      \
     X(IsShape, I32, nf::Load)                                     \
     X(IsCls, I32, nf::Load)                                       \
     X(IsTest, I32, nf::Load)                                      \
@@ -508,6 +509,7 @@ enum : std::uint16_t {
     X(StAdd, None, nf::Effect)                                    \
     X(StBox, None, nf::Effect | nf::Cold)                         \
     X(StTyped, None, nf::Effect)                                  \
+    X(StTypedAny, None, nf::Effect | nf::Guard)                   \
     X(StView, None, nf::Effect)                                   \
     X(StElemI, None, nf::Effect)                                  \
     X(StElemF, None, nf::Effect)                                  \

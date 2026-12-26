@@ -50,6 +50,20 @@ static std::uint64_t graphReadNamed(VM* vm, std::uint64_t cell, std::uint64_t na
     return scriptVmJitKeyedRead(vm, cell, name);
 }
 
+/// The same of an array too, whose elements and length it reads: for a step that is not moved.
+static std::uint64_t graphReadKeyed(VM* vm, std::uint64_t cell, std::uint64_t name) noexcept
+{
+    const JSValue base = JSValue::raw(cell), k = JSValue::raw(name);
+    if (!isObject(base) || asObject(base)->cls() != ObjClass::Array)
+        return graphReadNamed(vm, cell, name);
+    const auto* const a = static_cast<const JSArray*>(asObject(base));
+    std::uint32_t at = 0;
+    if (k.isInt32() ? k.asInt32() >= 0 : isString(k) && !asString(k)->isRope() && arrayIndexOf(k.asCell(), &at)) {
+        at = k.isInt32() ? std::uint32_t(k.asInt32()) : at;
+        return at < a->length && !a->holeAt(at) ? a->get(at).bits : 0;
+    }
+    return isString(k) && k.asCell() == vm->atoms.length ? JSValue::boxNumber(double(a->length)).bits : graphReadNamed(vm, cell, name);
+}
 /// `Reflect.has(o, k)` of a name: true or false, or 0 for what the native has to say.
 static std::uint64_t graphReflectHas(VM* vm, std::uint64_t o, std::uint64_t key) noexcept
 {
@@ -1443,7 +1457,13 @@ struct GraphLower
             return true;
         }
         const std::uint16_t plain = elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray;
-        if (ep && !(ep & ~(elemprof::kNamed | elemprof::kOther))) {
+        const std::uint16_t named = elemprof::kNamed | elemprof::kOther;
+        if ((ep & named) && (ep & plain) && !(ep & ~(named | plain)) && (think(in.c) & (ty::Str | ty::Sym)) && !noted(i_, note::Miss)) {
+            // Arrays and other objects by their names (`for (k in o) o[k]`).
+            def(callC(ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), reinterpret_cast<std::uint64_t>(&graphReadKeyed), {CCallee::kVm, 0, 1}, o, asTag(reg(in.c))));
+            return true;
+        }
+        if (ep && !(ep & ~named)) {
             if (noted(i_, note::Miss))
                 return false;
             const Id tok = ckObj(o);
@@ -1885,7 +1905,7 @@ struct GraphLower
             // (A data property is the same whatever the receiver of `Reflect.get(o, k, receiver)` is; anything else leaves.)
             callee(f);
             def(callC(data ? std::uint16_t(ty::Bool) : std::uint16_t(ty::Any & ~(ty::Hole | ty::Uninit | ty::Box)),
-                      data ? reinterpret_cast<std::uint64_t>(&graphReflectHas) : reinterpret_cast<std::uint64_t>(&graphReadNamed), {kVm, 0, 1}, arg(1), arg(2)));
+                      data ? reinterpret_cast<std::uint64_t>(&graphReflectHas) : reinterpret_cast<std::uint64_t>(&graphReadKeyed), {kVm, 0, 1}, arg(1), arg(2)));
             return true;
         }
         if (nat == parseIntNative()) {

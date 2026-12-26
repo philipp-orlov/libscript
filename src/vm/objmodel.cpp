@@ -105,6 +105,13 @@ bool openProperty(VM& vm, JSObject* o, Key key, bool* has)
     *has = o->findOwn(vm, key, &attrs) != nullptr;
     return !*has || (attrs & attr::kConfigurable);
 }
+/// Whether the target `o` of a proxy does not limit what a `get` trap answers for `key`, as `openProperty` can tell. (The length of
+/// an array cannot be configured, but it can be written.)
+bool answersFreely(VM& vm, JSObject* o, Key key)
+{
+    bool own;
+    return (o->cls() == ObjClass::Array && key == vm.atoms.length && !(o->h.flags & cellflags::kFrozen)) || openProperty(vm, o, key, &own);
+}
 bool isExtensible(const JSObject* o) { return !(o->h.flags & cellflags::kNotExtensible); }
 
 /// CompletePropertyDescriptor.
@@ -967,8 +974,7 @@ JSValue proxyGet(VM& vm, JSObject* proxy, Key key, JSValue receiver)
 bool checkGetTrap(VM& vm, JSObject* proxy, Key key, JSValue result)
 {
     JSObject* const target = targetOf(proxyOf(proxy));
-    bool own;
-    if (openProperty(vm, target, key, &own))
+    if (answersFreely(vm, target, key))
         return true;
     PropDesc targetDesc;
     const int has = objGetOwnProperty(vm, target, key, &targetDesc);
@@ -1000,9 +1006,8 @@ JSValue proxyPart(VM& vm, JSValue v, unsigned which) noexcept
 
 bool trapAnswersFreely(VM& vm, JSValue proxy, Key key) noexcept
 {
-    bool own;
     // (A function's own properties may be made at the first look: not here.)
-    return openProperty(vm, targetOf(proxyOf(asObject(proxy))), key, &own);
+    return answersFreely(vm, targetOf(proxyOf(asObject(proxy))), key);
 }
 
 bool proxySet(VM& vm, JSObject* proxy, Key key, JSValue value, JSValue receiver, bool strict)

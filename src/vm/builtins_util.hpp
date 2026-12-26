@@ -334,6 +334,10 @@ JSValue tableWalkItem(VM& vm, JSValue src, JSValue* state);
 /// All that a Map, a Set or an iterator of one still gives, at the end of `to`; false, and nothing done, where a program could
 /// see it being iterated.
 bool appendTable(VM& vm, JSArray* to, JSValue src);
+/// Whether `v` as a string is what `Array.prototype.join` gives with no object asked: a short array of primitive values with
+/// no properties of its own, while its prototypes have their `toString` and `join` as made. `arrayText`: that string.
+bool arrayTextPristine(VM& vm, JSValue v);
+JSValue arrayText(VM& vm, JSValue v);
 /// For the end of a walk before its last entry: the iterator it stands for, when something gave its prototypes a `return`;
 /// undefined otherwise.
 JSValue tableWalkIterator(VM& vm, JSValue src, JSValue state);

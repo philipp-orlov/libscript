@@ -360,6 +360,9 @@ struct CodeHead
     bool selfInlineTried = false;  ///< see `selfInlined`
     bool mergeTried = false;       ///< see `mergedFrom`
     bool constructed = false;      ///< a frame `new` made of it has turned hot
+    /// The optimized code made soon after the baseline code, with no calls run in place, which `tier2Budget` ends (`Tier2Code::early`):
+    enum class Early : std::uint8_t { Wanted, Asked, Used, Done } early = Early::Done;
+    std::uint8_t earlyMade = 0;    ///< how many of them there were
     std::uint32_t flags = 0;
     std::uint16_t nparams = 0;
     std::uint8_t made = 0;       ///< see `only`

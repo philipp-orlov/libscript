@@ -157,6 +157,19 @@ inline IteratorState* iteratorStateOf(JSObject* o) noexcept
 }
 /// See builtins_collections.cpp.
 bool tableIterate(VM& vm, JSValue src, JSValue* iterator, JSValue* next);
+/// The walk of a Map or a Set that iterates as made, with no iterator (`IterInit`): two registers hold the table and, as a
+/// number, the sequence of the entry given last. `tableWalk` begins one: false when `src` is walked another way.
+bool tableWalk(VM& vm, JSValue src, JSValue* state);
+/// Whether an iterator's two registers are such a walk.
+bool walksTable(JSValue src, JSValue state) noexcept;
+/// One step: the key and the value of the next entry (a Set's key twice), owned; false at the end, which the caller marks by
+/// an undefined state.
+bool tableWalkPair(JSValue src, JSValue* state, JSValue* first, JSValue* second);
+/// The same step as `next()` gives it: a Set's value, a pair of a Map's made for it. Owned; a hole at the end.
+JSValue tableWalkItem(VM& vm, JSValue src, JSValue* state);
+/// For the end of a walk before its last entry: the iterator it stands for, when something gave its prototypes a `return`;
+/// undefined otherwise.
+JSValue tableWalkIterator(VM& vm, JSValue src, JSValue state);
 /// `{ value, done }`, taking the count of `value`. Owned.
 JSValue iterResult(VM& vm, JSValue value, bool done);
 /// Install `Symbol`, the iterator prototypes and the generator prototype; the array and string iterators.

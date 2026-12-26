@@ -2355,23 +2355,32 @@ bool asyncGeneratorPristine(VM& vm, JSObject* o)
     return true;
 }
 
-/// The state of a native iterator of `[key, value]` pairs with its own `next`, which `IterPair` steps without making them
-/// (arrays iterate as made); null for any other.
-bi::IteratorState* pairIterator(VM& vm, JSValue iterator, JSValue next) noexcept
+/// Whether the registers of an iteration are the walk of a Map (`bi::tableWalk`) or a native iterator of `[key, value]`
+/// pairs with its own `next`, which `IterPair` steps without making them (arrays iterate as made).
+bool pairIterator(VM& vm, JSValue iterator, JSValue next) noexcept
 {
+    if (bi::walksTable(iterator, next))
+        return asObject(iterator)->cls() == ObjClass::Map && arrayIterationProtosIntact(vm);
     if (!isFunction(next) || !isObject(iterator) || asObject(iterator)->cls() != ObjClass::Iterator)
-        return nullptr;
+        return false;
     bi::IteratorState* st = bi::iteratorStateOf(asObject(iterator));
     if (!st || st->how < bi::IteratorState::kTablePairs || next.bits != vm.origNativeNext[st->family].bits)
-        return nullptr;
-    return arrayIterationProtosIntact(vm) ? st : nullptr;
+        return false;
+    return arrayIterationProtosIntact(vm);
 }
 
 /// `IterPair`: false with an exception pending.
 bool iterPair(VM& vm, JSValue* R, const Ins& in)
 {
     JSValue first = JSValue::undefined(), second = JSValue::undefined();
-    const int r = bi::iteratorStateOf(asObject(R[in.b]))->stepPair(vm, &first, &second);
+    int r;
+    if (R[in.b + 1u].isNumber()) {
+        r = bi::tableWalkPair(R[in.b], &R[in.b + 1u], &first, &second);
+        if (!r)
+            R[in.b + 1u] = JSValue::undefined();
+    } else {
+        r = bi::iteratorStateOf(asObject(R[in.b]))->stepPair(vm, &first, &second);
+    }
     if (r < 0)
         return false;
     setReg(vm, R[in.a], r ? first : JSValue::hole());
@@ -4244,6 +4253,12 @@ L_IterRest: {
     std::int32_t index = R[it + 1].isInt32() ? R[it + 1].asInt32() : 0;
     JSArray* out = vm.newArray(vm.protos.array);
     SET(ins->a, toJSValue(out));
+    if (bi::walksTable(src, R[it + 1])) {
+        for (JSValue item; !(item = bi::tableWalkItem(vm, src, &R[it + 1])).isHole();)
+            out->append(vm, item);
+        R[it + 1] = JSValue::undefined();
+        NEXT();
+    }
     if (!R[it + 1].isInt32()) {
         fr->pc = pc;
         if (nextMissing(vm, R[it + 1])) {
@@ -4986,6 +5001,13 @@ L_IterInit: {
     if (!arrayIterationIntact(vm, src) && !isString(src)) {
         fr->pc = pc;
         JSValue iterator, next;
+        if (bi::tableWalk(vm, src, &next)) {
+            retain(src);
+            iterator = src;
+            setReg<Def>(vm, R[ins->a + 1], next);
+            setReg<Def>(vm, R[ins->a], iterator);
+            NEXT();
+        }
         if (!iteratorOf(vm, src, &iterator, &next))
             FAIL();
         // Registers a and a+1: the iterator and its `next`; the pair is an index for an array or a string.
@@ -5010,7 +5032,7 @@ L_NewThis: {
     NEXT();
 }
 L_JNotPairs: {
-    const bool pairs = pairIterator(vm, R[ins->a], R[ins->a + 1]) != nullptr;
+    const bool pairs = pairIterator(vm, R[ins->a], R[ins->a + 1]);
     if (!code->prof.empty())
         code->prof[std::size_t(pc - codeStart) - 1] |= pairs ? kPairsSeen : kOthersSeen;
     if (!pairs)
@@ -5052,6 +5074,16 @@ L_IterPair:
     NEXT();
 L_IterNext: {
     const std::uint32_t it = ins->b;
+    if (bi::walksTable(R[it], R[it + 1])) {
+        JSValue item = bi::tableWalkItem(vm, R[it], &R[it + 1]);
+        if (item.isHole()) {
+            R[it + 1] = JSValue::undefined();
+            if (ins->c)
+                item = JSValue::undefined();
+        }
+        SET(ins->a, item);
+        NEXT();
+    }
     if (!R[it + 1].isInt32()) [[unlikely]] {
         fr->pc = pc;
         if (nextMissing(vm, R[it + 1])) {
@@ -5325,6 +5357,16 @@ L_CheckObject:
     NEXT();
 L_IterClose: {
     const std::uint32_t it = ins->a;
+    if (bi::walksTable(R[it], R[it + 1])) [[unlikely]] {
+        const JSValue iterator = bi::tableWalkIterator(vm, R[it], R[it + 1]);
+        R[it + 1] = JSValue::undefined();
+        if (iterator.isUndefined())
+            NEXT();
+        setReg<Def>(vm, R[it], iterator);
+        R[it + 1] = vm.noNext;  // (it is still to be closed)
+        if constexpr (!Def)
+            retain(vm.noNext);
+    }
     if (!isFunction(R[it + 1]) && R[it + 1] != vm.noNext)
         NEXT();
     const bool quiet = ins->b != 0;
@@ -6482,7 +6524,7 @@ std::int64_t jitSpreadArgs(VM& vm, std::uint32_t index)
 
 int jitIsPairs(VM* vm, JSValue iterator, JSValue next) noexcept
 {
-    return pairIterator(*vm, iterator, next) != nullptr;
+    return pairIterator(*vm, iterator, next);
 }
 
 int jitAwaited(VM* vm, JSValue v) noexcept
@@ -6579,6 +6621,13 @@ static void noteNotArray(CodeBlock* code, std::uint32_t index)
         code->prof[index] |= opt::kProfFailed;
 }
 
+static void noteIter(CodeBlock* code, std::uint32_t index, std::uint8_t what)
+{
+    if (code->elemProf.empty())
+        code->elemProf.assign(code->code.size(), 0);
+    code->elemProf[index] |= what;
+}
+
 int jitIterInit(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
@@ -6591,6 +6640,14 @@ int jitIterInit(VM& vm, std::uint32_t index)
     if (!array && !isString(src)) {
         // Any other iterable.
         JSValue iterator, next;
+        const bool walk = bi::tableWalk(vm, src, &next);
+        noteIter(c.code, index, walk ? elemprof::kTableIter : elemprof::kOtherIter);
+        if (walk) {
+            retain(src);
+            setReg(vm, R[ins->a + 1], next);
+            setReg(vm, R[ins->a], src);
+            return 1;
+        }
         if (!iteratorOf(vm, src, &iterator, &next))
             return 0;
         setReg(vm, R[ins->a + 1], keptNext(vm, next));
@@ -6705,6 +6762,17 @@ int jitIterNext(VM& vm, std::uint32_t index)
     const std::uint32_t it = ins->b;
     if (!R[it + 1].isInt32() || !isArray(R[it]))
         noteNotArray(c.code, index);
+    if (bi::walksTable(R[it], R[it + 1])) {
+        noteIter(c.code, index, asObject(R[it])->cls() == ObjClass::Set ? elemprof::kTableIter : elemprof::kOtherIter);
+        JSValue item = bi::tableWalkItem(vm, R[it], &R[it + 1]);
+        if (item.isHole()) {
+            R[it + 1] = JSValue::undefined();
+            if (ins->c)
+                item = JSValue::undefined();
+        }
+        setReg(vm, R[ins->a], item);
+        return 1;
+    }
     if (!R[it + 1].isInt32()) {
         if (nextMissing(vm, R[it + 1])) {
             clearReg(vm, R[it + 1]);
@@ -6714,12 +6782,10 @@ int jitIterNext(VM& vm, std::uint32_t index)
             copyReg(vm, R[ins->a], ins->c ? JSValue::undefined() : JSValue::hole());
             return 1;
         }
-        if (c.code->elemProf.empty())
-            c.code->elemProf.assign(c.code->code.size(), 0);
         const JSObject* o = isObject(R[it]) ? asObject(R[it]) : nullptr;
         const bool table = o && o->cls() == ObjClass::Iterator && bi::iteratorStateOf(asObject(R[it])) &&
                            bi::iteratorStateOf(asObject(R[it]))->how == bi::IteratorState::kTableValues;
-        c.code->elemProf[index] |= table ? elemprof::kTableIter : elemprof::kOtherIter;
+        noteIter(c.code, index, table ? elemprof::kTableIter : elemprof::kOtherIter);
 #if SCRIPT_VM_TIERS
         if (vm.ticks <= 1 && o && o->cls() == ObjClass::Generator)
             if (const GenPlan* plan = genStateOf(asObject(R[it]))->resumeCode->gen; plan && plan->step)
@@ -6874,9 +6940,18 @@ int jitGenLeave(VM& vm, std::uint32_t index, std::uint64_t bits)
     return 1;
 }
 
+int jitWalkCloses(VM* vm, JSValue src) noexcept
+{
+    const JSValue iterator = bi::tableWalkIterator(*vm, src, JSValue::int32(0));
+    release(iterator);
+    return !iterator.isUndefined();
+}
+
 int jitIterClose(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
+    if (bi::walksTable(c.R[c.ins->a], c.R[c.ins->a + 1]))
+        return jitWalkCloses(&vm, c.R[c.ins->a]) ? 2 : 1;
     if (!isFunction(c.R[c.ins->a + 1]) && c.R[c.ins->a + 1] != vm.noNext)
         return 1;
     noteNotArray(c.code, index);

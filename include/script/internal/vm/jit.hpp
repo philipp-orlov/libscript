@@ -145,11 +145,18 @@ FastNative typedArraySetNative() noexcept;
 /// optimized code calls straight through `scriptVmSsaTableFind`.
 FastNative tableGetNative() noexcept;
 FastNative tableHasNative() noexcept;
+/// `set` or `add`, and `delete`, of all four, which optimized code calls through `scriptVmSsaTablePut`.
+FastNative tableSetNative() noexcept;
+FastNative tableDeleteNative() noexcept;
 ObjClass tableClassOf(void* data) noexcept;
 /// For optimized code, which calls it with the registers it keeps saved: `self.get(key)` (bit 0 of `clsAndHas`: `has`,
 /// true or false) where self is a Map or Set of class `clsAndHas >> 1`; the value is borrowed from the table. Nothing is
 /// made or let go of. The bits of `JSValue::exception()` when that cannot be answered so.
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaTableFind(std::uint64_t self, std::uint64_t key, std::uint64_t clsAndHas);
+/// The same for `self.set(key, value)` or `self.add(key)` (what it returns: self), and with bit 0 of `clsAndDelete` for
+/// `self.delete(key)`. No script runs and no cell is made; a key or a table for which one would be is not answered.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaTablePut(std::uint64_t self, std::uint64_t key, std::uint64_t value,
+                                                            std::uint64_t clsAndDelete);
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaHasOwn(VM* vm, std::uint64_t self, std::uint64_t key);
 /// `o[k]` of a dictionary object and an atom or symbol key, for compiled code whose megamorphic table missed: the value's
 /// bits, or 0 (not that case, or no data property: the general read runs).
@@ -169,7 +176,8 @@ ObjClass tableSizeClass(void* data) noexcept;
 struct TableLayout
 {
     std::int32_t entries = 0, dead = 0;
-    std::int32_t slots = 0, key = 0, value = 0, live = 0;
+    std::int32_t slots = 0, key = 0, value = 0, live = 0, seq = 0;
+    std::int32_t nextSeq = 0;  ///< in the state: the number of the next entry to come
     bool ok = false;
 };
 TableLayout tableLayout() noexcept;
@@ -390,6 +398,8 @@ int jitIsPairs(VM* vm, JSValue iterator, JSValue next) noexcept;
 /// Whether arrays iterate as made, which moves `VM::arrayIterationEpoch` on.
 int jitArraysIterate(VM* vm) noexcept;
 int jitIterPair(VM& vm, std::uint32_t index);
+/// Whether the walk of the Map or Set `src` has to be closed when it ends early (`bi::tableWalkIterator`).
+int jitWalkCloses(VM* vm, JSValue src) noexcept;
 int jitAsyncEnd(VM& vm, std::uint32_t index);
 int jitStartStopped(VM& vm, std::uint32_t index);
 /// The test of `JNotAwaited` on what is awaited, where no job is between (`awaitedTest`).

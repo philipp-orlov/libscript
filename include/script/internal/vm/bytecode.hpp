@@ -81,7 +81,8 @@ inline constexpr std::uint8_t kNumArray = 128;  ///< an array of doubles (`ObjCl
 inline constexpr std::uint16_t kString = 256;   ///< a string (a character read): in the second byte
 inline constexpr std::uint16_t kArguments = 512;  ///< an `arguments` object: in the second byte
 inline constexpr std::uint16_t kNamed = 1024;  ///< an object without elements read by a name (`o[k]` of a string k)
-/// Of an `IterNext`, which reads no element: the iterator was one of a Map's or a Set's keys or values, or another.
+/// Of an `IterNext`, which reads no element: the iterator was one of a Map's or a Set's keys or values, or another. Of an
+/// `IterInit`: a Map or a Set began to be walked (`bi::tableWalk`), or something else that is no array.
 inline constexpr std::uint8_t kTableIter = 1, kOtherIter = 2;
 }  // namespace elemprof
 

@@ -220,9 +220,9 @@ OP(JNotArgs, "RNJ")
 OP(JNotGetter, "RKJ")
 // JNotSetter: the same of a store site's cache and the accessor's setter.
 OP(JNotSetter, "RKJ")
-// JNotPairs a ->slow: jumps unless registers a and a + 1 hold a native iterator of `[key, value]` pairs (a Map's entries, an
-// array's) with its own `next`, while arrays iterate as made (a pair would be iterated to take it apart). IterPair a b: the
-// next pair of that iterator in b, its two elements in a and a + 1 with no pair made; done, a hole in a.
+// JNotPairs a ->slow: jumps unless registers a and a + 1 hold the walk of a Map (IterInit) or a native iterator of
+// `[key, value]` pairs (a Map's entries, an array's) with its own `next`, while arrays iterate as made (a pair would be iterated to take it apart). IterPair a b: the
+// next pair of that iterator in b (a walk's place in b + 1), its two elements in a and a + 1 with no pair made; done, a hole in a.
 OP(JNotPairs, "RJ")
 OP(IterPair, "RR-")
 // NewThis a b: the object `new` of the script function in b makes before its body runs (a plain object whose prototype is

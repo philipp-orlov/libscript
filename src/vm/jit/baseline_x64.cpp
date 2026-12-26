@@ -2810,6 +2810,134 @@ private:
         a_.jcc(CNE, bad);
         a_.bind(ok);
     }
+    /// The state of a Map or Set in `o` (its class known), to `o`: on the side (`Rare::ext`, a table its constructor made), or
+    /// in the cell after its 3 slots.
+    void tableState(Reg o, Reg tmp, Label& bad)
+    {
+        Label inCell, have;
+        a_.testI8(mem(o, kHdrFlags), cellflags::kHasRare);
+        a_.jcc(CE, inCell);
+        a_.mov(tmp, mem(o, kObjSlots));
+        a_.mov(tmp, mem(tmp, -16));
+        a_.mov(tmp, mem(tmp, kRareExt));
+        a_.test(tmp, tmp);
+        a_.jcc(CE, inCell);
+        a_.mov(o, tmp);
+        a_.jmp(have);
+        a_.bind(inCell);
+        a_.cmpI8(mem(o, kHdrAux), 3);
+        a_.jcc(CNE, bad);
+        a_.aluI(0, o, std::int32_t(JSObject::bytesFor(3)));
+        a_.bind(have);
+    }
+    /// The walk of the object in rsi begins, a Map or a Set that iterates as made (`bi::tableWalk`): its state in rcx. Another
+    /// object, or a table with numbers missing: to `cold`. Clobbers rax, rdx, rdi.
+    void tableWalkStart(Label& cold)
+    {
+        const TableLayout T = tableLayout();
+        auto at = [&](const std::uint32_t& field) {
+            return mem(R12, std::int32_t(reinterpret_cast<const char*>(&field) - reinterpret_cast<const char*>(&vm_)));
+        };
+        Label map, pristine, empty;
+        a_.mov32(RAX, mem(RSI, 0));
+        a_.mov32(RDX, at(vm_.globalEpoch));
+        a_.cmpI8(mem(RSI, kHdrCls), std::uint8_t(ObjClass::Map));
+        a_.jcc(CE, map);
+        a_.cmpI8(mem(RSI, kHdrCls), std::uint8_t(ObjClass::Set));
+        a_.jcc(CNE, cold);
+        for (const bool isMap : {false, true}) {
+            if (isMap)
+                a_.bind(map);
+            a_.alu32(7, RDX, at(vm_.tableEpoch[isMap]));
+            a_.jcc(CNE, cold);
+            a_.alu32(7, RAX, at(vm_.tableShapes[isMap][0]));
+            a_.jcc(CE, pristine);
+            a_.alu32(7, RAX, at(vm_.tableShapes[isMap][1]));
+            if (!isMap)
+                a_.jcc(CE, pristine);
+            else
+                a_.jcc(CNE, cold);
+            if (!isMap)
+                a_.jmp(cold);
+        }
+        a_.bind(pristine);
+        a_.mov(RDI, RSI);
+        tableState(RDI, RCX, cold);
+        a_.mov(RDX, mem(RDI, T.entries));
+        a_.mov(RAX, mem(RDI, T.entries + 8));
+        a_.mov(RCX, mem(RDI, T.nextSeq));
+        a_.cmp(RDX, RAX);
+        a_.jcc(CE, empty);
+        a_.mov(RCX, mem(RDX, T.seq));
+        a_.mov(RDI, mem(RAX, T.seq - 32));
+        a_.alu(5, RDI, RCX);  // the numbers from the first entry to the last, as many as there are entries
+        a_.shiftI(4, RDI, 5);
+        a_.alu(5, RAX, RDX);
+        a_.aluI(5, RAX, 32);
+        a_.cmp(RAX, RDI);
+        a_.jcc(CNE, cold);
+        a_.bind(empty);
+        a_.aluI(5, RCX, 1);
+        a_.mov(RAX, RCX);
+        a_.shiftI(5, RAX, 31);
+        a_.test(RAX, RAX);
+        a_.jcc(CNE, cold);  // (a number past the int32s)
+        a_.or_(RCX, R14);
+    }
+    /// A step of the walk of the Map or Set in rsi whose state, an int32, is in rcx: the entry in rdx and the state after it in
+    /// rcx. At its end: to `end`. Past a deleted entry, or after entries moved: to `cold`, with nothing done. Clobbers rax, rdi.
+    void tableWalkStep(Label& end, Label& cold)
+    {
+        const TableLayout T = tableLayout();
+        a_.mov(RDI, RSI);
+        tableState(RDI, RAX, cold);
+        a_.mov(RDX, mem(RDI, T.entries));
+        a_.mov(RAX, mem(RDI, T.entries + 8));
+        a_.cmp(RDX, RAX);
+        a_.jcc(CE, end);
+        a_.mov32(RCX, RCX);
+        a_.aluI(0, RCX, 1);  // the number after the last one's
+        a_.cmp(RCX, mem(RAX, T.seq - 32));
+        a_.jcc(CA, end);
+        a_.mov(RDI, RCX);
+        a_.alu(5, RDI, mem(RDX, T.seq));
+        a_.jcc(CB, cold);
+        a_.shiftI(4, RDI, 5);
+        a_.alu(0, RDX, RDI);
+        a_.cmp(RDX, RAX);
+        a_.jcc(CAE, cold);
+        a_.cmp(RCX, mem(RDX, T.seq));
+        a_.jcc(CNE, cold);
+        a_.cmpI8(mem(RDX, T.live), 0);
+        a_.jcc(CE, cold);
+        a_.mov(RAX, RCX);
+        a_.shiftI(5, RAX, 31);
+        a_.test(RAX, RAX);
+        a_.jcc(CNE, cold);
+        a_.or_(RCX, R14);
+    }
+    /// To `table` when an iterator's two registers, with a state that is no cell, are the walk of a Map or a Set.
+    void ifTable(Reg state, Reg src, Label& table)
+    {
+        Label no;
+        a_.test(state, R14);
+        a_.jcc(CE, no);  // (undefined: at its end)
+        needObject(src, no);
+        a_.cmpI8(mem(src, kHdrCls), std::uint8_t(ObjClass::Map));
+        a_.jcc(CE, table);
+        a_.cmpI8(mem(src, kHdrCls), std::uint8_t(ObjClass::Set));
+        a_.jcc(CE, table);
+        a_.bind(no);
+    }
+    /// Marks an `IterInit` or `IterNext` that this code did in place for a Map or a Set, as the runtime would. Clobbers rax.
+    void noteTable(std::uint32_t i)
+    {
+        noteElem(i, elemprof::kTableIter, RAX);
+        if (i < code_->prof.size()) {
+            a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&code_->prof[i]));
+            a_.orI8(mem(RAX, 0), opt::kProfFailed);
+        }
+    }
     /// Records in the element profile of instruction `i` that it has seen `bit` (elemprof), with `tmp` as scratch.
     void noteElem(std::uint32_t i, std::uint16_t bit, Reg tmp)
     {
@@ -5629,9 +5757,13 @@ private:
         Label* join;
         ssa::Bits liveAfter;
         std::int8_t defReg;  ///< the register `def` is in here (`Keep`)
-        std::uint32_t def2 = ssa::kNone;  ///< a second register's value the helper writes (boxed), and that register
-        unsigned dst2 = 0;
-        std::int8_t def2Reg = -1;
+        struct More
+        {
+            std::uint32_t def;
+            unsigned dst;
+            std::int8_t reg;
+        };
+        std::vector<More> more;  ///< the values of the further registers the helper writes (boxed), as `def`, `dst` and `defReg`
         std::vector<KindGuard> kinds;  ///< what the loops around it take as known (`LoopGuards::kinds`)
         bool epoch = false;             ///< a loop around it takes the epoch as checked (`LoopGuards::epoch`)
         bool promBox = false;           ///< in the loop whose box is kept in a register (`promBox_`): read again after
@@ -5752,6 +5884,8 @@ private:
     JSFunction* ssaViewCallee(std::uint32_t i);
     void ssaViewCall(std::uint32_t i, JSFunction* f);
     void ssaTableCall(std::uint32_t i, JSFunction* f);
+    bool ssaTablePut(std::uint32_t i) const;
+    void ssaTablePutCall(std::uint32_t i, JSFunction* f);
     void ssaHasOwnCall(std::uint32_t i, JSFunction* f);
     JSFunction* ssaArrayCallee(std::uint32_t i);
     void ssaArrayCall(std::uint32_t i, JSFunction* f, const ssa::Bits& liveAfter);
@@ -5796,6 +5930,22 @@ private:
     void ssaDirectCall(std::uint32_t i, CodeBlock* C, Label& slow);
     JSObject* ssaInstanceProto(std::uint32_t i) const;
     void ssaInstanceOf(std::uint32_t i, JSObject* want);
+    /// The `prototype` of the function in rcx, in slot 2, in place or past the inline slots: to rdx. Clobbers rsi.
+    void prototypeSlot()
+    {
+        Label inPlace, have;
+        a_.movzx8(RSI, mem(RCX, kHdrAux));
+        a_.aluI32(7, RSI, 3);
+        a_.jcc(CAE, inPlace);
+        a_.movImm(RDX, 2);
+        a_.alu32(5, RDX, RSI);
+        a_.mov(RSI, mem(RCX, kObjSlots));
+        a_.mov(RDX, mem(RSI, RDX, 8, 0));
+        a_.jmp(have);
+        a_.bind(inPlace);
+        a_.mov(RDX, mem(RCX, kObjInline + 16));
+        a_.bind(have);
+    }
     void ssaArrayPush(std::uint32_t i);
     void ssaKnow(std::uint32_t v, std::uint8_t bits, std::uint32_t shape = 0);
     void ssaForgetShapes();
@@ -6211,7 +6361,34 @@ void Baseline::emit(std::uint32_t i)
         return;
     }
     case Op::AsyncLeave: asyncLeft(); return;
-    case Op::IterPair: helperOrStep(i, &helperThunk<jitIterPair>); return;
+    case Op::IterPair: {
+        if (!def_ || !tableLayout().ok) {
+            helperOrStep(i, &helperThunk<jitIterPair>);
+            return;
+        }
+        // Along a Map: in line.
+        Label& bad = slow(i, &helperThunk<jitIterPair>);
+        Label end, done;
+        const TableLayout T = tableLayout();
+        a_.mov(RCX, R(in.b + 1u));
+        needInt(RCX, bad);
+        a_.mov(RSI, R(in.b));
+        tableWalkStep(end, bad);
+        a_.mov(R(in.b + 1u), RCX);
+        a_.mov(RAX, mem(RDX, T.value));
+        write(in.a + 1u, RAX);
+        a_.mov(RAX, mem(RDX, T.key));
+        write(in.a, RAX);
+        a_.jmp(done);
+        a_.bind(end);
+        a_.movImm(RAX, kUndefined);
+        a_.mov(R(in.b + 1u), RAX);
+        write(in.a + 1u, RAX);
+        a_.movImm(RAX, kHole);
+        write(in.a, RAX);
+        a_.bind(done);
+        return;
+    }
     case Op::IterNext: {
         // Along an array (its state is an index): in line.
         Label& bad = slow(i, &helperThunk<jitIterNext>);
@@ -6221,7 +6398,8 @@ void Baseline::emit(std::uint32_t i)
         needInt(RCX, viaGen ? gen : bad);
         a_.mov(RSI, R(in.b));
         needObject(RSI, bad);
-        needBoxedArray(RSI, bad);
+        Label set, ended;
+        needBoxedArray(RSI, viaGen && tableLayout().ok ? set : bad);
         a_.mov32(RCX, RCX);
         a_.alu32(7, RCX, mem(RSI, kArrayLength));
         a_.jcc(CAE, end);
@@ -6239,6 +6417,20 @@ void Baseline::emit(std::uint32_t i)
         a_.movImm(RAX, in.c ? kUndefined : kHole);
         write(in.a, RAX);
         if (viaGen) {
+            a_.jmp(done);
+            a_.bind(set);
+            a_.cmpI8(mem(RSI, kHdrCls), std::uint8_t(ObjClass::Set));
+            a_.jcc(CNE, bad);
+            noteTable(i);
+            tableWalkStep(ended, bad);
+            a_.mov(R(in.b + 1u), RCX);
+            a_.mov(RAX, mem(RDX, tableLayout().key));
+            write(in.a, RAX);
+            a_.jmp(done);
+            a_.bind(ended);
+            a_.movImm(RAX, kUndefined);
+            a_.mov(R(in.b + 1u), RAX);
+            a_.jmp(end);
             a_.jmp(done);
             a_.bind(gen);
             Label notGen;
@@ -6301,8 +6493,19 @@ void Baseline::emit(std::uint32_t i)
         write(in.a + 1u, RCX);
         a_.jmp(done);
         a_.bind(bad);
-        if (def_ && i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed))
+        if (def_ && i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed)) {
+            Label other;
+            if (tableLayout().ok && i < code_->elemProf.size() && (code_->elemProf[i] & elemprof::kTableIter)) {
+                a_.mov(RSI, R(in.b));
+                needObject(RSI, other);
+                tableWalkStart(other);
+                write(in.a, RSI);
+                write(in.a + 1u, RCX);
+                a_.jmp(done);
+            }
+            a_.bind(other);
             generatorIterates(in, done);
+        }
         helperOrStep(i, &helperThunk<jitIterInit>);
         a_.bind(done);
         return;
@@ -6320,7 +6523,12 @@ void Baseline::emit(std::uint32_t i)
         Label done;
         a_.mov(RAX, R(in.a + 1u));
         a_.test(RAX, R15);
-        a_.jcc(CNE, done);  // along an array, or at its end
+        Label open;
+        a_.jcc(CE, open);
+        a_.mov(RSI, R(in.a));
+        ifTable(RAX, RSI, open);
+        a_.jmp(done);  // along an array, or at its end
+        a_.bind(open);
         helperOrStep(i, &helperThunk<jitIterClose>);
         a_.bind(done);
         return;
@@ -7472,19 +7680,7 @@ void Baseline::instanceOfOp(std::uint32_t i, const Ins& in)
     a_.testI8(mem(RSI, kShapeFlags), Shape::kDictionary);
     a_.jcc(CNE, bad);
     a_.bind(plain);
-    // The function's `prototype`: slot 2, in place or past the inline slots.
-    Label inPlace, have;
-    a_.movzx8(RSI, mem(RCX, kHdrAux));
-    a_.aluI32(7, RSI, 3);
-    a_.jcc(CAE, inPlace);
-    a_.movImm(RDX, 2);
-    a_.alu32(5, RDX, RSI);
-    a_.mov(RSI, mem(RCX, kObjSlots));
-    a_.mov(RDX, mem(RSI, RDX, 8, 0));
-    a_.jmp(have);
-    a_.bind(inPlace);
-    a_.mov(RDX, mem(RCX, kObjInline + 16));
-    a_.bind(have);
+    prototypeSlot();
     // The entry: by the object's shape (0 for a value that is no object) and the prototype's address.
     a_.test(RAX, R15);
     a_.jcc(CNE, prim);
@@ -7703,22 +7899,32 @@ void Baseline::jumps(std::uint32_t i, const Ins& in)
         return;
     }
     case Op::JNotPairs: {
-        Label no, yes;
+        Label no, yes, call, on;
         const auto note = [&](std::uint8_t way) {
             if (i < code_->prof.size()) {
                 a_.movImm(RCX, reinterpret_cast<std::uint64_t>(&code_->prof[i]));
                 a_.orI8(mem(RCX, 0), way);
             }
         };
+        // The walk of a Map, while arrays iterate as made; the runtime looks at anything else.
+        a_.mov(RDX, R(in.a + 1u));
+        a_.mov(RSI, R(in.a));
+        needInt(RDX, call);
+        needObject(RSI, no);
+        a_.cmpI8(mem(RSI, kHdrCls), std::uint8_t(ObjClass::Map));
+        a_.jcc(CNE, no);
+        a_.mov32(RAX, mem(R12, kVmGlobalEpoch));
+        a_.alu32(7, RAX, mem(R12, kVmArrayIterEpoch));
+        a_.jcc(CE, on);
+        a_.bind(call);
         savePool(i);
         a_.mov(RDI, R12);
-        a_.mov(RSI, R(in.a));
-        a_.mov(RDX, R(in.a + 1u));
         a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&jitIsPairs));
         a_.callC(RAX);
         restorePool(i);
         a_.test32(RAX, RAX);
         a_.jcc(CE, no);
+        a_.bind(on);
         note(kPairsSeen);
         a_.jmp(yes);
         a_.bind(no);

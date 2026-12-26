@@ -561,8 +561,15 @@ before the way through the code parts, is not made. An exit that finds it alive 
   then reads of `done` and `value`. The call can run in place. The register of `next` is undefined during these steps, so
   an error there does not close the iterator. A built-in iterator goes the general way (`IterNext`).
 
-**`Map` and `Set`** (`ssaTableCall`): `get` and `has` with an int32 or an atom look in the table in compiled code. Another
-key, or an entry whose key could be equal with other bits, goes to `scriptVmSsaTableFind`.
+**The walk of a Map or a Set** (`bi::tableWalk`): `IterInit` of one that iterates as made makes no iterator. The two registers
+hold the table and, as a number, the sequence of the entry given last. The sequences of a table's entries have no gaps until
+entries move up over deleted ones, so compiled code finds the next entry by a subtraction and checks its number; past a deleted
+entry the runtime searches. A table with gaps gets the iterator, which knows its place. `IterClose` of a walk makes the iterator
+only when something gave its prototypes a `return`.
+
+**`Map`, `Set` and the weak ones** (`ssaTableCall`): `get` and `has` with an int32, an object or an atom look in the table in
+compiled code. Another key, or an entry whose key could be equal with other bits, goes to `scriptVmSsaTableFind`. `set`, `add`
+and `delete` are plain C calls (`scriptVmSsaTablePut`), with the registers kept.
 
 **Numbers.** `x ** 2`, `x ** 0.5` and `Math.clz32` are done in place.
 

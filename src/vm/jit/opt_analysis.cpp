@@ -211,7 +211,7 @@ Effects effectsOf(const CodeBlock& code, std::uint32_t i)
         rd(in.b); rd(in.b + 1u); wr(in.a); wr(in.b + 1u);
         break;
     case Op::IterPair:
-        rd(in.b); wr(in.a); wr(in.a + 1u);
+        rd(in.b); rd(in.b + 1u); wr(in.a); wr(in.a + 1u); wr(in.b + 1u);
         break;
     case Op::IterClose:
         rd(in.a); rd(in.a + 1u); wr(in.a + 1u);

@@ -1568,6 +1568,17 @@ struct VM : EngineRuntime, RealmState
     };
     static constexpr std::size_t kJoinsSeen = 1024;
     JoinSeen joinsSeen[kJoinsSeen];
+    /// The last count of one character in a long text (`text.match(/\n/g)`): the beginning of a program is asked about again and
+    /// again, each time a little longer. The collector reads `whole` here, so its characters stay.
+    struct UnitCount
+    {
+        StringCell* whole = nullptr;
+        const Char* chars = nullptr;
+        std::size_t length = 0, last = 0;
+        std::uint32_t count = 0;
+        Char unit = 0;
+    };
+    UnitCount unitCount;
     std::size_t jsonRoom = 0;  ///< how many characters the next JSON.stringify starts with room for
     /// Where the next call of the built-in JSON.stringify writes its text as UTF-8, a piece at a time, instead of making a
     /// string (`Value::writeJson`); taken, and cleared, as that call starts.

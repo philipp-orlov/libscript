@@ -693,25 +693,38 @@ CodeBlock* getterAt(VM& vm, const CodeBlock& c, std::uint32_t at, JSValue* fn, b
     if (id == kNoCache || id >= c.caches.size())
         return nullptr;
     const InlineCache& ic = c.caches[id];
-    if (ic.shape || !ic.pad || ic.pad > c.poly.size() || c.poly[ic.pad - 1].n != 1)
+    if (ic.shape || !ic.pad || ic.pad > c.poly.size() || !c.poly[ic.pad - 1].n)
         return nullptr;
-    const PolyEntry& e = c.poly[ic.pad - 1].e[0];
-    if (e.kind == PolyEntry::OwnAccessor && e.next) {
+    const PolyCache& pc = c.poly[ic.pad - 1];
+    const PolyEntry& e = pc.e[0];
+    if (pc.n == 1 && e.kind == PolyEntry::OwnAccessor && e.next) {
         CodeBlock* own = vm.codeByUid(e.next);
         if (!own || !own->only)
             return nullptr;
         *fn = toJSValue(own->only);
         return own;
     }
-    if (e.kind != PolyEntry::ProtoAccessor || !e.validity || !e.validity->valid || !e.holder)
-        return nullptr;
-    const auto* gs = reinterpret_cast<const GetterSetter*>(e.holder->slotAt(e.index)[0].asCell());
-    const JSValue getter = set ? gs->setter : gs->getter;
-    if (!isFunction(getter))
-        return nullptr;
+    // (Objects of several shapes: when it is the same function for all.)
+    JSValue getter = JSValue::undefined();
+    for (std::uint8_t k = 0; k < pc.n; ++k) {
+        const PolyEntry& x = pc.e[k];
+        if (x.kind != PolyEntry::ProtoAccessor || !x.validity || !x.validity->valid || !x.holder)
+            return nullptr;
+        const auto* gs = reinterpret_cast<const GetterSetter*>(x.holder->slotAt(x.index)[0].asCell());
+        const JSValue now = set ? gs->setter : gs->getter;
+        if (!isFunction(now) || (k && now != getter))
+            return nullptr;
+        Key name;
+        JSValue value;
+        if ((ic.flags & InlineCache::kMegaSite) && !set && plainGetter(vm, x.holder->slotAt(x.index)[0], &name, &value))
+            return nullptr;  // (the megamorphic table answers for it)
+        getter = now;
+    }
     auto* f = static_cast<JSFunction*>(asObject(getter));
     if ((f->flags & JSFunction::kNative) || !f->code)
         return nullptr;
+    if ((ic.flags & InlineCache::kMegaSite) && at < c.callProf.size() && c.callProf[at] && c.callProf[at] != f->code->uid)
+        return nullptr;  // (shapes past those have others)
     *fn = getter;
     return f->code;
 }
@@ -1145,7 +1158,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                     sites.back().getterFn = fn;
                 }
             }
-            if (!C && !set && c->callProf[j]) {
+            if (!C && !set && c->callProf[j] && !(c->code[j + 1].a < c->caches.size() && (c->caches[c->code[j + 1].a].flags & InlineCache::kMegaSite))) {
                 const std::vector<CodeBlock*> traps = calleesAt(vm, *c, j);
                 CodeBlock* T = traps.size() == 1 ? traps[0] : nullptr;
                 const bool viaFn = T && (T->made != 1 || !T->only || T->only->code != T) && !anyRest(T) && takesSelf(T);

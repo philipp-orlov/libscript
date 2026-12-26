@@ -1032,11 +1032,12 @@ bool getterIs(const CodeBlock* code, std::uint16_t cacheId, JSValue v, JSValue w
     if (ic.shape || !ic.pad || ic.pad > code->poly.size())
         return false;
     const PolyCache& pc = code->poly[ic.pad - 1];
-    if (pc.n != 1)
+    const PolyEntry* const at = std::find_if(pc.e, pc.e + pc.n, [&](const PolyEntry& x) { return x.shape == asObject(v)->h.shape; });
+    if (at == pc.e + pc.n)
         return false;
-    const PolyEntry& e = pc.e[0];
+    const PolyEntry& e = *at;
     const bool own = e.kind == PolyEntry::OwnAccessor;
-    if ((!own && (e.kind != PolyEntry::ProtoAccessor || !e.validity || !e.validity->valid || !e.holder)) || e.shape != asObject(v)->h.shape)
+    if (!own && (e.kind != PolyEntry::ProtoAccessor || !e.validity || !e.validity->valid || !e.holder))
         return false;
     const JSValue slot = (own ? asObject(v) : e.holder)->slotAt(e.index)[0];
     const auto* gs = reinterpret_cast<const GetterSetter*>(slot.asCell());
@@ -4687,6 +4688,7 @@ L_SetFieldInit: {
     release(rr.fieldInit);
     rr.fieldInit = R[ins->b];
     retain(rr.fieldInit);
+    vm.forgetSupers();
     NEXT();
 }
 L_InitFields: {
@@ -6342,7 +6344,11 @@ int jitGetProp(VM& vm, std::uint32_t index)
             }
             ic.flags |= InlineCache::kMegaSite;
         }
-        const JSValue v = getProperty(vm, base, key);
+        const GetterSetter* const pair = ic.flags & InlineCache::kMegaSite ? accessorOf(vm, o, key) : nullptr;
+        if (pair)
+            noteTrap(c.code, index, pair->getter);
+        const JSValue v = pair ? (isFunction(pair->getter) ? callAccessor(vm, pair->getter, base, nullptr, 0) : JSValue::undefined())
+                               : getProperty(vm, base, key);
         if (v.isException())
             return 0;
         setReg(vm, R[ins->a], v);

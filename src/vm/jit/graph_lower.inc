@@ -2775,26 +2775,66 @@ struct GraphLower
         else
             branch(c, jumpWhen);
     }
+    /// The name of slot `index` of `o`, or null.
+    static Key nameAt(JSObject* o, std::uint32_t index, VM& vm)
+    {
+        const Shape* s = o->shapeOf(vm);
+        while (s && !s->isDictionary() && s->count > index + 1)
+            s = s->parent;
+        return s && !s->isDictionary() && s->count == index + 1 ? s->key : nullptr;
+    }
+    /// Whether what `key` reads on `cell` calls the getter `fn`.
+    static std::uint64_t graphGetterIs(VM* vm, std::uint64_t cell, Key key, std::uint64_t fn) noexcept
+    {
+        const JSValue v = JSValue::raw(cell);
+        const GetterSetter* const pair = isObject(v) ? accessorOf(*vm, asObject(v), key) : nullptr;
+        return JSValue::boolean(pair && pair->getter.bits == fn).bits;
+    }
     /// `kind` 0: the test of a getter or a setter (`getterTest`), 1: `scriptFnTest`, 2: `argsListTest`.
     void testJump(std::uint32_t kind)
     {
         using namespace graph;
         const Ins& in = code.code[i_];
         const Id v = asTag(reg(in.a));
-        if (kind == 0 && !noted(i_, note::Shape)) {
-            if (const PolyEntry* e = B.getterEntry(i_)) {
+        const auto pairIs = [&](Id pair) {
+            make1(NOp::CkPair, 0, pair, code.consts[in.b].bits, std::uint32_t(in.opcode() == Op::JNotSetter ? kGsSetter : kGsGetter));
+        };
+        if (kind == 0) {
+            List<PolyEntry> es;
+            for (std::uint32_t k = 0; k < std::size(PolyCache{}.e); ++k)
+                if (const PolyEntry* const e = B.getterEntry(i_, k))
+                    es.push_back(*e);
+            const std::uint16_t id = code.code[i_ + 1].a;
+            const bool mega = !es.empty() && (code.caches[id].flags & InlineCache::kMegaSite);
+            // The same function for more shapes than the cache has: `VM::accessors` says what an object has.
+            const Key name = mega && es[0].holder ? nameAt(es[0].holder, es[0].index, B.vm_) : nullptr;
+            if (name && in.opcode() == Op::JNotGetter) {
+                const Id is = callC(ty::Bool, reinterpret_cast<std::uint64_t>(&graphGetterIs),
+                                    {CCallee::kVm, 0, CCallee::kImm + std::int64_t(reinterpret_cast<std::uint64_t>(name)),
+                                     CCallee::kImm + std::int64_t(code.consts[in.b].bits)}, v);
+                branch(cmpBits(EQ, is, JSValue::boolean(true).bits), false);
+                return;
+            }
+            if (!noted(i_, note::Shape) && !mega && !es.empty()) {
                 // Guards the getter's body gains from too.
-                Id pair;
+                const PolyEntry* const e = &es[0];
                 if (e->kind == PolyEntry::OwnAccessor) {
                     const Id tok = ckShape(v, e->shape);
-                    pair = ldSlot(v, e->shape, e->index, B.liveShape(e->shape)->aux, tok);
+                    pairIs(ldSlot(v, e->shape, e->index, B.liveShape(e->shape)->aux, tok));
                 } else {
-                    ckShape(v, e->shape);
-                    const Id tok = ckValid(e->validity);
-                    B.holdValue(toJSValue(e->holder));
-                    pair = ldSlot(konst(toJSValue(e->holder)), e->holder->h.shape, e->index, e->holder->h.aux, tok);
+                    if (es.size() == 1)
+                        ckShape(v, e->shape);
+                    else
+                        ckShapes(v, es);
+                    for (std::size_t k = 0; k < es.size(); ++k) {
+                        const auto same = [&](const PolyEntry& x) { return x.validity == es[k].validity && x.holder == es[k].holder && x.index == es[k].index; };
+                        if (std::any_of(es.begin(), es.begin() + std::ptrdiff_t(k), same))
+                            continue;
+                        const Id tok = ckValid(es[k].validity);
+                        B.holdValue(toJSValue(es[k].holder));
+                        pairIs(ldSlot(konst(toJSValue(es[k].holder)), es[k].holder->h.shape, es[k].index, es[k].holder->h.aux, tok));
+                    }
                 }
-                make1(NOp::CkPair, 0, pair, code.consts[in.b].bits, std::uint32_t(in.opcode() == Op::JNotSetter ? kGsSetter : kGsGetter));
                 if (G.blocks[b_].succs.size() >= 2)
                     branch(kint(1), false);
                 return;

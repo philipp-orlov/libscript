@@ -407,6 +407,7 @@ JSObject* VM::protoInRealmOf(JSValue target, JSObject* own) noexcept
 
 void VM::megaClear() noexcept
 {
+    forgetSupers();
     for (std::uint32_t i = 0; megaStores && i < (1u << kMegaBits); ++i) {
         MegaStore& e = megaStores[i];
         if (e.validity)

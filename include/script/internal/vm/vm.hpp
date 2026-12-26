@@ -1361,7 +1361,12 @@ struct VM : EngineRuntime, RealmState
         return &s;
     }
     /// The accessors `accessorOf` found last, by shape and key.
-    AccessorEntry accessors[64];
+    AccessorEntry accessors[256];
+    /// The classes whose `super()` was found to do nothing (`doesNothing`), by the place of the call (`superSlot`): not counted,
+    /// forgotten when a function gets another prototype or a class its fields, and at each collection.
+    JSObject* emptySupers[64] = {};
+    static std::uint32_t superSlot(std::uint64_t uid, std::uint32_t at) noexcept { return std::uint32_t(uid * 7 + at) % 64; }
+    void forgetSupers() noexcept { std::fill(std::begin(emptySupers), std::end(emptySupers), nullptr); }
     /// By the low bits of its shape, the first eight bytes of the header (shape, class, flags) of an object that limits no answer
     /// of a `get` or `set` trap as the target of a proxy: what compiled code that called one looks at (`trapStub`).
     std::uint64_t openTargets[64] = {};

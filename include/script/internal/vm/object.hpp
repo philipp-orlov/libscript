@@ -707,6 +707,8 @@ bool megaByGetter(const VM& vm, const JSObject* o, Key key) noexcept;
 /// The accessor (a `GetterSetter`) that `key` is on `o`, its own or a prototype's, as far as a cache can say
 /// (`VM::accessors`); null otherwise.
 GetterSetter* accessorOf(VM& vm, JSObject* o, Key key) noexcept;
+/// Calls the getter or setter `fn`, held while it runs: it may delete or replace the property that holds it.
+JSValue callAccessor(VM& vm, JSValue fn, JSValue self, const JSValue* args, std::uint32_t argc);
 /// Whether the accessor `pair` has a getter the table can answer for: `get x() { return this.name; }` (`name`), or one constant (`value`).
 bool plainGetter(VM& vm, JSValue pair, Key* name, JSValue* value) noexcept;
 /// `o` gains the `n` properties `names`, from slot `first` on, all of them in place: the megamorphic store cache keeps the step

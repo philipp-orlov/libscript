@@ -857,7 +857,10 @@ an object it inherits from, or nowhere. It also answers for an inherited getter 
 (`plainGetter`): `MegaEntry::getter` marks it, because the answer is not the same for another receiver
 (`Reflect.get(o, k, receiver)`, `megaByGetter`). An entry with a validity cell holds while the cell is valid. A new getter
 on a prototype ends the validity of its chain.
-Where other accessors are is kept apart, for `Reflect.get` and `Reflect.has` (`VM::accessors`, `accessorOf`). A call of
+Where other accessors are is kept apart (`VM::accessors`, `accessorOf`): for `Reflect.get`, `Reflect.has`, and the getters that
+a marked site calls. When all objects at a site have the same getter, optimized code runs it in place, also for several shapes
+(`getterAt`, `JNotGetter`). `super()` that reaches a constructor with nothing to do gives `this` with no call
+(`doesNothing`, `VM::emptySupers`). A call of
 `Reflect.get` that a getter in script answers, or of `f.apply(that, list)`, becomes the call of that function: the runtime puts
 it into the window of the native (`scriptVmJitCallThrough`), and compiled code enters it with no C++ frame below it.
 In optimized code, a read (`LdPoly`) or a store (`StPoly`) of more shapes than its cases goes on in the tables. A marked site

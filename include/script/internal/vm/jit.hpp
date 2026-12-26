@@ -266,6 +266,7 @@ struct IterLayout
 };
 IterLayout iterLayout() noexcept;
 /// `Array.prototype.push` and `pop`: compiled code does the usual case itself.
+FastNative objectCtorNative() noexcept;
 FastNative arrayPushNative() noexcept;
 FastNative arrayPopNative() noexcept;
 /// `String.fromCharCode`: compiled code gives a one-argument call of a character below 256 its kept string.

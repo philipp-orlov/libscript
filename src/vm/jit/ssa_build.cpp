@@ -155,7 +155,7 @@ opt::Effects effects(const CodeBlock& code, std::uint32_t i)
     switch (op) {
     case Op::GetSuperCtor: case Op::GetHome: case Op::NewTarget: e.wr = {in.a}; break;
     case Op::GetSuperCtorOf: e.rd = {in.b}; e.wr = {in.a}; break;
-    case Op::CheckBound: case Op::CheckUnbound: case Op::CheckObject: e.rd = {in.a}; break;
+    case Op::CheckBound: case Op::CheckUnbound: case Op::CheckObject: case Op::SetNewTarget: e.rd = {in.a}; break;
     case Op::CheckDerivedRet: case Op::SetFnName: e.rd = {in.a, in.b}; break;
     case Op::FreshThisIfBound: e.rd = {in.a, in.b}; e.wr = {in.a}; break;
     case Op::InitFields: e.rd = {0}; break;

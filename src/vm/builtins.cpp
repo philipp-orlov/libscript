@@ -6325,6 +6325,10 @@ FastNative parseIntNative() noexcept
     return parseIntImpl;
 }
 
+FastNative objectCtorNative() noexcept
+{
+    return objectCtor;
+}
 FastNative arrayPushNative() noexcept
 {
     return arrayPush;

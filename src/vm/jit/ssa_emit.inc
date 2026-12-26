@@ -4512,8 +4512,7 @@ bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out)
     CodeBlock* C = f->code;
     if (!C || !C->constructor ||
         (C->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen |
-                     (thisOnly ? CodeBlock::kDerived | CodeBlock::kImplicit
-                               : (C->flags & CodeBlock::kImplicit) ? 0 : CodeBlock::kNeedsArgs | CodeBlock::kArgCount | CodeBlock::kRestRegs))))
+                     (thisOnly || (C->flags & CodeBlock::kImplicit) ? 0 : CodeBlock::kNeedsArgs | CodeBlock::kArgCount | CodeBlock::kRestRegs))))
         return false;
     // A base class's constructor, or a derived one whose parent is such. A class's field initialiser is fixed when the class
     // is made: undefined (the call of it jumped over), or one that only defines fields as constants, which is taken in too.

@@ -133,9 +133,12 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
         const JSValue v = valueOf(table->slots[x.probe]);
         if (!note) {
             kind = isObject(v) && (asObject(v)->cls() == ObjClass::Array || asObject(v)->cls() == ObjClass::TypedArray);
-            if (kind)
+            if (kind) {
+                const std::uint16_t before = code->elemProf[x.teach];
                 noteElemBase(code, x.teach, v);
-            else
+                if (code->elemProf[x.teach] == before)
+                    note = graph::note::Overflow;  // (known, and taken to be gone)
+            } else
                 note = graph::note::Shape;
         } else if (note != graph::note::Miss)
             note = v.isNumber() ? graph::note::NotInt : graph::note::NotNum;

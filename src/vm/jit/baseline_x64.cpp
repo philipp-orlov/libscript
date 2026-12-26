@@ -1475,6 +1475,13 @@ void* enterCopiedLoop(VM* vm, Frame* fr, CodeBlock* code, std::uint32_t header, 
     return to;
 }
 
+/// How many calls and rounds until `code` looks whether a helper is done with its optimized code. A long block gets there seldom,
+/// and each time is worth more of them.
+std::int32_t lookAgain(const VM& vm, const CodeBlock& code) noexcept
+{
+    return std::min(std::max(1, vm.tier2Threshold / 8), std::max(25, 8000 / std::int32_t(code.code.size() + 1)));
+}
+
 /// The baseline code's counter ran out at the function's entry (`header` is ~0u) or a loop's back edge: compile the
 /// optimizing tier if it is not there, and return the way into it from the loop, if there is one.
 extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
@@ -1543,6 +1550,12 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
             CodeBlock* code;
             ~Entered() { code->hotness = std::uint32_t(std::max(0, code->tier2Counter)); }
         } const entered{code};
+#if defined(__aarch64__)
+        if (!copied && code->tier1->graphJob && !graphJobDone(code->tier1->graphJob)) {
+            code->tier2Counter = lookAgain(*vm, *code);
+            return nullptr;
+        }
+#endif
         const bool active = code->tier2 && !code->tier2->retired && !wanted && (copied || code->tier1->entry == code->tier2->entry);
         code->constructed = code->constructed || fr->construct;
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
@@ -1601,7 +1614,7 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
                 return to;
         const bool failed = !later && !active && !installTier2(vm, code, {fr->R, header, fr->argc, brief}, &later);
         if (later) {
-            code->tier2Counter = std::max(1, vm->tier2Threshold / 8);
+            code->tier2Counter = lookAgain(*vm, code->mergedCopy ? *code->mergedCopy : *code);
             return nullptr;
         }
         if (failed) {

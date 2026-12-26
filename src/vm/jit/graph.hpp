@@ -364,7 +364,7 @@ enum : std::uint16_t {
     Call = 32,      ///< machine registers a call does not keep are gone after it
     Cold = 64,      ///< may call the runtime out of line, with the registers kept (`state`: the frame it needs)
     JsCall = 128,   ///< runs script: no register but those of `kKeptJs` lives across it
-    CCall = 256,    ///< calls a C function in line that makes no cell and runs no script
+    CCall = 256,    ///< calls a C function in line that runs no script (it may make a string, and so collect)
 };
 }
 

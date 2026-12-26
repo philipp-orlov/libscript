@@ -453,6 +453,8 @@ void installSymbolAndIterators(VM& vm)
         vm.origIteratorSelf = *self;
     method(vm, generatorProto, "throw", generatorResume, 1, reinterpret_cast<void*>(1));
     method(vm, generatorProto, "return", generatorResume, 1, reinterpret_cast<void*>(2));
+    if (JSValue* genReturn = generatorProto->findOwn(vm, vm.atoms.return_))
+        vm.origGeneratorReturn = *genReturn;
     generatorProto->putOwn(vm, vm.atoms.symToStringTag, makeString(vm, std::string_view("Generator")), attr::kConfigurable);
 
     // Arrays and strings.

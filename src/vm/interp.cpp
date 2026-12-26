@@ -2304,7 +2304,7 @@ JSValue suspendFrame(VM& vm, Frame* fr, const Ins* ins)
     return out;
 }
 
-/// Whether `o` is a generator whose `Symbol.iterator` and `next` are the language's own, as made.
+/// Whether `o` is a generator whose `Symbol.iterator`, `next` and `return` are the language's own, as made.
 bool generatorPristine(VM& vm, JSObject* o)
 {
     JSObject* gp = vm.protos.generator;
@@ -2331,6 +2331,9 @@ bool generatorPristine(VM& vm, JSObject* o)
     const JSValue* slot = gp->findOwn(vm, vm.atoms.next, &attrs);
     if (!ip || !slot || (attrs & attr::kAccessor) || slot->bits != vm.origGeneratorNext.bits || gp->findOwn(vm, vm.atoms.symIterator))
         return false;
+    slot = gp->findOwn(vm, vm.atoms.return_, &attrs);
+    if (!slot || (attrs & attr::kAccessor) || slot->bits != vm.origGeneratorReturn.bits)
+        return false;
     slot = ip->findOwn(vm, vm.atoms.symIterator, &attrs);
     if (!slot || (attrs & attr::kAccessor) || slot->bits != vm.origIteratorSelf.bits)
         return false;
@@ -2341,6 +2344,87 @@ bool generatorPristine(VM& vm, JSObject* o)
         return found();
     }
     return true;
+}
+
+bool closeIterator(VM& vm, JSValue iterator);
+
+/// `o.return()` for a generator as made, with no frame, where what is left of its body is known: nothing, or closing what one
+/// `for…of` walks. 1 done, 0 not that case (nothing done), -1 an exception is pending.
+int closeGenerator(VM& vm, JSObject* o)
+{
+    if (!generatorPristine(vm, o) || nativeStackLow())
+        return 0;
+    GenState* g = genStateOf(o);
+    if (g->state == GenState::Done)
+        return 1;
+    JSValue inner = JSValue::undefined();
+    if (g->state == GenState::Suspended) {
+        const CodeBlock* c = g->resumeCode;
+        if (g->delegating || !g->pcIndex || otherRealm(vm, static_cast<JSFunction*>(asObject(g->callee))))
+            return 0;
+        // (As the unwinding does: the first that covers the instruction, a `catch` clause not.)
+        auto around = [&](std::uint32_t at, bool any) -> const Handler* {
+            for (const Handler& h : c->handlers)
+                if (at >= h.start && at < h.end && (any || !h.isCatch))
+                    return &h;
+            return nullptr;
+        };
+        if (const Handler* h = around(g->pcIndex - 1, false)) {
+            const Ins& close = c->code[h->target];
+            if (close.opcode() != Op::IterClose || close.b || c->code[h->target + 1].opcode() != Op::Throw ||
+                c->code[h->target + 1].a != h->reg || around(h->target, true) || around(h->target + 1, true))
+                return 0;
+            JSValue it = JSValue::hole(), state = JSValue::hole();
+            const std::uint16_t* live = c->gen->liveAt(g->pcIndex);
+            for (std::uint32_t k = 0; k < g->count; ++k) {
+                if (live[k] == close.a)
+                    it = g->regs()[k];
+                else if (live[k] == close.a + 1u)
+                    state = g->regs()[k];
+            }
+            if (it.isHole() || state.isHole() || bi::walksTable(it, state))
+                return 0;
+            if (isFunction(state) || state == vm.noNext)
+                inner = it;
+        }
+    } else if (g->state != GenState::Start) {
+        return 0;
+    }
+    bool ok = true;
+    if (!inner.isUndefined()) {
+        const Handle keep = Handle::retained(inner), self = Handle::retained(toJSValue(o));
+        g->state = GenState::Running;
+        ok = closeIterator(vm, inner);
+    }
+    g->state = GenState::Done;
+    g->clear_();
+    return ok ? 1 : -1;
+}
+
+/// IteratorClose at an end that is no exception: false with one pending.
+bool closeIterator(VM& vm, JSValue iterator)
+{
+    if (isObject(iterator) && asObject(iterator)->cls() == ObjClass::Generator)
+        if (const int closed = closeGenerator(vm, asObject(iterator)))
+            return closed > 0;
+    const JSValue f = getProperty(vm, iterator, vm.atoms.return_);
+    if (f.isException())
+        return false;
+    const Handle keep = Handle::adopt(f);
+    if (f.isNullish())
+        return true;
+    if (!isFunction(f)) {
+        vm.throwError(ErrorCode::TypeError, "iterator.return is not a function");
+        return false;
+    }
+    const JSValue r = vm.call(f, iterator, nullptr, 0);
+    if (r.isException())
+        return false;
+    const bool object = isObject(r);
+    release(r);
+    if (!object)
+        vm.throwError(ErrorCode::TypeError, "iterator.return() did not return an object");
+    return object;
 }
 
 /// Whether `o` is an async generator whose `Symbol.asyncIterator` and `next` are the language's own, as made.
@@ -5404,37 +5488,10 @@ L_IterClose: {
         clearReg<Def>(R[it + 1]);
     }
     fr->pc = pc;
-    JSValue f = getProperty(vm, iterator, vm.atoms.return_);
-    if (f.isException()) {
+    if (!closeIterator(vm, iterator)) {
         if (!quiet)
             FAIL();
         vm.clearException();
-        NEXT();
-    }
-    if (f.isNullish()) {
-        NEXT();
-    }
-    if (!isFunction(f)) {
-        release(f);
-        if (!quiet) {
-            vm.throwError(ErrorCode::TypeError, "iterator.return is not a function");
-            FAIL();
-        }
-        NEXT();
-    }
-    JSValue r = vm.call(f, iterator, nullptr, 0);
-    release(f);
-    if (r.isException()) {
-        if (!quiet)
-            FAIL();
-        vm.clearException();
-        NEXT();
-    }
-    const bool object = isObject(r);
-    release(r);
-    if (!quiet && !object) {
-        vm.throwError(ErrorCode::TypeError, "iterator.return() did not return an object");
-        FAIL();
     }
     NEXT();
 }
@@ -7003,7 +7060,19 @@ int jitIterClose(VM& vm, std::uint32_t index)
     if (!isFunction(c.R[c.ins->a + 1]) && c.R[c.ins->a + 1] != vm.noNext)
         return 1;
     noteNotArray(c.code, index);
-    return 2;
+    const JSValue iterator = c.R[c.ins->a];
+    if (!isObject(iterator) || asObject(iterator)->cls() != ObjClass::Generator)
+        return 2;
+    const int closed = closeGenerator(vm, asObject(iterator));
+    if (!closed)
+        return 2;
+    setReg(vm, c.R[c.ins->a + 1], JSValue::undefined());
+    if (closed < 0) {
+        if (!c.ins->b)
+            return 0;
+        vm.clearException();
+    }
+    return 1;
 }
 
 bool jitUnwrapCall(VM& vm, JSValue* R, std::uint32_t* base, std::uint32_t* argc) noexcept
@@ -7932,8 +8001,8 @@ std::size_t VM::runAwaits()
             break;
         jobs.pop_front();
         // (Of many functions that wait at once, the generator of a job a few turns away has left the caches.)
-        if (jobs.size() > 4)
-            if (const MicroJob& soon = jobs.begin()[3]; soon.kind == 4) {
+        if (jobs.size() > 6)
+            if (const MicroJob& soon = jobs.begin()[5]; soon.kind == 4) {
                 const char* const at = reinterpret_cast<const char*>(asObject(soon.a));
                 __builtin_prefetch(at);
                 __builtin_prefetch(at + 64);

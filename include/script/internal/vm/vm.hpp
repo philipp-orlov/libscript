@@ -490,6 +490,7 @@ struct RealmState
     JSValue origIteratorNext = JSValue::undefined();  ///< the `next` of array iterators, as made
     /// The `next` of generator objects as installed, which iteration may skip the result object for.
     JSValue origGeneratorNext = JSValue::undefined();
+    JSValue origGeneratorReturn = JSValue::undefined();
     JSValue origIteratorSelf = JSValue::undefined();  ///< %IteratorPrototype%[Symbol.iterator] as made
     std::uint32_t generatorEpoch = ~0u;               ///< where `globalEpoch` was when both were found as made
     /// Shapes of generators found as made since then (`generatorPristine`), each with its prototype (which the shape keeps)

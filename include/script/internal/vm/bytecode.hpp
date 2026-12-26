@@ -403,6 +403,14 @@ struct CodeHead
     std::uint8_t codeAge = 0;
     bool loopShapesVary = false;  ///< a loop of its optimized code was refused an object for its shape
     std::uint8_t remerged = 0;  ///< how often merging took in a callee found hot later (`noteHot`)
+    struct Kin
+    {
+        /// Of a constructor: the slots in place its objects take (3 to 24), once a class or function made from the block has
+        /// shown it (0: not yet; `VM::slotsOfKin`).
+        std::uint8_t slots : 5;
+        std::uint8_t home : 2;  ///< whether the code looks at its home object: 1 no, 2 yes, 0 not asked (`usesHome`)
+        std::uint8_t manyMembers : 1;  ///< of a class's constructor: its prototype takes more than 8 slots (`makeClass`)
+    } kin{0, 0, 0};
 };
 
 struct CodeBlock;
@@ -533,8 +541,18 @@ struct CodeBlock : CodeHead
         return ((in && in->callee ? in->callee->flags : flags) & kStrict) != 0;
     }
     struct GenPlan* gen = nullptr;  ///< what a suspended frame of a generator keeps (`planSuspends`); owned
-    std::uint32_t suspendMax = 0;   ///< how many values that is; 0 until planned
-    std::uint32_t generatorShape = 0;  ///< the root shape of its generators' prototype, when last made (`VM::rootShapeIdFor`)
+    // (A constructor is no generator: the same words.)
+    union
+    {
+        std::uint32_t suspendMax = 0;  ///< how many values that is; 0 until planned
+        std::uint32_t firstTree;  ///< of a constructor: the tree of the first objects of the one made first (`VM::newThis`)
+    };
+    union
+    {
+        std::uint32_t generatorShape = 0;  ///< the root shape of its generators' prototype, when last made (`VM::rootShapeIdFor`)
+        /// Of a class's constructor: its shape with `length`, `name` and `prototype`, once a class has been made from it.
+        std::uint32_t classShape;
+    };
     /// Of a block `mergeInline` made: pairs, each loop head of the block it was made from (`mergedFrom`) and where that loop
     /// head is in this one, so that a frame running a loop of the other moves here (`enterCopiedLoop`).
     LeanVec<std::uint32_t> loopHeads;

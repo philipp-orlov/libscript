@@ -15,7 +15,7 @@ enum class Site : unsigned
     Call, New, GetElem, PutElem, GetProp, PutProp, GetGlobal, TypeOf, InstanceOf, Truth, Strict, Loose, Lt, Le, Gt, Ge, CallSpread,
     Arith,                    // Add to UShr, then the same with an immediate, Inc and Dec (`arithSites`)
     Helper = Arith + 24,      // the helpers of `siteHelpers`: rdx 0 or 1, or 2 for what the interpreter is to run
-    Count = Helper + 64
+    Count = Helper + 72
 };
 static_assert(unsigned(Site::Count) == sizeof(VM::siteCode) / sizeof(void*), "the VM has room for them");
 
@@ -45,6 +45,7 @@ constexpr HelperFn kSiteHelpers[] = {
     &helperThunk<jitArrayPush>, &helperThunk<jitAppend>, &helperThunk<jitStepOne>, &helperThunk<jitInstanceOf>,
     &helperThunk<jitKeysOf>, &helperThunk<jitGetSuperProp>, &helperThunk<jitGetElem>, &helperThunk<jitDefPrivate>,
     &helperThunk<jitPutElem>, &helperThunk<jitPutGlobal>, &helperThunk<jitGenOp>,
+    &helperThunk<jitNewClass>, &helperThunk<jitDefMember>,
 };
 static_assert(std::size(kSiteHelpers) <= unsigned(Site::Count) - unsigned(Site::Helper));
 

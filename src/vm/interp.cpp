@@ -326,6 +326,165 @@ bool initAccessor(VM& vm, JSObject* object, Key key, JSValue fn, bool isGetter,
     return ok;
 }
 
+/// Whether a function looks at its home object (for `super`, its own or that of an arrow or an `eval` in it): asked of code
+/// that is made, so not before its first call.
+bool usesHome(const JSFunction* f) noexcept
+{
+    if (f->flags & JSFunction::kNative)
+        return true;
+    CodeBlock* c = f->code;
+    while (!(c->flags & CodeBlock::kSmall) && (c->mergedFrom || c->inlinedFrom))
+        c = c->mergedFrom ? c->mergedFrom : c->inlinedFrom;  // (what it goes back to)
+    if ((c->flags & (CodeBlock::kSmall | CodeBlock::kLazy)) || (kindFlags(c) & (CodeBlock::kGenerator | CodeBlock::kAsync)) || c->gen || !c->evalScopes.empty())
+        return true;
+    if (!c->kin.home) {
+        c->kin.home = 1;
+        for (std::size_t i = 0; i < c->code.size(); ++i) {
+            const Op op = c->code[i].opcode();
+            if (op == Op::GetSuperProp || op == Op::GetSuperElem || op == Op::PutSuperElem || op == Op::GetHome)
+                c->kin.home = 2;
+        }
+    }
+    return c->kin.home == 2;
+}
+
+void setHome(VM& vm, JSFunction* f, JSValue home)
+{
+    if (!usesHome(f))
+        return;
+    Rare& r = f->leafRareOf(vm);
+    release(r.home);
+    r.home = home;
+    retain(home);
+}
+
+/// Give `o` the property `key`, which it mostly lacks: its value's count is taken over. A shape that has been this way before
+/// lacks the key, so nothing is looked up.
+void addOwn(VM& vm, JSObject* o, Key key, JSValue v, std::uint8_t attrs)
+{
+    Shape* const s = o->shapeOf(vm);
+    const bool plain = !o->isProto() && !s->isDictionary() && !(o->h.flags & cellflags::kNotExtensible) &&
+                       (o->cls() == ObjClass::Plain || (o->cls() == ObjClass::Function && !(static_cast<JSFunction*>(o)->flags & JSFunction::kLazyProps)));
+    const Shape* const next = plain ? s->findTransition(key, attrs) : nullptr;
+    if (!next || key == vm.atoms.symHasInstance) {
+        o->putOwn(vm, key, v, attrs);
+        return;
+    }
+    o->reserveSlot(vm, s->count);
+    *o->slotAt(s->count) = v;
+    o->h.shape = next->id;
+}
+
+/// `DefMethod`, `DefGetter` and `DefSetter`: a member of a class, or a method of an object literal that uses `super`.
+void defineMember(VM& vm, JSObject* target, Key key, JSValue fnv, Op op)
+{
+    constexpr std::uint8_t kMethod = attr::kWritable | attr::kConfigurable;
+    if (target->h.cls == std::uint8_t(ObjClass::Arguments)) {  // (its `callee`, made by the merging inliner: no method of it)
+        retain(fnv);
+        target->putOwn(vm, key, fnv, kMethod);
+        return;
+    }
+    setHome(vm, static_cast<JSFunction*>(asObject(fnv)), toJSValue(target));
+    if (op == Op::DefMethod) {
+        retain(fnv);
+        addOwn(vm, target, key, fnv, kMethod);
+        return;
+    }
+    const bool getter = op == Op::DefGetter;
+    if (target->isProto() || target->isDictionary(vm) || !target->shapeOf(vm)->findTransition(key, attr::kConfigurable | attr::kAccessor)) {
+        initAccessor(vm, target, key, fnv, getter, attr::kConfigurable);
+        return;
+    }
+    retain(fnv);
+    GetterSetter* const pair = vm.newGetterSetter(getter ? fnv : JSValue::undefined(), getter ? JSValue::undefined() : fnv);
+    addOwn(vm, target, key, JSValue::cell(reinterpret_cast<CellPtr>(pair)), attr::kConfigurable | attr::kAccessor);
+}
+
+/// `NewClass`: the constructor and the prototype of a class. False with an exception.
+bool makeClass(VM& vm, CodeBlock* code, JSFunction* fn, JSValue* R, const Ins* ins)
+{
+    CodeBlock* const ctor = code->children[ins->b];
+    JSObject* parent = nullptr;
+    JSObject* parentProto = vm.protos.object;
+    if (ins->c) {
+        const JSValue sup = R[ins->c - 1];
+        if (sup.isNull()) {
+            parentProto = nullptr;
+        } else if (!isFunction(sup) || !isConstructorFn(static_cast<JSFunction*>(asObject(sup)))) {
+            vm.throwError(ErrorCode::TypeError, "Class extends value " + describe(vm, sup) + " is not a constructor or null");
+            return false;
+        } else {
+            parent = asObject(sup);
+            const JSValue pp = getProperty(vm, sup, vm.atoms.prototype);
+            if (pp.isException())
+                return false;
+            if (!isObject(pp) && !pp.isNull()) {
+                release(pp);
+                vm.throwError(ErrorCode::TypeError, "Class extends value does not have valid prototype property");
+                return false;
+            }
+            parentProto = isObject(pp) ? asObject(pp) : nullptr;
+            release(pp);
+        }
+    }
+    const std::uint32_t nUp = std::uint32_t(ctor->upvals.size());
+    Box* upSmall[16];
+    Box** upBoxes = upSmall;
+    if (nUp > 16) {
+        vm.boxScratch.resize(nUp);
+        upBoxes = vm.boxScratch.data();
+    }
+    for (std::uint32_t i = 0; i < nUp; ++i) {
+        const UpvalDesc& d = ctor->upvals[i];
+        upBoxes[i] = d.fromParentLocal ? reinterpret_cast<Box*>(R[d.index].asCell()) : fn->upvals()[d.index];
+    }
+    JSObject* const above = parent ? parent : vm.protos.function;
+    JSFunction* const f = vm.newFunction(above, ctor, upBoxes, nUp);
+    const Handle keep = Handle::adopt(toJSValue(f));
+    f->flags |= JSFunction::kConstructor;
+    constexpr std::uint8_t kCtorAttrs = attr::kWritable | attr::kConfigurable;
+    const bool whole = !(ctor->flags & CodeBlock::kSmall);
+    const Shape* const as = whole && ctor->classShape ? vm.shapeById(ctor->classShape) : nullptr;
+    if (as && as->id == ctor->classShape && as->proto == above && !otherRealm(vm, f)) {
+        // As the class made from it before: `length`, `name` and `prototype` at once.
+        JSObject* const proto = vm.newObject(parentProto, ctor->kin.manyMembers ? 24 : 8);
+        const Handle protoKeep = Handle::retained(toJSValue(proto));
+        readImageName(vm, f->code);
+        const Key name = f->code->name ? f->code->name : vm.internKey(StringView());
+        if (f->code->name)
+            detail::incRef(name);
+        f->reserveSlot(vm, 2);
+        *f->slotAt(0) = JSValue::int32(std::int32_t(f->code->length));
+        *f->slotAt(1) = JSValue::cell(name);
+        *f->slotAt(2) = toJSValue(proto);
+        f->h.shape = ctor->classShape;
+        f->flags &= ~JSFunction::kLazyProps;
+        retain(keep.get());
+        addOwn(vm, proto, vm.atoms.constructor, keep.get(), kCtorAttrs);
+        setHome(vm, f, toJSValue(proto));
+    } else {
+        f->materialize(vm);  // length and name now, so that they come before `prototype`
+        JSObject* const proto = vm.newObject(parentProto);
+        const Handle protoKeep = Handle::adopt(toJSValue(proto));
+        retain(protoKeep.get());
+        f->putOwn(vm, vm.atoms.prototype, protoKeep.get(), 0);
+        retain(keep.get());
+        proto->putOwn(vm, vm.atoms.constructor, keep.get(), kCtorAttrs);
+        setHome(vm, f, protoKeep.get());
+        if (const Shape* const s = f->shapeOf(vm); whole && !s->isDictionary() && s->count == 3) {
+            // (`constructor`, and at most every member up to the next class: the slots of the next prototype.)
+            std::size_t n = 1;
+            for (const Ins* i = ins + 1; i != code->code.data() + code->code.size() && i->opcode() != Op::NewClass; ++i)
+                n += i->opcode() == Op::DefMethod || i->opcode() == Op::DefGetter || i->opcode() == Op::DefSetter;
+            ctor->classShape = s->id;
+            ctor->kin.manyMembers = n > 8;
+        }
+    }
+    setReg(vm, R[ins->a], keep.get());
+    retain(keep.get());
+    return true;
+}
+
 /// Whether the object has the private method, or the half of the private accessor, that `which` (DefPrivMethod,
 /// DefPrivGetter or DefPrivSetter) is about to define: a constructor that returned the same object before. A getter and
 /// a setter of one name are two definitions, so the other half alone is no repeat.
@@ -4588,95 +4747,16 @@ L_IterRest: {
     R[it + 1] = JSValue::int32(index);
     NEXT();
 }
-L_NewClass: {
-    CodeBlock* ctor = code->children[ins->b];
-    JSObject* parent = nullptr;
-    JSObject* parentProto = vm.protos.object;
-    if (ins->c) {
-        const JSValue sup = R[ins->c - 1];
-        if (sup.isNull()) {
-            parentProto = nullptr;
-        } else if (!isFunction(sup) || !isConstructorFn(static_cast<JSFunction*>(asObject(sup)))) {
-            fr->pc = pc;
-            vm.throwError(ErrorCode::TypeError, "Class extends value " + describe(vm, sup) + " is not a constructor or null");
-            FAIL();
-        } else {
-            parent = asObject(sup);
-            fr->pc = pc;
-            JSValue pp = getProperty(vm, sup, vm.atoms.prototype);
-            if (pp.isException())
-                FAIL();
-            if (isObject(pp)) {
-                parentProto = asObject(pp);
-            } else if (pp.isNull()) {
-                parentProto = nullptr;
-            } else {
-                release(pp);
-                vm.throwError(ErrorCode::TypeError, "Class extends value does not have valid prototype property");
-                FAIL();
-            }
-            release(pp);
-        }
-    }
-    const std::uint32_t nUp = std::uint32_t(ctor->upvals.size());
-    Box* upSmall[16];
-    Box** upBoxes = upSmall;
-    if (nUp > 16) {
-        vm.boxScratch.resize(nUp);
-        upBoxes = vm.boxScratch.data();
-    }
-    for (std::uint32_t i = 0; i < nUp; ++i) {
-        const UpvalDesc& d = ctor->upvals[i];
-        upBoxes[i] = d.fromParentLocal ? reinterpret_cast<Box*>(R[d.index].asCell()) : fn->upvals()[d.index];
-    }
-    JSFunction* f = vm.newFunction(parent ? parent : vm.protos.function, ctor, upBoxes, nUp);
-    {
-        // Its own scope too: a computed goto may not leave a Handle's scope (clang-cl refuses it).
-        Handle fKeep = Handle::adopt(toJSValue(f));
-        f->materialize(vm);  // length and name now, so that they come before `prototype`
-        f->flags |= JSFunction::kConstructor;
-        {
-            // Its own scope: NEXT() leaves by a computed goto, which does not run the destructors of the scopes it leaves,
-            // so a Handle still alive there would keep its count for good.
-            JSObject* proto = vm.newObject(parentProto);
-            Handle protoKeep = Handle::adopt(toJSValue(proto));
-            retain(toJSValue(proto));
-            f->putOwn(vm, vm.atoms.prototype, toJSValue(proto), 0);
-            retain(toJSValue(f));
-            proto->putOwn(vm, vm.atoms.constructor, toJSValue(f), attr::kWritable | attr::kConfigurable);
-            // The constructor is its own home: `super.x` in a static method looks at the class's prototype.
-            Rare& rare = f->leafRareOf(vm);
-            rare.home = toJSValue(proto);
-            retain(rare.home);
-        }
-        SET(ins->a, fKeep.take());
-    }
+L_NewClass:
+    fr->pc = pc;
+    if (!makeClass(vm, code, fn, R, ins))
+        FAIL();
     NEXT();
-}
 L_DefMethod:
 L_DefGetter:
-L_DefSetter: {
-    JSObject* target = asObject(R[ins->a]);
-    Key key = atoms[ins->b];
-    JSValue fnv = R[ins->c];
-    if (target->h.cls == std::uint8_t(ObjClass::Arguments)) {  // (its `callee`, made by the merging inliner: no method of it)
-        retain(fnv);
-        target->putOwn(vm, key, fnv, attr::kWritable | attr::kConfigurable);
-        NEXT();
-    }
-    auto* method = static_cast<JSFunction*>(asObject(fnv));
-    Rare& rr = method->leafRareOf(vm);
-    release(rr.home);
-    rr.home = R[ins->a];
-    retain(rr.home);
-    if (ins->opcode() == Op::DefMethod) {
-        retain(fnv);
-        target->putOwn(vm, key, fnv, attr::kWritable | attr::kConfigurable);
-    } else {
-        initAccessor(vm, target, key, fnv, ins->opcode() == Op::DefGetter, attr::kConfigurable);
-    }
+L_DefSetter:
+    defineMember(vm, asObject(R[ins->a]), atoms[ins->b], R[ins->c], ins->opcode());
     NEXT();
-}
 L_DefMethodElem:
 L_DefGetterElem:
 L_DefSetterElem: {
@@ -5956,22 +6036,20 @@ int jitGetSuperProp(VM& vm, std::uint32_t index)
     return 1;
 }
 
-/// After a read of `key` on `o` found a data property where a cache may say so: remember it in the megamorphic table.
-void megaLearnRead(VM& vm, JSObject* o, Key key) noexcept
+/// What the megamorphic table would say of `key` on `o`, when it can say it: without the cells that tell how long that holds
+/// where only the answer now is asked for (`!lasting`).
+static bool megaFindRead(VM& vm, JSObject* o, Key key, bool lasting, MegaEntry* out) noexcept
 {
     if (!vm.megaRead || key == vm.atoms.length || o->cls() == ObjClass::Arguments)
-        return;
+        return false;
     // (A name that is an index, or a typed array's, is answered by elements on objects of the same shape.)
     double numeric;
     if (key->kind == detail::CellKind::String && canonicalNumericIndex(key, &numeric))
-        return;
-    if (const MegaEntry& was = vm.megaRead[VM::megaSlot(o->h.shape, key)];
-        was.shape == o->h.shape && was.key == key && (!was.validity || was.validity->valid) && (!was.absent || was.absent->valid))
-        return;  // there already
+        return false;
     // A dictionary only once a site's cache took it (the table does not count its reads: a dictionary marked cached gives
     // up its shape for a new one on every delete).
     if (o->isDictionary(vm) && !(o->shapeOf(vm)->flags & Shape::kCachedDict))
-        return;
+        return false;
     std::uint8_t attrs = 0;
     std::int32_t index = cachedOwnIndex(vm, o, key, &attrs);
     JSObject* holder = nullptr;
@@ -5981,14 +6059,14 @@ void megaLearnRead(VM& vm, JSObject* o, Key key) noexcept
         // A dictionary receiver (one a site's cache took) that lacks the key: while it gains none, the prototypes answer.
         const bool dict = o->isDictionary(vm);
         if (!cacheable(vm, o) && !dict)
-            return;
+            return false;
         for (JSObject* p = o->proto(vm); p; p = p->proto(vm)) {
             // A prototype that is a dictionary (one with very many methods) keeps a key's slot while the chain's
             // validity holds: its changes invalidate it.
             const bool dictProto = p->isDictionary(vm) && !proxyOf(p) &&
                                    !(p->cls() == ObjClass::Function && (static_cast<JSFunction*>(p)->flags & JSFunction::kLazyProps));
             if (!cacheable(vm, p) && !dictProto)
-                return;
+                return false;
             if (dictProto) {
                 const Dictionary& d = *p->rare()->dict;
                 index = d.find(key);
@@ -6006,27 +6084,27 @@ void megaLearnRead(VM& vm, JSObject* o, Key key) noexcept
             // Nowhere: undefined, as long as the prototypes stay as they are.
             for (JSObject* p = o; p; p = p->proto(vm))
                 if (answersFor(vm, p, key))
-                    return;
+                    return false;
             // (An object without a prototype: its shape alone says so. The compiled code asks for a holder, which it does not
             // read, and a cell.)
             if (!(holder = o->proto(vm)) && !(holder = vm.protos.object))
-                return;
+                return false;
             index = std::int32_t(VM::kMegaAbsent);
             attrs = 0;
         }
         try {
             JSObject* const first = o->proto(vm);
-            cell = first ? vm.validityOf(first) : vm.noProtoCell();
+            cell = !lasting ? nullptr : first ? vm.validityOf(first) : vm.noProtoCell();
         } catch (...) {
-            return;
+            return false;
         }
-        if (!cell->valid)
-            return;
-        if (dict) {
+        if (cell && !cell->valid)
+            return false;
+        if (dict && lasting) {
             try {
                 absent = vm.absenceOf(o);
             } catch (...) {
-                return;
+                return false;
             }
         }
     }
@@ -6036,28 +6114,94 @@ void megaLearnRead(VM& vm, JSObject* o, Key key) noexcept
         // (An own one may be replaced with no word to the shape; what replaces an inherited one ends the validity of the chain.)
         Key name = nullptr;
         if (!holder || !cacheable(vm, o) || !plainGetter(vm, *holder->slotAt(std::uint32_t(index)), &name, &value))
-            return;
+            return false;
         index = std::int32_t(VM::kMegaValue);
         if (name) {
             index = o->shapeOf(vm)->indexOf(name, &attrs);
             if (index < 0 || (attrs & attr::kAccessor))
-                return;
+                return false;
             holder = nullptr;
         }
     }
-    MegaEntry& e = vm.megaRead[VM::megaSlot(o->h.shape, key)];
-    if (cell)
-        vm.retainValidity(cell);
-    if (absent)
-        vm.retainValidity(absent);
+    *out = MegaEntry{o->h.shape, std::uint32_t(index), key, holder, cell, absent, value, getter, 0};
+    return true;
+}
+
+static void megaKeepRead(VM& vm, const MegaEntry& now) noexcept
+{
+    MegaEntry& e = vm.megaRead[VM::megaSlot(now.shape, now.key)];
+    if (now.validity)
+        vm.retainValidity(now.validity);
+    if (now.absent)
+        vm.retainValidity(now.absent);
     if (e.validity)
         vm.releaseValidity(e.validity);
     if (e.absent)
         vm.releaseValidity(e.absent);
-    detail::incRef(key);
+    detail::incRef(now.key);
     if (e.key)
         detail::decRef(e.key);
-    e = MegaEntry{o->h.shape, std::uint32_t(index), key, holder, cell, absent, value, getter, 0};
+    e = now;
+}
+
+/// After a read of `key` on `o` found a data property where a cache may say so: remember it in the megamorphic table.
+void megaLearnRead(VM& vm, JSObject* o, Key key) noexcept
+{
+    if (!vm.megaRead)
+        return;
+    MegaEntry& e = vm.megaRead[VM::megaSlot(o->h.shape, key)];
+    if (e.shape == o->h.shape && e.key == key && (!e.validity || e.validity->valid) && (!e.absent || e.absent->valid))
+        return;  // there already
+    MegaEntry now;
+    if (!megaFindRead(vm, o, key, true, &now))
+        return;
+    megaKeepRead(vm, now);
+}
+
+static std::uint64_t megaReadOf(const JSObject* o, Key key) noexcept
+{
+    return std::uint64_t(o->h.shape) << 32 | std::uint32_t(reinterpret_cast<std::uintptr_t>(key));
+}
+
+/// Whether the read the table did not know missed there before, with no other in its place since. A shape that is read once
+/// (of a class made for one object) is not worth an entry.
+static bool megaMissedAgain(VM& vm, const JSObject* o, Key key) noexcept
+{
+    const std::uint64_t now = megaReadOf(o, key);
+    return std::exchange(vm.megaRead[VM::megaSlot(o->h.shape, key)].missed, now) == now;
+}
+
+/// `megaLearnRead` once the read has come twice; not again when the table cannot hold it (a getter that does more than read a
+/// field), until another read has missed there.
+static void megaLearnAgain(VM& vm, JSObject* o, Key key) noexcept
+{
+    if (!vm.megaRead)
+        return;
+    MegaEntry& e = vm.megaRead[VM::megaSlot(o->h.shape, key)];
+    if (e.missed == ~megaReadOf(o, key) || !megaMissedAgain(vm, o, key))
+        return;
+    megaLearnRead(vm, o, key);
+    if (e.shape != o->h.shape || e.key != key)
+        e.missed = ~megaReadOf(o, key);
+}
+
+bool megaReadPlain(VM& vm, JSObject* o, Key key, JSValue* out) noexcept
+{
+    if (megaGet(vm, o, key, out))
+        return true;
+    if (!vm.megaRead)
+        return false;
+    if (megaMissedAgain(vm, o, key)) {
+        megaLearnRead(vm, o, key);
+        return megaGet(vm, o, key, out);
+    }
+    MegaEntry e;
+    if (!megaFindRead(vm, o, key, false, &e))
+        return false;
+    if (!e.holder && !e.getter)  // its own: no cell to make
+        megaKeepRead(vm, e);
+    *out = e.index >= VM::kMegaValue ? e.value : *(e.holder ? e.holder : o)->slotAt(e.index);
+    return true;
 }
 
 bool plainGetter(VM& vm, JSValue pair, Key* name, JSValue* value) noexcept
@@ -6169,8 +6313,9 @@ static void megaKeepPut(VM& vm, MegaStore& e, const MegaStore& now)
     e = now;
 }
 
-/// The entry of `megaStores` for a store of `key` to objects of `o`'s shape, when such a store is a plain one.
-static bool megaLearnPut(VM& vm, JSObject* o, Key key, MegaStore& e)
+/// The entry of `megaStores` for a store of `key` to objects of `o`'s shape, when such a store is a plain one: without the cell
+/// that tells how long that holds where the entry serves this store only (`!lasting`).
+static bool megaFindPut(VM& vm, JSObject* o, Key key, bool lasting, MegaStore* out)
 {
     double numeric;
     // (An index names an element on an array of the same shape.)
@@ -6189,16 +6334,16 @@ static bool megaLearnPut(VM& vm, JSObject* o, Key key, MegaStore& e)
         if (!s || s->count >= kMaxFastProperties || !plainAdd(vm, o, key))
             return false;
         JSObject* const first = o->proto(vm);
-        cell = first ? vm.validityOf(first) : nullptr;
+        cell = first && lasting ? vm.validityOf(first) : nullptr;
         if (cell && !cell->valid)
             return false;
         Shape* const after = s->after(vm, key, attr::kDefault);
         if (!after)
             return false;
         next = after->id;
-        o->wantsRoom(s);
+        o->wantsRoom(vm, s);
     }
-    megaKeepPut(vm, e, MegaStore{o->h.shape, next ? o->shapeOf(vm)->count : std::uint32_t(index), key, next, 0, cell});
+    *out = MegaStore{o->h.shape, next ? o->shapeOf(vm)->count : std::uint32_t(index), key, next, 0, cell};
     return true;
 }
 
@@ -6233,9 +6378,16 @@ bool megaPut(VM& vm, JSObject* o, Key key, JSValue v) noexcept
     try {
         if (!vm.storeTable())
             return false;
-        MegaStore& e = vm.megaStores[VM::megaSlot(o->h.shape, key)];
-        if ((e.shape != o->h.shape || e.key != key || (e.validity && !e.validity->valid)) && !megaLearnPut(vm, o, key, e))
-            return false;
+        MegaStore& known = vm.megaStores[VM::megaSlot(o->h.shape, key)];
+        MegaStore e = known;
+        if (e.shape != o->h.shape || e.key != key || (e.validity && !e.validity->valid)) {
+            // (Learned when it comes again: `megaMissedAgain`.)
+            const bool again = std::exchange(known.missed, o->h.shape) == o->h.shape;
+            if (!megaFindPut(vm, o, key, again, &e))
+                return false;
+            if (again)
+                megaKeepPut(vm, known, e);
+        }
         if (!e.next) {
             if (o->isProto())
                 return false;  // (a store there may be watched)
@@ -6301,7 +6453,7 @@ JSValue getPropertyMega(VM& vm, JSValue base, Key key)
     const Handle keep = Handle::retained(base);
     v = getProperty(vm, base, key);
     if (!v.isException())
-        megaLearnRead(vm, asObject(base), key);
+        megaLearnAgain(vm, asObject(base), key);
     return v;
 }
 
@@ -6390,7 +6542,7 @@ int jitGetProp(VM& vm, std::uint32_t index)
                 setReg(vm, R[ins->a], got);
                 if (full) {
                     ic.flags |= InlineCache::kMegaSite;
-                    megaLearnRead(vm, o, key);
+                    megaLearnAgain(vm, o, key);
                 }
                 return 1;
             }
@@ -6405,7 +6557,7 @@ int jitGetProp(VM& vm, std::uint32_t index)
             return 0;
         setReg(vm, R[ins->a], v);
         if (ic.flags & InlineCache::kMegaSite)
-            megaLearnRead(vm, o, key);
+            megaLearnAgain(vm, o, key);
         return 1;
     } else if (isString(base) && key == vm.atoms.length) {
         setReg(vm, R[ins->a], JSValue::int32(std::int32_t(asString(base)->length)));
@@ -8082,6 +8234,19 @@ int jitPutElem(VM& vm, std::uint32_t index)
     release(JSValue::cell(key));
     if (!ok && !vm.exception.isUndefined())
         return 0;
+    return 1;
+}
+
+int jitNewClass(VM& vm, std::uint32_t index)
+{
+    const JitCtx c = jitCtx(vm, index, false);
+    return makeClass(vm, c.code, c.fr->fn, c.R, c.ins);
+}
+
+int jitDefMember(VM& vm, std::uint32_t index)
+{
+    const JitCtx c = jitCtx(vm, index, false);
+    defineMember(vm, asObject(c.R[c.ins->a]), c.atoms[c.ins->b], c.R[c.ins->c], c.ins->opcode());
     return 1;
 }
 

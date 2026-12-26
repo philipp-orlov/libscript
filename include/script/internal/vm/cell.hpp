@@ -90,9 +90,11 @@ inline constexpr std::uint32_t kImmortalCount = 0x40000000u;
 struct CellHeader
 {
     std::uint32_t shape;  ///<  0  ShapeId for objects, 0 otherwise. Native code compares this with an immediate.
-    std::uint8_t cls;     ///<  4  ObjClass for objects; a subtype for others
+    std::uint8_t aux;     ///<  4  objects: the number of inline slots
     std::uint8_t flags;   ///<  5  `cellflags`
-    std::uint8_t aux;     ///<  6  objects: the number of inline slots
+    /// 6  ObjClass for objects, `Plain` for others. A string, a symbol or a BigInt has the high bytes of its table of
+    /// virtual functions here, which are zero: a cell with any class but `Plain` is an object of it, with no look at `kind`.
+    std::uint8_t cls;
     std::uint8_t kind;    ///<  7  0x80 | Kind. Never zero.
     std::uint32_t rc;     ///<  8  how many holders there are that the collector does not see (`script::Value`)
     std::uint8_t gc;      ///< 12  `kHeldGc`, or 0

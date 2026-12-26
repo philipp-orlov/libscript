@@ -223,6 +223,7 @@ enum : std::uint16_t {
     X(LdTyLen, I32, nf::Load)                                     \
     X(LdTyData, Ptr, nf::Load)                                    \
     X(LdTyped, None, nf::Load)                                    \
+    X(CkMem, None, nf::Load | nf::Guard)                          \
     X(LdLenAny, I32, nf::Load | nf::Guard)                        \
     X(LdElemAny, Tag, nf::Load | nf::Guard)                       \
     X(IsFn, I32, nf::Load)                                        \
@@ -237,6 +238,7 @@ enum : std::uint16_t {
     X(LdPoly, Tag, nf::Load | nf::Guard | nf::CCall)              \
     X(InstOf, I32, nf::Load)                                      \
     X(StSlot, None, nf::Effect | nf::Cold)                        \
+    X(StPoly, None, nf::Effect | nf::Cold | nf::Guard)            \
     X(StOut, None, nf::Effect | nf::Cold)                         \
     X(StAdd, None, nf::Effect | nf::Cold)                         \
     X(StBox, None, nf::Effect | nf::Cold)                         \

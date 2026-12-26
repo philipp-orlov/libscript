@@ -153,6 +153,7 @@ struct GraphLower
         case Op::NewObject: case Op::NewArray: case Op::Closure: case Op::New: case Op::LoadCallee: case Op::NewThis: case Op::NewRegExp:
             return op == Op::New && k != 0 ? ty::Any : ty::Obj;
         case Op::NewBox: case Op::CopyBox: case Op::FnBox: return ty::Box;
+        case Op::IterInit: case Op::IterNext: return k == 1 && alongArray(i) ? ty::Int : ty::Any;
         case Op::GetElem: {
             const std::uint16_t ep = i < code.elemProf.size() ? code.elemProf[i] : 0;
             if (noted(i, note::NotNum | note::Miss))
@@ -873,8 +874,22 @@ struct GraphLower
         if (B.ssaPutFast(i_)) {
             const InlineCache& ic = code.caches[code.code[i_ + 1].a];
             const Shape* s = B.liveShape(ic.shape);
-            if (ic.pad || !s)
+            if (!s)
                 return false;
+            if (ic.pad) {
+                std::vector<Baseline::ReadEntry> es{{ic.shape, ic.index, nullptr, nullptr, false}};
+                const PolyCache& pc = code.poly[ic.pad - 1];
+                for (std::uint8_t k = 0; k < pc.n; ++k)
+                    es.push_back({pc.e[k].shape, pc.e[k].index, nullptr, nullptr, false});
+                for (const Baseline::ReadEntry& e : es)
+                    if (!B.liveShape(e.shape))
+                        return false;
+                const Id v = make(NOp::StPoly, 0, o, asTag(reg(in.c)), ckType(o, ty::Cell));
+                at(v).aux = std::uint32_t(polys.size());
+                at(v).state = here();
+                polys.push_back(std::move(es));
+                return true;
+            }
             const Id tok = ckShape(o, ic.shape);
             const Id x = asTag(reg(in.c));
             const Id out = ic.index >= s->aux ? make(NOp::LdOut, 0, o, tok) : kNo;
@@ -903,6 +918,63 @@ struct GraphLower
             return true;
         }
         return false;
+    }
+
+    /// Whether what the iterator instruction `i` walks has been a plain array each time.
+    bool alongArray(std::uint32_t i) const
+    {
+        return !(i < code.prof.size() && (code.prof[i] & opt::kProfFailed)) &&
+               !noted(i, graph::note::Shape | graph::note::NotInt | graph::note::NotNum | graph::note::Miss | graph::note::Other);
+    }
+    /// `for...of` and patterns along an array: the array and the index of the next element, in two registers.
+    bool iterate(Op op)
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        if (op == Op::IterClose) {
+            // Along an array there is nothing to close.
+            if (!within(typeReg(in.a + 1u), ty::Int))
+                return false;
+            def(reg(in.a + 1u));
+            return true;
+        }
+        if (!alongArray(i_))
+            return false;
+        const Id o = asTag(reg(in.b));
+        if (op == Op::IterNext) {
+            const Id at0 = asI32(reg(in.b + 1u), false);
+            const Id v = make(NOp::LdElemAny, ty::Any & ~(ty::Uninit | ty::Box | (in.c ? ty::Hole : 0)), o, at0, ckObj(o));
+            at(v).aux = elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray;
+            at(v).cond = in.c ? 2 : 1;  // (past the end: undefined, or the mark of the end)
+            // Past the end the index stays, which only a pattern asks for again.
+            const Id one = in.c ? cmp(NOp::CmpI, GT, make(NOp::LdLenAny, ty::Int, o, ckObj(o)), at0) : kint(1);
+            def(v, 0);
+            def(make(NOp::AddI, ty::Int, at0, one), 1);
+            return true;
+        }
+        // A plain array of the shape arrays start with, while arrays iterate as made.
+        VM& vm = B.vm_;
+        if (!vm.arrayRootShape)
+            vm.arrayRootShape = vm.rootShapeFor(vm.protos.array, 0)->id;
+        JSObject* const family = vm.protos.iteratorFamilies[bi::kArrayIterator];
+        const JSValue* iter = vm.protos.array->findOwn(vm, vm.atoms.symIterator);
+        const JSValue* next = family->findOwn(vm, vm.atoms.next);
+        ValidityCell* const ofArray = vm.validityOf(vm.protos.array);
+        ValidityCell* const ofNext = vm.validityOf(family);
+        if (!iter || !next || *iter != vm.origArrayValues || *next != vm.origIteratorNext || !ofArray->valid || !ofNext->valid)
+            return false;
+        make(NOp::LdLenAny, ty::Int, o, ckShape(o, vm.arrayRootShape));  // (an array of some class: its length is not wanted)
+        const auto still = [&](ValidityCell* cell, const JSValue* slot, JSValue value) {
+            const Id v = make(NOp::CkMem, 0, ckValid(cell));
+            at(v).imm = reinterpret_cast<std::uint64_t>(slot);
+            at(v).aux = std::uint32_t(G.callees.size());
+            G.callees.push_back(CCallee{value.bits, {}});
+        };
+        still(ofArray, iter, vm.origArrayValues);
+        still(ofNext, next, vm.origIteratorNext);
+        def(o, 0);
+        def(kint(0), 1);
+        return true;
     }
 
     // ---- elements ----
@@ -1747,6 +1819,10 @@ struct GraphLower
         case Op::JTrue: case Op::JFalse: branch(asBool(reg(in.a)), op == Op::JTrue); return;
         case Op::JNullish: case Op::JNotNullish: branch(make(NOp::Nullish, ty::Bool, asTag(reg(in.a))), op == Op::JNullish); return;
         case Op::JUndefined: case Op::JNotUndefined: branch(cmpBits(EQ, asTag(reg(in.a)), kUndefined), op == Op::JUndefined); return;
+        case Op::IterInit: case Op::IterNext: case Op::IterClose:
+            if (!iterate(op))
+                generic();
+            return;
         case Op::JHole: branch(cmpBits(EQ, asTag(reg(in.a)), kHole), true); return;
         case Op::JNotCallee: branch(cmp(NOp::CmpT, EQ, asTag(reg(in.a)), make(NOp::LdFn, ty::Obj)), false); return;
         case Op::JNotCode: codeTest(); return;

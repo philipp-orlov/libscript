@@ -188,6 +188,7 @@ struct GraphEmit
         case NOp::IsTest: w.early = bit(8) | bit(2) | bit(0); w.outEarly = true; break;
         case NOp::NewObj: w.early = bit(8) | bit(3) | bit(2) | bit(1); w.out = 8; w.regIn = 0; break;
         case NOp::PutElem: w.early = bit(1) | bit(2) | bit(3); break;
+        case NOp::StPoly: w.early = bit(1); break;
         case NOp::LdElemAny: case NOp::LdPoly: case NOp::LdChar: case NOp::MinF: case NOp::MaxF: case NOp::RoundF: case NOp::Truth: case NOp::IsFn:
         case NOp::LdLenAny: w.outEarly = true; break;
         case NOp::Ret: w.regIn = 0; break;
@@ -276,6 +277,16 @@ struct GraphEmit
 
     // ---- instructions ----
     void rrr(std::uint32_t op, int d, int n, int m) { a.raw(op | unsigned(m) << 16 | unsigned(n) << 5 | unsigned(d)); }
+    /// `d = n + k`, `k` not negative. Clobbers x16 when `k` is large.
+    void addXI(int d, int n, std::int32_t k)
+    {
+        if (k < 4096) {
+            a.raw(0x91000000u | unsigned(k) << 10 | unsigned(n) << 5 | unsigned(d));
+        } else {
+            a.rawImm(kT2, std::uint64_t(k));
+            rrr(0x8B000000u, d, n, kT2);
+        }
+    }
     void movX(int d, int n)
     {
         if (d != n)
@@ -1154,6 +1165,12 @@ struct GraphEmit
             cmpXI(kT2, n.imm);
             cond(NE, out(v));
             return;
+        case NOp::CkMem:
+            a.rawImm(kT2, n.imm);
+            ld(At::LdrX, kT2, kT2, 0);
+            cmpXI(kT2, G.callees[n.aux].fn);
+            cond(NE, out(v));
+            return;
         case NOp::IsTest: {
             Label no, end;
             const int x = gpr(n.in[0], kT0), d = outG(v);
@@ -1346,6 +1363,34 @@ struct GraphEmit
             }
             countedStore(o, base, outside ? std::int32_t(8 * (index - n.aux)) : kObjInline + std::int32_t(8 * index), x, (t & ty::Cell) != 0 && !plain(n.in[1]),
                          (n.flag & kFNum) != 0);
+            return;
+        }
+        case NOp::StPoly: {
+            // The slot's address by the shape, in x1; one store.
+            const int o = gpr(n.in[0], kT0);
+            const std::vector<Baseline::ReadEntry>& es = polys[n.aux];
+            Label found;
+            ld(At::LdrW, kT1, o, 0);
+            for (std::size_t k = 0; k < es.size(); ++k) {
+                const std::uint32_t aux = B.liveShape(es[k].shape)->aux, index = es[k].index;
+                Label next;
+                a.rawImm(kT2, es[k].shape);
+                cmpW(kT1, kT2);
+                cond(NE, k + 1 == es.size() ? out(v) : next);
+                if (index < aux) {
+                    addXI(1, o, kObjInline + std::int32_t(8 * index));
+                } else {
+                    ld(At::LdrX, 1, o, kObjSlots);
+                    if (index > aux)
+                        addXI(1, 1, std::int32_t(8 * (index - aux)));
+                }
+                if (k + 1 < es.size())
+                    a.rawBranch(found);
+                a.bind(next);
+            }
+            a.bind(found);
+            const int x = value(n.in[1], kT2);
+            countedStore(o, 1, 0, x, (nd(n.in[1]).type & ty::Cell) != 0 && !plain(n.in[1]), false);
             return;
         }
         case NOp::StAdd: {
@@ -1957,6 +2002,7 @@ struct GraphEmit
         Label& bad = out(v);
         Label& none = labels.emplace_back();
         Label& end = labels.emplace_back();
+        Label& past = n.cond ? labels.emplace_back() : none;  // (`cond`: an iterator's step, which has an end)
         ld(At::LdrB, kT3, o, kHdrCls);
         const std::uint32_t kinds = n.aux;
         const bool doubles = kinds & elemprof::kNumArray, others = kinds & (elemprof::kArray | elemprof::kIntArray);
@@ -1975,7 +2021,7 @@ struct GraphEmit
             cond(NE, doubles ? dbl : bad);
             ld(At::LdrW, kT3, o, kArrayLength);
             cmpW(i, kT3);
-            cond(HS, none);
+            cond(HS, past);
             ld(At::LdrX, kT2, o, kArrayElems);
             a.rawMemAt(At::LdrX, d, kT2, i);
             a.raw(0xF1000000u | unsigned(kHole) << 10 | unsigned(d) << 5 | kZ);
@@ -1989,7 +2035,7 @@ struct GraphEmit
             cond(NE, bad);
             ld(At::LdrW, kT3, o, kArrayLength);
             cmpW(i, kT3);
-            cond(HS, none);
+            cond(HS, past);
             ld(At::LdrX, kT2, o, kArrayElems);
             a.rawMemAt(At::LdrX, d, kT2, i);
             a.rawImm(kT3, JSArray::kNumHole);
@@ -1999,6 +2045,12 @@ struct GraphEmit
         }
         a.bind(end);
         const std::uint32_t bc = n.bc;
+        if (n.cond)
+            later.push_back([this, d, mark = n.cond == 2 ? kUndefined : kHole, &past, &end] {
+                a.bind(past);
+                a.rawImm(d, mark);
+                a.rawBranch(end);
+            });
         later.push_back([this, o, i, d, bc, &none, &end, &bad] {
             a.bind(none);
             // (A negative index names a property.)

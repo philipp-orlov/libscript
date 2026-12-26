@@ -328,7 +328,7 @@ const GraphStubs& graphStubs()
         A64 a;
         using At = A64::At;
         constexpr int kObj = 14, kKey = 15, kVal = 16, kOut = 17, kVm = 21, kStack = 28;
-        constexpr int NE = 1, HS = 2;
+        constexpr int EQ = 0, NE = 1, HS = 2;
         const auto rrr = [&a](std::uint32_t op, int d, int n, int m) { a.raw(op | unsigned(m) << 16 | unsigned(n) << 5 | unsigned(d)); };
         const auto cmpW = [&](int n, int m) { rrr(0x6B000000u, 31, n, m); };
         const auto enter = [&a] {
@@ -354,7 +354,7 @@ const GraphStubs& graphStubs()
             a.raw(0x8B000000u | 12u << 16 | unsigned(log2) << 10 | unsigned(t) << 5 | 12);  // add x12, t, x12, lsl #log2
         };
         {
-            Label miss, write, chain, out, done;
+            Label miss, write, chain, out, first, done;
             enter();
             a.rawMem(At::LdrW, 1, kObj, 0);
             entry(1, kOut, std::int32_t(offsetof(VM, megaStores)), 5, miss);
@@ -388,11 +388,33 @@ const GraphStubs& graphStubs()
             leave();
             a.bind(out);
             a.rawMem(At::LdrX, 12, kObj, kObjSlots);
-            a.rawZero(false, true, 12, miss);
+            a.rawZero(false, true, 12, first);
             a.rawMem(At::LdrW, 13, 12, -8);  // (`SlotsHeader::capacity`)
             cmpW(1, 13);
             a.rawCond(HS, miss);
             a.rawMemAt(At::StrX, kVal, 12, 1);
+            a.rawBranch(done);
+            // The first property outside the object: a buffer for four, as `JSObject::growSlots` makes it.
+            a.bind(first);
+            a.rawZero(true, false, 1, miss);
+            constexpr std::size_t kFirst = sizeof(SlotsHeader) + 4 * sizeof(JSValue);
+            a.rawMem(At::LdrX, 13, kVm, std::int32_t(offsetof(VM, siteHeap)));
+            a.rawAdd(13, 13, TraceHeap::roomAt(TraceHeap::Space::Buffers, kFirst));
+            a.rawMem(At::LdrX, 12, 13, std::int32_t(offsetof(TraceHeap::Room, bump)));
+            a.rawMem(At::LdrX, 1, 13, std::int32_t(offsetof(TraceHeap::Room, end)));
+            rrr(0xEB000000u, 31, 12, 1);
+            a.rawCond(EQ, miss);
+            a.rawAdd(1, 12, std::int64_t(kFirst));
+            a.rawMem(At::StrX, 1, 13, std::int32_t(offsetof(TraceHeap::Room, bump)));
+            a.rawMem(At::StrX, 31, 12, std::int32_t(offsetof(SlotsHeader, rare)));
+            a.rawImm(13, 4);
+            a.rawMem(At::StrX, 13, 12, std::int32_t(offsetof(SlotsHeader, capacity)));  // (and `pad`)
+            a.rawAdd(12, 12, std::int64_t(sizeof(SlotsHeader)));
+            a.rawImm(13, kUndefined);
+            a.rawMem(At::StrX, kVal, 12, 0);
+            for (int k = 1; k < 4; ++k)
+                a.rawMem(At::StrX, 13, 12, 8 * k);
+            a.rawMem(At::StrX, 12, kObj, kObjSlots);
             a.rawBranch(done);
             a.bind(write);
             a.rawMem(At::LdrB, 1, kObj, kHdrAux);
@@ -1288,6 +1310,7 @@ struct GraphEmit
             }
             return;
         }
+        case NOp::StTarget: ld(At::StrX, gpr(n.in[0], kT0), kFr, kFrameNewTarget); return;
         case NOp::BoxI32: a.raw(0x8B204000u | unsigned(gpr(n.in[0], kT0)) << 16 | unsigned(kTag) << 5 | unsigned(outG(v))); break;  // add x, tag, w, uxtw
         case NOp::BoxBool: {
             const int d = outG(v);
@@ -3416,12 +3439,68 @@ struct GraphEmit
             cond(graph::HI, slow);
         }
         const std::uint32_t site = cls == ObjClass::Array || cls == ObjClass::Arguments ? 0 : seen.at(n.bc)->array;
-        B.allocArray(slow, cls, site, sized || !literal ? JSArray::kSmall : std::uint32_t(n.imm));
+        const std::uint32_t shape = literal ? 0 : std::uint32_t(n.imm >> 32);  // (of a class of arrays)
+        const std::uint64_t hole = cls == ObjClass::NumArray ? JSArray::kNumHole : kHole;
+        B.allocArray(slow, cls, site, sized || !literal ? JSArray::kSmall : std::uint32_t(n.imm), shape);
         if (sized) {
-            a.rawImm(kT3, cls == ObjClass::NumArray ? JSArray::kNumHole : kHole);
+            a.rawImm(kT3, hole);
             for (std::uint32_t k = 0; k < JSArray::kSmall; ++k)
                 ld(At::StrX, kT3, 8, std::int32_t(offsetof(JSArray, small) + 8 * k));
             ld(At::StrW, gpr(n.in[0], kT0), 8, kArrayLength);
+        }
+        Label& long_ = labels.emplace_back();
+        if (sized) {
+            Label& made = labels.emplace_back();
+            a.bind(made);
+            later.push_back([this, x = n.in[0], place = place_, cls, site, hole, shape = shape ? shape : seen.arrayShape, &slow, &long_, &made] {
+                // More elements than that, still in the cell: its size is found here.
+                static_assert(JSArray::bytesFor(JSArray::kMostSmall) == 512 && sizeof(JSArray) % 16 == 0, "a size class for each two elements");
+                a.bind(slow);
+                const std::uint32_t was = place_;
+                place_ = place;
+                const int w = gpr(x, kT0);
+                Label more;
+                cmpWI(w, int(JSArray::kSmall));
+                cond(graph::LS, long_);
+                cmpWI(w, int(JSArray::kMostSmall));
+                cond(graph::HI, long_);
+                TraceHeap& heap = *B.vm_.ctx.traced;
+                char* const rooms = reinterpret_cast<char*>(heap.room(TraceHeap::Space::Cells, 1));
+                const std::ptrdiff_t apart = reinterpret_cast<char*>(heap.room(TraceHeap::Space::Cells, 17)) - rooms;
+                a.rawAdd(2, w, std::int64_t(JSArray::bytesFor(0) / 8 + 1));
+                a.raw(0x53017C42u);  // lsr w2, w2, #1: the size, in 16 bytes
+                a.rawImm(3, reinterpret_cast<std::uint64_t>(rooms - apart));
+                a.raw(0x8B020063u | std::uint32_t(__builtin_ctzll(std::uint64_t(apart))) << 10);  // add x3, x3, x2, lsl
+                ld(At::LdrX, 8, 3, std::int32_t(offsetof(TraceHeap::Room, bump)));
+                ld(At::LdrX, kT3, 3, std::int32_t(offsetof(TraceHeap::Room, end)));
+                cmpX(8, kT3);
+                cond(graph::EQ, long_);
+                a.raw(0x8B021101u);  // add x1, x8, x2, lsl #4
+                ld(At::StrX, 1, 3, std::int32_t(offsetof(TraceHeap::Room, bump)));
+                CellHeader h{};
+                h.shape = shape;
+                h.cls = std::uint8_t(cls);
+                h.kind = std::uint8_t(0x80 | std::uint8_t(Kind::Object));
+                std::uint64_t word;
+                std::memcpy(&word, &h, sizeof word);
+                a.rawImm(kT3, word);
+                ld(At::StrX, kT3, 8, 0);
+                ld(At::StrX, kZ, 8, 8);
+                ld(At::StrX, kZ, 8, kObjSlots);
+                a.rawAdd(3, 8, std::int64_t(offsetof(JSArray, small)));
+                ld(At::StrX, 3, 8, kArrayElems);
+                ld(At::StrW, w, 8, kArrayLength);
+                ld(At::StrW, w, 8, kArrayCapacity);
+                a.rawImm(kT3, std::uint64_t(site) << 32);
+                ld(At::StrX, kT3, 8, kArrayPacked);
+                a.rawImm(kT3, hole);
+                a.bind(more);
+                a.raw(0xA8810000u | std::uint32_t(kT3) << 10 | 3u << 5 | std::uint32_t(kT3));  // stp, 16 bytes on
+                cmpX(3, 1);
+                cond(graph::LO, more);
+                place_ = was;
+                a.rawBranch(made);
+            });
         }
         const int d = outG(v);
         movX(d, 8);
@@ -3431,7 +3510,7 @@ struct GraphEmit
             return;
         }
         Label& done = labels.emplace_back();
-        coldWays(v, slow, [this, x = n.in[0], bc = n.bc](Label&) {
+        coldWays(v, sized ? long_ : slow, [this, x = n.in[0], bc = n.bc, shape](Label&) {
             if (x != kNo)
                 a.raw(0x2A0003E0u | unsigned(gpr(x, kT0)) << 16 | 1u);  // mov w1, w
             else
@@ -3445,14 +3524,18 @@ struct GraphEmit
             movX(0, kVm);
             a.rawImm(2, reinterpret_cast<std::uint64_t>(B.code_));
             a.rawImm(3, bc);
+            a.rawImm(4, shape);
             cCall(reinterpret_cast<std::uint64_t>(&graphNewArray));
             movX(kT3, 8);
         }, done, d);
         a.bind(done);
     }
-    static JSArray* graphNewArray(VM* vm, std::uint32_t n, CodeBlock* code, std::uint32_t index) noexcept
+    static JSArray* graphNewArray(VM* vm, std::uint32_t n, CodeBlock* code, std::uint32_t index, std::uint32_t shape) noexcept
     {
-        return n == ~0u ? nullptr : scriptVmSsaNewArray(vm, n, code, index);
+        JSArray* const made = n == ~0u ? nullptr : scriptVmSsaNewArray(vm, n, code, index);
+        if (made && shape)
+            made->h.shape = shape;
+        return made;
     }
     void newClos(Id v)
     {
@@ -3720,7 +3803,8 @@ struct GraphEmit
         cAnswer(r, room);
         a.rawZero(true, true, kT3, again);
         for (int k = 0; k < inputs; ++k)
-            (void)gpr(n.in[k], k == 0 ? kT0 : k == 1 ? kT1 : 1);  // (what was in no register of its own, as `putElem` has it)
+            if (nd(n.in[k]).rep != graph::Rep::F64)
+                (void)gpr(n.in[k], k == 0 ? kT0 : k == 1 ? kT1 : 1);  // (what was in no register of its own, as `putElem` has it)
         a.rawBranch(cold);
     }
     void putElem(Id v)
@@ -3730,7 +3814,10 @@ struct GraphEmit
         const ObjClass cls = ObjClass(n.cond);
         Label& again = labels.emplace_back();
         a.bind(again);
-        const int o = gpr(n.in[0], kT0), i = gpr(n.in[1], kT1), x = gpr(n.in[2], 1);
+        const int o = gpr(n.in[0], kT0), i = gpr(n.in[1], kT1);
+        const bool flt = nd(n.in[2]).rep == Rep::F64;
+        const int x = flt ? kNowhere : gpr(n.in[2], 1);
+        const int d = flt && !(n.flag & kFDirty) ? fpr(n.in[2]) : kVT;  // the double
         const std::uint16_t type = nd(n.in[2]).type;
         const bool values = cls == ObjClass::Array, dbl = cls == ObjClass::NumArray;
         const bool num = type && !(type & ~ty::Num), cell = (type & ty::Cell) && !plain(n.in[2]);
@@ -3786,6 +3873,21 @@ struct GraphEmit
             (void)f;
             rrr(0x6A000000u, kZ, kT3, kT2);
             cond(NE, bad);
+        } else if (flt) {
+            if (n.flag & kFDirty) {
+                Label& nan = labels.emplace_back();
+                Label& back = labels.emplace_back();
+                movD(kVT, fpr(n.in[2]));
+                fcmp(kVT, kVT);
+                cond(VS, nan);
+                a.bind(back);
+                later.push_back([this, &nan, &back] {
+                    a.bind(nan);
+                    a.rawImm(kT3, kCanonicalNaN);
+                    fmovDX(kVT, kT3);
+                    a.rawBranch(back);
+                });
+            }
         } else if (dbl) {
             if (!(type & ty::Num)) {
                 a.rawBranch(cold);
@@ -3813,7 +3915,7 @@ struct GraphEmit
         cond(EQ, hole);
         if (!values) {
             if (dbl)
-                ld(At::StrD, kVT, 2, 0);
+                ld(At::StrD, d, 2, 0);
             else
                 ld(At::StrX, x, 2, 0);
         } else {
@@ -3839,7 +3941,8 @@ struct GraphEmit
         a.bind(done);
         const std::uint64_t live = A.across[place_];
         const std::uint32_t place = place_, bc = n.bc;
-        later.push_back([this, v, o, i, x, values, dbl, type, live, place, bc, &again, &bad, &cold, &hole, &append, &done] {
+        const bool stays = !values && !n.aux;
+        later.push_back([this, v, o, i, x, d, stays, values, dbl, type, live, place, bc, &again, &bad, &cold, &hole, &append, &done] {
             Label full;
             a.bind(hole);
             holes(o, bc, bad);
@@ -3847,7 +3950,7 @@ struct GraphEmit
                 packed(o, i, x, type);
             }
             if (dbl)
-                ld(At::StrD, kVT, 2, 0);
+                ld(At::StrD, d, 2, 0);
             else
                 ld(At::StrX, x, 2, 0);
             a.rawBranch(done);
@@ -3862,7 +3965,7 @@ struct GraphEmit
                 packed(o, i, x, type);
             }
             ld(At::LdrX, 2, o, kArrayElems);
-            a.rawMemAt(dbl ? At::StrD : At::StrX, dbl ? kVT : x, 2, i);
+            a.rawMemAt(dbl ? At::StrD : At::StrX, dbl ? d : x, 2, i);
             ld(At::LdrW, kT3, o, kArrayLength);
             a.raw(0x11000400u | unsigned(kT3) << 5 | kT3);
             ld(At::StrW, kT3, o, kArrayLength);
@@ -3875,6 +3978,14 @@ struct GraphEmit
             a.bind(cold);
             cmpWI(i, 0);
             cond(LT, bad);
+            if (stays) {
+                // (Far past the end the array gets another class, which the code after this does not look at.)
+                ld(At::LdrW, kT3, o, kArrayLength);
+                a.raw(0x4B000000u | unsigned(kT3) << 16 | unsigned(i) << 5 | kT3);  // sub
+                a.rawImm(kT2, JSArray::kMaxDenseGap);
+                cmpW(kT3, kT2);
+                cond(graph::HI, bad);
+            }
             holes(o, bc, bad);
             frameOf(v, true);
             place_ = was;
@@ -4626,6 +4737,8 @@ struct GraphEmit
         a.lea(RSI, mem(R13, std::int32_t(sizeof(Frame))));
         a.mov(mem(RSI, kFrameCode), RCX);
         a.mov(mem(RSI, kFrameFn), RAX);
+        if (n.cond)
+            a.mov(mem(RDI, 0), R8);  // (the object made for `new`)
         for (unsigned r = 1 + argc; r <= c.params; ++r)
             a.mov(mem(RDI, std::int32_t(8 * r)), std::int32_t(kUndefined));
         if (c.plainThis && nd(n.in[1]).type != ty::Obj) {
@@ -4657,14 +4770,19 @@ struct GraphEmit
         a.mov(mem(RSI, kFrameR), RDI);
         a.movImm(RAX, (std::uint64_t(argc) << 32) | in.a);
         a.mov(mem(RSI, kFrameRetDst), RAX);
-        a.mov(mem(RSI, kFrameEntry - 1), std::int32_t(0x100));
+        a.mov(mem(RSI, kFrameEntry - 1), std::int32_t(n.cond ? 0x101 : 0x100));
         if (c.newTarget) {
-            a.mov(mem(RSI, kFrameNewTarget), std::int32_t(kUndefined));
+            if (n.cond) {
+                a.movImm(RAX, f.imm);
+                a.mov(mem(RSI, kFrameNewTarget), RAX);
+            } else {
+                a.mov(mem(RSI, kFrameNewTarget), std::int32_t(kUndefined));
+            }
             a.mov(mem(RSI, kFrameGen), std::int32_t(kUndefined));
         }
         a.mov(RAX, R8);
         a.mov(RCX, R9);
-        a.mov(R9, mem(RDX, kTierArgsEntry));
+        a.mov(R9, mem(RDX, n.cond ? kTierCtor : kTierArgsEntry));
         a.mov(RDX, R11);
         a.callReg(R9);
         a.test(RAX, RAX);
@@ -5526,7 +5644,7 @@ void GraphEmit::look(VM& vm, GraphJob& job)
     if (texts)
         B.ssaSmallStrings();
     if (tables)
-        graphStubs();  // (they are code of their own, made at the first use)
+        graphStubs(), vm.siteHeap = vm.ctx.traced;  // (they are code of their own, made at the first use)
     if (joins)
         textStubs(vm);
 }

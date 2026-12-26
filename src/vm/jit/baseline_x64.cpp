@@ -3878,11 +3878,14 @@ private:
     }
     /// An empty array of `Array.prototype`, its elements in place, made as `VM::newArray` does; else `slow`. The array,
     /// owned, in rax; clobbers rcx, rdx, rsi. False when it cannot be done here at all. `cls`: its kind, and `site`:
-    /// the place that makes it (`JSArray::site`). `places`: for how many elements, `kSmall` to `kMostSmall`.
-    bool allocArray(Label& slow, ObjClass cls = ObjClass::Array, std::uint32_t site = 0, std::uint32_t places = JSArray::kSmall)
+    /// the place that makes it (`JSArray::site`). `places`: for how many elements, `kSmall` to `kMostSmall`. `shape`: of a class
+    /// of arrays.
+    bool allocArray(Label& slow, ObjClass cls = ObjClass::Array, std::uint32_t site = 0, std::uint32_t places = JSArray::kSmall, std::uint32_t shape = 0)
     {
         CellHeader h{};
-        if (seen_)
+        if (shape)
+            h.shape = shape;
+        else if (seen_)
             h.shape = cls == ObjClass::Arguments ? seen_->argumentsShape : seen_->arrayShape;
         else
             h.shape = vm_.rootShapeFor(cls == ObjClass::Arguments ? vm_.protos.arguments : vm_.protos.array, 0)->id;
@@ -6451,7 +6454,7 @@ private:
         std::vector<const Box*> selfBoxes;  ///< upvalues that must hold the constructor
         std::vector<std::pair<const Box*, std::uint64_t>> keyBoxes;  ///< upvalues that must hold these private names
     };
-    bool ssaNewPlan(std::uint32_t i, SsaNew* out);
+    bool ssaNewPlan(std::uint32_t i, SsaNew* out, JSFunction* of = nullptr);
     bool ssaNew(std::uint32_t i, const ssa::Bits& liveAfter);
     void ssaNewGuards(std::uint32_t vf, SsaNew& p, Label& bad);
     JSValue ssaNewArrayPlan(std::uint32_t i);

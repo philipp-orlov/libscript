@@ -2525,9 +2525,11 @@ struct GraphEmit
                 return;
             }
             if (loose) {
-                // Two strings of different lengths, or both in the table of names: they differ.
+                // True and false, two strings of different lengths, or both in the table of names: they differ.
                 Label call;
                 rrr(0xAA000000u, kT3, x, y);
+                cmpXI(kT3, kTrue);
+                cond(EQ, no);
                 tstX(kT3, kNotCell);
                 cond(NE, call);
                 ld(At::LdrB, kT3, x, kGcKind);

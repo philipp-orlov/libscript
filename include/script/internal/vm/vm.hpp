@@ -1360,8 +1360,9 @@ struct VM : EngineRuntime, RealmState
         s.shape = shape;
         return &s;
     }
-    /// The accessors `accessorOf` found last, by shape and key.
+    /// The accessors `accessorOf` found last, by shape and key: forgotten at each collection, which would keep the prototypes.
     AccessorEntry accessors[256];
+    void forgetAccessors() noexcept;
     /// The classes whose `super()` was found to do nothing (`doesNothing`), by the place of the call (`superSlot`): not counted,
     /// forgotten when a function gets another prototype or a class its fields, and at each collection.
     JSObject* emptySupers[64] = {};

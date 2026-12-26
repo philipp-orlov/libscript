@@ -485,6 +485,8 @@ struct VM::Tracer
             std::fill_n(vm.replaceHits.get(), kReplaceHits, ReplaceHit{});
         for (TrapSet& s : vm.trapSets)
             vm.clearTrapSet(s);
+        vm.forgetAccessors();
+        vm.forgetSupers();
         std::fill(std::begin(vm.pristineGenerators), std::end(vm.pristineGenerators), PristineGenerator{});
         const char* const views = reinterpret_cast<const char*>(vm.freshViews);
         m.words(&vm, std::size_t(views - reinterpret_cast<const char*>(&vm)));
@@ -542,8 +544,6 @@ struct VM::Tracer
         if (vm.megaRead)
             for (std::uint32_t i = 0; i < (1u << kMegaBits); ++i)
                 m.pointer(vm.megaRead[i].key);
-        for (const AccessorEntry& e : vm.accessors)
-            m.pointer(e.key);
         if (vm.megaStores)
             for (std::uint32_t i = 0; i < (1u << kMegaBits); ++i)
                 m.pointer(vm.megaStores[i].key);

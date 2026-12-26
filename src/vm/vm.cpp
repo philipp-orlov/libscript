@@ -405,9 +405,21 @@ JSObject* VM::protoInRealmOf(JSValue target, JSObject* own) noexcept
     return found ? found : own;
 }
 
+void VM::forgetAccessors() noexcept
+{
+    for (AccessorEntry& e : accessors) {
+        if (e.validity)
+            releaseValidity(e.validity);
+        if (e.key)
+            detail::decRef(e.key);
+        e = AccessorEntry{};
+    }
+}
+
 void VM::megaClear() noexcept
 {
     forgetSupers();
+    forgetAccessors();
     for (std::uint32_t i = 0; megaStores && i < (1u << kMegaBits); ++i) {
         MegaStore& e = megaStores[i];
         if (e.validity)
@@ -415,13 +427,6 @@ void VM::megaClear() noexcept
         if (e.key)
             detail::decRef(e.key);
         e = MegaStore{};
-    }
-    for (AccessorEntry& e : accessors) {
-        if (e.validity)
-            releaseValidity(e.validity);
-        if (e.key)
-            detail::decRef(e.key);
-        e = AccessorEntry{};
     }
     if (!megaRead)
         return;

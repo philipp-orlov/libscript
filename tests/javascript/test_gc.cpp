@@ -3,7 +3,9 @@
 
 // A tracing collector frees what nothing reaches. These tests watch the heap counters rather than the wall clock.
 
+#include <chrono>
 #include <string>
+#include <thread>
 
 #include "lang.hpp"
 #include "tests/test_util.hpp"
@@ -371,8 +373,11 @@ TEST(whatAReplacedGlobalHeldGoesThoughItsReadersDoNotRunAgain)
              "cache = make(0); run(300000);");
     const auto full = ctx.stats().liveObjects;
     ctx.eval("cache = []");
-    ctx.collectGarbage();
-    ctx.collectGarbage();
+    // (A compile a helper is still at holds the value too: it goes when the code is not asked for, some collections later.)
+    for (int i = 0; i < 200 && ctx.stats().liveObjects + 19000 >= full; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(i > 3 ? 10 : 0));
+        ctx.collectGarbage();
+    }
     CHECK(ctx.stats().liveObjects + 19000 < full);
     // A frame that is in such code keeps what it has read.
     ctx.eval("cache = make(0)");

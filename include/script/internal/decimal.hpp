@@ -125,13 +125,57 @@ inline std::uint64_t shortest(double value, int* exponent) noexcept
     return digits;
 }
 
-/// The number of decimal digits of `n`, which is below 10^18.
-inline int length(std::uint64_t n) noexcept
+inline constexpr char kPairs[] = "0001020304050607080910111213141516171819202122232425262728293031323334353637383940414243444546474849"
+                                 "5051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899";
+/// The `count` digits of `n` at `at`, bytes.
+template <class Byte>
+[[gnu::always_inline]] inline void writeDigits(Byte* at, std::uint64_t n, int count) noexcept
 {
-    int count = 1;
-    for (std::uint64_t next = 10; n >= next; next *= 10)
-        ++count;
-    return count;
+    // (Two stores: a copy of two bytes into an array of a known size becomes a call of the checked `memcpy`.)
+    Byte* p = at + count;
+    const auto pair = [&p](std::uint32_t v) {
+        p -= 2;
+        p[0] = Byte(kPairs[2 * v]);
+        p[1] = Byte(kPairs[2 * v + 1]);
+    };
+    while (n >= 100000000) {
+        std::uint32_t low = std::uint32_t(n % 100000000);
+        n /= 100000000;
+        for (int i = 0; i < 4; ++i, low /= 100)
+            pair(low % 100);
+    }
+    std::uint32_t m = std::uint32_t(n);
+    for (; m >= 100; m /= 100)
+        pair(m % 100);
+    if (m >= 10)
+        pair(m);
+    else
+        p[-1] = Byte('0' + m);
+}
+/// The number of decimal digits of `n`, which is below 10^19.
+[[gnu::always_inline]] inline int length(std::uint64_t n) noexcept
+{
+    static constexpr std::uint64_t kTens[] = {0,
+                                              10,
+                                              100,
+                                              1000,
+                                              10000,
+                                              100000,
+                                              1000000,
+                                              10000000,
+                                              100000000,
+                                              1000000000,
+                                              10000000000,
+                                              100000000000,
+                                              1000000000000,
+                                              10000000000000,
+                                              100000000000000,
+                                              1000000000000000,
+                                              10000000000000000,
+                                              100000000000000000,
+                                              1000000000000000000};
+    const int guess = (64 - __builtin_clzll(n | 1)) * 1233 >> 12;
+    return guess + (n >= kTens[guess] ? 1 : 0);
 }
 
 }  // namespace decimal

@@ -759,50 +759,6 @@ struct JsonFastWriter
         limit = d + room - kSlack;
         return d + used;
     }
-    static constexpr char kPairs[] = "0001020304050607080910111213141516171819202122232425262728293031323334353637383940414243444546474849"
-                                     "5051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899";
-    /// The `count` digits of `n` at `at`.
-    [[gnu::always_inline]] static void digits(std::uint8_t* at, std::uint64_t n, int count) noexcept
-    {
-        std::uint8_t* p = at + count;
-        while (n >= 100000000) {
-            std::uint32_t low = std::uint32_t(n % 100000000);
-            n /= 100000000;
-            for (int i = 0; i < 4; ++i, low /= 100)
-                std::memcpy(p -= 2, kPairs + low % 100 * 2, 2);
-        }
-        std::uint32_t m = std::uint32_t(n);
-        for (; m >= 100; m /= 100)
-            std::memcpy(p -= 2, kPairs + m % 100 * 2, 2);
-        if (m >= 10)
-            std::memcpy(p - 2, kPairs + m * 2, 2);
-        else
-            p[-1] = std::uint8_t('0' + m);
-    }
-    [[gnu::always_inline]] static int digitCount(std::uint64_t n) noexcept
-    {
-        static constexpr std::uint64_t kTens[] = {0,
-                                                  10,
-                                                  100,
-                                                  1000,
-                                                  10000,
-                                                  100000,
-                                                  1000000,
-                                                  10000000,
-                                                  100000000,
-                                                  1000000000,
-                                                  10000000000,
-                                                  100000000000,
-                                                  1000000000000,
-                                                  10000000000000,
-                                                  100000000000000,
-                                                  1000000000000000,
-                                                  10000000000000000,
-                                                  100000000000000000,
-                                                  1000000000000000000};
-        const int guess = (64 - __builtin_clzll(n | 1)) * 1233 >> 12;
-        return guess + (n >= kTens[guess] ? 1 : 0);
-    }
     [[gnu::always_inline]] static std::uint8_t* int32(std::uint8_t* p, std::int32_t n) noexcept
     {
         const std::uint32_t u = n < 0 ? 0u - std::uint32_t(n) : std::uint32_t(n);
@@ -812,8 +768,8 @@ struct JsonFastWriter
             *p = std::uint8_t('0' + u);
             return p + 1;
         }
-        const int count = digitCount(u);
-        digits(p, u, count);
+        const int count = decimal::length(u);
+        decimal::writeDigits(p, u, count);
         return p + count;
     }
     /// A number that is no int32 (room for `kMaxNumberText` is there).
@@ -831,14 +787,14 @@ struct JsonFastWriter
         int exponent;
         const std::uint64_t n = decimal::shortest(a, &exponent);
         // (A fraction of this size has digits after its point, 21 at most, and fewer than 17 before it.)
-        const int count = digitCount(n), point = count + exponent;
+        const int count = decimal::length(n), point = count + exponent;
         if (point <= 0) {
             std::memcpy(p, "0.00000000", 10);
             p += 2 - point;
-            digits(p, n, count);
+            decimal::writeDigits(p, n, count);
             return p + count;
         }
-        digits(p, n, count);
+        decimal::writeDigits(p, n, count);
         char after[16];  // (16 digits at most)
         std::memcpy(after, p + point, 16);
         std::memcpy(p + point + 1, after, 16);

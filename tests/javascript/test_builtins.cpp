@@ -2231,6 +2231,25 @@ for(let t=0;t<T;t++){
              std::string("41|{\"a\":1,\"b\":[{\"c\":2},{\"d\":3}]}|{\"b\":3,\"a\":2}|TypeError|1499||||||||||||||||"));
 }
 
+TEST(aNumberOfAnySizeIsWrittenWithTheFewestDigits)
+{
+    // A sum over the texts of each decade, of powers of two and their neighbors, and of any bits; how many did not read back.
+    js::Context ctx;
+    CHECK_EQ(ctx.eval(R"js(
+// every decade, the edges of the short ways, random doubles: the text and its reading back
+var h = 0, bad = 0, out = []; function mix(s) { for (var i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) | 0; }
+var seed = 12345; function rnd() { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; }
+var f = new Float64Array(1), u = new Uint32Array(f.buffer);
+function one(d) { var s = String(d); mix(s); mix(JSON.stringify([d])); mix('' + -d + '|' + d); if (d === d && Number(s) !== d) bad++; }
+for (var e = -330; e < 309; e++) for (var k = 0; k < 6; k++) { one(Number((k ? rnd() * 10 : 1) + 'e' + e)); one(Number((1 + k) + 'e' + e)); one(Number((1 + k / 8) + 'e' + e)); }
+for (var e = -70; e < 70; e++) for (var k = -3; k < 4; k++) { var d = Math.pow(2, e); f[0] = d; u[0] += k; one(f[0]); one(d + k); one(d - k / 4); }
+for (var i = 0; i < 4000; i++) { u[0] = rnd() * 4294967296; u[1] = rnd() * 4294967296; one(f[0]); one(rnd()); one(rnd() * 1e6); one(Math.floor(rnd() * 1e16) / 1e4); }
+for (var x of [1e-6, 9.999999999999999e-7, 1e-7, 9007199254740991, 9007199254740992, 9007199254740993, 1e21, 999999999999999900000, 5e-324, 1.7976931348623157e308, 0.1, 0.000001234, 123456.789, 4503599627370495.5, 0.5]) { one(x); out.push(x); }
+[h, bad, out.join()].join(' ');
+)js").toString(),
+             std::string("-1099336044 0 0.000001,0.000001,1e-7,9007199254740991,9007199254740992,9007199254740992,1e+21,999999999999999900000,5e-324,1.7976931348623157e+308,0.1,0.000001234,123456.789,4503599627370495.5,0.5"));
+}
+
 TEST(intlRelativeTimeFormat)
 {
     if (run("typeof Intl") != "object")

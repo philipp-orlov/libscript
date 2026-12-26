@@ -151,15 +151,15 @@ void appendPlainDecimal(const char* digits, int count, int pointPosition, String
 
 base::ShortestDigits shortestDigits(double value) noexcept
 {
+    base::ShortestDigits out;  // (made where the caller has it: no copy waits for the digits just written)
     int exponent;
-    std::uint64_t n = decimal::shortest(value, &exponent);
-    if (!n)
-        return base::shortestDigits(value);
-    base::ShortestDigits out;
-    out.count = decimal::length(n);
-    out.pointPosition = out.count + exponent;
-    for (int i = out.count; i-- > 0; n /= 10)
-        out.digits[i] = char('0' + n % 10);
+    if (const std::uint64_t n = decimal::shortest(value, &exponent)) {
+        out.count = decimal::length(n);
+        out.pointPosition = out.count + exponent;
+        decimal::writeDigits(out.digits, n, out.count);
+    } else {
+        out = base::shortestDigits(value);
+    }
     return out;
 }
 
@@ -181,36 +181,30 @@ std::size_t formatNumber(double d, Char* out) noexcept
         *p++ = u'-';
     const double a = std::fabs(d);
 
-    // A whole number, or one of up to four decimals, below 2^40 once scaled: k decimals that divide back to it exactly are
-    // its shortest form, since at that size decimals of k places lie thousands of doubles apart (only one rounds to it).
-    {
-        static constexpr double kTens[] = {1, 10, 100, 1000, 10000};
-        for (int k = 0; k <= 4; ++k) {
-            const double scaled = a * kTens[k];
-            if (scaled >= 1099511627776.0)
-                break;
-            const double m = std::nearbyint(scaled);
-            if (m == 0 || m / kTens[k] != a)
-                continue;
-            std::uint64_t whole = std::uint64_t(m);
-            const std::uint64_t unit = std::uint64_t(kTens[k]);
-            const std::uint64_t fraction = whole % unit;
-            whole /= unit;
-            Char digits[24];
-            Char* q = digits + 24;
-            do {
-                *--q = Char(u'0' + whole % 10);
-                whole /= 10;
-            } while (whole);
-            while (q < digits + 24)
-                *p++ = *q++;
-            if (k > 0) {
-                *p++ = u'.';
-                for (std::uint64_t place = unit / 10; place > 0; place /= 10)
-                    *p++ = Char(u'0' + (fraction / place) % 10);
-            }
-            return std::size_t(p - out);
+    if (a < 9007199254740992.0 && a == std::trunc(a)) {
+        const std::uint64_t whole = std::uint64_t(a);
+        const int count = decimal::length(whole);
+        decimal::writeDigits(p, whole, count);
+        return std::size_t(p + count - out);
+    }
+    // The usual fraction: its digits go to their place at once.
+    if (a >= 1e-6 && a < 9007199254740992.0) {
+        int exponent;
+        const std::uint64_t digits = decimal::shortest(a, &exponent);
+        const int count = decimal::length(digits), point = count + exponent;
+        if (point <= 0) {
+            *p++ = u'0';
+            *p++ = u'.';
+            for (int i = 0; i < -point; ++i)
+                *p++ = u'0';
+            decimal::writeDigits(p, digits, count);
+            return std::size_t(p + count - out);
         }
+        decimal::writeDigits(p + 1, digits, count);
+        for (int i = 0; i < point; ++i)
+            p[i] = p[i + 1];
+        p[point] = u'.';
+        return std::size_t(p + count + 1 - out);
     }
 
     const base::ShortestDigits shortest = shortestDigits(a);

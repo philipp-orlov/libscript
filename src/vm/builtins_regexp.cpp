@@ -2171,9 +2171,15 @@ JSValue newRegExp(VM& vm, StringView pattern, StringView flags)
     return keep.take();
 }
 
+/// The one entry a literal can have. All bits of the addresses count: large texts lie at multiples of their size.
+static inline VM::RegExpLiteral& literalEntry(VM& vm, JSValue pattern, JSValue flags) noexcept
+{
+    return vm.regexpLiterals[((pattern.bits ^ (flags.bits << 9)) * 0x9E3779B97F4A7C15u) >> 55];
+}
+
 JSValue newRegExpLiteral(VM& vm, JSValue pattern, JSValue flags)
 {
-    VM::RegExpLiteral& l = vm.regexpLiterals[((pattern.bits >> 4) ^ (flags.bits >> 6)) & 511];
+    VM::RegExpLiteral& l = literalEntry(vm, pattern, flags);
     if (l.pattern.bits != pattern.bits || l.flags.bits != flags.bits) {
         unsigned bits = 0;
         if (!regex::parseFlags(asString(flags)->text(), bits))
@@ -2209,7 +2215,7 @@ JSValue newRegExpLiteral(VM& vm, JSValue pattern, JSValue flags)
 
 JSValue sharedRegExpLiteral(VM& vm, JSValue pattern, JSValue flags)
 {
-    VM::RegExpLiteral& l = vm.regexpLiterals[((pattern.bits >> 4) ^ (flags.bits >> 6)) & 511];
+    VM::RegExpLiteral& l = literalEntry(vm, pattern, flags);
     // The instruction after this one reads `test` or `exec` from the object: with the originals there, the object goes to
     // the runtime only. (`regexpTest` lets go of the shared objects before a replaced `exec` can see one.)
     const bool intact = methodsPristine(vm);

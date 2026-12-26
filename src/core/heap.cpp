@@ -421,7 +421,7 @@ constexpr std::uint64_t kCollectShare = 32;
 constexpr std::uint64_t kManualShare = 4;
 /// Collections that take more than one part in this of the time are dear: the heap may grow further between them (`paceBudget`).
 constexpr std::uint64_t kDearShare = 20;
-constexpr unsigned kMaxBudgetShare = 4;  ///< at most by this many times `Options::gcThreshold`
+constexpr unsigned kMaxBudgetShare = 2;  ///< at most by this many times `Options::gcThreshold`
 constexpr std::uint64_t kTimeCheckBytes = 1u << 20;  ///< made between two looks at the time
 /// How much is made between two looks at whether the heap has fallen that far.
 constexpr std::uint64_t kBurstCheckBytes = 1u << 20;
@@ -694,9 +694,8 @@ void ContextImpl::paceBudget(std::uint64_t took, std::uint64_t ran) noexcept
 void ContextImpl::armBudgets() noexcept
 {
     std::uint64_t baseBytes = options.gcThreshold ? options.gcThreshold : (1u << 20);
-    baseBytes *= budgetShare_;
-    if (traced && options.cycles == Context::Options::Cycles::Manual)
-        baseBytes *= kManualShare;
+    if (traced)
+        baseBytes *= options.cycles == Context::Options::Cycles::Manual ? kManualShare : budgetShare_;
     // What survived is walked each time, so a small heap waits for a fixed growth: twice a small number comes too soon.
     nextGcBytes = std::max<std::uint64_t>(heapBytes + baseBytes, heapBytes * 2);
     const std::uint64_t alive = liveObjects + liveStrings;
@@ -836,8 +835,8 @@ void ContextImpl::collectCycles(bool minor, bool paced)
 #if SCRIPT_VM
     if (traced) {
         const std::uint64_t now = sys::monotonicNs();
-        trimsNow = !paced || !lastTrimNs_ || now - lastTrimNs_ >= 1000000000u;
-        if (trimsNow)
+        trimsNow = !paced || (lastTrimNs_ && now - lastTrimNs_ >= 1000000000u);
+        if (trimsNow || !lastTrimNs_)
             lastTrimNs_ = now;
         ++gcRuns;
         vm().collect(paced);

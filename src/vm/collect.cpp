@@ -466,8 +466,9 @@ struct VM::Tracer
             *r = JSValue::undefined();
         for (Frame* f = vm.frameBase; f < vm.frameTop; ++f) {
             m.pointer(f->fn);
-            m.value(f->newTarget);
-            m.value(f->gen);
+            // Compiled code does not write these for a function that reads neither: they may be of a frame that is gone.
+            static_assert(offsetof(Frame, gen) == offsetof(Frame, newTarget) + sizeof(JSValue), "");
+            m.words(&f->newTarget, 2 * sizeof(JSValue));
             if (f->code)
                 m.code(f->code);
         }
@@ -686,6 +687,8 @@ void VM::collect(bool paced) noexcept
     if (tearingDown || ctx.noCollect)
         return;
     const ContextImpl::NoCollectScope only(ctx);
+    // Brought by the growth of the heap, not by the time that passed.
+    const bool again = paced && ctx.heapBytes >= ctx.nextGcBytes;
     // Asked for by the host with nothing of the engine under it: the machine stack holds nothing of ours, and what it has
     // of calls that are over would keep garbage.
     const bool stack = paced || !ctx.askedByHost || frameTop != frameBase || ctx.callDepth || runningJobs_ ||
@@ -701,7 +704,7 @@ void VM::collect(bool paced) noexcept
 #endif
         t.sweep();
         const std::uint64_t before = ctx.tracedBytes_;
-        ctx.traced->endMark(ctx.trimsNow);
+        ctx.traced->endMark(ctx.trimsNow, again);
         ctx.gcFreed += ctx.traced->freedCells();
         ctx.tracedBytes_ = ctx.traced->liveBytes();
         ctx.heapBytes = ctx.heapBytes - before + ctx.tracedBytes_;

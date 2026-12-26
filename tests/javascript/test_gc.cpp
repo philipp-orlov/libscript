@@ -17,7 +17,7 @@ TEST(garbageGoesOnceEnoughOfItIsMade)
     ctx.eval("for (let i = 0; i < 2000000; i++) { const o = { a: i, b: [i, i] }; o.a; }");
     const auto after = ctx.stats();
     CHECK(after.gcRuns > before.gcRuns);
-    CHECK(after.heapBytes < before.heapBytes + (80u << 20));  // of 200 MiB made; a budget is 16 MiB, or 64 where collections are dear
+    CHECK(after.heapBytes < before.heapBytes + (48u << 20));  // of 200 MiB made; a budget is 16 MiB, or 32 where collections are dear
 }
 
 TEST(whatThingsWeighStaysWhatItIs)
@@ -346,4 +346,36 @@ TEST(garbageHeldThroughAnArrayGoes)
     CHECK_EQ(ctx.eval(program).toString(), std::string("0 60"));
     ctx.collectGarbage();
     CHECK(ctx.stats().liveObjects < before.liveObjects + 2000);  // of 480,000 made; 60 of the owners are kept
+}
+
+// Compiled code pushes a frame without `new.target` when the function does not read it: what an earlier frame in the same
+// place left there may be a function that a collection freed, with its memory given back.
+TEST(whatAnOldFrameLeftIsNotTakenForACell)
+{
+    script::Context::Options options;
+    options.language = script::Language::JavaScript;
+    script::Context ctx(options);
+    int calls = 0;
+    ctx.global().set("collect", ctx.function("collect", [&](js::CallInfo&) -> js::Value {
+        if (++calls == 50000)  // (by then the caller is in optimized code again)
+            ctx.collectGarbage();
+        return js::Value(1.0);
+    }, 0));
+    std::string more;  // (too large to run in place)
+    for (int i = 0; i < 200; ++i)
+        more += "s = (s ^ a) + b; ";
+    ctx.eval("function leaf(a, b) { let s = 0; if (b === 5) return collect() + a; " + more + " return s; }"
+             "function outer(n, b) { let t = 0; for (let i = 0; i < n; i++) t += leaf(i, b); return t; }"
+             "for (let k = 0; k < 4000; k++) outer(100, k % 7);"
+             "function make(F) { return new F(1).x; }");
+    for (int round = 0; round < 4; ++round) {
+        // Constructors in the middle of 40 MiB of cells, one called where `leaf` will be: the memory they are in goes too.
+        ctx.eval("var list = [], F; function fill() { for (let i = 0; i < 200000; i++) list.push({ i, a: 1, b: 2, c: 3 }); }"
+                 "fill(); for (let i = 0; i < 4000; i++) list.push(F = function (x) { this.x = x + i; }); fill();"
+                 "make(F); list = F = null;");
+        ctx.collectGarbage();
+        ctx.collectGarbage();
+        calls = 0;
+        CHECK_EQ(ctx.eval("outer(60000, 5)").toDouble(), 60000.0 * 59999.0 / 2.0 + 60000.0);
+    }
 }

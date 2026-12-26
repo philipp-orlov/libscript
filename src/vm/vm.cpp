@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <new>
 
 #include "script/internal/vm/census.hpp"
 #include "script/internal/vm/bytecode.hpp"
@@ -17,6 +18,15 @@
 namespace script {
 namespace internal {
 namespace vm {
+
+void* RealmState::operator new(std::size_t bytes)
+{
+    void* const p = std::calloc(1, bytes);
+    if (!p)
+        throw std::bad_alloc();
+    return p;
+}
+void RealmState::operator delete(void* p) noexcept { std::free(p); }
 
 VM::VM(ContextImpl& context) : ctx(context)
 {

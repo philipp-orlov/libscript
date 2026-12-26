@@ -4,9 +4,13 @@
 // The memory of the cells that a tracing collector looks after: the vm core's cells and their small buffers, and the
 // strings, bigints and symbols of a context that has a vm core (docs/memory.md, "The traced heap").
 //
-// Segments of 2 MiB, blocks of 64 KiB, each block for one size of slot. A cell never moves. A block keeps one mark bit for
-// each 16 bytes in its header, so a collection does not touch what is dead: the next allocation takes the space between two
-// marked slots as a run and hands it out from its start.
+// Segments of 2 MiB, blocks of 64 KiB, each block for one size of slot. A cell never moves. There is one mark bit for each
+// 16 bytes, away from the cells, so a collection does not touch what is dead: the next allocation takes the space between
+// two marked slots as a run and hands it out from its start.
+//
+// The first block of a segment holds the marks and the records of the others, at another place in each of eight segments.
+// With both at the start of each block, splay took 3% more cycles. Its misses of the second-level cache were as many (they
+// are of the cells), and earley-boyer, pdfjs and typescript-octane did not differ.
 #pragma once
 
 #include <cstddef>
@@ -114,7 +118,7 @@ public:
     static BASE_ALWAYS_INLINE bool mark(const void* cell) noexcept
     {
         const std::uintptr_t at = reinterpret_cast<std::uintptr_t>(cell);
-        std::uint64_t& word = blockOf(cell)->marks[(at % kBlockBytes) / kGranule / 64];
+        std::uint64_t& word = markWord(at);
         const std::uint64_t bit = std::uint64_t(1) << (at / kGranule % 64);
         if constexpr (Shared) {
             if (__atomic_load_n(&word, __ATOMIC_RELAXED) & bit)
@@ -130,10 +134,11 @@ public:
     static BASE_ALWAYS_INLINE bool marked(const void* cell) noexcept
     {
         const std::uintptr_t at = reinterpret_cast<std::uintptr_t>(cell);
-        return (blockOf(cell)->marks[(at % kBlockBytes) / kGranule / 64] >> (at / kGranule % 64)) & 1;
+        return (markWord(at) >> (at / kGranule % 64)) & 1;
     }
-    /// What is not marked is free from here on. `trim`: blocks nobody uses go back to the system.
-    void endMark(bool trim) noexcept;
+    /// What is not marked is free from here on. `trim`: blocks nobody uses go back to the system. `again`: but not those
+    /// that a program which goes on as before will use until the next collection.
+    void endMark(bool trim, bool again) noexcept;
     /// A pattern over what is free (`SCRIPT_GC_STRESS`), so that a use of a dead cell is seen.
     void scribble() noexcept;
 
@@ -157,9 +162,11 @@ private:
     {
         Freed* next;
     };
+    /// The record of a block.
     struct Block
     {
         TraceHeap* heap;
+        char* base;             ///< where the block is
         std::uint32_t slotBytes;
         std::uint32_t inverse;  ///< 2^32 / slotBytes, rounded up: an offset times this, shifted, is the slot's number
         char* taken;            ///< every slot below this is in use; one at or above it is when `old` says so
@@ -169,13 +176,32 @@ private:
         Space space;
         bool used;
         std::uint32_t live;  ///< slots marked by the last collection
-        bool backed;         ///< has pages past its header
-        std::uint64_t pad;
-        std::uint64_t marks[kBlockBytes / kGranule / 64];
-        std::uint64_t old[kBlockBytes / kGranule / 64];  ///< the marks of the last collection, while there is one
+        bool backed;         ///< has pages
     };
-    static constexpr std::size_t kBlockHeader = 64 + 2 * kBlockBytes / kGranule / 8;
-    static_assert(sizeof(Block) == kBlockHeader, "");
+    static_assert(sizeof(Block) == 64, "");
+    /// The first block of a segment.
+    static constexpr std::size_t kBlocks = kSegmentBytes / kBlockBytes;
+    static constexpr std::size_t kMarkBytes = kSegmentBytes / kGranule / 8;
+    static constexpr std::size_t kMarkWords = kBlockBytes / kGranule / 64;  ///< of one block
+    /// Where the first slot of a block is. A small number written over the low half of an old address, a common sight on a
+    /// machine stack, then names no cell.
+    static constexpr std::size_t kFirstSlot = 1024;
+    static constexpr std::size_t kRecordsAt = kMarkBytes;                   ///< from the start of the marks
+    static constexpr std::size_t kOldAt = kRecordsAt + kBlocks * sizeof(Block);
+    static constexpr std::size_t kShift = 4096, kShifts = 8;
+    static_assert(kOldAt + kMarkBytes + kShift * (kShifts - 1) <= kBlockBytes, "");
+    static BASE_ALWAYS_INLINE char* marksAt(std::uintptr_t at) noexcept
+    {
+        return reinterpret_cast<char*>((at & ~std::uintptr_t(kSegmentBytes - 1)) + at / kSegmentBytes % kShifts * kShift);
+    }
+    static BASE_ALWAYS_INLINE std::uint64_t& markWord(std::uintptr_t at) noexcept
+    {
+        return reinterpret_cast<std::uint64_t*>(marksAt(at))[at % kSegmentBytes / kGranule / 64];
+    }
+    static char* firstSlot(const Block* b) noexcept { return b->base + kFirstSlot; }
+    /// The marks of a block, and those of the last collection, while there is one.
+    static std::uint64_t* marksOf(const Block* b) noexcept { return &markWord(reinterpret_cast<std::uintptr_t>(b->base)); }
+    static std::uint64_t* oldOf(const Block* b) noexcept { return marksOf(b) + kOldAt / 8; }
     struct Class
     {
         Room room;
@@ -184,9 +210,9 @@ private:
     };
     static BASE_ALWAYS_INLINE Block* blockOf(const void* p) noexcept
     {
-        return reinterpret_cast<Block*>(reinterpret_cast<std::uintptr_t>(p) & ~std::uintptr_t(kBlockBytes - 1));
+        const std::uintptr_t at = reinterpret_cast<std::uintptr_t>(p);
+        return reinterpret_cast<Block*>(marksAt(at) + kRecordsAt) + at % kSegmentBytes / kBlockBytes;
     }
-    static char* firstSlot(Block* b) noexcept { return reinterpret_cast<char*>(b) + kBlockHeader; }
     static bool bitAt(const std::uint64_t* bits, const void* p) noexcept
     {
         const std::uintptr_t at = reinterpret_cast<std::uintptr_t>(p);

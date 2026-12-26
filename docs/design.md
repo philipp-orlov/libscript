@@ -66,14 +66,15 @@ what the typed engine means by "nothing"; JavaScript's `undefined` is spelled
 `Value::undefined()` wherever the vm core means it.
 
 **The heap** (`include/script/internal/heap.hpp`, `src/core/heap.cpp`).
-Every cell starts with one `GCObject` header: a refcount, a `CellKind`, the
+A cell of the core starts with one `GCObject` header: a refcount, a `CellKind`, the
 collector's scratch fields, the pool slot size and the owning context. The
 kinds are grouped -- `String` and `Box` are shared, `Instance` .. `Builder`
 belong to the typed engine, `Native` is the host wrapper both engines read,
 `BigInt` and `Symbol` belong to the vm core -- so the public API can
 tell from a cell which engine to ask about it. libcore's `mem::LocalHeap`
 carves mappings into blocks by size class; `ContextImpl::collectCycles` is the
-trial-deletion collector; the string table interns strings and sweeps the
+trial-deletion collector of what is counted (C#); `TraceHeap` and `src/vm/collect.cpp` are the traced heap of
+the vm core; the string table interns strings and sweeps the
 ones nothing else names. [memory.md](memory.md) has the mechanics.
 
 **`ContextImpl`** (`include/script/internal/context.hpp`) owns the heap, the
@@ -118,10 +119,9 @@ register bytecode with inline-cache words after the instructions that need them.
 Values are eight bytes, NaN-boxed with JavaScriptCore's encoding; objects keep
 their first properties in their own cell behind a shape that also holds the
 prototype; calls push frames onto a stack of their own and never recurse in C++.
-Counts, not tracing, free what dies, with the shared cycle collector for the rest.
-By default on arm64, frames hold their values without counts: a cell whose count
-reaches zero waits in a table until a scan of the frames. New plain objects that
-compiled code makes are young: they hold no counts, and a scan frees the dead ones.
+A mark and sweep collector frees what dies. References between cells, and from
+frames and the machine stack, hold no counts; only holders outside, such as a
+`script::Value`, do.
 
 On arm64 and x86-64 Linux, a function that keeps running is compiled by a baseline
 compiler that works on the interpreter's frame, instruction by instruction. Then an

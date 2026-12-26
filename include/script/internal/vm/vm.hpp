@@ -368,6 +368,10 @@ std::size_t sourceOffsetAt(const CodeBlock* code, std::size_t at);
 /// VM, with one realm or with many.
 struct RealmState
 {
+    /// Cleared memory, for this and the `VM`: the collector scans every word of both, and what lies between two fields would
+    /// be what the memory held before, a dead cell perhaps.
+    static void* operator new(std::size_t bytes);
+    static void operator delete(void* p) noexcept;
     RealmState() noexcept
     {
         for (JSValue& v : scriptCallbacks)
@@ -548,7 +552,6 @@ struct RealmState
     ValidityCell* holeCell_ = nullptr;
     ValidityCell* noProtoCell_ = nullptr;
     bool holePlain_ = false;
-    std::uint8_t pad_[7] = {};  ///< (the collector scans every word of this: none may be what the memory held before)
 };
 
 struct VM : EngineRuntime, RealmState

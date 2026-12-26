@@ -331,6 +331,9 @@ bool walksTable(JSValue src, JSValue state) noexcept;
 bool tableWalkPair(JSValue src, JSValue* state, JSValue* first, JSValue* second);
 /// The same step as `next()` gives it: a Set's value, a pair of a Map's made for it. Owned; a hole at the end.
 JSValue tableWalkItem(VM& vm, JSValue src, JSValue* state);
+/// All that a Map, a Set or an iterator of one still gives, at the end of `to`; false, and nothing done, where a program could
+/// see it being iterated.
+bool appendTable(VM& vm, JSArray* to, JSValue src);
 /// For the end of a walk before its last entry: the iterator it stands for, when something gave its prototypes a `return`;
 /// undefined otherwise.
 JSValue tableWalkIterator(VM& vm, JSValue src, JSValue state);
@@ -682,6 +685,9 @@ int objGetOwnProperty(VM& vm, JSObject* o, Key key, PropDesc* out);
 int objDefineOwnProperty(VM& vm, JSObject* o, Key key, const PropDesc& desc);
 int objHasProperty(VM& vm, JSObject* o, Key key);
 int objSet(VM& vm, JSObject* o, Key key, JSValue value, JSValue receiver);
+/// The same where that stores or adds a data property of `o` itself, with `o` or a proxy of it as the receiver whose handler
+/// has no trap for it: with no code run. False: nothing has happened.
+bool setThrough(VM& vm, JSObject* o, Key key, JSValue value, JSValue receiver) noexcept;
 int objDelete(VM& vm, JSObject* o, Key key);
 /// The prototype as an owned value, an object or null.
 int objGetPrototypeOf(VM& vm, JSObject* o, Handle* out);

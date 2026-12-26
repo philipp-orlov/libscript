@@ -72,13 +72,9 @@ void learnTrap(VM& vm, ProxyState* ps, TrapSet::Which which, Key key) noexcept
 {
     const std::uint32_t shape = asObject(ps->handler)->h.shape;
     const MegaEntry& e = vm.megaRead[VM::megaSlot(shape, key)];
-    if (e.absent)  // (a dictionary's)
+    if (e.absent || e.getter)  // (a dictionary's, or what a getter answers: no slot of the handler's own or above it)
         return;
-    TrapSet& set = vm.trapSets[shape % std::size(vm.trapSets)];
-    if (set.shape != shape) {
-        vm.clearTrapSet(set);
-        set.shape = shape;
-    }
+    TrapSet& set = *vm.trapSetFor(shape, true);
     TrapSet::Slot& s = set.slot[which];
     if (e.validity)
         vm.retainValidity(e.validity);
@@ -412,6 +408,28 @@ int proxyDefineOwnProperty(VM& vm, JSObject* proxy, Key key, const PropDesc& des
     return 1;
 }
 
+/// What `in` says once a `has` trap has answered false: 0, or -1 with the TypeError where `target` does not let it.
+int lacksChecked(VM& vm, JSObject* target, Key key)
+{
+    bool own;
+    if (openProperty(vm, target, key, &own) && (!own || isExtensible(target)))
+        return 0;
+    PropDesc targetDesc;
+    const int hasTarget = objGetOwnProperty(vm, target, key, &targetDesc);
+    if (hasTarget < 0)
+        return -1;
+    if (hasTarget) {
+        if (!targetDesc.configurable)
+            return fail(vm, "'has' on proxy: trap returned falsish for a non-configurable property of the target"), -1;
+        const int extensible = objIsExtensible(vm, target);
+        if (extensible < 0)
+            return -1;
+        if (!extensible)
+            return fail(vm, "'has' on proxy: trap returned falsish for a property of a non-extensible target"), -1;
+    }
+    return 0;
+}
+
 int proxyHasProperty(VM& vm, JSObject* proxy, Key key)
 {
     ProxyState* ps = proxyOf(proxy);
@@ -427,25 +445,7 @@ int proxyHasProperty(VM& vm, JSObject* proxy, Key key)
         return -1;
     const bool result = toBoolean(r);
     release(r);
-    if (!result) {
-        bool own;
-        if (openProperty(vm, targetOf(ps), key, &own) && (!own || isExtensible(targetOf(ps))))
-            return 0;
-        PropDesc targetDesc;
-        const int hasTarget = objGetOwnProperty(vm, targetOf(ps), key, &targetDesc);
-        if (hasTarget < 0)
-            return -1;
-        if (hasTarget) {
-            if (!targetDesc.configurable)
-                return fail(vm, "'has' on proxy: trap returned falsish for a non-configurable property of the target"), -1;
-            const int extensible = objIsExtensible(vm, targetOf(ps));
-            if (extensible < 0)
-                return -1;
-            if (!extensible)
-                return fail(vm, "'has' on proxy: trap returned falsish for a property of a non-extensible target"), -1;
-        }
-    }
-    return result;
+    return result ? 1 : lacksChecked(vm, targetOf(ps), key);
 }
 
 int proxyDeleteProperty(VM& vm, JSObject* proxy, Key key)
@@ -484,6 +484,8 @@ int proxyDeleteProperty(VM& vm, JSObject* proxy, Key key)
     return 1;
 }
 
+int setChecked(VM& vm, JSObject* target, Key key, JSValue value);
+
 int proxySetProperty(VM& vm, JSObject* proxy, Key key, JSValue value, JSValue receiver)
 {
     ProxyState* ps = proxyOf(proxy);
@@ -499,13 +501,17 @@ int proxySetProperty(VM& vm, JSObject* proxy, Key key, JSValue value, JSValue re
         return -1;
     const bool ok = toBoolean(r);
     release(r);
-    if (!ok)
-        return 0;
+    return ok ? setChecked(vm, targetOf(ps), key, value) : 0;
+}
+
+/// What a store says once a `set` trap has answered true: 1, or -1 with the TypeError where `target` does not let it.
+int setChecked(VM& vm, JSObject* target, Key key, JSValue value)
+{
     bool own;
-    if (unpinned(vm, targetOf(ps)) || openProperty(vm, targetOf(ps), key, &own))
+    if (unpinned(vm, target) || openProperty(vm, target, key, &own))
         return 1;
     PropDesc targetDesc;
-    const int hasTarget = objGetOwnProperty(vm, targetOf(ps), key, &targetDesc);
+    const int hasTarget = objGetOwnProperty(vm, target, key, &targetDesc);
     if (hasTarget < 0)
         return -1;
     if (hasTarget && !targetDesc.configurable) {
@@ -713,6 +719,22 @@ int objHasProperty(VM& vm, JSObject* o, Key key)
     return vm.exception.isUndefined() ? 0 : -1;
 }
 
+bool setThrough(VM& vm, JSObject* o, Key key, JSValue value, JSValue receiver) noexcept
+{
+    if (o->cls() != ObjClass::Plain || !isObject(receiver))
+        return false;
+    if (asObject(receiver) != o) {
+        ProxyState* const ps = asObject(receiver)->cls() == ObjClass::Proxy ? proxyOf(asObject(receiver)) : nullptr;
+        if (!ps || ps->target != toJSValue(o))
+            return false;
+        JSValue trap;
+        for (VM::TrapKey* t : {trapKeyOf(vm, "getOwnPropertyDescriptor"), trapKeyOf(vm, "defineProperty")})
+            if (!knownTrap(vm, ps, t, &trap) || !trap.isUndefined())
+                return false;
+    }
+    return megaPut(vm, o, key, value);
+}
+
 int objSet(VM& vm, JSObject* o, Key key, JSValue value, JSValue receiver)
 {
     if (proxyOf(o))
@@ -868,26 +890,39 @@ bool objOwnKeysFiltered(VM& vm, JSObject* o, bool strings, bool symbols, bool on
 
 JSValue descriptorToObject(VM& vm, const PropDesc& d)
 {
-    JSObject* r = vm.newObject(vm.protos.object);
+    const bool accessor = d.hasGet && d.hasSet && !d.hasValue && !d.hasWritable;
+    const bool whole = (accessor || (d.hasValue && d.hasWritable && !d.hasGet && !d.hasSet)) && d.hasEnumerable && d.hasConfigurable;
+    JSObject* r = vm.newObject(vm.protos.object, 5);
+    if (whole && vm.descriptorShapes[accessor]) {
+        // The same four properties in the same order: the shape they made before.
+        r->h.shape = vm.descriptorShapes[accessor];
+        const JSValue all[] = {accessor ? d.get.get() : d.value.get(), accessor ? d.set.get() : JSValue::boolean(d.writable),
+                               JSValue::boolean(d.enumerable), JSValue::boolean(d.configurable), JSValue::undefined()};
+        for (unsigned k = 0; k < 5; ++k) {
+            retain(all[k]);
+            r->inl()[k] = all[k];
+        }
+        return toJSValue(r);
+    }
     Handle keep = Handle::adopt(toJSValue(r));
-    auto put = [&](const char* name, JSValue v) {
-        Key k = vm.internKey(std::string_view(name));
+    auto put = [&](Key k, JSValue v) {
         retain(v);
         r->putOwn(vm, k, v, attr::kDefault);
-        detail::decRef(k);
     };
     if (d.hasValue)
-        put("value", d.value.get());
+        put(vm.atoms.value, d.value.get());
     if (d.hasWritable)
-        put("writable", JSValue::boolean(d.writable));
+        put(vm.atoms.writable, JSValue::boolean(d.writable));
     if (d.hasGet)
-        put("get", d.get.get());
+        put(vm.atoms.get, d.get.get());
     if (d.hasSet)
-        put("set", d.set.get());
+        put(vm.atoms.set, d.set.get());
     if (d.hasEnumerable)
-        put("enumerable", JSValue::boolean(d.enumerable));
+        put(vm.atoms.enumerable, JSValue::boolean(d.enumerable));
     if (d.hasConfigurable)
-        put("configurable", JSValue::boolean(d.configurable));
+        put(vm.atoms.configurable, JSValue::boolean(d.configurable));
+    if (whole && !r->slots && !r->isDictionary(vm))
+        vm.descriptorShapes[accessor] = r->h.shape;
     return keep.take();
 }
 
@@ -1041,6 +1076,24 @@ bool checkGetTrap(VM& vm, JSObject* proxy, Key key, JSValue result)
     return true;
 }
 
+/// `target` is `unpinned`: compiled code does not ask again about one with the same header.
+static void noteOpenTarget(VM& vm, const JSObject* target) noexcept
+{
+    std::memcpy(&vm.openTargets[target->h.shape % std::size(vm.openTargets)], &target->h, sizeof vm.openTargets[0]);
+}
+
+JSValue trapAnswered(VM& vm, JSObject* proxy, Key key, JSValue answer, JSValue value, TrapSet::Which which)
+{
+    JSObject* const target = targetOf(proxyOf(proxy));
+    if (unpinned(vm, target))
+        noteOpenTarget(vm, target);
+    if (which == TrapSet::kGet)
+        return checkGetTrap(vm, proxy, key, answer) ? answer : JSValue::exception();
+    const bool yes = toBoolean(answer);
+    const int r = which == TrapSet::kSet ? (yes ? setChecked(vm, target, key, value) : 0) : yes ? 1 : lacksChecked(vm, target, key);
+    return r < 0 ? JSValue::exception() : JSValue::boolean(r != 0);
+}
+
 JSValue proxyPart(VM& vm, JSValue v, unsigned which) noexcept
 {
     if (!isObject(v) || asObject(v)->cls() != ObjClass::Proxy)
@@ -1050,7 +1103,13 @@ JSValue proxyPart(VM& vm, JSValue v, unsigned which) noexcept
         return which == 1 ? ps->handler : ps->target;
     try {
         JSValue trap;
-        return quickTrap(ps, TrapSet::kGet, &trap) || knownTrap(vm, ps, trapKeyOf(vm, "get"), &trap) ? trap : JSValue::undefined();
+        if (quickTrap(ps, TrapSet::kGet, &trap))
+            return trap;
+        VM::TrapKey* const t = trapKeyOf(vm, "get");
+        if (!knownTrap(vm, ps, t, &trap))
+            return JSValue::undefined();
+        learnTrap(vm, ps, TrapSet::kGet, t->key);
+        return trap;
     } catch (...) {
         return JSValue::undefined();
     }
@@ -1061,7 +1120,11 @@ bool trapAnswersFreely(VM& vm, JSValue proxy, Key key) noexcept
     bool own;
     // (A function's own properties may be made at the first look: not here.)
     JSObject* const target = targetOf(proxyOf(asObject(proxy)));
-    return unpinned(vm, target) || openProperty(vm, target, key, &own);
+    if (unpinned(vm, target)) {
+        noteOpenTarget(vm, target);
+        return true;
+    }
+    return openProperty(vm, target, key, &own);
 }
 
 bool proxySet(VM& vm, JSObject* proxy, Key key, JSValue value, JSValue receiver, bool strict)

@@ -47,6 +47,9 @@ std::uint16_t readsOf(const Node& n) noexcept
     case NOp::LdLenAny: return mm::Shape | mm::Len | (n.aux ? mm::TyHdr : 0);
     case NOp::LdElemAny: return mm::Shape | mm::Len | mm::Elem | mm::Glob | (n.aux & ~0xC1u ? mm::Typed | mm::TyHdr : 0);
     case NOp::CkValid: return mm::Glob;
+    // (A proxy's state changes in calls only. What limits a trap's answer are the attributes of the target's properties.)
+    case NOp::PxPart: return mm::Shape | mm::Slot | mm::Glob;
+    case NOp::PxOpen: return mm::Shape | mm::Slot;
     case NOp::CkEpoch: return mm::Epoch;
     case NOp::CkTyped: return mm::TyHdr;
     case NOp::LdSlot: return mm::Slot;
@@ -74,7 +77,7 @@ std::uint16_t writesOf(const Node& n) noexcept
     case NOp::StLit: return mm::Elem | mm::Len;
     case NOp::ArrCall: return mm::Elem | mm::Len;
     case NOp::StFrame: return mm::Frame;
-    case NOp::CallC: return n.cond ? mm::Slot : 0;  // (a regular expression's `lastIndex`)
+    case NOp::CallC: return n.cond == 1 ? mm::Slot : n.cond ? mm::All : 0;  // (1: a regular expression's `lastIndex`)
     // (What a cold allocation runs is a scan at most: nothing the code has looked at changes.)
     case NOp::NewObj: case NOp::NewArr: case NOp::NewClos: case NOp::NewBox: return 0;
     // (`cond`: it runs no script, and changes what `imm` says.)

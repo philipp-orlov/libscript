@@ -12,6 +12,7 @@
 #include "parts.hpp"
 
 #include "script/internal/vm/convert.hpp"
+#include "script/internal/vm/jit.hpp"
 #include "script/internal/vm/object.hpp"
 #include "script/internal/vm/vm.hpp"
 
@@ -510,6 +511,35 @@ DIRECT(scriptVmHasOwnProperty)
     }
 }
 
+/// `Object.prototype.toString` of an object whose `Symbol.toStringTag` the megamorphic table answers for.
+DIRECT(scriptVmObjectToString)
+{
+    if (!isObject(thisAndArgs[0]))
+        return 0;
+    JSObject* const o = asObject(thisAndArgs[0]);
+    JSValue tag = JSValue::raw(scriptVmReflect(vm, toJSValue(o).bits, JSValue::cell(vm->atoms.symToStringTag).bits, 0));
+    if (!tag.bits)
+        return 0;
+    if (!isString(tag)) {
+        if (o->cls() != ObjClass::Plain && o->cls() != ObjClass::Array)
+            return 0;
+        tag = o->cls() == ObjClass::Array ? JSValue::boolean(true) : JSValue::undefined();
+    }
+    VM::TagText& t = vm->tagTexts[(tag.bits >> 4) % std::size(vm->tagTexts)];
+    if (t.tag != tag || !vm->deferred) {
+        if (!vm->deferred)
+            return 0;
+        try {
+            const Key text = vm->internKey(StringView(
+                String(u"[object ") + (isString(tag) ? String(asString(tag)->text()) : tag.isUndefined() ? String(u"Object") : String(u"Array")) + u"]"));
+            t = {tag, JSValue::cell(text)};
+        } catch (...) {
+            return 0;
+        }
+    }
+    return t.text.bits;
+}
+
 }  // namespace
 
 void installDirect(VM& vm)
@@ -541,6 +571,7 @@ void installDirect(VM& vm)
     give(ap, "reverse", scriptVmArrayReverse);
     give(ap, "fill", scriptVmArrayFill);
     give(vm.protos.object, "hasOwnProperty", scriptVmHasOwnProperty);
+    give(vm.protos.object, "toString", scriptVmObjectToString);
     give(vm.protos.function, "apply", scriptVmFunctionApply);
     const JSValue* const ctor = sp->findOwn(vm, vm.atoms.constructor);
     if (ctor && isObject(*ctor))

@@ -423,6 +423,8 @@ struct GraphEmit
             if (g.callees[n.aux].regexp)
                 w.early = bit(8);
             break;
+        case NOp::PureC: w.outEarly = true; w.regIn = 0; break;
+        case NOp::PxPart: w.outEarly = true; break;
         case NOp::IsTest: case NOp::BrTest: w.early = bit(8) | bit(2) | bit(0); break;
         case NOp::NewObj: w.early = bit(8) | bit(3) | bit(2) | bit(1); w.out = 8; w.regIn = 0; break;
         case NOp::NewBox: case NOp::NewArr: case NOp::NewClos: w.early = bit(8) | bit(3) | bit(2) | bit(1); w.outEarly = true; w.regIn = n.op == NOp::NewArr ? 1 : 0; break;
@@ -593,6 +595,7 @@ struct GraphEmit
         case NOp::CkI: return n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::Neg ? note::Overflow : note::Shape;
         case NOp::CkEpoch: case NOp::Jump: case NOp::CallJs: case NOp::NewObj: case NOp::NewBox: case NOp::NewClos: return 0;
         case NOp::LdLenAny: return n.cond ? note::Miss : note::Shape;
+        case NOp::PxOpen: return note::Miss;
         case NOp::Leave: return std::uint8_t(n.aux);
         default: return note::Shape;
         }
@@ -1820,7 +1823,9 @@ struct GraphEmit
         case NOp::LdArgc: ld(At::LdrW, outG(v), kFr, kFrameArgc); break;
         case NOp::ArrCall: arrCall(v); break;
         case NOp::TabFind: tabFind(v); break;
-        case NOp::CallC: callC(v); break;
+        case NOp::CallC: case NOp::PureC: callC(v); break;
+        case NOp::PxPart: proxyPartOf(v); break;
+        case NOp::PxOpen: proxyOpen(v); return;
         case NOp::PutElem: putElem(v); return;
         case NOp::Generic: generic(v); return;
         case NOp::CallJs: callJs(v); break;
@@ -3482,6 +3487,126 @@ struct GraphEmit
         movX(8, kT3);
         a.bind(done);
         movX(d, 8);
+    }
+    /// `Op::ProxyPart`: `aux` 0 the `get` trap, where the handler's `TrapSet` says it is, 1 the handler, 2 the target.
+    void proxyPartOf(Id v)
+    {
+        using namespace graph;
+        const Node& n = nd(v);
+        const int o = gpr(n.in[0], kT0), d = outG(v, kT1);
+        const std::uint16_t t = nd(n.in[0]).type;
+        Label &none = labels.emplace_back(), &end = labels.emplace_back(), &ask = labels.emplace_back();
+        if (t != ty::Obj)
+            checkType(o, ty::Obj, t && !(t & ~ty::Cell), none);
+        ld(At::LdrB, kT3, o, kHdrCls);
+        cmpWI(kT3, std::int32_t(ObjClass::Proxy));
+        cond(NE, none);
+        ld(At::LdrX, kT3, o, kObjSlots);
+        ld(At::LdrX, kT3, kT3, -16);
+        ld(At::LdrX, kT3, kT3, kRareExt);
+        if (n.aux) {
+            ld(At::LdrX, d, kT3, n.aux == 1 ? kProxyHandler : kProxyTarget);
+        } else {
+            // (`d`: who has the trap. What is no function goes no further.)
+            constexpr std::int32_t slot = std::int32_t(offsetof(TrapSet, slot) + TrapSet::kGet * sizeof(TrapSet::Slot));
+            Label valid, own, slots, have;
+            ld(At::LdrX, kT2, kT3, kProxyTraps);
+            a.rawZero(false, true, kT2, ask);
+            ld(At::LdrX, d, kT3, kProxyHandler);
+            ld(At::LdrW, kT3, d, 0);
+            ld(At::LdrW, kT0, kT2, std::int32_t(offsetof(TrapSet, shape)));  // (the proxy is not wanted any more)
+            cmpW(kT3, kT0);
+            cond(NE, ask);
+            ld(At::LdrB, kT3, kT2, slot + kTrapKnown);
+            a.rawZero(false, false, kT3, ask);
+            ld(At::LdrX, kT3, kT2, slot + kTrapValidity);
+            a.rawZero(false, true, kT3, valid);
+            ld(At::LdrW, kT3, kT3, kValidityValid);
+            a.rawZero(false, false, kT3, ask);
+            a.bind(valid);
+            ld(At::LdrX, kT3, kT2, slot + kTrapHolder);
+            a.rawZero(false, true, kT3, own);
+            movX(d, kT3);
+            a.bind(own);
+            ld(At::LdrW, kT2, kT2, slot + std::int32_t(offsetof(TrapSet::Slot, index)));
+            cmpWI(kT2, std::int32_t(VM::kMegaAbsent));
+            cond(EQ, none);
+            ld(At::LdrB, kT3, d, kHdrAux);
+            cmpW(kT2, kT3);
+            cond(HS, slots);
+            rrr(0x8B000C00u, kT2, d, kT2);  // add x, x, x, lsl 3
+            ld(At::LdrX, d, kT2, kObjInline);
+            a.rawBranch(have);
+            a.bind(slots);
+            rrr(0x4B000000u, kT2, kT2, kT3);  // sub w, w, w
+            ld(At::LdrX, d, d, kObjSlots);
+            rrr(0x8B000C00u, kT2, d, kT2);
+            ld(At::LdrX, d, kT2, 0);
+            a.bind(have);
+        }
+        a.bind(end);
+        const std::uint32_t place = place_;
+        later.push_back([this, v, d, place, &none, &end, &ask] {
+            a.bind(none);
+            a.rawImm(d, kUndefined);
+            a.rawBranch(end);
+            if (nd(v).aux)
+                return;
+            a.bind(ask);
+            const std::uint32_t was = place_;
+            place_ = place;
+            const int x = gpr(nd(v).in[0], kT0);
+            const std::vector<int> r = kept(keptFor(v));
+            const std::int32_t room = save(r);
+            place_ = was;
+            movX(1, x);
+            movX(0, kVm);
+            a.rawImm(2, 0);
+            cCall(reinterpret_cast<std::uint64_t>(&scriptVmSsaProxyPart));
+            cAnswer(r, room);
+            movX(d, kT3);
+            a.rawBranch(end);
+        });
+    }
+    /// `Op::TrapResult`: out where the target of the proxy may not let its trap answer anything for the name `imm`.
+    void proxyOpen(Id v)
+    {
+        using namespace graph;
+        const Node& n = nd(v);
+        const int o = gpr(n.in[0], kT0);
+        Label &ask = labels.emplace_back(), &end = labels.emplace_back();
+        ld(At::LdrX, kT3, o, kObjSlots);
+        ld(At::LdrX, kT3, kT3, -16);
+        ld(At::LdrX, kT3, kT3, kRareExt);
+        ld(At::LdrX, kT3, kT3, kProxyTarget);
+        ld(At::LdrX, kT3, kT3, 0);
+        // (A target known to limit none: `VM::openTargets`.)
+        std::uint32_t f = 0;
+        A64::rawLogical(std::size(static_cast<VM*>(nullptr)->openTargets) - 1, false, &f);
+        a.raw(0x12000000u | f | unsigned(kT3) << 5 | kT2);
+        rrr(0x8B000C00u, kT2, kVm, kT2);
+        ld(At::LdrX, kT2, kT2, kVmOpenTargets);
+        cmpX(kT2, kT3);
+        cond(NE, ask);
+        a.bind(end);
+        const std::uint32_t place = place_;
+        Label& bad = out(v);
+        later.push_back([this, v, place, &ask, &end, &bad] {
+            a.bind(ask);
+            const std::uint32_t was = place_;
+            place_ = place;
+            const int x = gpr(nd(v).in[0], kT0);
+            const std::vector<int> r = kept(keptFor(v));
+            const std::int32_t room = save(r);
+            place_ = was;
+            movX(1, x);
+            movX(0, kVm);
+            a.rawImm(2, nd(v).imm);
+            cCall(reinterpret_cast<std::uint64_t>(&scriptVmSsaTrapOpen));
+            cAnswer(r, room);
+            a.rawZero(false, true, kT3, bad);
+            a.rawBranch(end);
+        });
     }
     /// `push` of one value and `pop` of an array: here, or by the runtime with the frame made whole.
     void arrCall(Id v)

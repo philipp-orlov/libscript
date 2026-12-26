@@ -369,6 +369,12 @@ JSValue proxyGet(VM& vm, JSObject* proxy, Key key, JSValue receiver, CodeBlock* 
 /// function's code it has met, or ~0 once there were several.
 void noteTrap(CodeBlock* code, std::uint32_t index, JSValue trap);
 bool proxySet(VM& vm, JSObject* proxy, Key key, JSValue value, JSValue receiver, bool strict);
+/// The proxy of `new Proxy(target, handler)`; the exception marker where one of them is no object.
+JSValue makeProxy(VM& vm, JSValue target, JSValue handler);
+FastNative proxyCtorNative() noexcept;
+/// What `p.key` (`which` is `TrapSet::kGet`), `p.key = value` (`kSet`: whether it was stored) or `key in p` gives once the trap
+/// has answered `answer`: the exception marker where the target does not let it.
+JSValue trapAnswered(VM& vm, JSObject* proxy, Key key, JSValue answer, JSValue value, TrapSet::Which which);
 /// `Op::ProxyPart`: of the proxy `v` its `get` trap (`which` 0), handler (1) or target (2), borrowed; else undefined.
 JSValue proxyPart(VM& vm, JSValue v, unsigned which) noexcept;
 /// `Op::TrapResult`: whether the target of `proxy` lets a `get` trap answer anything for `key`, found with nothing run or made;
@@ -698,6 +704,9 @@ bool megaGet(VM& vm, JSObject* o, Key key, JSValue* out) noexcept;
 bool megaPut(VM& vm, JSObject* o, Key key, JSValue v) noexcept;
 /// Whether the table's answer for `key` on `o` is that of a getter: with another receiver it may be another.
 bool megaByGetter(const VM& vm, const JSObject* o, Key key) noexcept;
+/// The accessor (a `GetterSetter`) that `key` is on `o`, its own or a prototype's, as far as a cache can say
+/// (`VM::accessors`); null otherwise.
+GetterSetter* accessorOf(VM& vm, JSObject* o, Key key) noexcept;
 /// Whether the accessor `pair` has a getter the table can answer for: `get x() { return this.name; }` (`name`), or one constant (`value`).
 bool plainGetter(VM& vm, JSValue pair, Key* name, JSValue* value) noexcept;
 /// `o` gains the `n` properties `names`, from slot `first` on, all of them in place: the megamorphic store cache keeps the step

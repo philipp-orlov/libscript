@@ -934,11 +934,13 @@ void JSObject::toDictionary(VM& vm)
     auto* d = ::new (PoolAlloc<Dictionary>().allocate(1)) Dictionary();
     Shape* ds = nullptr;
     try {
-        d->entries.reserve(s->count + 1);
+        if (s->count)
+            d->entries.reserve(s->count + 1);
         for (std::uint32_t i = 0; i < s->count; ++i)
             d->entries.push_back(s->entryAt(i));
         d->live = s->count;
-        d->rebuild();
+        if (s->count)
+            d->rebuild();
         // No id of its own: no cache holds a dictionary until it is read often (`cacheDictionary`).
         ds = vm.sharedDictShape(s->proto, h.aux);
         for (const Entry& e : d->entries)

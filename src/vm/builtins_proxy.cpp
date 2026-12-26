@@ -64,8 +64,11 @@ NATIVE(proxyCall)
     return vm.call(trap, ps->handler, callArgs, 3);
 }
 
+}  // namespace
+}  // namespace bi
 JSValue makeProxy(VM& vm, JSValue target, JSValue handler)
 {
+    using namespace bi;
     if (!isObject(target) || !isObject(handler))
         return typeError(vm, "Cannot create proxy with a non-object as target or handler");
     auto* state = new ProxyState();
@@ -73,6 +76,7 @@ JSValue makeProxy(VM& vm, JSValue target, JSValue handler)
     retain(handler);
     state->target = target;
     state->handler = handler;
+    state->traps = vm.trapSetFor(asObject(handler)->h.shape, false);
     JSObject* proto = asObject(target)->proto(vm);
     JSObject* o;
     if (isFunction(target)) {
@@ -85,7 +89,7 @@ JSValue makeProxy(VM& vm, JSValue target, JSValue handler)
         f->flags &= ~JSFunction::kLazyProps;
         o = f;
     } else {
-        o = vm.newObject(static_cast<JSObject*>(nullptr));
+        o = vm.newObject(proto);
         o->h.cls = std::uint8_t(ObjClass::Proxy);
     }
     Handle keep = Handle::adopt(toJSValue(o));
@@ -97,6 +101,8 @@ JSValue makeProxy(VM& vm, JSValue target, JSValue handler)
         o->setProto(vm, proto);
     return keep.take();
 }
+namespace bi {
+namespace {
 
 NATIVE(proxyCtor)
 {
@@ -148,6 +154,9 @@ NATIVE(proxyRevocable)
 }
 
 }  // namespace
+}  // namespace bi
+FastNative proxyCtorNative() noexcept { return bi::proxyCtor; }
+namespace bi {
 
 void installProxy(VM& vm)
 {

@@ -31,7 +31,7 @@ JSValue callAccessor(VM& vm, JSValue fn, JSValue self, const JSValue* args, std:
         return vm.throwError(ErrorCode::TypeError, "no function can be called: the interpreter is not running");
     // The accessor may delete or replace the property that holds it.
     retain(fn);
-    const JSValue result = vm.callHook(vm, fn, self, args, argc, vm.callHookData);
+    const JSValue result = vm.callLight(fn, self, args, argc);
     release(fn);
     return result;
 }

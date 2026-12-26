@@ -111,6 +111,8 @@ FastNative stringCharNative() noexcept;
 FastNative stringCodePointNative() noexcept;
 /// `String.prototype.localeCompare`: compiled code compares two flat strings itself.
 FastNative stringCompareNative() noexcept;
+/// What a native that is `JSFunction::kTame` answers when it does not throw: 1 a string, 2 a truth value, 3 a number, 0 some primitive.
+int tameAnswers(JSFunction* f) noexcept;
 /// `String.prototype.indexOf` and its family (`startsWith` is data 3, `endsWith` 4): compiled code compares a short constant
 /// itself.
 FastNative stringIndexOfNative() noexcept;
@@ -121,6 +123,7 @@ JSValue stringSearchQuick(JSValue self, JSValue needle, JSValue from, int how);
 FastNative stringSliceNative() noexcept;
 /// `parseInt`: of a string (and a radix that is a number or absent) it runs no script, so compiled code calls it straight.
 FastNative parseIntNative() noexcept;
+void noteApply(VM& vm, JSValue self) noexcept;  ///< `f.apply` of script function `self`, told to the profile of its call
 FastNative reflectOpNative() noexcept;     ///< `Reflect.get` (native data 0), `set` (1), `has` (2) and others
 FastNative reflectProtoNative() noexcept;  ///< `Reflect.getPrototypeOf` (native data 0)
 /// `RegExp.prototype.test`, and its usual case without a call that may run script (`regexpTestQuick`: 1 or 0, -1 when
@@ -205,6 +208,14 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaTableFind(std::uint64_t self,
 /// `self.delete(key)`. No script runs and no cell is made; a key or a table for which one would be is not answered.
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaTablePut(std::uint64_t self, std::uint64_t key, std::uint64_t value,
                                                             std::uint64_t clsAndDelete);
+/// The same with any key, for code that may make cells here: self, the boolean, or 0 (nothing has happened).
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmTablePut(VM* vm, std::uint64_t self, std::uint64_t key, std::uint64_t value,
+                                                         std::uint64_t clsAndDelete) noexcept;
+/// `Reflect.get(target, key)` (`how` 0), `Reflect.has(target, key)` (2), `Reflect.getPrototypeOf(target)` (16) and
+/// `Reflect.set`: the answer, borrowed, or 0 where nothing has happened and the function itself has to be called.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmReflect(VM* vm, std::uint64_t target, std::uint64_t key, std::uint32_t how) noexcept;
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmReflectSet(VM* vm, std::uint64_t target, std::uint64_t key, std::uint64_t value,
+                                                           std::uint64_t receiver) noexcept;
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaHasOwn(VM* vm, std::uint64_t self, std::uint64_t key);
 /// `o[k]` of a dictionary object and an atom or symbol key, for compiled code whose megamorphic table missed: the value's
 /// bits, or 0 (not that case, or no data property: the general read runs).
@@ -349,8 +360,8 @@ int ssaTierMode() noexcept;
 /// From a loop that turned hot (`loop`, its header): only when a call in that loop is one to take in.
 CodeBlock* mergeInline(VM& vm, CodeBlock* code, std::uint32_t loop = ~0u);
 /// The same in a block looked at already, which may be a copy: for the callees found hot since (`noteHot`), or for the calls of
-/// the loop at `loop`, when it is not ~0u.
-CodeBlock* mergeAgain(VM& vm, CodeBlock* code, std::uint32_t loop);
+/// the loop at `loop`, when it is not ~0u. `all`: for every call that has run by now.
+CodeBlock* mergeAgain(VM& vm, CodeBlock* code, std::uint32_t loop, bool all = false);
 void noteHot(VM& vm, CodeBlock* code, std::uint32_t index, std::uint64_t uid);
 /// The block `f` (whose block is `code`, turning hot) runs from now on: `selfInline`'s copy when there is one, which `f` then
 /// holds in place of `code`. The copy starts cold, in the interpreter, which learns what its instructions make.
@@ -437,6 +448,7 @@ bool jitUnwrapCall(VM& vm, JSValue* R, std::uint32_t* base, std::uint32_t* argc)
 JSArray* jitCaptureArguments(VM& vm, const CodeBlock* c, const JSValue* args, std::uint32_t argc);
 void learnRest(CodeBlock* c, std::uint32_t argc) noexcept;
 int jitIn(VM& vm, std::uint32_t index);
+int jitTrapRefused(VM& vm, std::uint32_t index);  ///< throws what a store in strict code does when a `set` trap refused it
 int jitToString(VM& vm, std::uint32_t index);
 int jitToConcat(VM& vm, std::uint32_t index);
 int jitAppendAll(VM& vm, std::uint32_t index);
@@ -450,6 +462,9 @@ int jitPromiseSettle(VM& vm, std::uint32_t index);
 int jitRestSlice(VM& vm, std::uint32_t index);
 int jitSpreadObj(VM& vm, std::uint32_t index);
 int jitSpreadArr(VM& vm, std::uint32_t index);
+int jitInitElem(VM& vm, std::uint32_t index);
+int jitToKey(VM& vm, std::uint32_t index);
+int jitSetFnName(VM& vm, std::uint32_t index);
 int jitKeysOf(VM& vm, std::uint32_t index);
 int jitForInHas(VM& vm, std::uint32_t index);
 /// `a.push(v)` or `a.pop()` the optimized code did not finish in place: the native (checked by the caller) called.

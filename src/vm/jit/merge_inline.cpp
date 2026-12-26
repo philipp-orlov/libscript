@@ -954,7 +954,7 @@ void forwardFreshArrays(VM& vm, CodeBlock& d, Append&& append, JumpTo&& jumpTo, 
 
 /// A copy of `c` with its calls of small functions run in place; with `deeper`, the calls in what `c` itself already runs in
 /// place; with `hot`, only those whose callee was found hot (`noteHot`), anywhere; with `more`, those of the loop at `loop`
-/// that are in no function run in place already. Null when there are none.
+/// (~0: of all the block) that are in no function run in place already. Null when there are none.
 CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool hot = false, bool more = false)
 {
     const std::uint32_t n = std::uint32_t(c->code.size());
@@ -1052,7 +1052,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
             loopEnd = std::max<std::int64_t>(loopEnd, j);
     for (std::uint32_t j = 0; j < n; j = opt::nextOf(*c, j)) {
         // (Nor the long way of one that runs in place, after the literal it makes for itself, when it does.)
-        if (more && (j < loop || std::int64_t(j) > loopEnd ||
+        if (more && ((loop != ~0u && (j < loop || std::int64_t(j) > loopEnd)) ||
                      std::any_of(c->inlineSites.begin(), c->inlineSites.end(), [&](const InlineSite& s) {
                          return (j >= s.start && j < s.end) || s.end == j || (s.end + 1 == j && c->code[s.end].opcode() == Op::NewRegExp);
                      })))
@@ -2336,10 +2336,10 @@ CodeBlock* mergeInline(VM& vm, CodeBlock* c, std::uint32_t loop)
     return mergeLevels(vm, c, mergeOnce(vm, c, loop, false));
 }
 
-CodeBlock* mergeAgain(VM& vm, CodeBlock* c, std::uint32_t loop)
+CodeBlock* mergeAgain(VM& vm, CodeBlock* c, std::uint32_t loop, bool all)
 {
     const VM::NoCollect noCollect(vm.ctx);
-    CodeBlock* d = mergeLevels(vm, c, mergeOnce(vm, c, loop, false, loop == ~0u, loop != ~0u));
+    CodeBlock* d = mergeLevels(vm, c, mergeOnce(vm, c, loop, false, !all && loop == ~0u, all || loop != ~0u));
     if (d)
         d->remerged = std::uint8_t(c->remerged + 1);
     return d;

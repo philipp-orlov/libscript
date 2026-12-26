@@ -460,8 +460,6 @@ VM::~VM()
 
 void VM::afterCollect() noexcept
 {
-    if (!retiredCode_.empty()) [[unlikely]]
-        releaseRetiredCodeOffStack();
     JSValue* const peak = std::max(stackInit, stackPeak_);
     if (std::size_t(peak - stackBase) * sizeof(JSValue) > 2 * kStackKeepBytes) [[unlikely]]
         stackTrimDue_ = true;

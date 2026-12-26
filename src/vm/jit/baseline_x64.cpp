@@ -12079,6 +12079,11 @@ void VM::ageCode() noexcept
     codeByUid_.forEach([this](std::uint64_t, CodeBlock* code) {
         if (code->tier1 && code->codeAge < 255)
             ++code->codeAge;
+        // Optimized code that took for constant what has changed would leave at its next run: out of use now, so that the
+        // next collection frees it with the old value, whether it runs again or not. A frame in it leaves it itself.
+        if (const Tier2Code* t = code->tier2; t && t->patched && !t->retired && t->outdated(globalEpoch) &&
+                                              std::none_of(frameBase, frameTop, [&](const Frame& f) { return f.code == code; }))
+            retireTier2(*this, code);
 #if defined(__aarch64__)
         // (Code that nothing came back for: the block is compiled again when it is hot again.)
         if (code->tier1 && code->codeAge > 2 && code->tier1->graphJob && graphJobDone(code->tier1->graphJob))

@@ -22,6 +22,7 @@ namespace script {
 namespace internal {
 namespace vm {
 
+enum class Op : std::uint16_t;
 struct CodeBlock;
 struct Ins;
 
@@ -213,6 +214,13 @@ struct Tier2Code
     /// Where it relies on that: the offset of an instruction, and of the way out a jump there goes to once the epoch moves.
     Vec<std::pair<std::uint32_t, std::uint32_t>> epochSites;
     VM* listed = nullptr;                                         ///< whose `epochCodes` it is in
+    Vec<const void*> rests;                                       ///< the watched things it rests on (`VM::compileRests`), sorted
+    bool patched = false;  ///< its epoch checks are `epochSites`, written over once it no longer holds; else it compares `epoch`
+    /// Whether something it took for constant has changed since it was made.
+    bool outdated(std::uint32_t globalEpoch) const noexcept
+    {
+        return patched ? !epochSites.empty() && !listed : epoch != globalEpoch;
+    }
     /// Where a loop of it goes round with no look at the host's interrupt flag (made while the host had no interrupt
     /// handler): the offset of an instruction, and of the way out a jump there goes to once the host sets a handler.
     Vec<std::pair<std::uint32_t, std::uint32_t>> pollSites;
@@ -224,7 +232,7 @@ struct Tier2Code
     Vec<std::pair<std::uint32_t, std::uint32_t>> osr;     ///< (loop header, offset from `rx` of the way in)
     Vec<ValidityCell*> validities;
     internal::Vec<JSValue> held;                                    ///< values the code compares against, each counted
-    Vec<std::uint8_t> siteExits;                          ///< exits so far at each instruction
+    Vec<std::uint8_t> siteExits;                          ///< exits so far at each instruction; 128 more: it has noted a kind this code does not know
     /// Calls whose callee it runs in place and whose guards leave before another instruction: (that one, the call).
     Vec<std::pair<std::uint32_t, std::uint32_t>> inlined;
     bool ctor = false;                                            ///< a frame `new` made may run it
@@ -328,6 +336,10 @@ bool numberLiteralPush(const CodeBlock& code, std::uint32_t i) noexcept;
 int jitNewArrayFilled(VM& vm, std::uint32_t index);
 int jitArrayPush(VM& vm, std::uint32_t index);
 int jitBinary(VM& vm, std::uint32_t index);
+/// `a op b` of two BigInts into the register `slot` of a deferred frame: 1, or 0 with nothing done when it is not for here
+/// (`jitArith` then). Null for an operator that has none. (bigint_fast.cpp)
+using BigEntry = std::uint64_t (SCRIPT_JIT_ABI*)(VM* vm, std::uint64_t a, std::uint64_t b, JSValue* slot);
+BigEntry bigEntry(Op op) noexcept;
 int jitArith(VM& vm, std::uint32_t index);  ///< `Add` to `UShr`: `jitBinary`, after two BigInts
 int jitBinaryImm(VM& vm, std::uint32_t index);
 int jitStepOne(VM& vm, std::uint32_t index);  ///< `Inc` and `Dec`
@@ -338,6 +350,7 @@ void jitUnwrapBound(VM& vm, JSValue* R, std::uint32_t base, std::uint32_t* argc)
 bool jitUnwrapCall(VM& vm, JSValue* R, std::uint32_t* base, std::uint32_t* argc) noexcept;
 /// The call's arguments in an array, for `arguments` and rest parameters.
 JSArray* jitCaptureArguments(VM& vm, const CodeBlock* c, const JSValue* args, std::uint32_t argc);
+void learnRest(CodeBlock* c, std::uint32_t argc) noexcept;
 int jitIn(VM& vm, std::uint32_t index);
 int jitToString(VM& vm, std::uint32_t index);
 int jitToConcat(VM& vm, std::uint32_t index);
@@ -388,6 +401,7 @@ int jitDelegateCall(VM& vm, std::uint32_t index);
 int jitDelegateDone(VM& vm, std::uint32_t index);
 int jitGetIteratorObj(VM& vm, std::uint32_t index);
 int jitNewRegExp(VM& vm, std::uint32_t index);
+int jitRestList(VM& vm, std::uint32_t index);
 int jitSharedRegExp(VM& vm, std::uint32_t index);
 int jitEnvHas(VM& vm, std::uint32_t index);
 int jitArgMap(VM& vm, std::uint32_t index);

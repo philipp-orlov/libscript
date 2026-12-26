@@ -49,6 +49,10 @@ constexpr std::size_t kQuickLimbs = 64, kQuickOut = 2 * kQuickLimbs + 1;
 constexpr std::size_t kNotQuick = ~std::size_t(0), kSameAsFirst = kNotQuick - 1;
 std::size_t quick(BinaryOp op, const BigIntCell* a, const BigIntCell* b, std::uint64_t* out, bool* negative) noexcept;
 
+/// The `n` limbs of the quotient of `u`, of 2 `n`, by `v`, of `n` (from 2 to 64): the first bit of `v` is set, and the upper
+/// half of `u`, which is not kept, is below it.
+void divideShifted(std::uint64_t* u, const std::uint64_t* v, std::size_t n, std::uint64_t* quotient) noexcept;
+
 inline BigIntCell* cellOf(const Value& v) noexcept { return static_cast<BigIntCell*>(detail::Access::ptr(v)); }
 
 Value fromInt64(Env& rt, std::int64_t value);

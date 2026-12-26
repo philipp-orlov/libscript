@@ -510,6 +510,9 @@ struct VM::Tracer
         if (vm.megaRead)
             for (std::uint32_t i = 0; i < (1u << kMegaBits); ++i)
                 m.pointer(vm.megaRead[i].key);
+        if (vm.megaStores)
+            for (std::uint32_t i = 0; i < (1u << kMegaBits); ++i)
+                m.pointer(vm.megaStores[i].key);
 
         for (std::uint32_t id = 1; id < vm.shapeCount_; ++id)
             if (const Shape* s = vm.shapeTable_[id])

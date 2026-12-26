@@ -26,10 +26,10 @@
 //   nf(tag, skeleton) -> handle; nfFormat(h, number or decimal string, parts); nfRange(h, tag, skeleton, x, y, parts)
 //   pr(tag, type, skeleton) -> handle; prSelect(h, x); prRange(h, tag, skeleton, x, y); prCategories(h)
 //   coll(tag, strength, caseFirst, numeric, shifted) -> handle; collCompare(h, a, b)
-//   rtf(tag, style) -> handle; rtfFormat(h, value, unit, always numeric, parts)
 //   lf(tag, type, width) -> handle; lfFormat(h, strings, parts)
 //   segment(tag, granularity, text) -> [boundaries, rule statuses]
 //   dn(tag, style, dialect) -> handle; dnOf(h, tag, kind, style, code) -> the name or undefined
+//   (rtf and rtfFormat are in relative.cpp.)
 //   upper(text, tag), lower(text, tag), normalize(text, form), currencyDigits(code)
 #include <algorithm>
 #include <cmath>
@@ -480,19 +480,6 @@ struct Collator
     {
         if (coll)
             ICU(ucol_close)(coll);
-    }
-};
-
-struct RelativeFormat
-{
-    URelativeDateTimeFormatter* f = nullptr;
-    UFormattedRelativeDateTime* result = nullptr;
-    ~RelativeFormat()
-    {
-        if (f)
-            ICU(ureldatefmt_close)(f);
-        if (result)
-            ICU(ureldatefmt_closeResult)(result);
     }
 };
 
@@ -1178,37 +1165,6 @@ Value intlNatives(script::Context& context)
         const std::u16string_view a = x.units(), b = y.units();
         return Value(ICU(ucol_strcoll)(c.coll, p16(a), std::int32_t(a.size()), p16(b), std::int32_t(b.size())));
     }, 3);
-
-    // ---- RelativeTimeFormat ----
-    def(context, n, "rtf", [](CallInfo& ci) -> Value {
-        script::Context& ctx = ci.context();
-        const std::string id = localeId(argText(ci, 0));
-        const std::string style = argText(ci, 1);
-        auto f = std::make_unique<RelativeFormat>();
-        UErrorCode st = U_ZERO_ERROR;
-        UNumberFormat* number = ICU(unum_open)(UNUM_DECIMAL, nullptr, 0, id.c_str(), nullptr, &st);
-        // The locale's minimum grouping digits, as in NumberFormat ("1000" in Spanish).
-        if (number)
-            ICU(unum_setAttribute)(number, UNUM_MINIMUM_GROUPING_DIGITS, UNUM_MINIMUM_GROUPING_DIGITS_AUTO);
-        f->f = ICU(ureldatefmt_open)(id.c_str(), number, style == "short" ? 1 : style == "narrow" ? 2 : 0,
-                                     UDISPCTX_CAPITALIZATION_FOR_STANDALONE, &st);
-        if (failed(st)) {
-            f->f = nullptr;
-            fail(ci, st, "ureldatefmt_open");
-        }
-        f->result = ICU(ureldatefmt_openResult)(&st);
-        return wrap(ctx, f.release());
-    }, 2);
-    def(context, n, "rtfFormat", [](CallInfo& ci) -> Value {
-        script::Context& ctx = ci.context();
-        RelativeFormat& f = need<RelativeFormat>(ci, 0);
-        UErrorCode st = U_ZERO_ERROR;
-        (ci.arg(3).toBool() ? ICU(ureldatefmt_formatNumericToResult) : ICU(ureldatefmt_formatToResult))(
-            f.f, ci.arg(1).toDouble(), int(ci.arg(2).toDouble()), f.result, &st);
-        if (failed(st))
-            fail(ci, st, "ureldatefmt_format");
-        return result(ctx, ICU(ureldatefmt_resultAsValue)(f.result, &st), ci.arg(4).toBool());
-    }, 5);
 
     // ---- ListFormat ----
     def(context, n, "lf", [](CallInfo& ci) -> Value {

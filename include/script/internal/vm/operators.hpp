@@ -155,6 +155,8 @@ JSValue bigintBinary(VM& vm, Op op, JSValue a, JSValue b);
 bool bigintBinaryInto(VM& vm, Op op, JSValue a, JSValue b, JSValue& slot);
 /// Two BigInts in order: -1, 0 or 1.
 int bigintOrder(JSValue a, JSValue b) noexcept;
+/// The same against an int32.
+int bigintOrderInt(JSValue a, std::int32_t b) noexcept;
 /// 0 negation, 1 `~`, 2 `++`, 3 `--`.
 JSValue bigintUnary(VM& vm, int kind, JSValue a);
 JSValue bigintFromText(VM& vm, StringView text, bool* ok);

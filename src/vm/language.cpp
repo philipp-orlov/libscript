@@ -7,6 +7,7 @@
 #include <cstdlib>
 
 #include "script/internal/ecmascript/parser.hpp"
+#include "script/internal/ecmascript/function_texts.hpp"
 #include "script/config.hpp"
 #if SCRIPT_LANG_TYPESCRIPT
 #include "script/internal/ecmascript/checker.hpp"
@@ -275,11 +276,34 @@ Value runProgram(ContextImpl& ctx, CompiledUnit& unit, const std::vector<Value>&
 
 }  // namespace
 
+/// While the script `source` is parsed and compiled: the functions that scripts before it had, when it is large enough to
+/// have functions left to compile. Its own are kept for the next one.
+struct ScriptTexts
+{
+    ecmascript::FunctionTexts* texts = nullptr;
+    ScriptTexts(VM& vm, std::string_view source)
+    {
+        if (source.size() < ecmascript::FunctionTexts::kProgramBytes)
+            return;
+        if (!vm.functionTexts)
+            vm.functionTexts = std::make_shared<ecmascript::FunctionTexts>();
+        texts = vm.functionTexts.get();
+        texts->begin();
+    }
+    ~ScriptTexts()
+    {
+        if (texts)
+            texts->end();
+    }
+};
+
 JSValue VM::evalSource(std::string_view source, std::string_view name)
 {
     CodeBlock* code = nullptr;
     try {
+        const ScriptTexts known(*this, source);
         ecmascript::Parser parser(source, std::string(name), /*typescript=*/false);
+        parser.useTexts(known.texts);
         ecmascript::NodePtr tree = parser.parseProgram();
         code = compileProgram(*this, *tree, name, ownSource(source), /*lazy=*/true);
     } catch (const Error& e) {
@@ -335,7 +359,9 @@ JSValue VM::evalIndirect(std::string_view source, bool* compiled)
 {
     CodeBlock* code = nullptr;
     try {
+        const ScriptTexts known(*this, source);
         ecmascript::Parser parser(source, "<eval>", /*typescript=*/false);
+        parser.useTexts(known.texts);
         ecmascript::NodePtr tree = parser.parseProgram();
         code = compileEval(*this, *tree, "<eval>", ownSource(source), {}, false, 0, {}, {}, {}, /*lazy=*/true);
     } catch (const Error& e) {
@@ -360,12 +386,17 @@ JSValue VM::evalDirect(JSValue sourceValue)
     std::vector<std::uint16_t> depths;
     std::vector<String> params;
     std::vector<std::uint8_t> flags;
+    std::vector<EvalMapped> mapped;
     for (const EvalVar& v : vars) {
         names.push_back(String(static_cast<StringCell*>(caller->atoms[v.atom])->text()));
         depths.push_back(v.depth);
         if (v.param)
             params.push_back(names.back());
         flags.push_back(v.flags);
+        if (v.mapIndex >= 0) {
+            mapped.resize(names.size());
+            mapped.back() = {v.mapIndex, String(static_cast<StringCell*>(caller->atoms[v.margs])->text())};
+        }
     }
     const std::string text = toUtf8(asString(sourceValue)->text());
     CodeBlock* code = nullptr;
@@ -374,7 +405,7 @@ JSValue VM::evalDirect(JSValue sourceValue)
         ecmascript::NodePtr tree = parser.parseProgram();
         code = compileEval(*this, *tree, "<eval>", ownSource(text), names,
                            (caller->flags & CodeBlock::kStrict) != 0, evalIndex < caller->evalHome.size() ? caller->evalHome[evalIndex] : std::uint8_t(0),
-                           depths, params, flags);
+                           depths, params, flags, /*lazy=*/false, mapped);
     } catch (const Error& e) {
         return throwError(e.code() == ErrorCode::CompileError ? ErrorCode::SyntaxError : e.code(), e.what());
     } catch (const std::bad_alloc&) {

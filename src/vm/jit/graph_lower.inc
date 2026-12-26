@@ -901,6 +901,7 @@ struct GraphLower
                     return false;
                 if (e.validity)
                     ckValid(e.validity);
+                B.vm_.restOnChain(B.liveShape(e.shape)->proto);
                 ckEpoch();
                 const Id tok = ckShape(o, e.shape);
                 if (e.view == 1) {
@@ -1004,6 +1005,7 @@ struct GraphLower
         if (sp->rare() && sp->rare()->watched) {
             const JSValue f = *sp->slotAt(std::uint32_t(index));
             B.holdValue(f);
+            B.vm_.restOnChain(sp);
             ckEpoch();
             def(konst(f));
             return true;
@@ -1037,8 +1039,10 @@ struct GraphLower
             VM& vm = B.vm_;
             std::uint32_t shapes[2] = {0, 0};
             for (int k = 0; k < 2; ++k)
-                if (vm.typedLengthKnown(vm.typedLengthProto[k]))
+                if (vm.typedLengthKnown(vm.typedLengthProto[k])) {
                     shapes[shapes[0] ? 1 : 0] = vm.rootShapeFor(vm.typedLengthProto[k], 0)->id;
+                    vm.restOnChain(vm.typedLengthProto[k]);
+                }
             if (!shapes[0] && (met & ~plain & ~elemprof::kOther))
                 return false;
             if (shapes[0])
@@ -1850,7 +1854,7 @@ struct GraphLower
     {
         if ((box->h.aux & Box::kNotConstant) || (box->h.aux & Box::kWrites) == Box::kWrites || box->value.bits != bits)
             return false;
-        box->h.aux |= Box::kWatched;
+        B.vm_.watchBox(box);
         ckEpoch();
         return true;
     }

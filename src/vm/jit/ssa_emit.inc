@@ -306,10 +306,8 @@ void Baseline::emitColdPaths()
                 name[c.dst2] = frame[c.dst2] = c.def2;
             ssaExits_.push_back(SsaExit{c.i, name, frame, c.liveAfter, Label{}, 8});
             Label& after = ssaExits_.back().label;
-            if (c.epoch) {
-                a_.cmpI32(mem(R12, kVmGlobalEpoch), std::int32_t(vm_.globalEpoch));
-                a_.jcc(CNE, after);
-            }
+            if (c.epoch)
+                ssaEpochSite(after);
             for (const KindGuard& k : c.kinds) {
                 loadValue(k.first, RAX);
                 a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(k.second == kVNumArr ? ObjClass::NumArray : ObjClass::IntArray));
@@ -1245,6 +1243,7 @@ bool Baseline::ssaLoopKeepsShapes(std::uint32_t h, bool stores) const
         case Op::New:
         case Op::NewThis:     // (made in place: a new object of its own shape; what an allocation may run is queued as jobs)
         case Op::JNotArrayIter:
+        case Op::JNotRest:
         case Op::JNotGetter:  // (a test; the getter's body run in place is looked at as the loop's own code)
         case Op::JNotArgs:    // (likewise the list test of a call run in place)
             break;
@@ -1410,12 +1409,24 @@ void Baseline::ssaStepJump(std::uint32_t b, std::uint32_t i)
             a_.mov(RDX, R(in.b));
         if (!strict) {
             // Two numbers, whatever kinds they have been here before.
-            Label taken, notNumbers;
+            Label taken, fall, notNumbers;
             const Relation rel = relationOf(in.opcode());
+            if (big_ && !imm) {
+                Label otherKinds, larger;
+                a_.mov(RAX, RSI);
+                a_.mov(RCX, RDX);
+                needBigInts(otherKinds);
+                bigOrder(in.opcode(), taken, fall, larger);
+                a_.bind(otherKinds);
+                a_.bind(larger);
+                a_.mov(RSI, R(in.a));
+                a_.mov(RDX, R(in.b));
+            }
             unboxDouble(0, RSI, RAX, &notNumbers);
             unboxDouble(1, RDX, RAX, &notNumbers);
             a_.ucomisd(rel.swap ? 1 : 0, rel.swap ? 0 : 1);
             a_.jcc(rel.dc, taken);
+            a_.bind(fall);
             a_.movImm(RAX, std::uint64_t(kStepFall));
             a_.jmp(decided);
             a_.bind(taken);
@@ -2506,6 +2517,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
     t->argsEntry = def_ ? t->rx + argsAt : nullptr;
     t->osr.assign(osr.begin(), osr.end()); osr.clear();
     t->ctor = ssaCtor_;
+    t->patched = Asm::kPatches;
     for (const auto& [at, bad] : epochSites_)
         t->epochSites.emplace_back(std::uint32_t(at), std::uint32_t(bad->pos));
     for (const auto& [at, out] : pollSites_)
@@ -2759,7 +2771,7 @@ bool Baseline::ssaUpvalConst(std::uint32_t i, std::uint64_t* bits)
     const JSValue v = box->value;
     if ((box->h.aux & Box::kNotConstant) || (box->h.aux & Box::kWrites) == Box::kWrites || v.isUndefined() || v.isHole() || v.isUninit())
         return false;
-    box->h.aux |= Box::kWatched;
+    vm_.watchBox(box);
     if (in.opcode() == Op::GetUpval)
         code_->singleAssumed = true;
     if (v.isCell())
@@ -3635,6 +3647,10 @@ bool Baseline::ssaBranch(std::uint32_t b, std::uint32_t i)
         a_.cmp(RAX, RDX);
         ssaCondEdges(b, CNE);
         return true;
+    case Op::JNotRest:
+        a_.cmpI32(mem(R13, kFrameArgc), std::int32_t(restFrom(code_) + in.a));
+        ssaCondEdges(b, in.a ? CNE : CA);
+        return true;
     case Op::JNotScriptFn: {
         Label no;
         loadValue(name_[in.a], RAX);
@@ -3884,7 +3900,7 @@ bool Baseline::ssaGetterRead(const PolyEntry& pe, std::uint32_t* index) const
     if (at < 0 || (attrs & attr::kAccessor) || !vm_.watchMethod(s->proto, pe.holder))
         return false;
     if (box)
-        box->h.aux |= Box::kWatched;
+        vm_.watchBox(box);
     *index = std::uint32_t(at);
     return true;
 }
@@ -4014,6 +4030,9 @@ bool Baseline::ssaGetProp(std::uint32_t i)
     const std::uint32_t v = name_[in.b];
     ssaConstShape(i, v);
     if (coldRead) {
+        // (A getter's slot read in place holds while nothing on the way to the getter has changed.)
+        if (std::any_of(es.begin(), es.end(), [](const ReadEntry& e) { return e.watched; }))
+            ssaEpochCheck(i);
         // The shapes of the cache in place; any other receiver, and a holder that has changed, is the runtime's, out of
         // line. What is known after holds on both ways back.
         Label& cold = coldLabels_.emplace_back();
@@ -4409,7 +4428,7 @@ bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out)
     if (!C || !C->constructor ||
         (C->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen |
                      (thisOnly ? CodeBlock::kDerived | CodeBlock::kImplicit
-                               : (C->flags & CodeBlock::kImplicit) ? 0 : CodeBlock::kNeedsArgs | CodeBlock::kArgCount))))
+                               : (C->flags & CodeBlock::kImplicit) ? 0 : CodeBlock::kNeedsArgs | CodeBlock::kArgCount | CodeBlock::kRestRegs))))
         return false;
     // A base class's constructor, or a derived one whose parent is such. A class's field initialiser is fixed when the class
     // is made: undefined (the call of it jumped over), or one that only defines fields as constants, which is taken in too.
@@ -4746,7 +4765,7 @@ bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out)
                 const CodeBlock* SC = sf->code;
                 if ((sf->flags & JSFunction::kNative) || otherRealm(vm_, sf) || !SC || !SC->constructor ||
                     (SC->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen |
-                                  CodeBlock::kDerived | CodeBlock::kImplicit | CodeBlock::kNeedsArgs | CodeBlock::kArgCount)))
+                                  CodeBlock::kDerived | CodeBlock::kImplicit | CodeBlock::kNeedsArgs | CodeBlock::kArgCount | CodeBlock::kRestRegs)))
                     return false;
                 r[ci.a] = RV{};
                 r[ci.a].k = RV::Super;
@@ -4817,7 +4836,7 @@ bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out)
         const CodeBlock* U = body->code;
         if ((body->flags & JSFunction::kNative) || otherRealm(vm_, body) || !U || !U->constructor ||
             (U->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen |
-                         CodeBlock::kImplicit | CodeBlock::kNeedsArgs | CodeBlock::kArgCount)))
+                         CodeBlock::kImplicit | CodeBlock::kNeedsArgs | CodeBlock::kArgCount | CodeBlock::kRestRegs)))
             return false;
     }
     if (!walk(walk, body, argv.data(), in.c, body == f))
@@ -7555,8 +7574,10 @@ void Baseline::ssaLength(std::uint32_t i)
     }
     if (!typedProto && vm_.typedLengthKnown(vm_.typedLengthProto[0]))
         typedProto = vm_.typedLengthProto[0];
-    if (typedProto)
+    if (typedProto) {
+        vm_.restOnChain(typedProto);
         ssaEpochCheck(i);  // (where every way passes: what follows takes the epoch for checked)
+    }
     if (typedShape) {
         // A constant whose bytes stay where they are (`ssaKnownTyped`): its length too, while the epoch stands (a buffer
         // detached or resized moves it). Only a name of its own would change what `length` reads.
@@ -7596,8 +7617,10 @@ void Baseline::ssaLength(std::uint32_t i)
     // such an array is made with (one compare), or is looked at (no name, no dictionary, that prototype).
     // (A value known for a typed array of one kind: that kind's prototype, when it is one of the two the runtime knows.)
     if (typedProto && known(v, kVTyped) && typedKind_[v] < std::size(vm_.protos.typedArrays))
-        if (JSObject* kp = vm_.protos.typedArrays[typedKind_[v]]; vm_.typedLengthKnown(kp))
+        if (JSObject* kp = vm_.protos.typedArrays[typedKind_[v]]; vm_.typedLengthKnown(kp)) {
             typedProto = kp;
+            vm_.restOnChain(kp);
+        }
     std::uint32_t siteShape = 0;
     if (typedProto) {
         // (The shape a typed array of that prototype is made with, `VM::newTypedArray`.)
@@ -8200,7 +8223,7 @@ CodeBlock* Baseline::ssaDirectCallee(std::uint32_t i) const
     CodeBlock* C = vm_.codeByUid(code_->callProf[i]);
     if (!C || C->inlinedFrom || (!def_ && in.c > C->nparams) ||
         (C->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs | CodeBlock::kArgCount |
-                     CodeBlock::kClassConstructor | CodeBlock::kProgram)))
+                     CodeBlock::kClassConstructor | CodeBlock::kProgram)) || capturesArgs(C, in.c))
         return nullptr;
     return C;
 }
@@ -8971,7 +8994,7 @@ bool Baseline::ssaPutFast(std::uint32_t i) const
     if (cacheId == kNoCache || (i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed)))
         return false;
     const InlineCache& ic = code_->caches[cacheId];
-    if (ic.shape == 0 || ic.next != 0 || ic.holder)
+    if (ic.shape == 0 || ic.next != 0 || ic.holder || (ic.flags & InlineCache::kMegaSite))
         return false;
     // More shapes (`PolyCache`): each a write to an own data property.
     if (ic.pad) {
@@ -9082,7 +9105,7 @@ bool Baseline::ssaNative(std::uint32_t i)
     case Op::Lt: case Op::Le: case Op::Gt: case Op::Ge:
         return !failed;
     case Op::JNullish: case Op::JNotNullish: case Op::JUndefined: case Op::JNotUndefined: case Op::JHole:
-    case Op::JNotCode: case Op::JNotCallee: case Op::JNotArrayIter: case Op::JNotScriptFn: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter:
+    case Op::JNotCode: case Op::JNotCallee: case Op::JNotArrayIter: case Op::JNotRest: case Op::JNotScriptFn: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter:
         return true;
     case Op::IterNextPair: case Op::ForInHas:
         return !failed;
@@ -11462,22 +11485,10 @@ bool Baseline::ssaGetGlobal(std::uint32_t i)
     }
     if (!ssaGlobalFast(i))
         return false;
-    JSObject* g = vm_.global;
-    std::uint8_t attrs = 0;
-    JSValue* slot = g->findOwn(vm_, code_->atoms[in.b], &attrs);
-    if (!slot || (attrs & attr::kAccessor))
-        return false;
-    std::uint32_t index;
-    JSValue* inlineBase = g->inl();
-    if (slot >= inlineBase && slot < inlineBase + g->h.aux)
-        index = std::uint32_t(slot - inlineBase);
-    else
-        index = std::uint32_t(slot - g->slots) + g->h.aux;
     if (ssaHoisted_[i]) {
         name_[in.a] = ssa_->defBase[i];  // read on the way into the loop
         return true;
     }
-    (void)index;
     Label& bad = ssaExit(i);
     ssaGlobalRead(i, bad);
     ssaDef(i, 0);
@@ -11488,7 +11499,7 @@ void Baseline::ssaGlobalRead(std::uint32_t i, Label& bad)
 {
     JSObject* g = vm_.global;
     std::uint8_t attrs = 0;
-    JSValue* slot = g->findOwn(vm_, code_->atoms[code_->code[i].b], &attrs);
+    JSValue* slot = vm_.globalVar(*code_, code_->atoms[code_->code[i].b], &attrs);
     if (!slot || (attrs & attr::kAccessor)) {
         a_.jmp(bad);  // (nothing to read at an index of its own)
         return;
@@ -13166,6 +13177,12 @@ void Baseline::ssaEqualsCore(std::uint32_t i, bool loose, Label& bad, Label& eq,
         a_.jcc(CNE, slow);
         a_.cmpI8(mem(RCX, kHdrKind), kObjectKind);
         a_.jcc(CE, bad);
+        if (big_) {
+            Label other;
+            needBigInts(other);
+            bigEqual(eq, ne, slow);
+            a_.bind(other);
+        }
         a_.jmp(slow);
         a_.bind(objectA);
         Label cellB;
@@ -13196,6 +13213,12 @@ void Baseline::ssaEqualsCore(std::uint32_t i, bool loose, Label& bad, Label& eq,
         a_.jcc(CE, ne);
         a_.cmpI8(mem(RCX, kGcKind), std::uint8_t(detail::CellKind::Symbol));
         a_.jcc(CE, ne);
+        if (big_) {
+            Label other;
+            needBigInts(other);
+            bigEqual(eq, ne, slow);
+            a_.bind(other);
+        }
         a_.jmp(slow);  // two strings, two bigints
     }
     a_.bind(notCellA);

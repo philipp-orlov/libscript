@@ -402,13 +402,13 @@ JSObject* VM::protoInRealmOf(JSValue target, JSObject* own) noexcept
 
 void VM::megaClear() noexcept
 {
-    for (std::uint32_t i = 0; megaWrite && i < (1u << kMegaBits); ++i) {
-        MegaPut& e = megaWrite[i];
+    for (std::uint32_t i = 0; megaStores && i < (1u << kMegaBits); ++i) {
+        MegaStore& e = megaStores[i];
         if (e.validity)
             releaseValidity(e.validity);
         if (e.key)
             detail::decRef(e.key);
-        e = MegaPut{};
+        e = MegaStore{};
     }
     if (!megaRead)
         return;
@@ -438,7 +438,7 @@ VM::~VM()
     if (frameBase)
         freePayload(frameBase, sizeof(Frame) * frameCapacity);
     std::free(megaRead);
-    std::free(megaWrite);
+    std::free(megaStores);
     for (void* block : resolverShared)
         if (block) {
             reinterpret_cast<Rare*>(static_cast<char*>(block) + sizeof(SlotsHeader))->~Rare();

@@ -436,7 +436,7 @@ int resolversSeen(JSValue executor)
     if (f->flags & JSFunction::kNative)
         return 2;
     const CodeBlock* c = f->code;
-    if (!c || (c->flags & (CodeBlock::kLazy | CodeBlock::kNeedsArgs | CodeBlock::kArgCount)))
+    if (!c || (c->flags & (CodeBlock::kLazy | CodeBlock::kNeedsArgs | CodeBlock::kArgCount | CodeBlock::kRestRegs)))
         return 2;
     return c->nparams < 2 ? int(c->nparams) : 2;
 }

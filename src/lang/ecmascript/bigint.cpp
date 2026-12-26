@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "script/internal/ecmascript/bigint.hpp"
+#include "script/internal/ecmascript/limbs.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -780,6 +781,15 @@ std::uint64_t toUint64(const BigIntCell* a) noexcept
     return a->negative ? ~magnitude + 1 : magnitude;
 }
 
+void divideShifted(std::uint64_t* u, const std::uint64_t* v, std::size_t n, std::uint64_t* quotient) noexcept
+{
+    Limb rest[2 * kQuickLimbs + 1], q[kQuickLimbs + 1], w[kQuickLimbs];
+    std::copy_n(u, 2 * n, rest);
+    rest[2 * n] = 0;
+    divideLoop(nullptr, rest, n, v, n, q, w);
+    std::copy_n(q, n, quotient);
+}
+
 std::size_t quick(BinaryOp op, const BigIntCell* a, const BigIntCell* b, std::uint64_t* out, bool* negative) noexcept
 {
     const Limbs x = a->digits(), y = b->digits();
@@ -807,17 +817,10 @@ std::size_t quick(BinaryOp op, const BigIntCell* a, const BigIntCell* b, std::ui
     }
     case BinaryOp::Mul:
         n = x.size() + y.size();
-        {
-            Limb carry = 0;
-            for (std::size_t j = 0; j < y.size(); ++j) {
-                const Wide cur = Wide(x[0]) * y[j] + carry;
-                out[j] = Limb(cur);
-                carry = Limb(cur >> kLimbBits);
-            }
-            out[y.size()] = carry;
-        }
-        for (std::size_t i = 1; i < x.size(); ++i)
-            out[i + y.size()] = addMul(out + i, y.begin(), y.size(), x[i]);
+        if (a == b)
+            limbs::square(out, x.begin(), x.size());
+        else
+            limbs::mul(out, x.begin(), x.size(), y.begin(), y.size());
         *negative = a->negative != b->negative;
         break;
     case BinaryOp::Div:

@@ -1449,7 +1449,8 @@ struct GraphEmit
                 ld(At::StrB, kT3, box, kHdrAux);
                 a.reserveStack(8 * 48);
                 saveCaller(true);
-                a.callStub(stubs().epochMoved);
+                ld(At::StrX, box, kVm, std::int32_t(offsetof(VM, movedBox)));
+                a.callStub(stubs().boxMoved);
                 saveCaller(false);
                 a.aluI(0, RSP, 8 * 48);
                 a.rawBranch(back);
@@ -3321,23 +3322,36 @@ struct GraphJob
     };
     CodeBlock* code;
     const std::vector<std::uint8_t> notes;
-    const std::uint32_t epoch;  ///< `VM::globalEpoch` as the graphs were made
+    Vec<const void*> rests;  ///< the watched things that the graphs rest on (`VM::compileRests`)
     Baseline B;
     std::vector<std::unique_ptr<Piece>> pieces;
     const char* why = nullptr;
+    bool begun = false;
     bool single = false;  ///< `CodeBlock::singleAssumed` as the graphs were made
     std::atomic<bool> done{false};
 
     GraphJob(VM& vm, CodeBlock* c)
-        : code(c), notes(c->tier1->graphNotes.begin(), c->tier1->graphNotes.end()), epoch(vm.globalEpoch),
+        : code(c), notes(c->tier1->graphNotes.begin(), c->tier1->graphNotes.end()),
           B((Asm::longBranchDefault() = c->code.size() > 4000, vm), c)
     {
         Asm::longBranchDefault() = false;
     }
     const std::vector<JSValue>& held() const noexcept { return B.held_; }
+    /// The graphs are made: from here to `ends`, what moves is noted.
+    void begins(VM& vm)
+    {
+        rests.assign(vm.compileRests->begin(), vm.compileRests->end());
+        std::sort(rests.begin(), rests.end(), std::less<const void*>());
+        vm.compileBegins();
+        begun = true;
+    }
+    /// False when something that they rest on has moved.
+    bool ends(VM& vm) noexcept { return !std::exchange(begun, false) || vm.compileEnds(rests); }
     /// Lets go of what the graphs hold. (`vm` null: the heap is gone already.)
     void drop(VM* vm)
     {
+        if (vm)
+            ends(*vm);
         if (vm)
             for (ValidityCell* v : B.validities_)
                 vm->releaseValidity(v);
@@ -3405,8 +3419,11 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
             return kCompileLater;
         code->tier1->graphJob = nullptr;
         // (Its loops do not look at the host's flag: of no use once a handler is set, which changed only the code made by then.)
-        if (j->epoch == vm.globalEpoch && (!j->single || code->singleAssumed) && !*vm.interruptSet)
+        if (j->ends(vm) && (!j->single || code->singleAssumed) && !*vm.interruptSet) {
+            for (const void* r : j->rests)
+                vm.restOn(r);
             return finish(vm, std::unique_ptr<GraphJob>(j), why);
+        }
         j->drop(&vm);
         delete j;
         if (code->tier1->graphDrops < 255)
@@ -3497,9 +3514,13 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
     static const bool here = std::getenv("GRAPH_SYNC") || std::getenv("GRAPH_MAX") || std::getenv("GRAPH_MIN") || std::getenv("GRAPH_DUMP");
     later = later && !here;
 #endif
-    if (later && giveHelper(&GraphJob::run, job.get())) {
-        code->tier1->graphJob = job.release();
-        return kCompileLater;
+    if (later) {
+        job->begins(vm);
+        if (giveHelper(&GraphJob::run, job.get())) {
+            code->tier1->graphJob = job.release();
+            return kCompileLater;
+        }
+        job->ends(vm);
     }
     GraphJob::run(job.get());
     return finish(vm, std::move(job), why);

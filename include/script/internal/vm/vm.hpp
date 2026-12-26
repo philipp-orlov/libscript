@@ -22,6 +22,9 @@
 
 namespace script {
 namespace internal {
+namespace ecmascript {
+class FunctionTexts;
+}
 namespace vm {
 
 struct Tier2Code;
@@ -73,16 +76,17 @@ struct MegaEntry
     std::uint64_t spare[3];
 };
 
-/// An entry of the megamorphic write cache (`VM::megaWrite`): a store of `key` to an object of shape `shape` writes slot `index`;
-/// with `next`, it adds the property and gives the object that shape, while `validity` holds. Holds a count of `key` and of
+/// An entry of the megamorphic store cache (`VM::megaStores`): `o.key = v` on objects of shape `shape` writes slot `index`,
+/// and (`next`, while `validity` holds) adds the property, after which the shape is `next`. Holds a count of `key` and of
 /// `validity`.
-struct MegaPut
+struct MegaStore
 {
     std::uint32_t shape;
     std::uint32_t index;
     Key key;
-    ValidityCell* validity;
     std::uint32_t next;
+    std::uint32_t pad;
+    ValidityCell* validity;
 };
 
 /// A call into script from the runtime: the interpreter installs it; accessors and native callbacks go through it.
@@ -827,8 +831,6 @@ struct VM : EngineRuntime, RealmState
     /// shapes it was made for do not match (`megaSlot` places an entry). Filled by the runtime after a read it could cache.
     static constexpr unsigned kMegaBits = 11;
     MegaEntry* megaRead = nullptr;
-    /// The same for stores, looked at by the runtime (`megaPut`).
-    MegaPut* megaWrite = nullptr;
     /// The same, made if there is none yet. Null when there is no memory for it.
     MegaEntry* megaTable() noexcept
     {
@@ -836,6 +838,8 @@ struct VM : EngineRuntime, RealmState
             megaRead = static_cast<MegaEntry*>(std::calloc(std::size_t(1) << kMegaBits, sizeof(MegaEntry)));
         return megaRead;
     }
+    /// The same for stores: what a store site that saw more shapes than its cache holds (`InlineCache::kMegaSite`) does.
+    MegaStore* megaStores = nullptr;
     /// `MegaEntry::index` of a key that no object of the shape has, nor its prototypes (`holder` is the first of them, or
     /// `Object.prototype` when there are none).
     static constexpr std::uint32_t kMegaAbsent = 0xFFFFFFFFu;
@@ -964,8 +968,37 @@ struct VM : EngineRuntime, RealmState
     /// Counts the changes to the global object that can move or remove a property it already has (a delete, new attributes);
     /// compiled code that reads a global from a fixed place checks it.
     std::uint32_t globalEpoch = 0;
-    /// Moves it: optimized code that relies on it (`epochCodes`) is made to leave where it next would.
-    void epochMoved() noexcept;
+    /// Moves it: optimized code that relies on it (`epochCodes`) is made to leave where it next would. `what`, when one
+    /// watched thing changed: only code that rests on that (`Tier2Code::rests`) is.
+    void epochMoved(const void* what = nullptr) noexcept;
+    /// While optimized code is compiled, the watched things it rests on go here: the byte of a global's slot in a
+    /// `globalWatch`, a `Box`, the `Rare` of a prototype.
+    Vec<const void*>* compileRests = nullptr;
+    /// What has moved since a compile that is not installed yet began. Such code is in no list of `epochMoved`: it is
+    /// thrown away when it rests on one of these. Only the thread of the VM reads and writes this, so that a compile may
+    /// run on another. The change of a block that got a second function is noted by the block (`functionMade`).
+    struct Moved
+    {
+        std::uint32_t compiles = 0;  ///< compiles that have begun and are not installed; the list is empty at 0
+        bool all = false;            ///< a change that names nothing
+        Vec<const void*> what;
+    };
+    Moved moved;
+    void compileBegins() noexcept { ++moved.compiles; }
+    /// The compile is over. `rests`, sorted, are what its code rests on. False when one of them has moved meanwhile. With
+    /// several compiles in flight a change before this one began counts too: its code is thrown away for nothing.
+    bool compileEnds(const Vec<const void*>& rests) noexcept;
+    void noteMoved(const void* what) noexcept;
+    void restOn(const void* what)
+    {
+        if (compileRests)
+            compileRests->push_back(what);
+    }
+    /// The code being compiled rests on the prototypes from `first` on that are watched already.
+    void restOnChain(const JSObject* first);
+    /// It takes what `box` holds for a constant.
+    void watchBox(Box* box);
+    const void* movedBox = nullptr;  ///< the box a compiled write is about to change (`Stubs::boxMoved`)
     /// The host has set an interrupt handler: the loops of optimized code made without a look at the flag
     /// (`Tier2Code::pollSites`) leave for the baseline code, which counts down to the handler.
     void interruptArmed() noexcept;
@@ -999,7 +1032,7 @@ struct VM : EngineRuntime, RealmState
     void watchedChanged(Rare& r) noexcept;
     void globalWritten(const JSValue* slot) noexcept;
     /// Optimized code may take the value of the global object's slot `index` for a constant: watched from now on.
-    bool watchGlobal(std::uint32_t index) noexcept;
+    bool watchGlobal(std::uint32_t index);
     // ---- realms ----
     /// The number of the realm that runs, in the bits a function's flags have its realm's (`JSFunction::kRealmMask`).
     std::uint32_t realmBits = 0;
@@ -1274,10 +1307,13 @@ struct VM : EngineRuntime, RealmState
         std::size_t start = 0;
     };
     LazyLine lazyLines[8];
+    /// The functions of large scripts compiled before, for the next one (made by the first large script).
+    std::shared_ptr<ecmascript::FunctionTexts> functionTexts;
     std::uint32_t lazyLineNext = 0;  ///< the entry of `lazyLines` written next
     /// Image bytes that stubs read at their first call (`readImage` with `lazy`) and that the VM keeps; bytes the host
     /// keeps for as long as the VM lives are not here.
     std::vector<std::shared_ptr<const void>> imageBytes;
+    std::shared_ptr<struct BigModuli> bigModuli;  ///< made at the first remainder that wants it (bigint_fast.cpp)
     std::vector<struct ImageStrings*> imageStrings;  ///< of the images read with `lazy`; freed with the VM (`releaseImageStrings`)
     /// The built-in function `Op::JNotBuiltin` names by `which`.
     JSValue builtinFor(std::uint32_t which) const noexcept { return which == 0 ? promiseWithResolversFn : JSValue::undefined(); }
@@ -1343,26 +1379,47 @@ struct VM : EngineRuntime, RealmState
         Vec<std::uint32_t> slots;
         String quoted;  ///< the names one after the other, each in quotes with its colon; eight units of room after them
         Vec<std::uint32_t> ends;  ///< where each ends in `quoted`
+        /// A name as bytes, for JSON.stringify's short way (json_fast.inc): a comma, the name in quotes, a colon.
+        struct Name
+        {
+            std::uint8_t start[16];  ///< the first 16 of its bytes
+            std::uint32_t length;
+            std::uint32_t slot;
+            std::uint32_t from;      ///< where all of them are in `bytes`
+        };
+        Vec<Name> written;        ///< empty when a unit of a name is past 255 (or there is none)
+        Vec<std::uint8_t> bytes;  ///< with 16 bytes of room at the end
     };
-    static constexpr std::size_t kJsonShapes = 64;  ///< two for a shape
+    static constexpr std::size_t kJsonShapes = 128;  ///< two for a shape
     JsonShapeKeys jsonShapes[kJsonShapes];
     std::uint32_t jsonShapeTurn = 0;  ///< which of two taken entries the next shape replaces
-    /// JSON.parse's steps from the shape of a plain object to the next: the name added (counted), its slot and the shape
-    /// after it, kept from call to call (shape ids are not used twice), two for a shape. An object like one read before
+    /// JSON.parse's steps from the shape of a plain object to the next: the name added (counted) and the shape after
+    /// it, kept from call to call (shape ids are not used twice), two for a shape and the start of a name. An object like one read before
     /// is built with no lookup of a name.
     struct JsonStep
     {
         std::uint32_t from = 0, to = 0;
-        std::uint16_t slot = 0, length = 0;  ///< of the name
+        std::uint32_t length = 0;  ///< of the name
+        bool ascii = false;        ///< the name is
+        /// Places in `jsonSteps`, good or not: the step that came after this one the last time, and the one that an object
+        /// began with that was the value of the name (or an element of that value).
+        std::uint16_t next = 0, child = 0;
+        std::uint32_t close = 0;  ///< `from`, when `text` and `mask` are set
         Key key = nullptr;
+        std::uint64_t text[2] = {}, mask[2] = {};  ///< the bytes of a short name, a quote and a colon, and which ones count
     };
-    static constexpr std::size_t kJsonStepBits = 7;  ///< two steps in each of 2^bits buckets
+    static constexpr std::size_t kJsonStepBits = 8;  ///< two steps in each of 2^bits buckets
     static constexpr std::size_t kJsonSteps = std::size_t{2} << kJsonStepBits;
-    /// The first of the two steps of shape `id`: ids a multiple of the table apart (a document's shapes, made at different
-    /// times) still land apart.
-    static std::size_t jsonStepAt(std::uint32_t id) noexcept { return std::size_t(id * 0x9E3779B1u >> (32 - kJsonStepBits)) * 2; }
     JsonStep jsonSteps[kJsonSteps];
-    std::uint8_t jsonObjectSlots = 3;  ///< inline slots for JSON.parse's next object: as many as the last one had properties
+    /// A shape of JSON.parse's steps, and the shape of the same names whose objects have room in place for all of them.
+    /// (An id of a shape that is gone is no shape's: the reader looks.)
+    struct JsonFinal
+    {
+        std::uint32_t from = 0, to = 0;
+    };
+    static constexpr std::size_t kJsonFinals = 128;
+    JsonFinal jsonFinals[kJsonFinals];
+    std::uint32_t jsonFastSkip = 0, jsonFastWait = 0;  ///< calls of JSON.stringify that go the long way at once (`jsonStringify`)
     Key jsonToJson = nullptr;  ///< "toJSON" (counted), from the first JSON.stringify on
     /// The strings of the numbers converted last (`toStringValue`), by the bits of the number: a program that writes
     /// the same numbers again makes no new string for them. Each entry holds a count of its string, so the table is

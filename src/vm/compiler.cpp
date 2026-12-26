@@ -13,6 +13,7 @@
 #include "script/config.hpp"
 #if SCRIPT_LANG_TYPESCRIPT
 #include "script/internal/ecmascript/erase.hpp"
+#include "script/internal/ecmascript/function_texts.hpp"
 #endif
 #include "script/internal/vm/operators.hpp"
 
@@ -89,6 +90,8 @@ struct Binding
     /// A parameter of a sloppy function whose arguments object maps it (`Op::ArgMap`): its index; reads and stores go
     /// through the object, which `Fn::margsName` holds.
     std::int16_t mapIndex = -1;
+    const String* margs = nullptr;  ///< in the scopes around eval code: that variable (null: `Fn::margsName`)
+    bool passedOn = false;    ///< a rest parameter that is only passed on (`CodeBlock::kRestRegs`): the register is where its array would be
     bool catchParam = false;  ///< the name of `catch (e)`: a function of a block inside is still a `var` outside it
 };
 
@@ -257,6 +260,11 @@ const NameViews& capturedBelow(const Node& n, bool arrowChain, CaptureCache& cac
     if (const auto it = slot.find(&n); it != slot.end())
         return it->second;
     NameViews names;
+    if (const ecmascript::FunctionText* known = n.extra().known) {
+        for (const String& name : known->mentioned)
+            names.emplace_back(name.data(), name.size());
+        return slot.emplace(&n, std::move(names)).first->second;
+    }
     capturedWalk(n, names, true, arrowChain, cache, true);
     // Only which names there are matters, so any order: the length, then the bytes (the traits' `<` takes a unit at a time).
     const auto before = [](std::u16string_view a, std::u16string_view b) {
@@ -558,6 +566,37 @@ bool mentions(const Node& n, const String& name)
     return false;
 }
 
+/// Whether the rest parameter `name` is only passed on in `n`, each time as the last argument of a call and the only spread
+/// one: `calls` counts them. (Not looked for inside functions: `Fn::captured` tells of those.)
+bool onlyPassedOn(const Node& n, const String& name, unsigned& calls)
+{
+    checkNativeStack();
+    if (n.kind == NK::Identifier || n.kind == NK::FunctionDecl || n.kind == NK::ClassDecl) {
+        if (n.text == name)
+            return false;
+    }
+    if (n.kind == NK::With)
+        return false;
+    if (isFunctionNode(n))
+        return true;
+    std::size_t args = n.list.size();
+    if ((n.kind == NK::Call || n.kind == NK::NewExpr) && args && n.list.back() && n.list.back()->kind == NK::Spread && !n.list.back()->declared &&
+        n.list.back()->a->kind == NK::Identifier && n.list.back()->a->text == name) {
+        for (std::size_t i = 0; i + 1 < args; ++i)
+            if (!n.list[i] || n.list[i]->kind == NK::Spread)
+                return false;
+        ++calls;
+        --args;
+    }
+    for (const ecmascript::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
+        if (*child && !onlyPassedOn(**child, name, calls))
+            return false;
+    for (std::size_t i = 0; i < args; ++i)
+        if (n.list[i] && !onlyPassedOn(*n.list[i], name, calls))
+            return false;
+    return true;
+}
+
 /// Marks the names of `declAt` that statement `at` of a list mentions where they can be read before they are initialised.
 /// A nested function is looked at through the names it mentions (`capturedBelow`), which are kept for each one.
 void markEarlyReads(const Node& n, std::size_t at, bool hoisted,
@@ -748,11 +787,14 @@ void targetNames(const Node& n, std::vector<String>& out)
     }
 }
 
-/// Whether code in `n`, the functions inside it too, may store to a variable of one of `names` (a parameter): an
-/// assignment, `++`, a `for` head, a `var` with a value, a function declaration, or a direct `eval` or `with`.
-bool storesTo(const Node& n, const std::vector<String>& names)
+/// Whether code in `n`, the functions inside it too, may store to a variable whose name `hit` is true for: an assignment,
+/// `++`, a `for` head, a `var` with a value, a function declaration, or a direct `eval` or `with`.
+template <class Hit>
+bool storesToAny(const Node& n, const Hit& hit)
 {
     checkNativeStack();
+    if (const ecmascript::FunctionText* known = n.extra().known)
+        return std::any_of(known->stored.begin(), known->stored.end(), hit);
     std::vector<String> bound;
     switch (n.kind) {
     case NK::Assign: case NK::Update: case NK::ForIn: case NK::ForOf:
@@ -776,15 +818,21 @@ bool storesTo(const Node& n, const std::vector<String>& names)
         break;
     }
     for (const String& b : bound)
-        if (std::find(names.begin(), names.end(), b) != names.end())
+        if (hit(b))
             return true;
     for (const ecmascript::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
-        if (*child && storesTo(**child, names))
+        if (*child && storesToAny(**child, hit))
             return true;
     for (const ecmascript::NodePtr& child : n.list)
-        if (child && storesTo(*child, names))
+        if (child && storesToAny(*child, hit))
             return true;
     return false;
+}
+
+/// The same for a variable of one of `names` (a parameter).
+bool storesTo(const Node& n, const std::vector<String>& names)
+{
+    return storesToAny(n, [&](const String& b) { return std::find(names.begin(), names.end(), b) != names.end(); });
 }
 
 bool isArgumentsName(const Node& n)
@@ -986,6 +1034,11 @@ void executorUses(const Node& n, const String& name, unsigned& out, bool nested,
     if ((n.kind == NK::ClassExpr || n.kind == NK::ClassDecl || n.kind == NK::FunctionExpr || n.kind == NK::FunctionDecl) &&
         n.text == name)
         out |= 4u;
+    if (const ecmascript::FunctionText* known = n.extra().known) {
+        const auto in = [&](const std::vector<String>& names) { return std::find(names.begin(), names.end(), name) != names.end(); };
+        out |= (in(known->mentioned) ? 2u : 0u) | (in(known->stored) ? 4u : 0u);
+        return;
+    }
     if (n.kind == NK::Call && !nested && !n.optional && n.a && n.a->kind == NK::Identifier && n.a->text == name) {
         bool spread = false;
         for (const ecmascript::NodePtr& arg : n.list)
@@ -1034,8 +1087,9 @@ public:
     CodeBlock* program(const Node& program);
     CodeBlock* evalProgram(const Node& program, const std::vector<String>& names, bool strict, std::uint8_t home,
                            const std::vector<std::uint16_t>& depths, const std::vector<String>& params,
-                           const std::vector<std::uint8_t>& flags)
+                           const std::vector<std::uint8_t>& flags, const std::vector<EvalMapped>& mapped)
     {
+        evalMapped_ = &mapped;
         evalHome_ = (home & 1) != 0;
         evalDerived_ = (home & 2) != 0;
         evalFlags_ = &flags;
@@ -1362,7 +1416,7 @@ private:
                 r.importName = &b->importName;
             if (b->mapIndex >= 0) {
                 r.mapIndex = b->mapIndex;
-                r.margs = &fn.margsName;
+                r.margs = b->margs ? b->margs : &fn.margsName;
             }
             return r;
         }
@@ -1472,6 +1526,7 @@ private:
     bool heldLookup_ = false;       ///< the objects that could bind the name were looked in already (`withHolder`)
     std::set<String> evalOuters_;  ///< eval code: the names of the functions around the one that called `eval`
     std::set<String> evalCatch_;   ///< eval code: the parameters of the catch clauses around the call
+    const std::vector<EvalMapped>* evalMapped_ = nullptr;  ///< and which of them are mapped parameters
     const std::vector<std::uint8_t>* evalFlags_ = nullptr;  ///< eval code: EvalVar::flags of each of the caller's names
     /// The eval object of `e` in a register of its own.
     std::uint16_t loadEnv(const Ref& e)
@@ -2022,6 +2077,10 @@ private:
     CodeBlock* functionHeader(const Node& n, const String& name, std::uint32_t extraFlags);
     void functionCode(const Node& n, CodeBlock* block, std::uint32_t extraFlags, const LazyInfo* resuming = nullptr);
     bool lazyEligible(const Node& n, const NameViews& names) const;
+    void keepText(const Node& n, const NameViews& names, const CodeBlock& stub);
+    /// `n`, or what the parser makes of its text when it stepped over it (`NodeExtra::known`).
+    const Node& whole(const Node& n);
+    std::vector<ecmascript::NodePtr> parsedAgain_;
     CodeBlock* lazyStub(const Node& n, const String& name);
     std::uint32_t pendingFlags_ = 0;  ///< flags for the next function compiled: a class constructor's
     std::uint16_t classExpr(const Node& cls, int dst, const String& inferredName, bool innerBinding = true);
@@ -2666,7 +2725,7 @@ std::uint16_t Compiler::function(const Node& n, const String& inferredName, int 
     const String& childName = n.text.empty() || exactName ? inferredName : n.text;
     CodeBlock* child = lazyStub(n, childName);
     if (!child)
-        child = compileFunction(n, childName);
+        child = compileFunction(whole(n), childName);
     const std::size_t index = fn_->block->children.size();
     fn_->block->children.push_back(child);
     const std::uint16_t d = dest(dst);
@@ -4883,7 +4942,19 @@ std::uint16_t Compiler::call(const Node& n, int dst, bool isNew)
     for (const ecmascript::NodePtr& arg : n.list)
         spread = spread || arg->kind == NK::Spread;
     std::uint32_t argc = std::uint32_t(n.list.size());
-    if (spread && !isNew && !superCall && n.list.size() == 1 && !n.list[0]->declared && n.list[0]->kind == NK::Spread) {
+    // `f(x, ...rest)` of a rest parameter that is only passed on: x, then the registers that have its arguments.
+    std::uint16_t passed = 0;
+    if (spread && (fn_->block->flags & CodeBlock::kRestRegs) && n.list.back()->kind == NK::Spread && !n.list.back()->declared &&
+        n.list.back()->a->kind == NK::Identifier)
+        if (const Binding* b = findInScopes(*fn_, n.list.back()->a->text); b && b->passedOn)
+            passed = b->reg;
+    if (passed) {
+        --argc;
+        for (std::uint32_t i = 0; i < argc; ++i) {
+            const std::uint16_t r = temp();
+            expr(*n.list[i], r);
+        }
+    } else if (spread && !isNew && !superCall && n.list.size() == 1 && !n.list[0]->declared && n.list[0]->kind == NK::Spread) {
         // `f(...src)`: the source itself goes where the array would, and the call (count 1) spreads a plain array as it is
         // or makes the array of what the source iterates.
         const std::uint16_t arr = temp();
@@ -4936,9 +5007,25 @@ std::uint16_t Compiler::call(const Node& n, int dst, bool isNew)
         emit(Op::FreshThisIfBound, std::uint16_t(base + 1), flag);
         fn_->top = at;
     }
+    Label called;
+    if (passed) {
+        // The usual way: as many as the calls of this function pass (`learnRest`), and nobody sees an array iterated.
+        const std::uint16_t arr = passed, first = temps(CodeBlock::kRestRoom);
+        Label slow;
+        for (std::uint32_t k = 0; k < CodeBlock::kRestRoom; ++k)
+            emit(Op::Mov, std::uint16_t(first + k), std::uint16_t(arr - CodeBlock::kRestRoom + k));
+        emitJump(Op::JNotArrayIter, 0, slow);
+        emitJump(Op::JNotRest, 0, slow);
+        emit(superCall ? Op::SuperCall : isNew ? Op::New : Op::Call, d, base, argc);
+        jump(called);
+        bind(slow);
+        emit(Op::RestList, arr, std::uint16_t(base + 2), argc);
+        argc = 0;
+    }
     emit(spread ? (superCall ? Op::SuperSpread : isNew ? Op::NewSpread : Op::CallSpread)
                 : (superCall ? Op::SuperCall : isNew ? Op::New : Op::Call),
          d, base, argc);
+    bind(called);
     if (superCall && thisBindsLate()) {
         // A second `super()` runs the parent constructor again and is an error once it has returned.
         const std::uint16_t at = fn_->top;
@@ -6461,6 +6548,10 @@ CodeBlock* Compiler::functionHeader(const Node& n, const String& name, std::uint
             fixedParams = i;
             break;
         }
+    if (const ecmascript::FunctionText* known = n.extra().known) {
+        fixedParams = known->nparams;
+        block->length = known->length;
+    }
     block->nparams = std::uint16_t(fixedParams);
     for (const ecmascript::NodePtr& p : n.list) {
         if (p->kind == NK::AssignPattern || p->kind == NK::RestElement)
@@ -6501,9 +6592,11 @@ void Compiler::functionCode(const Node& n, CodeBlock* block, std::uint32_t extra
         for (std::size_t i = 0; i < resuming->upvalNames.size(); ++i)
             child.upvalIndex[String(resuming->upvalNames[i].data(), resuming->upvalNames[i].size())] = std::uint16_t(i);
     }
-    collectCaptured(*n.d, child.captured, captures_);
-    for (const ecmascript::NodePtr& p : n.list)
-        collectCaptured(*p, child.captured, captures_);
+    if (!n.noFunctions) {
+        collectCaptured(*n.d, child.captured, captures_);
+        for (const ecmascript::NodePtr& p : n.list)
+            collectCaptured(*p, child.captured, captures_);
+    }
 
     Fn* saved = fn_;
     const std::uint32_t savedLine = line_;
@@ -6547,7 +6640,7 @@ bool Compiler::lazyEligible(const Node& n, const NameViews& names) const
     // An arrow with a body in braces is parsed again from its text; one with an expression for a body can end where the
     // context decides (`in` in a `for` head), and one that names `super` needs the method around it.
     if ((n.kind != NK::FunctionExpr && !arrow) || (arrow && (n.arrowExprBody || functionUsesSuper(n))) || n.isMethod ||
-        n.propKind == PropKind::Constructor || n.propKind == PropKind::Getter || n.propKind == PropKind::Setter || !n.d || classDepth_ != 0 || pendingFlags_ != 0)
+        n.propKind == PropKind::Constructor || n.propKind == PropKind::Getter || n.propKind == PropKind::Setter || (!n.d && !n.extra().known) || classDepth_ != 0 || pendingFlags_ != 0)
         return false;
     if (!source_ || source_->size() < kProgramBytes || n.srcEnd > source_->size() || n.srcEnd <= n.srcStart || n.srcEnd < n.srcStart + kFunctionBytes)
         return false;
@@ -6630,7 +6723,50 @@ CodeBlock* Compiler::lazyStub(const Node& n, const String& name)
         block->upvals.push_back(d);
     block->flags |= CodeBlock::kLazy;
     block->lazy = info.release();
+    keepText(n, names, *block);
     return block;
+}
+
+/// Keeps what this compile found out about `n`, a function left to compile, for the next program that has its text.
+void Compiler::keepText(const Node& n, const NameViews& names, const CodeBlock& stub)
+{
+    // (A name that some code around it cannot have is checked where the parser reads it.)
+    if (!vm_.functionTexts || typescript_ || n.kind != NK::FunctionExpr || n.extra().known || n.text == u"yield" || n.text == u"await" ||
+        !vm_.functionTexts->wanted(source_->substr(n.srcStart, n.srcEnd - n.srcStart)))
+        return;
+    auto f = std::make_unique<ecmascript::FunctionText>();
+    std::set<String> stored;
+    const auto keep = [&](const String& name) {
+        stored.insert(name);
+        return false;
+    };
+    // (A `with` stores to any name.)
+    if (storesToAny(n, keep))
+        return;
+    f->source = source_;
+    f->start = n.srcStart;
+    f->size = n.srcEnd - n.srcStart;
+    f->lines = n.nameCol;
+    f->name = n.text;
+    f->isDeclaration = !n.namedExpr && !n.text.empty();
+    f->namedExpr = n.namedExpr;
+    f->isAsync = n.isAsync;
+    f->isGenerator = n.isGenerator;
+    f->nparams = stub.nparams;
+    f->length = stub.length;
+    for (std::u16string_view name : names)
+        f->mentioned.emplace_back(name.data(), name.size());
+    f->stored.assign(stored.begin(), stored.end());
+    vm_.functionTexts->add(std::move(f));
+}
+
+const Node& Compiler::whole(const Node& n)
+{
+    if (!n.extra().known)
+        return n;
+    ecmascript::Parser parser(*source_, toUtf8(*file_), /*typescript=*/false);
+    parsedAgain_.push_back(parser.parseFunctionAt(n.srcStart, n.line, !n.namedExpr && !n.text.empty()));
+    return *parsedAgain_.back();
 }
 
 void Compiler::resume(const Node& n, CodeBlock* stub)
@@ -6708,6 +6844,7 @@ void Compiler::resume(const Node& n, CodeBlock* stub)
         stub->lines.swap(made->lines);
         stub->caches.swap(made->caches);
         stub->nregs = made->nregs;
+        stub->nparams = made->nparams;
         stub->flags |= made->flags;
         stub->flags &= ~std::uint32_t(CodeBlock::kLazy);
         vm_.releaseCode(made);
@@ -6722,7 +6859,7 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
     const bool arrow = fn_->isArrow;
     const std::size_t nparams = n.list.size();
     const std::size_t fixed = block->nparams;
-    {
+    if (!n.noAppends) {
         std::set<String> strings;
         appendedNames(*n.d, fn_->appended, strings);
         for (auto it = fn_->appended.begin(); it != fn_->appended.end();)
@@ -6732,9 +6869,9 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
     // Only `arguments.length`, in a function that a call starts (no generator) and no direct `eval` reaches: the frame's
     // count, and no array.
     // Whether the body or a parameter's default names `arguments`, and whether every such use is `arguments.length`.
-    bool argsUsed = usesArguments(*n.d);
+    bool argsUsed = !n.noArguments && usesArguments(*n.d);
     for (const ecmascript::NodePtr& p : n.list)
-        argsUsed = argsUsed || (p && usesArguments(*p));
+        argsUsed = argsUsed || (!n.noArguments && p && usesArguments(*p));
     // (Only asked when it is named: most functions do not.)
     bool argsLengthOnly = argsUsed && onlyArgumentsLength(*n.d, false);
     for (const ecmascript::NodePtr& p : n.list)
@@ -6744,12 +6881,28 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
                            argsUsed && argsLengthOnly;
     if (countOnly)
         block->flags |= CodeBlock::kArgCount;
-    const bool needsArgs = hasRest || (!arrow && !countOnly && (argsUsed || fn_->captured.count(String(u"%all"))));
+    bool needsArgs = hasRest || (!arrow && !countOnly && (argsUsed || fn_->captured.count(String(u"%all"))));
+    // A rest parameter and no `arguments`: the call makes the rest array itself, in the register after the parameters.
+    const bool restOnly = hasRest && !(!arrow && (argsUsed || fn_->captured.count(String(u"%all"))));
+    // No array at all where the parameter is only passed on: its arguments have registers of their own (`kRestRegs`).
+    bool passedOn = restOnly && n.list[fixed]->a->kind == NK::Identifier && !n.evalInside && !fn_->captured.count(n.list[fixed]->a->text) &&
+                    !(block->flags & (CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen));
+    if (passedOn) {
+        const String& name = n.list[fixed]->a->text;
+        unsigned calls = 0;
+        for (std::size_t i = 0; i < fixed && passedOn; ++i)
+            passedOn = onlyPassedOn(*n.list[i], name, calls);
+        passedOn = passedOn && !calls && onlyPassedOn(*n.d, name, calls) && calls;
+    }
+    if (passedOn) {
+        needsArgs = false;
+        block->flags |= CodeBlock::kRestRegs;
+        block->nparams = std::uint16_t(fixed + CodeBlock::kRestRoom + 1);
+        fn_->top = std::uint16_t(1 + block->nparams);
+    } else
     // `this`, the fixed parameters, then (if any) the arguments array.
     fn_->top = std::uint16_t(1 + fixed + (needsArgs ? 1 : 0));
     block->nregs = fn_->top;
-    // A rest parameter and no `arguments`: the call makes the rest array itself, in the register after the parameters.
-    const bool restOnly = hasRest && !(!arrow && (argsUsed || fn_->captured.count(String(u"%all"))));
     if (needsArgs) {
         block->flags |= CodeBlock::kNeedsArgs;
         if (restOnly)
@@ -6958,7 +7111,15 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
     }
 
     paramTdz_ = ParamTdz();
-    if (hasRest) {
+    if (passedOn) {
+        Binding b;
+        b.name = n.list[fixed]->a->text;
+        b.kind = BKind::Let;
+        b.reg = std::uint16_t(fixed + CodeBlock::kRestRoom + 1);
+        b.initialized = true;
+        b.passedOn = true;
+        fn_->scopes.back().bindings.push_back(b);
+    } else if (hasRest) {
         const Node& rest = *n.list[fixed];
         const Node& target = *rest.a;
         std::vector<String> names;
@@ -7090,6 +7251,10 @@ void Compiler::emitEvalScope()
         v.local = r.kind == Ref::Local;
         v.index = v.local ? r.binding->reg : r.upval;
         v.depth = depthOf(name);
+        if (r.mapIndex >= 0) {
+            v.mapIndex = r.mapIndex;
+            v.margs = atom(*r.margs);
+        }
         // (In sloppy eval code, the variables of the function that called it are as its own.)
         if (r.kind != Ref::Local &&
             !(fn_->dynamicVars && fn_->parent && fn_->parent->evalOuter && findInScopes(*fn_->parent, name) && !evalOuters_.count(name)))
@@ -7143,6 +7308,10 @@ CodeBlock* Compiler::evalOnce(const Node& program, const std::vector<String>& na
                 const std::uint8_t bits = (*evalFlags_)[i];
                 b.kind = (bits & EvalVar::kFnName) ? BKind::FnName : (bits & EvalVar::kConst) ? BKind::Const : BKind::Var;
                 b.tdz = (bits & EvalVar::kChecked) != 0;
+            }
+            if (evalMapped_ && i < evalMapped_->size() && (*evalMapped_)[i].index >= 0) {
+                b.mapIndex = (*evalMapped_)[i].index;
+                b.margs = &(*evalMapped_)[i].margs;
             }
             Scope& scope = outer.scopes[i < depths.size() ? depths[i] : 0];
             if (names[i].rfind(u"%with#", 0) == 0) {
@@ -7356,10 +7525,11 @@ CodeBlock* Compiler::programOnce(const Node& program)
 
 CodeBlock* compileEval(VM& vm, const ecmascript::Node& program, std::string_view file, std::shared_ptr<const std::string_view> source,
                        const std::vector<String>& names, bool strict, std::uint8_t home, const std::vector<std::uint16_t>& depths,
-                       const std::vector<String>& params, const std::vector<std::uint8_t>& flags, bool lazy)
+                       const std::vector<String>& params, const std::vector<std::uint8_t>& flags, bool lazy,
+                       const std::vector<EvalMapped>& mapped)
 {
     Compiler compiler(vm, file, std::move(source), lazy);
-    return compiler.evalProgram(program, names, strict, home, depths, params, flags);
+    return compiler.evalProgram(program, names, strict, home, depths, params, flags, mapped);
 }
 
 CodeBlock* compileProgram(VM& vm, const ecmascript::Node& program, std::string_view file, std::shared_ptr<const std::string_view> source, bool lazy,

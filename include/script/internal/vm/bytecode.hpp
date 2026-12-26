@@ -102,9 +102,11 @@ inline constexpr std::uint16_t kNamed = 1024;  ///< an object without elements r
 /// `CodeBlock::thisSlots`, counted on first use from the properties the code stores into `this`.
 inline std::uint8_t thisSlotsOf(CodeBlock* c) noexcept;
 
+/// The bit a BigInt sets besides the 8.
+inline constexpr std::uint8_t kProfBig = 4;
 inline std::uint8_t profBit(JSValue v) noexcept
 {
-    return v.isInt32() ? 1 : v.isDouble() ? 2 : 8;
+    return v.isInt32() ? 1 : v.isDouble() ? 2 : v.isCell() && !isVmCell(v.asCell()) && v.asCell()->kind == detail::CellKind::BigInt ? 8 | kProfBig : 8;
 }
 /// The operand kinds of `op`, three characters (see opcodes.def).
 const char* opKinds(Op op) noexcept;
@@ -130,6 +132,9 @@ struct EvalVar
     /// The call is in a parameter's default value, and this is a parameter (or the `arguments`) of that function, or this
     /// is a lexical declaration of the calling function: a `var` of the eval code cannot have its name.
     bool param = false;
+    /// A parameter that an arguments object maps: its index, and the name of the hidden variable with the object.
+    std::int16_t mapIndex = -1;
+    std::uint32_t margs = 0;
     /// kOuter: a function around the calling function declares it (a `var` of sloppy eval code with its name is a new
     /// variable of the calling function). kConst, kFnName: a constant; the own name of a function expression. kChecked:
     /// a read needs the check of the dead zone. kCatch: the parameter of a catch clause (a `var` with its name is also a
@@ -171,7 +176,7 @@ struct InlineCache
     std::uint32_t next = 0;
     std::uint16_t pad = 0;     ///< index + 1 of the site's `PolyCache`, 0 for none
     std::uint8_t aux = 0;      ///< the inline slot count of the receiver it learned on, + 1 (0: not known)
-    std::uint8_t flags = 0;    ///< kMegaSite: reads here go to the megamorphic table (they outgrow or escape this cache)
+    std::uint8_t flags = 0;    ///< kMegaSite: reads or stores here go to the megamorphic table (they outgrow or escape this cache)
     JSObject* holder = nullptr;
     ValidityCell* validity = nullptr;  ///< holds a count
 };
@@ -324,8 +329,13 @@ struct CodeHead
         /// Code of the host (`ModuleInfo::hostScope`): its global names are the global object's properties, never the
         /// `let`, `const` and `class` that a program's scripts declare. So are those of the engine's own (`kBuiltin`).
         kHostScope = 2097152,
+        /// A rest parameter that is only passed on (`f(x, ...rest)`): a call makes no array of the arguments past the fixed
+        /// parameters. The next `kRestRoom` registers take them as parameters do, and `nparams` counts those and one more,
+        /// where the array is of a call with more (`capturesArgs`).
+        kRestRegs = 8388608,
         kOrphan = 4194304,  ///< nothing counts it: in `VM::orphanCode_` until a collection finds no function of it
     };
+    static constexpr std::uint32_t kRestRoom = 4;
 
     std::uint32_t refs = 1;  ///< holders of the block; its functions are not counted (a collection marks their blocks)
     std::uint16_t length = 0;  ///< the `length` property: parameters before the first default
@@ -472,6 +482,15 @@ struct CodeBlock : CodeHead
     CodeBlock(const CodeBlock&) = delete;
     CodeBlock& operator=(const CodeBlock&) = delete;
 };
+
+/// Whether a call of `c` with `argc` arguments puts an array of them in register `capturedAt(c)`.
+inline bool capturesArgs(const CodeHead* c, std::uint32_t argc) noexcept
+{
+    return (c->flags & CodeHead::kNeedsArgs) || ((c->flags & CodeHead::kRestRegs) && argc >= c->nparams);
+}
+/// The parameters before the rest parameter of a block with `kRestRegs`.
+inline std::uint32_t restFrom(const CodeHead* c) noexcept { return c->nparams - CodeHead::kRestRoom - 1u; }
+inline std::uint32_t capturedAt(const CodeHead* c) noexcept { return (c->flags & CodeHead::kRestRegs) ? c->nparams : c->nparams + 1u; }
 
 /// The instructions of a block, one per line, with its constants and children after them.
 std::string dump(const CodeBlock& block);

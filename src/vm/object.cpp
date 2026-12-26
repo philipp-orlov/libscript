@@ -683,7 +683,7 @@ void VM::globalWritten(const JSValue* slot) noexcept
     std::uint8_t& w = globalWatch[index];
     if (w & kWatched) {
         w = std::uint8_t((w & ~kWatched) | kNotConstant);
-        epochMoved();
+        epochMoved(&w);
     } else if ((w & kWatchWrites) < kWatchWrites) {
         ++w;
     }
@@ -694,7 +694,7 @@ void VM::boxWritten(Box* box) noexcept
     std::uint8_t& w = box->h.aux;
     if (w & Box::kWatched) {
         w = std::uint8_t((w & ~Box::kWatched) | Box::kNotConstant);
-        epochMoved();
+        epochMoved(box);
     } else if ((w & Box::kWrites) < Box::kWrites) {
         ++w;
     }
@@ -716,14 +716,61 @@ void patchEpochSites(Tier2Code* t) noexcept
 
 }  // namespace
 
-void VM::epochMoved() noexcept
+void VM::noteMoved(const void* what) noexcept
+{
+    if (!moved.compiles || moved.all)
+        return;
+    try {
+        if (what)
+            moved.what.push_back(what);
+        else
+            moved.all = true;
+    } catch (...) {
+        moved.all = true;
+    }
+}
+
+bool VM::compileEnds(const Vec<const void*>& rests) noexcept
+{
+    const bool holds = !moved.all && std::none_of(moved.what.begin(), moved.what.end(), [&](const void* m) {
+        return std::binary_search(rests.begin(), rests.end(), m, std::less<const void*>());
+    });
+    if (--moved.compiles == 0) {
+        moved.all = false;
+        moved.what.clear();
+    }
+    return holds;
+}
+
+void VM::epochMoved(const void* what) noexcept
 {
     ++globalEpoch;
+    noteMoved(what);
+    std::size_t kept = 0;
     for (Tier2Code* t : epochCodes) {
+        if (what && !std::binary_search(t->rests.begin(), t->rests.end(), what, std::less<const void*>())) {
+            epochCodes[kept++] = t;
+            continue;
+        }
         patchEpochSites(t);
         t->listed = nullptr;
     }
-    epochCodes.clear();
+    epochCodes.resize(kept);
+}
+
+void VM::watchBox(Box* box)
+{
+    box->h.aux |= Box::kWatched;
+    restOn(box);
+}
+
+void VM::restOnChain(const JSObject* first)
+{
+    if (!compileRests)
+        return;
+    for (const JSObject* p = first; p; p = p->proto(*this))
+        if (Rare* r = const_cast<JSObject*>(p)->rare(); r && r->watched)
+            compileRests->push_back(r);
 }
 
 void VM::interruptArmed() noexcept
@@ -744,6 +791,7 @@ void VM::functionMade(CodeBlock* code, JSFunction* f) noexcept
     }
     code->made = 2;
     code->only = nullptr;
+    noteMoved(code);
     if (code->singleAssumed) {
         code->singleAssumed = false;
 #if !defined(__aarch64__)
@@ -760,7 +808,6 @@ void VM::functionMade(CodeBlock* code, JSFunction* f) noexcept
             patchEpochSites(t);
             epochCodes.erase(std::find(epochCodes.begin(), epochCodes.end(), t));
             t->listed = nullptr;
-            t->epoch = globalEpoch - 1;  // never the VM's again: its exits retire it as after an epoch move
         }
     }
 }
@@ -777,7 +824,7 @@ void VM::protoWritten(const JSObject* o, const JSValue* slot) noexcept
                 std::uint8_t& w = watch[index];
                 if (w & kWatched) {
                     w = std::uint8_t((w & ~kWatched) | kNotConstant);
-                    epochMoved();
+                    epochMoved(&w);
                 } else if ((w & kWatchWrites) < kWatchWrites) {
                     ++w;
                 }
@@ -788,13 +835,14 @@ void VM::protoWritten(const JSObject* o, const JSValue* slot) noexcept
         watchedChanged(*r);
 }
 
-bool VM::watchGlobal(std::uint32_t index) noexcept
+bool VM::watchGlobal(std::uint32_t index)
 {
     // Written once or twice (a declaration, what initializes it) says nothing; more says it is a variable.
     if (!globalWatch || index >= kWatchable || (globalWatch[index] & kNotConstant) ||
         (globalWatch[index] & kWatchWrites) == kWatchWrites)
         return false;
     globalWatch[index] |= kWatched;
+    restOn(&globalWatch[index]);
     return true;
 }
 

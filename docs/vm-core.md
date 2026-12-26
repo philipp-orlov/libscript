@@ -13,7 +13,14 @@ The execution core for JavaScript, TypeScript, Python and Lua (`src/vm`). This p
 | Regexp compiler | `regexp_jit.cpp` | arm64 and x86-64 | native matchers for regular expressions |
 
 Two bytecode-level inliners feed the compilers: merge inlining (`merge_inline.cpp`) and recursion in place
-(`self_inline.cpp`). A function of a large program is compiled to bytecode at its first call (`CodeBlock::kLazy`, below).
+(`self_inline.cpp`). A function of a large program (64 KB) is compiled to bytecode at its first call (`CodeBlock::kLazy`):
+until then it is a stub that knows its header and the variables it captures.
+
+A large script often comes again with small changes. `FunctionTexts` keeps what a stub needs, by the function's text, once two
+scripts in a row had a function that starts alike. The parser then compares the text and steps over it
+(`NodeExtra::known`), with no tokens and no tree. A function that has to be compiled at once after all is parsed then
+(`Compiler::whole`). Only an indirect `eval` and `VM::evalSource` use it, and a function is forgotten after four large
+scripts without it.
 
 ## Using it
 
@@ -40,6 +47,9 @@ and Lua its own prelude (`src/vm/lua.cpp`).
 | `src/vm/interp.cpp` | the interpreter: computed-goto dispatch, calls without C++ recursion, inline caches |
 | `src/vm/jit/`, `include/script/internal/vm/jit.hpp` | the compilers (x86-64 and arm64, Linux): `asm_x64.hpp` and `asm_a64.hpp` (two macro assemblers with one interface), `code_region.cpp` (dual-mapped code memory), `baseline_x64.cpp` (templates, calls, entry stubs, written once for both), `ssa.hpp`, `ssa_build.cpp`, `ssa_emit.inc` (the SSA tier), `opt_*` (tier 2), `merge_inline.cpp`, `self_inline.cpp` (the inliners), `regexp_jit.cpp` (regular expressions) |
 | `src/vm/builtins.cpp`, `builtins_*.cpp` | the built-in objects: Object/Function/Array/String/Number/Math/Error/JSON (`builtins.cpp`), Symbol, iterator families and generator prototypes (`_symbol`), the rest of Object, Reflect, Array/String/Number/Math and BigInt (`_more`), the Array methods that call back (`_array`), Map/Set/Weak\*/WeakRef/FinalizationRegistry (`_collections`), RegExp (`_regexp`: the spec's `exec`/species paths, a fast path for an untouched RegExp, the legacy `RegExp.$1` statics, `RegExp.escape`), Promise with capabilities and the combinators, async functions and generators (`_promise`), Date (`_date`), ArrayBuffer (resizable, shared), typed arrays and DataView (`_typed`, `_typedarray`), Atomics, iterator helpers, Proxy (`_proxy`: callable proxies) |
+| `src/vm/bigint_fast.cpp`, `limbs.hpp` | what compiled code calls for the operators on BigInts, and the arithmetic on runs of 64-bit limbs |
+| `src/vm/json_fast.inc` | the short way of `JSON.parse` and `JSON.stringify` |
+| `src/vm/intl/`, `src/vm/builtins_intl.cpp` | Intl on the system's ICU: `intl.js` on natives; `relative.cpp` formats most numbers of a RelativeTimeFormat itself, from text and rules that ICU gives once |
 | `src/vm/objmodel.cpp` | the internal methods of an object -- [[GetOwnProperty]], [[DefineOwnProperty]], [[Set]], [[GetPrototypeOf]], [[OwnPropertyKeys]] and the rest -- for ordinary objects and proxies, with every invariant check a proxy's traps are held to; `Object` and `Reflect` are built on them |
 | `src/vm/python.cpp`, `src/vm/language.cpp` | Python and TypeScript on the vm core |
 | `tests/vm`, `tests/vm/snippets.inc` | unit tests; programs with the value each must give, interpreted and compiled |
@@ -62,6 +72,10 @@ includes what it calls), and an exception handler is entered by looking its labe
   with a count of their own), `length`, array and typed-array elements, boxes and up-values, `Ret` (including constructors),
   and calls: a compiled script callee gets its frame pushed in line and is called directly; natives and the rest go through
   `scriptVmJitCall`; one-argument `Math` natives are called without any of that.
+- A rest parameter that is only passed on (`function f(x, ...r) { g(x, ...r) }`) has no array (`CodeBlock::kRestRegs`). Its
+  first four arguments arrive in registers, as parameters do. The call of `g` is an ordinary `Call` with the count that the
+  calls of `f` were seen to pass (`learnRest`). `JNotRest` guards it. Another count, or an array iterator of the program's
+  own, takes the long way (`RestList`). A call with more than four makes the array, in the register after them.
 - Helpers (`jitGetProp` and the rest, in `interp.cpp`) are what the interpreter does for one instruction without the
   dispatch; stubs and templates without a fast path use them.
 - Generators, async functions and async generators are compiled too. A `yield` or an `await` writes the state into the
@@ -278,8 +292,10 @@ place (0: not at all).
 
 Elsewhere for speed: `&&`, `||` and `!` in a test are jumps, not values; arrays keep their first four elements in the
 cell; array literals of up to four elements are made in compiled code; `s += t` appends in place into a string only its
-register holds; `JSON.parse` follows known shape transitions and reads short decimals without the library, and
-`JSON.stringify` keeps the quoted names of a shape while no script runs; a cycle collection that finds little to free
+register holds; `JSON.parse` and `JSON.stringify` have a short way (`json_fast.inc`) that runs no script: the reader
+follows known shape transitions and keeps the strings of a text once, the writer makes bytes with the quoted names of a
+shape kept, and what either does not take it leaves to the long way as a whole; decimals are read and written without the
+library when they are of usual size (`decimal.hpp`); a cycle collection that finds little to free
 waits until the cells have grown fourfold; `String.fromCharCode`, `Array.prototype.map`/`filter`/`forEach` and short
 decimals in `Number.prototype.toString` have fast paths; `MulI` wraps when its result only reaches `ToInt32`.
 
@@ -298,6 +314,18 @@ instruction, so a guard that fails right after a way in cannot come back to the 
 generator are not merged (`mergeInline` refuses generators). `SCRIPT_VM_SSA` sets the mode: 0 off (tier 2 only), 1 every instruction through the baseline templates, 2 (the
 default) with its own fast paths. On x86-64, whose code is not patched (`Asm::kPatches`), what arm64 writes over with a
 jump is checked against the VM's epoch, which moves instead (`VM::functionMade`).
+
+**What code rests on.** Optimized code takes a global, a variable of a closure or a method for a constant while it stays as
+it is. Each such thing it used is in `Tier2Code::rests` (`VM::restOn`: the watch byte of a global's slot, a `Box`, the
+`Rare` of a prototype). When a watched thing changes, `VM::epochMoved` writes the jumps into the code that rests on it, and
+other code goes on. A change that is not of one such thing (a global deleted, a buffer detached) names none, and all code
+leaves. On x86-64 and in tier 2 the code compares the epoch, so it leaves for any change.
+
+**When code is made again.** An exit teaches its site what it did not know, and the code is retired to be compiled with that
+(`scriptVmOptExit`). A large function has many such sites, and a compile for each would cost more than the exits do. So a
+function may leave some times first (`exitsAllowed`, by its length), and one compile then knows all of the sites that left.
+A site whose inline cache is full is read as a cold read from the first compile (`fullReadShapes`), and a callee test that
+failed in the baseline code keeps its long way (`ssa::guardExits`).
 
 **The graph.** One value per instruction and register it writes, per register at the entry, and per phi. A `Mov` is a second
 name for a value. A loop head has a phi for each register the loop writes; phis that join one value only are removed.
@@ -428,7 +456,7 @@ Not with typed arrays of doubles, int32s or bytes, which the template does in pl
 **`instanceof` in place.** `a instanceof F` with `F` a constant ordinary constructor whose `prototype` is an object in
 its usual slot is a walk up the prototypes of `a` by their shapes (`ssaInstanceOf`). The code checks that `F` has the
 shape and the `prototype` it was found with. It relies on no object having a `Symbol.hasInstance` and no proxy being a
-prototype: the first of either moves the epoch. A left operand that is a proxy or a function leaves the code.
+prototype: the first of either makes all optimized code leave. A left operand that is a proxy or a function leaves the code.
 `F` may be one of the runtime's constructors (`Uint8Array`, `Array`, `Error`, `Map`): their `prototype` is in slot 2 as
 well (`Shape::kProtoAt2`). The template's cache (`VM::instanceCache`) takes them too, by the shape's flag where the
 function is no constructor of the program; before, each such test called the runtime (about 28 ns, now 4 to 8). A
@@ -717,6 +745,9 @@ objects do.
 
 A site that sees more shapes than that is marked megamorphic (`InlineCache::flags`) and reads through one table for the VM
 (2,048 entries, `VM::kMegaBits`), keyed by shape and name. Only marked sites use the table.
+A store site is marked in the same way and stores through a table of its own (`VM::megaStores`): a write to an own slot, or
+an add with the shape after it and the validity cell of the chain. Compiled code calls one routine for it (`storeStub`),
+which leaves the last count of an old value to the runtime. A constructor that many classes extend is such a site.
 
 `o[k]` with a key that is no index has an element cache of four ways (`ElemCache`): key, shape, slot, holder, validity
 cell, and whether the slot is an accessor. A getter entry calls the getter (`jitGetElem` through `VM::callHook`).
@@ -748,6 +779,23 @@ A literal `InitProp` (`{a: 1, b: 2}`) in baseline code whose cache was empty at 
   the first are the same, is not called either (`sort_keys.cpp`). Its bytecode is run on imagined pairs, one for each
   order of the parts, and the sort compares the parts, read once. An item without that part as a plain property of its
   own makes the sort call it.
+
+## BigInts
+
+A BigInt keeps its limbs in its cell. Where an operator has met BigInts (`kProfBig` in `CodeBlock::prof`), compiled code
+calls an entry of the runtime for that operator (`bigEntry`) with the two values and the address of the result's register. The
+entry writes a new cell straight into the zero-count table, with no buffer between. It runs nothing, throws nothing and
+collects nothing: for another type, a large value or a collection that is due it answers 0, and `jitArith` does the
+operation. Comparisons look at the sign, the number of limbs and the top limb in line (`bigOrder`, `bigEqual`).
+
+A program that computes in a field takes remainders by the same few moduli. The second time a modulus is met, `BigModuli`
+keeps what makes the next remainders quick:
+
+- `NearPower`: 2^(64 n) is less than 2^64 more than a multiple of the modulus: the upper limbs are multiplied by the difference.
+- `Fold`, for 2 to 10 limbs: the remainders of 2^(64 (n + i)) are kept, and each upper limb is multiplied by its own. The
+  products of a row stay in registers, and the last two quotients are estimated from the first 64 bits.
+- `Reciprocal`, for 11 to 32 limbs: Barrett's method with the upper half and the lower half of a product.
+- One limb: the reciprocal of the divisor (`BigModuli::One`).
 
 ## Regular expressions
 
@@ -793,7 +841,8 @@ realm is an ordinary object in every other.
   `VM::callAcross`: it enters the realm, makes the call and comes back. A generator goes on in its realm likewise.
 - Code blocks, inline caches and compiled code belong to one realm. The optimizing tiers take no function of another
   realm for a callee, and the call profile records none. A program (`Assembly`) runs in one realm only.
-- `globalEpoch` is one counter for all realms: a change of a watched object of any realm moves it.
+- `globalEpoch` is one counter for all realms: a change of a watched object of any realm moves it. The code that leaves is
+  the code that rests on the object (`Tier2Code::rests`).
 - A write to the global object of a realm that does not run goes through the runtime (`VM::protoWritten`), which
   keeps that realm's record of its slots (`globalWatch`).
 - A new target of another realm with no `prototype` gives the object the prototype of its own realm

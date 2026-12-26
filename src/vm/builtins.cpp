@@ -21,6 +21,7 @@
 #include "base/hash.hpp"
 #include "base/number.hpp"
 #include "base/utf16.hpp"
+#include "script/internal/decimal.hpp"
 #include "script/internal/ecmascript/numconv.hpp"
 #include "script/internal/stack_guard.hpp"
 #include "script/internal/ecmascript/unicode.hpp"
@@ -3823,7 +3824,8 @@ struct JsonWriter
     bool direct = false;  ///< no replacer of either kind: `jsonDirect` writes what it can
     std::uint32_t scriptRuns = 0;  ///< moved on whenever script may have run (a toJSON, a replacer, a getter, a valueOf)
     /// Whether Array.prototype and Object.prototype are the usual ones, with no `toJSON`.
-    bool protosClean()
+    bool protosClean() { return protosClean(vm, toJson); }
+    static bool protosClean(VM& vm, Key toJson)
     {
         ValidityCell*& protoCell = vm.jsonProtoCell;
         if (protoCell && protoCell->valid) [[likely]]
@@ -3870,6 +3872,8 @@ void clearShapeKeys(VM::JsonShapeKeys& k) noexcept
     k.slots.clear();
     k.quoted.clear();
     k.ends.clear();
+    k.written.clear();
+    k.bytes.clear();
     k.shape = 0;
     k.clean = false;
 }
@@ -3886,6 +3890,63 @@ inline VM::JsonShapeKeys* jsonKeysOf(VM& vm, std::uint32_t shape) noexcept
 {
     VM::JsonShapeKeys* const pair = &vm.jsonShapes[shape % (VM::kJsonShapes / 2) * 2];
     return pair[0].shape == shape ? &pair[0] : pair[1].shape == shape ? &pair[1] : nullptr;
+}
+
+/// The names of `o`, a plain object that is no dictionary, into `keys`. False, and `keys` empty, when one of them is an
+/// accessor or an index.
+bool jsonReadKeys(VM& vm, JSObject* o, Key toJson, VM::JsonShapeKeys& keys)
+{
+    clearShapeKeys(keys);
+    Shape* shape = o->shapeOf(vm);
+    keys.names.reserve(shape->count);
+    keys.slots.reserve(shape->count);
+    for (std::uint32_t i = 0; i < shape->count; ++i) {
+        const Entry e = shape->entryAt(i);
+        std::uint32_t index;
+        const bool symbol = e.key->kind == detail::CellKind::Symbol;
+        if ((e.attrs & attr::kAccessor) || (!symbol && arrayIndexOf(e.key, &index))) {
+            clearShapeKeys(keys);
+            return false;
+        }
+        if (symbol || !(e.attrs & attr::kEnumerable))
+            continue;
+        detail::incRef(e.key);
+        keys.names.push_back(e.key);
+        keys.slots.push_back(i);
+        JsonOut q;
+        jsonQuote(q, static_cast<StringCell*>(e.key)->text());
+        q.push_back(u':');
+        keys.quoted.append(q.data, q.size);
+        keys.ends.push_back(std::uint32_t(keys.quoted.size()));
+    }
+    bool narrow = true;
+    for (const char16_t c : keys.quoted)
+        narrow = narrow && c <= 0xFF;
+    for (std::size_t i = 0; narrow && i < keys.slots.size(); ++i) {
+        const StringView name = jsonQuotedName(keys, i);
+        keys.written.push_back({{}, std::uint32_t(name.size() + 1), keys.slots[i], std::uint32_t(keys.bytes.size())});
+        keys.bytes.push_back(',');
+        for (const char16_t c : name)
+            keys.bytes.push_back(std::uint8_t(c));
+    }
+    keys.bytes.resize(keys.bytes.size() + 16);
+    for (VM::JsonShapeKeys::Name& name : keys.written)
+        std::memcpy(name.start, keys.bytes.data() + name.from, sizeof name.start);
+    keys.quoted.append(8, u' ');  // (a name is copied eight units at a time)
+    keys.shape = o->h.shape;
+    keys.clean = shape->proto == vm.protos.object && shape->indexOf(toJson) < 0;
+    return true;
+}
+
+/// The names of the plain objects of the shape of `o`, kept from now on in one of the shape's two entries: an empty one,
+/// or by turns one that no object being written uses. Null when they cannot be.
+VM::JsonShapeKeys* jsonLearnKeys(VM& vm, JSObject* o, Key toJson)
+{
+    VM::JsonShapeKeys* const pair = &vm.jsonShapes[o->h.shape % (VM::kJsonShapes / 2) * 2];
+    VM::JsonShapeKeys* into = &pair[pair[0].shape == 0 ? 0 : pair[1].shape == 0 ? 1 : vm.jsonShapeTurn++ & 1];
+    if (into->busy)
+        into = &pair[into == pair];
+    return !into->busy && jsonReadKeys(vm, o, toJson, *into) ? into : nullptr;
 }
 
 /// A value that is no object, where nothing looks at it first: 1 when it was written (after `before` when that is a
@@ -4095,49 +4156,9 @@ int jsonSerializeSlow(JsonWriter& j, JSValue holder, JSValue key, JSValue input,
     if (!array && !j.hasAllow && o->cls() == ObjClass::Plain && !proxyOf(o) && !o->isDictionary(vm)) {
         fastKeys = jsonKeysOf(vm, o->h.shape);
         if (!fastKeys) {
-            // Into one of the shape's two entries: an empty one, or by turns one that no object being written uses,
-            // else one of its own.
-            VM::JsonShapeKeys* const pair = &vm.jsonShapes[o->h.shape % (VM::kJsonShapes / 2) * 2];
-            VM::JsonShapeKeys* into = &pair[pair[0].shape == 0 ? 0 : pair[1].shape == 0 ? 1 : vm.jsonShapeTurn++ & 1];
-            if (into->busy)
-                into = &pair[into == pair];
-            if (into->busy)
-                into = &spare.keys;
-            clearShapeKeys(*into);
-            Shape* shape0 = o->shapeOf(vm);
-            bool ok = true;
-            into->names.reserve(shape0->count);
-            into->slots.reserve(shape0->count);
-            for (std::uint32_t i = 0; i < shape0->count && ok; ++i) {
-                const Entry e = shape0->entryAt(i);
-                if (e.attrs & attr::kAccessor) {
-                    ok = false;
-                } else if (e.key->kind == detail::CellKind::Symbol) {
-                    continue;
-                } else {
-                    std::uint32_t index;
-                    if (arrayIndexOf(e.key, &index)) {
-                        ok = false;
-                    } else if (e.attrs & attr::kEnumerable) {
-                        detail::incRef(e.key);
-                        into->names.push_back(e.key);
-                        into->slots.push_back(i);
-                        JsonOut q;
-                        jsonQuote(q, static_cast<StringCell*>(e.key)->text());
-                        q.push_back(u':');
-                        into->quoted.append(q.data, q.size);
-                        into->ends.push_back(std::uint32_t(into->quoted.size()));
-                    }
-                }
-            }
-            if (ok) {
-                into->quoted.append(8, u' ');  // (a name is copied eight units at a time)
-                into->shape = o->h.shape;
-                into->clean = shape0->proto == vm.protos.object && shape0->indexOf(j.toJson) < 0;
-                fastKeys = into;
-            } else {
-                clearShapeKeys(*into);
-            }
+            fastKeys = jsonLearnKeys(vm, o, j.toJson);
+            if (!fastKeys && jsonReadKeys(vm, o, j.toJson, spare.keys))
+                fastKeys = &spare.keys;
         }
     }
     const bool fast = fastKeys != nullptr;
@@ -4456,9 +4477,24 @@ int jsonSerialize(JsonWriter& j, JSValue holder, JSValue key, JSValue input, std
     return jsonSerializeSlow(j, holder, key, input, keyIndex);
 }
 
+/// `v` as JSON text the short way (`JsonFastWriter`): a string, owned, or a hole when `v` is not for that.
+JSValue jsonStringifyFast(VM& vm, JSValue v);
+
 NATIVE(jsonStringify)
 {
     UNUSED();
+    if (arg(args, argc, 1).isUndefined() && arg(args, argc, 2).isUndefined() && !vm.jsonSink) {
+        // What a program stringifies is mostly of one kind: after a value the short way did not take, the next ones go the
+        // long way at once (one, then two, up to 64).
+        if (vm.jsonFastSkip) {
+            --vm.jsonFastSkip;
+        } else if (const JSValue text = jsonStringifyFast(vm, arg(args, argc, 0)); !text.isHole()) {
+            vm.jsonFastWait = 0;
+            return text;
+        } else {
+            vm.jsonFastSkip = vm.jsonFastWait = std::min(vm.jsonFastWait * 2 + 1, 63u);
+        }
+    }
     JsonWriter j{vm};
     j.out.sink = vm.jsonSink;
     vm.jsonSink = nullptr;  // (for this call only: not for a JSON.stringify that a toJSON makes)
@@ -4612,6 +4648,7 @@ struct JsonBytes
     std::uint8_t operator[](std::size_t k) const noexcept { return p[k]; }
 };
 
+/// The long way of JSON.parse (`JsonFastReader` is the short one), which throws the errors.
 /// JSON text read from UTF-16 units, or from bytes: Latin-1 (each byte a unit), or UTF-8 (`utf8`: bytes of 0x80 and up
 /// are transcoded where a string has them, and are a syntax error anywhere else).
 
@@ -4623,11 +4660,9 @@ struct JsonReaderOf
     VM& vm;
     View s;
     bool utf8;
-    /// The last `text` was the source's own characters, with no escape.
-    bool plain = false;
     std::size_t i = 0;
     int depth = 0;
-    /// Source text of an `eval`, read here if it happens to be JSON: what is not says so and throws nothing.
+    /// What is no JSON says so and throws nothing.
     bool quiet = false;
 
     JSValue fail(const char* what)
@@ -4734,165 +4769,12 @@ struct JsonReaderOf
             ++k;
         return k;
     }
-    /// A string's text: a piece of the source when it has no escapes, else built in `scratch`. False on a syntax error (thrown).
-    bool text(StringView* view, String& scratch, char16_t* local = nullptr, std::size_t localRoom = 0)
-    {
-        const std::size_t start = i + 1;
-        const std::size_t k = plainEnd(start);
-        if (k < s.size() && s[k] == u'"') {
-            if constexpr (sizeof(Ch) == 2) {
-                *view = StringView(s.data() + start, k - start);
-            } else if (k - start <= localRoom) {
-                widen(local, s.data() + start, k - start);
-                *view = StringView(local, k - start);
-            } else {
-                scratch.resize(k - start);
-                widen(scratch.data(), s.data() + start, k - start);
-                *view = StringView(scratch);
-            }
-            plain = true;
-            i = k + 1;
-            return true;
-        }
-        plain = false;
-        scratch.clear();
-        if (string(&scratch).isException())
-            return false;
-        *view = StringView(scratch);
-        return true;
-    }
-    /// Whether the name `key` is `name`.
-    static bool sameText(Key key, StringView name) noexcept
-    {
-        const StringView have = static_cast<StringCell*>(key)->text();
-        return have.size() == name.size() && std::memcmp(have.data(), name.data(), name.size() * sizeof(char16_t)) == 0;
-    }
-    /// Whether the text at `i`, a quote, goes on with the name of `step` (one with no quote and no escape in it) and a
-    /// closing quote: then it is passed over.
-    bool follows(const VM::JsonStep& step) noexcept
-    {
-        const std::size_t n = step.length;
-        if (s.size() - i < n + 2 || s[i + 1 + n] != u'"')
-            return false;
-        const Ch* const at = s.data() + i + 1;
-        const char16_t* const have = static_cast<StringCell*>(step.key)->text().data();
-        for (std::size_t k = 0; k < n; ++k) {
-            if (at[k] != have[k])
-                return false;
-            if constexpr (sizeof(Ch) == 1) {
-                if (utf8 && have[k] >= 0x80)
-                    return false;  // a byte of a sequence, not the character
-            }
-        }
-        i += n + 2;
-        return true;
-    }
-    /// The key for a property name, from a few names this parse has seen (most objects of one document share theirs).
-    Key key(StringView name)
-    {
-        const std::size_t slot = (name.size() * 31 + (name.empty() ? 0 : name[0] + name.back() * 7)) & 31;
-        Key& cached = keys[slot];
-        const bool used = keysUsed >> slot & 1;
-        if (used && cached->kind == detail::CellKind::String) {
-            if (sameText(cached, name)) {
-                detail::incRef(cached);
-                return cached;
-            }
-        }
-        Key k = vm.internKey(name);
-        if (used)
-            detail::decRef(cached);
-        keysUsed |= 1u << slot;
-        cached = k;
-        detail::incRef(k);
-        return k;
-    }
-    Key keys[32];  ///< where `keysUsed` has the bit
-    std::uint32_t keysUsed = 0;
-    static constexpr std::size_t kTexts = 32;
-    /// Short string values this parse made, where `textsUsed` has the bit. Not counted: the value being built holds each
-    /// of them, until a property is given a value a second time (then all are forgotten).
-    JSValue texts[kTexts];
-    std::uint32_t textsUsed = 0;
     static void widen(char16_t* to, const Ch* from, std::size_t n) noexcept
     {
         for (std::size_t k = 0; k < n; ++k)
             to[k] = char16_t(from[k]);
     }
-    ~JsonReaderOf()
-    {
-        for (; keysUsed; keysUsed &= keysUsed - 1)
-            detail::decRef(keys[__builtin_ctz(keysUsed)]);
-    }
-    // Owned; the exception sentinel on a syntax error.
-    /// The string at `i` (a quote) has escapes: its length in units, and its closing quote in `close`. ~0 when it needs
-    /// `string` instead (a syntax error, which that reports, or UTF-8 past ASCII, which it transcodes).
-    std::size_t escapedLength(std::size_t* close) const noexcept
-    {
-        std::size_t k = i + 1, n = 0;
-        for (;;) {
-            const std::size_t run = plainEnd(k);
-            n += run - k;
-            k = run;
-            if (k >= s.size())
-                return ~std::size_t(0);
-            const char16_t c = s[k];
-            if (c == u'"') {
-                *close = k;
-                return n;
-            }
-            if (c != u'\\' || k + 1 >= s.size())
-                return ~std::size_t(0);
-            switch (s[k + 1]) {
-                case u'"': case u'\\': case u'/': case u'b': case u'f': case u'n': case u'r': case u't': k += 2; break;
-                case u'u':
-                    if (s.size() - k < 6)
-                        return ~std::size_t(0);
-                    for (std::size_t h = k + 2; h < k + 6; ++h) {
-                        const char16_t d = s[h];
-                        if (!((d >= u'0' && d <= u'9') || ((d | 0x20) >= u'a' && (d | 0x20) <= u'f')))
-                            return ~std::size_t(0);
-                    }
-                    k += 6;
-                    break;
-                default: return ~std::size_t(0);
-            }
-            ++n;
-        }
-    }
-    /// The units of the string `escapedLength` measured, into `out`; the cursor goes past its closing quote.
-    void decodeEscaped(char16_t* out, std::size_t close) noexcept
-    {
-        std::size_t k = i + 1;
-        while (k < close) {
-            const std::size_t run = std::min(plainEnd(k), close);
-            widen(out, s.data() + k, run - k);
-            out += run - k;
-            k = run;
-            if (k >= close)
-                break;
-            const char16_t e = s[k + 1];
-            k += 2;
-            switch (e) {
-                case u'b': *out++ = u'\b'; break;
-                case u'f': *out++ = u'\f'; break;
-                case u'n': *out++ = u'\n'; break;
-                case u'r': *out++ = u'\r'; break;
-                case u't': *out++ = u'\t'; break;
-                case u'u': {
-                    unsigned code = 0;
-                    for (int h = 0; h < 4; ++h) {
-                        const unsigned c = unsigned(s[k++]);
-                        code = code * 16 + (c <= u'9' ? c - u'0' : (c | 0x20) - u'a' + 10);
-                    }
-                    *out++ = char16_t(code);
-                    break;
-                }
-                default: *out++ = e; break;  // the quote, the backslash, the slash
-            }
-        }
-        i = close + 1;
-    }
+    /// The text of the string at `i`, a quote, in `text`. The exception sentinel on a syntax error.
     JSValue string(String* text)
     {
         ++i;  // the quote
@@ -4961,8 +4843,7 @@ struct JsonReaderOf
                 default: return fail("bad escape");
             }
         }
-        if (text)
-            *text = std::move(out);
+        *text = std::move(out);
         return JSValue::undefined();
     }
     JSValue number()
@@ -5038,6 +4919,7 @@ struct JsonReaderOf
         // (Out of range: infinity or zero, as strtod reads it.)
         return JSValue::boxNumber(base::parseDouble(std::string_view(text, len)).value);
     }
+    // Owned; the exception sentinel on a syntax error.
     JSValue value()
     {
         skip();
@@ -5045,47 +4927,10 @@ struct JsonReaderOf
             return fail("unexpected end of input");
         const char16_t c = s[i];
         if (c == u'"') {
-            String scratch;
-            StringView view;
-            char16_t local[ContextImpl::kInternedLength];
-            if constexpr (sizeof(Ch) == 1) {
-                // Bytes with no escape: a long text is widened straight into its string, a short one on the stack.
-                const std::size_t start = i + 1, k = plainEnd(start);
-                if (k < s.size() && s[k] == u'"' && k - start > ContextImpl::kInternedLength) {
-                    StringCell* cell = vm.ctx.newStringUnset(k - start);
-                    widen(cell->mutableChars(), s.data() + start, k - start);
-                    i = k + 1;
-                    return fromValue(vm, detail::Access::adopt(Type::String, cell));
-                }
-            }
-            std::size_t close = 0, n = ~std::size_t(0);
-            if (const std::size_t k = plainEnd(i + 1); k < s.size() && s[k] == u'\\')
-                n = escapedLength(&close);
-            if (n != ~std::size_t(0)) {
-                // Escapes: measured, then decoded straight into the string (a short one on the stack).
-                if (n > ContextImpl::kInternedLength) {
-                    StringCell* cell = vm.ctx.newStringUnset(n);
-                    decodeEscaped(cell->mutableChars(), close);
-                    return fromValue(vm, detail::Access::adopt(Type::String, cell));
-                }
-                decodeEscaped(local, close);
-                view = StringView(local, n);
-            } else if (!text(&view, scratch, local, ContextImpl::kInternedLength)) {
+            String text;
+            if (string(&text).isException())
                 return JSValue::exception();
-            }
-            if (view.size() <= 1)
-                return makeString(vm, view);
-            if (view.size() > ContextImpl::kInternedLength)
-                return fromValue(vm, vm.ctx.fresh(view));
-            // A short text is not looked up among the names: one met again in this parse is the same string again.
-            const std::size_t slot = (view.size() * 31 + view[0] + view[view.size() / 2] * 13 + view.back() * 7) % kTexts;
-            JSValue& seen = texts[slot];
-            if ((textsUsed >> slot & 1) && sameText(seen.asCell(), view)) {
-                retain(seen);
-                return seen;
-            }
-            textsUsed |= 1u << slot;
-            return seen = fromValue(vm, vm.ctx.fresh(view));
+            return text.size() <= 1 ? makeString(vm, StringView(text)) : fromValue(vm, vm.ctx.fresh(StringView(text)));
         }
         if (c == u'-' || (c >= u'0' && c <= u'9'))
             return number();
@@ -5137,7 +4982,7 @@ struct JsonReaderOf
         }
         {
             ++i;
-            JSObject* o = vm.newObject(vm.protos.object, vm.jsonObjectSlots);
+            JSObject* o = vm.newObject(vm.protos.object);
             Handle keep = Handle::adopt(toJSValue(o));
             skip();
             if (i < s.size() && s[i] == u'}') {
@@ -5148,28 +4993,9 @@ struct JsonReaderOf
                 skip();
                 if (i >= s.size() || s[i] != u'"')
                     return fail("expected a property name");
-                // An object of this shape took a name before: when the same name follows, written with no escape, the
-                // step to the next shape is known with no lookup.
-                // (Copies: the value may be an object. Two steps a shape, for a shape that two kinds of objects start from.)
-                const VM::JsonStep* const steps = &vm.jsonSteps[VM::jsonStepAt(o->h.shape)];
-                VM::JsonStep step = steps[0];
-                const VM::JsonStep second = steps[1];
-                bool known = false;
-                if (!quiet) {
-                    known = step.from == o->h.shape && follows(step);
-                    if (!known && second.from == o->h.shape && follows(second)) {
-                        step = second;
-                        known = true;
-                    }
-                }
-                String scratch;
-                StringView name;
-                char16_t local[64];
-                if (!known && !text(&name, scratch, local, sizeof local / sizeof *local))
+                String name;
+                if (string(&name).isException())
                     return JSValue::exception();
-                const bool namePlain = plain;  // (reading the value reads other texts)
-                if (quiet && name == u"__proto__")
-                    return JSValue::exception();  // the prototype, in a literal
                 skip();
                 if (i >= s.size() || s[i] != u':')
                     return fail("expected ':'");
@@ -5177,44 +5003,9 @@ struct JsonReaderOf
                 JSValue item = value();
                 if (item.isException())
                     return item;
-                Handle itemKeep = Handle::adopt(item);
-                if (known) {
-                    if (step.slot >= o->h.aux)
-                        o->reserveSlot(vm, step.slot);
-                    *o->slotAt(step.slot) = itemKeep.take();
-                    o->h.shape = step.to;
-                } else {
-                    Key k = key(name);
-                    retain(item);
-                    // A shape that has a transition by this name does not have the name: the slot is the next one.
-                    // (An array index starts with a digit: such a name takes the long way.)
-                    Shape* shape = o->shapeOf(vm);
-                    const bool digit = !name.empty() && name[0] >= u'0' && name[0] <= u'9';
-                    Shape* next = !shape->isDictionary() && shape->count < kMaxFastProperties && !digit
-                                      ? shape->findTransition(k, attr::kDefault)
-                                      : nullptr;
-                    if (next) {
-                        if (shape->count >= o->h.aux)
-                            o->reserveSlot(vm, shape->count);
-                        *o->slotAt(shape->count) = item;
-                        o->h.shape = next->id;
-                        if (namePlain && name.size() <= 0xFFFF) {  // (a name with an escape may hold a quote)
-                            // The newest step first, the one before it second: two shapes that share a bucket (or
-                            // two names after one shape) are both kept, where replacing one place would have each
-                            // parse throw out what the other learned.
-                            VM::JsonStep* made = &vm.jsonSteps[VM::jsonStepAt(shape->id)];
-                            if (made[1].key)
-                                detail::decRef(made[1].key);
-                            made[1] = made[0];
-                            detail::incRef(k);
-                            made[0] = VM::JsonStep{shape->id, next->id, std::uint16_t(shape->count), std::uint16_t(name.size()), k};
-                        }
-                    } else {
-                        defineOwn(vm, o, k, item, attr::kDefault);
-                        textsUsed = 0;  // (a name met twice lets go of its first value)
-                    }
-                    detail::decRef(k);
-                }
+                Key k = vm.internKey(StringView(name));
+                defineOwn(vm, o, k, item, attr::kDefault);
+                detail::decRef(k);
                 skip();
                 if (i < s.size() && s[i] == u',') {
                     ++i;
@@ -5222,9 +5013,6 @@ struct JsonReaderOf
                 }
                 if (i < s.size() && s[i] == u'}') {
                     ++i;
-                    // The next object is likely to be like this one: room for as many properties in place.
-                    const std::uint32_t count = o->shapeOf(vm)->isDictionary() ? 8 : o->shapeOf(vm)->count;
-                    vm.jsonObjectSlots = std::uint8_t(count < 3 ? 3 : count > 8 ? 8 : count);
                     return keep.take();
                 }
                 return fail("expected ',' or '}'");
@@ -5234,35 +5022,40 @@ struct JsonReaderOf
 };
 using JsonReader = JsonReaderOf<char16_t>;
 
+#include "json_fast.inc"
+
 /// The value of `eval(source)` where the source is `(literal)` or `[...]` and the literal is JSON, which means the same in
 /// the language; owned, or a hole for anything else.
 JSValue evalLiteral(VM& vm, StringView source)
 {
-    JsonReader reader{vm, source};
-    reader.quiet = true;
-    reader.skip();
-    const bool paren = reader.i < source.size() && source[reader.i] == u'(';
-    if (paren) {
-        ++reader.i;
-        reader.skip();
+    const char16_t* p = source.data();
+    const char16_t* end = p + source.size();
+    const auto blank = [](char16_t c) { return c == u' ' || c == u'\t' || c == u'\n' || c == u'\r'; };
+    const auto trim = [&]() {
+        while (p < end && blank(*p))
+            ++p;
+        while (p < end && blank(end[-1]))
+            --end;
+    };
+    trim();
+    if (p < end && end[-1] == u';') {
+        --end;
+        trim();
     }
-    if (reader.i >= source.size() || !(source[reader.i] == u'[' || (paren && source[reader.i] == u'{')))
-        return JSValue::hole();
-    Handle value = Handle::adopt(reader.value());
-    if (value.get().isException())
-        return JSValue::hole();
-    reader.skip();
+    const bool paren = p < end && *p == u'(';
     if (paren) {
-        if (reader.i >= source.size() || source[reader.i] != u')')
+        if (end[-1] != u')')
             return JSValue::hole();
-        ++reader.i;
-        reader.skip();
+        ++p;
+        --end;
+        trim();
     }
-    if (reader.i < source.size() && source[reader.i] == u';') {
-        ++reader.i;
-        reader.skip();
-    }
-    return reader.i == source.size() ? value.take() : JSValue::hole();
+    if (p >= end || !(*p == u'[' || (paren && *p == u'{')))
+        return JSValue::hole();
+    // (The reader wants a text that ends with the bracket of its value.)
+    JsonFastReader<char16_t> reader{vm, p, std::size_t(end - p), false, true};
+    Handle value = Handle::adopt(reader.read(p, &p));
+    return !value.get().isHole() && p == end ? value.take() : JSValue::hole();
 }
 
 /// What JSON.parse made of one value of its text, for a reviver: the value, and the place of its text when it is a
@@ -5431,6 +5224,8 @@ JSValue jsonRevive(VM& vm, JSValue holder, Key key, JSValue reviver, StringView 
 template <class Ch>
 JSValue jsonParseWhole(JsonReaderOf<Ch>& reader)
 {
+    if (const JSValue fast = jsonParseFast(reader.vm, reader.s.data(), reader.s.size(), reader.utf8); !fast.isHole())
+        return fast;
     JSValue result = reader.value();
     if (result.isException())
         return result;

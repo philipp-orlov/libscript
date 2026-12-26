@@ -275,6 +275,12 @@ OP(Decorator, "RN-")
 // JNotArrayIter ->slow: jumps unless an array is iterated as the language made it, as far as the VM knows now (slow is right
 // either way, and finds out): `[a, b] = [x, y]` then takes the values without the array (`Compiler::bindLiteral`).
 OP(JNotArrayIter, "NJ")
+// `f(x, ...rest)` of a rest parameter that is only passed on (`CodeBlock::kRestRegs`), its registers moved behind x: JNotRest a
+// ->slow jumps unless the call gave exactly a arguments past the fixed parameters; the call of f that follows has that count
+// (`learnRest` writes both). RestList a b c, there: the array of the c registers from b on and what the rest parameter iterates,
+// into b; the array of the rest parameter itself, once there has to be one, is in a.
+OP(JNotRest, "NJ")
+OP(RestList, "RRN")
 // JNotScriptFn a ->slow: jumps unless the register holds a function in JavaScript of this realm. `for...of` calls the `next`
 // of a program's iterator itself then (as `for await` does), so that the call can run in place; slow is right for any.
 OP(JNotScriptFn, "RJ")

@@ -74,10 +74,13 @@ bool stops(Op op) noexcept
     return op == Op::GenStart || op == Op::Yield || op == Op::Await || op == Op::YieldDelegate;
 }
 
+/// The failures of a callee test in the baseline code that say it fails for good: a site that settles has fewer.
+constexpr std::uint64_t kGuardMisses = 400;
+
 bool guardExits(const CodeBlock& code, std::uint32_t i)
 {
     return code.code[i].opcode() == Op::JNotCode && guardCall(code, i) >= 0 &&
-           !(i < code.prof.size() && (code.prof[i] & opt::kProfFailed));
+           !(i < code.prof.size() && (code.prof[i] & opt::kProfFailed)) && !(i < code.callProf.size() && code.callProf[i] >= kGuardMisses);
 }
 
 bool constructs(const CodeBlock& code)
@@ -156,6 +159,13 @@ opt::Effects effects(const CodeBlock& code, std::uint32_t i)
     case Op::InitFieldsOf: e.rd = {in.a, in.b}; break;
     case Op::GetSuperElem: e.rd = {in.b, in.c}; e.wr = {in.a}; break;
     case Op::PutSuperElem: e.rd = {in.a, in.b, in.c}; break;
+    case Op::RestList:  // (the rest parameter's registers, those of the arguments before it, and the array of it)
+        for (std::uint32_t r = in.a - CodeBlock::kRestRoom; r <= in.a; ++r)
+            e.rd.push_back(std::uint16_t(r));
+        for (std::uint32_t r = in.b; r < std::uint32_t(in.b) + in.c; ++r)
+            e.rd.push_back(std::uint16_t(r));
+        e.wr = {in.a, in.b};
+        break;
     case Op::RestSlice: e.rd = {in.b}; e.wr = {in.a}; break;  // (the arguments array: allocates, calls nothing)
     // Run as the baseline code runs them, with everything synced around: `{...o}` into an object, `[...a]` of an array, an object's rest, `[...rest]`
     // of an iterator (whose position it writes), and `for (x of o)` of anything but an array.

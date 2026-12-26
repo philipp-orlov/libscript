@@ -463,7 +463,7 @@ public:
     }
     void nop() {}
     /// Whether code made before may be changed at its epoch checks: no, those compare the VM's epoch here (compiled code
-    /// has no register free to call `VM::epochMoved` through: `callStub` takes rdx).
+    /// has no register free to call `Stubs::boxMoved` through: `callStub` takes rdx).
     static constexpr bool kPatches = false;
     /// Whether a look at the host's interrupt flag may be left out until the host sets a handler, a jump then written over
     /// the place (`VM::interruptArmed`): yes.

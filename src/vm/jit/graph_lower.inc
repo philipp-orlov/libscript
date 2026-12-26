@@ -30,6 +30,12 @@ static std::uint64_t graphTypedRead(std::uint64_t cell, std::uint32_t i) noexcep
         return 0;
     return loadNumber(t->kind, t->data + std::size_t(i) * kElemSize[std::size_t(t->kind)]).bits;
 }
+/// The string of the table of names that has the characters of `cell`, or 0.
+static std::uint64_t graphNameOf(std::uint64_t cell, VM* vm) noexcept
+{
+    StringCell* const s = vm->ctx.findInterned(asString(JSValue::raw(cell))->text());
+    return s ? JSValue::cell(s).bits : 0;
+}
 /// What `cell[name]` reads, `name` a name the program made already: 0 when that is no plain read.
 static std::uint64_t graphReadNamed(VM* vm, std::uint64_t cell, std::uint64_t name) noexcept
 {

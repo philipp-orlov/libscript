@@ -437,8 +437,13 @@ struct Pass
             if (!y || x->op != NOp::TypeOf || y->op != NOp::KTag || !isString(JSValue::raw(y->imm))) {
                 // Of two that share no kind (a number is one kind, whatever holds it).
                 const std::uint16_t ta = std::uint16_t(tx & ty::Num ? tx | ty::Num : tx), tb = y ? known(b) : std::uint16_t(ty::Any);
-                if (y && ta && tb && !(ta & (tb & ty::Num ? tb | ty::Num : tb)))
+                if (y && ta && tb && !(ta & (tb & ty::Num ? tb | ty::Num : tb))) {
                     toBool(n, false);
+                } else if (y && y->op == NOp::KTag && !(tb & ~(ty::Sym | ty::Obj | ty::Bool | ty::Undef | ty::Null))) {
+                    // (These are only themselves.)
+                    n.op = NOp::CmpT, n.cond = EQ;
+                    return fold(v);
+                }
                 break;
             }
             static constexpr const char16_t* names[8] = {u"undefined", u"object", u"boolean", u"number", u"string", nullptr, nullptr, u"function"};
@@ -2915,6 +2920,88 @@ struct Pass
         dead();
     }
 
+    /// The comparison with a constant that ends block `b`: `hit` and `miss` are places in its `succs`.
+    struct Case { Id x; std::uint64_t key; bool cell, string; int hit; };
+    bool caseOf(std::uint32_t b, Case& c) const
+    {
+        const Node& t = g.nodes[g.blocks[b].code.back()];
+        if ((t.op == NOp::BrI || t.op == NOp::BrT) && (t.flag & kFImm) && (t.cond == EQ || t.cond == NE)) {
+            c = {t.in[0], t.op == NOp::BrI ? std::uint32_t(t.imm) : t.imm, t.op == NOp::BrT, false, t.cond == EQ ? 0 : 1};
+            return t.op == NOp::BrI || JSValue::raw(t.imm).isCell();
+        }
+        if (t.op != NOp::BrStrict)
+            return false;
+        const Node& k = g.nodes[t.in[1]];
+        c = {t.in[0], k.imm, true, true, 0};
+        return k.op == NOp::KTag && isString(JSValue::raw(k.imm)) && asString(JSValue::raw(k.imm))->interned;
+    }
+    /// Blocks that only compare one value with one constant after another become one that looks the value up.
+    void switches()
+    {
+        bool any = false;
+        std::vector<std::uint32_t> chain;
+        for (std::uint32_t b = 0; b < g.blocks.size(); ++b) {
+            Case c;
+            if (g.blocks[b].gone || !caseOf(b, c))
+                continue;
+            SwitchTable s;
+            s.cells = c.cell;
+            const Id x = c.x;
+            std::uint64_t least = c.key, most = c.key;
+            std::vector<std::uint32_t> to;
+            chain.clear();
+            std::uint32_t at = b, rest = kNo;
+            for (Case d = c;;) {
+                const std::uint32_t hit = g.blocks[at].succs[std::size_t(d.hit)], miss = g.blocks[at].succs[std::size_t(1 - d.hit)];
+                const std::uint64_t lo = std::min(least, d.key), hi = std::max(most, d.key);
+                if (hit == miss || g.blocks[hit].preds.size() != 1 || g.blocks[miss].preds.size() != 1 || g.blocks[hit].header || g.blocks[miss].header ||
+                    (s.cells && hi - lo > 0xFFFFFFFFu) || std::find(s.keys.begin(), s.keys.end(), d.key) != s.keys.end())
+                    break;
+                least = lo, most = hi;
+                s.keys.push_back(d.key);
+                s.strings = s.strings || d.string;
+                to.push_back(hit);
+                chain.push_back(at);
+                at = rest = miss;
+                const std::vector<Id>& code = g.blocks[at].code;
+                if (!std::all_of(code.begin(), code.end() - 1, [&](Id v) { return isConst(g.nodes[v].op); }) || !caseOf(at, d) || d.x != x || d.cell != s.cells)
+                    break;
+            }
+            // (Whole numbers close together are found by a table of ways, others by their hash: a few are compared as they are.)
+            const bool dense = !s.cells && std::int64_t(std::int32_t(most)) - std::int32_t(least) >= 0 && most - least < 4 * s.keys.size() + 8;
+            if (s.keys.size() < (dense ? 5u : 8u))
+                continue;
+            GBlock& from = g.blocks[b];
+            const Id t = from.code.back();
+            from.code.pop_back();
+            for (std::size_t k = 1; k < chain.size(); ++k) {
+                GBlock& bl = g.blocks[chain[k]];
+                for (std::size_t j = 0; j + 1 < bl.code.size(); ++j) {
+                    g.nodes[bl.code[j]].block = b;
+                    from.code.push_back(bl.code[j]);
+                }
+                g.nodes[bl.code.back()] = Node{};
+                bl.code.clear(), bl.preds.clear(), bl.succs.clear();
+                bl.gone = true;
+            }
+            from.code.push_back(t);
+            to.push_back(rest);
+            for (std::uint32_t w : to)
+                g.blocks[w].preds[0] = b;
+            from.succs = to;
+            Node& n = g.nodes[t];
+            const std::uint32_t bc = n.bc;
+            n = Node{};
+            n.op = NOp::Switch, n.block = b, n.bc = bc, n.in[0] = x, n.aux = std::uint32_t(g.switches.size());
+            g.switches.push_back(std::move(s));
+            any = true;
+        }
+        if (any) {
+            shape();
+            dead();
+        }
+    }
+
     static bool runs(const Node& n) { return runsCode(n.op); }
     void frame()
     {
@@ -3215,6 +3302,10 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes)
     p.dead();
     p.fuse();
     checked("fuse");
+    if (on('s')) {
+        p.switches();
+        checked("switches");
+    }
     oddNaNs(g);
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     if (std::getenv("ESC")) {

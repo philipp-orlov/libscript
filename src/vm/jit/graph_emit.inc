@@ -3326,6 +3326,119 @@ struct GraphEmit
             jumpTo(b.succs[1], next);
         }
     }
+    /// On at the way `w17` says (below `ways.size()`) of a table of jumps. Clobbers `tmp`.
+    void jumpTable(const std::vector<Label*>& ways, int tmp)
+    {
+        Label table;
+        table.uses.push_back(std::int32_t(a.here()));
+        a.raw(0x10000000u | unsigned(tmp));                                            // adr
+        a.raw(0x8B204800u | unsigned(kT3) << 16 | unsigned(tmp) << 5 | unsigned(tmp));  // add tmp, tmp, w17, uxtw 2
+        a.raw(0xD61F0000u | unsigned(tmp) << 5);                                       // br
+        a.bind(table);
+        for (Label* l : ways)
+            a.rawBranch(*l);
+    }
+    void switchTo(Id v, const graph::GBlock& bl)
+    {
+        using namespace graph;
+        const Node& n = nd(v);
+        const SwitchTable& s = G.switches[n.aux];
+        const std::size_t count = s.keys.size();
+        Label& rest = way(bl.succs.back());
+        int x = gpr(n.in[0], kT0);
+        if (s.strings) {
+            Label& look = labels.emplace_back();
+            Label& have = labels.emplace_back();
+            tstX(x, kNotCell);
+            cond(NE, rest);
+            movX(kT1, x);
+            // (An object has something else where other cells have their kind.)
+            std::uint32_t f = 0;
+            A64::rawLogical(0x80, false, &f);
+            ld(At::LdrB, kT3, x, kHdrKind);
+            a.raw(0x72000000u | f | unsigned(kT3) << 5 | kZ);
+            cond(NE, have);
+            ld(At::LdrB, kT3, x, kGcKind);
+            cmpWI(kT3, int(detail::CellKind::String));
+            cond(NE, have);
+            ld(At::LdrB, kT3, x, kStrInterned);
+            a.rawZero(false, false, kT3, look);
+            a.bind(have);
+            const std::vector<int> r = kept(A.across[place_]);
+            later.push_back([this, r, &look, &have, &rest] {
+                a.bind(look);
+                const std::int32_t room = save(r);
+                movX(0, kT1);
+                movX(1, kVm);
+                cCall(reinterpret_cast<std::uint64_t>(&graphNameOf));
+                movX(kT1, 8);
+                restore(r, room);
+                a.rawZero(true, true, kT1, have);
+                a.rawBranch(rest);
+            });
+            x = kT1;
+        }
+        std::uint64_t least = s.keys[0], most = s.keys[0];
+        for (std::uint64_t k : s.keys)
+            least = std::min(least, k), most = std::max(most, k);
+        std::vector<Label*> ways;
+        if (!s.cells && std::int64_t(std::int32_t(most)) - std::int32_t(least) >= 0 && most - least < 4 * count + 8) {
+            ways.assign(std::size_t(most - least + 1), &rest);
+            for (std::size_t k = 0; k < count; ++k)
+                ways[std::size_t(s.keys[k] - least)] = &way(bl.succs[k]);
+            a.rawImm(kT2, std::uint32_t(least));
+            a.raw(0x4B000000u | unsigned(kT2) << 16 | unsigned(x) << 5 | unsigned(kT3));  // sub w17, x, w16
+            cmpWI(kT3, std::int32_t(ways.size()));
+            cond(HS, rest);
+            jumpTable(ways, kT2);
+            return;
+        }
+        // The key as 32 bits in w16, its hash in w17.
+        if (s.cells) {
+            a.rawImm(kT2, least);
+            rrr(0xCB000000u, kT2, x, kT2);
+            a.raw(0xD360FC00u | unsigned(kT2) << 5 | unsigned(kT3));  // lsr x17, x16, 32
+            a.rawZero(true, true, kT3, rest);
+        } else {
+            least = 0;
+            a.raw(0x2A0003E0u | unsigned(x) << 16 | unsigned(kT2));
+        }
+        unsigned bits = 4;
+        while ((1u << bits) < 2 * count)
+            ++bits;
+        const auto hash = [&](std::uint32_t by, std::uint64_t key) { return (std::uint32_t(key - least) * by) >> (32 - bits); };
+        std::uint32_t by = 0;
+        std::size_t best = ~std::size_t(0);
+        std::vector<std::uint8_t> full;
+        for (std::uint32_t t = 0, m = 0x9E3779B1u; t < 32; ++t, m = m * 0x915F77F5u + 0x6D2B79F4u) {
+            full.assign(std::size_t(1) << bits, 0);
+            std::size_t together = 0;
+            for (std::uint64_t k : s.keys)
+                together += full[hash(m | 1, k)]++;
+            if (together < best)
+                best = together, by = m | 1;
+        }
+        std::vector<std::vector<std::size_t>> in(std::size_t(1) << bits);
+        for (std::size_t k = 0; k < count; ++k)
+            in[hash(by, s.keys[k])].push_back(k);
+        for (const auto& few : in)
+            ways.push_back(few.empty() ? &rest : &labels.emplace_back());
+        a.rawImm(kT0, by);
+        a.raw(0x1B007C00u | unsigned(kT0) << 16 | unsigned(kT2) << 5 | unsigned(kT3));           // mul w17, w16, w14
+        a.raw(0x53007C00u | (32 - bits) << 16 | unsigned(kT3) << 5 | unsigned(kT3));             // lsr w17
+        jumpTable(ways, kT0);
+        for (std::size_t h = 0; h < in.size(); ++h) {
+            if (in[h].empty())
+                continue;
+            a.bind(*ways[h]);
+            for (std::size_t k : in[h]) {
+                a.rawImm(kT3, std::uint32_t(s.keys[k] - least));
+                cmpW(kT2, kT3);
+                cond(EQ, way(bl.succs[k]));
+            }
+            a.rawBranch(rest);
+        }
+    }
     /// The last node of block `b`, whose moves are made.
     void terminator(std::uint32_t b, Id v, std::uint32_t next)
     {
@@ -3380,6 +3493,7 @@ struct GraphEmit
             branchTo(n.cond, bl, next);
             return;
         }
+        case NOp::Switch: switchTo(v, bl); return;
         case NOp::BrNull: case NOp::BrTruth: case NOp::BrType: case NOp::BrTypeOf: case NOp::BrFn: case NOp::BrShape: case NOp::BrTest: case NOp::BrInst:
         case NOp::BrStrict: case NOp::BrLoose: {
             const int c = test(v, way(bl.succs[0]), way(bl.succs[1]));

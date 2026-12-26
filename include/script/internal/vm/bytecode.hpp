@@ -489,7 +489,8 @@ struct CodeBlock : CodeHead
     /// What the instructions have made so far (profBit: 1 int32, 2 double, 8 anything else), one byte per instruction, then
     /// one per parameter for what calls passed: the optimizing compiler's type feedback. Empty until the code first runs.
     LeanVec<std::uint8_t> prof;
-    /// What `GetElem` and `PutElem` have indexed (`elemprof` bits), one byte per instruction; made with the baseline code.
+    /// What `GetElem` and `PutElem` have indexed (`elemprof` bits), one entry per instruction; made with the baseline code. Of a
+    /// `CallSpread`: how many elements its list has had, a bit for each count below 15, which is any other.
     LeanVec<std::uint16_t> elemProf;
     /// Which typed-array kinds below Float64 (`ElemKind` Int8 to Float32, which `elemprof::kOtherTyped` lumps together) each
     /// of those instructions has indexed: a bit per kind, so the optimizing compiler can take the one a site sees.

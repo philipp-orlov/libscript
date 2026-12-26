@@ -12,7 +12,7 @@
 /// or 2 for what the runtime is to do. The registers compiled code keeps fixed are kept; no other is.
 enum class Site : unsigned
 {
-    Call, New, GetElem, PutElem, GetProp, PutProp, GetGlobal, TypeOf, InstanceOf, Truth, Strict, Loose, Lt, Le, Gt, Ge,
+    Call, New, GetElem, PutElem, GetProp, PutProp, GetGlobal, TypeOf, InstanceOf, Truth, Strict, Loose, Lt, Le, Gt, Ge, CallSpread,
     Arith,                    // Add to UShr, then the same with an immediate, Inc and Dec (`arithSites`)
     Helper = Arith + 24,      // the helpers of `siteHelpers`: rdx 0 or 1, or 2 for what the interpreter is to run
     Count = Helper + 64
@@ -98,6 +98,19 @@ void Baseline::siteCall(Site s)
     a_.bind(after);  // (what the assembler knew of the registers is gone)
 }
 
+/// The spread call `i` through the shared code, from code of any tier: its result in rax, or on at `exc`. False when there is none.
+bool Baseline::spreadSite(std::uint32_t i, Label& exc)
+{
+    if (!vm_.siteCode[unsigned(Site::CallSpread)])
+        return false;
+    a_.movImm(RSI, i);
+    siteCall(Site::CallSpread);
+    a_.aluI32(7, RDX, 1);
+    a_.jcc(CE, exc);
+    a_.jcc(CA, tail_);
+    return true;
+}
+
 /// The site of `helper` to `s`; false when it has none.
 bool Baseline::siteOf(HelperFn helper, Site& s)
 {
@@ -115,6 +128,13 @@ bool Baseline::shortSite(std::uint32_t i, const Ins& in)
     case Op::Call:
         needCallTables();
         site(Site::Call, i);
+        write(in.a, RAX);
+        return true;
+    case Op::CallSpread:
+        needCallTables();
+        if (code_->elemProf.empty())
+            code_->elemProf.assign(code_->code.size(), 0);
+        site(Site::CallSpread, i);
         write(in.a, RAX);
         return true;
     case Op::New:
@@ -530,7 +550,8 @@ void Baseline::writeSites(void** table)
     };
     constexpr auto kEntry = [](std::size_t field) { return std::int32_t(field); };
 
-    writeCallSite(at, stepRead);
+    writeCallSite(at, stepRead, false);
+    writeCallSite(at, stepRead, true);
     writeElemSites(at, helper, helperRead);
 
     begin(Site::GetProp);
@@ -1112,14 +1133,14 @@ void Baseline::writeSites(void** table)
     if (std::getenv("SCRIPT_VM_PERFMAP")) {
         std::FILE* const map = std::fopen(("/tmp/perf-" + std::to_string(getpid()) + ".map").c_str(), "a");
         static constexpr const char* kNames[] = {"Call", "New", "GetElem", "PutElem", "GetProp", "PutProp", "GetGlobal", "TypeOf",
-                                                 "InstanceOf", "Truth", "Strict", "Loose", "Lt", "Le", "Gt", "Ge"};
+                                                 "InstanceOf", "Truth", "Strict", "Loose", "Lt", "Le", "Gt", "Ge", "CallSpread"};
         for (unsigned k = 0; map && k < unsigned(Site::Count); ++k) {
             if (!table[k])
                 continue;
             std::int32_t end = std::int32_t(a.buf.size());
             for (unsigned j = 0; j < unsigned(Site::Count); ++j)
                 end = at[j] > at[k] ? std::min(end, at[j]) : end;
-            const std::string name = k < 16 ? kNames[k] : k < unsigned(Site::Helper) ? opName(kArithSites[k - unsigned(Site::Arith)])
+            const std::string name = k < unsigned(Site::Arith) ? kNames[k] : k < unsigned(Site::Helper) ? opName(kArithSites[k - unsigned(Site::Arith)])
                                                                                        : "helper" + std::to_string(k - unsigned(Site::Helper));
             std::fprintf(map, "%llx %x site:%s\n", static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(table[k])),
                          unsigned(end - at[k]), name.c_str());
@@ -1130,8 +1151,9 @@ void Baseline::writeSites(void** table)
 #endif
 }
 
-/// `Site::Call` and `Site::New`: the call run to its end, its callee and its result noted in the profile.
-void Baseline::writeCallSite(std::int32_t* at, Label& interpreter)
+/// `Site::Call` and `Site::New`: the call run to its end, its callee and its result noted in the profile. Or, with `spread`,
+/// `Site::CallSpread`: a few elements of a plain array put over the window, then the same call with their count.
+void Baseline::writeCallSite(std::int32_t* at, Label& interpreter, bool spread)
 {
     Asm& a = a_;
     Label notScript, step, done, threw;
@@ -1227,8 +1249,75 @@ void Baseline::writeCallSite(std::int32_t* at, Label& interpreter)
         a.jmp(back);
     };
     a.align(16);
-    at[unsigned(Site::Call)] = a.here();
+    at[unsigned(spread ? Site::CallSpread : Site::Call)] = a.here();
     operands();
+    Label runtime;
+    if (spread) {
+        // The list in rax, its register at r8 (behind the arguments before it: half of the count). (What is no function is
+        // the interpreter's to name.)
+        Label array, plain, next, copied;
+        needObject(RAX, runtime);
+        a.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Function));
+        a.jcc(CNE, runtime);
+        a.mov(R11, RDI);
+        a.shiftI(5, R11, 33);
+        a.lea(R8, mem(R9, R11, 8, 8));
+        a.mov(RAX, mem(R8, 0));
+        needObject(RAX, runtime);
+        a.mov32(RDX, mem(RAX, 0));
+        a.alu32(7, RDX, mem(R12, vmOffset(&vm_.arrayRootShape)));
+        a.jcc(CNE, runtime);
+        a.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Array));
+        a.jcc(CE, array);
+        a.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::IntArray));
+        a.jcc(CNE, runtime);
+        a.bind(array);
+        // (An array the code made, an even count, is not iterated.)
+        a.mov(RDX, RDI);
+        a.shiftI(5, RDX, 32);
+        a.aluI32(4, RDX, 1);
+        a.jcc(CE, plain);
+        a.mov32(RDX, mem(R12, kVmGlobalEpoch));
+        a.alu32(7, RDX, mem(R12, kVmArrayIterEpoch));
+        a.jcc(CNE, runtime);
+        a.bind(plain);
+        // Its elements, from the last: within this frame's registers, and no hole.
+        a.mov32(RDX, mem(RAX, kArrayLength));
+        a.aluI32(7, RDX, 15);
+        a.jcc(CAE, runtime);
+        a.lea(RCX, mem(R8, RDX, 8));
+        a.mov32(R10, mem(R10, kCbNregs));
+        a.lea(R10, mem(RBX, R10, 8));
+        a.cmp(RCX, R10);
+        a.jcc(CA, runtime);
+        a.mov(RAX, mem(RAX, kArrayElems));
+        a.add(R11, RDX);
+        a.mov32(RDI, RDI);
+        a.shiftI(4, R11, 32);
+        a.or_(RDI, R11);  // the count of all of them
+        // How many, to the site's profile (`CodeBlock::elemProf`).
+        a.mov(R10, mem(R13, kFrameCode));
+        a.mov(R10, mem(R10, std::int32_t(offsetof(CodeBlock, elemProf))));
+        a.lea(R10, mem(R10, RSI, 2));
+        a.mov32(RCX, RDX);
+        a.movImm(R11, 1);
+        a.shiftCl32(4, R11);
+        a.movzx16(RCX, mem(R10, 0));
+        a.or_(RCX, R11);
+        a.mov16(mem(R10, 0), RCX);
+        a.bind(next);
+        a.test32(RDX, RDX);
+        a.jcc(CE, copied);
+        a.aluI32(5, RDX, 1);
+        a.mov(RCX, mem(RAX, RDX, 8));
+        a.cmpI(RCX, std::int32_t(kHole));
+        a.jcc(CE, runtime);
+        a.mov(mem(R8, RDX, 8), RCX);
+        a.jmp(next);
+        a.bind(copied);
+        a.mov(R10, mem(R13, kFrameCode));
+        a.mov(RAX, mem(R9, -8));
+    }
     a.push(RSI);  // (and the stack is aligned as at a site)
     needObject(RAX, step);
     a.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Function));
@@ -1554,9 +1643,13 @@ void Baseline::writeCallSite(std::int32_t* at, Label& interpreter)
     a.bind(step);
     {
         Label left;
+        if (spread) {
+            a.mov(RDX, RDI);
+            a.shiftI(5, RDX, 32);
+        }
         a.mov(RDI, R12);
         a.mov(RSI, mem(RSP, 0));
-        a.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmJitCall));
+        a.movImm(RAX, spread ? reinterpret_cast<std::uint64_t>(&scriptVmJitCallWith) : reinterpret_cast<std::uint64_t>(&scriptVmJitCall));
         a.callC(RAX);
         a.cmpI(RDX, 1);
         a.jcc(CE, done);
@@ -1568,6 +1661,39 @@ void Baseline::writeCallSite(std::int32_t* at, Label& interpreter)
         a.bind(left);
         a.pop(RSI);
         a.jmp(interpreter);
+        if (spread) {
+            // The runtime spreads the list, and pushes the frame of a compiled script callee as above.
+            Label over;
+            a.bind(runtime);
+            a.push(RSI);
+            a.mov(RDI, R12);
+            a.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmJitCallSpread));
+            a.callC(RAX);
+            a.cmpI(RDX, 1);
+            a.jcc(CE, over);
+            a.jcc(CB, left);
+            a.mov(RSI, RAX);
+            a.mov(RDI, mem(RAX, kFrameR));
+            a.callReg(RDX);
+            a.bind(over);
+            a.test(RAX, RAX);
+            a.jcc(CE, done);
+            // The arguments past this frame's registers, let go of now the call is over (`VM::argsHigh`).
+            a.mov(RSI, mem(R13, kFrameCode));
+            a.mov32(RSI, mem(RSI, kCbNregs));
+            a.lea(RSI, mem(RBX, RSI, 8));
+            a.cmp(RSI, mem(R12, kVmArgsHigh));
+            a.jcc(CAE, done);
+            a.push(RAX);
+            a.push(RAX);
+            a.mov(RDI, R12);
+            a.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmJitArgsDone));
+            a.callC(RAX);
+            a.pop(RAX);
+            a.pop(RAX);
+            a.jmp(done);
+            return;
+        }
     }
     // ---- `new`: of an ordinary compiled function here, `this` made in place when the function's `prototype` is one already ----
     a.align(16);

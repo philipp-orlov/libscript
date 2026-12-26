@@ -5670,6 +5670,7 @@ private:
     void siteCall(Site s);
     static bool siteOf(HelperFn helper, Site& s);
     bool shortSite(std::uint32_t i, const Ins& in);
+    bool spreadSite(std::uint32_t i, Label& exc);
     bool shortGet(std::uint32_t i, const Ins& in);
     bool shortPut(std::uint32_t i, const Ins& in);
     bool shortCompare(std::uint32_t i, const Ins& in);
@@ -5677,7 +5678,7 @@ private:
     void emitLeft();
     void plainHoles(Reg tmp, Label& bad);
     void writeSites(void** table);
-    void writeCallSite(std::int32_t* at, Label& interpreter);
+    void writeCallSite(std::int32_t* at, Label& interpreter, bool spread);
     void writeElemSites(std::int32_t* at, Label& helper, Label& helperRead);
     friend void* const* siteTable(VM& vm, CodeBlock* code);
     void ssaGenOp(std::uint32_t i);
@@ -9752,11 +9753,19 @@ void Baseline::callSpread(std::uint32_t i, const Ins& in)
     // (The runtime notes a script callee for the merging inliner, which runs it in place behind a test of the list.)
     if (code_->callProf.empty())
         code_->callProf.assign(code_->code.size(), 0);
+    if (code_->elemProf.empty())
+        code_->elemProf.assign(code_->code.size(), 0);
     sideDoor();
     throws_.emplace_back(i, Label{});
     Label& exc = throws_.back().second;
     Label stepIt, native, done;
     savePool(i);
+    if (spreadSite(i, exc)) {
+        write(in.a, RAX);
+        restorePool(i);
+        afterGeneric(i);
+        return;
+    }
     a_.mov(RDI, R12);
     a_.movImm(RSI, i);
     a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmJitCallSpread));

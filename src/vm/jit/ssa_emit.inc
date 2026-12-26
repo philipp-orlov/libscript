@@ -4504,7 +4504,9 @@ bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out)
     if (noNew)
         return false;
 #endif
-    const JSValue known = guessBefore(i, in.b);
+    JSValue known = guessBefore(i, in.b);
+    if (!isFunction(known) && thisOnly)
+        known = checkedBefore(i, in.b);
     if (!isFunction(known))
         return false;
     auto* f = static_cast<JSFunction*>(asObject(known));

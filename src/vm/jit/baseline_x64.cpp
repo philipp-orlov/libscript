@@ -3362,6 +3362,20 @@ private:
         }
         return guess_;
     }
+    /// The same where a `JNotCode` before has looked at the register: the only function of that code, if there is one only.
+    JSValue checkedBefore(std::uint32_t i, unsigned reg) const
+    {
+        const std::uint32_t written = writerBefore(i, reg);
+        for (std::uint32_t j = i; j-- > 0 && j != written;) {
+            const Ins& in = code_->code[j];
+            if (in.opcode() != Op::JNotCode || in.a != reg)
+                continue;
+            const JSValue want = code_->consts[in.b];
+            JSFunction* const f = onlyFunctionOf(want.isInt32() ? vm_.codeByUid(std::uint64_t(want.asInt32())) : static_cast<JSFunction*>(asObject(want))->code);
+            return f ? toJSValue(f) : JSValue::undefined();
+        }
+        return JSValue::undefined();
+    }
     mutable std::uint32_t guessAt_ = ~0u, guessReg_ = 0;
     mutable JSValue guess_;
     JSValue guessedBefore(std::uint32_t i, unsigned reg) const

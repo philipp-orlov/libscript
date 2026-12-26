@@ -1737,6 +1737,39 @@ struct GraphLower
         def(v);
         return true;
     }
+    /// Whether `v` is the RegExp of a literal's site, as `literalRegExp` gives it.
+    bool ofSite(Id v)
+    {
+        RegExpKnown known;
+        return at(v).op == NOp::KTag && regexpKnown(JSValue::raw(at(v).imm), &known);
+    }
+    /// The one RegExp of a literal's site as a constant: for `test` or `exec` (`SharedRegExp`), or as the first argument of a
+    /// method of strings that does not show it to the program.
+    bool literalRegExp()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        const bool shared = in.opcode() == Op::SharedRegExp;
+        const JSValue pattern = code.consts[in.b], flags = code.consts[in.c];
+        if (noted(i_, note::Shape))
+            return false;
+        if (!shared) {
+            if (!B.vm_.shareMatchLiterals || !regExpArgument(&in) || asString(flags)->text().find(u'y') != StringView::npos)
+                return false;
+            const Node f = at(asTag(reg(in.a - 2u)));
+            if (f.op != NOp::KTag || std::none_of(std::begin(B.vm_.regexpTakers), std::end(B.vm_.regexpTakers), [&](JSValue t) { return t.bits == f.imm; }))
+                return false;
+        }
+        JSValue site;
+        if (!regexpOfSite(B.vm_, pattern, flags, &site))
+            return false;
+        if (!shared)
+            ckType(asTag(reg(in.a - 1u)), ty::Str);
+        B.holdValue(site);
+        ckEpoch();
+        def(konst(site));
+        return true;
+    }
     Id callC(std::uint16_t type, std::uint64_t fn, std::vector<std::int64_t> args, Id a, Id b = kNo, Id c = kNo)
     {
         using namespace graph;
@@ -1822,6 +1855,8 @@ struct GraphLower
                 callee(f);
                 const std::uint8_t kind = in.c != 1 ? 0 : f->rare()->native == regexpExecNative() ? 1 : f->rare()->native == regexpTestNative() ? 2 : 3;
                 if (kind) {
+                    if (ofSite(arg(kind == 3)))
+                        ckEpoch();
                     ckObj(arg(kind == 3));
                     ckType(arg(kind != 3), ty::Str);
                 }
@@ -1829,6 +1864,7 @@ struct GraphLower
                                    kind ? std::vector<std::int64_t>{kVm, 0, 1} : std::vector<std::int64_t>{kVm, 0, 1, 2}, arg(0), arg(1), kind ? kNo : arg(2));
                 at(v).cond = 1;
                 G.callees[at(v).aux].regexp = kind;
+                G.callees[at(v).aux].site = kind && ofSite(arg(kind == 3));
                 def(v);
                 return true;
             }
@@ -1841,9 +1877,12 @@ struct GraphLower
         if (nat == regexpTestNative()) {
             callee(f);
             const Id o = arg(0), s = arg(1);
+            if (ofSite(o))
+                ckEpoch();
             ckObj(o);
             ckType(s, ty::Str);
             const Id v = callC(ty::Bool, reinterpret_cast<std::uint64_t>(regexpCallOf(f, 1)), {kVm, 0, 1}, o, s);
+            G.callees[at(v).aux].site = ofSite(o);
             at(v).cond = 1;
             G.callees[at(v).aux].regexp = 2;
             def(v);
@@ -2568,7 +2607,7 @@ struct GraphLower
             return !noted(i_, note::Shape) && within(think(in.a), ty::Str) && prim(in.a) && (op == Op::Unshare || prim(in.b)) ? quiet() : generic();
         case Op::ToString: case Op::ToConcat: return prim(in.b) ? quiet(op == Op::ToString ? ty::Str | ty::Num : ty::Any) : generic();
         case Op::StrCat: return quiet(ty::Str);
-        case Op::NewRegExp: return quiet(ty::Obj);
+        case Op::NewRegExp: case Op::SharedRegExp: return literalRegExp() ? void() : quiet(ty::Obj);
         case Op::InstanceOf:
             if (!instanceOf())
                 generic();

@@ -3014,7 +3014,7 @@ struct GraphEmit
         Label& bad = out(v);
         Label end;
         if (c.regexp)
-            refuses(v, c.regexp, end);
+            c.site ? refusesSite(v, c.regexp, end) : refuses(v, c.regexp, end);
         const std::int32_t room = save(r);
         std::vector<Move> m;
         for (std::size_t k = 0; k < c.args.size(); ++k) {
@@ -3122,6 +3122,70 @@ struct GraphEmit
         }
         a.rawImm(outG(v), kind == 2 ? kFalse : kNull);
         a.rawBranch(end);
+        a.bind(slow);
+        a.rawImm(x, 0);
+        a.bind(call);
+    }
+    /// `refuses` for the RegExp of a literal's site, a constant: nothing to look at but the text.
+    void refusesSite(Id v, unsigned kind, Label& end)
+    {
+        using namespace graph;
+        const Node& n = nd(v);
+        const int s = gpr(n.in[kind != 3], kT1), x = 8;
+        RegExpKnown re;
+        if (!regexpKnown(JSValue::raw(nd(n.in[kind == 3]).imm), &re) || re.moves) {
+            a.rawImm(x, 0);
+            return;
+        }
+        Label slow, call, inside, no;
+        std::uint32_t f = 0;
+        const auto any = [&](int r, unsigned bits) {  // (`bits`: ones side by side)
+            A64::rawLogical(bits, false, &f);
+            a.raw(0x72000000u | f | unsigned(r) << 5 | kZ);
+        };
+        ld(At::LdrB, kT2, s, kStrBits);
+        any(kT2, StringCell::kRope);
+        cond(NE, slow);
+        any(kT2, StringCell::kLatin1);
+        cond(NE, slow);
+        a.rawImm(x, 1);
+        if (re.starts) {
+            ld(At::LdrW, kT3, s, kStrLength);
+            a.rawZero(false, false, kT3, no);
+            any(kT2, StringCell::kFlattened | StringCell::kSlice);
+            a.rawAdd(kT3, s, kStrChars);
+            cond(EQ, inside);
+            ld(At::LdrX, kT3, s, kStrChars);
+            a.bind(inside);
+            ld(At::LdrH, kT3, kT3, 0);
+            int only = -1, count = 0;
+            for (int u = 0; u < 256; ++u)
+                if (re.starts[u >> 5] >> (u & 31) & 1) {
+                    only = u;
+                    ++count;
+                }
+            if (count == 1) {
+                cmpWI(kT3, only);
+                cond(EQ, call);
+            }
+            cmpWI(kT3, 256);
+            cond(HS, call);
+            if (count > 1) {
+                a.rawImm(kT2, reinterpret_cast<std::uint64_t>(re.starts));
+                a.raw(0x8B400000u | unsigned(kT3) << 16 | 3u << 10 | unsigned(kT2) << 5 | unsigned(kT2));  // add x16, x16, unit >> 3
+                ld(At::LdrB, kT2, kT2, 0);
+                A64::rawLogical(7, false, &f);
+                a.raw(0x12000000u | f | unsigned(kT3) << 5 | kT3);
+                rrr(0x1AC02400u, kT2, kT2, kT3);  // lsr
+                any(kT2, 1);
+                cond(NE, call);
+            }
+            a.bind(no);
+            a.rawImm(outG(v), kind == 2 ? kFalse : kNull);
+            a.rawBranch(end);
+        } else {
+            a.rawBranch(call);
+        }
         a.bind(slow);
         a.rawImm(x, 0);
         a.bind(call);

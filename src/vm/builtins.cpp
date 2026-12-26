@@ -2729,6 +2729,17 @@ std::size_t bi::findUnits(StringView text, StringView sub, std::size_t start) no
         }
         if (p >= end)
             return StringView::npos;
+        if (end - text.data() >= std::ptrdiff_t(start + 8)) {
+            // The last eight places: those before `p` have been looked at and hold none.
+            p = end - 8;
+            for (std::uint64_t m = bits(places(p)); m;) {
+                const unsigned k = unsigned(__builtin_ctzll(m)) >> kShift;
+                if (middle == 0 || sameChars(p + k + 1, sub.data() + 1, middle))
+                    return std::size_t(p + k - text.data());
+                m &= ~(kUnit << (k << kShift));
+            }
+            return StringView::npos;
+        }
     }
 #endif
     constexpr std::uint64_t kOnes = 0x0001000100010001ull, kHighs = 0x8000800080008000ull;

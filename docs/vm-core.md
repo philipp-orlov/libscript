@@ -883,6 +883,10 @@ keeps what makes the next remainders quick:
   The graph tier does this test in line for `exec` and `test` (`GraphEmit::refuses`, `RegExpPlaces`).
 - The graph tier calls `exec`, `match`, and `replace` with a text, as C functions that run no script (`WholeCall`,
   `regexpCallOf`). Such a function answers 0 for any other call, and the instruction then runs in baseline code.
+- A literal whose site has its one RegExp (below) is a constant in the graph tier (`literalRegExp`, `regexpOfSite`). The code
+  then rests on `RegExp.prototype` as made, and a call looks only at the text (`refusesSite`).
+- The groups that `RegExp.$1` and its kin report are found when a program reads them (`settleLegacy`). A match notes only the
+  RegExp, the text and where it began to look.
 - A short text that a match cuts out is an atom only when it was cut out a little while ago too (`textOnce`). Until then it
   is a string of its own.
 - When every match begins with a unit of a set, or at the start or the end of the input (`^\s+|\s+$`), the search goes

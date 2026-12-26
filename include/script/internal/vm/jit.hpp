@@ -149,6 +149,17 @@ struct RegExpPlaces
 };
 /// False while no literal has made one.
 bool regexpPlaces(VM& vm, RegExpPlaces* out) noexcept;
+/// The one RegExp of a literal's site (`bi::sharedRegExpLiteral`) for a constant of the code that is compiled, which then
+/// rests on `RegExp.prototype` as made (`VM::compileRests`): false when there is none, or it may not be one.
+bool regexpOfSite(VM& vm, JSValue pattern, JSValue flags, JSValue* out);
+/// Such a RegExp with a `plain` program: the units a match begins with, where it only looks at the start of the text (as
+/// `Program::starts`; null: it looks further), and whether its `lastIndex` counts. False for any other object.
+struct RegExpKnown
+{
+    const std::uint32_t* starts;
+    bool moves;
+};
+bool regexpKnown(JSValue re, RegExpKnown* out) noexcept;
 /// The usual cases of `parseInt` (a number, a short decimal string), without a call: false for the rest.
 bool parseIntQuick(JSValue v, JSValue r, JSValue* out) noexcept;
 /// The constructor of `Map`, `Set`, `WeakMap` and `WeakSet` (data says which): with no argument it runs no script.

@@ -227,6 +227,7 @@ RegExpData* thisRegExp(VM& vm, JSValue self, const char* method)
 }
 
 bool initializeWith(VM& vm, JSObject* o, RegExpText* text);
+void settleLegacy(VM& vm, RealmState& s);
 
 /// The state of a RegExp for `pattern` and `flags`, with one count; null with an exception pending.
 RegExpText* textFor(VM& vm, StringView pattern, StringView flagText)
@@ -301,6 +302,11 @@ bool initializeWith(VM& vm, JSObject* o, RegExpText* text)
 {
     if (o->cls() == ObjClass::RegExpCell) {
         auto* data = static_cast<RegExpData*>(o->embeddedState());
+        // (The last match may have been one of the pattern that goes.)
+        settleLegacy(vm, vm);
+        for (VM::RealmSlot& slot : vm.realms_)
+            if (slot.state)
+                settleLegacy(vm, *slot.state);
         data->text->release();
         data->text = text;
     } else {
@@ -479,16 +485,24 @@ inline JSValue textOnce(VM& vm, StringView text)
     const std::size_t count = text.size();
     if (count <= 1 || count > ContextImpl::kInternedLength)
         return makeString(vm, text);
-    if (StringCell* const atom = vm.ctx.recentAtom(text))
-        return JSValue::cell(atom);
     const std::uint64_t hash = ContextImpl::recentAtomHash(text);
     std::uint32_t& once = vm.ctx.cutOnce_[hash >> 56];
-    if (once == std::uint32_t(hash >> 24))
-        return JSValue::cell(vm.ctx.intern(text));
+    if (once == std::uint32_t(hash >> 24)) {
+        StringCell* const atom = vm.ctx.recentAtom(text, hash >> 56);
+        return JSValue::cell(atom ? atom : vm.ctx.intern(text));
+    }
     once = std::uint32_t(hash >> 24);
     StringCell* const cell = vm.ctx.newTraced<StringCell>(TraceHeap::Space::Leaves, sizeof(StringCell) + count * sizeof(Char), StringView());
     cell->length = std::uint32_t(count);
-    copyUnits(cell->mutableChars(), text.data(), count);
+    Char* const to = cell->mutableChars();
+    if (count >= 4) {  // (four at a time, the last four overlapping)
+        for (std::size_t k = 0; k + 4 < count; k += 4)
+            std::memcpy(to + k, text.data() + k, 8);
+        std::memcpy(to + count - 4, text.data() + count - 4, 8);
+    } else {
+        for (std::size_t k = 0; k < count; ++k)
+            to[k] = text[k];
+    }
     return JSValue::cell(cell);
 }
 /// `partOf`, with a short text as `textOnce` makes it.
@@ -615,26 +629,39 @@ JSValue matchArray(VM& vm, RegExpData* d, JSValue input, StringView s, const Mat
         vm.legacyInvalid = true;
         return;
     }
-    if (vm.legacyInput.bits != text.bits) {  // (a text matched piece by piece is the same one each time)
-        retain(text);
-        release(vm.legacyInput);
-        vm.legacyInput = text;
-    }
+    vm.legacyInput = vm.legacyText = text;
+    vm.legacyRegExp = JSValue::undefined();
     vm.legacyInvalid = false;
     vm.legacyGroups = std::uint8_t(std::min<std::size_t>(groups, 10));
     for (std::size_t i = 0; i < 2u * vm.legacyGroups; ++i)
         vm.legacyBounds[i] = bounds[i];
 }
 
-/// The same from the registers of a native matcher, which are 20 or more: all that fit are copied, with no loop.
-[[gnu::always_inline]] inline void noteLegacyRegisters(VM& vm, const RegExpData* d, JSValue text, const std::int32_t* registers, std::uint32_t groups)
+/// The same for a match of `re`, whose state is `d`, that began to look at `at`: hardly any program asks for the groups, so they
+/// are found when one does.
+[[gnu::always_inline]] inline void noteLegacyLate(VM& vm, const RegExpData* d, JSValue re, JSValue text, std::uint32_t at)
 {
-    if (!d->legacy) [[unlikely]]
-        return noteLegacyBounds(vm, d, text, registers, groups);
-    vm.legacyInput = text;
+    if (!d->legacy) [[unlikely]] {
+        vm.legacyInvalid = true;
+        return;
+    }
+    vm.legacyInput = vm.legacyText = text;
+    vm.legacyRegExp = re;
+    vm.legacyAt = at;
     vm.legacyInvalid = false;
-    vm.legacyGroups = std::uint8_t(std::min<std::uint32_t>(groups, 10));
-    std::memcpy(vm.legacyBounds, registers, sizeof vm.legacyBounds);
+}
+
+/// The groups of the last match of the realm of `s` into `legacyBounds`.
+void settleLegacy(VM& vm, RealmState& s)
+{
+    if (!isObject(s.legacyRegExp))
+        return;
+    const regex::Program& program = dataOf(s.legacyRegExp)->program();
+    regex::Matcher& matcher = scratch();
+    execProgram(vm, program, asString(s.legacyText)->text(), s.legacyAt, matcher);
+    s.legacyGroups = std::uint8_t(std::min<std::uint32_t>(program.groups, 10));
+    std::copy_n(matcher.registers.data(), 2u * s.legacyGroups, s.legacyBounds);
+    s.legacyRegExp = JSValue::undefined();
 }
 
 void noteLegacyMatch(VM& vm, const RegExpData* d, JSValue text, const Match& m)
@@ -1204,8 +1231,8 @@ NATIVE(regexpExec)
 
 /// The match itself, for `execDirect` and `execKnown`. `looked`: the first unit at `at` was found to fit.
 template <bool TestOnly>
-[[gnu::always_inline]] inline std::uint64_t matchDirect(VM& vm, const RegExpData* d, const regex::Program* program, JSValue* lastIndex,
-                                                       JSValue input, StringView s, std::uint32_t at, bool useIndex, bool looked) noexcept
+[[gnu::always_inline]] inline std::uint64_t matchDirect(VM& vm, JSValue re, const RegExpData* d, const regex::Program* program,
+                                                       JSValue* lastIndex, JSValue input, StringView s, std::uint32_t at, bool useIndex, bool looked) noexcept
 {
     regex::Matcher& matcher = *scratchNow;
     const int found = at > s.size() ? 0 : looked ? jit::regexRunAt(*program, s, at, matcher) : jit::regexRun(*program, s, at, matcher);
@@ -1219,7 +1246,7 @@ template <bool TestOnly>
     const std::int32_t* const bounds = matcher.registers.data();
     if (useIndex)
         *lastIndex = JSValue::int32(bounds[1]);
-    noteLegacyRegisters(vm, d, input, bounds, program->groups);
+    noteLegacyLate(vm, d, re, input, at);
     if (TestOnly)
         return JSValue::boolean(true).bits;
     try {
@@ -1260,7 +1287,7 @@ template <bool TestOnly, bool Match = false>
     }
     const StringView s = text->text();
     const std::uint32_t at = useIndex ? std::uint32_t(std::max(lastIndex->asInt32(), 0)) : 0;
-    return matchDirect<TestOnly>(vm, d, program, lastIndex, input, s, at, useIndex, false);
+    return matchDirect<TestOnly>(vm, re, d, program, lastIndex, input, s, at, useIndex, false);
 }
 
 /// `execDirect` when compiled code has made its checks (`GraphEmit::refuses`): a RegExp as a literal makes it, with an int32
@@ -1275,7 +1302,7 @@ template <bool TestOnly>
     JSValue* const lastIndex = o->inl();
     const RegExpText* const t = d->text;
     const std::uint32_t at = t->moves ? std::uint32_t(std::max(lastIndex->asInt32(), 0)) : 0;
-    return matchDirect<TestOnly>(vm, d, t->plain, lastIndex, input, asString(input)->text(), at, t->moves, true);
+    return matchDirect<TestOnly>(vm, re, d, t->plain, lastIndex, input, asString(input)->text(), at, t->moves, true);
 }
 
 /// `re.test(s)` of a RegExp made by a literal (its shape as made, `exec` the original) and a string, as in `builtinExec`:
@@ -1745,8 +1772,7 @@ std::uint64_t replaceQuick(VM& vm, JSValue re, JSValue input, JSValue with)
     constexpr std::size_t kFew = 24;
     Piece few[kFew];
     Vec<Piece> more;
-    std::int32_t last[2 * 10];  // (as many as `RegExp.$1` to `$9` read)
-    static_assert(sizeof last == sizeof vm.legacyBounds);
+    std::uint32_t at = 0, lastAt = 0;  // (where the match to look for, and the last one found, began to look)
     std::size_t count = 0, kept = 0, stays = 0;  // (`stays`: the pieces that have something)
     std::uint32_t from = 0;
     const auto note = [&](std::uint32_t to) {
@@ -1762,17 +1788,18 @@ std::uint64_t replaceQuick(VM& vm, JSValue re, JSValue input, JSValue with)
         stays += piece.size != 0;
     };
     do {
-        std::memcpy(last, matcher.registers.data(), sizeof last);
-        note(std::uint32_t(last[0]));
-        from = std::uint32_t(last[1]);
+        lastAt = at;
+        const std::uint32_t begin = std::uint32_t(matcher.registers[0]);
+        note(begin);
+        from = std::uint32_t(matcher.registers[1]);
         if (!global)
             break;
-        const std::size_t at = last[0] == last[1] ? advance(s, from, flags & (regex::kUnicode | regex::kUnicodeSets)) : from;
-        found = at > s.size() ? 0 : jit::regexRun(*program, s, std::uint32_t(at), matcher);
+        at = begin == from ? std::uint32_t(advance(s, from, flags & (regex::kUnicode | regex::kUnicodeSets))) : from;
+        found = at > s.size() ? 0 : jit::regexRun(*program, s, at, matcher);
         if (found < 0)
             return 0;
     } while (found);
-    noteLegacyRegisters(vm, d, input, last, program->groups);
+    noteLegacyLate(vm, d, re, input, lastAt);
     note(std::uint32_t(s.size()));
     if (w.empty()) {
         if (kept == s.size())
@@ -1883,6 +1910,8 @@ std::uint64_t wholeTest(VM* vm, std::uint64_t re, std::uint64_t s, std::uint64_t
     if (known) [[likely]]
         if (const std::uint64_t quick = execKnown<true>(*vm, JSValue::raw(re), JSValue::raw(s))) [[likely]]
             return quick;
+    if (!methodsPristine(*vm))
+        return 0;
     try {
         const int r = bi::regexpTestQuick(*vm, JSValue::raw(re), JSValue::raw(s));
         return r < 0 ? 0 : JSValue::boolean(r != 0).bits;
@@ -2730,9 +2759,10 @@ NATIVE(regexpLegacyGet)
         }
         return makeString(vm, StringView());
     }
-    if (!isString(vm.legacyInput))
+    if (!isString(vm.legacyText))
         return makeString(vm, StringView());
-    const StringView text = asString(vm.legacyInput)->text();
+    settleLegacy(vm, vm);
+    const StringView text = asString(vm.legacyText)->text();
     auto slice = [&](std::int32_t from, std::int32_t to) {
         return makeString(vm, text.substr(std::size_t(from), std::size_t(to - from)));
     };
@@ -2914,6 +2944,28 @@ bool regexpPlaces(VM& vm, RegExpPlaces* out) noexcept
     out->plain = std::int32_t(offsetof(bi::RegExpText, plain));
     out->oneStart = std::int32_t(offsetof(ecmascript::regex::Program, oneStart));
     out->starts = std::int32_t(offsetof(ecmascript::regex::Program, starts));
+    return true;
+}
+
+bool regexpOfSite(VM& vm, JSValue pattern, JSValue flags, JSValue* out)
+{
+    const VM::RegExpLiteral& l = vm.regexpLiteral(pattern, flags);
+    if (!l.shared.bits || l.pattern.bits != pattern.bits || l.flags.bits != flags.bits || !bi::methodsPristine(vm))
+        return false;
+    JSObject* const ctor = asObject(vm.regexpCtor);
+    if (!vm.watchMethod(vm.protos.regexp, vm.protos.regexp) || !vm.watchMethod(ctor, ctor))
+        return false;
+    *out = l.shared;
+    return true;
+}
+
+bool regexpKnown(JSValue re, RegExpKnown* out) noexcept
+{
+    const bi::RegExpData* const d = bi::dataOf(re);
+    if (!d || !d->shared || !d->text->plain)
+        return false;
+    out->starts = d->text->plain->oneStart ? d->text->plain->starts : nullptr;
+    out->moves = d->text->moves;
     return true;
 }
 

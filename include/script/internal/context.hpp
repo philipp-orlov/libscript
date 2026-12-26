@@ -354,15 +354,16 @@ struct ContextImpl
         return (h ^ w) * base::kGoldenRatio64;
     }
     static std::size_t recentAtomSlot(StringView text) noexcept { return std::size_t(recentAtomHash(text) >> 56); }
-    /// Per slot, the hash of the text last cut out (`partOnce`) that `recentAtoms_` did not have.
+    /// Per slot, more of the hash of the text last made with it (`textOnce` of the regular expressions).
     std::uint32_t cutOnce_[kRecentAtoms] = {};
     /// The atom of `text` (1 to `kInternedLength` units) when `recentAtoms_` has it, else null: `intern` without the
     /// table, in line for the callers that make many short strings. (At most 64 bytes: compared a word at a time, the last
     /// word overlapping, rather than by a call.)
-    StringCell* recentAtom(StringView text) const noexcept
+    StringCell* recentAtom(StringView text) const noexcept { return recentAtom(text, recentAtomSlot(text)); }
+    StringCell* recentAtom(StringView text, std::size_t slot) const noexcept
     {
         const std::size_t n = text.size();
-        StringCell* r = recentAtoms_[recentAtomSlot(text)];
+        StringCell* r = recentAtoms_[slot];
         if (!r || r->length != n)
             return nullptr;
         const char* x = reinterpret_cast<const char*>(r->text().data());

@@ -549,7 +549,12 @@ struct RealmState
     JSValue promiseCtor = JSValue::undefined();  ///< the Promise constructor as made
     JSValue arrayConstructor = JSValue::undefined();    ///< the Array constructor as made
     /// What `RegExp.$1`, `RegExp.lastMatch` and the like read: the last successful match of a RegExp made by the constructor.
-    JSValue legacyInput = JSValue::undefined();  ///< counted
+    JSValue legacyInput = JSValue::undefined();  ///< `RegExp.input`, which a program can set
+    JSValue legacyText = JSValue::undefined();   ///< the text that match was in
+    /// A RegExp: the groups of that match are not noted yet. Whoever reads them has it match `legacyText` from `legacyAt` once
+    /// more (`settleLegacy`). Undefined: `legacyBounds` has them.
+    JSValue legacyRegExp = JSValue::undefined();
+    std::uint32_t legacyAt = 0;
     std::int32_t legacyBounds[20] = {};
     std::uint8_t legacyGroups = 0;
     bool legacyInvalid = false;                  ///< a subclass instance matched since: the accessors throw

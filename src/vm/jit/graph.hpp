@@ -423,6 +423,7 @@ struct CCallee
     /// `exec` (1), `test` (2) or `match` (3) of a RegExp and a string: no call when the first unit refuses, and the callee
     /// gets as its last argument whether the call's own checks held.
     std::uint8_t regexp = 0;
+    bool site = false;  ///< the RegExp is a constant, the one of a literal's site (`regexpKnown`)
     static constexpr std::int64_t kVm = 4, kImm = 16;
 };
 

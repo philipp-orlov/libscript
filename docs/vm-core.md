@@ -880,6 +880,11 @@ keeps what makes the next remainders quick:
 - When every match has the same text at a known distance from its start, the search looks for the whole text
   (`textAhead`, `findUnits`), and the matcher runs only where the text is.
 - A search that can match only where it starts tests the first unit before it calls the matcher (`Program::refuses`).
+  The graph tier does this test in line for `exec` and `test` (`GraphEmit::refuses`, `RegExpPlaces`).
+- The graph tier calls `exec`, `match`, and `replace` with a text, as C functions that run no script (`WholeCall`,
+  `regexpCallOf`). Such a function answers 0 for any other call, and the instruction then runs in baseline code.
+- A short text that a match cuts out is an atom only when it was cut out a little while ago too (`textOnce`). Until then it
+  is a string of its own.
 - When every match begins with a unit of a set, or at the start or the end of the input (`^\s+|\s+$`), the search goes
   from one such place to the next (`Program::edges`, `edgeSet`).
 - `s.replace(re, text)` with no `$` in the text makes no match object (`replaceQuick`), while the RegExp is as it was made.

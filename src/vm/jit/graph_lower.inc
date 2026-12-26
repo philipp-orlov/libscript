@@ -1626,6 +1626,14 @@ struct GraphLower
             JSObject* const o = isObject(base) ? asObject(base) : within(t, ty::Str) ? B.vm_.protos.string : within(t, ty::Num) ? B.vm_.protos.number : nullptr;
             std::uint8_t attrs = 0;
             const JSValue* slot = o ? o->findOwn(B.vm_, code.atoms[code.code[j].c], &attrs) : nullptr;
+            // `re.exec`, `text.match`: what has the method is not known, but few others have one of that name.
+            for (JSObject* const proto : {B.vm_.protos.regexp, B.vm_.protos.string}) {
+                if (slot || !proto || !(t & (proto == B.vm_.protos.regexp ? ty::Obj : ty::Str)))
+                    continue;
+                slot = proto->findOwn(B.vm_, code.atoms[code.code[j].c], &attrs);
+                if (slot && !(isFunction(*slot) && asObject(*slot)->rare() && regexpCallOf(static_cast<JSFunction*>(asObject(*slot)), in.c)))
+                    slot = nullptr;
+            }
             if (slot && !(attrs & attr::kAccessor))
                 g = *slot;
             break;
@@ -1807,6 +1815,25 @@ struct GraphLower
                 return viewCall(f);
             return false;
         }
+        if (JSFunction* f = in.c == 1 || in.c == 2 ? nativeGuess() : nullptr) {
+            const WholeCall whole = regexpCallOf(f, in.c);
+            const std::uint16_t two = think(in.b + 1u) | think(in.b + 2u);  // (the text and the expression)
+            if (whole && (two & ty::Str) && (in.c == 1 ? two & ty::Obj : think(in.b + 3u) & ty::Str)) {
+                callee(f);
+                const bool exec = f->rare()->native == regexpExecNative();
+                if (exec) {
+                    ckObj(arg(0));
+                    ckType(arg(1), ty::Str);
+                }
+                const Id v = callC(in.c == 1 ? ty::Obj | ty::Null : ty::Str, reinterpret_cast<std::uint64_t>(whole),
+                                   in.c == 1 ? std::vector<std::int64_t>{kVm, 0, 1} : std::vector<std::int64_t>{kVm, 0, 1, 2}, arg(0), arg(1),
+                                   in.c == 1 ? kNo : arg(2));
+                at(v).cond = 1;
+                G.callees[at(v).aux].regexp = exec;
+                def(v);
+                return true;
+            }
+        }
         JSFunction* f = B.ssaLeafCallee(i_, ssa::kNone);
         if (!f || host::numberEntry(f))
             return false;
@@ -1819,6 +1846,7 @@ struct GraphLower
             ckType(s, ty::Str);
             const Id v = callC(ty::Bool, reinterpret_cast<std::uint64_t>(&scriptVmSsaRegexpTest), {kVm, 0, 1}, o, s);
             at(v).cond = 1;
+            G.callees[at(v).aux].regexp = 2;
             def(v);
             return true;
         }

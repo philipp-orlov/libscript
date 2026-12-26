@@ -253,7 +253,12 @@ struct GraphEmit
         case NOp::TypeOf: w.outEarly = true; break;
         case NOp::ArrCall: w.early = bit(8) | bit(3) | bit(2) | bit(1) | bit(0) | bit(32) | bit(33); w.outEarly = true; break;
         case NOp::TabFind: w.early = bit(8) | bit(3) | bit(2) | bit(1) | bit(0); w.outEarly = true; break;
-        case NOp::CallC: w.outEarly = true; w.regIn = 0; break;
+        case NOp::CallC:
+            w.outEarly = true;
+            w.regIn = 0;
+            if (g.callees[n.aux].regexp)
+                w.early = bit(8);
+            break;
         case NOp::IsTest: case NOp::BrTest: w.early = bit(8) | bit(2) | bit(0); break;
         case NOp::NewObj: w.early = bit(8) | bit(3) | bit(2) | bit(1); w.out = 8; w.regIn = 0; break;
         case NOp::NewBox: case NOp::NewArr: case NOp::NewClos: w.early = bit(8) | bit(3) | bit(2) | bit(1); w.outEarly = true; w.regIn = n.op == NOp::NewArr ? 1 : 0; break;
@@ -3007,6 +3012,9 @@ struct GraphEmit
         const CCallee& c = G.callees[n.aux];
         const std::vector<int> r = kept(keptFor(v));
         Label& bad = out(v);
+        Label end;
+        if (c.regexp)
+            refuses(v, c.regexp == 2, end);
         const std::int32_t room = save(r);
         std::vector<Move> m;
         for (std::size_t k = 0; k < c.args.size(); ++k) {
@@ -3030,6 +3038,69 @@ struct GraphEmit
         cAnswer(r, room);
         a.rawZero(false, true, kT3, bad);
         movX(outG(v), kT3);
+        a.bind(end);
+    }
+    /// `Program::refuses` in line, for `exec` or `test` of an object and a string: null or false and on to `end` when the unit
+    /// at `lastIndex` (at 0, for an expression that has no use for it) can begin no match. All else goes on to the call.
+    void refuses(Id v, bool test, Label& end)
+    {
+        using namespace graph;
+        RegExpPlaces p;
+        if (!regexpPlaces(B.vm_, &p))
+            return;
+        const Node& n = nd(v);
+        const int o = gpr(n.in[0], kT0), s = gpr(n.in[1], kT1), x = 8;
+        Label call, still;
+        std::uint32_t f = 0;
+        if (test) {
+            ld(At::LdrW, kT2, kVm, std::int32_t(offsetof(VM, regexpEpoch)));
+            ld(At::LdrW, kT3, kVm, kVmGlobalEpoch);
+            cmpW(kT2, kT3);
+            cond(NE, call);
+        }
+        ld(At::LdrX, kT2, o, 0);
+        A64::rawLogical(~(std::uint64_t(0xFF) << 40), true, &f);  // (but for its flags)
+        a.raw(0x92000000u | f | unsigned(kT2) << 5 | kT2);
+        a.rawImm(kT3, p.header);
+        cmpX(kT2, kT3);
+        cond(NE, call);
+        ld(At::LdrB, kT2, s, kStrBits);
+        a.rawImm(kT3, StringCell::kOutOfLine);
+        rrr(0x6A000000u, kZ, kT2, kT3);
+        cond(NE, call);
+        ld(At::LdrX, kT2, o, p.lastIndex);
+        cmpX(kT2, kTag);
+        cond(LO, call);
+        ld(At::LdrX, x, o, p.text);
+        ld(At::LdrB, kT3, x, p.moves);
+        ld(At::LdrX, x, x, p.plain);
+        a.rawZero(false, true, x, call);
+        cmpWI(kT3, 0);
+        a.raw(0x1A800000u | unsigned(kT2) << 16 | std::uint32_t(EQ) << 12 | unsigned(kZ) << 5 | kT2);  // csel w16, wzr, w16, eq
+        ld(At::LdrB, kT3, x, p.oneStart);
+        a.rawZero(false, false, kT3, call);
+        ld(At::LdrW, kT3, s, kStrLength);
+        cmpW(kT2, kT3);
+        cond(HS, call);
+        a.rawAdd(kT3, s, kStrChars);
+        a.rawMemAt(At::LdrH, kT3, kT3, kT2);
+        cmpWI(kT3, 256);
+        cond(HS, call);
+        a.raw(0x8B400000u | unsigned(kT3) << 16 | 3u << 10 | unsigned(x) << 5 | unsigned(x));  // add x, x, unit >> 3
+        ld(At::LdrB, x, x, p.starts);
+        A64::rawLogical(7, false, &f);
+        a.raw(0x12000000u | f | unsigned(kT3) << 5 | kT3);
+        rrr(0x1AC02400u, x, x, kT3);  // lsr
+        A64::rawLogical(1, false, &f);
+        a.raw(0x72000000u | f | unsigned(x) << 5 | kZ);
+        cond(NE, call);
+        // (No match: a `lastIndex` that counts is 0 again.)
+        a.rawZero(false, false, kT2, still);
+        ld(At::StrX, kTag, o, p.lastIndex);
+        a.bind(still);
+        a.rawImm(outG(v), test ? kFalse : kNull);
+        a.rawBranch(end);
+        a.bind(call);
     }
     void tabFind(Id v)
     {

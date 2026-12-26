@@ -420,6 +420,7 @@ struct CCallee
 {
     std::uint64_t fn = 0;
     std::vector<std::int64_t> args;  ///< 0 to 3: that input; `kVm`: the VM; `kImm` and up: a number
+    std::uint8_t regexp = 0;  ///< `exec` (1) or `test` (2) of a RegExp and a string: no call when the first unit refuses
     static constexpr std::int64_t kVm = 4, kImm = 16;
 };
 

@@ -3976,6 +3976,56 @@ static void floats(Graph& g)
         b.code.erase(std::remove_if(b.code.begin(), b.code.end(), [&](Id v) { return v < to.size() && to[v] != kNo; }), b.code.end());
 }
 
+/// `text.match(/re/g)` of which the code only asks whether there is a match and how many: the call gives the number, and no
+/// list is made. (`imm` of the call: the entry that counts.)
+static void matchCounts(Graph& g)
+{
+    List<Id> calls;
+    for (const GBlock& b : g.blocks)
+        for (Id v : b.code)
+            if (!b.gone && g.nodes[v].op == NOp::CallC && g.nodes[v].imm)
+                calls.push_back(v);
+    for (Id v : calls) {
+        List<Id> users;
+        bool only = true;
+        const auto isLength = [&](const Node& n) { return n.op == NOp::LdLenAny && n.in[0] == v && g.nodes[n.in[1]].op == NOp::Proof; };
+        for (const GBlock& b : g.blocks) {
+            if (b.gone)
+                continue;
+            if (b.state != kNo)
+                for (std::uint32_t k = g.states[b.state].first, e = k + g.states[b.state].count; k < e; ++k)
+                    only = only && g.regs[k].second != v;
+            for (Id x : b.code) {
+                const Node& n = g.nodes[x];
+                bool used = false, held = false;
+                g.eachIn(n, [&](Id i) { used = used || i == v; });
+                g.eachState(n, [&](std::uint16_t, Id i) { held = held || i == v; });
+                if (used && (n.op == NOp::Truth || isLength(n)))
+                    users.push_back(x);
+                else
+                    only = only && !used && (!held || x == v);
+            }
+        }
+        if (!only)
+            continue;
+        Node& call = g.nodes[v];
+        const CCallee counts{call.imm, g.callees[call.aux].args};
+        call.aux = std::uint32_t(g.callees.size());
+        g.callees.push_back(counts);
+        call.type = ty::Int;
+        for (Id x : users) {
+            Node& n = g.nodes[x];
+            if (n.op == NOp::Truth) {
+                n.aux = ty::Int;
+            } else {
+                n.op = NOp::UntagI32;
+                n.in[1] = kNo;
+                n.state = kNo;
+            }
+        }
+    }
+}
+
 void optimize(Graph& g, const std::vector<std::uint8_t>& notes)
 {
     Pass p{g, notes, {}};
@@ -4042,6 +4092,8 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes)
             p.values();
         checked("memory after hoist");
     }
+    matchCounts(g);
+    checked("counts of matches");
     p.dead();
     if (on('f'))
         p.frame();

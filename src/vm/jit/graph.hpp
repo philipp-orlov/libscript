@@ -489,6 +489,7 @@ enum : std::uint16_t {
     X(IsCls, I32, nf::Load)                                       \
     X(IsTest, I32, nf::Load)                                      \
     X(LdStrLen, I32, nf::Pure)                                    \
+    X(BigSign, I32, nf::Pure)                                     \
     X(LdChar, I32, nf::Pure | nf::Guard)                          \
     X(CharStr, Tag, nf::Pure | nf::Guard)                         \
     X(Join, Tag, nf::Pure | nf::Guard | nf::Cold)                 \

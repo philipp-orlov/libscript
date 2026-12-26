@@ -143,6 +143,8 @@ using WholeCall = std::uint64_t (*)(VM*, std::uint64_t, std::uint64_t, std::uint
 /// `replace` of strings; null for any other native. (With one argument, the last parameter says that compiled code has looked
 /// at both: see `GraphEmit::refuses`.)
 WholeCall regexpCallOf(JSFunction* f, std::uint32_t argc) noexcept;
+/// The entry that gives the number of matches of `re`, a RegExp with `g`, where `match` gives a list of them; else null.
+WholeCall matchCountOf(JSValue re) noexcept;
 /// The first eight bytes, but for its flags, of a RegExp as a literal makes it; 0 while none was made.
 std::uint64_t regexpHeader(VM& vm) noexcept;
 /// Where compiled code finds what `Program::refuses` reads, from such an object. `text`, `plain`: pointers, one from the other; `moves`: a byte of the text,

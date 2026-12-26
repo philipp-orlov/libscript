@@ -1288,7 +1288,7 @@ Value ContextImpl::concat(StringView head, StringView tail)
         std::memcpy(joined, head.data(), head.size() * sizeof(Char));
     if (!tail.empty())
         std::memcpy(joined + head.size(), tail.data(), tail.size() * sizeof(Char));
-    return str(StringView(joined, total));
+    return fresh(StringView(joined, total));
 }
 
 Box* ContextImpl::newBox(Value v)

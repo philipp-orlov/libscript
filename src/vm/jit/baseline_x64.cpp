@@ -9882,6 +9882,9 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             }
         }
     }
+    // (`f(x)` of a variable: where optimized code is made with no script function met yet, a function of `Math` is worth its few
+    // instructions.)
+    mathInPlace |= in.opcode() == Op::Call && argc == 1 && (optimizing() || ssa_ || graph_) && i < code_->callProf.size() && !code_->callProf[i];
     // The sequence for a callee in `calleeReg` with `nargs` arguments; a native callee goes to `isNative`. `note`: the callee is
     // noted in the site's profile.
     auto fastCall = [&](unsigned calleeReg, unsigned nargs, bool note, Label& isNative, Label& miss) {

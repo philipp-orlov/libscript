@@ -2089,6 +2089,25 @@ struct GraphLower
             return false;
         }
         if (JSFunction* f = in.c == 1 || in.c == 2 ? nativeGuess() : nullptr) {
+            if (f->rare() && f->rare()->native == numberIsNative() && in.c == 1 && !otherRealm(B.vm_, f)) {
+                // `Number.isInteger(x)` (0), `isNaN` (1), `isFinite` (2) of a number: a whole one says all.
+                const int mode = int(reinterpret_cast<std::intptr_t>(f->rare()->nativeData));
+                const std::uint16_t tx = think(in.b + 2u);
+                const bool whole = within(tx, ty::Int) && !noted(i_, note::NotInt);
+                if (mode > 2 || (!whole && !within(tx, ty::Num)) || noted(i_, note::NotNum))
+                    return false;
+                callee(f);
+                if (whole) {
+                    asI32(reg(in.b + 2u), false);
+                    def(konst(JSValue::boolean(mode != 1)));
+                    return true;
+                }
+                const Id x = asF64(reg(in.b + 2u));
+                const Id d = mode == 1 ? x : make(NOp::SubF, ty::Num, mode ? x : make(NOp::TruncFF, ty::Num, x), x);  // (0; an infinity: NaN)
+                const Id is = cmp(NOp::CmpF, EQ, d, mode == 1 ? x : kdbl(0));
+                def(mode == 1 ? make(NOp::NotB, ty::Bool, is) : is);
+                return true;
+            }
             const WholeCall whole = regexpCallOf(f, in.c);
             const std::uint16_t two = think(in.b + 1u) | think(in.b + 2u);  // (the text and the expression)
             if (whole && (two & ty::Str) && (in.c == 1 ? two & ty::Obj : think(in.b + 3u) & ty::Str)) {

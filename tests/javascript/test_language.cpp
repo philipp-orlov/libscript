@@ -6869,6 +6869,23 @@ said.join("; ");
              std::string("plain3 lexical4 box5 method14 getter4 other21 iterate6 length8 instance1 absent0 test1 ; plain:plain13; lexical:lexical14; box:box15; method:method100; other:other200; getter:getter300; absent:absent-1500.5; absent back:absent0; instance:instance0; iterate:iterate60; iterate back:iterate6; length:length1000; test:test0; plain again:plain23; method again:method1; true; -6284170; 85500; 1800; 1295; 597"));
 }
 
+TEST(aProxyTrapRunInPlaceMakesACall)
+{
+    // The frame of a call that the trap makes lies over the registers past the trap's own.
+    CHECK_EQ(run(R"js(
+// A trap that makes a call which is not run in place, in optimized code.
+function far(i){try{return i<0?far(i+1):i&3}finally{}}
+const p=new Proxy({z:1},{get(t,k){return far(-2)+far(cur)}});let cur=0;
+const use=n=>{let s=0,q=p;for(let i=0;i<n;i++){cur=i;s+=p.y;q=p;q=q.y;s+=q}return s};
+let out=0;for(let r=0;r<30;r++)out+=use(4000);
+const f=new Proxy(Object.freeze({y:1}),{get(){return far(1)+k}});let k=0;
+const chk=n=>{let s=0;for(let i=0;i<n;i++)s+=f.y;return s};
+let e="";for(let r=0;r<20;r++)out+=chk(3000);k=1;try{chk(5)}catch(x){e=x.name}
+out+e;
+)js"),
+             std::string("420000TypeError"));
+}
+
 TEST(topLevelNamesHideTheGlobalsOfCompiledGenerators)
 {
     // A `const` of the program that hides a function of the global object, read and written in a loop of a generator.

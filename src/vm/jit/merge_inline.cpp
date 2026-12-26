@@ -1470,8 +1470,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                 const unsigned restCount = argc > restFrom ? argc - restFrom : 0u;
                 const bool inPlace = rest && restCount <= 16 && argsReadInPlace(vm, *C, reached, restCount);
                 const auto saveAt = std::uint16_t(inner + C->nregs + 1 + past + scratch);
-                const auto proxyAt = std::uint16_t(inner + C->nregs + 1 + past + scratch + (inPlace ? restCount + 1 : 0u));
-                const unsigned top = proxyAt + (site->trap ? 1u : 0u);  // (a trap's proxy, for the check)
+                const unsigned top = inner + C->nregs + 1 + past + scratch + (inPlace ? restCount + 1 : 0u);
                 d->nregs = std::max<std::uint32_t>(d->nregs, top);
                 if (top > 0xFFF0)
                     tooFar = true;
@@ -1553,7 +1552,6 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                     Ins load = Ins::make(Op::LoadK, std::uint16_t(inner + 2));
                     load.b = std::uint16_t((d->consts.size() - 1) & 0xFFFF);
                     load.c = std::uint16_t((d->consts.size() - 1) >> 16);
-                    put(Ins::make(Op::Mov, proxyAt, proxy), line, *c, n);
                     put(Ins::make(Op::ProxyPart, std::uint16_t(inner + 1), proxy, 2), line, *c, n);
                     put(load, line, *c, n);
                     put(Ins::make(Op::Mov, std::uint16_t(inner + 3), proxy), line, *c, n);
@@ -1707,16 +1705,17 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                     if (op == Op::Ret) {
                         // The value to the call's destination, the registers let go as the frame of a call would have on its
                         // way out, then on after the call.
+                        // (A trap's answer is checked first: the proxy is in the caller's register, which the result may
+                        // take. A register past the window would not do: a call that the trap makes has its frame there.)
+                        if (site->trap)
+                            put(Ins::make(Op::TrapResult, std::uint16_t(ci.a + inner), proxy, trapName), C->lines[m], *C, m);
                         if (!site->setter)
                             put(Ins::make(Op::Mov, in.a, std::uint16_t((site->construct ? 0 : ci.a) + inner)), C->lines[m], *C, m);
                         for (unsigned r = 0; r < C->nregs; ++r)
                             put(Ins::make(Op::LoadUndef, std::uint16_t(inner + r)), C->lines[m], *C, m);
                         releaseSaved(m);
-                        if (site->trap) {
-                            put(Ins::make(Op::TrapResult, in.a, proxyAt, trapName), C->lines[m], *C, m);
-                            put(Ins::make(Op::LoadUndef, proxyAt), C->lines[m], *C, m);
+                        if (site->trap)
                             put(Ins::make(Op::LoadUndef, in.b), C->lines[m], *C, m);
-                        }
                         if (!tested) {
                             outs.push_back(put(Ins::make(Op::Jmp), C->lines[m], *C, m));
                             continue;

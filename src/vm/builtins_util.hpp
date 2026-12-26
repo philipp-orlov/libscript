@@ -293,8 +293,8 @@ inline JSFunction* constructor(VM& vm, const char* name, FastNative fn, std::uin
 struct IteratorState : NativeState
 {
     int family = 0;  ///< an `IteratorFamily`, set by `newNativeIterator`
-    /// What compiled code knows of its steps (`iterLayout`): nothing, or the values or the pairs of a table, or other pairs.
-    enum How : std::uint8_t { kAny, kTableValues, kTablePairs, kPairs };
+    /// What compiled code knows of its steps (`iterLayout`): nothing, or the values of an array or a table, or their pairs.
+    enum How : std::uint8_t { kAny, kArrayValues, kTableValues, kTablePairs, kArrayPairs };
     How how = kAny;
     /// 1: `*out` is the next value; 0: finished; -1: an exception is pending.
     virtual int step(VM& vm, JSValue* out) = 0;

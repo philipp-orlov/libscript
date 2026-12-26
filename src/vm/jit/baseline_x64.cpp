@@ -3041,6 +3041,18 @@ struct IVal
     std::uint32_t epoch = 0;               ///< Box: side effects before it was read (a later one may have let it go)
 };
 
+/// A step of a native iterator in rsi, an object, as `bi::IteratorState::step` does it for one along a plain array or a table
+/// (process-wide; the VM in r12). Into rdx: 1, 2 at its end, or 0 when the runtime has to do it, and then nothing has
+/// happened. `value`: its `next` in rcx is compared with the one it was made with; the value into rax. `pair`: the
+/// iterator is one of pairs (`pairIterator`); the two into rax and rcx. Uses rdi.
+struct IterStubs
+{
+    void* value = nullptr;
+    void* pair = nullptr;
+};
+
+const IterStubs& iterStubs();
+
 class Baseline
 {
 public:
@@ -3425,6 +3437,8 @@ private:
         a_.jcc(CNE, cold);
         a_.or_(RCX, R14);
     }
+    /// The step of the iterator in rsi by one of `iterStubs`: on with what it gave, at its end to `end`, to `no` when it did nothing.
+    void nativeStep(void* stub, Label& no, Label& end);
     /// To `table` when an iterator's two registers, with a state that is no cell, are the walk of a Map or a Set.
     void ifTable(Reg state, Reg src, Label& table)
     {
@@ -6779,10 +6793,10 @@ void Baseline::emit(std::uint32_t i)
         }
         // Along a Map: in line.
         Label& bad = slow(i, &helperThunk<jitIterPair>);
-        Label end, done;
+        Label end, over, native, done;
         const TableLayout T = tableLayout();
         a_.mov(RCX, R(in.b + 1u));
-        needInt(RCX, bad);
+        needInt(RCX, iterStubs().pair ? native : bad);
         a_.mov(RSI, R(in.b));
         tableWalkStep(end, bad);
         a_.mov(R(in.b + 1u), RCX);
@@ -6791,9 +6805,20 @@ void Baseline::emit(std::uint32_t i)
         a_.mov(RAX, mem(RDX, T.key));
         write(in.a, RAX);
         a_.jmp(done);
+        if (iterStubs().pair) {
+            a_.bind(native);
+            a_.mov(RSI, R(in.b));
+            nativeStep(iterStubs().pair, bad, over);
+            a_.mov(RDX, RAX);
+            write(in.a + 1u, RCX);
+            write(in.a, RDX);
+            a_.jmp(done);
+        }
         a_.bind(end);
         a_.movImm(RAX, kUndefined);
         a_.mov(R(in.b + 1u), RAX);
+        a_.bind(over);
+        a_.movImm(RAX, kUndefined);
         write(in.a + 1u, RAX);
         a_.movImm(RAX, kHole);
         write(in.a, RAX);
@@ -6844,7 +6869,21 @@ void Baseline::emit(std::uint32_t i)
             a_.jmp(end);
             a_.jmp(done);
             a_.bind(gen);
-            Label notGen;
+            Label notGen, notNative;
+            if (iterStubs().value && i < code_->prof.size()) {
+                // (The first step is the runtime's, which notes what the place walks.)
+                a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&code_->prof[i]));
+                a_.testI8(mem(RAX, 0), opt::kProfFailed);
+                a_.jcc(CE, notNative);
+                a_.mov(RSI, R(in.b));
+                needObject(RSI, notNative);
+                a_.cmpI8(mem(RSI, kHdrCls), std::uint8_t(ObjClass::Iterator));
+                a_.jcc(CNE, notNative);
+                nativeStep(iterStubs().value, bad, ended);
+                write(in.a, RAX);
+                a_.jmp(done);
+            }
+            a_.bind(notNative);
             genStep(i, in, notGen, done);
             a_.bind(notGen);
             a_.jmp(bad);
@@ -8983,6 +9022,145 @@ static void megaAt(Asm& a)
     a.shiftI(4, RDX, 4);
     a.mov(RDI, mem(R12, std::int32_t(offsetof(VM, megaRead))));
     a.add(RDX, RDI);
+}
+
+const IterStubs& iterStubs()
+{
+    static const IterStubs result = [] {
+        IterStubs st;
+        const IterLayout L = iterLayout();
+        const ArrayIterLayout A = bi::arrayIterLayout();
+        const TableLayout T = tableLayout();
+        if (!T.ok)
+            return st;
+        Asm a;
+        const auto step = [&](bool pair) {
+            Label no, table, end, first, finish;
+            a.cmpI8(mem(RSI, kHdrCls), std::uint8_t(ObjClass::Iterator));
+            a.jcc(CNE, no);
+            a.testI8(mem(RSI, kHdrFlags), cellflags::kHasRare);  // (the state may be there: `JSObject::embeddedState`)
+            a.jcc(CNE, no);
+            a.cmpI8(mem(RSI, kHdrAux), 0);
+            a.jcc(CNE, no);
+            a.aluI(0, RSI, std::int32_t(JSObject::kHeaderBytes));
+            if (!pair) {
+                a.mov32(RAX, mem(RSI, L.family));
+                a.mov(RAX, mem(R12, RAX, 8, kVmNativeNext));
+                a.cmp(RAX, RCX);
+                a.jcc(CNE, no);
+            }
+            a.cmpI8(mem(RSI, L.how), pair ? L.tablePairs : L.tableValues);
+            a.jcc(CE, table);
+            a.cmpI8(mem(RSI, L.how), pair ? A.arrayPairs : A.arrayValues);
+            a.jcc(CNE, no);
+            // Along an array.
+            a.cmpI8(mem(RSI, A.finished), 0);
+            a.jcc(CNE, end);
+            a.mov(RDX, mem(RSI, A.target));
+            a.test(RDX, R15);
+            a.jcc(CNE, no);
+            Label boxed;
+            a.cmpI8(mem(RDX, kHdrCls), std::uint8_t(ObjClass::Array));
+            a.jcc(CE, boxed);
+            a.cmpI8(mem(RDX, kHdrCls), std::uint8_t(ObjClass::IntArray));
+            a.jcc(CNE, no);
+            a.bind(boxed);
+            a.mov32(RDI, mem(RSI, A.index));
+            a.alu32(7, RDI, mem(RDX, kArrayLength));
+            a.jcc(CAE, finish);
+            a.mov(RDX, mem(RDX, kArrayElems));
+            a.mov(RAX, mem(RDX, RDI, 8));
+            a.cmpI(RAX, std::int32_t(kHole));
+            a.jcc(CE, no);
+            if (pair) {
+                a.mov(RCX, RAX);
+                a.mov32(RAX, RDI);
+                a.or_(RAX, R14);
+            }
+            a.aluI32(0, RDI, 1);
+            a.mov32(mem(RSI, A.index), RDI);
+            a.movImm(RDX, 1);
+            a.ret();
+            a.bind(finish);
+            a.movI8(mem(RSI, A.finished), 1);
+            a.bind(end);
+            a.movImm(RDX, 2);
+            a.ret();
+            // Along a Map or a Set (`TableState::after`): the entry after the one it gave last, while that is where it was.
+            a.bind(table);
+            Label done;
+            a.mov(RAX, mem(RSI, L.table));
+            a.test(RAX, R15);
+            a.jcc(CNE, end);
+            a.mov(RDI, mem(RSI, L.state));
+            a.mov(RDX, mem(RDI, T.entries));
+            a.mov(RDI, mem(RDI, T.entries + 8));
+            a.mov32(RAX, mem(RSI, L.at));
+            a.aluI32(7, RAX, -1);
+            a.jcc(CE, first);
+            a.mov(RCX, RAX);
+            a.shiftI(4, RCX, 5);
+            a.add(RDX, RCX);
+            a.cmp(RDX, RDI);
+            a.jcc(CAE, no);
+            a.mov(RCX, mem(RDX, L.seq));
+            a.cmp(RCX, mem(RSI, L.last));
+            a.jcc(CNE, no);
+            a.aluI(0, RDX, 32);
+            a.bind(first);
+            a.cmp(RDX, RDI);
+            a.jcc(CAE, done);
+            a.cmpI8(mem(RDX, T.live), 0);
+            a.jcc(CE, no);
+            a.aluI32(0, RAX, 1);
+            a.mov32(mem(RSI, L.at), RAX);
+            a.mov(RCX, mem(RDX, L.seq));
+            a.mov(mem(RSI, L.last), RCX);
+            if (pair) {
+                a.mov32(RCX, mem(RSI, L.second));
+                a.mov(RAX, mem(RDX, T.key));
+                a.mov(RCX, mem(RDX, RCX, 1));
+            } else {
+                a.mov32(RCX, mem(RSI, L.first));
+                a.mov(RAX, mem(RDX, RCX, 1));
+            }
+            a.movImm(RDX, 1);
+            a.ret();
+            a.bind(done);
+            a.movImm(RAX, kUndefined);
+            a.mov(mem(RSI, L.table), RAX);
+            a.movImm(RDX, 2);
+            a.ret();
+            a.bind(no);
+            a.movImm(RDX, 0);
+            a.ret();
+        };
+        step(false);
+        a.align(16);
+        const std::int32_t pairAt = a.here();
+        step(true);
+        CodeSpan span = allocateCode(a.buf.size());
+        if (!span)
+            return st;
+        commitCode(span, a.buf.data(), a.buf.size());
+        st.value = span.rx;
+        st.pair = span.rx + pairAt;
+        perfMapStub(st.value, std::size_t(pairAt), "iterValue");
+        perfMapStub(st.pair, a.buf.size() - std::size_t(pairAt), "iterPair");
+        return st;
+    }();
+    return result;
+}
+
+void Baseline::nativeStep(void* stub, Label& no, Label& end)
+{
+    a_.movImm(RDI, reinterpret_cast<std::uint64_t>(stub));
+    a_.callReg(RDI);
+    Label after;
+    a_.bind(after);  // (what the assembler knew of the registers the routine uses is gone)
+    a_.aluI32(7, RDX, 1);
+    a_.jcc(CB, no);
+    a_.jcc(CNE, end);
 }
 
 /// The value at the place in rdx, of the object in rax: into rax. Uses rdx.

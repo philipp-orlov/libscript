@@ -163,7 +163,7 @@ struct ArrayIter : IteratorState
     ArrayIter(JSValue t, int k) : target(t), kind(k)
     {
         retain(target);
-        how = kind == 2 ? kPairs : kAny;
+        how = kind == 2 ? kArrayPairs : kind == 1 ? kArrayValues : kAny;
     }
     ~ArrayIter() override { release(target); }
     std::size_t cellBytes() const override { return sizeof *this; }
@@ -252,6 +252,14 @@ struct ArrayIter : IteratorState
 };
 
 }  // namespace
+
+ArrayIterLayout arrayIterLayout() noexcept
+{
+    const ArrayIter t(JSValue::undefined(), 1);
+    const char* const base = reinterpret_cast<const char*>(static_cast<const NativeState*>(&t));
+    auto at = [&](const auto& field) { return std::int32_t(reinterpret_cast<const char*>(&field) - base); };
+    return ArrayIterLayout{at(t.target), at(t.index), at(t.finished), IteratorState::kArrayValues, IteratorState::kArrayPairs};
+}
 
 namespace {
 

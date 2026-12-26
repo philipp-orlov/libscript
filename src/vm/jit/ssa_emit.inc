@@ -4547,8 +4547,9 @@ bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out)
         const void* key = nullptr;         ///< Key: a private name
         JSFunction* fn = nullptr;          ///< Super: the parent constructor
     };
-    auto constOf = [](const Ins& x) {
-        return x.opcode() == Op::LoadUndef ? JSValue::undefined() : x.opcode() == Op::LoadNull ? JSValue::null()
+    auto constOf = [](const CodeBlock* of, const Ins& x) {
+        return x.opcode() == Op::LoadK     ? of->consts[x.kIndex()]
+             : x.opcode() == Op::LoadUndef ? JSValue::undefined() : x.opcode() == Op::LoadNull ? JSValue::null()
              : x.opcode() == Op::LoadInt   ? JSValue::int32(x.imm()) : JSValue::boolean(x.opcode() == Op::LoadTrue);
     };
     // `this.#x = v` (`define`: the initialiser's `#x = v`) at the index the site found, the shape as it was.
@@ -4657,12 +4658,12 @@ bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out)
                 fr[fi.a].own = slot;
                 break;
             }
-            case Op::LoadUndef: case Op::LoadNull: case Op::LoadTrue: case Op::LoadFalse: case Op::LoadInt:
+            case Op::LoadK: case Op::LoadUndef: case Op::LoadNull: case Op::LoadTrue: case Op::LoadFalse: case Op::LoadInt:
                 if (fi.a == 0 || fi.a >= F->nregs)
                     return false;
                 fr[fi.a] = RV{};
                 fr[fi.a].k = RV::Const;
-                fr[fi.a].c = constOf(fi);
+                fr[fi.a].c = constOf(F, fi);
                 break;
             case Op::DefPrivate: case Op::DefPrivMethod: {
                 // A constant, or (a private method) the function an upvalue holds, checked to hold it when the code runs.
@@ -4821,12 +4822,12 @@ bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out)
                 r[ci.a].own = slot;
                 break;
             }
-            case Op::LoadUndef: case Op::LoadNull: case Op::LoadTrue: case Op::LoadFalse: case Op::LoadInt:
+            case Op::LoadK: case Op::LoadUndef: case Op::LoadNull: case Op::LoadTrue: case Op::LoadFalse: case Op::LoadInt:
                 if (ci.a == 0 || !reg(ci.a))
                     return false;
                 r[ci.a] = RV{};
                 r[ci.a].k = RV::Const;
-                r[ci.a].c = constOf(ci);
+                r[ci.a].c = constOf(B, ci);
                 break;
             case Op::PutProp: {
                 // An add, or (after a field initialiser) a store over a field the object has.

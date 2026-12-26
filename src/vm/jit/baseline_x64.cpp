@@ -1789,6 +1789,19 @@ CallResult callPrepare(VM& vm, std::uint32_t index)
 }
 
 namespace {
+/// Whether the constructor `f` of a class without `extends` leaves the object as it is: no fields, no parameters, no statements.
+bool doesNothing(JSFunction* f) noexcept
+{
+    const CodeBlock* c = f->code;
+    if ((c->flags & (CodeBlock::kLazy | CodeBlock::kDerived)) || c->nparams || c->code.size() < 3 || c->code[0].opcode() != Op::FieldInit ||
+        c->code[1].opcode() != Op::JUndefined)
+        return false;
+    if (Rare* r = f->rare(); r && isFunction(r->fieldInit))
+        return false;
+    return std::all_of(c->code.begin() + 2 + c->code[1].jump(), c->code.end(),
+                       [](const Ins& in) { return in.opcode() == Op::LoadUndef || in.opcode() == Op::Ret; });
+}
+
 /// `other`: the window holds another call than the program wrote there (`scriptVmJitCallThrough`), of which the profiles hear nothing.
 CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::uint32_t& argc, bool& grew, bool other)
 {
@@ -1860,7 +1873,7 @@ CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::
         grew = argc != before;
     }
     const JSValue callee = R[base];
-    const bool isNew = ins->opcode() == Op::New;
+    const bool isNew = ins->opcode() == Op::New || ins->opcode() == Op::NewSpread;
     const bool isSuper = ins->opcode() == Op::SuperCall;  // the parent's constructor, on the `this` the derived one holds
     const bool construct = isNew || isSuper;
     if (!isFunction(callee))
@@ -1994,6 +2007,14 @@ CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::
     }
     JSFunction* const runs = construct && (f->code->flags & CodeBlock::kImplicit) ? constructorToRun(vm, f) : f;
     CodeBlock* c = runs->code;
+    if (isSuper && runs != f && doesNothing(runs)) {
+        // `super()` of classes with no constructor of their own, down to one that has nothing to do: `this` as it is.
+        vm.emptySupers[VM::superSlot(code->uid, index)] = f;
+        fr->pc = ins + 1;
+        vm.stackTop = R + code->nregs;
+        retain(R[base + 1]);
+        return {handOver(vm, R[base + 1].bits), 1};
+    }
     if (c->mergedCopy && !construct) [[unlikely]]
         c = mergedBlock(vm, f);
     if (c->flags & CodeBlock::kLazy)
@@ -2327,17 +2348,21 @@ bool callsThrough(const VM& vm, JSFunction* f)
     return !otherRealm(vm, f) && (r->native == vm.functionApplyNative || (r->native == reflectOpNative() && !r->nativeData));
 }
 
-/// A `CallSpread` from compiled code: its arguments spread over the window, then as `scriptVmJitCallWith` with their count.
+/// A `CallSpread`, or a `NewSpread` of a constructor in script, from compiled code: its arguments spread over the window, then as `scriptVmJitCallWith` with their count.
 /// {0, 0} with nothing done when it is not one to do here: the interpreter runs the instruction.
 extern "C" SCRIPT_JIT_ABI CallResult scriptVmJitCallSpread(VM* vm, std::uint32_t index)
 {
     try {
+        Frame* fr = vm->frameTop - 1;
+        const Ins* ins = fr->code->code.data() + index;
+        const bool isNew = ins->opcode() == Op::NewSpread;
+        if (isNew && (!isFunction(fr->R[ins->b]) || (static_cast<JSFunction*>(asObject(fr->R[ins->b]))->flags & JSFunction::kNative) ||
+                      !static_cast<JSFunction*>(asObject(fr->R[ins->b]))->code->constructor))
+            return {0, 0};
         const std::int64_t n = jitSpreadArgs(*vm, index);
         if (n < 0)
             return {0, 0};
         // (The list's register is the first argument's now: from here the call is made, one way or the other.)
-        Frame* fr = vm->frameTop - 1;
-        const Ins* ins = fr->code->code.data() + index;
         std::uint32_t base = ins->b, argc = std::uint32_t(n);
         JSValue* R = fr->R;
         // A script callee's frame is pushed here. A native's arguments may reach past this frame's registers, where the
@@ -2352,7 +2377,7 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmJitCallSpread(VM* vm, std::uint32_t
         }
         fr->pc = ins + 1;
         vm->stackTop = std::max(R + fr->code->nregs, R + base + 2 + argc);
-        const JSValue res = vm->call(R[base], R[base + 1], &R[base + 2], argc);
+        const JSValue res = isNew ? vm->construct(R[base], &R[base + 2], argc) : vm->call(R[base], R[base + 1], &R[base + 2], argc);
         vm->stackTop = R + fr->code->nregs;
         argsDone(*vm, vm->stackTop);
         return {handOver(*vm, res.bits), 1};
@@ -2723,7 +2748,7 @@ constexpr std::int32_t kObjInline = 24;
 constexpr std::int32_t kBoxValue = 16;
 constexpr std::int32_t kFnUpvals = std::int32_t(sizeof(JSFunction));
 constexpr std::uint8_t kObjectKind = 0x80 | std::uint8_t(Kind::Object);
-constexpr std::int32_t kHdrCls = 4, kHdrFlags = 5, kHdrAux = 6, kHdrKind = 7;
+constexpr std::int32_t kHdrAux = 4, kHdrFlags = 5, kHdrCls = 6, kHdrKind = 7;
 constexpr std::int32_t kValidityValid = 4;
 
 /// What the baseline code does with an array of int32s or of doubles (`JSArray`), once for all code: an element read
@@ -2757,7 +2782,7 @@ enum class Site : unsigned
     Call, New, GetElem, PutElem, GetProp, PutProp, GetGlobal, TypeOf, InstanceOf, Truth, Strict, Loose, Lt, Le, Gt, Ge,
     Arith,                    // Add to UShr, then the same with an immediate, Inc and Dec (`arithSites`)
     Helper = Arith + 24,      // the helpers of `siteHelpers`: rdx 0 or 1, or 2 for what the interpreter is to run
-    Step = Helper + 64, Throw, Tier2, Tail, Ret, RetNew, BoxWritten,
+    Step = Helper + 72, Throw, Tier2, Tail, Ret, RetNew, BoxWritten,
     Count
 };
 static_assert(unsigned(Site::Count) == sizeof(VM::siteCode) / sizeof(void*), "the VM has room for them");
@@ -4979,56 +5004,67 @@ private:
     /// `JNotGetter`'s test of v at instruction `i` (`getterIs`), its cache word next: to `no` when it fails. The holder,
     /// the slot and the validity are the cache's, read now; a cache that holds anything else always fails. rax and rdx are
     /// lost.
-    /// The cache entry `getterTest` of instruction `i` tests against, or null when it would always fail.
-    const PolyEntry* getterEntry(std::uint32_t i) const
+    /// Entry `k` of the cache that `getterTest` of instruction `i` tests against, or null when that would always fail.
+    const PolyEntry* getterEntry(std::uint32_t i, std::uint32_t k = 0) const
     {
         const std::uint16_t id = i + 1 < code_->code.size() ? code_->code[i + 1].a : kNoCache;
         const InlineCache* ic = id != kNoCache && id < code_->caches.size() ? &code_->caches[id] : nullptr;
-        const PolyEntry* e = ic && !ic->shape && ic->pad && ic->pad <= code_->poly.size() && code_->poly[ic->pad - 1].n == 1
-                                 ? &code_->poly[ic->pad - 1].e[0]
-                                 : nullptr;
-        if (e && e->kind == PolyEntry::OwnAccessor)
+        const PolyCache* const pc = ic && !ic->shape && ic->pad && ic->pad <= code_->poly.size() ? &code_->poly[ic->pad - 1] : nullptr;
+        if (!pc || k >= pc->n)
+            return nullptr;
+        const PolyEntry* const e = &pc->e[k];
+        if (e->kind == PolyEntry::OwnAccessor)
             return liveShape(e->shape) ? e : nullptr;
-        if (!e || e->kind != PolyEntry::ProtoAccessor || !e->validity || !e->validity->valid || !e->holder)
+        if (e->kind != PolyEntry::ProtoAccessor || !e->validity || !e->validity->valid || !e->holder)
             return nullptr;
         return e;
     }
     void getterTest(Reg v, std::uint32_t i, Label& no)
     {
         const Ins& in = code_->code[i];
-        const PolyEntry* e = getterEntry(i);
-        if (!e) {
+        std::vector<const PolyEntry*> es;
+        for (std::uint32_t k = 0; k < std::size(PolyCache{}.e); ++k)
+            if (const PolyEntry* const e = getterEntry(i, k))
+                es.push_back(e);
+        if (es.empty()) {
             a_.jmp(no);
             return;
         }
         a_.test(v, R15);
         a_.jcc(CNE, no);
-        a_.cmpI32(mem(v, 0), std::int32_t(e->shape));
+        Label found;
+        for (const PolyEntry* e : es) {
+            Label next;
+            const bool last = e == es.back();
+            a_.cmpI32(mem(v, 0), std::int32_t(e->shape));
+            a_.jcc(CNE, last ? no : next);
+            if (e->kind == PolyEntry::OwnAccessor) {
+                a_.mov(RAX, slotMem(e->shape, e->index, v));
+            } else {
+                hold(e->validity);
+                a_.movImm(RDX, reinterpret_cast<std::uint64_t>(e->validity));
+                a_.cmpI32(mem(RDX, kValidityValid), 0);
+                a_.jcc(CE, no);
+                // The holder's slot (its inline slots are as many as it was made with), its accessor pair, the getter.
+                const std::uint32_t inl = e->holder->h.aux;
+                a_.movImm(RDX, reinterpret_cast<std::uint64_t>(e->holder));
+                if (e->index < inl) {
+                    a_.mov(RAX, mem(RDX, kObjInline + std::int32_t(8 * e->index)));
+                } else {
+                    a_.mov(RDX, mem(RDX, kObjSlots));
+                    a_.mov(RAX, mem(RDX, std::int32_t(8 * (e->index - inl))));
+                }
+            }
+            if (!last) {
+                a_.jmp(found);
+                a_.bind(next);
+            }
+        }
+        a_.bind(found);
+        a_.mov(RAX, mem(RAX, in.opcode() == Op::JNotSetter ? kGsSetter : kGsGetter));
+        a_.movImm(RDX, code_->consts[in.b].bits);
+        a_.cmp(RAX, RDX);
         a_.jcc(CNE, no);
-        const auto accessorIs = [&]() {
-            a_.mov(RAX, mem(RAX, in.opcode() == Op::JNotSetter ? kGsSetter : kGsGetter));
-            a_.movImm(RDX, code_->consts[in.b].bits);
-            a_.cmp(RAX, RDX);
-            a_.jcc(CNE, no);
-        };
-        if (e->kind == PolyEntry::OwnAccessor) {
-            a_.mov(RAX, slotMem(e->shape, e->index, v));
-            return accessorIs();
-        }
-        hold(e->validity);
-        a_.movImm(RDX, reinterpret_cast<std::uint64_t>(e->validity));
-        a_.cmpI32(mem(RDX, kValidityValid), 0);
-        a_.jcc(CE, no);
-        // The holder's slot (its inline slots are as many as it was made with), its accessor pair, the getter.
-        const std::uint32_t inl = e->holder->h.aux;
-        a_.movImm(RDX, reinterpret_cast<std::uint64_t>(e->holder));
-        if (e->index < inl) {
-            a_.mov(RAX, mem(RDX, kObjInline + std::int32_t(8 * e->index)));
-        } else {
-            a_.mov(RDX, mem(RDX, kObjSlots));
-            a_.mov(RAX, mem(RDX, std::int32_t(8 * (e->index - inl))));
-        }
-        accessorIs();
     }
     void needArray(Reg v, Label& bad)
     {
@@ -6708,7 +6744,7 @@ void Baseline::emit(std::uint32_t i)
         deliver(i, in.a);
         return;
     case Op::NewTarget: helperOp(i, &helperThunk<jitNewTarget>); return;
-    case Op::CallSpread: callSpread(i, in); return;
+    case Op::CallSpread: case Op::NewSpread: callSpread(i, in); return;
     case Op::RestList: helperOp(i, &helperThunk<jitRestList>); return;
     case Op::ForInHas: {
         // The object's shape as `KeysOf` found it: it has every key still. Else the runtime looks (`jitForInHas`).
@@ -6994,6 +7030,8 @@ void Baseline::emit(std::uint32_t i)
     case Op::ArgMap: helperOp(i, &helperThunk<jitArgMap>); return;
     case Op::ArgLoad: helperOp(i, &helperThunk<jitArgLoad>); return;
     case Op::ArgStore: helperOp(i, &helperThunk<jitArgStore>); return;
+    case Op::NewClass: helperOp(i, &helperThunk<jitNewClass>); return;
+    case Op::DefMethod: case Op::DefGetter: case Op::DefSetter: helperOp(i, &helperThunk<jitDefMember>); return;
     case Op::DefPrivMethod: case Op::DefPrivGetter: case Op::DefPrivSetter:
         helperOp(i, &helperThunk<jitDefPrivMethod>);
         return;
@@ -7173,6 +7211,10 @@ void Baseline::emit(std::uint32_t i)
         a_.jcc(CNE, bad);
         a_.cmpI8(mem(RAX, kGcKind), std::uint8_t(detail::CellKind::BigInt));
         a_.jcc(CNE, bad);
+        if (i < code_->prof.size()) {
+            a_.movImm(RDX, reinterpret_cast<std::uint64_t>(&code_->prof[i]));
+            a_.orI8(mem(RDX, 0), std::uint8_t(8 | kProfBig));
+        }
         a_.bind(numeric);
         write(in.a, RAX, false);
         return;
@@ -9633,10 +9675,13 @@ void Baseline::accessorCall(std::uint32_t i, const Ins& in, const PolyCache& pc,
     a_.mov(RAX, R(recv));
     needCell(RAX, bad);
     Label found;
+    // (A place of more shapes than its cache has: `VM::accessors` knows the rest.)
+    const std::uint16_t cacheId = code_->code[i + 1].a;
+    const bool mega = !set && (code_->caches[cacheId].flags & InlineCache::kMegaSite);
     for (std::uint8_t k = 0; k < pc.n; ++k) {
         const PolyEntry& e = pc.e[k];
         Label next;
-        const bool last = k + 1 == pc.n;
+        const bool last = !mega && k + 1 == pc.n;
         a_.cmpI32(mem(RAX, 0), std::int32_t(e.shape));
         a_.jcc(CNE, last ? bad : next);
         if (e.holder) {
@@ -9654,6 +9699,17 @@ void Baseline::accessorCall(std::uint32_t i, const Ins& in, const PolyCache& pc,
         if (!last)
             a_.jmp(found);
         a_.bind(next);
+    }
+    if (mega) {
+        needObject(RAX, bad);
+        a_.mov(RDI, R12);
+        a_.mov(RSI, RAX);
+        a_.movImm(RDX, reinterpret_cast<std::uint64_t>(code_->atoms[in.c]));
+        a_.movImm(RAX, reinterpret_cast<std::uint64_t>(static_cast<std::uint64_t (*)(VM*, JSObject*, Key) noexcept>(
+                           [](VM* vm, JSObject* o, Key key) noexcept { return reinterpret_cast<std::uint64_t>(accessorOf(*vm, o, key)); })));
+        a_.callC(RAX);
+        a_.test(RAX, RAX);
+        a_.jcc(CE, bad);
     }
     a_.bind(found);
     a_.mov(RAX, mem(RAX, set ? kGsSetter : kGsGetter));
@@ -9734,7 +9790,7 @@ void Baseline::accessorCall(std::uint32_t i, const Ins& in, const PolyCache& pc,
     restorePool(i);
 }
 
-/// `f(...list)`: the arguments spread over the window by the runtime, which pushes the frame of a compiled script callee
+/// `f(...list)`, `new F(...list)`: the arguments spread over the window by the runtime, which pushes the frame of a compiled script callee
 /// as a call's long way does; entered from here, not through the runtime.
 void Baseline::callSpread(std::uint32_t i, const Ins& in)
 {
@@ -10100,6 +10156,7 @@ void Baseline::getElem(std::uint32_t i, const Ins& in)
         wordName();
         megaFind(nullptr, dict);
         megaLoad();
+        noteElem(i, elemprof::kNamed, RDX);
         deliver(i, in.a);
         a_.jmp(done);
         // Not there: an object of many names answers from its own table (a loop over thousands of names misses the
@@ -10863,6 +10920,17 @@ void Baseline::call(std::uint32_t i, const Ins& in)
         const bool viaBound = vb && vb <= 5 && (def_ || base + 2 + argc + bk <= code_->nregs);
         Label shifted, bound;
         Label& notPlain = viaBound ? bound : helper;
+        if (isSuper) {
+            Label some;
+            a_.mov(RAX, R(base));
+            a_.cmp(RAX, mem(R12, vmOffset(&vm_.emptySupers[VM::superSlot(code_->uid, i)])));
+            a_.jcc(CNE, some);
+            a_.mov(RAX, R(base + 1));
+            if (!def_)
+                retain(RAX);
+            a_.jmp(native);
+            a_.bind(some);
+        }
         fastCall(base, argc, !isSuper, viaCall && roomy2 ? shifted : notPlain, helper);
         if (viaCall && roomy2) {
             a_.bind(shifted);
@@ -12426,6 +12494,8 @@ bool VM::forgetShapeIds() noexcept
             if (h)
                 h->shape = 0;  // (the record stays where it is, with its cell)
         code->generatorShape = 0;
+        if (code->constructor)
+            code->firstTree = 0;
     });
     // The VM's tables.
     megaClear();

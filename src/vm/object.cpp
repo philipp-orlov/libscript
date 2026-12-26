@@ -581,6 +581,36 @@ std::uint8_t newSlotsOf(VM& vm, JSFunction* f, Shape* root) noexcept
     return newSlotsOf(f->code, root);
 }
 
+/// The most properties of a shape of the tree `all[0]`, and all its shapes.
+static std::uint32_t mostOf(Vec<Shape*>& all)
+{
+    std::uint32_t most = 0;
+    for (std::size_t k = 0; k < all.size(); ++k) {
+        most = std::max(most, all[k]->count);
+        for (const Transition& t : all[k]->transitions)
+            all.push_back(t.next);
+    }
+    return most;
+}
+static std::uint8_t slotsFor(std::uint32_t most) noexcept { return most <= 3 ? 3 : most <= 8 ? 8 : most <= 16 ? 16 : 24; }
+
+/// The slots in place for the objects of `f`, whose first root is `base`, as another function made from its code shows; 0 when
+/// none does, or when some objects of `f` are made already.
+std::uint8_t VM::slotsOfKin(JSFunction* f, Shape* base)
+{
+    for (const Shape* s = base->nextAux; s; s = s->nextAux)
+        if (s->flags & Shape::kOwnRoot)
+            return 0;
+    CodeBlock* const c = f->code;
+    if (!c->kin.slots && c->constructor && c->firstTree) {
+        Vec<Shape*> all;
+        if (Shape* const t = shapeById(c->firstTree); t && t->id == c->firstTree)
+            all.push_back(t);
+        c->kin.slots = std::max(newSlotsOf(*this, f, base), slotsFor(mostOf(all)));
+    }
+    return c->kin.slots;
+}
+
 // The first objects of a class are made with 24 slots, in a tree of shapes of their own, as nothing tells yet how many it takes
 // (what a constructor calls may add most of them). When some are made, the tree is one of objects with the 3, 8, 16 or 24 slots
 // they had use for: a slot in place stays where it is, and none past those was used. So one class has one tree; with a guess
@@ -590,6 +620,15 @@ JSObject* VM::newThis(JSFunction* f, Shape* root)
     Shape* const base = root->base;
     if (base->settled) [[likely]]
         return newObject(root, newSlotsOf(*this, f, root));
+    if (f->code->made == 2) {
+        // A class made again from the same source (a class in a function that runs often): as the one before.
+        if (const std::uint8_t aux = slotsOfKin(f, base)) {
+            base->settled = true;
+            base->hintTried = true;
+            base->slotHint = aux > 3 ? aux : 0;
+            return newObject(rootShapeFor(base->proto, aux), aux);
+        }
+    }
     Shape::FirstMade& first = settling_[base];
     if (!first.root) {
         Shape* const t = newShape();
@@ -604,6 +643,8 @@ JSObject* VM::newThis(JSFunction* f, Shape* root)
         t->base = base;
         t->nextAux = base->nextAux;
         base->nextAux = t;
+        if (f->code->constructor && !(f->code->flags & CodeBlock::kSmall) && !f->code->firstTree)
+            f->code->firstTree = t->id;
     }
     if (first.n == Shape::FirstMade::kMost) {
         settleSlots(f, base);
@@ -624,20 +665,14 @@ void VM::settleSlots(JSFunction* f, Shape* base)
     Vec<Shape*> all;
     if (first && first->root)
         all.push_back(first->root);
-    std::uint32_t most = 0;
-    for (std::size_t k = 0; k < all.size(); ++k) {
-        most = std::max(most, all[k]->count);
-        for (const Transition& t : all[k]->transitions)
-            all.push_back(t.next);
-    }
+    const std::uint32_t most = mostOf(all);
     base->settled = true;
     if (base->slotHint == Shape::kUnsettled)
         base->slotHint = 0;
     std::uint8_t aux = newSlotsOf(*this, f, base);
     if (all.empty())
         return;
-    const std::uint8_t used = most <= 3 ? 3 : most <= 8 ? 8 : most <= 16 ? 16 : 24;
-    aux = std::max(aux, used);
+    aux = std::max(aux, slotsFor(most));
     for (Shape* s : all)
         s->aux = aux;
     for (JSObject* o : first->made)
@@ -1005,6 +1040,8 @@ void JSObject::setProto(VM& vm, JSObject* next)
 {
     if (next == proto(vm))
         return;
+    if (cls() == ObjClass::Function)
+        vm.forgetSupers();
     materialize(vm);
     Shape* s = shapeOf(vm);
     if (!s->isDictionary() && s->count > kMaxReplayedProperties) {
@@ -1072,13 +1109,20 @@ JSValue* JSObject::findOwn(VM& vm, Key key, std::uint8_t* attrs)
     return i < 0 ? nullptr : slotAt(std::uint32_t(i));
 }
 
-void JSObject::wantsRoom(Shape* s) noexcept
+void JSObject::wantsRoom(VM& vm, Shape* s) noexcept
 {
     if (s->count >= h.aux && !isProto() && cls() == ObjClass::Plain) {
         const std::uint32_t want = s->count + 1;
         const std::uint8_t hint = want <= 8 ? 8 : want <= 16 ? 16 : 24;
-        if (s->root && s->root->base && s->root->base->slotHint < hint)
+        if (s->root && s->root->base && s->root->base->slotHint < hint) {
             s->root->base->slotHint = hint;
+            // (And the objects of classes made from the same source later: `slotsOfKin`.)
+            std::uint8_t attrs = 0;
+            const JSValue* const c = s->proto ? s->proto->findOwn(vm, vm.atoms.constructor, &attrs) : nullptr;
+            if (c && !(attrs & attr::kAccessor) && isFunction(*c) && !(static_cast<JSFunction*>(asObject(*c))->flags & JSFunction::kNative))
+                if (CodeBlock* const code = static_cast<JSFunction*>(asObject(*c))->code; !(code->flags & CodeBlock::kSmall) && code->kin.slots && code->kin.slots < hint)
+                    code->kin.slots = hint;
+        }
     }
 }
 
@@ -1104,7 +1148,7 @@ void JSObject::addProperty(VM& vm, Key key, JSValue value, std::uint8_t attrs)
             addProperty(vm, key, value, attrs);
             return;
         }
-        wantsRoom(s);
+        wantsRoom(vm, s);
         reserveSlot(vm, s->count);
         *slotAt(s->count) = value;
         h.shape = next->id;

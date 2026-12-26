@@ -30,6 +30,7 @@ constexpr HelperFn kSiteHelpers[] = {
     &helperThunk<jitArrayPush>, &helperThunk<jitAppend>, &helperThunk<jitStepOne>, &helperThunk<jitInstanceOf>,
     &helperThunk<jitKeysOf>, &helperThunk<jitGetSuperProp>, &helperThunk<jitGetElem>, &helperThunk<jitDefPrivate>,
     &helperThunk<jitPutElem>, &helperThunk<jitPutGlobal>, &helperThunk<jitGenOp>,
+    &helperThunk<jitNewClass>, &helperThunk<jitDefMember>,
 };
 static_assert(std::size(kSiteHelpers) <= unsigned(Site::Step) - unsigned(Site::Helper));
 
@@ -1880,7 +1881,8 @@ void Baseline::writeElemSites(std::int32_t* at, Label& helper, Label& helperRead
             megaLoad();
             a.mov(RDX, RAX);
             a.mov(RSI, R8);
-            a.jmp(written);
+            a.movImm(RDI, kNamed);
+            a.jmp(given);
         }
         // Not there: an object of many names answers from its own table, before the general read.
         a.bind(dict);

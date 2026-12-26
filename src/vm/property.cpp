@@ -25,6 +25,8 @@ JSValue number(std::uint32_t n) noexcept
     return n <= 0x7FFFFFFFu ? JSValue::int32(std::int32_t(n)) : JSValue::boxDouble(double(n));
 }
 
+}  // namespace
+
 JSValue callAccessor(VM& vm, JSValue fn, JSValue self, const JSValue* args, std::uint32_t argc)
 {
     if (!vm.callHook)
@@ -35,6 +37,8 @@ JSValue callAccessor(VM& vm, JSValue fn, JSValue self, const JSValue* args, std:
     release(fn);
     return result;
 }
+
+namespace {
 
 /// Where a read on `base` starts: the object itself, or the prototype its primitive reads through (null: nothing).
 bool readStart(VM& vm, JSValue base, JSObject** start, Key key, JSValue* direct)

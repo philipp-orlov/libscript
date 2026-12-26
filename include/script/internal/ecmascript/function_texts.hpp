@@ -10,6 +10,7 @@
 
 #include <cstdint>
 #include <deque>
+#include <list>
 #include <memory>
 #include <string_view>
 #include <unordered_map>
@@ -76,16 +77,7 @@ protected:
     ~FunctionSink() = default;
 };
 
-/// A function that a later program may have too.
-struct FunctionText : FunctionSummary
-{
-    std::shared_ptr<const std::string_view> source;  ///< a program that has it
-    std::shared_ptr<const ProgramFunctions> program;  ///< and that holds its names
-    std::uint32_t used = 0;  ///< the last program that had it (`FunctionTexts::begin`)
-
-    std::string_view text() const noexcept { return source->substr(start, size); }
-};
-
+/// The functions of the last few large programs, by their text.
 class FunctionTexts
 {
 public:
@@ -93,34 +85,42 @@ public:
     static constexpr std::size_t kFunctionBytes = 128;       ///< likewise a smaller function
     static constexpr std::size_t kKnownBytes = 32;           ///< but this when programs come again: reading it costs more than a look
 
-    /// A program of at least `kProgramBytes` is about to be parsed. Forgets what the last few programs did not have.
+    /// A program of at least `kProgramBytes` is about to be parsed: looks through the one before it. (Most programs come
+    /// once: those cost nothing.) Forgets the programs that the last few had nothing of.
     void begin();
-    /// Whether functions of the last few programs came again.
-    bool repeats() const noexcept { return count_ != 0; }
-    /// It is compiled: other programs (another language, a part of one) are not to be kept.
-    void end() noexcept { open_ = false; }
+    /// Whether the last few programs, or this one so far, had functions of those before them.
+    bool repeats() const noexcept { return lastFound_ && lastFound_ + kKept >= program_; }
     /// The function that `rest`, the text from a `function` or `async function` on, starts with, if it is known.
-    const FunctionText* find(std::string_view rest, bool isDeclaration);
-    /// Whether to keep the function of `text`: the program before this one had one that starts like it. (Most programs
-    /// come once: those cost a bit for each function.)
-    bool wanted(std::string_view text);
-    void add(std::unique_ptr<FunctionText> function);
+    const FunctionSummary* find(std::string_view rest, bool isDeclaration);
+    /// The program that `begin` was called for is compiled, of these functions besides those that were found.
+    void keep(std::shared_ptr<const std::string_view> source, std::shared_ptr<const ProgramFunctions> functions);
 
 private:
     static constexpr std::size_t kHashed = kKnownBytes;  ///< the bytes of a text that name its list
-    static constexpr std::size_t kAlike = 16;      ///< the longest list
-    static constexpr std::size_t kMost = 1 << 15;  ///< the most functions kept
-    static constexpr std::uint32_t kKept = 4;      ///< the programs without it that a function outlives
-    static constexpr std::size_t kSeenWords = 1024;
+    static constexpr std::size_t kAlike = 16;            ///< the longest list
+    static constexpr std::size_t kMost = 1 << 15;        ///< the most functions kept
+    static constexpr std::uint32_t kKept = 4;            ///< the programs that a program they have nothing of outlives
+
+    struct Program
+    {
+        std::shared_ptr<const std::string_view> source;
+        std::shared_ptr<const ProgramFunctions> functions;
+        std::uint32_t used = 0;  ///< the last program that had something of it (`begin`)
+        bool listed = false;     ///< its functions are in `functions_`
+    };
+    struct Known
+    {
+        const FunctionSummary* function;
+        Program* program;
+    };
 
     static std::uint64_t hashOf(std::string_view text) noexcept;
+    void list(Program& program);
 
-    std::unordered_map<std::uint64_t, std::vector<std::unique_ptr<FunctionText>>> functions_;
+    std::unordered_map<std::uint64_t, std::vector<Known>> functions_;
     std::size_t count_ = 0;
-    std::uint32_t program_ = 0;
-    bool open_ = false;
-    /// A bit for each start of a function in this program and in the one before.
-    std::vector<std::uint64_t> seen_, seenBefore_;
+    std::list<Program> programs_;
+    std::uint32_t program_ = 0, lastFound_ = 0;
 };
 
 }  // namespace ecmascript

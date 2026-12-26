@@ -3126,7 +3126,7 @@ NodePtr Parser::functionExpression(bool isDeclaration)
 {
     const std::uint32_t start = cur_.start;
     if (texts_ && !noSourceRanges_ && !typescript_ && !module_ && !jsx_.enabled)
-        if (const FunctionText* known = texts_->find(source_.substr(start), isDeclaration))
+        if (const FunctionSummary* known = texts_->find(source_.substr(start), isDeclaration))
             return stepOver(*known, NK::FunctionExpr);
     if (const FunctionSummary* known = knownInner(false))
         return stepOver(*known, NK::FunctionExpr);

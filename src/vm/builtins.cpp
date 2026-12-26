@@ -2404,9 +2404,9 @@ JSValue bi::sortedBack(VM& vm, JSValue self, const Vec<JSValue>& items, std::uin
     // Write back: sorted values, then undefined, then holes. Each slot gets the count the item carries. A comparator that
     // shortened the array does not shorten what is written: the array is as long as the values again (and its buffer too).
     const std::uint64_t written = std::uint64_t(items.size()) + undefinedCount, total = written + holes;
-    if (holes && !vm.plainHoles(a)) {
-        // The comparison gave the array an index property with attributes of its own. Each place is set or deleted as
-        // the language does it: a hole that is now a property that cannot go is a TypeError.
+    if (!vm.plainHoles(a) || (a->length < written && (a->h.flags & cellflags::kNotExtensible))) {
+        // The comparison gave the array an index property with attributes of its own, or shortened one that cannot grow.
+        // Each place is set or deleted as the language does it: a hole that is now a property that cannot go is a TypeError.
         bool ok = true;
         for (std::uint64_t i = 0; i < total && ok; ++i) {
             Key k = toPropertyKey(vm, JSValue::boxNumber(double(i)));
@@ -5660,7 +5660,7 @@ void VM::attachStack(JSObject* o)
         clearException();
         head = makeString(*this, std::string_view("Error"));
     }
-    // The frames `captureStack` shows from here: when they are those of the last error, their text is there already.
+    // The frames `captureStack` shows from here: when an error was made with them before, their text is there already.
     const std::size_t limit = stackTraceLimit();
     std::size_t top = frameCount();
     while (top > 1 && (frameBase[top - 1].code->flags & CodeBlock::kClassConstructor))
@@ -5672,22 +5672,36 @@ void VM::attachStack(JSObject* o)
         const Frame& f = frameBase[top - 1 - k];
         return f.pc ? std::uint64_t(f.pc - f.code->code.data()) + 1 : 0;
     };
-    bool same = !stackSeenText.isUndefined() && stackSeen.size() == 1 + 2 * n && stackSeen[0] == limit;
-    for (std::size_t k = 0; same && k < n; ++k)
-        same = stackSeen[1 + 2 * k] == frameBase[top - 1 - k].code->uid && stackSeen[2 + 2 * k] == place(k);
-    if (!same) {
-        release(stackSeenText);
-        stackSeenText = JSValue::undefined();
-        stackSeen.assign(1 + 2 * n, limit);
-        for (std::size_t k = 0; k < n; ++k) {
-            stackSeen[1 + 2 * k] = frameBase[top - 1 - k].code->uid;
-            stackSeen[2 + 2 * k] = place(k);
-        }
-        std::string& text = stackText();
-        appendStack(text, limit, nullptr);
-        stackSeenText = makeString(*this, std::string_view(text));
+    std::uint64_t hash = limit;
+    for (std::size_t k = 0; k < n; ++k) {
+        hash = (hash ^ (std::uint64_t(frameBase[top - 1 - k].code->uid) << 32 ^ place(k))) * 0x9E3779B97F4A7C15ull;
+        hash ^= hash >> 32;
     }
-    const JSValue text = fromValue(*this, ctx.concat(asString(head), asString(stackSeenText)));
+    if (stacksSeen.empty())
+        stacksSeen.resize(kStacksSeen);
+    const StackSeen& seen = stacksSeen[hash % kStacksSeen];
+    bool same = !seen.text.isUndefined() && seen.frames.size() == 1 + 2 * n && seen.frames[0] == limit;
+    for (std::size_t k = 0; same && k < n; ++k)
+        same = seen.frames[1 + 2 * k] == frameBase[top - 1 - k].code->uid && seen.frames[2 + 2 * k] == place(k);
+    // (Held here: a collection, which any string made may start, drops what was seen.)
+    Handle frames = Handle::retained(same ? seen.text : JSValue::undefined());
+    if (!same) {
+        std::string& lines = stackText();
+        appendStack(lines, limit, nullptr);
+        frames = Handle::adopt(makeString(*this, std::string_view(lines)));
+        if (stacksSeen.empty())
+            stacksSeen.resize(kStacksSeen);
+        StackSeen& now = stacksSeen[hash % kStacksSeen];
+        release(now.text);
+        now.text = frames.get();
+        retain(now.text);
+        now.frames.assign(1 + 2 * n, limit);
+        for (std::size_t k = 0; k < n; ++k) {
+            now.frames[1 + 2 * k] = frameBase[top - 1 - k].code->uid;
+            now.frames[2 + 2 * k] = place(k);
+        }
+    }
+    const JSValue text = fromValue(*this, ctx.concat(asString(head), asString(frames.get())));
     release(head);
     if (ctx.options.ownErrorStack) {
         Key k = internKey(std::string_view("stack"));

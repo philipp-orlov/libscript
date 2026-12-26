@@ -17,16 +17,13 @@ static std::uint64_t graphReadAny(VM* vm, std::uint64_t cell, Key key) noexcept
         return 0;
     JSObject* const o = asObject(JSValue::raw(cell));
     JSValue found;
-    if (megaGet(*vm, o, key, &found))
-        return found.bits;
-    megaLearnRead(*vm, o, key);
-    return megaGet(*vm, o, key, &found) ? found.bits : 0;
+    return megaReadPlain(*vm, o, key, &found) ? found.bits : 0;
 }
-/// What `key` reads on `value`, a number or a truth value too: 0 when that is not a plain read.
+/// What `key` reads on `value`, a number, a string or a truth value too: 0 when that is not a plain read.
 static std::uint64_t graphReadValue(VM* vm, std::uint64_t value, Key key) noexcept
 {
     const JSValue v = JSValue::raw(value);
-    JSObject* const proto = v.isNumber() ? vm->protos.number : v.isBool() ? vm->protos.boolean : nullptr;
+    JSObject* const proto = v.isNumber() ? vm->protos.number : isString(v) ? vm->protos.string : v.isBool() ? vm->protos.boolean : nullptr;
     return proto ? graphReadAny(vm, toJSValue(proto).bits, key) : graphReadAny(vm, value, key);
 }
 /// Element `i` of the typed array `cell`: a number, or 0 for what is not that.
@@ -384,6 +381,7 @@ struct GraphLower
         (void)nregs;
     }
     graph::List<Id> strBase_;
+    graph::List<Id> primitives_;  ///< values whose properties are read and that have been numbers, strings and the like
 
     // ---- nodes ----
     Id put(Node n)
@@ -623,6 +621,8 @@ struct GraphLower
     Id asBits(Id v)
     {
         using namespace graph;
+        if (const JSValue* const k = constant(v); k && k->isNumber())
+            return kint(toInt32(k->asNumber()));  // (`& 0xffffffff`)
         const Node n = at(v);
         if (n.rep == Rep::I32)
             return v;
@@ -671,6 +671,8 @@ struct GraphLower
     // ---- checks ----
     Id ckType(Id o, std::uint16_t set) { return make1(NOp::CkType, 0, o, 0, set); }
     Id ckObj(Id o) { return ckType(o, graph::ty::Obj); }
+    /// Before a check for a class other than `Plain`, which only objects have (`CellHeader::cls`).
+    Id ckCell(Id o) { return ckType(o, graph::ty::Cell); }
     Id ckShape(Id o, std::uint32_t shape) { return make1(NOp::CkShape, 0, o, shape, 0, ckType(o, graph::ty::Cell)); }
     template <class Es>
     Id ckShapes(Id o, const Es& es)
@@ -706,7 +708,7 @@ struct GraphLower
         const std::uint16_t pad = id == kNoCache ? 0 : code.caches[id].pad;
         return pad && pad <= code.poly.size() && code.poly[pad - 1].n == sizeof(PolyCache::e) / sizeof(PolyEntry);
     }
-    Id ckCls(Id o, ObjClass cls) { return make1(NOp::CkCls, 0, o, 0, std::uint32_t(cls), ckObj(o)); }
+    Id ckCls(Id o, ObjClass cls) { return make1(NOp::CkCls, 0, o, 0, std::uint32_t(cls), cls == ObjClass::Plain ? ckObj(o) : ckCell(o)); }
     Id ckBits(Id v, std::uint64_t bits) { return make1(NOp::CkBits, 0, v, bits); }
     Id ckEpoch() { return make(NOp::CkEpoch, 0); }
     Id ckValid(ValidityCell* c)
@@ -974,6 +976,27 @@ struct GraphLower
                 return false;
         return true;
     }
+    /// The check that `idx` is in the typed array `o` of kind `kind`, and where its elements are. Of a known array both are
+    /// constants while the epoch stands: what resizes or detaches a buffer moves it.
+    Id inTyped(Id o, ElemKind kind, Id idx, bool put, Id* data)
+    {
+        using namespace graph;
+        if (const JSValue* const k = constant(o); k && isObject(*k) && asObject(*k)->cls() == ObjClass::TypedArray &&
+                                                 !(put && asObject(*k)->h.cls != std::uint8_t(ObjClass::TypedArray))) {  // (one that may not be written)
+            const auto* const t = static_cast<const JSTypedArray*>(asObject(*k));
+            const BufferState* const b = isObject(t->buffer) ? static_cast<const BufferState*>(asObject(t->buffer)->rare()->ext) : nullptr;
+            if (t->kind == kind && t->length && t->length <= 0x7FFFFFFF && t->data && !t->tracking && (!b || !b->resizable)) {
+                B.holdValue(*k);
+                *data = make1(NOp::TyBase, 0, kNo, reinterpret_cast<std::uint64_t>(t->data), 0, ckEpoch());
+                return make(NOp::CkBound, 0, idx, kint(std::int32_t(t->length)));
+            }
+        }
+        const Id tok = make1(NOp::CkTyped, 0, o, 0, std::uint32_t(kind), ckCell(o));
+        const Id len = make(NOp::LdTyLen, ty::Int, o, tok);
+        const Id in = make(NOp::CkBound, 0, idx, len);
+        *data = make(NOp::LdTyData, 0, o, tok);
+        return in;
+    }
     /// What a known object has under a name (a static method, `Math.floor`, `Color.RED`), taken for a constant and watched. A
     /// write to any of the object ends the watch: one that holds more than functions gets no second one.
     bool constantRead()
@@ -1073,8 +1096,11 @@ struct GraphLower
         if (es.empty() && stringMethod())
             return true;
         const std::uint16_t id = code.code[i_ + 1].opcode() == Op::Cache ? code.code[i_ + 1].a : kNoCache;
-        if (id != kNoCache && (code.caches[id].flags & InlineCache::kPrimitive) && noted(i_, note::Shape) && !noted(i_, note::Miss) && B.megaTable()) {
-            // Numbers come here too: the table, by a call.
+        // Numbers come here too: the table, by a call. (All reads of a value that was one where the code left: they do not leave
+        // for it one after another.)
+        if (id != kNoCache && (code.caches[id].flags & InlineCache::kPrimitive) && !noted(i_, note::Miss) && B.megaTable() &&
+            (noted(i_, note::Shape) || std::find(primitives_.begin(), primitives_.end(), reg(in.b)) != primitives_.end())) {
+            primitives_.push_back(reg(in.b));
             def(callC(ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), reinterpret_cast<std::uint64_t>(&graphReadValue),
                       {CCallee::kVm, 0, CCallee::kImm + std::int64_t(reinterpret_cast<std::uint64_t>(code.atoms[in.c]))}, asTag(reg(in.b))));
             return true;
@@ -1150,7 +1176,7 @@ struct GraphLower
             if (e.view)
                 return false;
         // One function whatever the shape.
-        const bool one = !(mega && noted(i_, note::Shape)) && B.ssaMethodConst(i_, &bits);
+        const bool one = !mega && !cacheFull(i_) && B.ssaMethodConst(i_, &bits);
         bool watched = one;
         for (Baseline::ReadEntry& e : es) {
             if (!one && e.holder && !e.absent) {
@@ -1512,11 +1538,11 @@ struct GraphLower
         const Id o = asTag(reg(in.b));
         if (op == Op::IterNext) {
             const Id at0 = asI32(reg(in.b + 1u), false);
-            const Id v = make(NOp::LdElemAny, ty::Any & ~(ty::Uninit | ty::Box | (in.c ? ty::Hole : 0)), o, at0, ckObj(o));
+            const Id v = make(NOp::LdElemAny, ty::Any & ~(ty::Uninit | ty::Box | (in.c ? ty::Hole : 0)), o, at0, ckCell(o));
             at(v).aux = elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray;
             at(v).cond = in.c ? 2 : 1;  // (past the end: undefined, or the mark of the end)
             // Past the end the index stays, which only a pattern asks for again.
-            const Id one = in.c ? cmp(NOp::CmpI, GT, make(NOp::LdLenAny, ty::Int, o, ckObj(o)), at0) : kint(1);
+            const Id one = in.c ? cmp(NOp::CmpI, GT, make(NOp::LdLenAny, ty::Int, o, ckCell(o)), at0) : kint(1);
             def(v, 0);
             def(make(NOp::AddI, ty::Int, at0, one), 1);
             return true;
@@ -1623,7 +1649,7 @@ struct GraphLower
             return true;
         }
         if (const PrivateCache* pc = noted(i_, note::Other | note::Miss) ? nullptr : privateSite()) {
-            if (noted(i_, note::Shape)) {
+            if (noted(i_, note::Shape) || pc->several) {
                 // Objects of several shapes (of classes that extend the one with the name): by the table.
                 const Id o = asTag(reg(in.b));
                 def(readTable(o, asTag(reg(in.c)), ckObj(o), 0));
@@ -1650,10 +1676,8 @@ struct GraphLower
             if (noted(i_, note::Miss) || kind >= ElemKind::BigInt64)
                 return false;
             const Id idx = index(in.c);
-            const Id tok = make1(NOp::CkTyped, 0, o, 0, std::uint32_t(kind), ckObj(o));
-            const Id len = make(NOp::LdTyLen, ty::Int, o, tok);
-            const Id in1 = make(NOp::CkBound, 0, idx, len);
-            const Id data = make(NOp::LdTyData, 0, o, tok);
+            Id data;
+            const Id in1 = inTyped(o, kind, idx, false, &data);
             Node n;
             n.op = NOp::LdTyped;
             n.aux = std::uint32_t(kind);
@@ -1689,7 +1713,7 @@ struct GraphLower
             if (noted(i_, note::Miss) && noted(i_, note::Overflow))
                 return false;
             // Of several classes, or with places nothing is at: one node looks at it all.
-            const Id v = make(NOp::LdElemAny, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), o, index(in.c), ckObj(o));
+            const Id v = make(NOp::LdElemAny, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), o, index(in.c), ckCell(o));
             at(v).aux = ep & plain ? std::uint32_t(ep) : ep | std::uint32_t(elemprof::kArray);
             def(v);
             return true;
@@ -1719,7 +1743,7 @@ struct GraphLower
         using namespace graph;
         const Ins& in = code.code[i_];
         if (const PrivateCache* pc = noted(i_, note::Other | note::Miss) ? nullptr : privateSite()) {
-            if (noted(i_, note::Shape))
+            if (noted(i_, note::Shape) || pc->several)
                 return false;
             Id tok;
             const Id o = privateBase(*pc, in.a, in.b, &tok);
@@ -1745,10 +1769,8 @@ struct GraphLower
                 return false;
             const Id idx = index(in.b);
             const Id x = flt ? asF64(reg(in.c)) : asBits(reg(in.c));
-            const Id tok = make1(NOp::CkTyped, 0, o, 0, std::uint32_t(kind), ckObj(o));
-            const Id len = make(NOp::LdTyLen, ty::Int, o, tok);
-            make(NOp::CkBound, 0, idx, len);
-            const Id data = make(NOp::LdTyData, 0, o, tok);
+            Id data;
+            inTyped(o, kind, idx, true, &data);
             const Id v = make(NOp::StTyped, 0, data, idx, x);
             at(v).aux = std::uint32_t(kind);
             return true;
@@ -1773,7 +1795,7 @@ struct GraphLower
         if (ep == (elemprof::kInt32 | elemprof::kUint8) && !noted(i_, note::Miss) && (think(in.c) & ty::Num)) {
             const Id idx = index(in.b);
             const Id x = asBits(reg(in.c));
-            const Id tok = ckObj(o);
+            const Id tok = ckCell(o);
             const Id v = make(NOp::StTypedAny, 0, o, idx, x);
             at(v).in[3] = tok;
             at(v).state = here();
@@ -1788,7 +1810,7 @@ struct GraphLower
                 return false;
             const Id idx = index(in.b);
             const Id x = asTag(reg(in.c));
-            const Id tok = ckObj(o);
+            const Id tok = ckCell(o);
             const Id v = make(NOp::PutElem, 0, o, idx, x);
             at(v).in[3] = tok;
             at(v).aux = 3;
@@ -1919,6 +1941,33 @@ struct GraphLower
         const std::uint32_t index = slot >= inl && slot < inl + g->h.aux ? std::uint32_t(slot - inl) : std::uint32_t(slot - g->slots) + g->h.aux;
         const Id tok = ckEpoch();
         def(ldSlot(konst(toJSValue(g)), 0, index, g->h.aux, tok));
+        return true;
+    }
+
+    /// A write of a global that has run here and that no code takes for a constant: from now on none will.
+    bool putGlobal()
+    {
+        using namespace graph;
+        VM& vm = B.vm_;
+        const Ins& in = code.code[i_];
+        std::uint8_t attrs = 0;
+        JSObject* const g = vm.global;
+        JSValue* const slot = vm.globalVar(code, code.atoms[in.a], &attrs);
+        if (!slot || !(attrs & attr::kWritable) || (attrs & attr::kAccessor) || i_ >= code.globalRecs.size() || code.globalRecs[i_].epoch == kNo ||
+            (g->rare() && g->rare()->watched))
+            return false;
+        const std::uint32_t index = vm.globalSlotIndex(slot);
+        if (vm.globalWatch && index < VM::kWatchable) {
+            if (vm.globalWatch[index] & VM::kWatched)
+                return false;
+            vm.globalWatch[index] |= VM::kNotConstant;
+        }
+        const Id tok = ckEpoch(), o = konst(toJSValue(g)), x = asTag(reg(in.b));
+        const Id v = make(NOp::StSlot, 0, o, x, tok);
+        const Id out = index >= g->h.aux ? ldOut(o, tok, v) : kNo;
+        at(v).in[3] = out;
+        at(v).imm = index;
+        at(v).aux = g->h.aux;
         return true;
     }
 
@@ -2458,7 +2507,7 @@ struct GraphLower
         const Id o = asTag(reg(in.b + 1u));
         const Id idx = index(in.b + 2u);
         const Id x = !set ? kNo : flt ? asF64(reg(in.b + 3u)) : asBits(reg(in.b + 3u));
-        const Id tok = make(NOp::CkView, 0, o, ckObj(o));
+        const Id tok = make(NOp::CkView, 0, o, ckCell(o));
         const Id len = make(NOp::LdViewLen, ty::Int, o, tok);
         at(len).aux = std::uint32_t(size);
         const Id in1 = make(NOp::CkBound, 0, idx, len);
@@ -2833,26 +2882,66 @@ struct GraphLower
         else
             branch(c, jumpWhen);
     }
+    /// The name of slot `index` of `o`, or null.
+    static Key nameAt(JSObject* o, std::uint32_t index, VM& vm)
+    {
+        const Shape* s = o->shapeOf(vm);
+        while (s && !s->isDictionary() && s->count > index + 1)
+            s = s->parent;
+        return s && !s->isDictionary() && s->count == index + 1 ? s->key : nullptr;
+    }
+    /// Whether what `key` reads on `cell` calls the getter `fn`.
+    static std::uint64_t graphGetterIs(VM* vm, std::uint64_t cell, Key key, std::uint64_t fn) noexcept
+    {
+        const JSValue v = JSValue::raw(cell);
+        const GetterSetter* const pair = isObject(v) ? accessorOf(*vm, asObject(v), key) : nullptr;
+        return JSValue::boolean(pair && pair->getter.bits == fn).bits;
+    }
     /// `kind` 0: the test of a getter or a setter (`getterTest`), 1: `scriptFnTest`, 2: `argsListTest`.
     void testJump(std::uint32_t kind)
     {
         using namespace graph;
         const Ins& in = code.code[i_];
         const Id v = asTag(reg(in.a));
-        if (kind == 0 && !noted(i_, note::Shape)) {
-            if (const PolyEntry* e = B.getterEntry(i_)) {
+        const auto pairIs = [&](Id pair) {
+            make1(NOp::CkPair, 0, pair, code.consts[in.b].bits, std::uint32_t(in.opcode() == Op::JNotSetter ? kGsSetter : kGsGetter));
+        };
+        if (kind == 0) {
+            List<PolyEntry> es;
+            for (std::uint32_t k = 0; k < std::size(PolyCache{}.e); ++k)
+                if (const PolyEntry* const e = B.getterEntry(i_, k))
+                    es.push_back(*e);
+            const std::uint16_t id = code.code[i_ + 1].a;
+            const bool mega = !es.empty() && (code.caches[id].flags & InlineCache::kMegaSite);
+            // The same function for more shapes than the cache has: `VM::accessors` says what an object has.
+            const Key name = mega && es[0].holder ? nameAt(es[0].holder, es[0].index, B.vm_) : nullptr;
+            if (name && in.opcode() == Op::JNotGetter) {
+                const Id is = callC(ty::Bool, reinterpret_cast<std::uint64_t>(&graphGetterIs),
+                                    {CCallee::kVm, 0, CCallee::kImm + std::int64_t(reinterpret_cast<std::uint64_t>(name)),
+                                     CCallee::kImm + std::int64_t(code.consts[in.b].bits)}, v);
+                branch(cmpBits(EQ, is, JSValue::boolean(true).bits), false);
+                return;
+            }
+            if (!noted(i_, note::Shape) && !mega && !es.empty()) {
                 // Guards the getter's body gains from too.
-                Id pair;
+                const PolyEntry* const e = &es[0];
                 if (e->kind == PolyEntry::OwnAccessor) {
                     const Id tok = ckShape(v, e->shape);
-                    pair = ldSlot(v, e->shape, e->index, B.liveShape(e->shape)->aux, tok);
+                    pairIs(ldSlot(v, e->shape, e->index, B.liveShape(e->shape)->aux, tok));
                 } else {
-                    ckShape(v, e->shape);
-                    const Id tok = ckValid(e->validity);
-                    B.holdValue(toJSValue(e->holder));
-                    pair = ldSlot(konst(toJSValue(e->holder)), e->holder->h.shape, e->index, e->holder->h.aux, tok);
+                    if (es.size() == 1)
+                        ckShape(v, e->shape);
+                    else
+                        ckShapes(v, es);
+                    for (std::size_t k = 0; k < es.size(); ++k) {
+                        const auto same = [&](const PolyEntry& x) { return x.validity == es[k].validity && x.holder == es[k].holder && x.index == es[k].index; };
+                        if (std::any_of(es.begin(), es.begin() + std::ptrdiff_t(k), same))
+                            continue;
+                        const Id tok = ckValid(es[k].validity);
+                        B.holdValue(toJSValue(es[k].holder));
+                        pairIs(ldSlot(konst(toJSValue(es[k].holder)), es[k].holder->h.shape, es[k].index, es[k].holder->h.aux, tok));
+                    }
                 }
-                make1(NOp::CkPair, 0, pair, code.consts[in.b].bits, std::uint32_t(in.opcode() == Op::JNotSetter ? kGsSetter : kGsGetter));
                 if (G.blocks[b_].succs.size() >= 2)
                     branch(kint(1), false);
                 return;
@@ -2954,7 +3043,7 @@ struct GraphLower
             }
         }
         if (exits) {
-            fnChecks_.push_back(make1(NOp::CkFn, 0, v, C->rootUid, 0, ckObj(v)));
+            fnChecks_.push_back(make1(NOp::CkFn, 0, v, C->rootUid, 0, ckCell(v)));
             return true;
         }
         const Id c = make1(NOp::IsFn, ty::Bool, v, C->rootUid);
@@ -3292,6 +3381,10 @@ struct GraphLower
         case Op::LoadCallee: def(make(NOp::LdFn, ty::Obj)); return;
         case Op::GetGlobal:
             if (!getGlobal())
+                generic();
+            return;
+        case Op::PutGlobal:
+            if (!putGlobal())
                 generic();
             return;
         case Op::Call:

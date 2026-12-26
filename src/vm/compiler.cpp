@@ -1186,11 +1186,11 @@ std::size_t lazyProgramBytes() noexcept
     return 64 * 1024;
 }
 
-/// The table for the functions of a program. `again`: programs come again, and most of its functions are known.
-std::shared_ptr<ecmascript::ProgramFunctions> programFunctions(bool again = false)
+/// The table for the functions of a program.
+std::shared_ptr<ecmascript::ProgramFunctions> programFunctions()
 {
     auto functions = std::make_shared<ecmascript::ProgramFunctions>();
-    functions->least = again ? ecmascript::FunctionTexts::kKnownBytes : ecmascript::FunctionTexts::kFunctionBytes;
+    functions->least = ecmascript::FunctionTexts::kFunctionBytes;
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     if (const char* t = std::getenv("SCRIPT_VM_LAZY"); t && *t == '1')
         functions->least = 0;
@@ -2238,7 +2238,6 @@ private:
     CodeBlock* functionHeader(const Node& n, const String& name, std::uint32_t extraFlags);
     void functionCode(const Node& n, CodeBlock* block, std::uint32_t extraFlags, const LazyInfo* resuming = nullptr);
     bool lazyEligible(const Node& n, const MentionedNames& names) const;
-    void keepText(const Node& n);
     /// `n`, or what the parser makes of its text when it stepped over it (`NodeExtra::known`).
     const Node& whole(const Node& n);
     std::vector<ecmascript::NodePtr> parsedAgain_;
@@ -6958,22 +6957,7 @@ CodeBlock* Compiler::lazyStub(const Node& n, const String& name)
     if (!typescript_)
         info->functions = functions_;
     block->lazy = info.release();
-    keepText(n);
     return block;
-}
-
-/// Keeps what is known of `n`, a function left to compile, for the next program that has its text.
-void Compiler::keepText(const Node& n)
-{
-    const ecmascript::FunctionSummary* known = n.extra().known;
-    if (!vm_.functionTexts || !known || known->names != &functions_->names || known->isArrow ||
-        !vm_.functionTexts->wanted(source_->substr(n.srcStart, n.srcEnd - n.srcStart)))
-        return;
-    auto f = std::make_unique<ecmascript::FunctionText>();
-    static_cast<ecmascript::FunctionSummary&>(*f) = *known;
-    f->source = source_;
-    f->program = functions_;
-    vm_.functionTexts->add(std::move(f));
 }
 
 const Node& Compiler::whole(const Node& n)
@@ -7751,12 +7735,15 @@ FunctionNotes::FunctionNotes(ecmascript::Parser& parser, std::string_view source
 {
     if (source.size() < lazyProgramBytes())
         return;
-    functions_ = programFunctions(texts && texts->repeats());
+    functions_ = programFunctions();
+    texts_ = texts;
     parser.useSink(this);
 }
 
 const ecmascript::FunctionSummary* FunctionNotes::functionRead(const Node& n)
 {
+    if (texts_ && texts_->repeats())
+        functions_->least = std::min(functions_->least, ecmascript::FunctionTexts::kKnownBytes);
     if (n.srcEnd < n.srcStart + functions_->least || n.evalInside || n.text == u"yield" || n.text == u"await")
         return nullptr;  // (a name that some code around it cannot have is checked where the parser reads it)
     const bool arrow = n.kind == NK::ArrowExpr;

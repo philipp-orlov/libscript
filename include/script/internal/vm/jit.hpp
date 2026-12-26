@@ -220,6 +220,7 @@ struct Tier2Code
     bool frameless = false;  ///< retired as the one frame of its block left it: none can be in it (none enters retired code)
     Tier2Code* older = nullptr;                                   ///< a version it replaced, kept while frames may be in it
     Vec<std::uint64_t> exitRecs;                                  ///< the SSA tier's ways out of it (`scriptVmSsaExit`)
+    void* graph = nullptr;                                        ///< the graph tier's ways out of it (`GraphExits`), owned
     void* osrAddress(std::uint32_t header) const noexcept
     {
         for (const auto& e : osr)

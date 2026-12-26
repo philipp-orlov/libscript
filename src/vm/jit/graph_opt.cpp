@@ -38,7 +38,9 @@ std::uint16_t readsOf(const Node& n) noexcept
 {
     switch (n.op) {
     case NOp::CkShape: case NOp::CkCls: case NOp::CkFlags: case NOp::LdOut: return mm::Shape;
-    case NOp::CkFn: case NOp::InstOf: case NOp::LdPoly: return mm::Shape | mm::Slot | mm::Glob;
+    case NOp::CkFn: case NOp::IsFn: case NOp::InstOf: case NOp::LdPoly: return mm::Shape | mm::Slot | mm::Glob;
+    case NOp::LdLenAny: return mm::Shape | mm::Len;
+    case NOp::LdElemAny: return mm::Shape | mm::Len | mm::Elem | mm::Glob;
     case NOp::CkValid: return mm::Glob;
     case NOp::CkEpoch: return mm::Epoch;
     case NOp::CkTyped: return mm::TyHdr;
@@ -1166,6 +1168,7 @@ struct Pass
                 continue;
             const std::uint32_t pre = preheader(h);
             std::map<std::uint32_t, Id> want;  // slot -> value (kNo: several)
+            std::vector<std::pair<std::uint16_t, Id>> others;  // what may be written there besides
             std::uint32_t wiped = nr;
             for (std::uint32_t b = h; b < nb; ++b) {
                 if (g.blocks[b].gone || !inLoop(b, h))
@@ -1181,9 +1184,14 @@ struct Pass
                         wiped = std::min(wiped, c.wipes);
                         for (std::uint16_t r : c.writes)
                             want[r] = kNo;
+                    } else if (writesFrame(n.op)) {
+                        g.eachState(n, [&](std::uint16_t r, Id x) { others.emplace_back(r, x); });
                     }
                 }
             }
+            for (const auto& [r, x] : others)
+                if (auto it = want.find(r); it != want.end() && it->second != x)
+                    it->second = kNo;
             std::vector<Id> made;
             for (const auto& [r, v] : want) {
                 if (v == kNo || r >= wiped || inLoop(g.nodes[v].block, h))
@@ -1221,6 +1229,11 @@ struct Pass
                     cur[r] = kNo;
                 for (std::uint16_t r : c.writes)
                     cur[r] = kNo;
+            } else if (writesFrame(n.op)) {
+                g.eachState(n, [&](std::uint16_t r, Id x) {
+                    if (cur[r] != x)
+                        cur[r] = kNo;
+                });
             }
         };
         for (bool changed = true; changed;) {
@@ -1396,6 +1409,56 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes)
     checked("frame");
     p.fuse();
     checked("fuse");
+}
+
+void prepare(Graph& g)
+{
+    std::vector<Id> is(g.nodes.size(), kNo);
+    for (GBlock& b : g.blocks) {
+        if (b.gone)
+            continue;
+        std::size_t keep = 0;
+        for (Id v : b.code) {
+            Node& n = g.nodes[v];
+            if (n.op == NOp::UntagI32) {
+                is[v] = n.in[0];
+                n.op = NOp::Dead;
+                continue;
+            }
+            if (n.op == NOp::UnboxI32) {
+                is[v] = n.in[0];
+                n.op = NOp::CkInt;
+                n.rep = Rep::None;
+            }
+            b.code[keep++] = v;
+        }
+        b.code.resize(keep);
+        std::stable_partition(b.code.begin(), b.code.end(), [&](Id v) { return g.nodes[v].op == NOp::Phi; });
+    }
+    auto real = [&](Id v) {
+        while (v != kNo && is[v] != kNo)
+            v = is[v];
+        return v;
+    };
+    for (GBlock& b : g.blocks) {
+        if (b.gone)
+            continue;
+        for (Id v : b.code) {
+            Node& n = g.nodes[v];
+            for (std::size_t k = 0; k < 4; ++k)
+                if (n.in[k] != kNo && is[n.in[k]] != kNo) {
+                    // (Named for the order alone: nothing to hold a register for.)
+                    n.in[k] = real(n.in[k]);
+                }
+            if (n.ext != kNo)
+                for (Id& x : g.lists[n.ext])
+                    x = real(x);
+        }
+    }
+    for (auto& r : g.regs)
+        r.second = real(r.second);
+    auto& c = g.blocks[0].code;
+    std::stable_partition(c.begin(), c.end(), [&](Id v) { return g.nodes[v].op == NOp::Param; });
 }
 
 }  // namespace graph

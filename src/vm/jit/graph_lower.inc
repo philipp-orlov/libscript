@@ -1,0 +1,1594 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+// The graph tier's nodes, made from the bytecode (part of baseline_x64.cpp; graph.hpp says what the steps are). What the
+// caches and the profile say of a site becomes checks and the plain operation behind them. What has no node of its own runs
+// through its baseline template (`Generic`), with the registers it reads in the frame.
+//
+// First each value gets a guess of what it can be (`guess_`): the most hopeful one that all its sources allow. A phi is held
+// as its guess says. The guess is no fact: whoever needs an int32 checks for one, and a check that fails notes what it saw.
+
+static double graphRemainder(double x, double y) noexcept { return remainderOf(x, y); }
+static double graphPower(double x, double y) noexcept { return power(x, y); }
+
+struct GraphLower
+{
+    using Id = graph::Id;
+    using NOp = graph::NOp;
+    using Rep = graph::Rep;
+    using Node = graph::Node;
+    static constexpr Id kNo = graph::kNo;
+
+    Baseline& B;
+    const CodeBlock& code;
+    const graph::Front& F;
+    const std::vector<std::uint8_t>& notes;
+    const WaitingFrame& waiting;
+    graph::Graph G;
+    /// The shapes of a read of several (`LdPoly`), by `aux`.
+    std::vector<std::vector<Baseline::ReadEntry>> polys;
+
+    std::vector<std::uint16_t> guess_;
+    std::vector<Id> nodeOf_;            // per value of the front
+    std::vector<Id> name_;              // per register: its value now
+    std::vector<std::uint8_t> baseKinds_;  // per value: the kinds of array (`elemprof`, low byte) its element sites met
+    std::vector<ssa::Bits> after_;
+    std::uint32_t b_ = 0, i_ = 0, k_ = 0;
+    std::uint32_t state_ = kNo;
+    std::uint32_t defAt_ = 0;           // the front's next value
+    bool ended_ = false;
+
+    GraphLower(Baseline& base, const graph::Front& f, const std::vector<std::uint8_t>& n, const WaitingFrame& w)
+        : B(base), code(*f.code), F(f), notes(n), waiting(w)
+    {
+        G.code = f.code;
+    }
+
+    // ---- what is noted ----
+    bool noted(std::uint32_t i, std::uint8_t bits) const { return i < notes.size() && (notes[i] & bits); }
+    std::uint8_t prof(std::uint32_t i) const { return i < code.prof.size() ? code.prof[i] & 11 : 0; }
+    static bool within(std::uint16_t t, std::uint16_t set) { return t && !(t & ~set); }
+
+    // ---- the guesses ----
+    std::uint16_t fromProf(std::uint32_t i) const
+    {
+        const std::uint8_t p = prof(i);
+        const std::uint8_t full = i < code.prof.size() ? code.prof[i] : 0;
+        if ((full & opt::kProfNoSpec) || noted(i, graph::note::NotNum))
+            return graph::ty::Any;
+        if (p == 1)
+            return noted(i, graph::note::NotInt) || (full & opt::kProfWidened) ? graph::ty::Num : graph::ty::Int;
+        if (p == 2 || p == 3)
+            return graph::ty::Num;
+        return graph::ty::Any;
+    }
+    enum Arith : std::uint8_t { kGeneric, kInt, kDouble };
+    /// How a sum, a product... of two values is made. `ta`, `tb`: what they are taken to be.
+    Arith arith(std::uint32_t i, Op op, std::uint16_t ta, std::uint16_t tb) const
+    {
+        using namespace graph;
+        const std::uint16_t easy = ty::Num | ty::Bool;
+        const bool sure = within(ta, easy) && within(tb, easy);
+        const std::uint8_t p = prof(i);
+        if (!sure) {
+            if (noted(i, note::NotNum) || (p & 8))
+                return kGeneric;
+            if ((ta && !(ta & ty::Num)) || (tb && !(tb & ty::Num)))
+                return kGeneric;
+            if (i < code.prof.size() && (code.prof[i] & opt::kProfFailed))
+                return kGeneric;
+        }
+        if (noted(i, note::NotInt | note::Overflow) || (p & 2))
+            return kDouble;
+        if ((ta & ty::Dbl && ta != ty::Any) || (tb & ty::Dbl && tb != ty::Any))
+            return kDouble;
+        if (op == Op::Div)
+            return p == 1 ? kInt : kDouble;
+        if (op == Op::Exp)
+            return kDouble;
+        return kInt;
+    }
+    std::uint16_t typeOfArith(Arith a) const { return a == kInt ? graph::ty::Int : a == kDouble ? graph::ty::Num : graph::ty::Any; }
+
+    std::uint16_t guessOf(Id v) const { return guess_[F.real(v)]; }
+
+    /// What instruction `i` makes, by what goes in. `k`: which of the registers it writes.
+    std::uint16_t predict(std::uint32_t i, std::size_t k, const std::vector<Id>& name) const
+    {
+        using namespace graph;
+        const Ins& in = code.code[i];
+        auto g = [&](unsigned r) { return name[r] == kNo ? std::uint16_t(ty::Any) : guessOf(name[r]); };
+        const Op op = in.opcode();
+        switch (op) {
+        case Op::LoadK: return typeOf(code.consts[in.kIndex()]);
+        case Op::LoadInt: return ty::Int;
+        case Op::LoadUndef: return ty::Undef;
+        case Op::LoadNull: return ty::Null;
+        case Op::LoadTrue: case Op::LoadFalse: return ty::Bool;
+        case Op::LoadHole: return ty::Hole;
+        case Op::LoadUninit: return ty::Uninit;
+        case Op::Add: {
+            const std::uint16_t a = g(in.b), b = g(in.c);
+            if (!a || !b)
+                return 0;
+            if (within(a, ty::Str) || within(b, ty::Str))
+                return ty::Str;
+            return typeOfArith(arith(i, op, a, b));
+        }
+        case Op::Sub: case Op::Mul: case Op::Div: case Op::Mod: case Op::Exp: {
+            const std::uint16_t a = g(in.b), b = g(in.c);
+            return a && b ? typeOfArith(arith(i, op, a, b)) : 0;
+        }
+        case Op::AddI: case Op::SubI: case Op::MulI: case Op::ModI: case Op::Inc: case Op::Dec: case Op::Neg: {
+            const std::uint16_t a = g(in.b);
+            if (!a)
+                return 0;
+            if (op == Op::AddI && within(a, ty::Str))
+                return ty::Str;
+            return typeOfArith(arith(i, op, a, ty::Int));
+        }
+        case Op::ToNumber: case Op::ToNumeric: {
+            const std::uint16_t a = g(in.b);
+            if (!a || within(a, ty::Num))
+                return a;
+            return typeOfArith(arith(i, op, a, ty::Int));
+        }
+        case Op::BitAnd: case Op::BitOr: case Op::BitXor: case Op::Shl: case Op::Shr: case Op::BitAndI: case Op::BitOrI: case Op::BitXorI:
+        case Op::ShlI: case Op::ShrI: case Op::BitNot:
+            return noted(i, note::NotNum) || (prof(i) & 8) ? std::uint16_t(ty::Any) : std::uint16_t(ty::Int);
+        case Op::UShr: case Op::UShrI:
+            if (noted(i, note::NotNum) || (prof(i) & 8))
+                return ty::Any;
+            return noted(i, note::Overflow) || (prof(i) & 2) ? ty::Num : ty::Int;
+        case Op::Lt: case Op::Le: case Op::Gt: case Op::Ge: case Op::Eq: case Op::Ne: case Op::StrictEq: case Op::StrictNe: case Op::In:
+        case Op::InstanceOf: case Op::Not: case Op::DelProp: case Op::DelElem: case Op::WithHas: case Op::WithStill: case Op::EnvHas:
+            return ty::Bool;
+        case Op::TypeOf: case Op::ToString: case Op::StrCat: return ty::Str;
+        case Op::NewObject: case Op::NewArray: case Op::Closure: case Op::New: case Op::LoadCallee: case Op::NewThis: case Op::NewRegExp:
+            return op == Op::New && k != 0 ? ty::Any : ty::Obj;
+        case Op::NewBox: case Op::CopyBox: case Op::FnBox: return ty::Box;
+        case Op::GetElem: {
+            const std::uint16_t ep = i < code.elemProf.size() ? code.elemProf[i] : 0;
+            if (noted(i, note::NotNum | note::Miss))
+                return ty::Any;
+            if (ep == elemprof::kIntArray)
+                return noted(i, note::NotInt) ? ty::Num : ty::Int;
+            if (ep == elemprof::kNumArray || ep == elemprof::kFloat64 || ep == (elemprof::kNumArray | elemprof::kIntArray))
+                return ty::Num;
+            if (ep == elemprof::kInt32 || ep == elemprof::kUint8)
+                return ty::Int;
+            if (ep == elemprof::kString)
+                return ty::Str;
+            ElemKind kind;
+            if (B.typedSiteKind(i, false, &kind))
+                return kind == ElemKind::Float32 || kind == ElemKind::Float64 || kind == ElemKind::Uint32 ? ty::Num
+                       : kind == ElemKind::BigInt64 || kind == ElemKind::BigUint64                       ? ty::Big
+                       : kind == ElemKind::Float16                                                       ? ty::Num
+                                                                                                         : ty::Int;
+            return fromProf(i);
+        }
+        case Op::GetProp:
+            if (in.c < code.atoms.size() && code.atoms[in.c] == B.vm_.atoms.length && B.ssaReadEntries(i).empty())
+                return noted(i, note::NotInt) ? ty::Any : ty::Int;
+            return fromProf(i);
+        case Op::GetUpval: case Op::GetBox: case Op::GetGlobal: case Op::Call: return fromProf(i);
+        default: return ty::Any;
+        }
+    }
+
+    void guess()
+    {
+        using namespace graph;
+        const std::uint32_t nregs = code.nregs;
+        guess_.assign(F.vals.size(), 0);
+        baseKinds_.assign(F.vals.size(), 0);
+        for (Id v = 0; v < F.vals.size(); ++v) {
+            const FVal& x = F.vals[v];
+            if (x.kind == FVal::Undef)
+                guess_[v] = ty::Undef;
+            if (x.kind != FVal::Entry)
+                continue;
+            const std::size_t at = code.code.size() + x.reg;
+            std::uint16_t t = ty::Any;
+            if (F.root == 0) {
+                const std::uint8_t p = x.reg && x.reg <= code.nparams && at - 1 < code.prof.size() ? code.prof[at - 1] & 11 : 0;
+                t = p == 1 ? ty::Int : p == 2 || p == 3 ? ty::Num : ty::Any;
+                if (x.reg == 0 && p == 0)
+                    t = ty::Any;
+            } else if (waiting.at == F.root && waiting.R) {
+                t = typeOf(waiting.R[x.reg]);
+                if (!(t & (ty::Num | ty::Bool | ty::Undef | ty::Null)))
+                    t = ty::Any;  // (a cell: whoever wants its kind asks)
+            }
+            if (noted(std::uint32_t(at), note::NotNum))
+                t = ty::Any;
+            else if (noted(std::uint32_t(at), note::NotInt) && t == ty::Int)
+                t = ty::Num;
+            guess_[v] = t;
+        }
+        std::vector<Id> name;
+        for (int round = 0;; ++round) {
+            bool changed = false;
+            auto join = [&](Id v, std::uint16_t t) {
+                if (t & ~guess_[v]) {
+                    guess_[v] |= t;
+                    changed = true;
+                }
+            };
+            for (const FBlock& b : F.blocks) {
+                for (Id v : b.phis)
+                    if (F.vals[v].alias == kNo)
+                        for (Id in : F.vals[v].in)
+                            join(v, guessOf(in));
+                if (b.cold)
+                    continue;
+                name = b.nameIn;
+                Id def = b.defs;
+                for (std::uint32_t i = b.start; i < b.end; i = opt::nextOf(code, i)) {
+                    const Ins& in = code.code[i];
+                    if (in.opcode() == Op::Mov) {
+                        name[in.a] = name[in.b];
+                        continue;
+                    }
+                    if (round == 0 && (in.opcode() == Op::GetElem || in.opcode() == Op::PutElem) && i < code.elemProf.size()) {
+                        const Id base = name[in.opcode() == Op::GetElem ? in.b : in.a];
+                        if (base != kNo) {
+                            const std::uint16_t ep = code.elemProf[i];
+                            baseKinds_[F.real(base)] |= ep ? (ep >= 256 ? std::uint8_t(elemprof::kOther) : std::uint8_t(ep)) : std::uint8_t(elemprof::kArray);
+                            if (ep == elemprof::kString)
+                                strBase_.push_back(F.real(base));
+                        }
+                    }
+                    const auto& wr = F.eff[i].wr;
+                    for (std::size_t k = 0; k < wr.size(); ++k)
+                        join(def + Id(k), predict(i, k, name));
+                    for (std::size_t k = 0; k < wr.size(); ++k)
+                        name[wr[k]] = def++;
+                }
+            }
+            if (!changed)
+                break;
+        }
+        // (What nothing reaches says nothing.)
+        for (std::uint16_t& t : guess_)
+            if (!t)
+                t = ty::Any;
+        (void)nregs;
+    }
+    std::vector<Id> strBase_;
+
+    // ---- nodes ----
+    Id put(Node n)
+    {
+        n.bc = i_;
+        n.block = b_;
+        if (n.rep == Rep::None)
+            n.rep = graph::kOps[std::size_t(n.op)].rep;
+        G.nodes.push_back(n);
+        const Id v = Id(G.nodes.size() - 1);
+        G.blocks[b_].code.push_back(v);
+        return v;
+    }
+    Id make(NOp op, std::uint16_t type, Id a = kNo, Id b = kNo, Id c = kNo)
+    {
+        Node n;
+        n.op = op;
+        n.type = type;
+        n.in[0] = a;
+        n.in[1] = b;
+        n.in[2] = c;
+        if (graph::kOps[std::size_t(op)].flags & graph::nf::Guard)
+            n.state = here();
+        return put(n);
+    }
+    Node& at(Id v) { return G.nodes[v]; }
+    Id konst(JSValue k)
+    {
+        const Id v = make(NOp::KTag, graph::typeOf(k));
+        at(v).imm = k.bits;
+        return v;
+    }
+    Id kint(std::int32_t k)
+    {
+        const Id v = make(NOp::KI32, graph::ty::Int);
+        at(v).imm = std::uint32_t(k);
+        return v;
+    }
+    Id kdbl(double d)
+    {
+        const Id v = make(NOp::KF64, graph::ty::Dbl);
+        std::memcpy(&at(v).imm, &d, 8);
+        return v;
+    }
+    Id make1(NOp op, std::uint16_t type, Id a, std::uint64_t imm, std::uint32_t aux = 0, Id b = kNo)
+    {
+        const Id v = make(op, type, a, b);
+        at(v).imm = imm;
+        at(v).aux = aux;
+        return v;
+    }
+    Id intImm(NOp op, Id a, std::int32_t k)
+    {
+        const Id v = make(op, graph::ty::Int, a);
+        at(v).imm = std::uint32_t(k);
+        at(v).flag |= graph::kFImm;
+        return v;
+    }
+    Id cmp(NOp op, std::uint8_t cond, Id a, Id b)
+    {
+        const Id v = make(op, graph::ty::Bool, a, b);
+        at(v).cond = cond;
+        return v;
+    }
+    Id cmpBits(std::uint8_t cond, Id a, std::uint64_t bits)
+    {
+        const Id v = make(NOp::CmpT, graph::ty::Bool, a);
+        at(v).cond = cond;
+        at(v).imm = bits;
+        at(v).flag |= graph::kFImm;
+        return v;
+    }
+    const JSValue* constant(Id v) const
+    {
+        const Node& n = G.nodes[v];
+        return n.op == NOp::KTag ? reinterpret_cast<const JSValue*>(&n.imm) : nullptr;
+    }
+
+    // ---- ways out ----
+    std::uint32_t addState(std::uint32_t bc, std::uint8_t kind, const std::vector<std::pair<std::uint16_t, Id>>& regs)
+    {
+        graph::State s;
+        s.bc = bc;
+        s.kind = kind;
+        s.first = std::uint32_t(G.regs.size());
+        s.count = std::uint32_t(regs.size());
+        G.regs.insert(G.regs.end(), regs.begin(), regs.end());
+        G.states.push_back(s);
+        return std::uint32_t(G.states.size() - 1);
+    }
+    /// The registers as they are before the instruction in hand.
+    std::uint32_t here()
+    {
+        if (state_ != kNo)
+            return state_;
+        std::vector<std::pair<std::uint16_t, Id>> regs;
+        ssa::Bits live = k_ < after_.size() ? after_[k_] : F.blocks[b_].liveOut;
+        for (std::uint16_t r : F.eff[i_].wr)
+            ssa::bitClear(live, r);
+        for (std::uint16_t r : F.eff[i_].rd)
+            ssa::bitSet(live, r);
+        for (std::uint16_t r : F.held(i_))
+            ssa::bitSet(live, r);
+        for (std::uint32_t r = 0; r < code.nregs; ++r)
+            if (ssa::bitTest(live, r) && name_[r] != kNo)
+                regs.emplace_back(std::uint16_t(r), val(name_[r]));
+        return state_ = addState(i_, 0, regs);
+    }
+    /// The registers at the start of block `s`, come from block `p`: `with` stands for the phis' own.
+    std::uint32_t edgeState(std::uint32_t s, std::uint32_t p, const std::vector<std::pair<std::uint16_t, Id>>& with)
+    {
+        std::vector<std::pair<std::uint16_t, Id>> regs;
+        for (std::uint32_t r = 0; r < code.nregs; ++r) {
+            if (!ssa::bitTest(F.blocks[s].liveIn, r) || F.blocks[p].nameOut[r] == kNo)
+                continue;
+            Id v = kNo;
+            for (const auto& w : with)
+                if (w.first == r)
+                    v = w.second;
+            regs.emplace_back(std::uint16_t(r), v != kNo ? v : val(F.blocks[p].nameOut[r]));
+        }
+        return addState(F.blocks[s].start, 1, regs);
+    }
+
+    // ---- values ----
+    Id val(Id fv)
+    {
+        const Id r = F.real(fv);
+        if (nodeOf_[r] != kNo)
+            return nodeOf_[r];
+        // (An entry value or one never written: made in the first block, for all.)
+        const std::uint32_t b = b_, i = i_;
+        b_ = 0;
+        i_ = F.root;
+        Node n;
+        if (F.vals[r].kind == graph::FVal::Undef) {
+            n.op = NOp::KTag;
+            n.type = graph::ty::Undef;
+            n.imm = kUndefined;
+        } else {
+            n.op = NOp::Param;
+            n.type = graph::ty::Any;
+            n.aux = F.vals[r].reg;
+        }
+        const Id v = put(n);
+        if (b != 0) {
+            // Before the jump out of the block.
+            auto& c = G.blocks[0].code;
+            for (std::size_t k = c.size() - 1; k > 0 && (graph::kOps[std::size_t(G.nodes[c[k - 1]].op)].flags & graph::nf::Term); --k)
+                std::swap(c[k], c[k - 1]);
+        }
+        b_ = b;
+        i_ = i;
+        return nodeOf_[r] = v;
+    }
+    Id reg(unsigned r) { return val(name_[r]); }
+    std::uint16_t guessReg(unsigned r) const { return name_[r] == kNo ? std::uint16_t(graph::ty::Any) : guessOf(name_[r]); }
+    std::uint16_t typeReg(unsigned r) { return at(reg(r)).type; }
+    /// What a register's value is taken for: what is known, else the guess.
+    std::uint16_t think(unsigned r)
+    {
+        const std::uint16_t t = typeReg(r), g = guessReg(r);
+        return (t & g) ? std::uint16_t(t & g) : t;
+    }
+
+    Id asTag(Id v)
+    {
+        const Node n = at(v);
+        if (n.rep == Rep::Tag)
+            return v;
+        if (n.op == NOp::KI32)
+            return konst(n.type == graph::ty::Bool ? JSValue::boolean(n.imm != 0) : JSValue::int32(std::int32_t(std::uint32_t(n.imm))));
+        if (n.op == NOp::KF64) {
+            double d;
+            std::memcpy(&d, &n.imm, 8);
+            return konst(JSValue::boxNumber(d));
+        }
+        if (n.rep == Rep::I32)
+            return make(n.type == graph::ty::Bool ? NOp::BoxBool : NOp::BoxI32, n.type, v);
+        const Id x = make(NOp::BoxF64, graph::ty::Num, v);
+        at(x).flag = n.flag & graph::kFDirty;
+        return x;
+    }
+    /// An int32; a truth value counts as 0 or 1 when `bools`.
+    Id asI32(Id v, bool bools = true, bool minusZero = false)
+    {
+        using namespace graph;
+        const Node n = at(v);
+        if (n.rep == Rep::I32 && (bools || n.type != ty::Bool))
+            return v;
+        if (n.rep == Rep::I32)
+            return asI32(asTag(v), false);
+        if (const JSValue* k = constant(v)) {
+            if (k->isInt32())
+                return kint(k->asInt32());
+            if (k->isBool() && bools)
+                return kint(k->bits == kTrue);
+        }
+        if (n.rep == Rep::F64) {
+            const Id x = make(NOp::F2I, ty::Int, v);
+            if (minusZero)
+                at(x).flag |= kFDirty;
+            return x;
+        }
+        if (n.type == ty::Int)
+            return make(NOp::UntagI32, ty::Int, v);
+        if (n.type == ty::Bool && bools)
+            return make(NOp::UntagBool, ty::Bool, v);
+        return make(NOp::UnboxI32, ty::Int, v);
+    }
+    Id asF64(Id v)
+    {
+        using namespace graph;
+        const Node n = at(v);
+        if (n.rep == Rep::F64)
+            return v;
+        if (n.rep == Rep::I32)
+            return n.op == NOp::KI32 ? kdbl(std::int32_t(std::uint32_t(n.imm))) : make(NOp::I2F, ty::Num, v);
+        if (const JSValue* k = constant(v))
+            if (k->isNumber())
+                return kdbl(k->asNumber());
+        if (n.type == ty::Int)
+            return make(NOp::I2F, ty::Num, make(NOp::UntagI32, ty::Int, v));
+        if (n.type == ty::Bool)
+            return make(NOp::I2F, ty::Num, make(NOp::UntagBool, ty::Bool, v));
+        return make(NOp::UnboxNum, ty::Num, v);
+    }
+    /// What the bit operations take: ToInt32 of a number.
+    Id asBits(Id v)
+    {
+        using namespace graph;
+        const Node n = at(v);
+        if (n.rep == Rep::I32)
+            return v;
+        if (n.rep == Rep::F64)
+            return make(NOp::TruncF, ty::Int, v);
+        if (n.type == ty::Int || n.type == ty::Bool || constant(v))
+            if (!constant(v) || constant(v)->isInt32())
+                return asI32(v);
+        return make(NOp::TruncTag, ty::Int, v);
+    }
+    Id asBool(Id v)
+    {
+        using namespace graph;
+        const Node n = at(v);
+        if (n.rep == Rep::I32) {
+            if (n.type == ty::Bool)
+                return v;
+            const Id c = make(NOp::CmpI, ty::Bool, v);
+            at(c).cond = NE;
+            at(c).flag |= kFImm;
+            return c;
+        }
+        if (n.rep == Rep::F64)
+            return cmp(NOp::CmpF, GT, make(NOp::AbsF, ty::Num, v), kdbl(0));
+        if (n.type == ty::Bool)
+            return make(NOp::UntagBool, ty::Bool, v);
+        return make(NOp::Truth, ty::Bool, v);
+    }
+    Id as(Id v, Rep rep, std::uint16_t type)
+    {
+        if (rep == Rep::I32) {
+            if (type != graph::ty::Bool)
+                return asI32(v, false);
+            const Node n = at(v);
+            if (n.type == graph::ty::Bool)
+                return n.rep == Rep::I32 ? v : make(NOp::UntagBool, graph::ty::Bool, v);
+            // (Taken for a truth value, and not known to be one.)
+            const Id t = asTag(v);
+            const Id c = make(NOp::CkType, 0, t);
+            at(c).aux = graph::ty::Bool;
+            return make(NOp::UntagBool, graph::ty::Bool, t, c);
+        }
+        return rep == Rep::F64 ? asF64(v) : asTag(v);
+    }
+
+    // ---- checks ----
+    Id ckType(Id o, std::uint16_t set) { return make1(NOp::CkType, 0, o, 0, set); }
+    Id ckObj(Id o) { return ckType(o, graph::ty::Obj); }
+    Id ckShape(Id o, std::uint32_t shape) { return make1(NOp::CkShape, 0, o, shape, 0, ckType(o, graph::ty::Cell)); }
+    Id ckCls(Id o, ObjClass cls) { return make1(NOp::CkCls, 0, o, 0, std::uint32_t(cls), ckObj(o)); }
+    Id ckBits(Id v, std::uint64_t bits) { return make1(NOp::CkBits, 0, v, bits); }
+    Id ckEpoch() { return make(NOp::CkEpoch, 0); }
+    Id ckValid(ValidityCell* c)
+    {
+        B.hold(c);
+        return make1(NOp::CkValid, 0, kNo, reinterpret_cast<std::uint64_t>(c));
+    }
+    Id ckNot(Id v, std::uint64_t bits, Id tok = kNo)
+    {
+        const Id c = make1(NOp::CkNotBits, 0, v, bits, 0, tok);
+        return c;
+    }
+    /// Slot `index` of an object of shape `shape` (0: not one shape), `aux` of whose slots are in it.
+    Id ldSlot(Id o, std::uint32_t shape, std::uint32_t index, std::uint32_t aux, Id tok)
+    {
+        const Id v = make(NOp::LdSlot, graph::ty::Any & ~(graph::ty::Hole | graph::ty::Uninit | graph::ty::Box), o, kNo, tok);
+        const Id out = index >= aux ? ldOut(o, tok, v) : kNo;
+        at(v).in[3] = out;
+        at(v).imm = std::uint64_t(shape) << 32 | index;
+        at(v).aux = aux;
+        return v;
+    }
+    /// Where the slots outside `o` are: a node just before `v`, the last.
+    Id ldOut(Id o, Id tok, Id v)
+    {
+        const Id p = make(NOp::LdOut, 0, o, tok);
+        auto& c = G.blocks[b_].code;
+        std::swap(c[c.size() - 1], c[c.size() - 2]);
+        (void)v;
+        return p;
+    }
+
+    // ---- an instruction ----
+    void def(Id v, std::size_t k = 0) { nodeOf_[F.real(defAt_ + Id(k))] = v; }
+
+    /// The frame as a template or a call of instruction `i_` wants it, and what it does with it.
+    std::uint32_t callFrame(std::uint32_t wipes)
+    {
+        using namespace graph;
+        CallFrame f;
+        const opt::Effects& e = F.eff[i_];
+        std::vector<std::uint8_t> want(code.nregs, 0);
+        for (std::uint16_t r : e.rd)
+            want[r] = 1;
+        for (std::uint16_t r : F.held(i_))
+            want[r] = 1;
+        ssa::Bits live = after_[k_];
+        for (std::uint16_t r : e.wr)
+            ssa::bitClear(live, r);
+        for (std::uint32_t r = 0; r < code.nregs; ++r) {
+            if (name_[r] == kNo)
+                continue;
+            if (!want[r]) {
+                if (!ssa::bitTest(live, r))
+                    continue;
+                const Node& n = at(reg(r));
+                // (Not a cell: nothing a scan looks for.)
+                if (n.rep != Rep::Tag || !(n.type & ty::Cell) || (n.op == NOp::KTag && !JSValue::raw(n.imm).isCell()))
+                    continue;
+            }
+            const Id s = make(NOp::StFrame, 0, asTag(reg(r)));
+            at(s).aux = r;
+            f.reads.push_back(std::uint16_t(r));
+        }
+        for (std::uint16_t r : e.wr)
+            f.writes.push_back(r);
+        f.wipes = wipes;
+        G.calls.push_back(std::move(f));
+        return std::uint32_t(G.calls.size() - 1);
+    }
+    void generic()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        const Op op = in.opcode();
+        const bool window = op == Op::Call || op == Op::New || op == Op::SuperCall || op == Op::CallSpread || op == Op::NewSpread || op == Op::SuperSpread;
+        const std::uint32_t c = callFrame(window ? in.b : code.nregs);
+        const Id v = make(NOp::Generic, 0);
+        at(v).aux = c;
+        results(0);
+    }
+    /// The registers the instruction wrote, from `k` on, read from the frame.
+    void results(std::size_t k)
+    {
+        const auto& wr = F.eff[i_].wr;
+        for (; k < wr.size(); ++k) {
+            const Id l = make(NOp::LdFrame, graph::ty::Any);
+            at(l).aux = wr[k];
+            def(l, k);
+        }
+    }
+
+    void arithmetic(Op op, unsigned ra, unsigned rb, bool imm, std::int32_t k)
+    {
+        using namespace graph;
+        const std::uint16_t ta = think(ra), tb = imm ? std::uint16_t(ty::Int) : think(rb);
+        const Arith how = (op == Op::Add && (within(ta, ty::Str) || within(tb, ty::Str))) ? kGeneric : arith(i_, op, ta, tb);
+        if (how == kGeneric)
+            return generic();
+        const Id va = reg(ra), vb = imm ? kint(k) : reg(rb);
+        if (how == kInt) {
+            const Id a = asI32(va), b = asI32(vb);
+            if (op == Op::Mul) {
+                def(make(NOp::MulIO, ty::Int, a, b));
+                return;
+            }
+            def(make(op == Op::Add ? NOp::AddIO : op == Op::Sub ? NOp::SubIO : op == Op::Div ? NOp::DivIO : NOp::ModIO, ty::Int, a, b));
+            return;
+        }
+        const Id a = asF64(va), b = asF64(vb);
+        switch (op) {
+        case Op::Add: def(make(NOp::AddF, ty::Num, a, b)); return;
+        case Op::Sub: def(make(NOp::SubF, ty::Num, a, b)); return;
+        case Op::Mul: def(make(NOp::MulF, ty::Num, a, b)); return;
+        case Op::Div: def(make(NOp::DivF, ty::Num, a, b)); return;
+        default: break;
+        }
+        const Id v = make(NOp::CallF2, ty::Num, a, b);
+        at(v).imm = op == Op::Mod ? reinterpret_cast<std::uint64_t>(&graphRemainder) : reinterpret_cast<std::uint64_t>(&graphPower);
+        def(v);
+    }
+
+    /// The test a comparison makes of two registers (or a register and `k`): a truth value, or kNo when the runtime has to say.
+    /// `op`: Lt, Le, Gt, Ge, Eq, Ne, StrictEq, StrictNe; for the last three the caller turns the answer round.
+    Id compare(Op op, unsigned ra, unsigned rb, bool imm, std::int32_t k)
+    {
+        using namespace graph;
+        const std::uint16_t ta = think(ra), tb = imm ? std::uint16_t(ty::Int) : think(rb);
+        const std::uint16_t fa = typeReg(ra), fb = imm ? std::uint16_t(ty::Int) : typeReg(rb);
+        auto a = [&]() { return reg(ra); };
+        auto b = [&]() { return imm ? kint(k) : reg(rb); };
+        const bool order = op == Op::Lt || op == Op::Le || op == Op::Gt || op == Op::Ge;
+        const bool failed = noted(i_, note::NotNum);
+        if (order) {
+            const std::uint16_t easy = ty::Num | ty::Bool;
+            const bool sure = within(fa, easy) && within(fb, easy);
+            if (!sure && (failed || !(ta & ty::Num) || !(tb & ty::Num)))
+                return kNo;
+            const Cc ic = op == Op::Lt ? LT : op == Op::Le ? LE : op == Op::Gt ? GT : GE;
+            const Cc fc = op == Op::Lt ? MI : op == Op::Le ? LS : op == Op::Gt ? GT : GE;
+            const bool ints = !noted(i_, note::NotInt) && (within(ta, ty::Int | ty::Bool) || ta == ty::Any) && (within(tb, ty::Int | ty::Bool) || tb == ty::Any) &&
+                              (within(ta, ty::Int | ty::Bool) || within(tb, ty::Int | ty::Bool));
+            if (ints)
+                return cmp(NOp::CmpI, ic, asI32(a()), asI32(b()));
+            return cmp(NOp::CmpF, fc, asF64(a()), asF64(b()));
+        }
+        const bool strict = op == Op::StrictEq || op == Op::StrictNe;
+        const std::uint16_t bits = ty::Undef | ty::Null | ty::Bool | ty::Obj | ty::Sym | ty::Hole | ty::Uninit | ty::Box;
+        if (!strict) {
+            // Against undefined or null: either.
+            const std::uint16_t nil = ty::Undef | ty::Null;
+            if (within(fa, nil) || within(fb, nil))
+                return make(NOp::Nullish, ty::Bool, asTag(within(fa, nil) ? b() : a()));
+        }
+        if (within(fa, ty::Int) && within(fb, ty::Int))
+            return cmp(NOp::CmpI, EQ, asI32(a()), asI32(b()));
+        if (within(fa, ty::Num) && within(fb, ty::Num))
+            return cmp(NOp::CmpF, EQ, asF64(a()), asF64(b()));
+        // One that only its own bits are equal to (for `==`, both of the same such kind).
+        if (strict && (within(fa, bits) || within(fb, bits)))
+            return cmp(NOp::CmpT, EQ, asTag(a()), asTag(b()));
+        if (!strict && ((within(fa, ty::Obj) && within(fb, ty::Obj)) || (within(fa, ty::Bool) && within(fb, ty::Bool))))
+            return cmp(NOp::CmpT, EQ, asTag(a()), asTag(b()));
+        if (!failed && within(ta, ty::Num) && within(tb, ty::Num)) {
+            if (within(ta, ty::Int) && within(tb, ty::Int) && !noted(i_, note::NotInt))
+                return cmp(NOp::CmpI, EQ, asI32(a(), false), asI32(b(), false));
+            if (at(a()).type != ty::Bool && at(b()).type != ty::Bool)
+                return cmp(NOp::CmpF, EQ, asF64(a()), asF64(b()));
+        }
+        if (strict || (within(fa, ty::Str) && within(fb, ty::Str)))
+            return cmp(NOp::StrictEq, EQ, asTag(a()), asTag(b()));
+        return kNo;
+    }
+
+    // ---- properties ----
+    /// Whether the read at `i_` has been made.
+    bool getProp()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        if (B.ssaLengthSite(i_))
+            return length();
+        std::uint64_t bits = 0;
+        const std::vector<Baseline::ReadEntry> es = B.ssaReadEntries(i_);
+        if (es.empty())
+            return stringMethod();
+        for (const Baseline::ReadEntry& e : es)
+            if (!B.liveShape(e.shape))
+                return false;
+        const Id o = asTag(reg(in.b));
+        if (!(at(o).type & ty::Cell))
+            return false;
+        if (es.size() == 1) {
+            const Baseline::ReadEntry& e = es[0];
+            const std::uint32_t aux = B.liveShape(e.shape)->aux;
+            if (e.view)
+                return false;
+            if (e.absent) {
+                if (e.validity)
+                    ckValid(e.validity);
+                ckShape(o, e.shape);
+                def(konst(JSValue::undefined()));
+                return true;
+            }
+            if (B.ssaMethodConst(i_, &bits)) {
+                ckEpoch();
+                ckShape(o, e.shape);
+                def(konst(JSValue::raw(bits)));
+                return true;
+            }
+            const Id tok = ckShape(o, e.shape);
+            if (e.watched)
+                ckEpoch();
+            if (!e.holder) {
+                def(ldSlot(o, e.shape, e.index, aux, tok));
+                return true;
+            }
+            const Id ok = ckValid(e.validity);
+            B.holdValue(toJSValue(e.holder));
+            def(ldSlot(konst(toJSValue(e.holder)), 0, e.index, e.holder->h.aux, ok));
+            return true;
+        }
+        for (const Baseline::ReadEntry& e : es)
+            if (e.view)
+                return false;
+        // One function whatever the shape.
+        const bool one = B.ssaMethodConst(i_, &bits);
+        bool watched = one;
+        for (const Baseline::ReadEntry& e : es) {
+            watched = watched || e.watched;
+            if (e.validity && !one)
+                B.hold(e.validity);
+            if (e.holder && !one)
+                B.holdValue(toJSValue(e.holder));
+        }
+        if (watched)
+            ckEpoch();
+        const Id v = make(NOp::LdPoly, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), o, ckType(o, ty::Cell));
+        at(v).aux = std::uint32_t(polys.size());
+        polys.push_back(es);
+        if (one) {
+            at(v).cond = 1;  // (the shapes only)
+            def(konst(JSValue::raw(bits)));
+            return true;
+        }
+        def(v);
+        return true;
+    }
+    /// A method of a string, a number: what the prototype itself has.
+    bool stringMethod()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        const std::int32_t index = B.ssaStringProtoIndex(i_);
+        if (index < 0)
+            return false;
+        JSObject* sp = B.ssaPrimitiveProto(i_);
+        B.holdValue(toJSValue(sp));
+        const Id o = asTag(reg(in.b));
+        const std::uint16_t want = sp == B.vm_.protos.string ? ty::Str : ty::Num;
+        if (!(at(o).type & want))
+            return false;
+        ckType(o, want);
+        const Id p = konst(toJSValue(sp));
+        const Id tok = ckShape(p, sp->h.shape);
+        const Id f = ldSlot(p, sp->h.shape, std::uint32_t(index), sp->h.aux, tok);
+        // (The function it holds: a store of another one leaves the shape.)
+        const JSValue held = *sp->slotAt(std::uint32_t(index));
+        B.holdValue(held);
+        ckBits(f, held.bits);
+        def(konst(held));
+        return true;
+    }
+    bool isStrBase(Id fv) const { return std::find(strBase_.begin(), strBase_.end(), F.real(fv)) != strBase_.end(); }
+    bool length()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        if (noted(i_, note::Shape | note::Miss))
+            return false;
+        const Id o = asTag(reg(in.b));
+        if (within(at(o).type, ty::Str) || within(think(in.b), ty::Str) || isStrBase(name_[in.b])) {
+            const Id s = ckType(o, ty::Str);
+            def(make(NOp::LdStrLen, ty::Int, o, s));
+            return true;
+        }
+        const std::uint8_t kinds = baseKinds_[F.real(name_[in.b])];
+        ObjClass cls = ObjClass::Array;
+        if (kinds == elemprof::kArray || kinds == elemprof::kIntArray || kinds == elemprof::kNumArray) {
+            cls = kinds == elemprof::kArray ? ObjClass::Array : kinds == elemprof::kIntArray ? ObjClass::IntArray : ObjClass::NumArray;
+            const Id tok = ckCls(o, cls);
+            const Id len = make(NOp::LdLen, ty::Int, o, tok);
+            // (A length past int32 leaves; a sparse array is of another class.)
+            def(make(NOp::NonNeg, ty::Int, len));
+            return true;
+        }
+        def(make(NOp::LdLenAny, ty::Int, o, ckType(o, ty::Cell)));
+        return true;
+    }
+    bool putProp()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        const bool init = in.opcode() == Op::InitProp;
+        const Id o = asTag(reg(in.a));
+        if (!(at(o).type & ty::Cell))
+            return false;
+        if (B.ssaPutFast(i_)) {
+            const InlineCache& ic = code.caches[code.code[i_ + 1].a];
+            const Shape* s = B.liveShape(ic.shape);
+            if (ic.pad || !s)
+                return false;
+            const Id tok = ckShape(o, ic.shape);
+            const Id x = asTag(reg(in.c));
+            const Id out = ic.index >= s->aux ? make(NOp::LdOut, 0, o, tok) : kNo;
+            const Id v = make(NOp::StSlot, 0, o, x, tok);
+            at(v).in[3] = out;
+            at(v).imm = std::uint64_t(ic.shape) << 32 | ic.index;
+            at(v).aux = s->aux;
+            at(v).state = here();
+            return true;
+        }
+        if (B.ssaAddFast(i_)) {
+            const InlineCache& ic = code.caches[code.code[i_ + 1].a];
+            const Shape* s = B.liveShape(ic.shape);
+            if (!s || ic.index >= s->aux || !B.liveShape(ic.next))
+                return false;
+            const Id tok = ckShape(o, ic.shape);
+            if (!init) {
+                if (ic.validity)
+                    ckValid(ic.validity);
+                make1(NOp::CkFlags, 0, o, 0, cellflags::kIsProto | cellflags::kNotExtensible, tok);
+            }
+            const Id v = make(NOp::StAdd, 0, o, asTag(reg(in.c)), tok);
+            at(v).imm = std::uint64_t(ic.shape) << 32 | ic.index;
+            at(v).aux = ic.next;
+            at(v).state = here();
+            return true;
+        }
+        return false;
+    }
+
+    // ---- elements ----
+    Id index(unsigned r) { return asI32(reg(r), false, true); }
+    /// The kinds of plain array the site has met: one class of them, or none for several.
+    static bool oneClass(std::uint16_t ep, ObjClass* cls)
+    {
+        *cls = ep == elemprof::kIntArray ? ObjClass::IntArray : ep == elemprof::kNumArray ? ObjClass::NumArray : ObjClass::Array;
+        return ep == 0 || ep == elemprof::kArray || ep == elemprof::kIntArray || ep == elemprof::kNumArray;
+    }
+    bool getElem()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        if (noted(i_, note::Shape | note::NotInt | note::NotNum | note::Other))
+            return false;
+        const std::uint16_t ep = i_ < code.elemProf.size() ? code.elemProf[i_] : 0;
+        if (B.ssaPrivateSite(i_)) {
+            const PrivateCache& pc = code.privCaches[i_];
+            const Shape* s = B.liveShape(pc.shape);
+            if (!s || noted(i_, note::Shape))
+                return false;
+            const JSValue key = JSValue::cell(reinterpret_cast<CellPtr>(const_cast<void*>(pc.key)));
+            B.holdValue(key);
+            ckBits(asTag(reg(in.c)), key.bits);
+            const Id o = asTag(reg(in.b));
+            def(ldSlot(o, pc.shape, pc.index, s->aux, ckShape(o, pc.shape)));
+            return true;
+        }
+        const Id o = asTag(reg(in.b));
+        if (ep == elemprof::kString) {
+            if (noted(i_, note::Miss))
+                return false;
+            const Id s = ckType(o, ty::Str);
+            const Id c = make(NOp::LdChar, ty::Int, o, index(in.c), s);
+            def(make(NOp::CharStr, ty::Str, c));
+            return true;
+        }
+        ElemKind kind;
+        if (B.typedSiteKind(i_, false, &kind)) {
+            if (noted(i_, note::Miss) || kind >= ElemKind::BigInt64)
+                return false;
+            const Id idx = index(in.c);
+            const Id tok = make1(NOp::CkTyped, 0, o, 0, std::uint32_t(kind), ckObj(o));
+            const Id len = make(NOp::LdTyLen, ty::Int, o, tok);
+            const Id in1 = make(NOp::CkBound, 0, idx, len);
+            const Id data = make(NOp::LdTyData, 0, o, tok);
+            Node n;
+            n.op = NOp::LdTyped;
+            n.aux = std::uint32_t(kind);
+            const bool flt = kind == ElemKind::Float32 || kind == ElemKind::Float64;
+            n.rep = flt ? Rep::F64 : Rep::I32;
+            n.type = flt ? ty::Num : ty::Int;
+            n.flag = flt ? kFDirty : 0;
+            n.in[0] = data;
+            n.in[1] = idx;
+            n.in[2] = in1;
+            const Id v = put(n);
+            def(kind == ElemKind::Uint32 ? make(NOp::U2F, ty::Num, v) : v);
+            return true;
+        }
+        const std::uint16_t plain = elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray;
+        if (ep & ~plain)
+            return false;
+        ObjClass cls;
+        if (!oneClass(ep, &cls) || noted(i_, note::Miss)) {
+            if (noted(i_, note::Miss) && noted(i_, note::Overflow))
+                return false;
+            // Of several classes, or with places nothing is at: one node looks at it all.
+            const Id v = make(NOp::LdElemAny, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), o, index(in.c), ckObj(o));
+            at(v).aux = ep ? ep & plain : std::uint32_t(elemprof::kArray);
+            def(v);
+            return true;
+        }
+        const Id idx = index(in.c);
+        const Id tok = ckCls(o, cls);
+        const Id len = make(NOp::LdLen, ty::Int, o, tok);
+        const Id in1 = make(NOp::CkBound, 0, idx, len);
+        const Id els = make(NOp::LdElems, 0, o, tok);
+        if (cls == ObjClass::NumArray) {
+            const Id v = make(NOp::LdElemF, ty::Num, els, idx, in1);
+            make(NOp::CkHoleF, 0, v);
+            def(v);
+            return true;
+        }
+        const std::uint16_t t = cls == ObjClass::IntArray ? ty::Int | ty::Hole : (ty::Any & ~(ty::Uninit | ty::Box));
+        const Id v = make(NOp::LdElem, t, els, idx, in1);
+        const Id c = ckNot(v, kHole);
+        if (cls == ObjClass::IntArray)
+            def(make(NOp::UntagI32, ty::Int, v, c));
+        else
+            def(v);
+        return true;
+    }
+    bool putElem()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        if (noted(i_, note::Shape | note::NotInt | note::NotNum | note::Other))
+            return false;
+        const std::uint16_t ep = i_ < code.elemProf.size() ? code.elemProf[i_] : 0;
+        const Id o = asTag(reg(in.a));
+        ElemKind kind;
+        if (B.typedSiteKind(i_, true, &kind)) {
+            if (noted(i_, note::Miss) || kind >= ElemKind::BigInt64 || kind == ElemKind::Uint8Clamped)
+                return false;
+            const bool flt = kind == ElemKind::Float32 || kind == ElemKind::Float64;
+            if (!within(think(in.c), ty::Num | ty::Bool) && !(think(in.c) & ty::Num))
+                return false;
+            const Id idx = index(in.b);
+            const Id x = flt ? asF64(reg(in.c)) : asBits(reg(in.c));
+            const Id tok = make1(NOp::CkTyped, 0, o, 0, std::uint32_t(kind), ckObj(o));
+            const Id len = make(NOp::LdTyLen, ty::Int, o, tok);
+            make(NOp::CkBound, 0, idx, len);
+            const Id data = make(NOp::LdTyData, 0, o, tok);
+            const Id v = make(NOp::StTyped, 0, data, idx, x);
+            at(v).aux = std::uint32_t(kind);
+            return true;
+        }
+        const std::uint16_t plain = elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray;
+        ObjClass cls;
+        if ((ep & ~plain) || !oneClass(ep, &cls))
+            return false;
+        const std::uint16_t tx = think(in.c);
+        if (cls != ObjClass::Array && !noted(i_, note::Miss)) {
+            // A number over a number: no more than the store.
+            const bool dbl = cls == ObjClass::NumArray;
+            if (within(tx, dbl ? ty::Num : ty::Int)) {
+                const Id idx = index(in.b);
+                const Id x = dbl ? asF64(reg(in.c)) : asI32(reg(in.c), false);
+                const Id tok = ckCls(o, cls);
+                const Id in1 = make(NOp::CkBound, 0, idx, make(NOp::LdLen, ty::Int, o, tok));
+                const Id els = make(NOp::LdElems, 0, o, tok);
+                const Id old = make(dbl ? NOp::LdElemF : NOp::LdElem, dbl ? ty::Num : ty::Int | ty::Hole, els, idx, in1);
+                if (dbl)
+                    make(NOp::CkHoleF, 0, old);
+                else
+                    ckNot(old, kHole);
+                if (dbl)
+                    make(NOp::CkHoleF, 0, x);  // (a hole's bits are those of a NaN)
+                make(dbl ? NOp::StElemF : NOp::StElemI, 0, els, idx, x);
+                return true;
+            }
+        }
+        if (noted(i_, note::Miss) && noted(i_, note::Overflow))
+            return false;
+        const Id idx = index(in.b);
+        const Id x = asTag(reg(in.c));
+        const Id tok = ckCls(o, cls);
+        const Id v = make(NOp::PutElem, 0, o, idx, x);
+        at(v).in[3] = tok;
+        at(v).aux = cls != ObjClass::Array;  // (its class may change)
+        at(v).cond = std::uint8_t(cls);
+        at(v).state = here();
+        return true;
+    }
+
+    // ---- variables of closures ----
+    bool getBox()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        std::uint64_t bits = 0;
+        if (B.ssaUpvalConst(i_, &bits)) {
+            ckEpoch();
+            def(konst(JSValue::raw(bits)));
+            return true;
+        }
+        const Id box = in.opcode() == Op::GetUpval ? make1(NOp::LdUpBox, ty::Box, kNo, in.b) : asTag(reg(in.b));
+        def(make(NOp::LdBox, ty::Any & ~ty::Box, box));
+        return true;
+    }
+    bool putBox()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        const Id box = in.opcode() == Op::PutUpval ? make1(NOp::LdUpBox, ty::Box, kNo, in.a) : asTag(reg(in.a));
+        const Id v = make(NOp::StBox, 0, box, asTag(reg(in.b)));
+        at(v).state = here();
+        return true;
+    }
+    bool getGlobal()
+    {
+        using namespace graph;
+        std::uint64_t bits = 0;
+        if (B.ssaGlobalConst(i_, &bits)) {
+            ckEpoch();
+            def(konst(JSValue::raw(bits)));
+            return true;
+        }
+        if (!B.ssaGlobalFast(i_))
+            return false;
+        JSObject* g = B.vm_.global;
+        std::uint8_t attrs = 0;
+        JSValue* slot = g->findOwn(B.vm_, code.atoms[code.code[i_].b], &attrs);
+        if (!slot || (attrs & attr::kAccessor))
+            return false;
+        JSValue* inl = g->inl();
+        const std::uint32_t index = slot >= inl && slot < inl + g->h.aux ? std::uint32_t(slot - inl) : std::uint32_t(slot - g->slots) + g->h.aux;
+        const Id tok = ckEpoch();
+        def(ldSlot(konst(toJSValue(g)), 0, index, g->h.aux, tok));
+        return true;
+    }
+
+    // ---- calls ----
+    bool mathCall()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        JSFunction* f = noted(i_, note::Shape | note::NotNum) ? nullptr : B.ssaMathCallee(i_, ssa::kNone);
+        if (!f)
+            return false;
+        const MathOp m = mathOp(f->rare()->native, f->rare()->nativeData);
+        if (m == MathOp::None)
+            return false;
+        for (unsigned k = 0; k < in.c; ++k)
+            if (!(think(in.b + 2u + k) & (ty::Num | ty::Bool)))
+                return false;
+        B.holdValue(toJSValue(f));
+        ckBits(asTag(reg(in.b)), toJSValue(f).bits);
+        const unsigned r = in.b + 2u;
+        if (m == MathOp::Imul) {
+            def(make(NOp::MulI, ty::Int, asBits(reg(r)), asBits(reg(r + 1))));
+            return true;
+        }
+        if (m == MathOp::Clz32) {
+            def(make(NOp::ClzI, ty::Int, asBits(reg(r))));
+            return true;
+        }
+        bool ints = !noted(i_, note::NotInt | note::Overflow);
+        for (unsigned k = 0; k < in.c; ++k)
+            ints = ints && within(think(r + k), ty::Int);
+        if (m == MathOp::Min || m == MathOp::Max) {
+            const bool less = m == MathOp::Min;
+            Id v = ints ? asI32(reg(r)) : asF64(reg(r));
+            for (unsigned k = 1; k < in.c; ++k)
+                v = ints ? make(less ? NOp::MinI : NOp::MaxI, ty::Int, v, asI32(reg(r + k))) : make(less ? NOp::MinF : NOp::MaxF, ty::Num, v, asF64(reg(r + k)));
+            def(v);
+            return true;
+        }
+        if (ints && (m == MathOp::Floor || m == MathOp::Ceil || m == MathOp::Trunc || m == MathOp::Round)) {
+            def(asI32(reg(r)));
+            return true;
+        }
+        if (ints && m == MathOp::Abs) {
+            def(make(NOp::AbsIO, ty::Int, asI32(reg(r))));
+            return true;
+        }
+        const Id x = asF64(reg(r));
+        NOp op = NOp::Dead;
+        switch (m) {
+        case MathOp::Floor: op = NOp::FloorF; break;
+        case MathOp::Ceil: op = NOp::CeilF; break;
+        case MathOp::Trunc: op = NOp::TruncFF; break;
+        case MathOp::Round: op = NOp::RoundF; break;
+        case MathOp::Sqrt: op = NOp::SqrtF; break;
+        case MathOp::Abs: op = NOp::AbsF; break;
+        case MathOp::Fround: op = NOp::FroundF; break;
+        default: break;
+        }
+        Id v;
+        if (op == NOp::Dead) {
+            v = make(NOp::CallF1, ty::Num, x);
+            at(v).imm = reinterpret_cast<std::uint64_t>(f->rare()->nativeData);
+            at(v).flag |= kFDirty;
+        } else {
+            v = make(op, ty::Num, x);
+        }
+        // What it has made so far is an int32 each time: one from here on.
+        if (prof(i_) == 1 && !noted(i_, note::NotInt | note::Overflow) && (op == NOp::FloorF || op == NOp::CeilF || op == NOp::TruncFF || op == NOp::RoundF))
+            v = make(NOp::F2I, ty::Int, v);
+        def(v);
+        return true;
+    }
+    bool call()
+    {
+        using namespace graph;
+        if (mathCall())
+            return true;
+        const Ins& in = code.code[i_];
+        CodeBlock* C = B.ssaDirectCallee(i_);
+        if (!C)
+            return false;
+        const std::uint32_t c = callFrame(in.b);
+        // `this` and two arguments go in registers too.
+        const Id f = asTag(reg(in.b));
+        const Id t = asTag(reg(in.b + 1u));
+        const Id x = in.c >= 1 ? asTag(reg(in.b + 2u)) : konst(JSValue::undefined());
+        const Id y = in.c >= 2 ? asTag(reg(in.b + 3u)) : konst(JSValue::undefined());
+        const Id v = make(NOp::CallJs, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), f, t, x);
+        at(v).in[3] = y;
+        at(v).aux = c;
+        at(v).imm = C->uid;
+        at(v).state = here();
+        need = std::max(need, in.b + 1u + C->nregs + 1u);
+        def(v);
+        return true;
+    }
+    std::uint32_t need = 0;  ///< registers from the frame's first to past the largest frame a direct call pushes
+    bool newThis()
+    {
+        using namespace graph;
+        Baseline::SsaNew p;
+        const Ins& in = code.code[i_];
+        if (noted(i_, note::Shape) || !B.ssaNewPlan(i_, &p))
+            return false;
+        const JSValue fn = p.fn;
+        B.holdValue(fn);
+        B.holdValue(p.proto);
+        ckBits(asTag(reg(in.b)), fn.bits);
+        const Id f = konst(fn);
+        const Id tok = ckShape(f, p.fnShape);
+        ckBits(ldSlot(f, p.fnShape, 2, asObject(fn)->h.aux, tok), p.proto.bits);
+        newObject(p.shape, p.aux);
+        return true;
+    }
+    void newObject(std::uint32_t shape, std::uint32_t aux)
+    {
+        const Id v = make(NOp::NewObj, graph::ty::Obj);
+        at(v).imm = shape;
+        at(v).aux = aux;
+        at(v).state = here();
+        def(v);
+    }
+
+    // ---- the ends of blocks ----
+    void branch(Id c, bool jumpWhen)
+    {
+        graph::GBlock& b = G.blocks[b_];
+        if (b.succs.size() < 2) {
+            // The way the jump would go is not in this code.
+            const Id k = make(NOp::CkI, 0, c);
+            at(k).cond = jumpWhen ? graph::EQ : graph::NE;
+            at(k).flag |= graph::kFImm;
+            return;
+        }
+        // succs[0] of the front is the way on, succs[1] the jump's.
+        make(NOp::Br, 0, c);
+        if (jumpWhen)
+            std::swap(b.succs[0], b.succs[1]);
+        ended_ = true;
+    }
+    /// Out, always: the way on of the block is one nothing takes.
+    void never()
+    {
+        const Id k = make(NOp::CkI, 0, kint(0));
+        at(k).cond = graph::NE;
+        at(k).flag |= graph::kFImm;
+    }
+    void branchGeneric()
+    {
+        using namespace graph;
+        GBlock& b = G.blocks[b_];
+        if (b.succs.size() < 2)
+            return never();
+        const std::uint32_t c = callFrame(code.nregs);
+        const Id v = make(NOp::BrGen, 0);
+        at(v).aux = c;
+        std::swap(b.succs[0], b.succs[1]);  // (taken when the jump is)
+        ended_ = true;
+    }
+    void compareJump(Op op, unsigned ra, unsigned rb, bool imm, std::int32_t k, bool jumpWhen)
+    {
+        const Id c = compare(op, ra, rb, imm, k);
+        if (c == kNo)
+            branchGeneric();
+        else
+            branch(c, jumpWhen);
+    }
+    bool codeTest()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        const JSValue want = code.consts[in.b];
+        const Id v = asTag(reg(in.a));
+        const bool exits = G.blocks[b_].succs.size() < 2;
+        if (!want.isInt32()) {
+            if (exits) {
+                ckBits(v, want.bits);
+            } else {
+                branch(cmpBits(EQ, v, want.bits), false);
+            }
+            return true;
+        }
+        CodeBlock* C = B.vm_.codeByUid(std::uint64_t(want.asInt32()));
+        if (!C) {
+            if (exits)
+                return never(), true;
+            return branch(kint(0), false), true;
+        }
+        if (const JSValue* k = constant(v); k && isFunction(*k)) {
+            const CodeBlock* now = static_cast<JSFunction*>(asObject(*k))->code;
+            const bool same = now && (now == C || now->mergedFrom == C);
+            // (The code a function runs is only ever changed for a copy of itself.)
+            if (same) {
+                if (!exits)
+                    branch(kint(1), false);
+                return true;
+            }
+        }
+        JSFunction* one = nullptr;
+        if (C->made == 1 && C->only && C->only->code == C) {
+            one = C->only;
+        } else if (CodeBlock* d = B.vm_.codeByUid(C->mergedInto); d && d->mergedFrom == C && d->made == 1 && d->only && d->only->code == d) {
+            one = d->only;
+        }
+        if (one && !noted(i_, note::Shape)) {
+            B.holdValue(toJSValue(one));
+            if (exits) {
+                ckBits(v, toJSValue(one).bits);
+                return true;
+            }
+        }
+        if (exits) {
+            make1(NOp::CkFn, 0, v, reinterpret_cast<std::uint64_t>(C), 0, ckObj(v));
+            return true;
+        }
+        const Id c = make1(NOp::IsFn, ty::Bool, v, reinterpret_cast<std::uint64_t>(C));
+        at(c).aux = 1;
+        branch(c, false);
+        return true;
+    }
+
+    void instruction()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        const Op op = in.opcode();
+        auto imm16 = [&]() { return std::int32_t(std::int16_t(in.c)); };
+        switch (op) {
+        case Op::Nop: return;
+        case Op::LoadK: def(konst(code.consts[in.kIndex()])); return;
+        case Op::LoadInt: def(konst(JSValue::int32(in.imm()))); return;
+        case Op::LoadUndef: def(konst(JSValue::undefined())); return;
+        case Op::LoadNull: def(konst(JSValue::null())); return;
+        case Op::LoadTrue: def(konst(JSValue::boolean(true))); return;
+        case Op::LoadFalse: def(konst(JSValue::boolean(false))); return;
+        case Op::LoadHole: def(konst(JSValue::raw(kHole))); return;
+        case Op::LoadUninit: def(konst(JSValue::raw(kUninit))); return;
+        case Op::CheckInit: {
+            const Id v = asTag(reg(in.a));
+            if (at(v).type & ty::Uninit)
+                ckNot(v, kUninit);
+            return;
+        }
+        case Op::Add: case Op::Sub: case Op::Mul: case Op::Div: case Op::Mod: arithmetic(op, in.b, in.c, false, 0); return;
+        case Op::Exp: arithmetic(op, in.b, in.c, false, 0); return;
+        case Op::AddI: arithmetic(Op::Add, in.b, 0, true, imm16()); return;
+        case Op::SubI: arithmetic(Op::Sub, in.b, 0, true, imm16()); return;
+        case Op::MulI: arithmetic(Op::Mul, in.b, 0, true, imm16()); return;
+        case Op::ModI: arithmetic(Op::Mod, in.b, 0, true, imm16()); return;
+        case Op::Inc: arithmetic(Op::Add, in.b, 0, true, 1); return;
+        case Op::Dec: arithmetic(Op::Sub, in.b, 0, true, 1); return;
+        case Op::Neg: {
+            const Arith how = arith(i_, op, think(in.b), ty::Int);
+            if (how == kGeneric)
+                return generic();
+            if (how == kInt) {
+                const Id a = asI32(reg(in.b));
+                const Id z = make(NOp::CkI, 0, a);  // (zero makes a double)
+                at(z).cond = NE;
+                at(z).flag |= kFImm;
+                def(make(NOp::SubIO, ty::Int, kint(0), a));
+                return;
+            }
+            def(make(NOp::NegF, ty::Num, asF64(reg(in.b))));
+            return;
+        }
+        case Op::ToNumber: case Op::ToNumeric: {
+            if (within(typeReg(in.b), ty::Num))
+                return def(reg(in.b));
+            const Arith how = arith(i_, op, think(in.b), ty::Int);
+            if (how == kGeneric || typeReg(in.b) == ty::Bool)
+                return generic();
+            def(how == kInt ? asI32(reg(in.b), false) : asF64(reg(in.b)));
+            return;
+        }
+        case Op::BitAnd: case Op::BitOr: case Op::BitXor: case Op::Shl: case Op::Shr: case Op::UShr:
+        case Op::BitAndI: case Op::BitOrI: case Op::BitXorI: case Op::ShlI: case Op::ShrI: case Op::UShrI: case Op::BitNot: {
+            const bool imm = op != Op::BitAnd && op != Op::BitOr && op != Op::BitXor && op != Op::Shl && op != Op::Shr && op != Op::UShr;
+            const std::uint16_t ta = think(in.b), tb = imm ? std::uint16_t(ty::Int) : think(in.c);
+            if (noted(i_, note::NotNum) || (prof(i_) & 8) || !(ta & (ty::Num | ty::Bool)) || !(tb & (ty::Num | ty::Bool)))
+                return generic();
+            const Id a = asBits(reg(in.b));
+            const Id b = op == Op::BitNot ? kint(-1) : imm ? kint(imm16()) : asBits(reg(in.c));
+            NOp what = NOp::XorI;
+            switch (op) {
+            case Op::BitAnd: case Op::BitAndI: what = NOp::AndI; break;
+            case Op::BitOr: case Op::BitOrI: what = NOp::OrI; break;
+            case Op::Shl: case Op::ShlI: what = NOp::ShlI; break;
+            case Op::Shr: case Op::ShrI: what = NOp::ShrI; break;
+            case Op::UShr: case Op::UShrI: what = NOp::UShrI; break;
+            default: break;
+            }
+            const Id v = make(what, ty::Int, a, b);
+            if (what != NOp::UShrI)
+                return def(v);
+            const bool wide = noted(i_, note::Overflow) || (prof(i_) & 2);
+            def(wide ? make(NOp::U2F, ty::Num, v) : make(NOp::NonNeg, ty::Int, v));
+            return;
+        }
+        case Op::Lt: case Op::Le: case Op::Gt: case Op::Ge: case Op::Eq: case Op::StrictEq: {
+            const Id c = compare(op, in.b, in.c, false, 0);
+            return c == kNo ? generic() : def(c);
+        }
+        case Op::Ne: case Op::StrictNe: {
+            const Id c = compare(op, in.b, in.c, false, 0);
+            return c == kNo ? generic() : def(make(NOp::NotB, ty::Bool, c));
+        }
+        case Op::Not: def(make(NOp::NotB, ty::Bool, asBool(reg(in.b)))); return;
+        case Op::GetProp:
+            if (!getProp())
+                generic();
+            return;
+        case Op::PutProp: case Op::InitProp:
+            if (!putProp())
+                generic();
+            return;
+        case Op::GetElem:
+            if (!getElem())
+                generic();
+            return;
+        case Op::PutElem:
+            if (!putElem())
+                generic();
+            return;
+        case Op::GetUpval: case Op::GetBox: getBox(); return;
+        case Op::PutUpval: case Op::PutBox: putBox(); return;
+        case Op::FnBox: {
+            const Id f = asTag(reg(in.b));
+            def(make1(NOp::LdFnBox, ty::Box, f, in.c));
+            return;
+        }
+        case Op::LoadCallee: def(make(NOp::LdFn, ty::Obj)); return;
+        case Op::GetGlobal:
+            if (!getGlobal())
+                generic();
+            return;
+        case Op::Call:
+            if (!call())
+                generic();
+            return;
+        case Op::NewThis:
+            if (!newThis())
+                generic();
+            return;
+        // ---- jumps ----
+        case Op::Jmp: return;  // (the block's one way on)
+        case Op::JTrue: case Op::JFalse: branch(asBool(reg(in.a)), op == Op::JTrue); return;
+        case Op::JNullish: case Op::JNotNullish: branch(make(NOp::Nullish, ty::Bool, asTag(reg(in.a))), op == Op::JNullish); return;
+        case Op::JUndefined: case Op::JNotUndefined: branch(cmpBits(EQ, asTag(reg(in.a)), kUndefined), op == Op::JUndefined); return;
+        case Op::JHole: branch(cmpBits(EQ, asTag(reg(in.a)), kHole), true); return;
+        case Op::JNotCallee: branch(cmp(NOp::CmpT, EQ, asTag(reg(in.a)), make(NOp::LdFn, ty::Obj)), false); return;
+        case Op::JNotCode: codeTest(); return;
+        case Op::JLt: compareJump(Op::Lt, in.a, in.b, false, 0, true); return;
+        case Op::JLe: compareJump(Op::Le, in.a, in.b, false, 0, true); return;
+        case Op::JGt: compareJump(Op::Gt, in.a, in.b, false, 0, true); return;
+        case Op::JGe: compareJump(Op::Ge, in.a, in.b, false, 0, true); return;
+        case Op::JNotLt: compareJump(Op::Lt, in.a, in.b, false, 0, false); return;
+        case Op::JNotLe: compareJump(Op::Le, in.a, in.b, false, 0, false); return;
+        case Op::JNotGt: compareJump(Op::Gt, in.a, in.b, false, 0, false); return;
+        case Op::JNotGe: compareJump(Op::Ge, in.a, in.b, false, 0, false); return;
+        case Op::JStrictEq: compareJump(Op::StrictEq, in.a, in.b, false, 0, true); return;
+        case Op::JStrictNe: compareJump(Op::StrictEq, in.a, in.b, false, 0, false); return;
+        case Op::JEq: compareJump(Op::Eq, in.a, in.b, false, 0, true); return;
+        case Op::JNe: compareJump(Op::Eq, in.a, in.b, false, 0, false); return;
+        case Op::JLtI: compareJump(Op::Lt, in.a, 0, true, in.imm(), true); return;
+        case Op::JLeI: compareJump(Op::Le, in.a, 0, true, in.imm(), true); return;
+        case Op::JGtI: compareJump(Op::Gt, in.a, 0, true, in.imm(), true); return;
+        case Op::JGeI: compareJump(Op::Ge, in.a, 0, true, in.imm(), true); return;
+        case Op::JNotLtI: compareJump(Op::Lt, in.a, 0, true, in.imm(), false); return;
+        case Op::JNotLeI: compareJump(Op::Le, in.a, 0, true, in.imm(), false); return;
+        case Op::JNotGtI: compareJump(Op::Gt, in.a, 0, true, in.imm(), false); return;
+        case Op::JNotGeI: compareJump(Op::Ge, in.a, 0, true, in.imm(), false); return;
+        case Op::JStrictEqI: compareJump(Op::StrictEq, in.a, 0, true, in.imm(), true); return;
+        case Op::JStrictNeI: compareJump(Op::StrictEq, in.a, 0, true, in.imm(), false); return;
+        case Op::Ret: {
+            const bool ctor = ssa::constructs(code);
+            make(NOp::Ret, 0, asTag(reg(in.a)), ctor && in.a != 0 ? asTag(reg(0)) : kNo);
+            ended_ = true;
+            return;
+        }
+        case Op::Throw: case Op::ThrowError: {
+            const std::uint32_t c = callFrame(code.nregs);
+            const Id v = make(NOp::Generic, 0);
+            at(v).aux = c;
+            make(NOp::Stop, 0);
+            ended_ = true;
+            return;
+        }
+        default:
+            if (opt::jumpTarget(code, i_) >= 0)
+                return branchGeneric();
+            generic();
+        }
+    }
+
+    /// The whole of it: null, or why not.
+    const char* run()
+    {
+        using namespace graph;
+        guess();
+        const std::uint32_t nb = std::uint32_t(F.blocks.size());
+        G.blocks.resize(nb);
+        nodeOf_.assign(F.vals.size(), kNo);
+        for (std::uint32_t b = 0; b < nb; ++b) {
+            const FBlock& f = F.blocks[b];
+            GBlock& g = G.blocks[b];
+            g.preds = f.preds;
+            g.succs = f.succs;
+            g.idom = f.idom;
+            g.loop = f.loop;
+            g.depth = f.depth;
+            g.header = f.header;
+            g.bc = f.start;
+        }
+        std::vector<Id> phiNode(F.vals.size(), kNo);
+        for (std::uint32_t b = 0; b < nb; ++b) {
+            const FBlock& f = F.blocks[b];
+            b_ = b;
+            i_ = f.start;
+            k_ = 0;
+            state_ = kNo;
+            ended_ = false;
+            name_ = f.nameIn;
+            for (Id v : f.phis) {
+                if (F.vals[v].alias != kNo)
+                    continue;
+                Node n;
+                n.op = NOp::Phi;
+                const std::uint16_t t = guess_[v];
+                n.rep = t == ty::Int || t == ty::Bool ? Rep::I32 : within(t, ty::Num) ? Rep::F64 : Rep::Tag;
+                n.type = n.rep == Rep::Tag ? std::uint16_t(ty::Any) : t;
+                n.ext = std::uint32_t(G.lists.size());
+                n.aux = F.vals[v].reg;
+                G.lists.emplace_back(f.preds.size(), kNo);
+                nodeOf_[v] = phiNode[v] = put(n);
+            }
+            if (f.cold) {
+                // What has not run as far as the site's own caches say: out, and next time it is taken in.
+                Node n;
+                n.op = NOp::Leave;
+                n.aux = note::Ran;
+                std::vector<std::pair<std::uint16_t, Id>> regs;
+                for (std::uint32_t r = 0; r < code.nregs; ++r)
+                    if (ssa::bitTest(f.liveIn, r) && f.nameIn[r] != kNo)
+                        regs.emplace_back(std::uint16_t(r), val(f.nameIn[r]));
+                n.state = addState(f.start, 1, regs);
+                put(n);
+                G.blocks[b].succs.clear();
+                continue;
+            }
+            after_ = F.liveAfter(b);
+            defAt_ = f.defs;
+            for (std::uint32_t i = f.start; i < f.end && !ended_; i = opt::nextOf(code, i), ++k_) {
+                i_ = i;
+                state_ = kNo;
+                const Ins& in = code.code[i];
+                if (in.opcode() == Op::Mov) {
+                    name_[in.a] = name_[in.b];
+                    continue;
+                }
+                instruction();
+                for (std::uint16_t r : F.eff[i].wr)
+                    name_[r] = defAt_++;
+            }
+            if (ended_)
+                continue;
+            if (G.blocks[b].succs.size() != 1)
+                return "an end that is no jump";
+            // The way on: the phis' values as the phis are held, then the jump.
+            const std::uint32_t s = f.succs[0];
+            const FBlock& to = F.blocks[s];
+            i_ = to.start;
+            state_ = edgeState(s, b, {});
+            const std::size_t way = std::size_t(std::find(to.preds.begin(), to.preds.end(), b) - to.preds.begin());
+            std::vector<std::pair<std::uint16_t, Id>> fixed;
+            for (Id v : to.phis) {
+                if (F.vals[v].alias != kNo)
+                    continue;
+                const Id in = F.real(F.vals[v].in[way]);
+                const FVal& from = F.vals[in];
+                const std::uint32_t teach = from.kind == FVal::Def ? from.at : from.kind == FVal::Entry ? std::uint32_t(code.code.size() + from.reg) : to.start;
+                const std::uint16_t t = guess_[v];
+                const Rep rep = t == ty::Int || t == ty::Bool ? Rep::I32 : within(t, ty::Num) ? Rep::F64 : Rep::Tag;
+                i_ = teach;
+                const std::uint32_t kept = state_;
+                const Id x = as(val(in), rep, t);
+                state_ = kept;
+                i_ = to.start;
+                inputs_.push_back({v, way, x});
+                if (rep != Rep::Tag)
+                    fixed.emplace_back(F.vals[v].reg, x);
+            }
+            const Id j = make(NOp::Jump, 0);
+            if (to.header) {
+                const std::uint32_t st = edgeState(s, b, fixed);
+                if (s <= b)
+                    at(j).state = st;  // round again: where a look at the host's flag would leave
+                else
+                    G.blocks[b].state = st;
+            }
+        }
+        for (const Input& x : inputs_)
+            G.lists[G.nodes[phiNode[x.phi]].ext][x.way] = x.value;
+        for (Node& n : G.nodes)
+            if (n.op == NOp::Phi)
+                for (Id& x : G.lists[n.ext])
+                    if (x == kNo)
+                        return "a phi has no value";
+        return G.why;
+    }
+    struct Input { Id phi; std::size_t way; Id value; };
+    std::vector<Input> inputs_;
+};

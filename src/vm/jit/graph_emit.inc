@@ -1,0 +1,2667 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+// The graph tier's machine code (part of baseline_x64.cpp; arm64 only). Registers are named by arm64's numbers here. An int32
+// in a register says nothing of the register's high half; whoever boxes or widens it takes the low half.
+//
+// x14-x17 and v31 are free within a node. x25 and x26 keep their value over calls. The rest of what the allocator hands
+// out is x0-x13, x18 and v0-v30.
+
+/// Where a register's value is when the code is left (`GraphExit`).
+struct GraphSlot
+{
+    std::uint16_t reg;
+    std::uint8_t rep;     ///< `graph::Rep`; None: a constant
+    std::uint8_t truth;   ///< an int32 that is a truth value
+    std::int32_t loc;     ///< a register (32 more for a double one), or -1 - offset from the stack pointer, or kGraphFrame - register
+    std::uint64_t bits;
+};
+constexpr std::int32_t kGraphFrame = -10000000;
+struct GraphExit
+{
+    std::uint32_t bc = 0;      ///< where the baseline code goes on
+    std::uint8_t kind = 0;     ///< 0: runs `bc` again; 1: goes on there; 2: what the code took for constant has moved
+    std::uint8_t note = 0;
+    std::uint8_t undo = 0;     ///< `undoReg` has `undoBy` added already
+    std::uint8_t undoReg = 0;
+    std::int32_t undoBy = 0;
+    std::uint32_t teach = 0;   ///< whose note
+    std::uint32_t probe = ~0u; ///< the slot whose value says which note (an int32 was wanted)
+    std::uint32_t first = 0, count = 0;
+    std::uint32_t taken = 0;
+    bool learned = false;      ///< it has taught something
+};
+struct GraphExits
+{
+    CodeBlock* code = nullptr;
+    std::vector<GraphExit> exits;
+    std::vector<GraphSlot> slots;
+    std::uint32_t total = 0;
+};
+
+/// Bytes the exit routine saves below the stack pointer: x0-x30 and v0-v30 by number.
+constexpr std::int32_t kGraphSave = 8 * 64;
+
+extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table, std::uint32_t at, std::uint64_t* saved)
+{
+    GraphExit& x = table->exits[at];
+    Frame* fr = vm->frameTop - 1;
+    CodeBlock* const code = table->code;
+    const char* const sp = reinterpret_cast<const char*>(saved) + kGraphSave;
+    if (x.undo)
+        saved[x.undoReg] = std::uint32_t(std::uint32_t(saved[x.undoReg]) - std::uint32_t(x.undoBy));
+    auto valueOf = [&](const GraphSlot& s) noexcept {
+        if (graph::Rep(s.rep) == graph::Rep::None)
+            return JSValue::raw(s.bits);
+        std::uint64_t bits;
+        if (s.loc >= 0)
+            bits = saved[s.loc];
+        else if (s.loc <= kGraphFrame)
+            return fr->R[kGraphFrame - s.loc];
+        else
+            std::memcpy(&bits, sp + (-1 - s.loc), 8);
+        if (graph::Rep(s.rep) == graph::Rep::I32)
+            return s.truth ? JSValue::boolean((bits & 1) != 0) : JSValue::int32(std::int32_t(std::uint32_t(bits)));
+        if (graph::Rep(s.rep) == graph::Rep::F64) {
+            double d;
+            std::memcpy(&d, &bits, 8);
+            return JSValue::raw((d != d ? kCanonicalNaN : bits) + kDoubleOffset);
+        }
+        return JSValue::raw(bits);
+    };
+    std::uint8_t note = x.note;
+    if (x.probe != ~0u) {
+        const JSValue v = valueOf(table->slots[x.probe]);
+        note = v.isNumber() ? graph::note::NotInt : graph::note::NotNum;
+    }
+    // (Those that are in another register's place first.)
+    for (int round = 0; round < 2; ++round)
+        for (std::uint32_t k = x.first; k < x.first + x.count; ++k)
+            if ((table->slots[k].loc <= kGraphFrame) == (round == 0))
+                fr->R[table->slots[k].reg] = valueOf(table->slots[k]);
+    fr->pc = code->code.data() + x.bc;
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+    static const bool trace = std::getenv("GRAPH_EXITS") != nullptr;
+    if (trace)
+        std::fprintf(stderr, "graph exit %s:%u #%u @%u %s kind %d note %d teach @%u %s\n",
+                     code->name ? toUtf8(static_cast<StringCell*>(code->name)->text()).c_str() : "anon",
+                     code->lines.empty() ? 0u : unsigned(positionLine(code->lines[0])), at, x.bc, opName(code->code[x.bc].opcode()), int(x.kind),
+                     int(note), x.teach, x.teach < code->code.size() ? opName(code->code[x.teach].opcode()) : "entry");
+#endif
+    try {
+        bool fresh = false;  // it taught something
+        if (note) {
+            if (code->graphNotes.empty())
+                code->graphNotes.assign(code->code.size() + code->nregs, 0);
+            std::uint8_t& n = code->graphNotes[x.teach];
+            fresh = (note & ~n) != 0;
+            n |= note;
+        }
+        ++x.taken;
+        ++table->total;
+        const bool current = tier2Current(code) && code->tier2->graph == table;
+        x.learned = x.learned || fresh;
+        const std::uint32_t most = x.learned || (note & graph::note::Ran) ? 2 : 8;
+        if (current && (x.kind == 2 || x.taken >= most || table->total > 40)) {
+            // A site that goes on failing after it has been heard: its caches have nothing more to say.
+            if (!fresh && note && x.teach < code->prof.size())
+                code->prof[x.teach] |= opt::kProfFailed;
+            retireTier2(*vm, code);
+            if ((fresh || x.kind == 2) && code->tier2Tries)
+                --code->tier2Tries;
+            code->tier2Counter = std::min(code->tier2Counter, 300);
+        } else if (code->tier2Counter > 300) {
+            code->tier2Counter = 300;  // a loop goes back in soon
+        }
+        if (x.kind == 0 || (x.kind == 2 && x.undoBy == 0)) {
+            const std::uint64_t step = handOverStep(*vm, stepInstruction(*vm, x.bc));
+            if (step != kStepFall)
+                return CallResult{step, 0};
+            const std::uint32_t next = opt::nextOf(*code, x.bc);
+            return CallResult{step, reinterpret_cast<std::uint64_t>(code->tier1->addressFor(next))};
+        }
+        return CallResult{kStepFall, reinterpret_cast<std::uint64_t>(code->tier1->addressFor(x.bc))};
+    } catch (...) {
+        pendingException = std::current_exception();
+        return CallResult{0, 0};
+    }
+}
+
+struct GraphEmit
+{
+    using Id = graph::Id;
+    using NOp = graph::NOp;
+    using Rep = graph::Rep;
+    using Node = graph::Node;
+    using Loc = graph::Loc;
+    using Move = graph::Move;
+    using At = A64::At;
+    static constexpr Id kNo = graph::kNo;
+    static constexpr int kT0 = 14, kT1 = 15, kT2 = 16, kT3 = 17, kRegs = 19, kOff = 20, kVm = 21, kFr = 22, kTag = 23, kNotCell = 24, kSp = 28, kZ = 31;
+    static constexpr int kVT = 31;
+    static constexpr std::uint64_t kFree = 0x7FFFFFFF00000000ull | 0x3FFFu | (1u << 18) | (1u << 25) | (1u << 26);
+    static constexpr std::uint64_t kKept = (1u << 25) | (1u << 26);
+
+    Baseline& B;
+    A64& a;
+    const CodeBlock& code;
+    graph::Graph& G;
+    GraphExits& X;
+    const std::vector<std::vector<Baseline::ReadEntry>>& polys;
+    std::uint32_t root;
+    graph::Allocation A;
+    std::vector<Label> at_;
+    std::uint32_t place_ = 0;
+    const char* why = nullptr;
+    struct Out { std::uint32_t exit; Label label; };
+    std::deque<Out>& outs;
+    std::deque<std::function<void()>>& later;
+    std::deque<Label>& labels;
+    Label& exit;
+    Label& freeCell;
+    bool& usesFree;
+
+    static graph::Wants wants(const graph::Graph& g, const Node& n)
+    {
+        using namespace graph;
+        constexpr std::uint64_t caller = kFree & ~kKept;
+        auto bit = [](int r) { return std::uint64_t(1) << r; };
+        Wants w;
+        switch (n.op) {
+        case NOp::AddIO: case NOp::SubIO: w.stateLate = true; break;
+        case NOp::MulIO: case NOp::DivIO: case NOp::ModIO: case NOp::AbsIO: w.outEarly = true; break;
+        case NOp::TruncTag: w.outEarly = true; break;
+        case NOp::StFrame: w.regIn = 1; break;
+        case NOp::Generic: case NOp::BrGen: w.early = caller; w.regIn = 0; break;
+        case NOp::CallJs: w.late = caller; w.regIn = 0; w.out = 8; break;
+        case NOp::CallF1: case NOp::CallF2: w.regIn = 0; w.out = 32; break;
+        case NOp::StrictEq: w.outEarly = true; break;
+        case NOp::NewObj: w.early = bit(8) | bit(3) | bit(2) | bit(1); w.out = 8; w.regIn = 0; break;
+        case NOp::PutElem: w.early = bit(1) | bit(2) | bit(3); break;
+        case NOp::LdElemAny: case NOp::LdPoly: case NOp::LdChar: case NOp::MinF: case NOp::MaxF: case NOp::RoundF: case NOp::Truth: case NOp::IsFn:
+        case NOp::LdLenAny: w.outEarly = true; break;
+        case NOp::Ret: w.regIn = 0; break;
+        default: break;
+        }
+        (void)g;
+        return w;
+    }
+
+    // ---- where things are ----
+    static std::int32_t slotAt(Loc l) { return 8 + 8 * (-1 - l); }
+    static bool dreg(Loc l) { return l >= 32; }
+    const Node& nd(Id v) const { return G.nodes[v]; }
+    static bool isK(NOp op) { return op == NOp::KTag || op == NOp::KI32 || op == NOp::KF64 || op == NOp::KPtr; }
+    void loadLoc(int r, Loc l, bool dbl)
+    {
+        const At w = dbl ? At::LdrD : At::LdrX;
+        if (l <= graph::kFrameLoc)
+            a.rawMem(w, r, kRegs, 8 * (graph::kFrameLoc - l));
+        else
+            a.rawMem(w, r, kSp, slotAt(l));
+    }
+    void storeLoc(Loc l, int r, bool dbl) { a.rawMem(dbl ? At::StrD : At::StrX, r, kSp, slotAt(l)); }
+    /// The general register the value `v` is in at the node in hand; one that has none goes into `tmp`.
+    int gpr(Id v, int tmp)
+    {
+        const Node& n = nd(v);
+        const Loc l = A.in(v, place_);
+        if (l >= 0)
+            return l;
+        if (isK(n.op)) {
+            a.rawImm(tmp, n.imm);
+            return tmp;
+        }
+        if (l == graph::kNowhere) {
+            why = "a value is nowhere";
+            return tmp;
+        }
+        loadLoc(tmp, l, false);
+        return tmp;
+    }
+    int fpr(Id v, int tmp = kVT)
+    {
+        const Node& n = nd(v);
+        const Loc l = A.in(v, place_);
+        if (l >= 32)
+            return l - 32;
+        if (isK(n.op)) {
+            constDbl(tmp, n.imm);
+            return tmp;
+        }
+        if (l == graph::kNowhere) {
+            why = "a double is nowhere";
+            return tmp;
+        }
+        loadLoc(tmp, l, true);
+        return tmp;
+    }
+    void constDbl(int d, std::uint64_t bits)
+    {
+        if (!bits) {
+            a.raw(0x9E6703E0u | unsigned(d));  // fmov d, xzr
+            return;
+        }
+        // One of the 256 doubles an instruction holds.
+        const std::uint64_t e = (bits >> 54) & 0x1FF;
+        if (!(bits & 0xFFFFFFFFFFFFull) && (e == 0x100 || e == 0x0FF)) {
+            const std::uint32_t imm8 = std::uint32_t(((bits >> 63) << 7) | ((bits >> 48) & 0x7F));
+            a.raw(0x1E601000u | (imm8 << 13) | unsigned(d));
+            return;
+        }
+        a.rawImm(kT3, bits);
+        a.raw(0x9E670000u | (kT3 << 5) | unsigned(d));
+    }
+    /// Where the result goes: its register, or `tmp`, which `done` stores.
+    int outG(Id v, int tmp = kT3)
+    {
+        const Loc l = A.out(v);
+        return l >= 0 ? l : tmp;
+    }
+    int outF(Id v)
+    {
+        const Loc l = A.out(v);
+        return l >= 32 ? l - 32 : kVT;
+    }
+
+    // ---- instructions ----
+    void rrr(std::uint32_t op, int d, int n, int m) { a.raw(op | unsigned(m) << 16 | unsigned(n) << 5 | unsigned(d)); }
+    void movX(int d, int n)
+    {
+        if (d != n)
+            a.raw(0xAA0003E0u | unsigned(n) << 16 | unsigned(d));
+    }
+    void movD(int d, int n)
+    {
+        if (d != n)
+            a.raw(0x1E604000u | unsigned(n) << 5 | unsigned(d));
+    }
+    void cmpW(int n, int m) { rrr(0x6B000000u, kZ, n, m); }
+    void cmpX(int n, int m) { rrr(0xEB000000u, kZ, n, m); }
+    void cmpWI(int n, std::int32_t k)
+    {
+        if (k >= 0 && k < 4096) {
+            a.raw(0x71000000u | unsigned(k) << 10 | unsigned(n) << 5 | kZ);
+        } else if (k < 0 && k > -4096) {
+            a.raw(0x31000000u | unsigned(-k) << 10 | unsigned(n) << 5 | kZ);
+        } else {
+            a.rawImm(kT3, std::uint32_t(k));
+            cmpW(n, kT3);
+        }
+    }
+    void cmpXI(int n, std::uint64_t k)
+    {
+        if (k < 4096) {
+            a.raw(0xF1000000u | unsigned(k) << 10 | unsigned(n) << 5 | kZ);
+        } else {
+            a.rawImm(kT3, k);
+            cmpX(n, kT3);
+        }
+    }
+    void tstX(int n, int m) { rrr(0xEA000000u, kZ, n, m); }
+    void cset(int d, int cond) { a.raw(0x1A9F07E0u | unsigned(cond ^ 1) << 12 | unsigned(d)); }
+    void fcmp(int n, int m) { a.raw(0x1E602000u | unsigned(m) << 16 | unsigned(n) << 5); }
+    void fcmp0(int n) { a.raw(0x1E602008u | unsigned(n) << 5); }
+    void fmovXD(int d, int n) { a.raw(0x9E660000u | unsigned(n) << 5 | unsigned(d)); }
+    void fmovDX(int d, int n) { a.raw(0x9E670000u | unsigned(n) << 5 | unsigned(d)); }
+    void ld(At w, int t, int base, std::int32_t disp) { a.rawMem(w, t, base, disp); }
+    void cond(int c, Label& l) { a.rawCond(c, l); }
+
+    // ---- ways out ----
+    static std::uint8_t noteOf(const graph::Graph& g, const Node& n)
+    {
+        using namespace graph;
+        switch (n.op) {
+        case NOp::F2I: return note::NotInt;
+        case NOp::UnboxNum: case NOp::TruncTag: return note::NotNum;
+        case NOp::AddIO: case NOp::SubIO: case NOp::MulIO: case NOp::DivIO: case NOp::ModIO: case NOp::NonNeg: case NOp::AbsIO: return note::Overflow;
+        case NOp::CkBound: case NOp::CkNotBits: case NOp::CkHoleF: case NOp::LdChar: case NOp::CharStr: return note::Miss;
+        case NOp::LdElemAny: return note::Miss | note::Overflow;
+        case NOp::CkI: return n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::Neg ? note::Overflow : note::Shape;
+        case NOp::CkEpoch: case NOp::Jump: case NOp::CallJs: case NOp::NewObj: return 0;
+        case NOp::Leave: return std::uint8_t(n.aux);
+        default: return note::Shape;
+        }
+    }
+    Label& out(Id v) { return outWith(v, noteOf(G, nd(v)), 0xFF); }
+    Label& outWith(Id v, std::uint8_t what, std::uint8_t kind)
+    {
+        const Node& n = nd(v);
+        const graph::State& s = G.states[n.state];
+        const graph::Wants w = wants(G, n);
+        GraphExit e;
+        e.bc = s.bc;
+        e.kind = kind != 0xFF ? kind : n.op == NOp::CkEpoch ? 2 : s.kind;
+        if (e.kind == 2)
+            e.undoBy = s.kind == 1 ? 1 : 0;  // (whether `bc` has begun)
+        e.note = what;
+        e.teach = n.bc;
+        if (n.flag & graph::kFHoisted) {
+            e.note = graph::note::NoHoist;
+            e.teach = s.bc;
+        }
+        e.first = std::uint32_t(X.slots.size());
+        const bool late = w.stateLate;
+        const Loc made = late ? A.out(v) : graph::kNowhere;
+        G.eachState(n, [&](std::uint16_t r, Id x) {
+            Loc l;
+            if (late && (n.flag & graph::kFImm) && x == n.in[0]) {
+                l = A.at(x, 4 * place_ + 1);
+                if (l == made && l >= 0) {
+                    e.undo = 1;
+                    e.undoReg = std::uint8_t(l);
+                    e.undoBy = n.op == NOp::AddIO ? std::int32_t(std::uint32_t(n.imm)) : -std::int32_t(std::uint32_t(n.imm));
+                }
+            } else {
+                l = A.at(x, 4 * place_ + (late ? 3 : 1));
+            }
+            slot(r, x, l);
+        });
+        e.count = std::uint32_t(X.slots.size()) - e.first;
+        if ((n.op == NOp::UnboxI32 || n.op == NOp::CkInt) && !(n.flag & graph::kFHoisted)) {
+            e.probe = std::uint32_t(X.slots.size());
+            slot(0, n.in[0], A.at(n.in[0], 4 * place_ + 1), true);
+        }
+        X.exits.push_back(e);
+        outs.push_back(Out{std::uint32_t(X.exits.size() - 1), {}});
+        return outs.back().label;
+    }
+    void slot(std::uint16_t r, Id x, Loc l, bool always = false)
+    {
+        const Node& k = nd(x);
+        GraphSlot s{r, std::uint8_t(k.rep), std::uint8_t(k.type == graph::ty::Bool), 0, 0};
+        if (isK(k.op)) {
+            s.rep = std::uint8_t(Rep::None);
+            double d;
+            std::memcpy(&d, &k.imm, 8);
+            s.bits = k.op == NOp::KTag ? k.imm : k.op == NOp::KF64 ? JSValue::raw((d != d ? kCanonicalNaN : k.imm) + kDoubleOffset).bits
+                     : k.type == graph::ty::Bool ? JSValue::boolean(k.imm != 0).bits : JSValue::int32(std::int32_t(std::uint32_t(k.imm))).bits;
+        } else if (l <= graph::kFrameLoc) {
+            // In the frame: in its own place, or in another register's.
+            if (graph::kFrameLoc - l == r && !always)
+                return;
+            s.loc = kGraphFrame - (graph::kFrameLoc - l);
+        } else if (l >= 0) {
+            s.loc = l;
+        } else if (l == graph::kNowhere) {
+            why = "a register's value is nowhere";
+        } else {
+            s.loc = -1 - slotAt(l);
+        }
+        X.slots.push_back(s);
+    }
+
+    // ---- moves in parallel ----
+    void one(Loc to, Loc from, Id v)
+    {
+        if (from == graph::kNowhere) {
+            const Node& n = nd(v);
+            if (!isK(n.op)) {
+                why = "a move from nowhere";
+                return;
+            }
+            if (dreg(to)) {
+                constDbl(to - 32, n.imm);
+            } else if (to >= 0) {
+                a.rawImm(to, n.imm);
+            } else {
+                a.rawImm(kT3, n.imm);
+                storeLoc(to, kT3, false);
+            }
+            return;
+        }
+        if (to >= 0) {
+            if (from < 0)
+                loadLoc(dreg(to) ? to - 32 : to, from, dreg(to));
+            else if (dreg(to) != dreg(from))
+                why = "a move between kinds";
+            else if (dreg(to))
+                movD(to - 32, from - 32);
+            else
+                movX(to, from);
+        } else if (from >= 0) {
+            storeLoc(to, dreg(from) ? from - 32 : from, dreg(from));
+        } else {
+            loadLoc(kT3, from, false);
+            storeLoc(to, kT3, false);
+        }
+    }
+    void moves(std::vector<Move> m)
+    {
+        // Those of a register first, each once nothing wants what it overwrites; a ring goes through a spare one.
+        std::vector<Move> last;
+        for (std::size_t k = 0; k < m.size();) {
+            if (m[k].from == graph::kNowhere) {
+                last.push_back(m[k]);
+                m[k] = m.back();
+                m.pop_back();
+            } else {
+                ++k;
+            }
+        }
+        while (!m.empty()) {
+            bool some = false;
+            for (std::size_t k = 0; k < m.size();) {
+                bool wanted = false;
+                for (std::size_t j = 0; j < m.size() && !wanted; ++j)
+                    wanted = j != k && m[j].from == m[k].to;
+                if (wanted) {
+                    ++k;
+                    continue;
+                }
+                if (m[k].from != m[k].to)
+                    one(m[k].to, m[k].from, m[k].value);
+                m[k] = m.back();
+                m.pop_back();
+                some = true;
+            }
+            if (some || m.empty())
+                continue;
+            const Loc from = m[0].from;
+            const Loc spare = dreg(from) || (from < 0 && nd(m[0].value).rep == Rep::F64) ? 32 + kVT : kT2;
+            one(spare, from, m[0].value);
+            for (Move& x : m)
+                if (x.from == from)
+                    x.from = spare;
+        }
+        for (const Move& x : last)
+            one(x.to, x.from, x.value);
+    }
+
+    // ---- calls of C with registers kept ----
+    std::vector<int> kept(std::uint64_t mask) const
+    {
+        std::vector<int> r;
+        for (int k = 0; k < 63; ++k)
+            if ((mask >> k & 1) && !(k == 25 || k == 26))
+                r.push_back(k);
+        return r;
+    }
+    std::int32_t save(const std::vector<int>& r)
+    {
+        const std::int32_t room = std::int32_t((8 * r.size() + 15) & ~std::size_t(15));
+        if (room) {
+            a.reserveStack(room);
+            for (std::size_t k = 0; k < r.size(); ++k)
+                a.rawMem(r[k] >= 32 ? At::StrD : At::StrX, r[k] & 31, kSp, std::int32_t(8 * k));
+        }
+        return room;
+    }
+    void restore(const std::vector<int>& r, std::int32_t room)
+    {
+        if (!room)
+            return;
+        for (std::size_t k = 0; k < r.size(); ++k)
+            a.rawMem(r[k] >= 32 ? At::LdrD : At::LdrX, r[k] & 31, kSp, std::int32_t(8 * k));
+        a.aluI(0, RSP, room);
+    }
+
+    // ---- stores that count ----
+    /// `[base + disp] = x`, a slot of the cell `cell`: the new value counted and the old let go, unless the cell is young.
+    void countedStore(int cell, int base, std::int32_t disp, int x, bool mayBeCell, bool oldNumber, bool always = false)
+    {
+        Label& store = labels.emplace_back();
+        Label& done = labels.emplace_back();
+        if (!mayBeCell && oldNumber) {
+            ld(At::StrX, x, base, disp);
+            return;
+        }
+        if (B.youngStores() && !always) {
+            ld(At::LdrB, kT3, cell, kHdrGc);
+            std::uint32_t f = 0;
+            A64::rawLogical(VM::kYoungGc & 0xFF, false, &f);
+            a.raw(0x72000000u | f | unsigned(kT3) << 5 | kZ);  // tst
+            cond(graph::NE, store);
+        }
+        if (mayBeCell) {
+            Label no;
+            tstX(x, kNotCell);
+            cond(graph::NE, no);
+            ld(At::LdrW, kT3, x, kHdrRc);
+            a.raw(0x11000400u | unsigned(kT3) << 5 | kT3);  // add w, w, 1
+            ld(At::StrW, kT3, x, kHdrRc);
+            a.bind(no);
+        }
+        if (!oldNumber) {
+            Label& gone = labels.emplace_back();
+            ld(At::LdrX, kT1, base, disp);
+            tstX(kT1, kNotCell);
+            cond(graph::NE, store);
+            ld(At::LdrW, kT3, kT1, kHdrRc);
+            a.raw(0x71000400u | unsigned(kT3) << 5 | kT3);  // subs w, w, 1
+            ld(At::StrW, kT3, kT1, kHdrRc);
+            cond(graph::EQ, gone);
+            later.push_back([this, base, disp, x, &gone, &done] {
+                a.bind(gone);
+                ld(At::StrX, x, base, disp);
+                letGo(done);
+            });
+        }
+        a.bind(store);
+        ld(At::StrX, x, base, disp);
+        a.bind(done);
+    }
+    /// The cell in x15 has no count left: into the table of those, or freed.
+    void letGo(Label& done)
+    {
+        Label far;
+        ld(At::LdrB, kT3, kT1, kHdrKind);
+        std::uint32_t f = 0;
+        A64::rawLogical(0x80, false, &f);
+        a.raw(0x72000000u | f | unsigned(kT3) << 5 | kZ);
+        cond(graph::EQ, far);
+        ld(At::LdrW, kT3, kT1, kHdrGc);
+        a.rawZero(true, false, kT3, done);
+        ld(At::LdrX, kT0, kVm, B.vmOffset(&B.vm_.zctTop_));
+        ld(At::LdrX, kT3, kVm, B.vmOffset(&B.vm_.zctEnd_));
+        cmpX(kT0, kT3);
+        cond(graph::HS, far);
+        ld(At::StrX, kT1, kT0, 0);
+        a.raw(0x91002000u | unsigned(kT0) << 5 | kT0);  // add x14, x14, 8
+        ld(At::StrX, kT0, kVm, B.vmOffset(&B.vm_.zctTop_));
+        a.rawImm(kT3, VM::kInZct);
+        ld(At::StrW, kT3, kT1, kHdrGc);
+        a.rawBranch(done);
+        a.bind(far);
+        usesFree = true;
+        a.call(freeCell);
+        a.rawBranch(done);
+    }
+
+    // ---- nodes ----
+    void checkFn(int f, std::uint64_t want, Label& no)
+    {
+        ld(At::LdrB, kT3, f, kHdrCls);
+        cmpWI(kT3, int(ObjClass::Function));
+        cond(graph::NE, no);
+        ld(At::LdrX, kT1, f, kFnCode);
+        a.rawImm(kT2, want);
+        Label same;
+        cmpX(kT1, kT2);
+        cond(graph::EQ, same);
+        a.rawZero(false, true, kT1, no);
+        ld(At::LdrX, kT1, kT1, kCbMergedFrom);
+        cmpX(kT1, kT2);
+        cond(graph::NE, no);
+        a.bind(same);
+    }
+    void checkType(int r, std::uint16_t set, bool cellKnown, Label& bad)
+    {
+        using namespace graph;
+        std::uint32_t f = 0;
+        if (set == ty::Num) {
+            cmpX(r, kOff);
+            cond(LO, bad);
+            return;
+        }
+        if (set == ty::Int) {
+            cmpX(r, kTag);
+            cond(LO, bad);
+            return;
+        }
+        if (set == ty::Bool) {
+            A64::rawLogical(~std::uint64_t(1), true, &f);
+            a.raw(0x92000000u | f | unsigned(r) << 5 | kT3);
+            cmpXI(kT3, 6);
+            cond(NE, bad);
+            return;
+        }
+        if (set != ty::Obj && set != ty::Str && set != ty::Cell) {
+            why = "a check of a type it has no code for";
+            return;
+        }
+        if (!cellKnown) {
+            tstX(r, kNotCell);
+            cond(NE, bad);
+        }
+        if (set == ty::Cell)
+            return;
+        ld(At::LdrB, kT3, r, kHdrKind);
+        if (set == ty::Obj) {
+            cmpWI(kT3, kObjectKind);
+            cond(NE, bad);
+            return;
+        }
+        A64::rawLogical(0x80, false, &f);
+        a.raw(0x72000000u | f | unsigned(kT3) << 5 | kZ);
+        cond(NE, bad);
+        ld(At::LdrB, kT3, r, kGcKind);
+        cmpWI(kT3, int(detail::CellKind::String));
+        cond(NE, bad);
+    }
+    /// The holes of the array in `arr` read as undefined, as far as the prototypes go; else `bad`.
+    void holes(int arr, std::uint32_t i, Label& bad)
+    {
+        JSObject* const ap = B.vm_.protos.array;
+        ValidityCell* const cell = B.vm_.holeStoreCell();
+        if (!cell) {
+            a.rawBranch(bad);
+            return;
+        }
+        (void)i;
+        B.hold(cell);
+        ld(At::LdrW, kT3, arr, 0);
+        a.rawImm(kT2, B.vm_.rootShapeFor(ap, 0)->id);
+        cmpW(kT3, kT2);
+        cond(graph::NE, bad);
+        a.rawImm(kT2, reinterpret_cast<std::uint64_t>(cell));
+        ld(At::LdrW, kT3, kT2, kValidityValid);
+        a.rawZero(false, false, kT3, bad);
+        if (ap->cls() == ObjClass::Array) {
+            a.rawImm(kT2, reinterpret_cast<std::uint64_t>(ap));
+            ld(At::LdrW, kT3, kT2, kArrayLength);
+            a.rawZero(true, false, kT3, bad);
+        }
+    }
+    /// The tagged value in `r` as a double in `d`; not a number: `bad` (null: it is one).
+    void unboxNum(int d, int r, std::uint16_t type, Label* bad)
+    {
+        using namespace graph;
+        if (type == ty::Dbl) {
+            rrr(0xCB000000u, kT3, r, kOff);
+            fmovDX(d, kT3);
+            return;
+        }
+        Label& whole = labels.emplace_back();
+        Label& back = labels.emplace_back();
+        rrr(0xEB000000u, kT3, r, kOff);  // subs
+        if (bad && (type & ~ty::Num))
+            cond(LO, *bad);
+        fmovDX(d, kT3);
+        cmpX(r, kTag);
+        cond(HS, whole);
+        a.bind(back);
+        later.push_back([this, d, r, &whole, &back] {
+            a.bind(whole);
+            a.raw(0x1E620000u | unsigned(r) << 5 | unsigned(d));  // scvtf d, w
+            a.rawBranch(back);
+        });
+    }
+    void boxF64(int d, int x, bool dirty)
+    {
+        fmovXD(d, x);
+        rrr(0x8B000000u, d, d, kOff);
+        if (dirty) {
+            fcmp(x, x);
+            Label& nan = labels.emplace_back();
+            Label& back = labels.emplace_back();
+            cond(graph::VS, nan);
+            a.bind(back);
+            later.push_back([this, d, &nan, &back] {
+                a.bind(nan);
+                a.rawImm(d, kCanonicalNaN + kDoubleOffset);
+                a.rawBranch(back);
+            });
+        }
+    }
+    /// The comparison of a node, its answer in the flags: the condition.
+    int compare(const Node& n)
+    {
+        const bool imm = n.flag & graph::kFImm;
+        if (n.op == NOp::CmpI || n.op == NOp::BrI || n.op == NOp::CkI) {
+            if (imm)
+                cmpWI(gpr(n.in[0], kT0), std::int32_t(std::uint32_t(n.imm)));
+            else
+                cmpW(gpr(n.in[0], kT0), gpr(n.in[1], kT1));
+        } else if (n.op == NOp::CmpT || n.op == NOp::BrT) {
+            if (imm)
+                cmpXI(gpr(n.in[0], kT0), n.imm);
+            else
+                cmpX(gpr(n.in[0], kT0), gpr(n.in[1], kT1));
+        } else {
+            const Node& y = nd(n.in[1]);
+            if (y.op == NOp::KF64 && y.imm == 0)
+                fcmp0(fpr(n.in[0]));
+            else
+                fcmp(fpr(n.in[0], 31), fpr(n.in[1], 31));
+        }
+        return n.cond;
+    }
+
+    void done(Id v)
+    {
+        const Node& n = nd(v);
+        if (n.rep == Rep::None || n.op == NOp::Phi)
+            return;
+        const Loc l = A.out(v);
+        const Loc s = A.spill[v];
+        const bool dbl = n.rep == Rep::F64;
+        if (l < 0 && l != graph::kNowhere && l > graph::kFrameLoc)
+            storeLoc(l, dbl ? kVT : kT3, dbl);
+        else if (l >= 0 && s != graph::kNowhere && s > graph::kFrameLoc)
+            storeLoc(s, dbl ? l - 32 : l, dbl);
+    }
+
+    void node(Id v)
+    {
+        using namespace graph;
+        const Node& n = nd(v);
+        const bool imm = n.flag & kFImm;
+        const std::int32_t ik = std::int32_t(std::uint32_t(n.imm));
+        auto A3 = [&](std::uint32_t op, std::uint32_t opImm, bool sub) {
+            // An addition or a subtraction, its second operand a register or a constant.
+            const int d = outG(v), x = gpr(n.in[0], kT0);
+            if (imm) {
+                const bool neg = ik < 0;
+                const std::uint32_t u = neg ? std::uint32_t(-std::int64_t(ik)) : std::uint32_t(ik);
+                const std::uint32_t adds = opImm & 0x20000000u;
+                if (u < 4096) {
+                    a.raw((sub != neg ? 0x51000000u : 0x11000000u) | adds | u << 10 | unsigned(x) << 5 | unsigned(d));
+                    return;
+                }
+                a.rawImm(kT3, std::uint32_t(ik));
+                rrr(op, d, x, kT3);
+                return;
+            }
+            rrr(op, d, x, gpr(n.in[1], kT1));
+        };
+        auto logic = [&](std::uint32_t op, std::uint32_t opImm) {
+            const int d = outG(v), x = gpr(n.in[0], kT0);
+            std::uint32_t f = 0;
+            if (imm && A64::rawLogical(std::uint32_t(ik), false, &f)) {
+                a.raw(opImm | f | unsigned(x) << 5 | unsigned(d));
+                return;
+            }
+            if (imm) {
+                a.rawImm(kT3, std::uint32_t(ik));
+                rrr(op, d, x, kT3);
+                return;
+            }
+            rrr(op, d, x, gpr(n.in[1], kT1));
+        };
+        auto f3 = [&](std::uint32_t op) { rrr(op, outF(v), fpr(n.in[0], 31), fpr(n.in[1], 31)); };
+        auto f1 = [&](std::uint32_t op) { a.raw(op | unsigned(fpr(n.in[0])) << 5 | unsigned(outF(v))); };
+        switch (n.op) {
+        case NOp::KTag: case NOp::KI32: case NOp::KPtr: a.rawImm(outG(v), n.imm); break;
+        case NOp::KF64: constDbl(outF(v), n.imm); break;
+        case NOp::Param: {
+            const Loc l = A.out(v);
+            if (l >= 0) {
+                if (root == 0 && n.aux < 3 && argsInRegs)
+                    movX(l, kT0 + int(n.aux));
+                else
+                    ld(At::LdrX, l, kRegs, std::int32_t(8 * n.aux));
+            }
+            if (l >= 0 && A.spill[v] != kNowhere && A.spill[v] > kFrameLoc)
+                storeLoc(A.spill[v], l, false);
+            return;
+        }
+        case NOp::Proof: case NOp::Phi: case NOp::Dead: return;
+        case NOp::LdFrame: ld(At::LdrX, outG(v), kRegs, std::int32_t(8 * n.aux)); break;
+        case NOp::StFrame: {
+            const Node& x = nd(n.in[0]);
+            const std::int32_t to = std::int32_t(8 * n.aux);
+            if (x.op == NOp::KTag && x.imm == 0) {
+                ld(At::StrX, kZ, kRegs, to);
+            } else {
+                ld(At::StrX, gpr(n.in[0], kT0), kRegs, to);
+            }
+            return;
+        }
+        case NOp::BoxI32: a.raw(0x8B204000u | unsigned(gpr(n.in[0], kT0)) << 16 | unsigned(kTag) << 5 | unsigned(outG(v))); break;  // add x, tag, w, uxtw
+        case NOp::BoxBool: {
+            const int d = outG(v);
+            std::uint32_t f = 0;
+            A64::rawLogical(6, true, &f);
+            // (0 or 1 in the low bit; the rest of the half is clear, the other half may hold anything.)
+            a.raw(0x2A0003E0u | unsigned(gpr(n.in[0], kT0)) << 16 | unsigned(d));  // mov w, w
+            a.raw(0xB2000000u | f | unsigned(d) << 5 | unsigned(d));                // orr x, x, 6
+            break;
+        }
+        case NOp::BoxF64: boxF64(outG(v), fpr(n.in[0]), n.flag & kFDirty); break;
+        case NOp::CkInt:
+            cmpX(gpr(n.in[0], kT0), kTag);
+            cond(LO, out(v));
+            return;
+        case NOp::UnboxI32: {
+            const int x = gpr(n.in[0], kT0);
+            cmpX(x, kTag);
+            cond(LO, out(v));
+            movX(outG(v), x);
+            break;
+        }
+        case NOp::UntagI32: movX(outG(v), gpr(n.in[0], kT0)); break;
+        case NOp::UntagBool: a.raw(0x12000000u | unsigned(gpr(n.in[0], kT0)) << 5 | unsigned(outG(v))); break;  // and w, w, 1
+        case NOp::UnboxNum: unboxNum(outF(v), gpr(n.in[0], kT0), nd(n.in[0]).type, (nd(n.in[0]).type & ~ty::Num) ? &out(v) : nullptr); break;
+        case NOp::I2F: a.raw(0x1E620000u | unsigned(gpr(n.in[0], kT0)) << 5 | unsigned(outF(v))); break;
+        case NOp::U2F: a.raw(0x1E630000u | unsigned(gpr(n.in[0], kT0)) << 5 | unsigned(outF(v))); break;
+        case NOp::F2I: {
+            const int x = fpr(n.in[0], 30 + 1), d = outG(v);
+            if (n.flag & kFDirty) {
+                a.raw(0x1E780000u | unsigned(x) << 5 | unsigned(kT3));       // fcvtzs w17
+                a.raw(0x1E620000u | unsigned(kT3) << 5 | unsigned(kVT));     // scvtf
+                if (x == kVT) {
+                    why = "a double in the spare register";
+                    return;
+                }
+                fcmp(x, kVT);
+                cond(NE, out(v));
+                movX(d, kT3);
+            } else {
+                a.raw(0x1E7E0000u | unsigned(x) << 5 | unsigned(kT3));  // fjcvtzs: equal when it is that int32
+                cond(NE, out(v));
+                movX(d, kT3);
+            }
+            break;
+        }
+        case NOp::TruncF: a.raw(0x1E7E0000u | unsigned(fpr(n.in[0])) << 5 | unsigned(outG(v))); break;
+        case NOp::TruncTag: {
+            const int x = gpr(n.in[0], kT0), d = outG(v);
+            Label& dbl = labels.emplace_back();
+            Label& back = labels.emplace_back();
+            Label* bad = (nd(n.in[0]).type & ~ty::Num) ? &out(v) : nullptr;
+            cmpX(x, kTag);
+            cond(LO, dbl);
+            movX(d, x);
+            a.bind(back);
+            later.push_back([this, x, d, bad, &dbl, &back] {
+                a.bind(dbl);
+                rrr(0xEB000000u, kT3, x, kOff);
+                if (bad)
+                    cond(LO, *bad);
+                fmovDX(kVT, kT3);
+                a.raw(0x1E7E0000u | unsigned(kVT) << 5 | unsigned(d));
+                a.rawBranch(back);
+            });
+            break;
+        }
+        case NOp::AddI: A3(0x0B000000u, 0, false); break;
+        case NOp::SubI: A3(0x4B000000u, 0, true); break;
+        case NOp::AddIO: A3(0x2B000000u, 0x20000000u, false); cond(VS, out(v)); break;
+        case NOp::SubIO: A3(0x6B000000u, 0x20000000u, true); cond(VS, out(v)); break;
+        case NOp::MulI: {
+            const int x = gpr(n.in[0], kT0);
+            if (imm)
+                a.rawImm(kT1, std::uint32_t(ik));
+            rrr(0x1B007C00u, outG(v), x, imm ? kT1 : gpr(n.in[1], kT1));
+            break;
+        }
+        case NOp::MulIO: {
+            const int x = gpr(n.in[0], kT0);
+            if (imm)
+                a.rawImm(kT1, std::uint32_t(ik));
+            const int y = imm ? kT1 : gpr(n.in[1], kT1), d = outG(v);
+            rrr(0x9B207C00u, kT3, x, y);  // smull
+            a.raw(0xEB20C000u | unsigned(kT3) << 16 | unsigned(kT3) << 5 | kZ);  // cmp x17, w17, sxtw
+            Label& bad = out(v);
+            cond(NE, bad);
+            if (!(n.flag & kFDirty) && !(imm && ik > 0)) {
+                // Zero: of a negative number, minus zero.
+                Label& zero = labels.emplace_back();
+                Label& back = labels.emplace_back();
+                a.rawZero(false, false, kT3, zero);
+                a.bind(back);
+                later.push_back([this, x, y, &zero, &back, &bad] {
+                    a.bind(zero);
+                    rrr(0x2A000000u, kT2, x, y);
+                    cmpWI(kT2, 0);
+                    cond(LT, bad);
+                    a.rawBranch(back);
+                });
+            } else if (imm && ik > 0 && !(n.flag & kFDirty)) {
+                // (A positive constant: the product is zero only of zero.)
+            }
+            movX(d, kT3);
+            break;
+        }
+        case NOp::DivIO: {
+            const int x = gpr(n.in[0], kT0);
+            if (imm)
+                a.rawImm(kT1, std::uint32_t(ik));
+            const int y = imm ? kT1 : gpr(n.in[1], kT1), d = outG(v);
+            Label& bad = out(v);
+            if (!imm || !ik)
+                a.rawZero(false, false, y, bad);
+            if (!imm || ik < 0) {
+                // 0 / -n is minus zero, the least int32 / -1 is too large.
+                Label fine;
+                cmpWI(y, 0);
+                cond(GT, fine);
+                a.rawZero(false, false, x, bad);
+                a.rawImm(kT3, 0x80000000u);
+                cmpW(x, kT3);
+                cond(EQ, bad);
+                a.bind(fine);
+            }
+            rrr(0x1AC00C00u, kT3, x, y);
+            a.raw(0x1B008000u | unsigned(y) << 16 | unsigned(x) << 10 | unsigned(kT3) << 5 | kT2);  // msub
+            a.rawZero(true, false, kT2, bad);
+            movX(d, kT3);
+            break;
+        }
+        case NOp::ModIO: {
+            const int x = gpr(n.in[0], kT0), d = outG(v);
+            Label& bad = out(v);
+            if (imm && ik > 0 && (ik & (ik - 1)) == 0) {
+                // A power of two: the low bits; of a negative number the runtime's (minus zero may come of it).
+                cmpWI(x, 0);
+                cond(LT, bad);
+                std::uint32_t f = 0;
+                if (ik == 1)
+                    a.raw(0x2A1F03E0u | unsigned(d));
+                else if (A64::rawLogical(std::uint32_t(ik - 1), false, &f))
+                    a.raw(0x12000000u | f | unsigned(x) << 5 | unsigned(d));
+                break;
+            }
+            if (imm)
+                a.rawImm(kT1, std::uint32_t(ik));
+            const int y = imm ? kT1 : gpr(n.in[1], kT1);
+            if (!imm || ik <= 0) {
+                cmpWI(y, 0);
+                cond(LE, bad);
+            }
+            rrr(0x1AC00C00u, kT3, x, y);
+            a.raw(0x1B008000u | unsigned(y) << 16 | unsigned(x) << 10 | unsigned(kT3) << 5 | unsigned(d));
+            // Zero of a negative number: minus zero.
+            Label& zero = labels.emplace_back();
+            Label& back = labels.emplace_back();
+            a.rawZero(false, false, d, zero);
+            a.bind(back);
+            later.push_back([this, x, &zero, &back, &bad] {
+                a.bind(zero);
+                cmpWI(x, 0);
+                cond(LT, bad);
+                a.rawBranch(back);
+            });
+            break;
+        }
+        case NOp::NonNeg: {
+            const int x = gpr(n.in[0], kT0);
+            cmpWI(x, 0);
+            cond(LT, out(v));
+            movX(outG(v), x);
+            break;
+        }
+        case NOp::AbsIO: {
+            const int x = gpr(n.in[0], kT0), d = outG(v);
+            cmpWI(x, 0);
+            a.raw(0x5A800400u | unsigned(x) << 16 | 10u << 12 | unsigned(x) << 5 | unsigned(kT3));  // csneg w17, x, x, ge
+            cmpWI(kT3, 0);
+            cond(LT, out(v));
+            movX(d, kT3);
+            break;
+        }
+        case NOp::AndI: logic(0x0A000000u, 0x12000000u); break;
+        case NOp::OrI: logic(0x2A000000u, 0x32000000u); break;
+        case NOp::XorI: logic(0x4A000000u, 0x52000000u); break;
+        case NOp::ShlI: case NOp::ShrI: case NOp::UShrI: {
+            const int d = outG(v), x = gpr(n.in[0], kT0);
+            const unsigned s = unsigned(ik) & 31;
+            if (!imm)
+                rrr(n.op == NOp::ShlI ? 0x1AC02000u : n.op == NOp::ShrI ? 0x1AC02800u : 0x1AC02400u, d, x, gpr(n.in[1], kT1));
+            else if (n.op == NOp::ShlI)
+                a.raw(0x53000000u | ((32 - s) & 31) << 16 | (31 - s) << 10 | unsigned(x) << 5 | unsigned(d));
+            else
+                a.raw((n.op == NOp::ShrI ? 0x13000000u : 0x53000000u) | s << 16 | 31u << 10 | unsigned(x) << 5 | unsigned(d));
+            break;
+        }
+        case NOp::MinI: case NOp::MaxI: {
+            const int x = gpr(n.in[0], kT0);
+            if (imm)
+                a.rawImm(kT1, std::uint32_t(ik));
+            const int y = imm ? kT1 : gpr(n.in[1], kT1);
+            cmpW(x, y);
+            a.raw(0x1A800000u | unsigned(y) << 16 | unsigned(n.op == NOp::MinI ? LE : GE) << 12 | unsigned(x) << 5 | unsigned(outG(v)));
+            break;
+        }
+        case NOp::ClzI: a.raw(0x5AC01000u | unsigned(gpr(n.in[0], kT0)) << 5 | unsigned(outG(v))); break;
+        case NOp::AddF: f3(0x1E602800u); break;
+        case NOp::SubF: f3(0x1E603800u); break;
+        case NOp::MulF: f3(0x1E600800u); break;
+        case NOp::DivF: f3(0x1E601800u); break;
+        case NOp::MinF: f3(0x1E605800u); break;
+        case NOp::MaxF: f3(0x1E604800u); break;
+        case NOp::NegF: f1(0x1E614000u); break;
+        case NOp::AbsF: f1(0x1E60C000u); break;
+        case NOp::SqrtF: f1(0x1E61C000u); break;
+        case NOp::FloorF: f1(0x1E654000u); break;
+        case NOp::CeilF: f1(0x1E64C000u); break;
+        case NOp::TruncFF: f1(0x1E65C000u); break;
+        case NOp::RoundF: {
+            // The next whole one, or the one below it when that is a half or more away.
+            const int x = fpr(n.in[0]), d = outF(v);
+            if (x == kVT || d == kVT) {
+                why = "no register to round in";
+                return;
+            }
+            a.raw(0x1E64C000u | unsigned(x) << 5 | unsigned(d));    // frintp d, x
+            a.raw(0x1E6C1000u | kVT);                                // fmov v31, 0.5
+            rrr(0x1E603800u, kVT, d, kVT);
+            fcmp(kVT, x);
+            a.raw(0x1E6E1000u | kVT);                                // fmov v31, 1.0
+            rrr(0x1E603800u, kVT, d, kVT);
+            a.raw(0x1E600C00u | unsigned(d) << 16 | 12u << 12 | unsigned(kVT) << 5 | unsigned(d));  // fcsel d, v31, d, gt
+            break;
+        }
+        case NOp::FroundF: {
+            const int d = outF(v);
+            a.raw(0x1E624000u | unsigned(fpr(n.in[0])) << 5 | unsigned(d));
+            a.raw(0x1E22C000u | unsigned(d) << 5 | unsigned(d));
+            break;
+        }
+        case NOp::CallF1: case NOp::CallF2: {
+            const std::vector<int> r = kept(A.across[place_] & ~(1ull << (A.out(v) >= 0 ? A.out(v) : 63)));
+            const std::int32_t room = save(r);
+            std::vector<Move> m;
+            for (int k = 0; k < (n.op == NOp::CallF2 ? 2 : 1); ++k) {
+                Loc l = A.in(n.in[k], place_);
+                if (l < 0 && l > kFrameLoc && l != kNowhere)
+                    l -= room / 8;  // (the stack has moved)
+                if (l != 32 + k)
+                    m.push_back({l, 32 + k, n.in[k]});
+            }
+            moves(m);
+            a.rawImm(kT3, n.imm);
+            a.raw(0xAA1E03FBu);  // mov x27, x30
+            a.raw(0xD63F0000u | unsigned(kT3) << 5);
+            a.raw(0xAA1B03FEu);
+            const int d = outF(v);
+            movD(d, 0);
+            if (d == kVT && room) {
+                // (Kept in the spare register while the others come back.)
+            }
+            restore(r, room);
+            break;
+        }
+        case NOp::CmpI: case NOp::CmpF: case NOp::CmpT: {
+            const int c = compare(n);
+            cset(outG(v), c);
+            break;
+        }
+        case NOp::NotB: a.raw(0x52000000u | unsigned(gpr(n.in[0], kT0)) << 5 | unsigned(outG(v))); break;  // eor w, w, 1
+        case NOp::Nullish: {
+            std::uint32_t f = 0;
+            A64::rawLogical(~std::uint64_t(8), true, &f);
+            a.raw(0x92000000u | f | unsigned(gpr(n.in[0], kT0)) << 5 | unsigned(kT3));
+            a.raw(0xF1000000u | unsigned(kNull) << 10 | unsigned(kT3) << 5 | kZ);
+            cset(outG(v), EQ);
+            break;
+        }
+        case NOp::Truth: truth(v); break;
+        case NOp::IsType: {
+            Label no, end;
+            const int d = outG(v);
+            checkType(gpr(n.in[0], kT0), std::uint16_t(n.aux), false, no);
+            a.rawImm(d, 1);
+            a.rawBranch(end);
+            a.bind(no);
+            a.rawImm(d, 0);
+            a.bind(end);
+            break;
+        }
+        case NOp::StrictEq: strictEq(v); break;
+        case NOp::CkType: {
+            const std::uint16_t t = nd(n.in[0]).type;
+            checkType(gpr(n.in[0], kT0), std::uint16_t(n.aux), t && !(t & ~ty::Cell), out(v));
+            return;
+        }
+        case NOp::CkShape: {
+            ld(At::LdrW, kT3, gpr(n.in[0], kT0), 0);
+            const std::uint32_t s = std::uint32_t(n.imm);
+            if (s < 4096) {
+                cmpWI(kT3, std::int32_t(s));
+            } else {
+                a.rawImm(kT2, s);
+                cmpW(kT3, kT2);
+            }
+            cond(NE, out(v));
+            return;
+        }
+        case NOp::CkCls:
+            ld(At::LdrB, kT3, gpr(n.in[0], kT0), kHdrCls);
+            cmpWI(kT3, std::int32_t(n.aux));
+            cond(NE, out(v));
+            return;
+        case NOp::CkBits: case NOp::CkNotBits:
+            cmpXI(gpr(n.in[0], kT0), n.imm);
+            cond(n.op == NOp::CkBits ? NE : EQ, out(v));
+            return;
+        case NOp::CkFn: checkFn(gpr(n.in[0], kT0), n.imm, out(v)); return;
+        case NOp::IsFn: {
+            Label no, end;
+            const int x = gpr(n.in[0], kT0), d = outG(v);
+            const std::uint16_t t = nd(n.in[0]).type;
+            if (t != ty::Obj)
+                checkType(x, ty::Obj, t && !(t & ~ty::Cell), no);
+            checkFn(x, n.imm, no);
+            a.rawImm(d, 1);
+            a.rawBranch(end);
+            a.bind(no);
+            a.rawImm(d, 0);
+            a.bind(end);
+            break;
+        }
+        case NOp::CkValid:
+            a.rawImm(kT2, n.imm);
+            ld(At::LdrW, kT3, kT2, kValidityValid);
+            a.rawZero(false, false, kT3, out(v));
+            return;
+        case NOp::CkEpoch:
+            B.epochSites_.emplace_back(a.patchSite(), &out(v));
+            a.nop();
+            return;
+        case NOp::CkBound:
+            cmpW(gpr(n.in[0], kT0), gpr(n.in[1], kT1));
+            cond(HS, out(v));
+            return;
+        case NOp::CkTyped: {
+            const int o = gpr(n.in[0], kT0);
+            Label& bad = out(v);
+            ld(At::LdrB, kT3, o, kHdrCls);
+            cmpWI(kT3, int(ObjClass::TypedArray));
+            cond(NE, bad);
+            ld(At::LdrB, kT3, o, kTypedKind);
+            cmpWI(kT3, std::int32_t(n.aux));
+            cond(NE, bad);
+            return;
+        }
+        case NOp::CkFlags: {
+            ld(At::LdrB, kT3, gpr(n.in[0], kT0), kHdrFlags);
+            a.rawImm(kT2, n.aux);
+            rrr(0x6A000000u, kZ, kT3, kT2);
+            cond(NE, out(v));
+            return;
+        }
+        case NOp::CkI: {
+            const int c = compare(n);
+            cond(c ^ 1, out(v));
+            return;
+        }
+        case NOp::CkHoleF: {
+            const int x = fpr(n.in[0]);
+            fcmp(x, x);
+            cond(VS, out(v));
+            return;
+        }
+        case NOp::LdSlot: {
+            const std::uint32_t index = std::uint32_t(n.imm);
+            if (n.in[3] != kNo)
+                ld(At::LdrX, outG(v), gpr(n.in[3], kT0), std::int32_t(8 * (index - n.aux)));
+            else
+                ld(At::LdrX, outG(v), gpr(n.in[0], kT0), kObjInline + std::int32_t(8 * index));
+            break;
+        }
+        case NOp::LdOut: ld(At::LdrX, outG(v), gpr(n.in[0], kT0), kObjSlots); break;
+        case NOp::LdLen: ld(At::LdrW, outG(v), gpr(n.in[0], kT0), kArrayLength); break;
+        case NOp::LdElems: ld(At::LdrX, outG(v), gpr(n.in[0], kT0), kArrayElems); break;
+        case NOp::LdElem: elem(At::LdrX, outG(v), n); break;
+        case NOp::LdElemF: elem(At::LdrD, outF(v), n); break;
+        case NOp::LdTyLen: ld(At::LdrW, outG(v), gpr(n.in[0], kT0), kTypedLength); break;
+        case NOp::LdTyData: ld(At::LdrX, outG(v), gpr(n.in[0], kT0), kTypedData); break;
+        case NOp::LdTyped:
+            switch (ElemKind(n.aux)) {
+            case ElemKind::Int8: elem(At::LdrSB, outG(v), n); break;
+            case ElemKind::Uint8: case ElemKind::Uint8Clamped: elem(At::LdrB, outG(v), n); break;
+            case ElemKind::Int16: elem(At::LdrSH, outG(v), n); break;
+            case ElemKind::Uint16: elem(At::LdrH, outG(v), n); break;
+            case ElemKind::Int32: case ElemKind::Uint32: elem(At::LdrW, outG(v), n); break;
+            case ElemKind::Float64: elem(At::LdrD, outF(v), n); break;
+            case ElemKind::Float32: {
+                const int d = outF(v);
+                elem(At::LdrS, d, n);
+                a.raw(0x1E22C000u | unsigned(d) << 5 | unsigned(d));
+                break;
+            }
+            default: why = "a kind of element"; return;
+            }
+            break;
+        case NOp::StTyped: {
+            const At w = [&] {
+                switch (ElemKind(n.aux)) {
+                case ElemKind::Int8: case ElemKind::Uint8: return At::StrB;
+                case ElemKind::Int16: case ElemKind::Uint16: return At::StrH;
+                case ElemKind::Float64: return At::StrD;
+                case ElemKind::Float32: return At::StrS;
+                default: return At::StrW;
+                }
+            }();
+            int x;
+            if (w == At::StrD) {
+                x = fpr(n.in[2]);
+            } else if (w == At::StrS) {
+                a.raw(0x1E624000u | unsigned(fpr(n.in[2])) << 5 | kVT);
+                x = kVT;
+            } else {
+                x = gpr(n.in[2], kT1);
+            }
+            elem(w, x, n);
+            return;
+        }
+        case NOp::StElemI:
+            a.raw(0x8B204000u | unsigned(gpr(n.in[2], kT1)) << 16 | unsigned(kTag) << 5 | unsigned(kT1));
+            elem(At::StrX, kT1, n);
+            return;
+        case NOp::StElemF: elem(At::StrD, fpr(n.in[2]), n); return;
+        case NOp::LdStrLen: ld(At::LdrW, outG(v), gpr(n.in[0], kT0), kStrLength); break;
+        case NOp::LdChar: loadChar(v); break;
+        case NOp::CharStr: {
+            B.ssaSmallStrings();
+            const int c = gpr(n.in[0], kT0);
+            if (!(n.flag & kFKnown)) {
+                cmpWI(c, 255);
+                cond(HI, out(v));
+            }
+            a.rawImm(kT2, reinterpret_cast<std::uint64_t>(&B.vm_.smallStrings[0]));
+            const int d = outG(v);
+            a.rawMemAt(At::LdrX, kT3, kT2, c);
+            a.raw(0xF1000000u | unsigned(kUndefined) << 10 | unsigned(kT3) << 5 | kZ);
+            cond(EQ, out(v));
+            movX(d, kT3);
+            break;
+        }
+        case NOp::LdUpBox:
+            ld(At::LdrX, kT3, kFr, kFrameFn);
+            ld(At::LdrX, outG(v), kT3, kFnUpvals + std::int32_t(8 * n.imm));
+            break;
+        case NOp::LdFnBox: ld(At::LdrX, outG(v), gpr(n.in[0], kT0), kFnUpvals + std::int32_t(8 * n.imm)); break;
+        case NOp::LdFn: ld(At::LdrX, outG(v), kFr, kFrameFn); break;
+        case NOp::LdBox: ld(At::LdrX, outG(v), gpr(n.in[0], kT0), kBoxValue); break;
+        case NOp::LdPoly: loadPoly(v); break;
+        case NOp::LdLenAny: lengthAny(v); break;
+        case NOp::LdElemAny: elemAny(v); break;
+        case NOp::StSlot: {
+            const std::uint32_t index = std::uint32_t(n.imm);
+            const int o = gpr(n.in[0], kT0);
+            const bool outside = n.in[3] != kNo;
+            const int x = value(n.in[1], kT2);
+            const std::uint16_t t = nd(n.in[1]).type;
+            const int base = outside ? gpr(n.in[3], kT0) : o;
+            if (outside && base == kT0 && o == kT0) {
+                why = "no register for a store";
+                return;
+            }
+            countedStore(o, base, outside ? std::int32_t(8 * (index - n.aux)) : kObjInline + std::int32_t(8 * index), x, (t & ty::Cell) != 0 && !plain(n.in[1]),
+                         (n.flag & kFNum) != 0);
+            return;
+        }
+        case NOp::StAdd: {
+            const int o = gpr(n.in[0], kT0), x = value(n.in[1], kT2);
+            // (Nothing was in the slot.)
+            if ((nd(n.in[1]).type & ty::Cell) && !plain(n.in[1])) {
+                Label no;
+                if (B.youngStores()) {
+                    ld(At::LdrB, kT3, o, kHdrGc);
+                    std::uint32_t f = 0;
+                    A64::rawLogical(VM::kYoungGc & 0xFF, false, &f);
+                    a.raw(0x72000000u | f | unsigned(kT3) << 5 | kZ);
+                    cond(NE, no);
+                }
+                tstX(x, kNotCell);
+                cond(NE, no);
+                ld(At::LdrW, kT3, x, kHdrRc);
+                a.raw(0x11000400u | unsigned(kT3) << 5 | kT3);
+                ld(At::StrW, kT3, x, kHdrRc);
+                a.bind(no);
+            }
+            ld(At::StrX, x, o, kObjInline + std::int32_t(8 * std::uint32_t(n.imm)));
+            a.rawImm(kT3, n.aux);
+            ld(At::StrW, kT3, o, 0);
+            return;
+        }
+        case NOp::StBox: {
+            const int box = gpr(n.in[0], kT0), x = value(n.in[1], kT2);
+            // One the code somewhere takes for constant: that code goes.
+            Label& watched = labels.emplace_back();
+            Label& back = labels.emplace_back();
+            ld(At::LdrB, kT3, box, kHdrAux);
+            a.rawImm(kT1, Box::kWatched);
+            rrr(0x6A000000u, kZ, kT3, kT1);
+            cond(NE, watched);
+            a.bind(back);
+            later.push_back([this, box, &watched, &back] {
+                a.bind(watched);
+                ld(At::LdrB, kT3, box, kHdrAux);
+                a.rawImm(kT1, std::uint32_t(~Box::kWatched) & 0xFF);
+                rrr(0x0A000000u, kT3, kT3, kT1);
+                a.rawImm(kT1, Box::kNotConstant);
+                rrr(0x2A000000u, kT3, kT3, kT1);
+                ld(At::StrB, kT3, box, kHdrAux);
+                a.reserveStack(8 * 48);
+                saveCaller(true);
+                a.callStub(stubs().epochMoved);
+                saveCaller(false);
+                a.aluI(0, RSP, 8 * 48);
+                a.rawBranch(back);
+            });
+            countedStore(box, box, kBoxValue, x, (nd(n.in[1]).type & ty::Cell) != 0 && !plain(n.in[1]), (n.flag & kFNum) != 0);
+            return;
+        }
+        case NOp::NewObj: newObj(v); break;
+        case NOp::PutElem: putElem(v); return;
+        case NOp::Generic: generic(v); return;
+        case NOp::CallJs: callJs(v); break;
+        default:
+            why = kOps[std::size_t(n.op)].name;
+            return;
+        }
+        done(v);
+    }
+    /// A constant that is no cell.
+    bool plain(Id v) const { return nd(v).op == NOp::KTag && !JSValue::raw(nd(v).imm).isCell(); }
+    int value(Id v, int tmp) { return gpr(v, tmp); }
+    void elem(At w, int t, const Node& n)
+    {
+        const int base = gpr(n.in[0], kT0);
+        const Node& x = nd(n.in[1]);
+        if (n.flag & graph::kFImm) {
+            a.rawMem(w, t, base, std::int32_t(std::uint32_t(n.imm)) << A64::sizeOf(w));
+            return;
+        }
+        if (x.op == NOp::KI32 && std::uint32_t(x.imm) < 4096) {
+            a.rawMem(w, t, base, std::int32_t(std::uint32_t(x.imm)) << A64::sizeOf(w));
+            return;
+        }
+        a.rawMemAt(w, t, base, gpr(n.in[1], kT3));
+    }
+    /// Every register but those a C function keeps, to the stack or back from it (48 words).
+    void saveCaller(bool out)
+    {
+        int k = 0;
+        for (int r = 0; r < 19; ++r)
+            a.rawMem(out ? At::StrX : At::LdrX, r, kSp, 8 * k++);
+        for (int r = 0; r < 31; ++r)
+            if (r < 8 || r > 15)
+                a.rawMem(out ? At::StrD : At::LdrD, r, kSp, 8 * k++);
+    }
+
+    void truth(Id v)
+    {
+        using namespace graph;
+        const Node& n = nd(v);
+        const int x = gpr(n.in[0], kT0), d = outG(v);
+        // True, false; then undefined and null; then numbers and cells, out of line.
+        Label& other = labels.emplace_back();
+        Label& end = labels.emplace_back();
+        a.raw(0xD1001800u | unsigned(x) << 5 | unsigned(kT3));  // sub x17, x, 6
+        a.raw(0xF1000400u | unsigned(kT3) << 5 | kZ);           // cmp x17, 1
+        cond(HI, other);
+        movX(d, kT3);
+        a.bind(end);
+        later.push_back([this, x, d, &other, &end] {
+            Label cell, no, number, dbl;
+            a.bind(other);
+            tstX(x, kNotCell);
+            cond(EQ, cell);
+            cmpX(x, kOff);
+            cond(HS, number);
+            a.bind(no);
+            a.rawImm(d, 0);
+            a.rawBranch(end);
+            a.bind(number);
+            cmpX(x, kTag);
+            cond(LO, dbl);
+            cmpWI(x, 0);
+            cset(d, NE);
+            a.rawBranch(end);
+            a.bind(dbl);
+            rrr(0xCB000000u, kT3, x, kOff);
+            fmovDX(kVT, kT3);
+            a.raw(0x1E60C000u | unsigned(kVT) << 5 | kVT);  // fabs
+            fcmp0(kVT);
+            cset(d, GT);
+            a.rawBranch(end);
+            a.bind(cell);
+            Label notVm, str;
+            ld(At::LdrB, kT3, x, kHdrKind);
+            std::uint32_t f = 0;
+            A64::rawLogical(0x80, false, &f);
+            a.raw(0x72000000u | f | unsigned(kT3) << 5 | kZ);
+            cond(EQ, notVm);
+            a.rawImm(d, 1);
+            a.rawBranch(end);
+            a.bind(notVm);
+            ld(At::LdrB, kT3, x, kGcKind);
+            cmpWI(kT3, int(detail::CellKind::String));
+            cond(EQ, str);
+            cmpWI(kT3, int(detail::CellKind::BigInt));
+            Label sym;
+            cond(NE, sym);
+            ld(At::LdrW, kT3, x, kBigCount);
+            cmpWI(kT3, 0);
+            cset(d, NE);
+            a.rawBranch(end);
+            a.bind(sym);
+            a.rawImm(d, 1);
+            a.rawBranch(end);
+            a.bind(str);
+            ld(At::LdrW, kT3, x, kStrLength);
+            cmpWI(kT3, 0);
+            cset(d, NE);
+            a.rawBranch(end);
+        });
+    }
+    void strictEq(Id v)
+    {
+        using namespace graph;
+        const Node& n = nd(v);
+        const int x = gpr(n.in[0], kT0), d = outG(v);
+        const bool imm = n.flag & kFImm;
+        const Node* ky = !imm && nd(n.in[1]).op == NOp::KTag ? &nd(n.in[1]) : nullptr;
+        const std::uint64_t bits = imm ? n.imm : ky ? ky->imm : 0;
+        const bool known = imm || ky;
+        const std::uint16_t ty2 = known ? typeOf(JSValue::raw(bits)) : nd(n.in[1]).type;
+        const std::uint16_t both = nd(n.in[0]).type & ty2;
+        int y = kT1;
+        if (known)
+            a.rawImm(kT1, bits);
+        else
+            y = gpr(n.in[1], kT1);
+        Label& same = labels.emplace_back();
+        Label& differ = labels.emplace_back();
+        Label& end = labels.emplace_back();
+        cmpX(x, y);
+        const bool nan = (nd(n.in[0]).type & ty::Dbl) && (ty2 & ty::Dbl);
+        const bool numbers = (nd(n.in[0]).type & ty::Num) && (ty2 & ty::Num);
+        const bool cells = (both & (ty::Str | ty::Big)) != 0;
+        if (!numbers && !cells) {
+            cset(d, EQ);
+            return;
+        }
+        cset(d, EQ);
+        cond(NE, differ);
+        if (nan)
+            a.rawBranch(same);
+        a.bind(end);
+        const std::uint64_t live = A.across[place_];
+        const Loc ol = A.out(v);
+        later.push_back([this, x, y, d, nan, numbers, cells, live, ol, &same, &differ, &end] {
+            if (nan) {
+                // The same bits are equal, but for a double that is no number.
+                a.bind(same);
+                cmpX(x, kOff);
+                cond(LO, end);
+                cmpX(x, kTag);
+                cond(HS, end);
+                rrr(0xCB000000u, kT3, x, kOff);
+                fmovDX(kVT, kT3);
+                fcmp(kVT, kVT);
+                cset(d, EQ);
+                a.rawBranch(end);
+            }
+            a.bind(differ);
+            Label notNumbers;
+            if (numbers) {
+                Label xi, yi, xd, yd;
+                cmpX(x, kOff);
+                cond(LO, notNumbers);
+                cmpX(y, kOff);
+                cond(LO, end);
+                // (Two int32s that differ in their bits differ.)
+                rrr(0x8A000000u, kT3, x, y);
+                cmpX(kT3, kTag);
+                cond(HS, end);
+                a.reserveStack(16);
+                a.rawMem(At::StrD, 0, kSp, 0);
+                cmpX(x, kTag);
+                cond(HS, xi);
+                rrr(0xCB000000u, kT3, x, kOff);
+                fmovDX(kVT, kT3);
+                a.rawBranch(xd);
+                a.bind(xi);
+                a.raw(0x1E620000u | unsigned(x) << 5 | kVT);
+                a.bind(xd);
+                cmpX(y, kTag);
+                cond(HS, yi);
+                rrr(0xCB000000u, kT3, y, kOff);
+                fmovDX(0, kT3);
+                a.rawBranch(yd);
+                a.bind(yi);
+                a.raw(0x1E620000u | unsigned(y) << 5 | 0u);
+                a.bind(yd);
+                fcmp(kVT, 0);
+                cset(d, EQ);
+                a.rawMem(At::LdrD, 0, kSp, 0);
+                a.aluI(0, RSP, 16);
+                a.rawBranch(end);
+            }
+            a.bind(notNumbers);
+            if (cells) {
+                // Two cells, neither an object: their contents.
+                rrr(0xAA000000u, kT3, x, y);
+                tstX(kT3, kNotCell);
+                cond(NE, end);
+                ld(At::LdrB, kT3, x, kHdrKind);
+                std::uint32_t f = 0;
+                A64::rawLogical(0x80, false, &f);
+                a.raw(0x72000000u | f | unsigned(kT3) << 5 | kZ);
+                cond(NE, end);
+                ld(At::LdrB, kT3, y, kHdrKind);
+                a.raw(0x72000000u | f | unsigned(kT3) << 5 | kZ);
+                cond(NE, end);
+                const std::vector<int> r = kept(live & ~(ol >= 0 ? 1ull << ol : 0));
+                const std::int32_t room = save(r);
+                movX(kT0, x);
+                movX(kT1, y);
+                movX(0, kT0);
+                movX(1, kT1);
+                cCall(reinterpret_cast<std::uint64_t>(&graphStrictEquals));
+                movX(kT3, 8);
+                restore(r, room);
+                movX(d, kT3);
+                a.rawBranch(end);
+            } else {
+                a.rawBranch(end);
+            }
+        });
+    }
+    static std::uint64_t graphStrictEquals(std::uint64_t x, std::uint64_t y) noexcept { return strictEquals(JSValue::raw(x), JSValue::raw(y)) ? 1 : 0; }
+    /// A C function: arguments in x0..., the result in x8 (and x0).
+    void cCall(std::uint64_t f)
+    {
+        a.rawImm(kT3, f);
+        a.callRuntimeAt(kT3);
+    }
+    void loadChar(Id v)
+    {
+        using namespace graph;
+        const Node& n = nd(v);
+        const int s = gpr(n.in[0], kT0), i = gpr(n.in[1], kT1), d = outG(v);
+        Label& bad = out(v);
+        Label& outside = labels.emplace_back();
+        Label& have = labels.emplace_back();
+        ld(At::LdrW, kT3, s, kStrLength);
+        cmpW(i, kT3);
+        cond(HS, bad);
+        ld(At::LdrB, kT3, s, kStrBits);
+        a.rawImm(kT2, StringCell::kOutOfLine);
+        rrr(0x6A000000u, kZ, kT3, kT2);
+        cond(NE, outside);
+        a.rawAdd(kT2, s, kStrChars);
+        a.rawMemAt(At::LdrH, d, kT2, i);
+        a.bind(have);
+        later.push_back([this, s, i, d, &bad, &outside, &have] {
+            Label narrow;
+            a.bind(outside);
+            a.rawImm(kT2, StringCell::kRope);
+            rrr(0x6A000000u, kZ, kT3, kT2);
+            cond(NE, bad);  // (the instruction run once more joins it)
+            a.rawImm(kT2, StringCell::kLatin1);
+            rrr(0x6A000000u, kZ, kT3, kT2);
+            ld(At::LdrX, kT2, s, kStrChars);
+            cond(NE, narrow);
+            a.rawMemAt(At::LdrH, d, kT2, i);
+            a.rawBranch(have);
+            a.bind(narrow);
+            a.rawMemAt(At::LdrB, d, kT2, i);
+            a.rawBranch(have);
+        });
+    }
+    void loadPoly(Id v)
+    {
+        using namespace graph;
+        const Node& n = nd(v);
+        const std::vector<Baseline::ReadEntry>& es = polys[n.aux];
+        const int o = gpr(n.in[0], kT0), d = outG(v);
+        Label& bad = out(v);
+        Label end;
+        ld(At::LdrW, kT1, o, 0);
+        for (std::size_t k = 0; k < es.size(); ++k) {
+            const Baseline::ReadEntry& e = es[k];
+            const bool last = k + 1 == es.size();
+            Label next;
+            a.rawImm(kT2, e.shape);
+            cmpW(kT1, kT2);
+            cond(NE, last ? bad : next);
+            if (e.validity && !n.cond) {
+                a.rawImm(kT2, reinterpret_cast<std::uint64_t>(e.validity));
+                ld(At::LdrW, kT3, kT2, kValidityValid);
+                a.rawZero(false, false, kT3, bad);
+            }
+            if (n.cond) {
+            } else if (e.absent) {
+                a.rawImm(d, kUndefined);
+            } else {
+                int base = o;
+                std::uint32_t aux = B.liveShape(e.shape)->aux;
+                if (e.holder) {
+                    a.rawImm(kT2, reinterpret_cast<std::uint64_t>(e.holder));
+                    base = kT2;
+                    aux = e.holder->h.aux;
+                }
+                if (e.index < aux) {
+                    ld(At::LdrX, d, base, kObjInline + std::int32_t(8 * e.index));
+                } else {
+                    ld(At::LdrX, kT2, base, kObjSlots);
+                    ld(At::LdrX, d, kT2, std::int32_t(8 * (e.index - aux)));
+                }
+            }
+            if (!last)
+                a.rawBranch(end);
+            a.bind(next);
+        }
+        a.bind(end);
+        if (n.cond)
+            a.rawImm(d, kUndefined);
+    }
+    void lengthAny(Id v)
+    {
+        using namespace graph;
+        const Node& n = nd(v);
+        const int o = gpr(n.in[0], kT0), d = outG(v);
+        Label& bad = out(v);
+        Label& other = labels.emplace_back();
+        Label& end = labels.emplace_back();
+        // An array of whatever kind, else a string.
+        ld(At::LdrB, kT3, o, kHdrKind);
+        cmpWI(kT3, kObjectKind);
+        cond(NE, other);
+        ld(At::LdrB, kT3, o, kHdrCls);
+        std::uint32_t f = 0;
+        A64::rawLogical(0x3F, false, &f);
+        a.raw(0x12000000u | f | unsigned(kT3) << 5 | kT2);
+        cmpWI(kT2, int(ObjClass::Array));
+        cond(NE, bad);
+        ld(At::LdrW, d, o, kArrayLength);
+        cmpWI(d, 0);
+        cond(LT, bad);
+        a.bind(end);
+        later.push_back([this, o, d, &bad, &other, &end] {
+            a.bind(other);
+            checkType(o, ty::Str, true, bad);
+            ld(At::LdrW, d, o, kStrLength);
+            a.rawBranch(end);
+        });
+    }
+    /// An element of a plain array, whatever its kind; undefined where it has none.
+    void elemAny(Id v)
+    {
+        using namespace graph;
+        const Node& n = nd(v);
+        const int o = gpr(n.in[0], kT0), i = gpr(n.in[1], kT1), d = outG(v);
+        Label& bad = out(v);
+        Label& none = labels.emplace_back();
+        Label& end = labels.emplace_back();
+        ld(At::LdrB, kT3, o, kHdrCls);
+        const std::uint32_t kinds = n.aux;
+        const bool doubles = kinds & elemprof::kNumArray, others = kinds & (elemprof::kArray | elemprof::kIntArray);
+        Label dbl;
+        if (others) {
+            // (Of values, of int32s: one bit apart.)
+            std::uint32_t f = 0;
+            A64::rawLogical(0xBF, false, &f);
+            if (f)
+                a.raw(0x12000000u | f | unsigned(kT3) << 5 | kT2);
+            else {
+                a.rawImm(kT2, 0xBF);
+                rrr(0x0A000000u, kT2, kT3, kT2);
+            }
+            cmpWI(kT2, int(ObjClass::Array));
+            cond(NE, doubles ? dbl : bad);
+            ld(At::LdrW, kT3, o, kArrayLength);
+            cmpW(i, kT3);
+            cond(HS, none);
+            ld(At::LdrX, kT2, o, kArrayElems);
+            a.rawMemAt(At::LdrX, d, kT2, i);
+            a.raw(0xF1000000u | unsigned(kHole) << 10 | unsigned(d) << 5 | kZ);
+            cond(EQ, none);
+            if (doubles)
+                a.rawBranch(end);
+        }
+        if (doubles) {
+            a.bind(dbl);
+            cmpWI(kT3, int(ObjClass::NumArray));
+            cond(NE, bad);
+            ld(At::LdrW, kT3, o, kArrayLength);
+            cmpW(i, kT3);
+            cond(HS, none);
+            ld(At::LdrX, kT2, o, kArrayElems);
+            a.rawMemAt(At::LdrX, d, kT2, i);
+            a.rawImm(kT3, JSArray::kNumHole);
+            cmpX(d, kT3);
+            cond(EQ, none);
+            rrr(0x8B000000u, d, d, kOff);
+        }
+        a.bind(end);
+        const std::uint32_t bc = n.bc;
+        later.push_back([this, o, i, d, bc, &none, &end, &bad] {
+            a.bind(none);
+            // (A negative index names a property.)
+            cmpWI(i, 0);
+            cond(LT, bad);
+            holes(o, bc, bad);
+            a.rawImm(d, kUndefined);
+            a.rawBranch(end);
+        });
+    }
+
+    void newObj(Id v)
+    {
+        const Node& n = nd(v);
+        const std::uint32_t shape = std::uint32_t(n.imm), aux = n.aux, site = B.vm_.allocSiteFor(B.code_, n.bc);
+        Label& slow = labels.emplace_back();
+        Label& made = labels.emplace_back();
+        if (!B.allocObject(shape, std::uint8_t(aux), slow, false, site)) {
+            why = "no object made in place";
+            return;
+        }
+        a.bind(made);
+        a.rawImm(kT3, kUndefined);
+        for (std::uint32_t k = 0; k < aux; ++k)
+            ld(At::StrX, kT3, 8, kObjInline + std::int32_t(8 * k));
+        const int d = outG(v);
+        coldWays(v, slow, [this, shape, aux, site](Label& bad) {
+            movX(0, kVm);
+            a.rawImm(1, shape);
+            a.rawImm(2, aux);
+            a.rawImm(3, site);
+            cCall(reinterpret_cast<std::uint64_t>(&scriptVmSsaNewObject));
+            movX(kT3, 8);
+            (void)bad;
+        }, made, 8);
+        movX(d, 8);
+    }
+    /// Out of line: the frame made whole, the registers kept, `call` (its answer in x17; 0: it failed), then to `back` with
+    /// the answer in `result`.
+    template <class F>
+    void coldWays(Id v, Label& entry, F call, Label& back, int result)
+    {
+        const std::uint64_t live = A.across[place_];
+        const std::uint32_t place = place_;
+        Label& bad = out(v);
+        later.push_back([this, v, live, place, call, result, &entry, &back, &bad] {
+            a.bind(entry);
+            const std::uint32_t was = place_;
+            place_ = place;
+            frameOf(v);
+            const std::vector<int> r = kept(live & ~(1ull << result));
+            const std::int32_t room = save(r);
+            call(bad);
+            restore(r, room);
+            place_ = was;
+            a.rawZero(false, true, kT3, bad);
+            movX(result, kT3);
+            a.rawBranch(back);
+        });
+    }
+    /// The cells of a node's state in their places in the frame: a scan looks for them there.
+    /// `reads`: also what the instruction reads, whatever it is.
+    void frameOf(Id v, bool reads = false)
+    {
+        using namespace graph;
+        const Node& n = nd(v);
+        G.eachState(n, [&](std::uint16_t r, Id x) {
+            const Node& k = nd(x);
+            const Loc l = A.at(x, 4 * place_ + 1);
+            if (k.rep != Rep::Tag || !(k.type & ty::Cell) || plain(x)) {
+                const Ins& in = code.code[n.bc];
+                if (!reads || (r != in.a && r != in.b && r != in.c))
+                    return;
+                if (k.op == NOp::KI32 || k.op == NOp::KF64) {
+                    double d;
+                    std::memcpy(&d, &k.imm, 8);
+                    a.rawImm(kT3, k.op == NOp::KF64 ? JSValue::boxNumber(d).bits
+                                  : k.type == ty::Bool ? JSValue::boolean(k.imm != 0).bits : JSValue::int32(std::int32_t(std::uint32_t(k.imm))).bits);
+                    ld(At::StrX, kT3, kRegs, 8 * r);
+                    return;
+                }
+                if (k.rep == Rep::F64) {
+                    int d = kVT;
+                    if (l >= 32)
+                        d = l - 32;
+                    else
+                        loadLoc(kVT, l, true);
+                    Label fine;
+                    fmovXD(kT3, d);
+                    fcmp(d, d);
+                    cond(VC, fine);
+                    a.rawImm(kT3, kCanonicalNaN);
+                    a.bind(fine);
+                    rrr(0x8B000000u, kT3, kT3, kOff);
+                    ld(At::StrX, kT3, kRegs, 8 * r);
+                    return;
+                }
+                if (k.rep == Rep::I32) {
+                    int g = kT3;
+                    if (l >= 0)
+                        g = l;
+                    else
+                        loadLoc(kT3, l, false);
+                    if (k.type == ty::Bool) {
+                        a.raw(0x2A0003E0u | unsigned(g) << 16 | unsigned(kT3));
+                        a.raw(0x91001800u | unsigned(kT3) << 5 | unsigned(kT3));  // add x17, x17, 6
+                    } else {
+                        a.raw(0x8B204000u | unsigned(g) << 16 | unsigned(kTag) << 5 | unsigned(kT3));
+                    }
+                    ld(At::StrX, kT3, kRegs, 8 * r);
+                    return;
+                }
+            }
+            if (l <= kFrameLoc && kFrameLoc - l == r)
+                return;
+            int g = kT3;
+            if (isK(k.op))
+                a.rawImm(kT3, k.imm);
+            else if (l >= 0)
+                g = l;
+            else
+                loadLoc(kT3, l, false);
+            ld(At::StrX, g, kRegs, 8 * r);
+        });
+    }
+
+    /// `x`, taken for a cell if it is one: counted.
+    void retain(int x)
+    {
+        Label no;
+        tstX(x, kNotCell);
+        cond(graph::NE, no);
+        ld(At::LdrW, kT3, x, kHdrRc);
+        a.raw(0x11000400u | unsigned(kT3) << 5 | kT3);
+        ld(At::StrW, kT3, x, kHdrRc);
+        a.bind(no);
+    }
+    /// The array's count of numbers from its start on, for `x` stored at `i`.
+    void packed(int o, int i, int x, std::uint16_t type)
+    {
+        using namespace graph;
+        const bool num = type && !(type & ~ty::Num), other = !(type & ty::Num);
+        Label isNum, end;
+        ld(At::LdrW, kT3, o, kArrayPacked);
+        if (!num && !other) {
+            cmpX(x, kOff);
+            cond(HS, isNum);
+        }
+        if (!num) {
+            cmpW(i, kT3);
+            cond(HS, end);
+            ld(At::StrW, i, o, kArrayPacked);
+            if (!other)
+                a.rawBranch(end);
+        }
+        if (!other) {
+            a.bind(isNum);
+            cmpW(i, kT3);
+            cond(NE, end);
+            a.raw(0x11000400u | unsigned(kT3) << 5 | kT3);
+            ld(At::StrW, kT3, o, kArrayPacked);
+        }
+        a.bind(end);
+    }
+    /// A store into a plain array of the class checked: over an element, into a hole or behind the last one here; the
+    /// rest is the runtime's.
+    void putElem(Id v)
+    {
+        using namespace graph;
+        const Node& n = nd(v);
+        const ObjClass cls = ObjClass(n.cond);
+        const int o = gpr(n.in[0], kT0), i = gpr(n.in[1], kT1), x = gpr(n.in[2], 1);
+        const std::uint16_t type = nd(n.in[2]).type;
+        const bool values = cls == ObjClass::Array, dbl = cls == ObjClass::NumArray;
+        const bool num = type && !(type & ~ty::Num), cell = (type & ty::Cell) && !plain(n.in[2]);
+        Label& bad = out(v);
+        Label& cold = labels.emplace_back();
+        Label& hole = labels.emplace_back();
+        Label& append = labels.emplace_back();
+        Label& done = labels.emplace_back();
+        if (values) {
+            std::uint32_t f = 0;
+            ld(At::LdrB, kT3, o, kHdrFlags);
+            a.rawImm(kT2, cellflags::kFrozen | cellflags::kNotExtensible);
+            (void)f;
+            rrr(0x6A000000u, kZ, kT3, kT2);
+            cond(NE, bad);
+        } else if (dbl) {
+            if (!(type & ty::Num)) {
+                a.rawBranch(cold);
+            } else {
+                unboxNum(kVT, x, type, num ? nullptr : &cold);
+                fcmp(kVT, kVT);
+                cond(VS, cold);
+            }
+        } else if (type != ty::Int) {
+            cmpX(x, kTag);
+            cond(LO, cold);
+        }
+        ld(At::LdrW, kT3, o, kArrayLength);
+        cmpW(i, kT3);
+        cond(HS, append);
+        ld(At::LdrX, 2, o, kArrayElems);
+        a.raw(0x8B204C00u | unsigned(i) << 16 | 2u << 5 | 2u);  // add x2, x2, w, uxtw 3
+        ld(At::LdrX, 3, 2, 0);
+        if (dbl) {
+            a.rawImm(kT3, JSArray::kNumHole);
+            cmpX(3, kT3);
+        } else {
+            a.raw(0xF1000000u | unsigned(kHole) << 10 | 3u << 5 | kZ);
+        }
+        cond(EQ, hole);
+        if (!values) {
+            if (dbl)
+                ld(At::StrD, kVT, 2, 0);
+            else
+                ld(At::StrX, x, 2, 0);
+        } else {
+            Label& other = labels.emplace_back();
+            Label& gone = labels.emplace_back();
+            if (num) {
+                // A number over a number: the count of them stays right.
+                cmpX(3, kOff);
+                cond(LO, other);
+                ld(At::StrX, x, 2, 0);
+            } else {
+                if (cell)
+                    retain(x);
+                packed(o, i, x, type);
+                ld(At::StrX, x, 2, 0);
+                tstX(3, kNotCell);
+                cond(NE, done);
+                ld(At::LdrW, kT3, 3, kHdrRc);
+                a.raw(0x71000400u | unsigned(kT3) << 5 | kT3);
+                ld(At::StrW, kT3, 3, kHdrRc);
+                cond(EQ, gone);
+            }
+            later.push_back([this, o, i, x, num, type, &other, &gone, &done] {
+                if (num) {
+                    a.bind(other);
+                    packed(o, i, x, type);
+                    ld(At::StrX, x, 2, 0);
+                    tstX(3, kNotCell);
+                    cond(NE, done);
+                    ld(At::LdrW, kT3, 3, kHdrRc);
+                    a.raw(0x71000400u | unsigned(kT3) << 5 | kT3);
+                    ld(At::StrW, kT3, 3, kHdrRc);
+                    cond(NE, done);
+                }
+                a.bind(gone);
+                movX(kT1, 3);
+                letGo(done);
+            });
+        }
+        a.bind(done);
+        const std::uint64_t live = A.across[place_];
+        const std::uint32_t place = place_, bc = n.bc;
+        later.push_back([this, v, o, i, x, values, dbl, cell, type, live, place, bc, &bad, &cold, &hole, &append, &done] {
+            a.bind(hole);
+            holes(o, bc, bad);
+            if (values) {
+                if (cell)
+                    retain(x);
+                packed(o, i, x, type);
+            }
+            if (dbl)
+                ld(At::StrD, kVT, 2, 0);
+            else
+                ld(At::StrX, x, 2, 0);
+            a.rawBranch(done);
+            // (The length in x17.)
+            a.bind(append);
+            cond(NE, cold);
+            ld(At::LdrW, 3, o, kArrayCapacity);
+            cmpW(i, 3);
+            cond(HS, cold);
+            holes(o, bc, bad);
+            if (values) {
+                if (cell)
+                    retain(x);
+                packed(o, i, x, type);
+            }
+            ld(At::LdrX, 2, o, kArrayElems);
+            a.rawMemAt(dbl ? At::StrD : At::StrX, dbl ? kVT : x, 2, i);
+            ld(At::LdrW, kT3, o, kArrayLength);
+            a.raw(0x11000400u | unsigned(kT3) << 5 | kT3);
+            ld(At::StrW, kT3, o, kArrayLength);
+            a.rawBranch(done);
+            // The runtime's: nothing it does there runs script, with the prototypes as they are.
+            a.bind(cold);
+            cmpWI(i, 0);
+            cond(LT, bad);
+            holes(o, bc, bad);
+            const std::uint32_t was = place_;
+            place_ = place;
+            frameOf(v, true);
+            place_ = was;
+            const std::vector<int> r = kept(live);
+            const std::int32_t room = save(r);
+            movX(0, kVm);
+            a.rawImm(1, bc);
+            cCall(reinterpret_cast<std::uint64_t>(&helperThunk<jitPutElem>));
+            movX(kT3, 8);
+            restore(r, room);
+            cmpWI(kT3, 1);
+            cond(EQ, done);
+            a.rawBranch(B.exception(bc));
+        });
+    }
+
+    void generic(Id v)
+    {
+        const std::uint32_t i = nd(v).bc;
+        Label& back = labels.emplace_back();
+        B.back_ = &back;
+        B.emit(i);
+        B.back_ = nullptr;
+        a.bind(back);
+    }
+    void callJs(Id v)
+    {
+        using namespace graph;
+        const Node& n = nd(v);
+        const std::uint32_t i = n.bc;
+        const Ins& in = code.code[i];
+        CodeBlock* C = B.vm_.codeByUid(n.imm);
+        if (!C) {
+            why = "a callee is gone";
+            return;
+        }
+        const unsigned base = in.b, argc = in.c;
+        Label& slow = labels.emplace_back();
+        Label& end = labels.emplace_back();
+        B.pollSites_.emplace_back(a.patchSite(), &outWith(v, 0, 2));
+        a.nop();
+        // The function in x8, `this` in x4, two arguments in x5 and x10.
+        const Node& f = nd(n.in[0]);
+        const bool sure = f.op == NOp::KTag && isFunction(JSValue::raw(f.imm)) && static_cast<JSFunction*>(asObject(JSValue::raw(f.imm)))->code == C;
+        {
+            static constexpr int to[4] = {8, 4, 5, 10};
+            std::vector<Move> m;
+            for (int k = 0; k < 4; ++k) {
+                const Loc l = isK(nd(n.in[k]).op) ? kNowhere : A.in(n.in[k], place_);
+                if (l != to[k])
+                    m.push_back({l, to[k], n.in[k]});
+            }
+            moves(m);
+        }
+        const bool frameKnown = f.type == ty::Obj;
+        if (sure) {
+            a.movImm(RCX, reinterpret_cast<std::uint64_t>(C));
+            a.cmp(RCX, mem(RAX, kFnCode));
+            a.jcc(CNE, slow);
+        } else {
+            if (!frameKnown)
+                B.needObject(RAX, slow);
+            a.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Function));
+            a.jcc(CNE, slow);
+            a.mov(RCX, mem(RAX, kFnCode));
+            a.test(RCX, RCX);
+            a.jcc(CE, slow);
+            a.movImm(RDX, C->uid);
+            a.cmp(RDX, mem(RCX, kCbUid));
+            a.jcc(CNE, slow);
+        }
+        a.mov(RDX, mem(RCX, kCbTier1));
+        a.test(RDX, RDX);
+        a.jcc(CE, slow);
+        a.movI8(mem(RCX, kCbAge), 0);
+        a.lea(RDI, B.R(base + 1));
+        a.lea(RSI, mem(R13, std::int32_t(sizeof(Frame))));
+        a.mov(mem(RSI, kFrameCode), RCX);
+        a.mov(mem(RSI, kFrameFn), RAX);
+        for (unsigned r = 1 + argc; r <= C->nparams; ++r)
+            a.mov(mem(RDI, std::int32_t(8 * r)), std::int32_t(kUndefined));
+        if (!(C->flags & (CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kNoThis)) && nd(n.in[1]).type != ty::Obj) {
+            Label& other = labels.emplace_back();
+            Label& fine = labels.emplace_back();
+            a.test(R8, R15);
+            a.jcc(CNE, other);
+            a.cmpI8(mem(R8, kHdrKind), kObjectKind);
+            a.jcc(CNE, slow);
+            a.bind(fine);
+            JSObject* global = B.vm_.global;
+            later.push_back([this, base, global, &other, &fine, &slow] {
+                // No `this`: the global object. A primitive one is the long way's.
+                a.bind(other);
+                a.mov(RAX, R8);
+                a.aluI(4, RAX, -9);
+                a.cmpI(RAX, std::int32_t(kNull));
+                a.jcc(CNE, slow);
+                a.movImm(R8, reinterpret_cast<std::uint64_t>(global));
+                a.mov(B.R(base + 1), R8);
+                a.jmp(fine);
+            });
+        }
+        a.movImm(RAX, reinterpret_cast<std::uint64_t>(&code.code[i + 1]));
+        a.mov(mem(R13, kFramePc), RAX);
+        a.lea(RAX, mem(RSI, std::int32_t(sizeof(Frame))));
+        a.mov(mem(R12, kVmFrameTop), RAX);
+        a.mov(mem(RSI, kFramePc), 0);
+        a.mov(mem(RSI, kFrameR), RDI);
+        a.movImm(RAX, (std::uint64_t(argc) << 32) | in.a);
+        a.mov(mem(RSI, kFrameRetDst), RAX);
+        a.mov(mem(RSI, kFrameEntry - 1), std::int32_t(0x100));
+        bool reads = false;
+        for (const Ins& ci : C->code)
+            reads = reads || ci.opcode() == Op::NewTarget || ci.opcode() == Op::SetNewTarget || ci.opcode() == Op::SuperCall;
+        if (reads) {
+            a.mov(mem(RSI, kFrameNewTarget), std::int32_t(kUndefined));
+            a.mov(mem(RSI, kFrameGen), std::int32_t(kUndefined));
+        }
+        a.mov(RAX, R8);
+        a.mov(RCX, R9);
+        a.mov(R9, mem(RDX, kTierArgsEntry));
+        a.mov(RDX, R11);
+        a.callReg(R9);
+        a.test(RAX, RAX);
+        a.jcc(CE, B.exception(i));
+        a.bind(end);
+        later.push_back([this, i, &slow, &end, dst = in.a] {
+            a.bind(slow);
+            Label& back = labels.emplace_back();
+            B.back_ = &back;
+            B.emit(i);
+            B.back_ = nullptr;
+            a.bind(back);
+            a.mov(RAX, B.R(dst));
+            a.jmp(end);
+        });
+        movX(outG(v), 8);
+    }
+    /// A jump the runtime decides: what it is, as `kStepJump` or `kStepFall`, in x8.
+    void stepJump(std::uint32_t i)
+    {
+        const Ins& in = code.code[i];
+        if (in.opcode() >= Op::JLt && in.opcode() <= Op::JNotGeI) {
+            Label decided;
+            const bool imm = in.opcode() >= Op::JLtI;
+            a.mov(RSI, B.R(in.a));
+            if (imm)
+                a.movImm(RDX, JSValue::int32(std::int16_t(in.b)).bits);
+            else
+                a.mov(RDX, B.R(in.b));
+            a.mov(RDI, R12);
+            a.movImm(RCX, std::uint64_t(in.opcode()));
+            a.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmSsaCompareJump));
+            a.callC(RAX);
+            a.test(RAX, RAX);
+            a.jcc(CNE, decided);
+            B.callStep(i);
+            a.bind(decided);
+            return;
+        }
+        B.callStep(i);
+    }
+
+    // ---- blocks ----
+    bool argsInRegs = false;
+    std::vector<std::uint32_t> order_;
+    void jumpTo(std::uint32_t s, std::uint32_t next)
+    {
+        if (s != next)
+            a.rawBranch(at_[s]);
+    }
+    void branchTo(int c, const graph::GBlock& b, std::uint32_t next)
+    {
+        if (b.succs[0] == next) {
+            cond(c ^ 1, at_[b.succs[1]]);
+        } else {
+            cond(c, at_[b.succs[0]]);
+            jumpTo(b.succs[1], next);
+        }
+    }
+    /// The last node of block `b`, whose moves are made.
+    void terminator(std::uint32_t b, Id v, std::uint32_t next)
+    {
+        using namespace graph;
+        const Node& n = nd(v);
+        const GBlock& bl = G.blocks[b];
+        switch (n.op) {
+        case NOp::Jump:
+            moves(A.atEnd[b]);
+            if (n.state != kNo) {
+                // Round again: the host may want a word. The registers are where the loop's head wants them by now.
+                pollAt(v, b);
+            }
+            jumpTo(bl.succs[0], next);
+            return;
+        case NOp::Br: {
+            const int x = gpr(n.in[0], kT0);
+            if (bl.succs[0] == next) {
+                a.rawZero(false, false, x, at_[bl.succs[1]]);
+            } else {
+                a.rawZero(true, false, x, at_[bl.succs[0]]);
+                jumpTo(bl.succs[1], next);
+            }
+            return;
+        }
+        case NOp::BrI: case NOp::BrT: {
+            const bool wide = n.op == NOp::BrT;
+            if (!wide && (n.flag & kFImm) && n.imm == 0 && (n.cond == EQ || n.cond == NE)) {
+                const int x = gpr(n.in[0], kT0);
+                const bool nz = n.cond == NE;
+                if (bl.succs[0] == next) {
+                    a.rawZero(!nz, false, x, at_[bl.succs[1]]);
+                } else {
+                    a.rawZero(nz, false, x, at_[bl.succs[0]]);
+                    jumpTo(bl.succs[1], next);
+                }
+                return;
+            }
+            branchTo(compare(n), bl, next);
+            return;
+        }
+        case NOp::BrF: branchTo(compare(n), bl, next); return;
+        case NOp::BrGen: {
+            stepJump(n.bc);
+            Label taken;
+            a.cmpI(RAX, std::int32_t(kStepJump));
+            a.jcc(CE, at_[bl.succs[0]]);
+            a.cmpI(RAX, std::int32_t(kStepFall));
+            a.jcc(CNE, B.tail_);
+            jumpTo(bl.succs[1], next);
+            return;
+        }
+        case NOp::Ret: {
+            std::vector<Move> m;
+            const Loc l = isK(nd(n.in[0]).op) ? kNowhere : A.in(n.in[0], place_);
+            if (l != 8)
+                m.push_back({l, 8, n.in[0]});
+            if (n.in[1] != kNo) {
+                const Loc t = isK(nd(n.in[1]).op) ? kNowhere : A.in(n.in[1], place_);
+                if (t != 9)
+                    m.push_back({t, 9, n.in[1]});
+            }
+            moves(m);
+            if (n.in[1] != kNo) {
+                // What `new` made, unless an object is returned.
+                Label have, self;
+                a.cmpI8(mem(R13, kFrameConstruct), 0);
+                a.jcc(CE, have);
+                if (nd(n.in[0]).type != ty::Obj) {
+                    a.test(RAX, R15);
+                    a.jcc(CNE, self);
+                    a.cmpI8(mem(RAX, kHdrKind), kObjectKind);
+                    a.jcc(CE, have);
+                    a.bind(self);
+                    a.mov(RAX, R10);
+                }
+                a.bind(have);
+            } else if (B.ssaCtor_) {
+                Label have;
+                a.bind(have);
+            }
+            a.mov(mem(R12, kVmFrameTop), R13);
+            B.ssaKeptRestore();
+            a.leave(RBX, R13, 8 + B.spill_);
+            a.ret();
+            return;
+        }
+        case NOp::Leave: a.rawBranch(out(v)); return;
+        case NOp::Stop: a.int3(); return;
+        default: why = kOps[std::size_t(n.op)].name; return;
+        }
+    }
+    void pollAt(Id v, std::uint32_t b)
+    {
+        // (The registers as they are at the head: a phi's value is where the phi is.)
+        const Node& n = nd(v);
+        const graph::State& s = G.states[n.state];
+        const std::uint32_t head = G.blocks[b].succs[0];
+        const std::uint32_t from = 4 * A.placeOf[G.blocks[head].code.front()];
+        const std::size_t way = std::size_t(std::find(G.blocks[head].preds.begin(), G.blocks[head].preds.end(), b) - G.blocks[head].preds.begin());
+        GraphExit e;
+        e.bc = s.bc;
+        e.kind = 2;
+        e.undoBy = 1;
+        e.teach = s.bc;
+        e.first = std::uint32_t(X.slots.size());
+        G.eachState(n, [&](std::uint16_t r, Id x) {
+            Loc l = graph::kNowhere;
+            if (!isK(nd(x).op)) {
+                for (Id p : G.blocks[head].code) {
+                    if (nd(p).op != NOp::Phi)
+                        break;
+                    if (G.lists[nd(p).ext][way] == x)
+                        l = A.out(p);
+                }
+                if (l == graph::kNowhere)
+                    l = A.at(x, from);
+                if (l == graph::kNowhere)
+                    l = A.at(x, 4 * place_ + 1);  // (lives no longer than here: no move has written over it)
+            }
+            slot(r, x, l);
+        });
+        e.count = std::uint32_t(X.slots.size()) - e.first;
+        X.exits.push_back(e);
+        outs.push_back(Out{std::uint32_t(X.exits.size() - 1), {}});
+        B.pollSites_.emplace_back(a.patchSite(), &outs.back().label);
+        a.nop();
+    }
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+    static std::string locName(Loc l)
+    {
+        if (l == graph::kNowhere)
+            return "-";
+        if (l <= graph::kFrameLoc)
+            return "r" + std::to_string(graph::kFrameLoc - l);
+        return l < 0 ? "s" + std::to_string(-1 - l) : l >= 32 ? "d" + std::to_string(l - 32) : "x" + std::to_string(l);
+    }
+    /// One line: where the node's code starts, and where it finds its inputs and puts its result.
+    void trace(std::uint32_t b, Id v)
+    {
+        const Node& n = nd(v);
+        std::string t = "  " + std::string(graph::kOps[std::size_t(n.op)].name);
+        for (Id x : n.in)
+            if (x != kNo && nd(x).rep != Rep::None)
+                t += " v" + std::to_string(x) + ":" + (isK(nd(x).op) && A.in(x, place_) < 0 ? "k" : locName(A.in(x, place_)));
+        if (n.rep != Rep::None)
+            t += " -> " + locName(A.out(v)) + (A.spill[v] != graph::kNowhere ? "/" + locName(A.spill[v]) : "");
+        for (const Move& m : A.before[place_])
+            t += " [v" + std::to_string(m.value) + " " + locName(m.from) + ">" + locName(m.to) + "]";
+        for (const Move& m : A.atEnd[b])
+            if (G.flags(v) & graph::nf::Term)
+                t += " [v" + std::to_string(m.value) + " " + locName(m.from) + ">" + locName(m.to) + "]";
+        std::fprintf(stderr, "%6x B%u v%u @%u%s\n", unsigned(a.here()), b, v, n.bc, t.c_str());
+    }
+#endif
+    void blocks()
+    {
+        using namespace graph;
+        const std::uint32_t nb = std::uint32_t(G.blocks.size());
+        for (int cold = 0; cold < 2; ++cold)
+            for (std::uint32_t b = 0; b < nb; ++b)
+                if (!G.blocks[b].gone && (nd(G.blocks[b].code.back()).op == NOp::Leave && b != 0) == (cold != 0))
+                    order_.push_back(b);
+        for (std::size_t k = 0; k < order_.size() && !why; ++k) {
+            const std::uint32_t b = order_[k], next = k + 1 < order_.size() ? order_[k + 1] : kNo;
+            const GBlock& bl = G.blocks[b];
+            a.bind(at_[b]);
+            if (!A.atStart[b].empty())
+                moves(A.atStart[b]);
+            for (std::size_t j = 0; j < bl.code.size() && !why; ++j) {
+                const Id v = bl.code[j];
+                const Node& n = nd(v);
+                place_ = A.placeOf[v];
+                if (n.op == NOp::Phi) {
+                    // (Its value is in place; a copy on the stack for later.)
+                    const Loc l = A.out(v), s = A.spill[v];
+                    if (l >= 0 && s != kNowhere && s > kFrameLoc)
+                        storeLoc(s, dreg(l) ? l - 32 : l, dreg(l));
+                    continue;
+                }
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+                static const bool where = std::getenv("GRAPH_LOCS") != nullptr;
+                if (where)
+                    trace(b, v);
+#endif
+                if (!A.before[place_].empty())
+                    moves(A.before[place_]);
+                if (G.flags(v) & nf::Term)
+                    terminator(b, v, next);
+                else
+                    node(v);
+            }
+        }
+    }
+    static Tier2Code* compile(VM& vm, CodeBlock* code, const WaitingFrame& frame, const char** why);
+};
+
+/// Whether the graph tier compiles at all here.
+bool graphTierOn() noexcept
+{
+    static const bool on = [] {
+        const char* v = std::getenv("SCRIPT_VM_GRAPH");
+        return v ? *v != '0' : true;
+    }();
+    return on && Asm::hasToInt32();
+}
+
+/// The graph tier's code of `code`: its entry, and a way in at each loop head asked for. Null when refused (`why`).
+Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame, const char** why)
+{
+    *why = nullptr;
+    if (!vm.deferred || *vm.interruptSet || (code->flags & CodeBlock::kGenerator)) {
+        *why = "mode";
+        return nullptr;
+    }
+    if (code->code.size() > 12000) {
+        *why = "size";
+        return nullptr;
+    }
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+    static int count = 0;
+    static const int most = std::getenv("GRAPH_MAX") ? std::atoi(std::getenv("GRAPH_MAX")) : 0x7fffffff;
+    static const int least = std::getenv("GRAPH_MIN") ? std::atoi(std::getenv("GRAPH_MIN")) : 0;
+    if (const char* only = std::getenv("GRAPH_ONLY"); only && mapName(code) != only) {
+        *why = "not the one asked for";
+        return nullptr;
+    }
+    ++count;
+    if (count > most || count < least) {
+        *why = "past GRAPH_MAX";
+        return nullptr;
+    }
+    if (std::getenv("GRAPH_MAX") || std::getenv("GRAPH_LIST"))
+        std::fprintf(stderr, "graph #%d %s:%u from %d n %zu\n", count, mapName(code).c_str(), code->lines.empty() ? 0u : unsigned(positionLine(code->lines[0])),
+                     int(frame.at), code->code.size());
+    const bool dumps = std::getenv("GRAPH_DUMP") != nullptr;
+#endif
+    if (frame.at != ~0u && std::find(code->graphHeads.begin(), code->graphHeads.end(), frame.at) == code->graphHeads.end())
+        code->graphHeads.push_back(frame.at);
+    const std::vector<std::uint8_t> notes(code->graphNotes.begin(), code->graphNotes.end());
+    Asm::longBranchDefault() = code->code.size() > 4000;
+    Baseline B(vm, code);
+    Asm::longBranchDefault() = false;
+    B.ssaOn_ = 2;
+    B.waiting_ = frame;
+    B.base_ = code->tier1;
+    B.graph_ = true;
+    B.ssaCtor_ = ssa::constructs(*code);
+    auto fail = [&](const char* w) -> Tier2Code* {
+        *why = w;
+        for (ValidityCell* v : B.validities_)
+            vm.releaseValidity(v);
+        for (JSValue v : B.held_)
+            vm::release(v);
+        B.validities_.clear();
+        B.held_.clear();
+        return nullptr;
+    };
+    struct Piece
+    {
+        std::uint32_t root;
+        graph::Front front;
+        std::unique_ptr<GraphLower> lower;
+        std::unique_ptr<GraphEmit> emit;
+    };
+    std::vector<std::unique_ptr<Piece>> pieces;
+    std::vector<std::uint32_t> roots{0};
+    for (std::uint32_t h : code->graphHeads)
+        if (h != 0)
+            roots.push_back(h);
+    auto table = std::make_unique<GraphExits>();
+    table->code = code;
+    std::deque<GraphEmit::Out> outs;
+    std::deque<std::function<void()>> later;
+    std::deque<Label> labels;
+    Label exit, freeCell;
+    bool usesFree = false;
+    std::uint32_t slots = 0;
+    std::uint64_t used = 0;
+    B.limitNeed_ = 0;
+    for (std::uint32_t root : roots) {
+        auto p = std::make_unique<Piece>();
+        p->root = root;
+        p->front = graph::buildFront(*code, root, notes);
+        if (p->front.why)
+            return fail(p->front.why);
+        WaitingFrame w = frame;
+        if (w.at != root)
+            w.R = nullptr;
+        p->lower = std::make_unique<GraphLower>(B, p->front, notes, w);
+        if (const char* bad = p->lower->run()) {
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+            if (dumps)
+                std::fprintf(stderr, "== graph %s from %u: %s\n%s\n%s\n", mapName(code).c_str(), root, bad, dump(*code).c_str(), p->lower->G.dump().c_str());
+#endif
+            return fail(bad);
+        }
+        graph::Graph& g = p->lower->G;
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+        if (dumps)
+            std::fprintf(stderr, "== graph %s from %u\n%s\n%s\n", mapName(code).c_str(), root, dump(*code).c_str(), g.dump().c_str());
+        static const bool check = std::getenv("GRAPH_CHECK") != nullptr;
+        if (check)
+            if (const char* bad = graph::verify(g)) {
+                std::fprintf(stderr, "graph wrong as made: %s\n%s\n%s\n", bad, dump(*code).c_str(), g.dump().c_str());
+                std::abort();
+            }
+#endif
+        graph::optimize(g, notes);
+        if (g.why)
+            return fail(g.why);
+        graph::prepare(g);
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+        if (dumps)
+            std::fprintf(stderr, "-- made ready\n%s\n", g.dump().c_str());
+#endif
+        p->emit.reset(new GraphEmit{B, B.a_, *code, g, *table, p->lower->polys, root, graph::allocate(g, &GraphEmit::wants, GraphEmit::kFree), {}, 0,
+                                    nullptr, outs, later, labels, exit, freeCell, usesFree, false, {}});
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+        if (check && !p->emit->A.why)
+            p->emit->A.why = graph::verify(g, p->emit->A, &GraphEmit::wants);
+#endif
+        if (p->emit->A.why) {
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+            if (check) {
+                std::fprintf(stderr, "graph registers: %s\n%s\n%s\n", p->emit->A.why, dump(*code).c_str(), g.dump().c_str());
+                std::abort();
+            }
+#endif
+            return fail(p->emit->A.why);
+        }
+        p->emit->at_ = std::vector<Label>(g.blocks.size());
+        slots = std::max(slots, p->emit->A.slots);
+        used |= p->emit->A.used;
+        B.limitNeed_ = std::max(B.limitNeed_, p->lower->need);
+        pieces.push_back(std::move(p));
+    }
+    A64& a = B.a_;
+    if (B.n_ <= Baseline::kPoolCode)
+        a.usePool();
+    B.usesKept_ = (used & GraphEmit::kKept) != 0;
+    B.keptSlot_ = std::int32_t(slots);
+    B.spill_ = std::int32_t((8 * (slots + 2) + 15) & ~15u);
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> osr;
+    std::uint32_t argsAt = 0;
+    std::deque<Label> bads;
+    for (auto& p : pieces) {
+        GraphEmit& e = *p->emit;
+        Label& toBase = bads.emplace_back();
+        if (p->root == 0) {
+            // The function's entry, and the one with `this` and two arguments in registers: all of them in x0, x1, x2 first.
+            std::vector<unsigned> wanted;
+            for (graph::Id v : e.G.blocks[0].code)
+                if (e.G.nodes[v].op == graph::NOp::Param && e.G.nodes[v].aux < 3 && e.A.out(v) >= 0)
+                    wanted.push_back(e.G.nodes[v].aux);
+            Label common;
+            if (B.limitNeed_)
+                B.ssaEntryLimits(RDI, RSI, 16 + 8 + B.spill_, toBase);
+            a.enter(RBX, R13, 8 + B.spill_);
+            B.ssaKeptSave();
+            a.mov(R13, RSI);
+            a.mov(RBX, RDI);
+            for (unsigned r : wanted)
+                a.rawMem(A64::At::LdrX, int(r), GraphEmit::kRegs, std::int32_t(8 * r));
+            a.rawBranch(common);
+            argsAt = std::uint32_t(a.here());
+            a.enter(RBX, R13, 8 + B.spill_);
+            B.ssaKeptSave();
+            a.mov(R13, RSI);
+            a.mov(RBX, RDI);
+            static constexpr int from[3] = {8, 3, 2};
+            for (unsigned r : wanted)
+                e.movX(int(r), from[r]);
+            if (B.limitNeed_)
+                B.ssaEntryLimits(RBX, R13, 0, bads.emplace_back());
+            a.bind(common);
+            for (unsigned r : wanted)
+                e.movX(GraphEmit::kT0 + int(r), int(r));
+            e.argsInRegs = true;
+        } else {
+            osr.emplace_back(p->root, std::uint32_t(a.here()));
+            a.reserveStack(B.spill_);
+            B.ssaKeptSave();
+            if (B.limitNeed_)
+                B.ssaEntryLimits(RBX, R13, 0, toBase);
+        }
+        e.blocks();
+        while (!later.empty() && !e.why) {
+            std::function<void()> f = std::move(later.front());
+            later.pop_front();
+            f();
+        }
+        if (e.why)
+            return fail(e.why);
+        // Where the limits are met: the baseline code, which checks at each call.
+        a.bind(toBase);
+        if (p->root != 0) {
+            B.ssaKeptRestore();
+            a.aluI(0, RSP, B.spill_);
+            a.movImm(RAX, reinterpret_cast<std::uint64_t>(code->tier1->addressFor(p->root)));
+            a.jmp(RAX);
+        } else {
+            a.movImm(RAX, reinterpret_cast<std::uint64_t>(code->tier1->rx));
+            a.jmp(RAX);
+            if (B.limitNeed_) {
+                a.bind(bads.back());
+                B.ssaKeptRestore();
+                a.mov(RDI, RBX);
+                a.mov(RSI, R13);
+                a.leave(RBX, R13, 8 + B.spill_);
+                a.movImm(RAX, reinterpret_cast<std::uint64_t>(code->tier1->rx));
+                a.jmp(RAX);
+            }
+        }
+    }
+    // The ways out: each its number, then one routine that saves the registers for `scriptVmGraphExit`.
+    for (GraphEmit::Out& o : outs) {
+        a.bind(o.label);
+        a.rawImm(GraphEmit::kT3, o.exit);
+        a.rawBranch(exit);
+    }
+    if (!outs.empty()) {
+        a.bind(exit);
+        a.reserveStack(kGraphSave);
+        for (int r : {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 18, 25, 26})
+            a.rawMem(A64::At::StrX, r, GraphEmit::kSp, 8 * r);
+        for (int r = 0; r < 31; ++r)
+            a.rawMem(A64::At::StrD, r, GraphEmit::kSp, 8 * (32 + r));
+        pieces[0]->emit->movX(2, GraphEmit::kT3);
+        pieces[0]->emit->movX(0, GraphEmit::kVm);
+        a.rawImm(1, reinterpret_cast<std::uint64_t>(table.get()));
+        pieces[0]->emit->movX(3, GraphEmit::kSp);
+        a.callAbs(reinterpret_cast<const void*>(&scriptVmGraphExit));
+        a.aluI(0, RSP, kGraphSave);
+        B.ssaKeptRestore();
+        a.aluI(0, RSP, B.spill_);
+        a.test(RDX, RDX);
+        a.jcc(CE, B.tailBase_);
+        a.jmp(RDX);
+    }
+    if (usesFree) {
+        // The cell in x15, with no count left, freed: every register kept.
+        a.bind(freeCell);
+        a.reserveStack(8 * 48 + 8);
+        pieces[0]->emit->saveCaller(true);
+        pieces[0]->emit->movX(0, GraphEmit::kT1);
+        a.callAbs(reinterpret_cast<const void*>(&scriptVmJitFree));
+        pieces[0]->emit->saveCaller(false);
+        a.aluI(0, RSP, 8 * 48 + 8);
+        a.ret();
+    }
+    B.emitTails();
+    a.finishPool();
+    CodeSpan span = a.failed() ? CodeSpan{} : allocateCode(a.buf.size());
+    if (!span)
+        return fail("no room");
+    commitCode(span, a.buf.data(), a.buf.size());
+    auto* t = new Tier2Code;
+    t->rx = span.rx;
+    t->bytes = span.bytes;
+    t->entry = t->rx;
+    t->argsEntry = t->rx + argsAt;
+    t->osr.assign(osr.begin(), osr.end());
+    t->ctor = B.ssaCtor_;
+    for (const auto& [at, bad] : B.epochSites_)
+        t->epochSites.emplace_back(std::uint32_t(at), std::uint32_t(bad->pos));
+    for (const auto& [at, out] : B.pollSites_)
+        t->pollSites.emplace_back(std::uint32_t(at), std::uint32_t(out->pos));
+    t->validities.assign(B.validities_.begin(), B.validities_.end());
+    B.validities_.clear();
+    t->held.assign(B.held_.begin(), B.held_.end());
+    B.held_.clear();
+    t->graph = table.release();
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+    perfMapNote(t->rx, t->bytes, code, "js4");
+#endif
+    return t;
+}

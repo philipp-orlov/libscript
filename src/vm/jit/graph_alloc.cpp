@@ -190,6 +190,11 @@ struct Scan
                     wipes = std::min(wipes, c.wipes);
                     for (std::uint16_t r : c.writes)
                         bad[r] = 1;
+                } else if (writesFrame(n.op)) {
+                    g.eachState(n, [&](std::uint16_t r, Id x) {
+                        if (holds[r] != x)
+                            bad[r] = 1;
+                    });
                 }
             }
         for (std::uint32_t r = 0; r < nr && r < wipes; ++r)
@@ -235,7 +240,7 @@ struct Scan
         back.resize(nn);
         backUses.resize(nn);
         liveIn.resize(g.blocks.size());
-        std::vector<std::uint32_t> mark(nn, kNo);
+        std::vector<std::uint32_t> mark(nn, kNo), inThere(nn, kNo);
         // The last block of each loop, in layout order.
         std::vector<std::uint32_t> loopEnd(g.blocks.size(), 0);
         for (std::uint32_t b : live)
@@ -314,9 +319,19 @@ struct Scan
             for (Id v : now)
                 if (mark[v] == b)
                     liveIn[b].push_back(v);
-            if (bl.header)
+            if (bl.header) {
                 for (Id v : liveIn[b])
                     addRange(v, blockFrom[b], blockTo[loopEnd[b]]);
+                // (Live in every block of the loop, those after its last use there too.)
+                for (std::size_t k = lk + 1; k < live.size() && live[k] <= loopEnd[b]; ++k) {
+                    std::vector<Id>& in = liveIn[live[k]];
+                    for (Id v : in)
+                        inThere[v] = live[k];
+                    for (Id v : liveIn[b])
+                        if (inThere[v] != live[k])
+                            in.push_back(v);
+                }
+            }
         }
         for (std::size_t k = 0; k < out.order.size(); ++k) {
             const Wants& w = wants[k];
@@ -633,12 +648,13 @@ struct Scan
             }
             active[k] = active.back();
             active.pop_back();
-            const std::uint32_t at = from > all[a].from() ? from : from + 1;
-            const std::uint32_t rest = split(a, at);
+            if (from == all[a].from()) {
+                toMemory(a);  // (it has just come, and is wanted by nothing here)
+                continue;
+            }
+            const std::uint32_t rest = split(a, from);
             if (!all[rest].ranges.empty())
                 push(rest);
-            if (all[a].ranges.empty())
-                out.why = "an empty range";
         }
         for (std::size_t k = 0; k < inactive.size();) {
             const std::uint32_t a = inactive[k];
@@ -742,8 +758,11 @@ struct Scan
                     out.atEnd[b] = std::move(moves);
                 else if (g.blocks[s].preds.size() == 1)
                     out.atStart[s] = std::move(moves);
-                else
-                    out.why = "an edge with no block of its own";
+                else {
+                    static thread_local char why[80];
+                    std::snprintf(why, sizeof why, "an edge with no block of its own: B%u to B%u", b, s);
+                    out.why = why;
+                }
             }
         // The registers that live on over a node with a call out of line.
         out.across.assign(out.order.size(), 0);
@@ -794,6 +813,48 @@ Allocation allocate(Graph& g, WantsFn wants, std::uint64_t registers)
     Scan s{g, wants, registers, {}, {}, {}, {}, {}, std::vector<std::vector<Range>>(64), {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}};
     s.run();
     return std::move(s.out);
+}
+
+const char* verify(const Graph& g, const Allocation& a, WantsFn wants)
+{
+    static thread_local char why[160];
+    struct In { std::uint32_t from, to; Id v; };
+    std::map<Loc, std::vector<In>> at;
+    for (Id v = 0; v < a.pieces.size(); ++v)
+        for (const Allocation::Piece& p : a.pieces[v])
+            if (p.loc != kNowhere && p.loc > kFrameLoc)
+                at[p.loc].push_back({p.from, p.to, v});
+    for (auto& [loc, l] : at) {
+        std::sort(l.begin(), l.end(), [](const In& x, const In& y) { return x.from < y.from; });
+        std::uint32_t to = 0;
+        Id who = kNo;
+        for (const In& x : l) {
+            if (x.from < to && x.v != who) {
+                std::snprintf(why, sizeof why, "v%u and v%u both in %d at %u.%u (v%u)", who, x.v, loc, x.from / 4, x.from & 3, a.order[x.from / 4]);
+                return why;
+            }
+            if (x.to > to) {
+                to = x.to;
+                who = x.v;
+            }
+        }
+    }
+    for (std::uint32_t k = 0; k < a.order.size(); ++k) {
+        const Wants w = wants(g, g.nodes[a.order[k]]);
+        for (int r = 0; r < 64; ++r) {
+            const bool e = w.early >> r & 1, l = w.late >> r & 1;
+            if (!e && !l)
+                continue;
+            const std::uint32_t from = 4 * k + (e ? 0 : 2), to = 4 * k + (l ? 3 : 2);
+            if (auto it = at.find(r); it != at.end())
+                for (const In& x : it->second)
+                    if (x.from < to && from < x.to) {
+                        std::snprintf(why, sizeof why, "v%u in %d (%u.%u to %u.%u) over v%u", x.v, r, x.from / 4, x.from & 3, x.to / 4, x.to & 3, a.order[k]);
+                        return why;
+                    }
+        }
+    }
+    return nullptr;
 }
 
 }  // namespace graph

@@ -46,6 +46,7 @@
 #include "script/internal/vm/operators.hpp"
 #include "opt_analysis.hpp"
 #include "lir.hpp"
+#include "graph.hpp"
 #include "ssa.hpp"
 #include "../builtins_util.hpp"
 
@@ -1284,7 +1285,9 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
                 return nullptr;
             }
         }
-        const bool active = code->tier2 && !code->tier2->retired && (copied || code->tier1->entry == code->tier2->entry);
+        // (Code of the graph tier has a way in at the loops asked for: one more is made for a loop that turns out hot.)
+        const bool wanted = code->tier2 && code->tier2->graph && header != 0xFFFFFFFFu && !code->tier2->osrAddress(header);
+        const bool active = code->tier2 && !code->tier2->retired && !wanted && (copied || code->tier1->entry == code->tier2->entry);
         code->constructed = code->constructed || fr->construct;
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
         if (!active && std::getenv("T2MAX") && tier2Compiles >= std::atoi(std::getenv("T2MAX"))) {
@@ -1348,7 +1351,7 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
         // A frame `new` made stays in the baseline code, unless the optimized code was made for those too.
         void* const to = header == 0xFFFFFFFFu || (fr->construct && !code->tier2->ctor) ? nullptr : code->tier2->osrAddress(header);
         // A generator may go on in the baseline code (a guard failed, or it threw): a loop is entered again after a few rounds.
-        code->tier2Counter = !(code->flags & CodeBlock::kGenerator) ? 0x40000000 : to ? 3 : 1000;
+        code->tier2Counter = code->tier2->graph ? 300 : !(code->flags & CodeBlock::kGenerator) ? 0x40000000 : to ? 3 : 1000;
         return to;
     } catch (...) {
         return nullptr;
@@ -3127,6 +3130,7 @@ private:
         Label label;
         HelperFn helper;
         bool saved;  ///< the template has already saved the variables (and a C call since has clobbered the registers)
+        Label* back;  ///< where it goes on (null: at the next instruction)
     };
     std::deque<Slow> slows_;
 
@@ -3921,7 +3925,7 @@ private:
     Label& slow(std::uint32_t i, HelperFn helper = nullptr, bool saved = false)
     {
         sideDoor();
-        slows_.push_back(Slow{i, Label{}, helper, saved});
+        slows_.push_back(Slow{i, Label{}, helper, saved, back_});
         slowNext_.insert(i + length(i));
         return slows_.back().label;
     }
@@ -5003,6 +5007,12 @@ public:
 
 private:
     const ssa::Graph* ssa_ = nullptr;
+    /// The graph tier (graph_emit.inc): a template that runs in its code, and where its long way comes back (an instruction
+    /// may be there more than once).
+    friend struct GraphLower;
+    friend struct GraphEmit;
+    bool graph_ = false;
+    Label* back_ = nullptr;
     bool ssaCtor_ = false;  ///< made for frames `new` makes too
     /// Registers from the frame's first to past the largest frame a direct call pushes (`ssaDirectCall`); 0 for none.
     /// The ways in check the stack limits for that once, and the calls do not.
@@ -5631,7 +5641,7 @@ void Baseline::emitTails()
             continue;
         }
         afterGeneric(s.index);
-        a_.jmp(at_[s.index + length(s.index)]);
+        a_.jmp(s.back ? *s.back : at_[s.index + length(s.index)]);
     }
     if (optimizing())
         emitOptTails();
@@ -5692,7 +5702,7 @@ void Baseline::emitTails()
     a_.bind(tick_);
     a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmJitTick));
     a_.jmpC(RAX);
-    if (optimizing() || ssa_) {
+    if (optimizing() || ssa_ || graph_) {
         // A cell let go of in optimized code: the variables in caller-saved registers survive the call.
         a_.bind(free_);
         a_.push(R8);
@@ -9182,7 +9192,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
     
     };
     Label nativeBody;
-    if (in.opcode() == Op::Call && (optimizing() || ssa_)) {
+    if (in.opcode() == Op::Call && (optimizing() || ssa_ || graph_)) {
         // The native function the callee most likely is (a constant, or the method of that name of a built-in
         // prototype), when nothing is done in place for it: one compare, then its call. Any other callee goes on below.
         // (What a register most likely holds, read back through the instructions: wrong is harmless, the callee is compared.)
@@ -9814,7 +9824,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
     a_.bind(native);
     a_.test(RAX, RAX);
     a_.jcc(CE, exc);
-    if (!optimizing() && !ssa_ && in.opcode() == Op::Call && i < code_->prof.size()) {
+    if (!optimizing() && !ssa_ && !graph_ && in.opcode() == Op::Call && i < code_->prof.size()) {
         // What the call made goes to its profile (`profBit`), as the interpreter notes it: the optimized code takes a
         // result that has been numbers only for one, and a loop that runs here for long would else never say that a
         // result has turned from an int32 into a double.
@@ -9843,7 +9853,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
 /// value (`GenState::unboxed`) and not an inner result object. Anything else goes on to what follows.
 void Baseline::yieldInLine(std::uint32_t i, const Ins& in)
 {
-    if (!def_ || optimizing() || ssa_ || i + 1 >= code_->suspendAt.size())
+    if (!def_ || optimizing() || ssa_ || graph_ || i + 1 >= code_->suspendAt.size())
         return;
     const std::uint16_t* live = code_->suspendRegs.data() + code_->suspendAt[i + 1];
     const std::uint32_t n = *live++;
@@ -10284,6 +10294,10 @@ void Baseline::ret(std::uint32_t i, const Ins& in, bool numberInRax, const std::
 #include "opt_inline.inc"
 #include "ssa_emit.inc"
 #include "lir_build.inc"
+#if defined(__aarch64__)
+#include "graph_lower.inc"
+#include "graph_emit.inc"
+#endif
 
 Tier2Code* compileOptimizedCode(VM& vm, CodeBlock* code, const WaitingFrame& frame)
 {
@@ -10310,6 +10324,18 @@ Tier2Code* compileOptimizedCode(VM& vm, CodeBlock* code, const WaitingFrame& fra
     static const bool noPrefer = std::getenv("SSA_NOPREFER") != nullptr;
 #else
     static const bool noPrefer = false;
+#endif
+#if defined(__aarch64__)
+    if (graphTierOn()) {
+        const char* why = nullptr;
+        if (Tier2Code* t = GraphEmit::compile(vm, code, frame, &why))
+            return t;
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+        if (std::getenv("GRAPH_REFUSED"))
+            std::fprintf(stderr, "graph refused %s line %u: %s\n", mapName(code).c_str(),
+                         code->lines.empty() ? 0u : unsigned(positionLine(code->lines[0])), why ? why : "?");
+#endif
+    }
 #endif
     const char* preferWhy = "";
     if (ssaTierMode() != 0 && !noPrefer && !(code->flags & CodeBlock::kGenerator) && ssa::preferTier2(*code, vm, &preferWhy)) {
@@ -10676,6 +10702,9 @@ void releaseTier2(Tier2Code* code, VM* vm) noexcept
         releaseCode(span);
         Tier2Code* older = code->older;
         delete code->borrow;
+#if defined(__aarch64__)
+        delete static_cast<GraphExits*>(code->graph);
+#endif
         delete code;
         code = older;
     }

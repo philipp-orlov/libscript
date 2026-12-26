@@ -65,6 +65,7 @@ struct FBlock
     std::uint32_t depth = 0;
     bool header = false;
     bool cold = false;           ///< never run as far as the caches say: the code leaves where it starts
+    Id defs = 0;                 ///< the values its instructions make: from this on, in order
     std::vector<Id> phis;
     std::vector<Id> nameIn, nameOut;  ///< per register: its value (kNo: not live)
     ssa::Bits liveIn, liveOut;
@@ -143,6 +144,7 @@ enum : std::uint16_t {
     X(BoxF64, Tag, nf::Pure)                                      \
     X(BoxBool, Tag, nf::Pure)                                     \
     X(UnboxI32, I32, nf::Pure | nf::Guard)                        \
+    X(CkInt, None, nf::Pure | nf::Guard)                          \
     X(UnboxNum, F64, nf::Pure | nf::Guard)                        \
     X(UntagI32, I32, nf::Pure)                                    \
     X(UntagBool, I32, nf::Pure)                                   \
@@ -217,6 +219,9 @@ enum : std::uint16_t {
     X(LdTyLen, I32, nf::Load)                                     \
     X(LdTyData, Ptr, nf::Load)                                    \
     X(LdTyped, None, nf::Load)                                    \
+    X(LdLenAny, I32, nf::Load | nf::Guard)                        \
+    X(LdElemAny, Tag, nf::Load | nf::Guard)                       \
+    X(IsFn, I32, nf::Load)                                        \
     X(LdStrLen, I32, nf::Pure)                                    \
     X(LdChar, I32, nf::Pure | nf::Guard)                          \
     X(CharStr, Tag, nf::Pure | nf::Guard)                         \
@@ -380,12 +385,20 @@ struct Graph
 };
 
 inline bool runsCode(NOp op) noexcept { return op == NOp::Generic || op == NOp::CallJs || op == NOp::BrGen; }
+/// Whether a node may, out of line, write the registers of its state to the frame (a scan looks there).
+inline bool writesFrame(NOp op) noexcept
+{
+    return op == NOp::NewObj || op == NOp::NewArr || op == NOp::NewClos || op == NOp::NewBox || op == NOp::PutElem || op == NOp::ArrPush;
+}
 /// The memory a node reads (a load, a check) and writes.
 std::uint16_t readsOf(const Node& n) noexcept;
 std::uint16_t writesOf(const Node& n) noexcept;
 
 /// The passes, in their order. `trace`: a name printed with each pass (debug builds).
 void optimize(Graph& g, const std::vector<std::uint8_t>& notes);
+/// The last step before registers: an int32 read of a boxed value is that value (whoever uses it takes the low half), its
+/// check a node of its own; the root's parameters first.
+void prepare(Graph& g);
 /// Every use names a node that dominates it, every phi has an input per way in...: null when so, else what is wrong.
 const char* verify(const Graph& g);
 
@@ -444,6 +457,8 @@ struct Allocation
 
 using WantsFn = Wants (*)(const Graph& g, const Node& n);
 Allocation allocate(Graph& g, WantsFn wants, std::uint64_t registers);
+/// No two values in one place: null when so.
+const char* verify(const Graph& g, const Allocation& a, WantsFn wants);
 
 }  // namespace graph
 }  // namespace vm

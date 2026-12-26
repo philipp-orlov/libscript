@@ -14,6 +14,7 @@
 #include "script/internal/vm/object.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <map>
 #include <tuple>
 
@@ -469,7 +470,7 @@ Front buildFront(const CodeBlock& code, std::uint32_t root, const std::vector<st
         for (std::uint32_t k = 0; k < part.succs[c].size() && part.succs[c].size() > 1; ++k) {
             const std::uint32_t t = part.succs[c][k];
             const bool back = part.placeOf[t] <= p;
-            if (part.preds[t].size() > 1 && (back || !part.header[t]))
+            if (back || part.preds[t].size() > 1)
                 midOf[{c, k}] = add();
         }
     }
@@ -492,7 +493,7 @@ Front buildFront(const CodeBlock& code, std::uint32_t root, const std::vector<st
             if (m == midOf.end()) {
                 link(newOf[c], to);
             } else {
-                bl[m->second].start = bl[m->second].end = bl[to].start;
+                bl[m->second].start = bl[m->second].end = bl[newOf[t]].start;  // (`to` may be a block before a loop, not placed yet)
                 link(newOf[c], m->second);
                 link(m->second, to);
             }
@@ -584,8 +585,11 @@ Front buildFront(const CodeBlock& code, std::uint32_t root, const std::vector<st
                 if (p >= b)
                     continue;
                 const Id v = bl[p].nameOut[r];
-                if (v == kNo)
-                    return refuse("no value", k.start);
+                if (v == kNo) {
+                    static thread_local char why[120];
+                    std::snprintf(why, sizeof why, "no value: r%u at B%u @%u from B%u @%u last %d cold %d %d", r, b, k.start, p, bl[p].start, int(bl[p].last), int(bl[p].cold), int(k.cold));
+                    return refuse(why, k.start);
+                }
                 if (one == kNo)
                     one = v;
                 else if (v != one)
@@ -596,6 +600,7 @@ Front buildFront(const CodeBlock& code, std::uint32_t root, const std::vector<st
         k.nameOut = k.nameIn;
         if (k.cold)
             continue;
+        k.defs = Id(f.vals.size());
         for (std::uint32_t i = k.start; i < k.end; i = opt::nextOf(code, i)) {
             if (code.code[i].opcode() == Op::Mov) {
                 k.nameOut[code.code[i].a] = k.nameOut[code.code[i].b];

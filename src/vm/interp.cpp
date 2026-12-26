@@ -8032,6 +8032,12 @@ bool VM::resumeRaw(JSValue generator, int mode, JSValue sent, JSValue* out, bool
         return false;
     }
     fillStack(R + c->nregs + 1);
+    // (Made before the registers are filled: a collection clears what lies above the frames, and this one has no frame yet.)
+    Box* marker = nullptr;
+    if (mode == 2 && g->state != GenState::Start && !g->delegating) {
+        retain(sent);
+        marker = newBox(sent);
+    }
     // (A deferred frame that goes on: only what is live there is read.)
     if (!deferred || !g->pcIndex)
         for (std::uint32_t i = 0; i < c->nregs; ++i) {
@@ -8070,8 +8076,6 @@ bool VM::resumeRaw(JSValue generator, int mode, JSValue sent, JSValue* out, bool
             resumeThrow = true;
         } else {
             // `return(v)`: a throw only `finally` blocks see; what it ends in is `v`.
-            retain(sent);
-            Box* const marker = newBox(sent);
             release(exception);
             exception = JSValue::cell(reinterpret_cast<CellPtr>(marker));
             exceptionCode = ErrorCode::Exception;

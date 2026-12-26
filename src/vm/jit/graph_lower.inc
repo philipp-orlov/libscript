@@ -52,6 +52,8 @@ struct GraphLower
     bool noted(std::uint32_t i, std::uint8_t bits) const { return i < notes.size() && (notes[i] & bits); }
     std::uint8_t prof(std::uint32_t i) const { return i < code.prof.size() ? code.prof[i] & 11 : 0; }
     static bool within(std::uint16_t t, std::uint16_t set) { return t && !(t & ~set); }
+    /// A number or something else, as what was read from a property, a box or a call: that it may be a double says nothing.
+    static bool open(std::uint16_t t) { return (t & graph::ty::Num) && (t & ~(graph::ty::Num | graph::ty::Bool)); }
 
     // ---- the guesses ----
     std::uint16_t fromProf(std::uint32_t i) const
@@ -84,7 +86,7 @@ struct GraphLower
         }
         if (noted(i, note::NotInt | note::Overflow) || (p & 2))
             return kDouble;
-        if ((ta & ty::Dbl && ta != ty::Any) || (tb & ty::Dbl && tb != ty::Any))
+        if ((ta & ty::Dbl && !open(ta)) || (tb & ty::Dbl && !open(tb)))
             return kDouble;
         if (op == Op::Div)
             return p == 1 ? kInt : kDouble;
@@ -681,7 +683,7 @@ struct GraphLower
                 return kNo;
             const Cc ic = op == Op::Lt ? LT : op == Op::Le ? LE : op == Op::Gt ? GT : GE;
             const Cc fc = op == Op::Lt ? MI : op == Op::Le ? LS : op == Op::Gt ? GT : GE;
-            const bool ints = !noted(i_, note::NotInt) && (within(ta, ty::Int | ty::Bool) || ta == ty::Any) && (within(tb, ty::Int | ty::Bool) || tb == ty::Any) &&
+            const bool ints = !noted(i_, note::NotInt) && (within(ta, ty::Int | ty::Bool) || open(ta)) && (within(tb, ty::Int | ty::Bool) || open(tb)) &&
                               (within(ta, ty::Int | ty::Bool) || within(tb, ty::Int | ty::Bool));
             if (ints)
                 return cmp(NOp::CmpI, ic, asI32(a()), asI32(b()));
@@ -720,6 +722,18 @@ struct GraphLower
 
     // ---- properties ----
     /// Whether the read at `i_` has been made.
+    /// Whether the code has had to leave for another shape at several places.
+    bool shapeLessons()
+    {
+        if (shapeLessons_ < 0) {
+            int n = 0;
+            for (std::uint32_t i = 0; i < code.code.size() && i < notes.size(); ++i)
+                n += (notes[i] & graph::note::Shape) != 0;
+            shapeLessons_ = n >= 3;
+        }
+        return shapeLessons_ != 0;
+    }
+    int shapeLessons_ = -1;
     bool getProp()
     {
         using namespace graph;
@@ -736,7 +750,8 @@ struct GraphLower
         const Id o = asTag(reg(in.b));
         if (!(at(o).type & ty::Cell))
             return false;
-        if (es.size() == 1) {
+        // Where checks of shapes go on failing, a read of one shape takes others too.
+        if (es.size() == 1 && !(shapeLessons() && !es[0].view && !es[0].absent && !es[0].watched && !B.ssaMethodConst(i_, &bits))) {
             const Baseline::ReadEntry& e = es[0];
             const std::uint32_t aux = B.liveShape(e.shape)->aux;
             if (e.view)
@@ -788,6 +803,10 @@ struct GraphLower
             at(v).cond = 1;  // (the shapes only)
             def(konst(JSValue::raw(bits)));
             return true;
+        }
+        if (B.megaTable()) {
+            at(v).flag |= kFTable;
+            at(v).imm = reinterpret_cast<std::uint64_t>(code.atoms[in.c]);
         }
         def(v);
         return true;
@@ -887,7 +906,12 @@ struct GraphLower
     }
 
     // ---- elements ----
-    Id index(unsigned r) { return asI32(reg(r), false, true); }
+    /// (A site that has met a whole number kept as a double takes both.)
+    Id index(unsigned r)
+    {
+        const bool dbl = noted(i_, graph::note::NotInt) && !within(typeReg(r), graph::ty::Int);
+        return asI32(dbl ? asF64(reg(r)) : reg(r), false, true);
+    }
     /// The kinds of plain array the site has met: one class of them, or none for several.
     static bool oneClass(std::uint16_t ep, ObjClass* cls)
     {
@@ -898,7 +922,7 @@ struct GraphLower
     {
         using namespace graph;
         const Ins& in = code.code[i_];
-        if (noted(i_, note::Shape | note::NotInt | note::NotNum | note::Other))
+        if (noted(i_, note::Shape | note::NotNum | note::Other))
             return false;
         const std::uint16_t ep = i_ < code.elemProf.size() ? code.elemProf[i_] : 0;
         if (B.ssaPrivateSite(i_)) {
@@ -982,7 +1006,7 @@ struct GraphLower
     {
         using namespace graph;
         const Ins& in = code.code[i_];
-        if (noted(i_, note::Shape | note::NotInt | note::NotNum | note::Other))
+        if (noted(i_, note::Shape | note::NotNum | note::Other))
             return false;
         const std::uint16_t ep = i_ < code.elemProf.size() ? code.elemProf[i_] : 0;
         const Id o = asTag(reg(in.a));
@@ -1503,15 +1527,38 @@ struct GraphLower
         const JSValue want = code.consts[in.b];
         const Id v = asTag(reg(in.a));
         const bool exits = G.blocks[b_].succs.size() < 2;
-        if (!want.isInt32()) {
-            if (exits) {
-                ckBits(v, want.bits);
-            } else {
-                branch(cmpBits(EQ, v, want.bits), false);
+        CodeBlock* C = want.isInt32() ? B.vm_.codeByUid(std::uint64_t(want.asInt32())) : static_cast<JSFunction*>(asObject(want))->code;
+        // A loose function takes an object only as its `this` as it is: the call the long way makes one.
+        Id self = kNo;
+        if (!C || !(C->flags & (CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kNoThis))) {
+            self = asTag(reg(in.a + 1u));
+            if (at(self).type && !(at(self).type & ty::Obj)) {
+                if (exits)
+                    return never(), true;
+                return branch(kint(0), false), true;
             }
+            if (within(at(self).type, ty::Obj)) {
+                self = kNo;
+            } else if (exits) {
+                ckObj(self);
+                self = kNo;
+            }
+        }
+        auto fork = [&](Id is) {
+            if (self != kNo) {
+                const Id obj = make(NOp::IsType, ty::Bool, self);
+                at(obj).aux = ty::Obj;
+                is = make(NOp::AndI, ty::Bool, is, obj);
+            }
+            branch(is, false);
+        };
+        if (!want.isInt32()) {
+            if (exits)
+                ckBits(v, want.bits);
+            else
+                fork(cmpBits(EQ, v, want.bits));
             return true;
         }
-        CodeBlock* C = B.vm_.codeByUid(std::uint64_t(want.asInt32()));
         if (!C) {
             if (exits)
                 return never(), true;
@@ -1523,7 +1570,7 @@ struct GraphLower
             // (The code a function runs is only ever changed for a copy of itself.)
             if (same) {
                 if (!exits)
-                    branch(kint(1), false);
+                    fork(kint(1));
                 return true;
             }
         }
@@ -1546,7 +1593,7 @@ struct GraphLower
         }
         const Id c = make1(NOp::IsFn, ty::Bool, v, reinterpret_cast<std::uint64_t>(C));
         at(c).aux = 1;
-        branch(c, false);
+        fork(c);
         return true;
     }
 

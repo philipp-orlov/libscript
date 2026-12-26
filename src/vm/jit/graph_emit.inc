@@ -37,6 +37,7 @@ struct GraphExits
     std::vector<GraphSlot> slots;
     std::vector<std::uint8_t> notes;  ///< `CodeBlock::graphNotes` as the code was made
     std::uint32_t total = 0;
+    std::uint32_t news = 0;    ///< those that taught what the code was not made with
 };
 
 /// Bytes the exit routine saves below the stack pointer: x0-x30 and v0-v30 by number.
@@ -102,8 +103,11 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
         const bool current = tier2Current(code) && code->tier2->graph == table;
         // What the code was not made with: made again the second time, whichever copy of the check failed the first.
         const bool news = (note & ~(x.teach < table->notes.size() ? table->notes[x.teach] : 0)) != 0;
-        const std::uint32_t most = news ? (fresh ? 2 : 1) : 8;
-        if (current && (x.kind == 2 || x.taken >= most || table->total > 40)) {
+        // A compile costs as much as many ways out, by the size of the code: those a large function takes are heard together.
+        const std::uint32_t pay = std::uint32_t(code->code.size() / 8);
+        table->news += news;
+        const bool enough = news ? table->news >= std::max<std::uint32_t>(fresh ? 2 : 1, pay) : x.taken >= std::max<std::uint32_t>(8, pay);
+        if (current && (x.kind == 2 || enough || table->total > 40 + 4 * pay)) {
             // A site that goes on failing after it has been heard: its caches have nothing more to say.
             // (A test for a callee hears of it in no other way, `guardExits`.)
             if ((!news || code->code[x.bc].opcode() == Op::JNotCode) && note && x.teach < code->prof.size())
@@ -318,7 +322,10 @@ struct GraphEmit
     {
         using namespace graph;
         switch (n.op) {
-        case NOp::F2I: return note::NotInt;
+        case NOp::F2I: {
+            const Op op = n.bc < g.code->code.size() ? g.code->code[n.bc].opcode() : Op::Mov;
+            return op == Op::GetElem || op == Op::PutElem ? note::NotInt | note::Other : note::NotInt;  // (a fraction is no index)
+        }
         case NOp::UnboxNum: case NOp::TruncTag: return note::NotNum;
         case NOp::AddIO: case NOp::SubIO: case NOp::MulIO: case NOp::DivIO: case NOp::ModIO: case NOp::NonNeg: case NOp::AbsIO: return note::Overflow;
         case NOp::CkBound: case NOp::CkNotBits: case NOp::CkHoleF: case NOp::LdChar: case NOp::CharStr: return note::Miss;
@@ -1274,7 +1281,27 @@ struct GraphEmit
             a.raw(0x8B204000u | unsigned(gpr(n.in[2], kT1)) << 16 | unsigned(kTag) << 5 | unsigned(kT1));
             elem(At::StrX, kT1, n);
             return;
-        case NOp::StElemF: elem(At::StrD, fpr(n.in[2]), n); return;
+        case NOp::StElemF: {
+            const int x = fpr(n.in[2]);
+            if (n.flag & kFDirty) {
+                Label& nan = labels.emplace_back();
+                Label& back = labels.emplace_back();
+                fcmp(x, x);
+                cond(VS, nan);
+                elem(At::StrD, x, n);
+                a.bind(back);
+                later.push_back([this, v, &nan, &back] {
+                    a.bind(nan);
+                    a.rawImm(kT3, kCanonicalNaN);
+                    fmovDX(kVT, kT3);
+                    elem(At::StrD, kVT, nd(v));
+                    a.rawBranch(back);
+                });
+                return;
+            }
+            elem(At::StrD, x, n);
+            return;
+        }
         case NOp::LdStrLen: ld(At::LdrW, outG(v), gpr(n.in[0], kT0), kStrLength); break;
         case NOp::LdChar: loadChar(v); break;
         case NOp::CharStr: {
@@ -1816,8 +1843,9 @@ struct GraphEmit
         const Node& n = nd(v);
         const std::vector<Baseline::ReadEntry>& es = polys[n.aux];
         const int o = gpr(n.in[0], kT0), d = outG(v);
-        Label& bad = out(v);
-        Label end;
+        const bool table = n.flag & kFTable;
+        Label& bad = table ? labels.emplace_back() : out(v);
+        Label& end = labels.emplace_back();
         ld(At::LdrW, kT1, o, 0);
         for (std::size_t k = 0; k < es.size(); ++k) {
             const Baseline::ReadEntry& e = es[k];
@@ -1856,6 +1884,36 @@ struct GraphEmit
         a.bind(end);
         if (n.cond)
             a.rawImm(d, kUndefined);
+        if (!table)
+            return;
+        const std::vector<int> r = kept(keptFor(v));
+        Label& leave = out(v);
+        const std::uint64_t key = n.imm;
+        later.push_back([this, o, d, r, key, &bad, &end, &leave] {
+            a.bind(bad);
+            movX(kT0, o);
+            const std::int32_t room = save(r);
+            movX(0, kVm);
+            movX(1, kT0);
+            a.rawImm(2, key);
+            cCall(reinterpret_cast<std::uint64_t>(&graphReadAny));
+            cAnswer(r, room);
+            a.rawZero(false, true, kT3, leave);
+            movX(d, kT3);
+            a.rawBranch(end);
+        });
+    }
+    /// What `key` reads on `cell`, by the megamorphic table, which learns it: borrowed; 0 when that is not a plain read.
+    static std::uint64_t graphReadAny(VM* vm, std::uint64_t cell, Key key) noexcept
+    {
+        if (!isObject(JSValue::raw(cell)))
+            return 0;
+        JSObject* const o = asObject(JSValue::raw(cell));
+        JSValue found;
+        if (megaGet(*vm, o, key, &found))
+            return found.bits;
+        megaLearnRead(*vm, o, key);
+        return megaGet(*vm, o, key, &found) ? found.bits : 0;
     }
     void lengthAny(Id v)
     {

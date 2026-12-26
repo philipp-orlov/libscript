@@ -1394,6 +1394,40 @@ const char* verify(const Graph& g)
     return nullptr;
 }
 
+/// Which doubles may be a NaN of another kind than the canonical one: those a typed array gave, and what is made of them.
+static void oddNaNs(Graph& g)
+{
+    std::vector<char> odd(g.nodes.size(), 0);
+    auto each = [&](auto f) {
+        for (const GBlock& b : g.blocks)
+            if (!b.gone)
+                for (Id v : b.code)
+                    f(v, g.nodes[v]);
+    };
+    bool any = false;
+    each([&](Id v, const Node& n) {
+        if (n.rep == Rep::F64 && (n.flag & kFDirty))
+            any = odd[v] = 1;
+    });
+    for (bool more = any; more;) {
+        more = false;
+        each([&](Id v, const Node& n) {
+            if (n.rep != Rep::F64 || odd[v] || (g.flags(v) & nf::Load) || n.op == NOp::UnboxNum)
+                return;
+            g.eachIn(n, [&](Id x) {
+                if (g.nodes[x].rep == Rep::F64 && odd[x])
+                    more = odd[v] = 1;
+            });
+        });
+    }
+    each([&](Id, const Node& c) {
+        Node& n = const_cast<Node&>(c);
+        const Id x = n.op == NOp::BoxF64 ? n.in[0] : n.op == NOp::StElemF ? n.in[2] : kNo;
+        if (x != kNo)
+            n.flag = std::uint8_t(odd[x] ? n.flag | kFDirty : n.flag & ~kFDirty);
+    });
+}
+
 void optimize(Graph& g, const std::vector<std::uint8_t>& notes)
 {
     Pass p{g, notes, {}};
@@ -1442,6 +1476,7 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes)
     checked("frame");
     p.fuse();
     checked("fuse");
+    oddNaNs(g);
 }
 
 void prepare(Graph& g)

@@ -216,6 +216,15 @@ class Gen:
             v = self.name()
             return [f"{p}var {v} = {{ [Symbol.iterator]() {{ var i = 0; return {{ next() {{ return {{ value: i++, done: i > {self.r.randint(0, 4)} }}; }}, return() {{ log('closed'); return {{}}; }} }}; }} }};",
                     f"{p}log([...{v}].join()); for (var {v}x of {v}) {{ log({v}x); if ({v}x > 1) break; }}"]
+        if k == 34 and self.r.random() < .6:
+            # Arguments handed on, with `apply` or spread, to a function that takes fewer or more, in a loop and by `new`.
+            v = self.name()
+            on = self.pick('{0}T.apply(this, arguments)', '{0}T.apply(null, arguments)', '{0}T(...r)').format(v)
+            take = self.pick('', 'p', 'p, q', 'p, q, r, s')
+            use = {'': 'arguments.length', 'p': 'p', 'p, q': 'p + q', 'p, q, r, s': "[p, q, r, s].join('/')"}[take]
+            return [f"{p}function {v}T({take}) {{ var u, w; if (this && this.k) this.z = {use}; {self.pick('u = arguments[1];', 'w = 1;', '')} return {use} + '' + u + w; }}",
+                    f"{p}function {v}F({self.pick('', 'a')}{'' if '...r' not in on else ', '}{'...r' if '...r' in on else ''}) {{ this.k = 1; var t = {on}; this.y = t; {self.pick('this.n = arguments.length;', 'this.n = arguments[0];', '')} }}".replace('F(, ', 'F('),
+                    f"{p}for (var {v}i = 0, {v}s; {v}i < {self.r.randint(3, 60)}; {v}i++) {v}s = new {v}F({', '.join(e() for _ in range(self.r.randint(0, 4)))}); log({v}s.y); log({v}s.z); log({v}s.n);"]
         if k == 34:
             return [f"{p}function dflt{self.n}(a, b = a + 1, ...r) {{ return [a, b, r.length, arguments.length].join(); }} log(dflt{self.n}({e()})); log(dflt{self.n}({e()}, {e()}, {e()}));"]
         if k == 35:

@@ -208,7 +208,7 @@ TEST(externalBufferReleasedOnDetach)
 TEST(takeBytesWithoutCopy)
 {
     js::Context ctx;
-    js::Value ab = ctx.eval("globalThis.u = new Uint8Array(4096); u.fill(7); u[4095] = 9; u.buffer");
+    js::Value ab = ctx.eval("globalThis.u = new Uint8Array(65536); u.fill(7); u[65535] = 9; u.buffer");
     const std::uint8_t* before = ab.bytes().data;
     void* data = nullptr;
     std::size_t size = 0;
@@ -216,9 +216,9 @@ TEST(takeBytesWithoutCopy)
     void* owner = nullptr;
     ab.takeBytes(&data, &size, &release, &owner);
     CHECK(data == before);
-    CHECK_EQ(size, std::size_t(4096));
+    CHECK_EQ(size, std::size_t(65536));
     CHECK(release != nullptr);
-    CHECK_EQ(int(static_cast<std::uint8_t*>(data)[4095]), 9);
+    CHECK_EQ(int(static_cast<std::uint8_t*>(data)[65535]), 9);
     CHECK_EQ(ctx.eval("u.buffer.detached && u.length === 0 && u.buffer.byteLength === 0").toBool(), true);
     bool threw = false;
     try {
@@ -231,6 +231,15 @@ TEST(takeBytesWithoutCopy)
     ctx.eval("u = undefined");
     ctx.collectGarbage();
     release(data, owner);  // after the buffer is gone: the bytes were the host's
+
+    // A small one lives in the heap of cells: the host gets a copy.
+    js::Value small = ctx.eval("new Uint8Array([1, 2, 3]).buffer");
+    small.takeBytes(&data, &size, &release, &owner);
+    CHECK_EQ(size, std::size_t(3));
+    CHECK_EQ(int(static_cast<std::uint8_t*>(data)[2]), 3);
+    small = js::Value();
+    ctx.collectGarbage();
+    release(data, owner);
 
     // Lent by a host: the same bytes and release function come back.
     Released r;
@@ -1313,6 +1322,15 @@ TEST(aShadowRealmRunsSourceTextBehindACallableBoundary)
     CHECK_EQ(closed.eval("try { new ShadowRealm().evaluate('1'); 'none'; } catch (e) { e.name; }").toString(), std::string("EvalError"));
 }
 
+/// Writes zeros over the machine stack below the caller: a word that a finished `eval` left there keeps a cell alive when a
+/// later frame covers it and does not write it (docs/vm-core.md, "What the collector sees").
+[[gnu::noinline]] static void clearDeadStack()
+{
+    volatile char room[256 * 1024];
+    for (std::size_t i = 0; i < sizeof room; ++i)
+        room[i] = 0;
+}
+
 TEST(aShadowRealmThatNothingHoldsIsLetGoOf)
 {
     js::Context::Options options;
@@ -1338,8 +1356,15 @@ TEST(aShadowRealmThatNothingHoldsIsLetGoOf)
     ctx.runJobs();
     CHECK_EQ(ctx.eval("got.join()").toString(), std::string("7"));
     // All at once there is room for 255.
-    CHECK_EQ(ctx.eval("keep = []; outer = null; var all = []; try { for (;;) all.push(new ShadowRealm()); } catch (e) { e.name + all.length; }").toString(),
+    ctx.eval("keep = []; outer = null;");
+    clearDeadStack();
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+    // (The scan of the machine stack takes old words in the large frames of a sanitizer for realms still in use.)
+    CHECK(ctx.eval("var all = []; try { for (;;) all.push(new ShadowRealm()); } catch (e) { e.name === 'RangeError' ? all.length : 0; }").toDouble() >= 245.0);
+#else
+    CHECK_EQ(ctx.eval("var all = []; try { for (;;) all.push(new ShadowRealm()); } catch (e) { e.name + all.length; }").toString(),
              std::string("RangeError255"));
+#endif
 }
 
 TEST(theHostGivesAShadowRealmWhatItImports)

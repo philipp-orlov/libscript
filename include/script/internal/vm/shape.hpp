@@ -142,11 +142,22 @@ struct Dictionary
     std::uint16_t misses = 0;  ///< reads an inline cache could not take: a dictionary read often is worth caching
     std::uint8_t changes = 0;  ///< times a cached shape had to be given up (a key moved or went)
 
-    /// The slot index of `key`, or -1.
+    mutable std::uint32_t last = 0;  ///< the slot index found last
+
+    /// The slot index of `key`, or -1. The entry found last and the one after it are looked at first: names are mostly read
+    /// in the order they were added (`for (k in o) o[k]`), and the index is all over memory.
     std::int32_t find(Key key) const noexcept
     {
+        for (std::uint32_t i = last; i < last + 2 && i < entries.size(); ++i)
+            if (entries[i].key == key) {
+                last = i;
+                return std::int32_t(i);
+            }
         const std::uint32_t slot = table.find(base::hashPointer(key), [&](std::uint32_t i) { return entries[i].key == key; });
-        return slot ? std::int32_t(slot - 1) : -1;
+        if (!slot)
+            return -1;
+        last = slot - 1;
+        return std::int32_t(last);
     }
     /// Append; the caller has checked `key` is absent.
     std::uint32_t add(Key key, std::uint8_t attrs);

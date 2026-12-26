@@ -59,6 +59,7 @@ struct Rare
     // Functions.
     FastNative native = nullptr;
     void* nativeData = nullptr;
+    DirectNative direct = nullptr;        ///< the usual case of `native` for compiled code
     Key fnName = nullptr;                 ///< holds a count
     std::uint32_t fnLength = 0;
     std::uint32_t fnState = 0;            ///< a native closure's own number, apart from its `length`
@@ -553,6 +554,8 @@ struct JSFunction : JSObject
         kConstructor = 2,
         /// (The bit under the realm's: compiled code tests both at once, `JSFunction::kNative | JSFunction::kRealmMask`.)
         kNative = 1u << 23,
+        /// A native that runs no script when its receiver and its arguments are no objects (it may allocate and throw).
+        kTame = 4,
         kTypedCtor = 8,   ///< a typed array's constructor (its kind + 1 in its native data): `new` gives it no `this`
         kBound = 16,      ///< made by `bind`: `instanceof` asks what it is bound to
         /// A native that runs no script, throws no C++ exception, reads neither `VM::newTarget` nor `VM::nativeCallee` and
@@ -675,6 +678,9 @@ JSTypedArray* typedViewOfInts(VM& vm, JSObject* proto, ElemKind kind, JSValue bu
 JSValue getPropertyMega(VM& vm, JSValue base, Key key);
 /// The value `key` reads on `o` by the megamorphic table, when it says (borrowed); and after a read, the table told of it.
 bool megaGet(VM& vm, JSObject* o, Key key, JSValue* out) noexcept;
+/// `o.key = v` when that writes a data property of `o`'s own or adds one, with nothing of the program's run: by the megamorphic
+/// table, which learns it. False with nothing done otherwise.
+bool megaPut(VM& vm, JSObject* o, Key key, JSValue v) noexcept;
 void megaLearnRead(VM& vm, JSObject* o, Key key) noexcept;
 /// The message of a read of a property of null or undefined, naming the property as V8 does: "Cannot read properties of
 /// undefined (reading 'x')". `key` is a property key or the value an element read was given.

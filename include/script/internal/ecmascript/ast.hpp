@@ -157,6 +157,7 @@ enum class Visibility : std::uint8_t
 };
 
 struct Node;
+struct FunctionSummary;
 using NodePtr = std::unique_ptr<Node>;
 
 /// What few nodes have: the chunks of a template literal, and TypeScript's type parameters. Kept apart so that the many
@@ -167,6 +168,8 @@ struct NodeExtra
     std::vector<String> raws;  ///< the same as written, for a tag
     std::vector<std::uint8_t> noCooked;  ///< 1 for a chunk of a tagged template that has no cooked form (`Token::badParts`)
     std::vector<NodePtr> typeParams;
+    /// FunctionExpr, ArrowExpr: the parser stepped over it, for it is known: the node has no parameters and no body.
+    const FunctionSummary* known = nullptr;
 };
 
 struct Node final
@@ -182,7 +185,7 @@ struct Node final
     /// The column (1-based, in bytes) of the token the parser was at when it made the node; a call's is where its
     /// callee is named (a method's name), as JavaScriptCore reports it. 0: not known.
     std::uint32_t col = 0;
-    std::uint32_t nameCol = 0;  ///< a member read: the column of the property's name, for a call of it
+    std::uint32_t nameCol = 0;  ///< a member read: the column of the property's name, for a call of it. A FunctionExpr, an ArrowExpr: the line breaks in it
     Visibility visibility = Visibility::Public;
     bool computed : 1;     ///< (StringLit: written with an escape or a line continuation, so it is no directive)
     /// `__proto__: value` in an object literal, which sets the prototype rather than making a property.
@@ -214,6 +217,11 @@ struct Node final
     bool pureCall : 1;
     /// Member, Call: written in parentheses, `(a?.b).c`: a `?.` inside short-circuits no further than the parentheses.
     bool parenthesized : 1;
+    /// FunctionExpr, as the parser of a script in JavaScript saw it: nothing inside it names `arguments`; it has no
+    /// function, class or `eval` inside; no `+=` and no `x = a + b`. False: not known.
+    bool noArguments : 1;
+    bool noFunctions : 1;
+    bool noAppends : 1;
     bool isAccessor : 1;  ///< FieldDef written with `accessor`: a private slot, and a getter and a setter of it
 
     String text;
@@ -258,7 +266,7 @@ struct Node final
           optional(false), namedExpr(false), readOnly(false), declared(false), exported(false),
           isAbstract(false), isParamProp(false), allocatesThis(false), isMethod(false), legacyOctal(false),
           isPrivate(false), isGenerator(false), isAsync(false), arrowExprBody(false), importBinding(false),
-          pureCall(false), parenthesized(false), isAccessor(false)
+          pureCall(false), parenthesized(false), noArguments(false), noFunctions(false), noAppends(false), isAccessor(false)
     {}
 
 private:
@@ -274,6 +282,16 @@ public:
     /// While on, this thread's nodes come from blocks of megabytes, which the system backs with huge pages: for the
     /// tree of a large source. Turn it off when the tree is made.
     static void largeTree(bool on) noexcept;
+
+    /// Where this thread makes its next node, and how many it has. When all nodes made since are gone, `rewind` makes the
+    /// next ones in their place: the parser drops the tree of one function after another, in memory that stays in the cache.
+    struct Mark
+    {
+        const void* block;
+        std::size_t used, alive;
+    };
+    static Mark mark() noexcept;
+    static void rewind(const Mark& mark) noexcept;
 };
 
 /// The column the parser is at, which each node it makes takes (0 outside parsing).

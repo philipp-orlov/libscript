@@ -452,7 +452,7 @@ sequence atomic; `Options::threadSafe = false` drops the locking for a context
 confined to one thread. Contexts share nothing, so one per thread scales
 linearly.
 
-A full collection of a large heap is helped by up to `Options::helperThreads`
+A collection of a large heap (8 MiB or more in use) is helped by up to `Options::helperThreads`
 threads (4 by default). One of them also makes memory ready for compiled code.
 They belong to the process, start when first needed, sleep between uses and
 block every signal. While they help one context, another collects alone. Set 0
@@ -472,12 +472,14 @@ s.liveObjects; s.liveStrings; s.heapBytes; s.reservedBytes; s.totalAllocated;
 s.gcRuns; s.gcFreed; s.strings;          // interned strings alive right now
 s.assemblies; s.methodsCompiled; s.nativeCodeBytes;   // C#
 s.pendingJobs;                                        // queued promise reactions
-ctx.collectGarbage();                    // force a cycle collection
+ctx.collectGarbage();                    // force a collection
 ```
 
 The first evaluation in a language creates that engine's runtime -- about 230
 objects for the JavaScript intrinsics, the `System.*` type table for C# -- so
-measure after a warm-up evaluation.
+measure after a warm-up evaluation. Objects of the dynamic languages count as
+live until a collection finds them dead: call `collectGarbage` before a
+measurement.
 
 ## Coming from libcs, libts or libjs
 

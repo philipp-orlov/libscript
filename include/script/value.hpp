@@ -32,6 +32,9 @@ struct GCObject;
 struct Access;
 /// What `decRef` does once a count reaches zero; native code does the counting itself.
 void destroyUnreferenced(GCObject*) noexcept;
+/// What `incRef` does with a count that was zero: the cell is one that a collector finds, and this is the first holder
+/// that the collector does not see.
+void noteHeld(GCObject*) noexcept;
 /// Where in a cell its count is. `GCObject` checks this; counting is too frequent to be a call, and its definition too
 /// much of the engine to bring in here.
 inline constexpr std::size_t kCellCountOffset = 8;
@@ -41,8 +44,8 @@ inline std::uint32_t& cellCount(GCObject* cell) noexcept
 }
 inline void incRef(GCObject* cell) noexcept
 {
-    if (cell)
-        ++cellCount(cell);
+    if (cell && cellCount(cell)++ == 0)
+        noteHeld(cell);
 }
 inline void decRef(GCObject* cell) noexcept
 {
@@ -205,7 +208,7 @@ public:
     /// has none. Good until the program runs again: a resize or a transfer moves or frees them. Throws
     /// `Error(TypeError)` for any other value.
     Bytes bytes() const;
-    /// Take the bytes of an `ArrayBuffer` away from the script, without a copy: the buffer is detached as by
+    /// Take the bytes of an `ArrayBuffer` away from the script, without a copy (of more than 8 KiB): the buffer is detached as by
     /// `transfer()` and the caller owns `*data` (`*size` bytes), to give back with `(*release)(*data, *owner)` from any
     /// thread, at any time, the context gone or not. A buffer without bytes gives `*data == nullptr` and no `*release`.
     /// Throws `Error(TypeError)` for a value that is not an ArrayBuffer, a detached one or a SharedArrayBuffer.

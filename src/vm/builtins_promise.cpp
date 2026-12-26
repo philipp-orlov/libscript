@@ -88,12 +88,15 @@ struct PromiseData : NativeState
     /// Here rather than in the reaction: the cell has room, and the reaction stays small.
     JSValue reactionContext = JSValue::undefined();
 
-    void add(Reaction r)
+    /// `self`: the promise whose state this is.
+    void add(VM& vm, JSValue self, Reaction r)
     {
         r.set = true;
         if (first.set) {
-            if (!more)
+            if (!more) {
                 more = new MoreReactions();
+                vm.needsFinalizer(asObject(self));
+            }
             more->push_back(std::move(r));
         } else
             first = std::move(r);
@@ -384,7 +387,6 @@ JSFunction* resolverCell(VM& vm, int which, JSValue promise, std::uint32_t pair,
     f->code = nullptr;
     f->flags = JSFunction::kLazyProps | JSFunction::kNative | (pair << JSFunction::kPairShift) | vm.realmBits;
     f->nUpvals = 0;
-    vm.makeOldIfYoung(f);
     f->slots = reinterpret_cast<JSValue*>(static_cast<SlotsHeader*>(vm.resolverShared[which]) + 1);
     f->h.flags |= cellflags::kHasRare;
     retain(promise);
@@ -439,7 +441,7 @@ int resolversSeen(JSValue executor)
     if (f->flags & JSFunction::kNative)
         return 2;
     const CodeBlock* c = f->code;
-    if (!c || (c->flags & (CodeBlock::kLazy | CodeBlock::kNeedsArgs | CodeBlock::kArgCount)))
+    if (!c || (c->flags & (CodeBlock::kLazy | CodeBlock::kNeedsArgs | CodeBlock::kArgCount | CodeBlock::kRestRegs)))
         return 2;
     return c->nparams < 2 ? int(c->nparams) : 2;
 }
@@ -472,7 +474,7 @@ void performThen(VM& vm, JSValue promise, JSValue onFulfilled, JSValue onRejecte
             d->first.job = 0;
             d->first.set = true;
         } else
-            d->add(Reaction{Handle::retained(derived), Handle::retained(f), Handle::retained(r)});
+            d->add(vm, promise, Reaction{Handle::retained(derived), Handle::retained(f), Handle::retained(r)});
         if (vm.asyncContextUsed)
             keepReactionContext(vm, derived);
     } else if (d->state == PromiseData::Fulfilled)
@@ -488,7 +490,7 @@ void performAwait(VM& vm, JSValue promise, JSValue generator, JSValue result, st
     PromiseData* d = dataOf(promise);
     d->handled = true;
     if (d->state == PromiseData::Pending) {
-        d->add(Reaction{Handle::retained(result), Handle::retained(generator), Handle(), job});
+        d->add(vm, promise, Reaction{Handle::retained(result), Handle::retained(generator), Handle(), job});
         if (vm.asyncContextUsed)
             keepReactionContext(vm, result);
     } else {
@@ -879,7 +881,7 @@ NATIVE(promiseFinally)
         PromiseData* d = dataOf(self);
         d->handled = true;
         if (d->state == PromiseData::Pending) {
-            d->add(Reaction{Handle::retained(derived), Handle::retained(args[0]), Handle(), 12});
+            d->add(vm, self, Reaction{Handle::retained(derived), Handle::retained(args[0]), Handle(), 12});
             if (vm.asyncContextUsed)
                 keepReactionContext(vm, derived);
         } else {
@@ -1241,7 +1243,7 @@ NATIVE(promiseCombinator)
             PromiseData* d = isObject(v) ? dataOf(v) : nullptr;
             if (d && d->state == PromiseData::Pending) {
                 d->handled = true;
-                d->add(Reaction{Handle::retained(bits), Handle::retained(recordKeep.get()), Handle(), 8});
+                d->add(vm, v, Reaction{Handle::retained(bits), Handle::retained(recordKeep.get()), Handle(), 8});
             } else if (d) {
                 d->handled = true;
                 vm.enqueueJob(d->state == PromiseData::Fulfilled ? 8 : 9, recordKeep.get(), bits, d->result);
@@ -1441,12 +1443,21 @@ bool asyncGenIdle(JSValue v)
 
 namespace {
 
-/// The request that the async generator `self` runs in the call of its `next`, which has made none, is made now.
-AsyncGenRequests& asyncGenRequestMade(JSValue self)
+/// What the async generator `self` keeps of its requests, made if it is not there.
+std::unique_ptr<AsyncGenRequests>& asyncGenRequestsMade(VM& vm, JSValue self)
 {
     auto& st = *asyncGenRequestsOf(self);
-    if (!st)
+    if (!st) {
+        vm.needsFinalizer(asObject(self));
         st = std::make_unique<AsyncGenRequests>();
+    }
+    return st;
+}
+
+/// The request that the async generator `self` runs in the call of its `next`, which has made none, is made now.
+AsyncGenRequests& asyncGenRequestMade(VM& vm, JSValue self)
+{
+    auto& st = asyncGenRequestsMade(vm, self);
     if (!st->running) {
         st->queue.push_back(AsyncGenRequest{0, Handle(), Handle()});
         st->running = true;
@@ -1468,7 +1479,7 @@ AsyncGenDid asyncGenStepped(VM& vm, JSValue self, bool ok, JSValue* out, bool do
     } else if (!done && vm.suspendedOnAwait) {
         const Handle awaited = Handle::adopt(*out);
         *out = newPromiseObject(vm);
-        asyncGenRequestMade(self).queue.front().promise = Handle::retained(*out);
+        asyncGenRequestMade(vm, self).queue.front().promise = Handle::retained(*out);
         asyncGenAwait(vm, self, awaited.get());
         return AsyncGenDid::Waits;
     }
@@ -1563,9 +1574,9 @@ NATIVE(asyncGenEnqueue)
     }
     Handle keep = Handle::retained(self);
     if (generatorRuns(self))
-        asyncGenRequestMade(self);
-    else if (!*st)
-        *st = std::make_unique<AsyncGenRequests>();
+        asyncGenRequestMade(vm, self);
+    else
+        asyncGenRequestsMade(vm, self);
     (*st)->queue.push_back(AsyncGenRequest{mode, Handle::retained(arg(args, argc, 0)), promiseKeep});
     asyncGenDrain(vm, self);
     return promiseKeep.take();
@@ -2040,7 +2051,7 @@ std::size_t VM::runThens()
                 for (std::uint32_t i = 2; i <= c->nparams; ++i)
                     R[i] = JSValue::undefined();
                 *frameTop++ = Frame{c, f, nullptr, R, 0, 0, 1, false, true, 0, JSValue::undefined()};
-                result = ran ? enterTier1Again(*this, c->tier1) : enterTier1(*this, c->tier1, 0);
+                result = ran ? JSValue::raw(enterTier1Again(*this, frameTop - 1, c->tier1)) : enterTier1(*this, c->tier1, 0);
                 stackTop = R;
                 atHost();
             }
@@ -2137,8 +2148,8 @@ std::size_t VM::runJobs()
             break;
         // The queue is empty: a rejected promise that still has no reaction will not get one from a job. The host's
         // handler may queue more, so the loop goes on.
-        Vec<JSValue> rejected;
-        rejected.swap(rejectedUnhandled);
+        const Vec<JSValue> rejected(rejectedUnhandled.begin(), rejectedUnhandled.end());
+        rejectedUnhandled.clear();
         for (JSValue p : rejected) {
             JSValue reason;
             if (bi::promiseStateOf(p, &reason) == 2 && !bi::promiseHandled(p) && ctx.unhandledRejection) {

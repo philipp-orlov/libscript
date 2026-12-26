@@ -22,6 +22,10 @@
 
 namespace script {
 namespace internal {
+namespace ecmascript {
+class FunctionTexts;
+struct ProgramFunctions;
+}
 namespace vm {
 
 struct Tier2Code;
@@ -36,6 +40,7 @@ struct Box;
 struct GetterSetter;
 struct Rare;
 struct CodeBlock;
+struct NativeState;
 struct Frame;
 
 
@@ -87,6 +92,19 @@ struct TrapSet
     Slot slot[kCount];
 };
 
+/// An entry of the megamorphic store cache (`VM::megaStores`): `o.key = v` on objects of shape `shape` writes slot `index`,
+/// and (`next`, while `validity` holds) adds the property, after which the shape is `next`. Holds a count of `key` and of
+/// `validity`.
+struct MegaStore
+{
+    std::uint32_t shape;
+    std::uint32_t index;
+    Key key;
+    std::uint32_t next;
+    std::uint32_t pad;
+    ValidityCell* validity;
+};
+
 /// A call into script from the runtime: the interpreter installs it; accessors and native callbacks go through it.
 /// Returns an owned value, or the exception sentinel with `VM::exception` set.
 using CallHook = JSValue (*)(struct VM&, JSValue callee, JSValue thisValue, const JSValue* args, std::uint32_t argc,
@@ -94,6 +112,9 @@ using CallHook = JSValue (*)(struct VM&, JSValue callee, JSValue thisValue, cons
 
 /// A function written in C++, called without making an argument vector. Returns an owned value or the exception sentinel.
 using FastNative = JSValue (*)(struct VM&, JSValue thisValue, const JSValue* args, std::uint32_t argc, void* data);
+/// The usual case of a native for compiled code, which calls it with nothing around it: it runs no script and throws nothing.
+/// Its answer is handed over (`VM::handOver`), or 0: not that case, and nothing has happened, so the native itself is called.
+using DirectNative = std::uint64_t(SCRIPT_JIT_ABI*)(struct VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept;
 
 /// Names the runtime itself looks up, interned once and held for the VM's life.
 struct Atoms
@@ -449,6 +470,10 @@ std::size_t sourceOffsetAt(const CodeBlock* code, std::size_t at);
 /// VM, with one realm or with many.
 struct RealmState
 {
+    /// Cleared memory, for this and the `VM`: the collector scans every word of both, and what lies between two fields would
+    /// be what the memory held before, a dead cell perhaps.
+    static void* operator new(std::size_t bytes);
+    static void operator delete(void* p) noexcept;
     RealmState() noexcept
     {
         for (JSValue& v : scriptCallbacks)
@@ -483,7 +508,7 @@ struct RealmState
     std::unordered_map<const void*, HostBinding> hostBindings;
     /// The `prototype` of each built-in constructor made by `bi::constructor`, in the order made, which is the same in
     /// every realm: `VM::protoInRealmOf` finds by its place what an object is in another realm. Each counted.
-    Vec<JSObject*> ctorProtos;
+    internal::Vec<JSObject*> ctorProtos;
     /// The original `Array.prototype[Symbol.iterator]` and `%ArrayIteratorPrototype%.next`: while they are in place an
     /// array is iterated by index. Not counted (the prototypes hold them).
     JSValue origArrayValues = JSValue::undefined();
@@ -517,6 +542,10 @@ struct RealmState
     /// The RegExp constructor and `RegExp.prototype.exec` as made, and the slots a plain RegExp counts on staying as they are.
     JSValue regexpCtor = JSValue::undefined();
     JSValue regexpExec = JSValue::undefined();
+    /// `match`, `search`, `matchAll`, `replace`, `replaceAll` and `split` of `String.prototype` as made: what they are given
+    /// a RegExp for, none of them shows it to the program while `RegExp.prototype` is as made.
+    JSValue regexpTakers[6] = {JSValue::undefined(), JSValue::undefined(), JSValue::undefined(),
+                               JSValue::undefined(), JSValue::undefined(), JSValue::undefined()};
     JSValue promiseCtor = JSValue::undefined();  ///< the Promise constructor as made
     JSValue arrayConstructor = JSValue::undefined();    ///< the Array constructor as made
     /// What `RegExp.$1`, `RegExp.lastMatch` and the like read: the last successful match of a RegExp made by the constructor.
@@ -612,6 +641,11 @@ struct RealmState
     /// 512 entries: a program with many literals (a lexer, an assembler's parser) keeps them all. Out of the VM, whose
     /// other fields keep their places.
     std::vector<RegExpLiteral> regexpLiterals = std::vector<RegExpLiteral>(512);
+    /// The one entry a literal can have. All bits of the addresses count: large texts lie at multiples of their size.
+    RegExpLiteral& regexpLiteral(JSValue pattern, JSValue flags) noexcept
+    {
+        return regexpLiterals[((pattern.bits ^ (flags.bits << 9)) * 0x9E3779B97F4A7C15u) >> 55];
+    }
     std::uint32_t arrayRootShape = 0;
     std::uint32_t argumentsCalleeShape = 0;  ///< of one with `callee` and nothing else (a sloppy function's)
     std::uint32_t argumentsRootShape = 0;  ///< of an arguments object with no property of its own (0: not known yet)
@@ -644,11 +678,7 @@ struct VM : EngineRuntime, RealmState
     void afterCollect() noexcept override;
     /// Containers of the collector and the scheduler that a burst made large, back to twice what they hold (L7).
     void shrinkIdleBuffers() noexcept;
-    void collectCycles(bool minor) noexcept override;
-    void rootsBegin() noexcept override;
-    bool freeHeldBack() noexcept override;
     void trimAfterBurst() noexcept override;
-    void rootsEnd() noexcept override;
     std::uint64_t ownedBytes() const noexcept override { return ownedBytes_; }
     std::uint64_t ownedBytes_ = 0;
     std::string captureStack() const override;
@@ -661,45 +691,28 @@ struct VM : EngineRuntime, RealmState
     std::size_t stackTraceLimit();
 
     // ---- cells ----
-    /// The cells of the new family; separate from the context's heap, which holds the old family and the strings. Every
-    /// cell is at most `kMaxSmall` bytes, so `ownerOf` finds this VM from any cell.
-    mem::LocalHeap heap;
-
-    /// A zeroed header and room after it; `rc` is 1. `bytes` includes the header and is at most `kMaxSmall`. Throws
-    /// `Error(OutOfMemory)` before taking anything when the context's limit would be passed.
+    /// A new cell with its header made and room after it, which the caller fills before anything else is made. `bytes` includes
+    /// the header and is at most `TraceHeap::kMaxSmall`. It may collect first, so what the caller holds must be where the
+    /// collector looks (docs/vm-core.md, "What the collector sees"). Throws `Error(OutOfMemory)` before taking anything when
+    /// the context's limit would be passed.
     /// Inline, as most callers know the size: its class in the heap is then a constant.
     BASE_ALWAYS_INLINE void* allocCell(std::size_t bytes, Kind kind, ObjClass cls, std::uint8_t aux = 0)
     {
-        // Nothing is due (each test of `allocCellSlow` would do nothing) and the heap's current block has a slot: the cell
-        // and its counters only. (A zero-count table that is full has set the cell budget to 0, `noteZct`.)
-        if (mem::LocalHeap::kCanPopInline && bytes - 1 < mem::LocalHeap::kMaxSmall && liveCells < cellBudget_ &&
-            ctx.heapBytes < ctx.nextGcBytes && ctx.liveObjects + ctx.liveStrings < ctx.nextGcCells && !ctx.heldBackDue &&
-            !ctx.options.memoryLimit && deferredFree_.empty() && !(young && youngTop_ == youngEnd_)) [[likely]] {
-            auto* const block = *heap.currentBlockOf(bytes);
-            void* memory = block->free;
-            if (memory)
-                block->free = block->free->next;
-            else if (block->bump != block->end) {
-                memory = block->bump;
-                block->bump += block->slotBytes;
-            }
-            if (memory) [[likely]] {
-                ++block->live;
-                auto* h = static_cast<CellHeader*>(memory);
-                *h = CellHeader{kNoShape, std::uint8_t(cls), cellflags::kYoung, aux, std::uint8_t(0x80 | std::uint8_t(kind)), 1, 0};
-                ctx.heapBytes += bytes;
-                ownedBytes_ += bytes;
-                ctx.totalAllocated += bytes;
-                ++ctx.liveObjects;
-                ++liveCells;
-                SCRIPT_VM_CENSUS(OldCells);
-                return memory;
-            }
-        }
-        return allocCellSlow(bytes, kind, cls, aux);
+        void* memory = ctx.traced->tryAllocate(TraceHeap::Space::Cells, bytes);
+        if (!memory) [[unlikely]]
+            memory = allocCellSlow(bytes);
+        *static_cast<CellHeader*>(memory) = CellHeader{kNoShape, std::uint8_t(cls), 0, aux, std::uint8_t(0x80 | std::uint8_t(kind)), 0, 0};
+        SCRIPT_VM_CENSUS(OldCells);
+        return memory;
     }
-    /// The same when a scan, a collection or a limit may be due, or the heap needs another block.
-    [[gnu::noinline]] void* allocCellSlow(std::size_t bytes, Kind kind, ObjClass cls, std::uint8_t aux);
+    /// Room for a cell when the current run has none: this is where a collection comes from.
+    [[gnu::noinline]] void* allocCellSlow(std::size_t bytes);
+    /// Storage of a cell that the collector marks from the cell and that needs no freeing (property slots, elements): at most
+    /// `TraceHeap::kMaxSmall` bytes from the traced heap, or a buffer of the payload pool, which `freeStorage` or the end of
+    /// `owner` gives back. Never collects.
+    void* allocStorage(JSObject* owner, std::size_t bytes);
+    /// The storage is not used any more, by a live owner.
+    void freeStorage(void* p, std::size_t bytes) noexcept;
     /// Out-of-line storage: property slots, elements, tables. 16-byte aligned.
     void* allocPayload(std::size_t bytes);
     void freePayload(void* p, std::size_t bytes) noexcept;
@@ -710,38 +723,24 @@ struct VM : EngineRuntime, RealmState
     /// Bytes the host owns that a value holds (an external ArrayBuffer): charged to the heap as a payload is.
     void chargeExternal(std::size_t bytes);
     void unchargeExternal(std::size_t bytes) noexcept;
-    /// Called by `detail::destroyUnreferenced` when a count reached zero.
-    void destroy(CellPtr cell) noexcept;
-    /// `Options::Memory::Deferred`: frames hold their values without counts. A count that reaches zero puts the cell in
-    /// the zero-count table, and `scanZct` frees what in it no frame holds.
-    bool deferred = false;
-    /// Free every cell of the zero-count table that no frame holds.
-    void scanZct() noexcept;
-    /// The same when no frame is left: the registers are nobody's, and are filled again as they are used again.
-    void scanAtHost() noexcept
-    {
-        // (First of all: with no frame left a free is done at once, and what is above the top may name what it frees.)
-        if (stackInit > stackTop)
-            stackInit = stackTop;
-        if (shadowLen_)
-            dropShadow();
-        if (!zctCount() && youngTop_ == youngBase_)
-            return;
-        if (runningJobs_ && zctCount() < zctLimit_) {  // (the table at the end of the jobs)
-            // Between jobs: the young cells only, so that what no frame holds is freed at once again.
-            if (youngTop_ != youngBase_)
-                collectYoungAtHost();
-            return;
-        }
-        scanZct();
-    }
-    /// Back at the host with no frame left: what no frame can be in any more goes (`scanAtHost`, retired optimized code).
+    /// The cell owns something that the traced heap does not free (`Rare`, a native state, a large buffer): the collector
+    /// calls `finalize` when it finds the cell dead. More than once does no harm.
+    void needsFinalizer(JSObject* o);
+    /// A cell of the core that is not traced (a host's wrapper, an object of the typed engine) comes into the VM's world: one
+    /// count stands for every place here that holds it, until a collection finds none.
+    void holdForeign(detail::GCObject* cell);
+    /// Find what is in use and free the rest. `paced`: brought by allocation, not asked for.
+    void collect(bool paced) noexcept;
+    using NoCollect = ContextImpl::NoCollectScope;
+    /// Frames, cells and everything else here hold values without counting them.
+    static constexpr bool deferred = true;
+    /// Back at the host with no frame left: what no frame can be in any more goes (retired optimized code).
     void atHost() noexcept
     {
         if (stackInit > stackPeak_) [[unlikely]]
             stackPeak_ = stackInit;
-        if (deferred)
-            scanAtHost();
+        if (stackInit > stackTop)
+            stackInit = stackTop;
         if (!retiredCode_.empty() || stackTrimDue_ || codeDropDue_ || shapeRecycleDue_ || copyDropDue_) [[unlikely]]
             dueAtHost();
     }
@@ -759,44 +758,6 @@ struct VM : EngineRuntime, RealmState
     void noteRetiredCode(CodeBlock* code) noexcept;
     /// Bytes of optimized code taken out of use and not yet freed.
     std::size_t retiredCodeBytes() const noexcept;
-    /// The `gc` word of a cell in the zero-count table. A collection never runs with cells in the table.
-    static constexpr std::uint32_t kInZct = 1;
-    /// What a deferred frame does with a count that reached zero: the cell into the table (the interpreter's way, in line).
-    [[gnu::always_inline]] void zeroCount(detail::GCObject* cell) noexcept
-    {
-        if (isVmCell(cell)) [[likely]] {
-            CellHeader* h = headerOf(cell);
-            if (h->gc == 0 && zctTop_ < zctEnd_) [[likely]] {
-                *zctTop_++ = cell;
-                h->gc = kInZct;
-                return;
-            }
-            if (youngHeader(h))  // a young cell waits for the scan, in its list
-                return;
-        } else if (!cell->pinned && !cell->inZct && cell->gcBytes < kLargeCell && zctOld_.hasRoom() &&
-                   zctCount() < zctLimit_) {
-            zctOld_.pushInRoom(cell);  // within its capacity: nothing to allocate
-            cell->inZct = 1;
-            return;
-        }
-        // On its way into a register, whose frame may not be there yet: into the table in any case, not freed.
-        parking_ = true;
-        detail::destroyUnreferenced(cell);
-        parking_ = false;
-    }
-    /// Whether a new old-family cell may start in the zero-count table, held by a deferred frame only (`holdOld`).
-    bool canHoldOld() const noexcept { return deferred && !immediate_ && zctOld_.hasRoom() && zctCount() < zctLimit_; }
-    void holdOld(detail::GCObject* cell) noexcept { zctOld_.pushInRoom(cell); }
-    /// `release` of a value a deferred frame let go of.
-    [[gnu::always_inline]] void releaseDeferred(JSValue v) noexcept
-    {
-        if (v.isCell() && --detail::cellCount(v.asCell()) == 0)
-            zeroCount(v.asCell());
-    }
-    /// An old-family cell (a string, symbol or bigint) whose count reached zero: true when it waits in the table.
-    bool deferOld(detail::GCObject* cell) noexcept;
-    /// How many cells of the new family are alive.
-    std::uint64_t liveCells = 0;
     bool tearingDown = false;
 
     // ---- shapes ----
@@ -943,6 +904,8 @@ struct VM : EngineRuntime, RealmState
     void noteHoleShape(CodeBlock* code, std::uint32_t index, JSArray* a);
     /// `holeStoreCell` and an `Array.prototype` with no elements: whether a hole store into a plain array is plain now.
     bool plainHoleStores();
+    /// What `holeStoreCell` found, while it holds; false also when it has to be asked.
+    bool holeCellPlain() const noexcept { return holeCell_ && holeCell_->valid && holePlain_; }
     /// Whether a hole of `a`, or an index past its end, is met by nothing: no index among its own names, no element and no
     /// proxy above it.
     bool plainHoles(JSArray* a);
@@ -958,6 +921,8 @@ struct VM : EngineRuntime, RealmState
             megaRead = static_cast<MegaEntry*>(std::calloc(std::size_t(1) << kMegaBits, sizeof(MegaEntry)));
         return megaRead;
     }
+    /// The same for stores: what a store site that saw more shapes than its cache holds (`InlineCache::kMegaSite`) does.
+    MegaStore* megaStores = nullptr;
     /// `MegaEntry::index` of a key that no object of the shape has, nor its prototypes (`holder` is the first of them, or
     /// `Object.prototype` when there are none).
     static constexpr std::uint32_t kMegaAbsent = 0xFFFFFFFFu;
@@ -1075,6 +1040,9 @@ struct VM : EngineRuntime, RealmState
         JSValue callee = JSValue::undefined();
         JSValue self = JSValue::undefined();
         JSFunction* fn = nullptr;
+        /// After a call in a deferred frame: the compiled code whose function was found fit, and `this` as it gets it.
+        mutable const struct Tier1Code* fit = nullptr;
+        mutable JSValue bound = JSValue::undefined();
     };
     RepeatedCall prepareCall(JSValue callee, JSValue thisValue);
     /// One call of what `prepareCall` set up, from the same native frame.
@@ -1090,8 +1058,41 @@ struct VM : EngineRuntime, RealmState
     /// Counts the changes to the global object that can move or remove a property it already has (a delete, new attributes);
     /// compiled code that reads a global from a fixed place checks it.
     std::uint32_t globalEpoch = 0;
-    /// Moves it: optimized code that relies on it (`epochCodes`) is made to leave where it next would.
-    void epochMoved() noexcept;
+    /// Moves it: optimized code that relies on it (`epochCodes`) is made to leave where it next would. `what`, when one
+    /// watched thing changed: only code that rests on that (`Tier2Code::rests`) is.
+    void epochMoved(const void* what = nullptr) noexcept;
+    /// While optimized code is compiled, the watched things it rests on go here: the byte of a global's slot in a
+    /// `globalWatch`, a `Box`, the `Rare` of a prototype.
+    Vec<const void*>* compileRests = nullptr;
+    /// What has moved since a compile that is not installed yet began. Such code is in no list of `epochMoved`: it is
+    /// thrown away when it rests on one of these. Only the thread of the VM reads and writes this, so that a compile may
+    /// run on another. The change of a block that got a second function is noted by the block (`functionMade`).
+    struct Moved
+    {
+        std::uint32_t compiles = 0;  ///< compiles that have begun and are not installed; the list is empty at 0
+        bool full = false;           ///< there was no memory for one of them
+        Vec<const void*> what;       ///< in the order they moved; null: a change that names nothing
+    };
+    Moved moved;
+    /// What has moved by now: `since` of `compileEnds`.
+    std::size_t compileBegins() noexcept
+    {
+        ++moved.compiles;
+        return moved.what.size();
+    }
+    /// The compile is over. `rests`, sorted, are what its code rests on. False when one of them has moved since it began.
+    bool compileEnds(const Vec<const void*>& rests, std::size_t since) noexcept;
+    void noteMoved(const void* what) noexcept;
+    void restOn(const void* what)
+    {
+        if (compileRests)
+            compileRests->push_back(what);
+    }
+    /// The code being compiled rests on the prototypes from `first` on that are watched already.
+    void restOnChain(const JSObject* first);
+    /// It takes what `box` holds for a constant.
+    void watchBox(Box* box);
+    const void* movedBox = nullptr;  ///< the box a compiled write is about to change (`Stubs::boxMoved`)
     /// The host has set an interrupt handler: the loops of optimized code made without a look at the flag
     /// (`Tier2Code::pollSites`) leave for the baseline code, which counts down to the handler.
     void interruptArmed() noexcept;
@@ -1125,7 +1126,7 @@ struct VM : EngineRuntime, RealmState
     void watchedChanged(Rare& r) noexcept;
     void globalWritten(const JSValue* slot) noexcept;
     /// Optimized code may take the value of the global object's slot `index` for a constant: watched from now on.
-    bool watchGlobal(std::uint32_t index) noexcept;
+    bool watchGlobal(std::uint32_t index);
     // ---- realms ----
     /// The number of the realm that runs, in the bits a function's flags have its realm's (`JSFunction::kRealmMask`).
     std::uint32_t realmBits = 0;
@@ -1328,10 +1329,9 @@ struct VM : EngineRuntime, RealmState
     /// The parameter `index` of `a` was stored: what was kept of its mapping is let go of.
     void forgetSavedArgument(JSArray* a, std::uint32_t index) noexcept;
     /// `a` dies: what was kept for it is let go of (`deferred`: through the zero-count table).
-    void dropSavedArguments(JSArray* a, bool deferred) noexcept;
     /// What `Symbol.for` made, found by description: open addressing over a power-of-two table, null for a free slot. Each
     /// holds a count; after a collection the ones nothing else holds go (`sweepSymbolRegistry`): nobody can tell.
-    Vec<Key> symbolRegistry;
+    internal::Vec<Key> symbolRegistry;
     std::uint32_t symbolsRegistered = 0;
     /// The symbol `Symbol.for(name)` made, or null.
     Key registeredSymbol(StringView name) const noexcept;
@@ -1362,6 +1362,14 @@ struct VM : EngineRuntime, RealmState
     /// A direct `eval` of `source` from the function running now, which sees that function's variables.
     JSValue evalDirect(JSValue source);
     FastNative functionCallNative = nullptr;  ///< `Function.prototype.call`'s (`unwrapCall`)
+    /// Names of properties that held a fraction where optimized code had only seen whole numbers: a bit for each, by a hash
+    /// (two names may share one). Code made later takes no read of such a name for a whole number.
+    std::uint64_t fractionNames[64] = {};
+    static std::uint32_t nameBit(const void* key) noexcept
+    {
+        return std::uint32_t((reinterpret_cast<std::uintptr_t>(key) >> 4) * 0x9E3779B97F4A7C15ull >> 52);
+    }
+    bool holdsFractions(const void* key) const noexcept { return fractionNames[nameBit(key) >> 6] >> (nameBit(key) & 63) & 1; }
     FastNative functionApplyNative = nullptr;  ///< `Function.prototype.apply`'s (`CodeBlock::CallTargets::viaApply`)
     static constexpr std::uint64_t kMinCellBudget = 16384;
     std::uint64_t cellBudget_ = 8 * kMinCellBudget;  ///< collect cycles when this many cells are alive
@@ -1384,14 +1392,6 @@ struct VM : EngineRuntime, RealmState
     /// the text for them: an error made again in the same place takes that text, joined to its own first line.
     Vec<std::uint64_t> stackSeen;
     JSValue stackSeenText = JSValue::undefined();
-    /// Short strings a match cut out of a text twice running (`bi::partOf`), each where a hash of its units puts it,
-    /// so that the same text cut again is the same cell: no cell made, and one text held once. `recentTags` has the
-    /// hash of the last part that came to each place, kept or not: a part is kept when it comes a second time, so
-    /// parts that are all different (ids) cost a compare and make no traffic here. Each kept string holds a count; let
-    /// go of with the roots.
-    static constexpr std::size_t kRecentParts = 1024;
-    JSValue recentParts[kRecentParts];
-    std::uint32_t recentTags[kRecentParts] = {};
     bool typedLengthKnown(const JSObject* proto) const noexcept
     {
         return typedLengthEpoch == globalEpoch && proto && (proto == typedLengthProto[0] || proto == typedLengthProto[1]);
@@ -1419,10 +1419,13 @@ struct VM : EngineRuntime, RealmState
         std::size_t start = 0;
     };
     LazyLine lazyLines[8];
+    /// The functions of large scripts compiled before, for the next one (made by the first large script).
+    std::shared_ptr<ecmascript::FunctionTexts> functionTexts;
     std::uint32_t lazyLineNext = 0;  ///< the entry of `lazyLines` written next
     /// Image bytes that stubs read at their first call (`readImage` with `lazy`) and that the VM keeps; bytes the host
     /// keeps for as long as the VM lives are not here.
     std::vector<std::shared_ptr<const void>> imageBytes;
+    std::shared_ptr<struct BigModuli> bigModuli;  ///< made at the first remainder that wants it (bigint_fast.cpp)
     std::vector<struct ImageStrings*> imageStrings;  ///< of the images read with `lazy`; freed with the VM (`releaseImageStrings`)
     /// The built-in function `Op::JNotBuiltin` names by `which`.
     JSValue builtinFor(std::uint32_t which) const noexcept { return which == 0 ? promiseWithResolversFn : JSValue::undefined(); }
@@ -1448,7 +1451,7 @@ struct VM : EngineRuntime, RealmState
         std::uint32_t shapes[kChain] = {};
         std::uint32_t depth = 0;
         bool own = false;  ///< the names are all the object's own: no prototype lists one
-        Vec<Key> names;
+        internal::Vec<Key> names;
         /// An array of the names (counted), which every `for...in` over such an object reads while arrays are iterated
         /// by index (no program sees it then); undefined until one is made.
         JSValue keys = JSValue::undefined();
@@ -1484,30 +1487,51 @@ struct VM : EngineRuntime, RealmState
         std::uint32_t shape = 0;
         int busy = 0;
         bool clean = false;  ///< the prototype is Object.prototype and no name is `toJSON`
-        Vec<Key> names;
+        internal::Vec<Key> names;
         Vec<std::uint32_t> slots;
         String quoted;  ///< the names one after the other, each in quotes with its colon; eight units of room after them
         Vec<std::uint32_t> ends;  ///< where each ends in `quoted`
+        /// A name as bytes, for JSON.stringify's short way (json_fast.inc): a comma, the name in quotes, a colon.
+        struct Name
+        {
+            std::uint8_t start[16];  ///< the first 16 of its bytes
+            std::uint32_t length;
+            std::uint32_t slot;
+            std::uint32_t from;      ///< where all of them are in `bytes`
+        };
+        Vec<Name> written;        ///< empty when a unit of a name is past 255 (or there is none)
+        Vec<std::uint8_t> bytes;  ///< with 16 bytes of room at the end
     };
-    static constexpr std::size_t kJsonShapes = 64;  ///< two for a shape
+    static constexpr std::size_t kJsonShapes = 128;  ///< two for a shape
     JsonShapeKeys jsonShapes[kJsonShapes];
     std::uint32_t jsonShapeTurn = 0;  ///< which of two taken entries the next shape replaces
-    /// JSON.parse's steps from the shape of a plain object to the next: the name added (counted), its slot and the shape
-    /// after it, kept from call to call (shape ids are not used twice), two for a shape. An object like one read before
+    /// JSON.parse's steps from the shape of a plain object to the next: the name added (counted) and the shape after
+    /// it, kept from call to call (shape ids are not used twice), two for a shape and the start of a name. An object like one read before
     /// is built with no lookup of a name.
     struct JsonStep
     {
         std::uint32_t from = 0, to = 0;
-        std::uint16_t slot = 0, length = 0;  ///< of the name
+        std::uint32_t length = 0;  ///< of the name
+        bool ascii = false;        ///< the name is
+        /// Places in `jsonSteps`, good or not: the step that came after this one the last time, and the one that an object
+        /// began with that was the value of the name (or an element of that value).
+        std::uint16_t next = 0, child = 0;
+        std::uint32_t close = 0;  ///< `from`, when `text` and `mask` are set
         Key key = nullptr;
+        std::uint64_t text[2] = {}, mask[2] = {};  ///< the bytes of a short name, a quote and a colon, and which ones count
     };
-    static constexpr std::size_t kJsonStepBits = 7;  ///< two steps in each of 2^bits buckets
+    static constexpr std::size_t kJsonStepBits = 8;  ///< two steps in each of 2^bits buckets
     static constexpr std::size_t kJsonSteps = std::size_t{2} << kJsonStepBits;
-    /// The first of the two steps of shape `id`: ids a multiple of the table apart (a document's shapes, made at different
-    /// times) still land apart.
-    static std::size_t jsonStepAt(std::uint32_t id) noexcept { return std::size_t(id * 0x9E3779B1u >> (32 - kJsonStepBits)) * 2; }
     JsonStep jsonSteps[kJsonSteps];
-    std::uint8_t jsonObjectSlots = 3;  ///< inline slots for JSON.parse's next object: as many as the last one had properties
+    /// A shape of JSON.parse's steps, and the shape of the same names whose objects have room in place for all of them.
+    /// (An id of a shape that is gone is no shape's: the reader looks.)
+    struct JsonFinal
+    {
+        std::uint32_t from = 0, to = 0;
+    };
+    static constexpr std::size_t kJsonFinals = 128;
+    JsonFinal jsonFinals[kJsonFinals];
+    std::uint32_t jsonFastSkip = 0, jsonFastWait = 0;  ///< calls of JSON.stringify that go the long way at once (`jsonStringify`)
     Key jsonToJson = nullptr;  ///< "toJSON" (counted), from the first JSON.stringify on
     /// The strings of the numbers converted last (`toStringValue`), by the bits of the number: a program that writes
     /// the same numbers again makes no new string for them. Each entry holds a count of its string, so the table is
@@ -1538,7 +1562,7 @@ struct VM : EngineRuntime, RealmState
     std::uint64_t entryBlame = 0;
     /// Promises rejected while no reaction was on them, each counted: `runJobs` reports those still unhandled to the host
     /// once the queue is empty.
-    Vec<JSValue> rejectedUnhandled;
+    internal::Vec<JSValue> rejectedUnhandled;
     /// Queue a job; it runs in the current async context.
     void enqueueJob(int kind, JSValue a, JSValue b, JSValue c);
     /// The same, in `context` (a reaction's, kept since its `then` or `await`), and the counts of `a`, `b` and `c` taken.
@@ -1566,7 +1590,7 @@ struct VM : EngineRuntime, RealmState
     Frame* jobFrame = nullptr;
     /// The values of a host call with more than eight arguments (`ArgList`, host.cpp): one buffer per nesting level, kept
     /// between calls, so such a call makes no heap call once warm. Buffers above the level in use go after a collection.
-    std::vector<std::unique_ptr<Vec<JSValue>>> hostArgs;
+    std::vector<std::unique_ptr<internal::Vec<JSValue>>> hostArgs;
     std::uint32_t hostArgDepth = 0;
 
 private:
@@ -1587,7 +1611,18 @@ private:
     std::size_t shapeRegionBytes_ = 0;
     void destroyShape(Shape* shape) noexcept;
 
-    Vec<CellPtr> pending_;
+    GcList finalizable_;  ///< `needsFinalizer`
+    GcList foreign_;      ///< `holdForeign`
+    internal::Vec<Shape*> deadRoots_;         ///< of prototypes that a collection found dead: their trees go at its end
+    internal::Vec<NativeState*> deadStates_;  ///< of objects found dead: deleted at the end of the collection, as a host's may call back
+    void releaseDeadStates() noexcept;
+    std::uint16_t markEpoch_ = 0;  ///< the number of the collection (`CodeHead::markedAt`), never 0 in one
+    /// Blocks that nothing counts any more (`releaseCode`): a function may still run them, so a collection frees them.
+    internal::Vec<CodeBlock*> orphanCode_;
+    void freeOrphanCode(bool all) noexcept;
+    std::uint16_t nextMarkEpoch() noexcept;
+    void destroyCode(CodeBlock* code) noexcept;
+    friend void finalize(VM& vm, JSObject* o) noexcept;
     /// Uids of blocks with optimized code no longer in use (`noteRetiredCode`); a block that dies first is not found.
     Vec<std::uint64_t> retiredCode_;
     void releaseRetiredCode() noexcept;
@@ -1598,7 +1633,7 @@ private:
     void dropColdCode() noexcept;
     /// Raise every compiled block's `codeAge` (a full collection).
     void ageCode() noexcept;
-    void dropCopies(bool all) noexcept;
+    void dropCopies() noexcept;
     static constexpr std::uint8_t kColdAge = 8;
     std::uint64_t codeDropped_ = 0;  ///< bytes of baseline code `dropColdCode` freed
     /// Compiles under way: retired code is not freed meanwhile.
@@ -1617,215 +1652,27 @@ public:
     struct CodeWork
     {
         VM& vm;
-        explicit CodeWork(VM& v) noexcept : vm(v) { ++vm.codeWork_; }
+        ContextImpl::NoCollectScope noCollect;  ///< what is compiled is held by the compiler's own tables
+        explicit CodeWork(VM& v) noexcept : vm(v), noCollect(v.ctx) { ++vm.codeWork_; }
         ~CodeWork() { --vm.codeWork_; }
         CodeWork(const CodeWork&) = delete;
         CodeWork& operator=(const CodeWork&) = delete;
     };
 
 private:
-    bool destroying_ = false;
-    /// `Options::freeBudget`: cells whose count reached zero, left for later. While there are any, the cell budget is 0,
-    /// so every allocation (compiled code's too) goes through `allocCell`, which frees some of them first.
-    Vec<CellPtr> deferredFree_;
-    std::uint64_t savedCellBudget_ = 0;
-    void freeDeferred(std::size_t max) noexcept;
-    struct Collector;  ///< collect.cpp
+    struct Tracer;  ///< collect.cpp
 public:
-    /// The zero-count table (`deferred`): cells of this family in [zctBase_, zctTop_), each marked by `gc == kInZct`.
-    /// Compiled code adds a cell it makes while `zctTop_` is below `zctEnd_`, the table's limit; past that, an
-    /// allocation goes through `allocCell`, which scans. Room past the limit up to `zctCap_` is for the runtime.
-    CellPtr* zctBase_ = nullptr;
-    CellPtr* zctTop_ = nullptr;
-    CellPtr* zctEnd_ = nullptr;
-
-    /// Young cells (`deferred` only; docs/vm-core.md, "Young cells"). A young cell has `kYoungGc` set in its `gc` word,
-    /// its allocation site above bit 8, and is in the list [youngBase_, youngTop_). It holds no count of what it refers to;
-    /// its own count is what old cells and the runtime hold. A scan marks the young cells that frames and counts reach,
-    /// makes them old, and frees the others without looking at what they hold. Compiled code adds a cell it makes while
-    /// `youngTop_` is below `youngEnd_` and its site makes young cells.
-    bool young = false;  ///< on with `deferred`
-    static constexpr std::uint32_t kYoungGc = 2, kYoungMarked = 4, kTrial = 8, kTrialAll = 16, kSiteShift = 8;
-    static constexpr std::size_t kYoungCells = 16384;  ///< the list's room: a scan when it is full
-    CellPtr* youngBase_ = nullptr;
-    CellPtr* youngTop_ = nullptr;
-    CellPtr* youngEnd_ = nullptr;
-    /// Where young cells are made: compiled code's allocations, one site each. A site whose cells nearly all live past the
-    /// scan after them makes old ones from then on (`old`): making a cell old costs more than counting as it is filled.
-    struct AllocSite
-    {
-        std::uint32_t made = 0, kept = 0;
-        std::uint8_t old = 0;
-    };
-    static constexpr std::uint32_t kSiteWindow = 4096;  ///< cells of a site looked at before it is judged
-    /// The site of instruction `index` of `code`, made on first use (0, which is no site, when there is no room).
-    std::uint32_t allocSiteFor(CodeBlock* code, std::uint32_t index);
-    AllocSite& allocSite(std::uint32_t id) noexcept { return siteChunks_[id >> 10][id & 1023]; }
-    /// A young cell into the list, made at `site`; false when it must be old (the list is full, or the site makes old ones).
-    /// The element stores young arrays took since the last scan, in bytes: past `kYoungStoreBytes` the list reads as full
-    /// (`youngEnd_` at its top until the scan), so that what dead young arrays hold does not wait for 16,384 cells.
-    /// Half of what the thread's store cache keeps (`payload_cache::kBudget`): the stores a scan frees then fit in it
-    /// and the next arrays take them from there, where more would go back to the pool and be fetched from it again.
-    static constexpr std::size_t kYoungStoreBytes = std::size_t(256) << 10;
-    std::size_t youngStoreBytes_ = 0;
-    /// A young array took a store of `bytes`.
-    void noteYoungStore(CellPtr array, std::size_t bytes) noexcept;
-    bool addYoung(CellPtr cell, std::uint32_t site) noexcept
-    {
-        if (youngTop_ == youngEnd_ || !site || allocSite(site).old)
-            return false;
-        *youngTop_++ = cell;
-        headerOf(cell)->gc = kYoungGc | (site << kSiteShift);
-        headerOf(cell)->rc = 0;
-        uncountYoung(cell);
-        return true;
-    }
-    /// A young cell is counted (`heapBytes`, `liveObjects` and the others) when it lives on, not when it is made: these
-    /// take back what `allocCell` counted, and count it then. (Young cells are plain objects with no slot buffer.)
-    void uncountYoung(CellPtr cell) noexcept;
-    void countOld(std::size_t bytes, std::size_t cells) noexcept
-    {
-        ctx.heapBytes += bytes;
-        ownedBytes_ += bytes;
-        ctx.liveObjects += cells;
-        liveCells += cells;
-    }
-    /// The young cells, which are not counted yet: how many, and their bytes.
-    void youngLive(std::size_t& cells, std::size_t& bytes) const noexcept;
     /// Figures for `Context::stats` (shape ids, the capacity of the collector's and scheduler's tables).
     struct MemoryFigures
     {
         std::uint64_t shapesAlive, shapeIdsUsed, shapeIdsRetired, shapeIdsLimit, codeRetiredBytes, codeDroppedBytes, tableBytes, valueStackBytes;
     };
     MemoryFigures memoryFigures() const noexcept;
-    /// Whether the cell with header `h` is young. Only while the list holds any.
-    bool youngHeader(const CellHeader* h) const noexcept { return youngTop_ != youngBase_ && (h->gc & kYoungGc); }
-    /// Whether a new plain object may be young now.
-    bool youngAllowed() const noexcept { return young && !immediate_ && !destroying_ && youngTop_ != youngEnd_; }
-    /// A young cell made old now: it takes a count of each cell it refers to. What wants to treat it as any other cell
-    /// (the runtime's general paths, a class change, a prototype) calls this first.
-    void makeOld(CellPtr cell) noexcept;
-    void makeOldIfYoung(JSObject* o) noexcept
-    {
-        if (youngHeader(headerOf(reinterpret_cast<CellPtr>(o)))) [[unlikely]]
-            makeOld(reinterpret_cast<CellPtr>(o));
-    }
 
 private:
-    Vec<CellPtr> youngWork_;
-    Vec<AllocSite*> siteChunks_;
-    std::uint32_t siteCount_ = 1;  ///< 0 is no site
-    /// The sites of code that is gone, for the next code: a host that compiles new programs for ever keeps as many site
-    /// records as its live code has allocation instructions. (A young cell may still name such a site: the scan then
-    /// counts it for the site's next owner, which only moves a statistic.)
-    Vec<std::uint32_t> freeSites_;
-    /// Mark, make old and free the young cells, as said above. `registers`: the frames' cells are not counted now, and are
-    /// looked at as well.
-    void collectYoung(bool registers) noexcept;
-    void collectYoungAtHost() noexcept;
-    /// Every young cell made old (the context's end).
-    void allYoungOld() noexcept;
-    /// The registers a scan counts: [stackBase, liveTop()).
+    /// The registers in use: [stackBase, liveTop()).
     JSValue* liveTop() const noexcept;
-    CellPtr* zctCap_ = nullptr;
-    /// A stack of cells whose push within its room is a store and a bump (a vector's `push_back` is a call there): the
-    /// old-family part of the zero-count table.
-    class CellStack
-    {
-    public:
-        CellStack() noexcept = default;
-        CellStack(const CellStack&) = delete;
-        CellStack& operator=(const CellStack&) = delete;
-        ~CellStack() { release(); }
-        std::size_t size() const noexcept { return std::size_t(top_ - base_); }
-        std::size_t capacity() const noexcept { return std::size_t(end_ - base_); }
-        bool hasRoom() const noexcept { return top_ < end_; }
-        void pushInRoom(detail::GCObject* c) noexcept { *top_++ = c; }
-        /// Grows when full (std::bad_alloc when that fails).
-        void push(detail::GCObject* c)
-        {
-            if (top_ == end_) [[unlikely]]
-                regrow(std::max<std::size_t>(64, 2 * capacity()));
-            *top_++ = c;
-        }
-        detail::GCObject** begin() const noexcept { return base_; }
-        detail::GCObject** end() const noexcept { return top_; }
-        detail::GCObject*& operator[](std::size_t i) noexcept { return base_[i]; }
-        void clear() noexcept { top_ = base_; }
-        /// Fewer slots when few are used (at least `floor`), as `shrinkIfIdle`.
-        void shrinkIfIdle(std::size_t floor) noexcept
-        {
-            if (capacity() <= floor || size() * 4 > capacity())
-                return;
-            try {
-                regrow(std::max(floor, size() * 2));
-            } catch (...) {
-            }
-        }
-
-    private:
-        void regrow(std::size_t cap)
-        {
-            detail::GCObject** fresh = PoolAlloc<detail::GCObject*>().allocate(cap);
-            const std::size_t n = size();
-            if (n)
-                std::memcpy(fresh, base_, n * sizeof(detail::GCObject*));
-            release();
-            base_ = fresh;
-            top_ = fresh + n;
-            end_ = fresh + cap;
-        }
-        void release() noexcept
-        {
-            if (base_)
-                PoolAlloc<detail::GCObject*>().deallocate(base_, capacity());
-            base_ = top_ = end_ = nullptr;
-        }
-        detail::GCObject** base_ = nullptr;
-        detail::GCObject** top_ = nullptr;
-        detail::GCObject** end_ = nullptr;
-    };
-    /// Old-family cells of the table, which may be in it more than once.
-    CellStack zctOld_;
-    std::size_t zctLimit_ = 0;
-    std::size_t zctCount() const noexcept { return std::size_t(zctTop_ - zctBase_) + zctOld_.size(); }
-    /// Into the table, marked; out of memory, left to a collection (a cell with no count).
-    void zctPush(CellPtr cell) noexcept;
-    /// The limit after a scan: what stayed, weighed against what a scan costs.
-    void setZctLimit() noexcept;
-    /// Above 0, a count that reaches zero frees at once: a scan or a collection runs, with the frames' cells counted.
-    std::uint32_t immediate_ = 0;
-    /// One count more (`delta` 1) or fewer (-1) for every cell a frame's register holds.
-    void countRoots(int delta) noexcept;
-    /// The registers as a scan last counted them: each cell there holds a count of it from then until the next scan, which
-    /// counts only the registers that changed (a deep stack that stays costs a compare a register, not a miss a cell).
-    /// [shadow_, shadow_ + shadowLen_) mirrors [stackBase, ...).
-    JSValue* shadow_ = nullptr;
-    std::size_t shadowLen_ = 0, shadowCap_ = 0, shadowCells_ = 0;
-    /// Count the registers through the shadow; false, with the shadow empty, when it could not grow (count them with
-    /// `countRoots` then).
-    bool syncShadow() noexcept;
-    /// The shadow lets go of its counts (no frame is left, or the context ends).
-    void dropShadow() noexcept;
-    /// A count of a frame's cell fewer: at zero, back into the table.
-    void uncountRoot(detail::GCObject* c) noexcept;
-    /// Cells a scan counted outside the shadow, for the scan only.
-    Vec<detail::GCObject*> transient_;
-    void dropTransient() noexcept;
-    void noteZct() noexcept;
-    void noteLarge(std::size_t bytes) noexcept;
-    static constexpr std::size_t kLargeCell = std::size_t(32) << 10, kLargeScan = std::size_t(2) << 20;
-    std::size_t largeSinceScan_ = 0;  ///< bytes of those noted since the last scan
-    void auditCounts() noexcept;
-    void freeZct() noexcept;
-    bool rootsCounted_ = false;
-    bool rootsTransient_ = false;  ///< the collection counted the registers with `countRoots`
-    bool parking_ = false;
     bool runningJobs_ = false;
-    std::size_t scanned_ = 0;  ///< registers the last scan went over
-    void restoreCellBudget() noexcept;
-    static constexpr std::size_t kZctMin = 256;
-    std::size_t zctMin_ = kZctMin;
 
 public:
     static constexpr std::size_t kValidityChunkBytes = std::size_t(64) << 10;
@@ -1855,15 +1702,6 @@ private:
     void freeValidity(ValidityCell* cell) noexcept;
     void releaseShapeId(std::uint32_t id) noexcept;
 
-    void destroyNow(CellPtr cell) noexcept;
-    /// What a run of frees let go of, summed and counted once at its end.
-    struct Freed
-    {
-        std::size_t bytes = 0, cells = 0;
-    };
-    /// Frees `cell` and what it alone held.
-    void destroyFrom(CellPtr cell, Freed& total) noexcept;
-    void countFreed(const Freed& f) noexcept;
     friend struct Shape;
 
 public:
@@ -1878,44 +1716,12 @@ public:
     bool resetContextAfterJobs = false;
     void setAsyncContext(JSValue owned);
 
-    /// A scan's cells that nothing counts, whose own counts are taken back until something alive holds them (`collectYoung`).
-    Vec<CellPtr> trial_, trialWork_;
-    static constexpr std::uint32_t kTrialWait = 64;
-    std::uint32_t trialWait_ = 0;
-    bool trialDue_ = false;
 };
 
-// A frame register written by the runtime in either mode (`VM::deferred`: frames hold values without counts).
-/// = `value`, whose count the caller has taken.
-inline void setRegister(VM& vm, JSValue& slot, JSValue value) noexcept
-{
-    if (vm.deferred) {
-        slot = value;
-        vm.releaseDeferred(value);
-        return;
-    }
-    const JSValue old = slot;
-    slot = value;
-    release(old);
-}
-/// = `value`, which the caller holds.
-inline void copyRegister(VM& vm, JSValue& slot, JSValue value) noexcept
-{
-    if (!vm.deferred)
-        retain(value);
-    const JSValue old = slot;
-    slot = value;
-    if (!vm.deferred)
-        release(old);
-}
-/// Undefined, what it held let go of.
-inline void clearRegister(VM& vm, JSValue& slot) noexcept
-{
-    const JSValue old = slot;
-    slot = JSValue::undefined();
-    if (!vm.deferred)
-        release(old);
-}
+/// A frame register written by the runtime.
+inline void setRegister(VM&, JSValue& slot, JSValue value) noexcept { slot = value; }
+inline void copyRegister(VM&, JSValue& slot, JSValue value) noexcept { slot = value; }
+inline void clearRegister(VM&, JSValue& slot) noexcept { slot = JSValue::undefined(); }
 
 /// The language registration of JavaScript on this core.
 const LanguageInfo& javascriptLanguage() noexcept;
@@ -1923,16 +1729,13 @@ const LanguageInfo& javascriptLanguage() noexcept;
 /// The VM a cell of the new family belongs to.
 inline VM& vmOf(const void* cell) noexcept
 {
-    return *static_cast<VM*>(mem::LocalHeap::ownerOf(cell));
+    return *static_cast<ContextImpl*>(TraceHeap::contextOf(cell))->vmPointer();
 }
 
 /// The bytes a cell of the new family occupies, as it was allocated.
 std::size_t cellBytesOf(const detail::GCObject* cell) noexcept;
-/// Every cell the cell holds a count of, appended to `out`.
-/// With `tracing`, what a weak table holds is left out: the collector follows it by its keys.
-void children(const detail::GCObject* cell, detail::GcList& out, bool tracing = false);
-/// Let go of everything a cell holds a count of, leaving it holding nothing. Frees nothing.
-void clearReferences(VM& vm, CellPtr cell) noexcept;
+/// Free what a dead cell owns outside the traced heap, and forget what names it.
+void finalize(VM& vm, JSObject* o) noexcept;
 /// Bytes the cell and its out-of-line storage hold.
 std::size_t heapSizeOf(const detail::GCObject* cell) noexcept;
 

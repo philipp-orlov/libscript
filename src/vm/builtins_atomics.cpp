@@ -396,7 +396,7 @@ NATIVE(atomicsWait)
             w->address = address;
             w->vm = &vm;
             setDeadline(*w, timeout);
-            retain(promise.get());
+            hold(promise.get());
             w->promise = promise.get();
             list.all.push_back(w);
             ++list.asyncCount;
@@ -525,6 +525,7 @@ double settleAsyncWaits(VM& vm, double waitMs)
         }
     }
     for (Waiter* w : ready) {
+        unhold(w->promise);
         Handle promise = Handle::adopt(w->promise);
         Handle outcome = Handle::adopt(makeString(vm, std::string_view(w->notified ? "ok" : "timed-out")));
         delete w;
@@ -552,7 +553,7 @@ void dropAsyncWaits(VM& vm) noexcept
         }
     }
     for (Waiter* w : mine) {
-        release(w->promise);
+        unhold(w->promise);
         delete w;
     }
 }

@@ -439,10 +439,13 @@ bool VM::ownTree(JSObject* o)
     root->nextAux = first->base->nextAux;
     first->base->nextAux = root;
     Shape* t = root;
+    // (A `Symbol.hasInstance` copied here is no new one.)
+    const bool seen = std::exchange(hasInstanceSeen, true);
     for (std::uint32_t i = 0; t && i < s->count; ++i) {
         const Entry e = s->entryAt(i);
         t = t->after(*this, e.key, e.attrs);
     }
+    hasInstanceSeen = seen;
     if (!t)
         return false;
     o->h.shape = t->id;
@@ -460,7 +463,9 @@ bool VM::watchMethod(JSObject* first, JSObject* holder)
     if (!holder->rare()->watched && !ownTree(holder))
         return false;
     for (JSObject* p = first; p; p = p->proto(*this)) {
-        p->rareOf(*this).watched = true;
+        Rare& r = p->rareOf(*this);
+        r.watched = true;
+        restOn(&r);
         p->h.flags |= cellflags::kIsProto;
         if (p == holder)
             break;
@@ -473,7 +478,7 @@ void VM::watchedChanged(Rare& r) noexcept
     r.watched = false;
     if (r.watchBroken < 255)
         ++r.watchBroken;
-    epochMoved();
+    epochMoved(&r);
 }
 
 }  // namespace vm

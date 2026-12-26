@@ -201,6 +201,84 @@ TEST(sloppyArgumentsMapTheirParameters)
              37507500.0);
 }
 
+TEST(anEntryFoundLastIsNoAnswerOnceItIsGone)
+{
+    // Map, Set and an object of many names look at the entry they found last, and the one after it, before their index:
+    // entries that went, came again elsewhere or moved when the table was packed.
+    js::Context ctx;
+    CHECK_EQ(ctx.eval(R"JS(
+        const log = [], keys = [];
+        for (let i = 0; i < 200; i++) keys.push(i % 3 === 0 ? i : i % 3 === 1 ? 'k' + i : { i });
+        const m = new Map(keys.map((k, i) => [k, i])), w = new WeakMap(keys.filter(k => typeof k === 'object').map(k => [k, k.i]));
+        let bad = 0;
+        for (let round = 0; round < 3; round++)
+            for (let i = 0; i < 200; i++) if (m.get(keys[i]) !== i || !m.has(keys[i])) bad++;
+        for (let i = 0; i < 200; i += 2) { m.get(keys[i]); if (!m.delete(keys[i]) || m.has(keys[i]) || m.get(keys[i]) !== undefined || m.delete(keys[i])) bad++; }
+        for (let i = 0; i < 200; i++) if (m.get(keys[i]) !== (i % 2 ? i : undefined)) bad++;
+        for (let i = 0; i < 200; i += 2) { m.set(keys[i], -i); if (m.get(keys[i]) !== -i) bad++; }
+        for (let i = 0; i < 200; i++) if (m.get(keys[i]) !== (i % 2 ? i : -i)) bad++;
+        m.clear(); if (m.has(keys[199]) || m.has(keys[198])) bad++;
+        for (const k of keys) if (typeof k === 'object') { if (w.get(k) !== k.i) bad++; w.delete(k); if (w.has(k)) bad++; }
+        const z = new Map([[NaN, 1], [0, 2]]);
+        log.push(z.get(NaN), z.get(NaN), z.get(-0), z.get(-0), z.get(0));
+        const o = {}, name = i => i % 2 ? 'n' + i : i * 3;
+        for (let i = 0; i < 1000; i++) o[name(i)] = i;
+        const read = (o, k) => o[k];
+        for (let round = 0; round < 3; round++) for (let i = 0; i < 1000; i++) if (read(o, name(i)) !== i) bad++;
+        for (let i = 0; i < 1000; i += 5) { read(o, name(i)); delete o[name(i)]; if (read(o, name(i)) !== undefined || name(i) in o) bad++; }
+        for (let i = 0; i < 1000; i += 5) { o[name(i)] = -i; if (read(o, name(i)) !== -i) bad++; }
+        Object.defineProperty(o, 6, { get() { return 'got'; }, configurable: true });
+        log.push(read(o, 6), read(o, 6), read(o, -1), read(o, 70000)); Object.setPrototypeOf(o, { 70000: 'far', 1: 'one' });
+        log.push(read(o, 70000), read(o, 1));
+        log.push(bad); log.join()
+    )JS").toString(), std::string("1,1,2,2,2,got,got,,,far,one,0"));
+}
+
+TEST(functionsInsideAFunctionLeftToCompileAreSteppedOver)
+{
+    // The text of `all` is parsed again at its first call, and not that of the functions in it: what the code around a
+    // function takes from it is as if it had been read. Each `/*P*/` makes a function large enough to be left to compile.
+    std::string text = R"js(
+function all(a, b) {
+/*P*//*P*//*P*//*P*//*P*//*P*//*P*//*P*//*P*//*P*//*P*//*P*/
+  const out = [], t = (name, f) => { /*P*/ let r; try { r = f(); } catch (e) { r = e.name + ':' + e.message; } out.push(name + ' ' + r); };
+  let x = 1; const c = 5; var v = 'v';
+  t('write', function () { /*P*/ function inc(by) { /*P*/ x += by; return function () { /*P*/ return x++; }; } return inc(2)() + ',' + x; });
+  t('arrow', () => { /*P*/ const g = (q, w = 3, ...r) => { /*P*/ return [q, w, r.length, g.length, x].join(); }; return g(1) + g(1, 2, 3, 4); });
+  t('const', () => { /*P*/ const h = () => { /*P*/ c = 6; }; h(); return c; });
+  t('tdz', () => { /*P*/ const h = () => { /*P*/ return late; }; const r = []; try { h(); } catch (e) { r.push(e.name); } let late = 4; r.push(h()); return r.join(); });
+  t('this', function () { /*P*/ const h = () => { /*P*/ return typeof this; }; return h() + (() => { /*P*/ return this === undefined; })(); });
+  t('mapped', () => { /*P*/ function m(p, q) { /*P*/ const s = () => { /*P*/ p = 'n'; }; s(); (function () { /*P*/ q = 'o'; })(); return [].join.call(arguments); } return m(1, 2); });
+  t('own args', () => { /*P*/ function m() { /*P*/ const s = (z) => { /*P*/ return arguments.length + z; }; return s(10); } return m(1, 2); });
+  t('rest', () => { /*P*/ function m(p, ...q) { /*P*/ return function () { /*P*/ return p + q.join('-'); }; } return m(1, 2, 3)() + m.length; });
+  t('named', () => { /*P*/ const f = function fact(n) { /*P*/ return n < 2 ? 1 : n * fact(n - 1); }; return f(5) + f.name + typeof fact; });
+  t('generator', () => { /*P*/ function* g(n) { /*P*/ const h = function* () { /*P*/ yield n; yield* [x, v]; }; yield* h(); } return [...g(7)].join(); });
+  t('async', () => { /*P*/ const g = async (n) => { /*P*/ await n; }; async function h() { /*P*/ await 1; } return String(g(1)) + h() + g.length; });
+  t('class', () => { /*P*/ class K { #p = 2; m() { /*P*/ return () => { /*P*/ return this.#p + super.toString().length; }; } static s = () => { /*P*/ return this.name; }; } return new K().m()() + K.s(); });
+  t('object', () => { /*P*/ const o = { k: 3, m() { /*P*/ return function () { /*P*/ return o.k; }; }, get g() { /*P*/ return () => { /*P*/ return o.k + 1; }; }, f: function () { /*P*/ return this.k; } }; return [o.m()(), o.g(), o.f(), o.f.name].join(); });
+  t('with', () => { /*P*/ return new Function('o', 'with (o) { return (function () { /*P*/ return (() => { /*P*/ return k; })(); })(); }')({ k: 8 }); });
+  t('executor', () => { /*P*/ let got; new Promise((resolve, reject) => { /*P*/ got = [typeof resolve, typeof reject]; const l = () => { /*P*/ resolve(1); }; l(); }); return got.join(); });
+  t('defaults', () => { /*P*/ function m(p = function () { /*P*/ return x; }, { q = () => { /*P*/ return p() + 1; } } = {}) { /*P*/ return q(); } return m() + ',' + m.length; });
+  t('patterns', () => { /*P*/ let s, r; const w = () => { /*P*/ ({ s, z: [r = 4] = [] } = { s: 1 }); for (v of ['w']) ; }; w(); return [s, r, v].join(); });
+  t('text', () => { /*P*/ function  odd ( p , q ) { /*P*/ return /[/]}/.test('/}') + `${p}}`; } const k = odd.toString(); return k.length + k.slice(0, 22) + k.slice(-3) + odd(1); });
+  t('hoist', () => { /*P*/ const r = [typeof f1, typeof g1]; { function f1() { /*P*/ } } var g1 = () => { /*P*/ }; return r.concat(typeof f1).join(); });
+  t('lines', () => { /*P*/ const f = () => {
+      /*P*/ return new Error('e'); }, g = function () { /*P*/
+
+    return f(); }; return g().stack.split('\n').slice(0, 3).map(l => l.replace(/^.*?(:\d+:\d+).*$/, '$1')).join(); });
+  t('block', () => { /*P*/ const fs = []; for (let i = 0; i < 3; i++) fs.push(() => { /*P*/ return i * 10; }); return fs.map(f => f()).join(); });
+  return out.join('; ') + a + b;
+}
+all('A', 'B') + all(1, 2);
+)js";
+    const std::string mark = "/*P*/";
+    for (std::size_t at = 0; (at = text.find(mark, at)) != std::string::npos;)
+        text.replace(at, mark.size(), "/*" + std::string(200, '-') + "*/");
+    const std::string whole = run(text.c_str());  // a small program: every function compiled with it
+    CHECK(whole.find("write 3,4; ") != std::string::npos);
+    CHECK_EQ(run((text + "//" + std::string(70000, '-') + "\n").c_str()), whole);
+}
+
 TEST(parametersSurviveACapturedThis)
 {
     // The `this` box used by inner arrows must not take a parameter's slot.
@@ -2020,6 +2098,44 @@ TEST(nativeCodeDoesBigIntArithmetic)
         js::Context ctx(options);
         CHECK_EQ(ctx.eval(program, "<test>").toString(), std::string("392460006,800087529,false,false,bigint,343,25,1 44550 TypeError TypeError"));
     }
+}
+
+TEST(bigIntsOfManySizesAgreeWithTheirDigits)
+{
+    // The runtime's entries that compiled code calls for BigInts (src/vm/bigint_fast.cpp) and the arithmetic behind them:
+    // every operator on random values, checked by remainders of the hexadecimal digits by small primes, or digit by digit.
+    js::Context ctx;
+    CHECK_EQ(ctx.eval(R"js(
+let st=88172645;function r32(){st^=st<<13;st^=st>>>17;st^=st<<5;return st>>>0}
+function mag(most){let x=0n;for(let i=r32()%(most+1);i>0;i--){const k=r32()%8;x=(x<<64n)|(k<2?0n:k<4?0xffffffffffffffffn:k===4?1n:(BigInt(r32())<<32n)|BigInt(r32()))}return r32()%4?x:x>>BigInt(r32()%64)}
+// an integer's remainder by small primes, from its text: what is checked is not used to check it
+const primes=[33554393,33554383,16777213];
+function rests(x){const s=x.toString(16),neg=s[0]==="-";return primes.map(p=>{let h=0;for(let i=neg?1:0;i<s.length;i++)h=(h*16+parseInt(s[i],16))%p;return neg&&h?p-h:h})}
+const F={add:(a,b)=>a+b,sub:(a,b)=>a-b,mul:(a,b)=>a*b,sq:(a,b)=>a**2n,inc:(a,b)=>{let x=a;x++;return x},dec:(a,b)=>{let x=a;x--;return x},neg:(a,b)=>-a,div:(a,b)=>a/b,mod:(a,b)=>a%b,
+ and:(a,b)=>a&b,or:(a,b)=>a|b,xor:(a,b)=>a^b,shl:(a,b)=>a<<(b&255n),shr:(a,b)=>a>>(b&255n),
+ order:(a,b)=>(a<b?1:0)+(a<=b?2:0)+(a>b?4:0)+(a>=b?8:0)+(a===b?16:0)+(a==b?32:0),jumps:(a,b)=>{let r=0;if(a<b)r+=1;if(a<=b)r+=2;if(a>b)r+=4;if(a>=b)r+=8;if(a===b)r+=16;if(a==b)r+=32;return r},
+ zero:(a,b)=>{let r=0;if(a<0)r+=1;if(a<=0n)r+=2;if(a>0)r+=4;if(a>=0n)r+=8;if(a===0n)r+=16;if(!a)r+=32;return r}};
+const P={add:(x,y,p)=>(x+y)%p,sub:(x,y,p)=>(x+p-y)%p,mul:(x,y,p)=>x*y%p,sq:(x,y,p)=>x*x%p,inc:(x,y,p)=>(x+1)%p,dec:(x,y,p)=>(x+p-1)%p,neg:(x,y,p)=>(p-x)%p};
+const bad=[];function check(ok,name,a,b){if(!ok&&bad.length<5)bad.push(name+" "+a.toString(16)+" "+b.toString(16))}
+function bits(x,n){return x.toString(16).padStart(n,"0")}
+function one(a,b){
+ const ra=rests(a),rb=rests(b);
+ for(const k in P){const r=rests(F[k](a,b));check(primes.every((p,i)=>r[i]===P[k](ra[i],rb[i],p)),k,a,b)}
+ if(b){const q=F.div(a,b),r=F.mod(a,b),rq=rests(q),rr=rests(r),neg=r<0n;check(primes.every((p,i)=>(rq[i]*rb[i]+rr[i])%p===ra[i]),"div",a,b);
+  const m=(neg?-r:r).toString(16),d=(b<0n?-b:b).toString(16);check(m.length<d.length||m.length===d.length&&m<d,"rest",a,b);check(!r||neg===a<0n,"sign",a,b)}
+ const x=a<0n?-a:a,y=b<0n?-b:b,s=Math.max(x.toString(16).length,y.toString(16).length),xs=bits(x,s),ys=bits(y,s);
+ for(const [k,f] of [["and",(u,v)=>u&v],["or",(u,v)=>u|v],["xor",(u,v)=>u^v]]){let t="";for(let i=0;i<s;i++)t+=f(parseInt(xs[i],16),parseInt(ys[i],16)).toString(16);check(bits(F[k](x,y),s)===t,k,x,y)}
+ const by=Number(BigInt.asUintN(8,y)),two=x.toString(2);check(F.shl(x,y).toString(2)===(x?two+"0".repeat(by):"0"),"shl",x,y);check(F.shr(x,y).toString(2)===(two.slice(0,-by||two.length)||"0"),"shr",x,y);
+ const c=(a<0n)!==(b<0n)?(a<0n?-1:1):xs===ys?0:(xs<ys)===(a<0n)?1:-1,w=c<0?3:c>0?12:58;check(F.order(a,b)===w&&F.jumps(a,b)===w,"order",a,b);
+ check(F.zero(a,b)===(!a?58:a<0n?3:12),"zero",a,b)}
+const mods=[(1n<<255n)-19n,(1n<<256n)-(1n<<32n)-977n,(1n<<128n)-1n,(1n<<130n)-5n,1n<<192n,(1n<<191n)+1n,10n,1n<<40n,(1n<<64n)-59n];for(let i=0;i<20;i++)mods.push(mag(20)+1n);
+for(let i=0;i<9000;i++){
+ let a=mag(i%40?6:70),b=mag(i%40?6:70);const k=i%8;
+ if(k===0)b=a;if(k===1)b=a+BigInt(r32()%3)-1n;if(k===2)b=a/(BigInt(r32()%50)+1n)+1n;
+ if(k>4){b=mods[r32()%(i<3000?6:mods.length)];const n=b.toString(16).length*4;a=k===5?b*(mag(20)%b)+BigInt(r32()%3)-1n:k===6?b*b-BigInt(r32()%5):BigInt.asUintN(2*n,mag(40))}
+ one(r32()%3?a:-a,r32()%4?b:-b)}
+bad.join("; ")||"ok"
+)js", "<test>").toString(), std::string("ok"));
 }
 
 TEST(aCoroutinesLoopsRunInNativeCodeInItsOwnFrame)
@@ -5764,6 +5880,46 @@ return out.join('; ') + '; ' + A.name;
                          "TypeError: Cannot call a class constructor K without |new|; Cannot call a class constructor K without |new|; A"));
 }
 
+TEST(aGlobalMatchOfOneCharacterGivesWhatTheGeneralWayGives)
+{
+    js::Context ctx;
+    CHECK_EQ(ctx.eval(R"js(
+var out = [];
+// The same pattern as a class takes the general way.
+function same(text, one, general) {
+  one.lastIndex = 3; general.lastIndex = 3;
+  var a = text.match(one), left = [RegExp.lastMatch, RegExp.leftContext.length, RegExp.rightContext.length].join();
+  var b = text.match(general), want = [RegExp.lastMatch, RegExp.leftContext.length, RegExp.rightContext.length].join();
+  if (one.lastIndex !== 0 || general.lastIndex !== 0) return 'lastIndex';
+  if (a === null || b === null) return a === b ? 'null' : 'differ';
+  if (left !== want) return left + ' for ' + want;
+  if (a.length !== b.length || !Array.isArray(a) || 'index' in a) return 'length';
+  for (var i = 0; i < b.length; i++) if (a[i] !== b[i]) return 'element ' + i;
+  a.push('x'); a[0] = 1.5;
+  return a.length - 1;
+}
+var latin = '', wide = '', rope = '';
+for (var i = 0; i < 3000; i++) { latin += i % 7 ? 'ab\xe9' : 'a\n'; wide += i % 5 ? '\u0142b' : '\n\ud83d\ude00'; }
+for (var size of [0, 1, 7, 8, 9, 15, 16, 17, 100, 4095, 4096, 4097, 8000]) {
+  out.push(size + ':' + same(latin.slice(0, size), /\n/g, /[\n]/g) + ' ' + same(wide.slice(1, size), /\n/g, /[\n]/g) + ' ' + same(latin.slice(3, size), /a/g, /[a]/g));
+}
+out.push(same(latin, /z/g, /[z]/g), same('', /a/g, /[a]/g), same('Aa.a', /\./g, /[.]/g));
+out.push(same('AaAa', /a/gi, /[a]/gi), same('AaAa', /a/gu, /[a]/gu), same('AaAa', /a/gv, /[a]/gv), same('aaba', /a/gy, /[a]/gy), same('a\u0142\u0142', /\u0142/g, /[\u0142]/g));
+out.push(same('\ud83d\ude00', /\ud83d/g, /[\ud83d]/g), String('\ud83d\ude00'.match(/\ud83d/gu)));
+for (var n of [1, 2, 3, 4, 5, 1023, 1024, 1025, 40000]) out.push(same('q'.repeat(n) + '-'.repeat(5000), /q/g, /[q]/g));
+function joined(k) { rope = 'x'; for (var i = 0; i < k; i++) rope = (i & 1 ? 'n' : 'm\n') + rope + 'n'; return rope; }
+out.push(joined(400).match(/n/g).length, joined(400).match(/\n/g).length, same(joined(400), /n/g, /[n]/g));
+var bytes = JSON.stringify([latin]);  // (the engine keeps it as bytes)
+out.push(same(bytes, /n/g, /[n]/g), same(bytes, /\xe9/g, /[\xe9]/g));
+var frozen = /a/g; Object.defineProperty(frozen, 'lastIndex', { writable: false });
+try { 'aaa'.match(frozen); out.push('none'); } catch (e) { out.push(e.name); }
+var kept = []; for (var i = 0; i < 300; i++) kept.push('a,b,,c'.repeat(i).match(/,/g));
+out.push(kept[0], kept[299].length, kept.reduce(function (n, a) { return n + (a ? a.join('').length : 0); }, 0));
+out.join('|');
+)js").toString(),
+             std::string("0:null null null|1:null null null|7:1 null 1|8:1 null 1|9:1 null 2|15:1 1 4|16:1 1 4|17:1 1 4|100:5 9 33|4095:205 372 1432|4096:205 372 1432|4097:205 372 1432|8000:400 599 2798|null|null|1|4|2|2|2|2|1|null|1|2|3|4|5|1023|1024|1025|40000|600|200|600|429|2571|TypeError||897|134550"));
+}
+
 TEST(aRegExpLiteralIsCompiledWhenItIsFirstUsed)
 {
     js::Context ctx;
@@ -6726,4 +6882,330 @@ TEST(aProgramOfMegabytesCompilesAndASyntaxErrorInOneIsReported)
     }
     CHECK(threw);
     CHECK_EQ(run("[1, 2, 3].map(x => x * 2).join();"), std::string("2,4,6"));
+}
+
+TEST(storesOnManyShapesGoTheMegamorphicWay)
+{
+    // One store site and objects of more shapes than its cache holds: adds and writes, then what the prototypes and the
+    // objects say otherwise (a setter, a read-only property, an object that takes no more).
+    CHECK_EQ(run(R"js(
+"use strict";
+class Base{constructor(v){this.one=v;this.two=v+1;this.three={v};this.four=null;this.five=v+4;}}
+const kinds=[];
+for(let k=0;k<12;k++)kinds.push(class extends Base{constructor(v){super(v);this["own"+k]=k;}});
+function set(o,v){o.one=v;}
+function add(o,v){o.extra=v;}
+let bad=0;const kept=[];
+for(let round=0;round<400;round++)for(let k=0;k<12;k++){
+  const o=new kinds[k](round);
+  if(round%50===0)kept.push(o);
+  set(o,{round});
+  if(o.one.round!==round||o.two!==round+1||o.three.v!==round||o.four!==null||o.five!==round+4||o["own"+k]!==k)bad++;
+  set(o,round);add(o,[round]);
+  if(o.one!==round||o.extra[0]!==round||Object.keys(o).join()!=="one,two,three,four,five,own"+k+",extra")bad++;
+}
+for(const o of kept)set(o,"kept");
+for(const o of kept)if(o.one!=="kept"||o.three.v!==o.two-1)bad++;
+let said=[];
+const fresh=()=>new kinds[3](7);
+const frozen=Object.freeze(fresh());
+try{set(frozen,1);said.push("no")}catch(e){said.push(e.name+frozen.one)}
+try{add(frozen,1);said.push("no")}catch(e){said.push(e.name+("extra" in frozen))}
+const sealed=Object.preventExtensions(fresh());
+set(sealed,5);said.push(sealed.one);
+try{add(sealed,1);said.push("no")}catch(e){said.push(e.name)}
+const before=fresh();let got=0;
+Object.defineProperty(kinds[3].prototype,"extra",{set(v){got+=v},configurable:true});
+add(before,2);add(fresh(),3);said.push(got,Object.hasOwn(before,"extra"));
+Object.defineProperty(Base.prototype,"extra",{value:0,writable:false,configurable:true});
+try{add(new kinds[5](1),1);said.push("no")}catch(e){said.push(e.name)}
+delete Base.prototype.extra;delete kinds[3].prototype.extra;
+const last=new kinds[5](1);add(last,9);add(before,8);said.push(last.extra,before.extra);
+const ro=fresh();Object.defineProperty(ro,"one",{writable:false});
+try{set(ro,1);said.push("no")}catch(e){said.push(e.name+ro.one)}
+const acc=fresh();let seen=0;Object.defineProperty(acc,"one",{set(v){seen=v}});set(acc,4);said.push(seen);
+bad+":"+said.join();
+)js"),
+             std::string("0:TypeError7,TypeErrorfalse,5,TypeError,5,false,TypeError,9,8,TypeError7,4"));
+}
+
+TEST(eachFunctionLeavesWhenWhatItRestsOnChanges)
+{
+    // Optimized code takes globals, variables and methods that stay as they are for constants, and leaves once the one it
+    // rests on changes (`VM::epochMoved`), not when another does. Then a function whose callees are its closure's own, and
+    // `parseInt` of what is no string.
+    CHECK_EQ(run(R"js(
+// Each function rests on something of its own that stays as it is, until it does not.
+const said=[];
+var plain=3;let lexical=4;class Kept{constructor(v){this.v=v}twice(){return this.v*2}get half(){return this.v/2}}
+class Other{constructor(v){this.v=v}twice(){return this.v*3}}
+let {read,write}=(()=>{let box=5;return {read:i=>i+box,write:v=>{box=v}}})();
+const typed=new Float64Array(8);function Old(v){this.v=v}
+const fs={
+ plain:i=>i+plain, lexical:i=>i+lexical, box:i=>read(i),
+ method:(()=>{const k=new Kept(7);return i=>i+k.twice()})(), getter:(()=>{const k=new Kept(8);return i=>i+k.half})(),
+ other:(()=>{const k=new Other(7);return i=>i+k.twice()})(),
+ iterate:(()=>{const a=[1,2,3];return i=>{let s=i;for(const x of a)s+=x;return s}})(),
+ length:i=>i+typed.length, instance:(()=>{const o=new Old(1);return i=>i+(o instanceof Old?1:0)})(),
+ absent:i=>{const o={a:i};return o.missing===undefined?i:-1},
+ test:(()=>{const re=new RegExp("b+");return i=>i+(re.test("abc")?1:0)})(),
+};
+const names=Object.keys(fs);
+function all(){let out="";for(let q=0;q<names.length;q++){const n=names[q],f=fs[n];let s=0;for(let i=0;i<3000;i++)s+=f(i);out+=n+(s-4498500)/3000+" "}return out}
+let last=all();said.push(last);
+function step(what,change){change();for(let k=0;k<3;k++){const now=all();if(k===0){const a=last.split(" "),b=now.split(" ");said.push(what+":"+b.filter((x,i)=>x!==a[i]).join())}else if(now!==last)said.push("unsteady "+what);last=now}}
+step("plain",()=>{plain=13});
+step("lexical",()=>{lexical=14});
+step("box",()=>{write(15)});
+step("method",()=>{Kept.prototype.twice=function(){return 100}});
+step("other",()=>{Other.prototype.twice=function(){return 200}});
+step("getter",()=>{Object.defineProperty(Kept.prototype,"half",{get(){return 300},configurable:true})});
+step("absent",()=>{Object.prototype.missing=1});
+step("absent back",()=>{delete Object.prototype.missing});
+step("instance",()=>{Object.defineProperty(Old,Symbol.hasInstance,{value:()=>false})});
+const next=Object.getPrototypeOf([][Symbol.iterator]()).next;
+step("iterate",()=>{const p=Object.getPrototypeOf([][Symbol.iterator]());p.next=function(){const r=next.call(this);if(!r.done)r.value*=10;return r}});
+step("iterate back",()=>{Object.getPrototypeOf([][Symbol.iterator]()).next=next});
+step("length",()=>{Object.defineProperty(Object.getPrototypeOf(Float64Array.prototype),"length",{get(){return 1000}})});
+step("test",()=>{RegExp.prototype.exec=()=>null});
+step("plain again",()=>{plain=23});step("method again",()=>{Kept.prototype.twice=()=>1});
+said.push(delete globalThis.nothing);
+// A function whose callees are those of its closure.
+function field(k){return{add:(a,b)=>a+b+k,mul:(a,b)=>a*b+k,neg:a=>k-a,sq:a=>a*a-k}}
+function point(F){return class{constructor(x,y){this.x=x;this.y=y}step(o){const a=F.mul(this.x,o.y),b=F.add(this.y,o.x),c=F.neg(F.sq(a%100)),d=F.add(F.mul(b%10,c%7),F.sq(b%5));return (a+b+c+d)%1000}}}
+const A=point(field(1)),B=point(field(2)),C=point(field(3));let sum=0;
+for(let i=0;i<9000;i++)sum+=new A(i%50,3).step(new A(2,i%9));
+for(let i=0;i<9000;i++)sum+=new B(i%50,3).step(new B(2,i%9))+new C(i%40,5).step(new C(1,i%7))-new A(i%50,3).step(new A(2,i%9));
+said.push(sum);
+// `parseInt` of what is no string.
+let p=0;function whole(v,r){return r===undefined?parseInt(v):parseInt(v,r)}
+const vs=[7,-3.9,"12px",1e21,"0x1f",null,undefined,0.0000005,-0,{toString(){return "42"}}];let bad=0;
+for(let i=0;i<9000;i++){const x=whole(vs[i%10]);if(x!==x)bad++;else p+=x}
+said.push(p,bad,whole("zz",36),whole(255,16));
+said.join("; ");
+)js"),
+             std::string("plain3 lexical4 box5 method14 getter4 other21 iterate6 length8 instance1 absent0 test1 ; plain:plain13; lexical:lexical14; box:box15; method:method100; other:other200; getter:getter300; absent:absent-1500.5; absent back:absent0; instance:instance0; iterate:iterate60; iterate back:iterate6; length:length1000; test:test0; plain again:plain23; method again:method1; true; -6284170; 85500; 1800; 1295; 597"));
+}
+
+TEST(whatOptimizedCodeRestsOnChangesWhileItRuns)
+{
+    // A global (written, made an accessor, deleted), a method, a getter, a variable and others change in the middle of a loop
+    // that is optimized with them, by a call, a getter, a `valueOf`, a trap or a callback. The interpreter tells what is right.
+    const char* const program = R"js(
+// Each `use` is optimized with something constant in it; `hook` changes that thing in the middle of the loop.
+const said=[];let when=-1,change=null;
+function hook(i){if(i===when){when=-1;change()}return 0}
+const viaGetter={get x(){return hook(cur)}},viaValue={valueOf(){return hook(cur)}};let cur=0;
+const viaProxy=new Proxy({},{get(){return hook(cur)}});
+const ways={call:i=>hook(i),getter:i=>{cur=i;return viaGetter.x},value:i=>{cur=i;return +viaValue},proxy:i=>{cur=i;return viaProxy.y},
+ sort:i=>{let r=0;[2,1].sort((a,b)=>{r=hook(i);return a-b});return r},replace:i=>{let r=0;"a".replace(/a/,()=>{r=hook(i);return ""});return r},
+ json:i=>{let r=0;JSON.stringify({toJSON(){r=hook(i);return 1}});return r}};
+function make(name){
+  const way=ways[name];
+  globalThis.gv=3;
+  class P{constructor(v){this.v=v}m(){return this.v}get g(){return this.v}}
+  class Q extends P{}
+  let box=5;const setBox=v=>{box=v},readBox=()=>box;const q=new Q(7);
+  const arr=[1,2,3];const typed=new Float64Array(4);
+  return {
+    global:[n=>{let s=0;for(let i=0;i<n;i++){s+=gv;way(i);s+=gv}return s},()=>{gv=11},()=>{gv=3}],
+    accessor:[n=>{let s=0;for(let i=0;i<n;i++){s+=gv;way(i);s+=gv}return s},()=>{let k=0;Object.defineProperty(globalThis,"gv",{get(){return ++k%5},set(){},configurable:true})},()=>{delete globalThis.gv;globalThis.gv=3}],
+    gone:[n=>{let s=0;for(let i=0;i<n;i++){s+=gv;way(i);s+=typeof gv==="undefined"?100:gv;if(typeof gv==="undefined")globalThis.gv=4}return s},()=>{delete globalThis.gv},()=>{globalThis.gv=3}],
+    method:[n=>{let s=0;for(let i=0;i<n;i++){s+=q.m();way(i);s+=q.m()}return s},()=>{P.prototype.m=()=>1000},()=>{P.prototype.m=function(){return this.v}}],
+    shadow:[n=>{let s=0;for(let i=0;i<n;i++){s+=q.m();way(i);s+=q.m()}return s},()=>{Q.prototype.m=()=>2000},()=>{delete Q.prototype.m}],
+    proto:[n=>{let s=0;for(let i=0;i<n;i++){s+=q.m();way(i);s+=q.m()}return s},()=>{Object.setPrototypeOf(Q.prototype,{m(){return 3000}})},()=>{Object.setPrototypeOf(Q.prototype,P.prototype)}],
+    getter:[n=>{let s=0;for(let i=0;i<n;i++){s+=q.g;way(i);s+=q.g}return s},()=>{Object.defineProperty(P.prototype,"g",{get(){return 77},configurable:true})},()=>{Object.defineProperty(P.prototype,"g",{get(){return this.v},configurable:true})}],
+    box:[n=>{let s=0;for(let i=0;i<n;i++){s+=box;way(i);s+=box}return s},()=>{setBox(50)},()=>{setBox(5)}],
+    boxCall:[n=>{let s=0;for(let i=0;i<n;i++){s+=readBox();way(i);s+=readBox()}return s},()=>{setBox(51)},()=>{setBox(5)}],
+    iterate:[n=>{let s=0;for(let i=0;i<n;i++){for(const x of arr)s+=x;way(i);for(const x of arr)s+=x}return s},()=>{Array.prototype[Symbol.iterator]=function*(){yield 9}},()=>{Object.defineProperty(Array.prototype,Symbol.iterator,{value:Array.prototype.values,writable:true,configurable:true})}],
+    length:[n=>{let s=0;for(let i=0;i<n;i++){s+=typed.length;way(i);s+=typed.length}return s},()=>{Object.defineProperty(Float64Array.prototype,"length",{get(){return 123},configurable:true})},()=>{delete Float64Array.prototype.length}],
+    // several optimized frames of the same code on the stack when it changes
+    deep:[n=>{const down=(d,i)=>{const a=gv+q.m()+box;const r=d?down(d-1,i):way(i);return a+r+gv+q.m()+box};let s=0;for(let i=0;i<n/8;i++)s+=down(6,i);return s},()=>{gv=9;P.prototype.m=()=>10;setBox(11)},()=>{gv=3;P.prototype.m=function(){return this.v};setBox(5)}],
+  };
+}
+for(const name of Object.keys(ways)){
+  const all=make(name);
+  for(const k of Object.keys(all)){
+    const [use,brk,fix]=all[k],n=k==="iterate"||name==="replace"||name==="json"||name==="sort"?1500:4000,out=[];
+    for(let r=0;r<4;r++)use(n);
+    for(let r=0;r<3;r++){change=brk;when=k==="deep"?n>>4:(n>>1)+r;out.push(use(n));out.push(use(n));fix();out.push(use(n))}
+    said.push(name+"/"+k+":"+out.join());
+  }
+}
+said.join("\n");
+)js";
+    std::string got[2];
+    for (int k = 0; k < 2; ++k) {
+        js::Context::Options options;
+        if (k == 0)
+            options.jit.mode = script::JitOptions::Mode::Off;
+        js::Context ctx(options);
+        got[k] = ctx.eval(program, "<test>").toString();
+    }
+    CHECK(got[0].size() > 4000);
+    CHECK_EQ(got[1], got[0]);
+}
+
+TEST(aProxyTrapRunInPlaceMakesACall)
+{
+    // The frame of a call that the trap makes lies over the registers past the trap's own.
+    CHECK_EQ(run(R"js(
+// A trap that makes a call which is not run in place, in optimized code.
+function far(i){try{return i<0?far(i+1):i&3}finally{}}
+const p=new Proxy({z:1},{get(t,k){return far(-2)+far(cur)}});let cur=0;
+const use=n=>{let s=0,q=p;for(let i=0;i<n;i++){cur=i;s+=p.y;q=p;q=q.y;s+=q}return s};
+let out=0;for(let r=0;r<30;r++)out+=use(4000);
+const f=new Proxy(Object.freeze({y:1}),{get(){return far(1)+k}});let k=0;
+const chk=n=>{let s=0;for(let i=0;i<n;i++)s+=f.y;return s};
+let e="";for(let r=0;r<20;r++)out+=chk(3000);k=1;try{chk(5)}catch(x){e=x.name}
+out+e;
+)js"),
+             std::string("420000TypeError"));
+}
+
+TEST(topLevelNamesHideTheGlobalsOfCompiledGenerators)
+{
+    // A `const` of the program that hides a function of the global object, read and written in a loop of a generator.
+    CHECK_EQ(run(R"js(
+const parseInt=i=>i+5;let print=10,s=0;
+function* g(n){for(let i=0;i<n;i++){s+=parseInt(i);print=i;if(i%1000===999)yield print}}
+let t=0;for(let r=0;r<30;r++)for(const v of g(3000))t+=v;
+[s,t,print,globalThis.parseInt("12")].join();
+)js"),
+             std::string("135405000,179910,2999,12"));
+}
+
+TEST(evalReadsALiteralThatIsJson)
+{
+    // The text of an array or an object, in parentheses or not, is read as JSON; what only starts like one is a program.
+    js::Context::Options options;
+    options.runtimeCode = true;  // (`eval`)
+    js::Context ctx(options);
+    CHECK_EQ(ctx.eval(R"js(
+const r=[];for(const s of ['([1])','(','()','([1]','([1]));','([1]);;',' ( [1 , 2 ] ) ; ','({"a":1}) ','{"a":1}','[1];','[1]\n;\n','({"__proto__":null})','([1])[0]','([1],[2])','[1][0]','({"a":1}).a','([1]+[2])','(([1]))',';','[','([)])','({"a":1,"a":2})','[1,]',"([1])//x",'[1]\u2028'])
+{let v;try{v=eval(s);v=JSON.stringify(v)+(v&&typeof v==="object"?Object.getPrototypeOf(v)===null:"")}catch(e){v=e.name}r.push(v)}
+r.join(" ")
+)js", "<test>").toString(),
+             std::string("[1]false SyntaxError SyntaxError SyntaxError SyntaxError [1]false [1,2]false {\"a\":1}false SyntaxError [1]false [1]false {}true 1 [2]false 1 1 \"12\" [1]false undefined SyntaxError SyntaxError {\"a\":2}false [1]false [1]false [1]false"));
+}
+
+TEST(aLargeScriptThatComesAgainIsTheSameProgram)
+{
+    // The functions of a large script that the scripts before it had are stepped over (`FunctionTexts`): each evaluation gives
+    // what the first one gave, lines and columns too, and a known text is refused where a function cannot stand.
+    js::Context::Options options;
+    options.runtimeCode = true;  // (`eval`)
+    js::Context ctx(options);
+    CHECK_EQ(ctx.eval(R"js(
+const pad = "/* " + "wide ".repeat(30) + "*/";
+function program(salt) {
+  let s = "var salt" + salt + " = " + salt + "; var out = [];\n";
+  s += "function declared(a, b, c) { " + pad + "\n\n return a + (b || 0) + salt" + salt + " - " + salt + " }\n";
+  s += "function same(a, b = 2, ...rest) { " + pad + "\n return [a, b, rest.length, same.length, typeof outer].join() }\n";
+  s += "var expr = function named(n) { " + pad + " return n ? n * named(n - 1) : 1 }; out.push(expr(5), expr.name, expr.length);\n";
+  s += "var anon = function (x) {\r\n" + pad + "\r\n return new Error(x).stack.split('\\n')[1] };\n out.push(anon('e').replace(/^.*?:(\\d+:\\d+).*$/, '$1'));\n";
+  s += "function mapped(p, q) { var f = function () { " + pad + " p = 'stored' }; f(); return arguments[0] + q } out.push(mapped(1, 2));\n";
+  s += "function kept(p, q) { var f = function () { " + pad + " return p }; arguments[0] = 9; return f() + q } out.push(kept(1, 2));\n";
+  s += "function* gen(n) { " + pad + " for (let i = 0; i < n; i++) yield i } out.push([...gen(4)].join());\n";
+  s += "async function later(n) { " + pad + " await n; return n } out.push(later(1) instanceof Promise, later.name);\n";
+  s += "function counter() { var n = 0; return function () { " + pad + " return ++n } } var c1 = counter(), c2 = counter(); c1(); out.push(c1(), c2());\n";
+  s += "function strict() { 'use strict'; return (function () { " + pad + " return this === undefined }) } out.push(strict()());\n";
+  s += "function sloppy() { return (function () { " + pad + " return this === undefined }) } out.push(sloppy()());\n";
+  s += "class K { m() { return (function () { " + pad + " return this === undefined })() } } out.push(new K().m());\n";
+  s += "out.push((function () { " + pad + " return this === undefined })());\n";
+  s += "var o = { f: function () { " + pad + " return this === o } }; out.push(o.f(), o.f.name);\n";
+  s += "{ function inner() { " + pad + " return 'block' } } out.push(inner());\n";
+  s += "var d = function () { " + pad + " return 1 } / 2; out.push(d !== d);\n";
+  s += "var e = function () { " + pad + " return 7 }\n(3); out.push(e);\n";
+  s += "function text() { " + pad + " return 8 } out.push(text.toString().length, String(text).slice(-12));\n";
+  s += "with ({ hidden: 5 }) { var w = function () { " + pad + " return hidden } } out.push(w());\n";
+  s += "function shadow(q) { var r = [q].map(function (q) { " + pad + " q = q + 1; return q }); return arguments[0] + r[0] } out.push(shadow(3));\n";
+  for (let i = 0; i < 330; i++) s += "function f" + i + "(a) { " + pad + " return a + " + i + " }\n";
+  s += "out.push(declared(1), declared(1, 2), same(1), f7(1), f329(1), new Error().stack.split('\\n')[1].replace(/^.*?:(\\d+:\\d+).*$/, '$1'));\n";
+  return s + "out.join('|')";
+}
+const seen = [];
+for (let salt = 1; salt <= 6; salt++) seen.push((0, eval)(program(salt)));
+let bad = 0;
+for (const s of seen) if (s !== seen[0]) bad++;
+// A text that is known where a function of it cannot stand, or stands for something else.
+const known = "(function () { " + pad + " return this === undefined })";
+let errors = [];
+for (const s of [known.slice(1, -1), "class A { static { " + known.slice(1, -1) + " } }", "for (;;) label: " + known.slice(1, -1), known + known.slice(1, -2)])
+  try { (0, eval)(program(9) + ";" + s); errors.push("none") } catch (e) { errors.push(e.name) }
+[seen[0], bad, errors.join()].join("\n");
+)js", "<test>").toString(),
+             std::string("120|named|1|10:13|stored2|11|0,1,2,3|true|later|2|1|true|false|true|false|true|f|block|true|7|184|/ return 8 }|5|7|1|3|1,2,0,1,undefined|8|330|359:68\n0\nSyntaxError,SyntaxError,SyntaxError,SyntaxError"));
+}
+
+TEST(restParametersThatAreOnlyPassedOn)
+{
+    // Such a parameter has no array (`CodeBlock::kRestRegs`): each function against one that reads the parameter another way
+    // too, with more and fewer arguments than there are registers for, and an array iterator of the program's own.
+    js::Context::Options options;
+    options.runtimeCode = true;  // (`eval`)
+    js::Context ctx(options);
+    CHECK_EQ(ctx.eval(R"js(
+function n(){ return arguments.length+':'+Array.prototype.join.call(arguments,',') }
+class T { constructor(...a){ this.a=a } }
+class D extends T { constructor(x,...r){ super(...r); this.x=x } }
+class S extends T { constructor(...r){ super(1,2,...r) } }
+const o={x:42,g:n,m(...r){return this.x+n(7,...r)},u(i,g,...r){return g.call(this,this.x+i,...r)}};
+const text=[
+ '(...r)=>n(...r)','(...r)=>n(1,...r)','(...r)=>o.g(...r)','(...r)=>o?.g(1,2,...r)','(...r)=>new T(...r).a','(...r)=>new T(0,0,...r).a',
+ '(...r)=>new D(...r).x+"/"+new D(...r).a','(...r)=>new S(...r).a','(...r)=>o.m(...r)','(...r)=>o.u(3,function(...z){return this.x+n(...z)},...r)',
+ '(a=5,...r)=>n(a,...r)','({length:a}=[9],...r)=>n(a,...r)','(a,...r)=>{let s="";for(let i=0;i<3;i++)s+=n(i,...r);return s}','(...r)=>n(...r)+n(1,...r)+n(...r)',
+ '(...r)=>n.bind(null,9)(...r)','(...r)=>Math.max(...r)','(...r)=>String.fromCharCode(65,...r).length','function f(k,...r){return k>0&&k<9?f(k-1,...r):n(...r)}',
+ '(...r)=>{try{(void 0)(...r)}catch(e){return e instanceof TypeError}}','(...r)=>{try{return n(1,...r)}finally{n(...r)}}',
+ '(...r)=>{r;return n(...r)}','(...r)=>(()=>n(...r))()','(...r)=>{r=[1];return n(...r)}','(...r)=>{let s=n(...r);{let r=[8,9];s+=n(...r)}return s}',
+ '(...r)=>n(...r,1)','(...r)=>n(...r,...r)','(...r)=>{var r;return n(...r)}','(...r)=>{function r(){}return typeof r+n(1)}','(...r)=>n({r}.r.length,...r)',
+ '(a,b,...r)=>n(b,a,...r)','(...r)=>{let v=0;for(const a of [1,2])v+=n(a,...r).length;return v}'];
+const sets=[[],[1],[1,2],[1,2,3],[1,2,3,4],[1,2,3,4,5],[1,2,3,4,5,6,7,8,9]];
+const bad=[];
+for(const s of text)for(const k of [0,1]){
+  // the same function, and one that also reads the parameter another way
+  const f=eval('('+s+')'), g=eval('('+(s.includes('=>{')?s.replace('=>{','=>{typeof '+(s.includes('function r')?'0':'r')+';'):s.replace('=>','=>(typeof r,')+(s.includes('=>')?')':''))+')');
+  for(const a of k?sets:sets.slice().reverse()){let v;for(let i=0;i<150;i++)v=f(...a);if(String(v)!==String(g(...a)))bad.push(s+' '+a+': '+v+' for '+g(...a))}
+}
+const one=(...r)=>n(...r),two=(a,...r)=>n(a,...r);
+let h=0;for(let i=0;i<5000;i++)h+=one(i,1).length+two(i,1,2,3,4,5,6,7).length+two().length;
+const orig=Array.prototype[Symbol.iterator];let seen=[];
+function twice(...r){return n(...r)+' '+n(0,...r)}
+Array.prototype[Symbol.iterator]=function*(){if(!seen.includes(this))seen.push(this);for(let i=0;i<this.length;i++)yield this[i]+1};
+const p=twice(1,2)+' '+twice(1,2,3,4,5,6)+' '+seen.length;
+Array.prototype[Symbol.iterator]=function(){this.push('z');return orig.call(this)};
+function mended(...r){const a=n(...r);Array.prototype[Symbol.iterator]=orig;return a+' '+n(...r)}
+const q=mended(1,2);
+[bad.join('; '),h,p,q,one.length,two.length,twice.length,(function(a,b,...c){n(...c)}).length].join('|');
+)js", "<test>").toString(),
+             std::string("|147780|2:2,3 3:0,2,3 6:2,3,4,5,6,7 7:0,2,3,4,5,6,7 2|3:1,2,z 3:1,2,z|0|1|0|2"));
+}
+
+TEST(directEvalStoresToMappedParameters)
+{
+    // The parameters of a sloppy function that its arguments object maps, stored to and read by eval code, also by eval code in
+    // a template.
+    js::Context::Options options;
+    options.runtimeCode = true;  // (`eval`)
+    js::Context ctx(options);
+    CHECK_EQ(ctx.eval(R"js(
+const out=[];const t=(n,f)=>{let v;try{v=f()}catch(e){v=e.message}out.push(n+" "+v)};
+t("arrow template",()=>{function g(a){const h=()=>`${eval("a=7")}`;h();return a}return g(1)});
+t("arrow plain",()=>{function g(a){const h=()=>eval("a=7");h();return a}return g(1)});
+t("own template",()=>{function g(a){`${eval("a=7")}`;return a}return g(1)});
+t("own plain",()=>{function g(a){eval("a=7");return a}return g(1)});
+t("let",()=>{function g(){let a=1;`${eval("a=7")}`;return a}return g()});
+t("fn",()=>{function g(a){const h=function(){eval("a=7")};h();return a}return g(1)});
+t("used template",()=>{function g(a){const q=`${eval("a=7")}`;return a+q}return g(1)});
+t("var",()=>{function g(){`${eval("var zz=7")}`;return zz}return g()});
+t("leak",()=>typeof zz);
+t("two maps",()=>{function g(a){return (function(b){eval("a=a+10;b=b+20;a+=b");return [a,b,arguments[0]]})(2).concat(a,arguments[0])}return g(1).join()});
+t("nested eval",()=>{function g(a){eval("eval('a=5');a+=1");return [a,arguments[0]].join()}return g(1)});
+t("closure in eval",()=>{function g(a){var f=eval("(function(){return ++a})");f();arguments[0]+=5;return [a,f(),a].join()}return g(1)});
+t("strict",()=>{function g(a){"use strict";eval("a=5");return [a,arguments[0]].join()}return g(1)});
+t("var again",()=>{function g(a){eval("var a=5");return [a,arguments[0]].join()}return g(1)});
+t("missing",()=>{function g(a,b){eval("b=5");return [a,b,arguments.length,arguments[1]].join()}return g(1)});
+out.join("; ")
+)js", "<test>").toString(),
+             std::string("arrow template 7; arrow plain 7; own template 7; own plain 7; let 7; fn 7; used template 77; var 7; leak undefined; two maps 33,22,22,33,33; nested eval 6,6; closure in eval 7,8,8; strict 5,1; var again 5,5; missing 1,5,1,"));
 }

@@ -77,8 +77,11 @@ struct GCObject
     std::uint8_t pinned : 1;
     /// Made since the last collection: what a minor collection looks at.
     std::uint8_t young : 1;
-    /// In the zero-count table of a deferred vm core (`vm::VM::deferred`), whose frames hold it without a count.
-    std::uint8_t inZct : 1;
+    /// In the traced heap (`ContextImpl::traced`): its count says how many holders there are that the collector does not see,
+    /// and nothing happens when it reaches zero.
+    std::uint8_t traced : 1;
+    /// In `ContextImpl::held`, or, of a cell that is not traced, in the vm core's list of such cells (`VM::holdForeign`).
+    std::uint8_t listed : 1;
     /// Last, so that the first thing a derived class keeps here comes right after it: native code reads both at once.
     /// Each derived cell sets it in its constructor.
     CellKind kind;
@@ -92,7 +95,7 @@ struct GCObject
         }
     }
 
-    GCObject() : gcColor(0), pinned(0), young(1), inZct(0) {}
+    GCObject() : gcColor(0), pinned(0), young(1), traced(0), listed(0) {}
     GCObject(const GCObject&) = delete;
     GCObject& operator=(const GCObject&) = delete;
     virtual ~GCObject();
@@ -103,6 +106,9 @@ struct GCObject
     /// reference counting can finish the job.
     virtual void clearReferences() {}
     virtual std::size_t heapSize() const { return sizeof(GCObject); }
+    /// Whether a context with a vm core takes cells of this kind from its traced heap.
+    static constexpr bool kTraced = false;
+    static constexpr bool kLeaf = false;  ///< and whether such a cell refers to nothing
 
     /// Tell the heap that this cell's variable-length storage grew. Cells are
     /// charged at allocation, so a container that keeps growing afterwards has
@@ -173,6 +179,8 @@ struct StringCell : GCObject
     std::uint32_t length;
     std::size_t hash_ = 0;  ///< 0 until someone asks
 
+    static constexpr bool kTraced = true;
+
     explicit StringCell(StringView a, StringView b = StringView()) : length(std::uint32_t(a.size() + b.size()))
     {
         kind = CellKind::String;
@@ -182,20 +190,18 @@ struct StringCell : GCObject
         if (!b.empty())
             std::memcpy(chars + a.size(), b.data(), b.size() * sizeof(Char));
     }
-    /// A rope of two strings, each of which it holds a count of.
+    /// A rope of two strings, each of which it holds a count of: the caller's work, in a context without a traced heap.
     StringCell(StringCell* head, StringCell* tail) : bits(kRope), length(head->length + tail->length)
     {
         kind = CellKind::String;
-        detail::incRef(head);
-        detail::incRef(tail);
         halves()[0] = head;
         halves()[1] = tail;
     }
-    /// `count` characters of `whole`, a string that is not a slice, from `chars` within it.
+    /// `count` characters of `whole`, a string that is not a slice, from `chars` within it. The count of `whole` is the
+    /// caller's work, as a rope's.
     StringCell(StringCell* whole, const Char* chars, std::uint32_t count) : bits(kSlice), length(count)
     {
         kind = CellKind::String;
-        detail::incRef(whole);
         buffer() = const_cast<Char*>(chars);
         halves()[1] = whole;
     }
@@ -252,6 +258,24 @@ struct StringCell : GCObject
     bool eachPiece(bool (*piece)(void* context, const Char* units, const std::uint8_t* bytes, std::size_t count), void* context) const;
     bool isRope() const noexcept { return bits & kRope; }
     Char* mutableChars() noexcept { return reinterpret_cast<Char*>(this + 1); }
+    /// What the collector follows: calls `visit` with the strings this one is made of, and `text` with a buffer of its own.
+    template <class F, class G>
+    void trace(F&& visit, G&& text) noexcept
+    {
+        if (bits & kRope) {
+            visit(halves()[0]);
+            visit(halves()[1]);
+        } else if (bits & kSlice) {
+            visit(halves()[1]);
+        } else if (bits & (kFlattened | kLatin1)) {
+            text(static_cast<void*>(buffer()), textBytes());
+        }
+    }
+    /// The bytes of a buffer of its own, and 0 for a string without one.
+    std::size_t textBytes() const noexcept
+    {
+        return bits & kFlattened ? std::size_t(length) * sizeof(Char) : bits & kLatin1 ? length : 0;
+    }
     /// The string a slice is part of; any other string is its own.
     StringCell* whole() noexcept { return bits & kSlice ? halves()[1] : this; }
     static constexpr std::size_t kRopeBytes = 2 * sizeof(void*);
@@ -277,6 +301,7 @@ struct StringCell : GCObject
 private:
     StringCell** halves() noexcept { return reinterpret_cast<StringCell**>(this + 1); }
     Char*& buffer() noexcept { return *reinterpret_cast<Char**>(this + 1); }
+    void* allocateText(std::size_t bytes);
     /// The characters of a rope, joined on the first call.
     StringView outOfLine() noexcept;
 };
@@ -292,26 +317,25 @@ public:
     void insert(StringCell* cell);
     void erase(StringCell* cell) noexcept;
     std::size_t size() const noexcept { return count_; }
-    /// Remove every cell for which `dead` holds, and hand it to `release`; the
-    /// table is sized down to what is left.
+    /// Remove every cell for which `dead` holds, and hand it to `release`. A few are taken out one by one; for many the
+    /// table is made again, sized down to what is left.
     template <class Dead, class Release>
     void sweep(Dead dead, Release release)
     {
-        std::size_t kept = 0;
-        for (std::uintptr_t& slot : slots_) {
-            if (!slot)
-                continue;
-            StringCell* cell = cellOf(slot);
-            if (dead(cell)) {
+        Vec<StringCell*> gone;
+        for (const std::uintptr_t slot : slots_)
+            if (slot && dead(cellOf(slot)))
+                gone.push_back(cellOf(slot));
+        if (gone.size() > count_ / 4) {
+            for (StringCell* cell : gone)
                 bigIndexNames_ -= bigIndexName(cell);
-                release(cell);
-                slot = 0;
-            } else {
-                ++kept;
-            }
+            rebuild(count_ - gone.size(), dead);
+        } else {
+            for (StringCell* cell : gone)
+                erase(cell);
         }
-        if (kept != count_)
-            rebuild(kept);
+        for (StringCell* cell : gone)
+            release(cell);
     }
     void clear() noexcept
     {
@@ -333,7 +357,9 @@ private:
     static std::uintptr_t slotFor(StringCell* cell) noexcept { return reinterpret_cast<std::uintptr_t>(cell) | tagOf(cell->hash_); }
     /// All digits, five or more of them, the first not 0: perhaps an index of 10000 or more (counted generously).
     static bool bigIndexName(const StringCell* cell) noexcept;
-    void rebuild(std::size_t liveCells);
+    /// A table with room for `liveCells`, of the cells for which `dead` does not hold.
+    template <class Dead>
+    void rebuild(std::size_t liveCells, Dead dead);
     Vec<std::uintptr_t> slots_;
     std::size_t count_ = 0;
     std::size_t bigIndexNames_ = 0;

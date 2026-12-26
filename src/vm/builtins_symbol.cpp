@@ -533,7 +533,7 @@ Key VM::registeredSymbol(StringView name) const noexcept
 
 namespace {
 
-void placeSymbol(Vec<Key>& table, Key symbol) noexcept
+void placeSymbol(internal::Vec<Key>& table, Key symbol) noexcept
 {
     const std::size_t mask = table.size() - 1;
     std::size_t i = hashString(StringView(static_cast<ecmascript::SymbolCell*>(symbol)->description)) & mask;
@@ -543,9 +543,9 @@ void placeSymbol(Vec<Key>& table, Key symbol) noexcept
 }
 
 /// `table` again at `slots` slots (a power of two), with the same symbols.
-void rehashSymbols(Vec<Key>& table, std::size_t slots)
+void rehashSymbols(internal::Vec<Key>& table, std::size_t slots)
 {
-    Vec<Key> fresh(slots, nullptr);
+    internal::Vec<Key> fresh(slots, nullptr);
     for (Key k : table)
         if (k)
             placeSymbol(fresh, k);
@@ -559,7 +559,6 @@ void VM::registerSymbol(Key symbol)
     // At most half full.
     if (std::size_t(symbolsRegistered + 1) * 2 > symbolRegistry.size())
         rehashSymbols(symbolRegistry, symbolRegistry.empty() ? 16 : symbolRegistry.size() * 2);
-    retain(JSValue::cell(symbol));  // the registry's own
     placeSymbol(symbolRegistry, symbol);
     ++symbolsRegistered;
 }
@@ -570,9 +569,8 @@ void VM::sweepSymbolRegistry() noexcept
         return;
     std::uint32_t dropped = 0;
     for (Key& k : symbolRegistry) {
-        if (k && k->rc <= 1) {
-            static_cast<ecmascript::SymbolCell*>(k)->registered = false;
-            detail::decRef(std::exchange(k, nullptr));
+        if (k && !ContextImpl::markedCell(k)) {
+            k = nullptr;
             ++dropped;
         }
     }

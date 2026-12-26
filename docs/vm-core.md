@@ -13,7 +13,16 @@ The execution core for JavaScript, TypeScript, Python and Lua (`src/vm`). This p
 | Regexp compiler | `regexp_jit.cpp` | arm64 and x86-64 | native matchers for regular expressions |
 
 Two bytecode-level inliners feed the compilers: merge inlining (`merge_inline.cpp`) and recursion in place
-(`self_inline.cpp`). A function of a large program is compiled to bytecode at its first call (`CodeBlock::kLazy`, below).
+(`self_inline.cpp`). A function of a large program (64 KB) is compiled to bytecode at its first call (`CodeBlock::kLazy`):
+until then it is a stub that knows its header and the variables it captures. The parser drops the tree of such a function
+when it has read it. A summary stands for it (`FunctionSummary`: place, name, parameters, the names it mentions). All
+stubs of one program share its summaries, so a stub that is parsed at its first call steps over the functions inside it.
+
+A large script often comes again with small changes. `FunctionTexts` keeps what a stub needs, by the function's text, once two
+scripts in a row had a function that starts alike. The parser then compares the text and steps over it
+(`NodeExtra::known` is its summary), with no tokens and no tree. A function that has to be compiled at once after all is parsed then
+(`Compiler::whole`). Only an indirect `eval` and `VM::evalSource` use it, and a function is forgotten after four large
+scripts without it.
 
 ## Using it
 
@@ -40,6 +49,9 @@ and Lua its own prelude (`src/vm/lua.cpp`).
 | `src/vm/interp.cpp` | the interpreter: computed-goto dispatch, calls without C++ recursion, inline caches |
 | `src/vm/jit/`, `include/script/internal/vm/jit.hpp` | the compilers (x86-64 and arm64, Linux): `asm_x64.hpp` and `asm_a64.hpp` (two macro assemblers with one interface), `code_region.cpp` (dual-mapped code memory), `baseline_x64.cpp` (templates, calls, entry stubs, written once for both), `ssa.hpp`, `ssa_build.cpp`, `ssa_emit.inc` (the SSA tier), `opt_*` (tier 2), `merge_inline.cpp`, `self_inline.cpp` (the inliners), `regexp_jit.cpp` (regular expressions) |
 | `src/vm/builtins.cpp`, `builtins_*.cpp` | the built-in objects: Object/Function/Array/String/Number/Math/Error/JSON (`builtins.cpp`), Symbol, iterator families and generator prototypes (`_symbol`), the rest of Object, Reflect, Array/String/Number/Math and BigInt (`_more`), the Array methods that call back (`_array`), Map/Set/Weak\*/WeakRef/FinalizationRegistry (`_collections`), RegExp (`_regexp`: the spec's `exec`/species paths, a fast path for an untouched RegExp, the legacy `RegExp.$1` statics, `RegExp.escape`), Promise with capabilities and the combinators, async functions and generators (`_promise`), Date (`_date`), ArrayBuffer (resizable, shared), typed arrays and DataView (`_typed`, `_typedarray`), Atomics, iterator helpers, Proxy (`_proxy`: callable proxies) |
+| `src/vm/bigint_fast.cpp`, `limbs.hpp` | what compiled code calls for the operators on BigInts, and the arithmetic on runs of 64-bit limbs |
+| `src/vm/json_fast.inc` | the short way of `JSON.parse` and `JSON.stringify` |
+| `src/vm/intl/`, `src/vm/builtins_intl.cpp` | Intl on the system's ICU: `intl.js` on natives; `relative.cpp` formats most numbers of a RelativeTimeFormat itself, from text and rules that ICU gives once |
 | `src/vm/objmodel.cpp` | the internal methods of an object -- [[GetOwnProperty]], [[DefineOwnProperty]], [[Set]], [[GetPrototypeOf]], [[OwnPropertyKeys]] and the rest -- for ordinary objects and proxies, with every invariant check a proxy's traps are held to; `Object` and `Reflect` are built on them |
 | `src/vm/python.cpp`, `src/vm/language.cpp` | Python and TypeScript on the vm core |
 | `tests/vm`, `tests/vm/snippets.inc` | unit tests; programs with the value each must give, interpreted and compiled |
@@ -62,6 +74,10 @@ includes what it calls), and an exception handler is entered by looking its labe
   with a count of their own), `length`, array and typed-array elements, boxes and up-values, `Ret` (including constructors),
   and calls: a compiled script callee gets its frame pushed in line and is called directly; natives and the rest go through
   `scriptVmJitCall`; one-argument `Math` natives are called without any of that.
+- A rest parameter that is only passed on (`function f(x, ...r) { g(x, ...r) }`) has no array (`CodeBlock::kRestRegs`). Its
+  first four arguments arrive in registers, as parameters do. The call of `g` is an ordinary `Call` with the count that the
+  calls of `f` were seen to pass (`learnRest`). `JNotRest` guards it. Another count, or an array iterator of the program's
+  own, takes the long way (`RestList`). A call with more than four makes the array, in the register after them.
 - Helpers (`jitGetProp` and the rest, in `interp.cpp`) are what the interpreter does for one instruction without the
   dispatch; stubs and templates without a fast path use them.
 - Generators, async functions and async generators are compiled too. A `yield` or an `await` writes the state into the
@@ -222,7 +238,7 @@ that instruction (an "exit"), and the next compile does not guess there. What it
 - An inner loop leaves out the checks an enclosing loop made before it (`guardsCovered`); a way in that did not come
   through them (OSR, the return from an interrupt) goes through `preLoopFull_`, which makes them first. A number slot that a
   hoisted read checks is not checked again, and two reads of one slot share one hoisted value.
-- Borrowed registers (`planBorrows`): in such a loop, a register set only to elements of arrays the loop does not change,
+- Borrowed registers (`planBorrows`; not in use since registers hold no counts): in such a loop, a register set only to elements of arrays the loop does not change,
   and read only as the object of a property, holds them without a count: the arrays keep them. It is let go of and set to
   undefined before the loop (it is dead there), counted again after the loop's last jump, on every exit to the interpreter
   (exits are kept apart by what they own), and before an interrupt throws; a loop inside one gets no OSR entry. This saves
@@ -255,7 +271,7 @@ that instruction (an "exit"), and the next compile does not guess there. What it
 - Pure functions (`planNewChecked`: only typed arithmetic, data reads, calls of itself and `new` made in place): a call of
   itself cannot change a global, so only the first guard on each path checks the global and the frame's function, and an
   inlined `new` checks its constructor (global slot, shape, prototype, validity) only at the first such `new` on a path.
-- Recursion that holds what it reads without counts (`planFnBorrows`, `scriptVmBorrowGate`): in a pure function that never
+- Recursion that holds what it reads without counts (`planFnBorrows`, `scriptVmBorrowGate`; not in use, as above): in a pure function that never
   writes its parameters, a register that only ever holds a parameter, a global, or a property read from one of those (or
   no cell at all) holds it without a count for the whole call, and passes it so to its calls of itself, which set
   `Frame::kArgsBorrowed` on the callee's frame. What could run other code there -- a failed guard, a slow path -- first
@@ -282,8 +298,10 @@ place (0: not at all).
 
 Elsewhere for speed: `&&`, `||` and `!` in a test are jumps, not values; arrays keep their first four elements in the
 cell; array literals of up to four elements are made in compiled code; `s += t` appends in place into a string only its
-register holds; `JSON.parse` follows known shape transitions and reads short decimals without the library, and
-`JSON.stringify` keeps the quoted names of a shape while no script runs; a cycle collection that finds little to free
+register holds; `JSON.parse` and `JSON.stringify` have a short way (`json_fast.inc`) that runs no script: the reader
+follows known shape transitions and keeps the strings of a text once, the writer makes bytes with the quoted names of a
+shape kept, and what either does not take it leaves to the long way as a whole; decimals are read and written without the
+library when they are of usual size (`decimal.hpp`); a cycle collection that finds little to free
 waits until the cells have grown fourfold; `String.fromCharCode`, `Array.prototype.map`/`filter`/`forEach` and short
 decimals in `Number.prototype.toString` have fast paths; `MulI` wraps when its result only reaches `ToInt32`.
 
@@ -315,8 +333,8 @@ value and the step goes on. `VM::runAwaits` runs the jobs that resume an async f
 with one frame, and a step that awaits a plain value puts its own next job in the queue.
 
 `VM::runThens` is the same loop for the reactions of `then`: a compiled handler is called with no layer between, and its
-result goes into the promise with its count. Both loops prefetch the cells of
-a job a few turns away: when many functions wait at once, those cells have left the caches. In optimized code `p.then(f, r)`, `p.catch(r)` and `Promise.resolve(v)` are one
+result goes into the promise. Both loops prefetch the cells of a job a few turns away: when many functions wait at once,
+those cells have left the caches. In optimized code `p.then(f, r)`, `p.catch(r)` and `Promise.resolve(v)` are one
 C call (`ssaPromiseCall`), which answers only while nothing the program changed could be seen (`promisePristine`).
 
 **Starts of generators and async functions.** The call of a generator or an async function that is hot runs an ordinary
@@ -332,6 +350,18 @@ frame when the job's frame awaits its result.
 `SCRIPT_VM_SSA` sets the mode: 0 off (tier 2 only), 1 every instruction through the baseline templates, 2 (the
 default) with its own fast paths. On x86-64, whose code is not patched (`Asm::kPatches`), what arm64 writes over with a
 jump is checked against the VM's epoch, which moves instead (`VM::functionMade`).
+
+**What code rests on.** Optimized code takes a global, a variable of a closure or a method for a constant while it stays as
+it is. Each such thing it used is in `Tier2Code::rests` (`VM::restOn`: the watch byte of a global's slot, a `Box`, the
+`Rare` of a prototype). When a watched thing changes, `VM::epochMoved` writes the jumps into the code that rests on it, and
+other code goes on. A change that is not of one such thing (a global deleted, a buffer detached) names none, and all code
+leaves. On x86-64 and in tier 2 the code compares the epoch, so it leaves for any change.
+
+**When code is made again.** An exit teaches its site what it did not know, and the code is retired to be compiled with that
+(`scriptVmOptExit`). A large function has many such sites, and a compile for each would cost more than the exits do. So a
+function may leave some times first (`exitsAllowed`, by its length), and one compile then knows all of the sites that left.
+A site whose inline cache is full is read as a cold read from the first compile (`fullReadShapes`), and a callee test that
+failed in the baseline code keeps its long way (`ssa::guardExits`).
 
 **The graph.** One value per instruction and register it writes, per register at the entry, and per phi. A `Mov` is a second
 name for a value. A loop head has a phi for each register the loop writes; phis that join one value only are removed.
@@ -349,9 +379,9 @@ The value a back edge gives a phi takes the phi's register when the phi is neede
 (`i = i + 1`, `s += x`), so the way round the loop has no move for it; until then that register goes only to a value
 that is done before, or to one that finds no other.
 
-**Ownership.** Each frame slot owns one count of what it holds. A value no slot owns is borrowed, and stays valid until an event
-(a call, a release, an exit); `ssaSync` gives every live value an owner before one. An exit writes the live values into the frame
-and goes on in the baseline code at that instruction.
+**Frame slots.** `ssaSync` writes the live values to their frame slots before a call that may read the frame. The collector
+does not need that (see "What the collector sees"). An exit writes the live values into the frame and goes on in the baseline
+code at that instruction.
 
 **In place:** int32 and double arithmetic and comparisons, property reads (one shape or several, own or on a prototype), property
 writes and adds, element reads and writes of arrays (holes as well, when `plainHoleGuard` holds) and of typed arrays, private
@@ -379,15 +409,26 @@ included, and the caller's budget (600 instructions, 8 sites) counts all of it. 
 160 instructions called in a loop: 5.3 -> 3.0 ns per call (Node 3.3). `T2INL=1` names each callee refused for its size
 once, with the share run (`refused: NAME line L size N > 80, ran R of M`).
 
-**A callee found hot later is merged later.** The profile of a site names its first four callees. A site that has met more
+**A callee found hot later is merged later, and so is a loop.** The profile of a site names its first four callees. A site that has met more
 gives `mergeInline` none to choose, and a callee that comes later was not there to choose. So one call in 4096 that compiled
 code makes at a call or a `for...of` step (when `VM::ticks` runs out) goes to `noteHot`. It counts the callee that most of
 these calls run. At 12 more than all others, `mergeAgain` makes a new copy of the block with that callee in place, at most
 three times. The copy may be made from a copy: `CodeBlock::rootUid` names the first block, and a guard compares it, so
-that a guard made for a function takes each copy of it. A block holds the copy made from it (`mergedCopy`), so the
-copy outlives closures that are made for one call. `VM::dropCopies` cuts the two at the host level after a full collection:
-when no function runs any of them, or when the copy went cold. `filter(fn)(data)` after six other functions and generators:
+that a guard made for a function takes each copy of it. `filter(fn)(data)` after six other functions and generators:
 14.3 -> 7.6 ns per element (Bun 6.0).
+
+A loop may turn hot after its block was looked at for another loop, or before its calls had run. So before the code for a
+loop is made, `mergeAgain` looks once more for calls to take in, when the block has no copy yet. It takes only those between
+the head of the loop and its last back edge that are in no function run in place already. These copies count to the same three;
+a look that finds nothing does not. The frame goes on in the copy at the same loop (`enterCopiedLoop`): `CodeBlock::loopHeads`
+of a copy names each loop by where its head is in the first block.
+
+**What keeps a copy, a step and a start.** Each is a block made from another block. It holds a count of that block
+(`mergedFrom`; `GenPlan::of` and `starts` in the plan of a step and of a start). The other block names it (`mergedCopy`,
+`GenPlan::step`, `GenPlan::start`) and holds no count, but the collector marks it from there. So it lives as long as the block
+it was made from, and outlives closures that are made for one call; both go in the collection that finds neither.
+`VM::dropCopies` takes a copy that went cold off its block, at the host level after a full collection: the copy then lives only
+while a function, a frame or a generator runs it, and the block makes another when it turns hot again.
 
 Audit (pechka's test suite and libscript's `bench/`, x86-64): 114 refused callees before the weighting, 47 after. What
 is left, and why it stays a call:
@@ -421,16 +462,14 @@ goes into the loop's register with no result object. Everything else is left to 
 code calls the generator's step itself (`genStep`); `asyncGenSteppedHere` does the rest when the step threw, ended, or stopped
 at an `await`. A step of `for await` took 57 ns and takes 8 ns.
 
-**`a.pop()` of a cell** takes the cell out in place in a deferred frame: the cell loses the array's count, and at zero it goes
-into the zero-count table. The native does it in a counted frame, when the table is full, and for a string that nothing
-else holds. A push and a pop of an object took 20.2 ns and take 3.9 ns.
+**`a.pop()` of a cell** takes the cell out in place. A push and a pop of an object took 20.2 ns and take 3.9 ns.
 
 **Direct calls.** A call between functions of SSA code checks the stack (frames, registers, `stackInit`) once, at the
 function's entry and at its OSR entries, for the largest window any of its direct calls needs (`limitNeed_`). It does not
 check `this` when the value is known to be an object. The tick (the interrupt check) stays at each call: a recursion with
 no loop asks the host only there.
 
-In a deferred frame a direct call also passes `this` and the first two arguments in registers (rax, rcx, rdx), beside
+A direct call also passes `this` and the first two arguments in registers (rax, rcx, rdx), beside
 their frame slots. The callee's SSA code has a second way in for that (`Tier1Code::argsEntry`): a read of the slot would
 wait for the caller's store. Baseline code has the same address for both ways in and ignores the registers. The result
 comes back in rax and in the caller's frame slot, and the caller goes on from rax. One call and return is about 90
@@ -480,7 +519,7 @@ Not with typed arrays of doubles, int32s or bytes, which the template does in pl
 **`instanceof` in place.** `a instanceof F` with `F` a constant ordinary constructor whose `prototype` is an object in
 its usual slot is a walk up the prototypes of `a` by their shapes (`ssaInstanceOf`). The code checks that `F` has the
 shape and the `prototype` it was found with. It relies on no object having a `Symbol.hasInstance` and no proxy being a
-prototype: the first of either moves the epoch. A left operand that is a proxy or a function leaves the code.
+prototype: the first of either makes all optimized code leave. A left operand that is a proxy or a function leaves the code.
 `F` may be one of the runtime's constructors (`Uint8Array`, `Array`, `Error`, `Map`): their `prototype` is in slot 2 as
 well (`Shape::kProtoAt2`). The template's cache (`VM::instanceCache`) takes them too, by the shape's flag where the
 function is no constructor of the program; before, each such test called the runtime (about 28 ns, now 4 to 8). A
@@ -593,99 +632,94 @@ and `delete` are plain C calls (`scriptVmSsaTablePut`), with the registers kept.
 `CALLDBG` (calls that reach `callPrepare`, per site), `WINDBG` (the call windows), `RETDBG` (what a return clears).
 `T2EXITS` names the exits of both tiers, with the opcode and, for element exits, the caller.
 
-## Deferred frames
+## Memory in the core and in compiled code
 
-`Context::Options::memory` picks how frames hold values (`VM::deferred`; docs/memory.md has the host's view). A counted frame
-owns a count of each value in its registers. A deferred frame owns none. These rules keep a deferred frame sound:
+The core's cells live in a traced heap ([memory.md](memory.md), "The traced heap"). These are the contracts that C++ code and
+each compiler tier keep. A reference in a register, a slot, a box or an element holds no count. Only a holder that the
+collector does not see counts, with `hold` and `unhold` (`script::Value` does it for the host).
 
-1. Only cells, handles and the runtime's own variables hold counts. A count that reaches zero puts the cell in the zero-count
-   table (`zctBase_`..`zctTop_`, marked by `gc == kInZct`; strings, symbols and bigints in `zctOld_`, marked by `inZct`).
-2. The live registers hold counts through a shadow (`shadow_`): a copy of the registers as the last scan saw them, each cell
-   in it holding one count until the next scan. `scanZct` first brings the shadow up to date (`syncShadow`): a register that
-   changed counts its new cell, and its old cell loses the shadow's count (back to the table at zero). Then it frees what is
-   still at zero. A deep stack that stays costs one compare a register, not a count a cell. Live registers are those of every
-   frame, and those below `stackTop`. The scan writes undefined in the registers above them.
-3. A collection brings the shadow up to date first (`rootsBegin`), and the table is empty while it runs.
-4. A string with `StringCell::kSole` (rule 8) stays out of the shadow: it is counted for the scan only (`transient_`), so that
-   no count stops it being appended to in place. When no frame is left, the shadow lets go of its counts (`scanAtHost`).
-   When the shadow cannot grow, the scan counts the registers and takes the counts away again (`countRoots`).
-5. A scan starts only in C++: an allocation, a budget, a collection, the return of a call from the host. Compiled code stores
-   each live cell in a frame slot before it calls C++.
-6. Compiled code owns no counts. It counts what it stores into cells. A value from C++ has lost its count (`handOver`), and
-   nothing runs before that value is in a frame slot. A compiled `Ret` returns its result without a count, and `enterTier1`
-   takes one for C++.
-7. C++ code that puts an owned value in a register uses `setReg` or `setRegister`. Code that copies a value there uses `copyReg`
-   or `copyRegister`. Code that hands a register to a native covers it with `stackTop`.
-8. A count of 1 does not mean one holder. A string is appended to in place only when it has `StringCell::kSole`: one register
-   holds it, and nothing else. The bytecode compiler emits `Append` for `s += t` and `s = s + t`, where `s` is a local that the
-   text gives strings (`appendedNames`). It emits `Unshare`, which clears the bit, before each instruction that copies `s`.
-   Any other sum into its own left operand grows a buffer that only slices show (`appendShared`).
-9. A deferred frame sits on whatever the stack holds. The interpreter makes its registers undefined. Compiled code makes undefined
+### Allocating a cell
+
+`Baseline::allocCellHere(bytes, header, slow, shapeInR8)` is the only place in compiled code that knows how a cell is made. C++
+code uses `VM::allocCell`. Compiled code does this:
+
+1. Load `bump` of the `TraceHeap::Room` for the size (`TraceHeap::room(Space::Cells, bytes)`). Its address is a constant for
+   as long as the context lives.
+2. If `bump` is equal to `end`, go to `slow`: the runtime makes the cell there, and it may collect.
+3. Store `bump + usableSize(bytes)` in `bump`. A run is a whole number of slots, so there is no other limit to compare.
+4. Write the 16 bytes of the header. The count and the `gc` word are 0.
+
+The rules:
+
+- The memory is not cleared. Write each field that the collector reads, and each slot below the inline slot count, before
+  the next instruction that can collect.
+- The short way never collects and changes no counter of the heap. The heap charged the whole run when it took it.
+- Any allocation in C++ can collect. A cell never moves, so its address stays right.
+- A cell is at most 8 KiB (`TraceHeap::kMaxSmall`). Property slots and elements come from `VM::allocStorage(owner, bytes)`,
+  which never collects. Put the result in its owner before the next allocation.
+- A cell that owns something that the traced heap does not free calls `VM::needsFinalizer`. `finalize` then runs once the
+  cell is dead. It must not read other cells of the traced heap: they may be dead too.
+
+### Storing a reference
+
+A store of a reference is a plain store. The old value needs nothing, and there is no write barrier. If a barrier becomes
+necessary, it goes here:
+
+- `storeSlot()`: a property slot of the object in `rax`.
+- `storeBox()`: the value of a box.
+- `retain(reg)` and `release(reg)`: they make no code. They stand at the other stores of a reference, in the baseline, tier 2
+  and SSA code. A new tier does not need to call them.
+- C++: `retain(JSValue)` and `release(JSValue)` do nothing. `Handle` and `JSValue` are the same to the collector.
+
+### What the collector sees
+
+A collection starts in an allocation in C++, on the machine stack of the program. It sees these places:
+
+- the registers of each frame, up to `stackTop`, or to the end of the top frame when that is higher (`VM::liveTop`);
+- the machine stack, all of it, with spill slots and saved registers, and the registers that a call keeps;
+- the fields of `VM` and `RealmState`, cells, held cells, and code that a frame or a cell holds.
+
+So **a live cell across a call** needs no owner and no write to a frame slot. It is enough that the cell's address is in a
+register that the callee saves, or in a spill slot. The address may be the cell itself, a NaN-boxed value (for a cell the same
+bits) or a pointer into the cell. A frame slot is written for the interpreter's sake: before an exit, and before a call that
+reads the frame. The rules:
+
+- Do not keep the only reference to a cell in a changed form (shifted, compressed, or as an offset) across a call.
+- A pointer into a buffer (slots, elements) keeps the buffer and what the buffer refers to. It does not keep the owner.
+- Memory from `malloc` or the payload pool is not looked at. A vector of values that is a local of C++ code is a
+  `vm::Vec`: its allocator (`LocalAlloc`) puts the storage on a list for the collector. Code that cannot do so takes a
+  `VM::NoCollect` scope.
+- A heap cell that a cell of C++ (a native state) holds is found through `NativeState::values`.
+- Code keeps the cells it names as constants through `CodeBlock` and its tiers. Compiled code that embeds the address of a
+  cell must have the cell in one of these lists, or in a cache that a collection clears.
+
+### Registers of frames
+
+1. A frame sits on whatever the stack holds. The interpreter makes its registers undefined. Compiled code makes undefined
    those it may read before it writes them (`entryUndefs`). A caller makes undefined the parameters it has no argument for. No
-   return and no call clears registers. A stale register never names a cell that is gone: only a scan frees, and it clears what
-   is above the frames first. When no frame is left a free is immediate, and `stackInit` goes down to `stackTop`.
+   return and no call clears registers.
+2. A stale register can keep a dead cell until something writes the register. It never names a cell that is gone: a
+   collection writes undefined in the registers above `liveTop()`, up to `stackInit`.
+3. Code that hands registers above the frame to C++ covers them with `stackTop` first.
+4. Compiled code does not write `Frame::newTarget` and `Frame::gen` for a function that reads neither. They may be of a frame
+   that is gone, so the collector takes them for words, not for values.
+5. A string is appended to in place only when it has `StringCell::kSole`: one register holds it, and nothing else. The
+   bytecode compiler emits `Append` for `s += t` and `s = s + t`, where `s` is a local that the text gives strings
+   (`appendedNames`). It emits `Unshare`, which clears the bit, before each instruction that copies `s`. Any other sum into
+   its own left operand grows a buffer that only slices show (`appendShared`).
 
-Tests run in both modes: `SCRIPT_VM_DEFERRED=0` and `=1` set the mode in a build with `SCRIPT_JIT_ENV_OVERRIDE`.
-`SCRIPT_VM_AUDIT=1` checks every count at each scan. `SCRIPT_VM_ZCT=n` sets the table's least limit (0: every allocation scans).
+### Code that goes
 
-## Young cells
+Compiled code and code blocks still count: a closure, a frame and other code hold them. The counts between code blocks are
+taken away before a collection chooses its roots, so the code of a dead program does not keep itself. Code that a collection
+finds dead goes at once (`freeOrphanCode`), unless a frame runs it. Optimized code that is replaced waits until no frame is in
+it (`retiredCode_`). While such code is on its way out through `scriptVmOptExit`, it does not go (`Tier2Code::leaving`).
 
-With deferred frames, a new plain object, closure or box can be young (`VM::young`). Most of them die before the next scan. A
-young cell is freed without a look at what it holds, and a store into it counts nothing. A cycle of young cells that nothing
-holds (a closure and the box of the variable that holds it) goes at the next scan, with no cycle collection. These rules keep
-it sound:
+### Testing
 
-1. A young cell has the bit `VM::kYoungGc` in its `gc` word, its allocation site above bit 8, and is in the young list
-   (`youngBase_`..`youngTop_`). A young cell is a plain object or a closure without `Rare`, a box, or an array. Compiled
-   code makes young cells (`allocObject`, `allocArray`, and the `Closure` and `NewBox` templates through `allocCellHere`),
-   as do `scriptVmJitNewThis` and `scriptVmSsaNewObject` for it. The runtime makes old ones.
-   A young array is young in its properties only: it counts its elements as any array does (no element store looks at
-   the `gc` word), so a scan that finds it dead lets go of its elements (into the zero-count table) and frees its element
-   store, and `makeOld` and the mark count only its properties.
-2. A young cell holds no count of what its slots hold. Its own count is what old cells, handles and the runtime hold. A count
-   of a young cell that reaches zero does nothing: the cell does not go into the zero-count table.
-3. A store into a slot of a young object, or into a young box, neither counts the new value nor lets go of the old one. The
-   interpreter's caches (`storeSlot`, `storeNewSlot`), its `PutBox` and `PutUpval`, and compiled code (`storeSlotCounted`,
-   `storeBoxCounted`, `retainInto`, `ifYoung`) test for this. A young closure holds no count of its boxes. It does hold a
-   count of its code, which the scan lets go of when the closure is dead.
-4. Any other path makes the object old first (`VM::makeOld`): `findOwn`, `addProperty`, `deleteOwn`, `setAttrs`, `rareOf`,
-   and a prototype change. An old cell takes a count of each cell its slots hold. A cell held by nothing then goes into the
-   zero-count table.
-5. A scan first marks the young cells that a live register holds or that have a count, and what they reach among the young
-   (`forEachYoungValue`: properties, a closure's boxes, a box's value). It makes the marked cells old and frees the others
-   (`mem::LocalHeap::FreeRun`: one update of a block for a row of dead cells in it). Then it counts the frames' cells and
-   frees the table as before.
-6. While a young cell exists, no free is immediate: a young cell may hold a cell without a count. A collection and the
-   context's end see no young cell (`rootsBegin`, `releaseRoots`). The runtime takes a cell
-   for young only while the list holds any (`VM::youngHeader`).
-7. The list has room for `VM::kYoungCells` cells. When it is full, compiled code makes old cells (into the zero-count table)
-   until the next scan.
-8. Between jobs, with no frame, the young cells are collected without a scan of the table (`collectYoungAtHost`): what no
-   frame holds is freed at once again. A free that frees what a cell holds leaves a cell that is in the table there; the
-   next scan frees it.
-9. Each allocation site (`VM::allocSiteFor`, one per instruction) learns how many of its cells a scan found alive, from one
-   cell in seven of the list. When seven of eight lived in a window of `VM::kSiteWindow` cells, the site makes old cells from
-   then on (`AllocSite::old`): making a cell old costs more than counting its values while they are stored.
-10. A young cell is not in the live-cell counts and does not compare the cell budgets when it is made (`uncountYoung`).
-   It is counted when it lives on (`makeOld`, or a survivor of `collectYoung`). A dead young cell was never counted.
-   `Context::stats()` adds the young cells that are still in the list (`VM::youngLive`).
-11. An old cell and a young array count the young cells they hold. When such a holder is garbage, rule 5 alone would keep what
-   it holds, and that would become an old cycle: `this.items = new Array(6)` whose items refer back to `this`. So a scan can
-   first take back the counts of each cell that nothing counts (`trial_` in `collectYoung`). It gives them back when the
-   marking finds that cell. What stays on trial is dead. The scan looks at no more than four places for each of its cells.
-   This runs only after a scan that kept seven in eight of many young cells, because it costs up to 8% elsewhere. When it
-   frees few, the next 64 scans do without. Without it, such a program turns its allocation sites old (rule 9) and stays slow:
-   60 iterations of richards take 14% less time with it, and the last ones 20% less.
-
-What young cells do not cover yet: arrays the runtime makes, typed array views, iterators, strings, generator and promise cells, and every cell that the runtime makes
-(closures and boxes of the interpreter too). Those are counted from birth, go into the zero-count table at zero, and are
-freed one at a time (`destroyFrom`). An old cell that dies holds counts of young cells until the scan frees it, so those
-young cells live one scan longer.
-
-A scan also runs when the zero-count table is full, which in a program that makes many arrays is long before the young list
-is (cdjs: a scan for each 235 young cells before closures and boxes were young).
-
-Young cells are on with deferred frames. `SCRIPT_VM_YOUNG=0` turns them off in a build with `SCRIPT_JIT_ENV_OVERRIDE`.
+`SCRIPT_GC_STRESS=n` collects at each n-th slow allocation, and fills what is free with `0xDB`. It works in a build with
+`SCRIPT_JIT_ENV_OVERRIDE`. With 1, a program runs very slowly and finds nearly every missing root. Run
+`tools/vm_fuzz.py` with it after each change to an emitter.
 
 ## Arrays of numbers
 
@@ -781,6 +815,9 @@ objects do.
 
 A site that sees more shapes than that is marked megamorphic (`InlineCache::flags`) and reads through one table for the VM
 (2,048 entries, `VM::kMegaBits`), keyed by shape and name. Only marked sites use the table.
+A store site is marked in the same way and stores through a table of its own (`VM::megaStores`): a write to an own slot, or
+an add with the shape after it and the validity cell of the chain. Compiled code calls one routine for it (`storeStub`),
+which leaves the last count of an old value to the runtime. A constructor that many classes extend is such a site.
 
 `o[k]` with a key that is no index has an element cache of four ways (`ElemCache`): key, shape, slot, holder, validity
 cell, and whether the slot is an accessor. A getter entry calls the getter (`jitGetElem` through `VM::callHook`).
@@ -800,17 +837,56 @@ A literal `InitProp` (`{a: 1, b: 2}`) in baseline code whose cache was empty at 
   slow path, which widens it. No engine operation makes such a string, so a program that uses none sees no change.
 - `String.prototype.repeat` writes the result once into its own cell (the text, then what is written so far again).
 - `String(i)` of an integer in [0, 65536) gives the existing atom of that index, when one exists.
-- `s += t` on a local that only strings reach appends in place (`Append`, `Unshare`; deferred frames, rule 8).
+- `s += t` on a local that only strings reach appends in place (`Append`, `Unshare`; "Registers of frames", rule 5).
+- `s += a + b + c` with a string among the pieces is one instruction (`AppendAll`): it writes the pieces at the end of
+  `s`, and makes no string of them first. A chain of `+` keeps its numbers as numbers until the text is written
+  (`ToConcat`, `concatAll`).
 - An atom cannot be appended in place, so a change that interns more strings must leave out strings that will grow.
+- `sort` with a comparison is a merge sort of the runs that are there (`mergeSort`: powersort, with galloping). The
+  comparison is called through `VM::callRepeated`, which keeps what its checks found. A comparison that is only
+  `a - b` or `b - a` is not called; many numbers are then sorted by their digits (`sortWords`), as typed arrays are.
+- A comparison that only compares one part of each side (`a.x - b.x`, `a.name < b.name ? -1 : 1`), or a second one when
+  the first are the same, is not called either (`sort_keys.cpp`). Its bytecode is run on imagined pairs, one for each
+  order of the parts, and the sort compares the parts, read once. An item without that part as a plain property of its
+  own makes the sort call it.
+
+## BigInts
+
+A BigInt keeps its limbs in its cell. Where an operator has met BigInts (`kProfBig` in `CodeBlock::prof`), compiled code
+calls an entry of the runtime for that operator (`bigEntry`) with the two values and the address of the result's register. The
+entry writes a new cell straight into the zero-count table, with no buffer between. It runs nothing, throws nothing and
+collects nothing: for another type, a large value or a collection that is due it answers 0, and `jitArith` does the
+operation. Comparisons look at the sign, the number of limbs and the top limb in line (`bigOrder`, `bigEqual`).
+
+A program that computes in a field takes remainders by the same few moduli. The second time a modulus is met, `BigModuli`
+keeps what makes the next remainders quick:
+
+- `NearPower`: 2^(64 n) is less than 2^64 more than a multiple of the modulus: the upper limbs are multiplied by the difference.
+- `Fold`, for 2 to 10 limbs: the remainders of 2^(64 (n + i)) are kept, and each upper limb is multiplied by its own. The
+  products of a row stay in registers, and the last two quotients are estimated from the first 64 bits.
+- `Reciprocal`, for 11 to 32 limbs: Barrett's method with the upper half and the lower half of a product.
+- One limb: the reciprocal of the divisor (`BigModuli::One`).
 
 ## Regular expressions
 
 - Programs come from the shared regular-expression compiler (`ecmascript::regex::Program`); `regex::exec` runs them by backtracking.
-- On arm64 a program that has run hot (`kHot`, weighted by the input's length) gets a native matcher (`regexp_jit.cpp`).
-  It pushes no choice that cannot succeed: a choice whose first branch cannot begin with the next unit, a `^` past the
-  start, a greedy loop followed by what its own units cannot begin.
-- `planClean` finds places reached with only the next-start entry on the stack. A `Save` there writes with no undo
-  entry, and a failure there goes on at the next start position. Only for programs of plain instructions.
+- A program that has run hot (`kHot`, weighted by the input's length) gets a native matcher (`regexp_jit.cpp`). C++ calls
+  it directly (`NativeMatcher::run`), in the frame that the `Matcher` keeps between matches (`NativeFrame`). On arm64 it
+  uses only registers that a call does not keep, so it saves nothing on entry.
+- The Splits that follow each other are one chain (`Chain`): a table by the next unit has a bit for each way that can
+  begin with it. Ways of code points with one lead surrogate have a table by the trail. The matcher goes to the first way
+  and keeps a choice only when a later way can begin too. A greedy loop followed by what its own units cannot begin keeps
+  no choice.
+- `planClean` finds places reached with only the first entry on the stack. A write to a register there has no undo entry,
+  and a failure there goes on at the next start position.
+- When every match has the same text at a known distance from its start, the search looks for the whole text
+  (`textAhead`, `findUnits`), and the matcher runs only where the text is.
+- A search that can match only where it starts tests the first unit before it calls the matcher (`Program::refuses`).
+- When every match begins with a unit of a set, or at the start or the end of the input (`^\s+|\s+$`), the search goes
+  from one such place to the next (`Program::edges`, `edgeSet`).
+- `s.replace(re, text)` with no `$` in the text makes no match object (`replaceQuick`), while the RegExp is as it was made.
+- A lookaround whose inside only tests runs in place, with a position register of its own (`peekEnd`).
+- With `SCRIPT_JIT_ENV_OVERRIDE`, `SCRIPT_VM_REGEXDUMP=<dir>` writes the code of each matcher to a file.
 - Start search: the first unit by a SIMD scan; without one, a unit that every match has at a fixed distance from its
   start is looked for first.
 - Each regular-expression literal site keeps its compiled program in a table of 512 entries (`VM::regexpLiterals`). A literal
@@ -819,7 +895,6 @@ A literal `InitProp` (`{a: 1, b: 2}`) in baseline code whose cache was empty at 
   (`Op::SharedRegExp`, `sharedRegExpLiteral`), while `RegExp.prototype` has its original methods. Such a call neither changes
   the object nor hands it to the program. `regexpTest` lets go of all shared objects before a replaced `exec` gets one as
   `this`, so the program sees such an object once only.
-- Not done: a dispatch on the code point for Unicode alternations whose branches all begin with the same lead surrogate.
 
 ## Realms
 
@@ -836,7 +911,8 @@ realm is an ordinary object in every other.
   `VM::callAcross`: it enters the realm, makes the call and comes back. A generator goes on in its realm likewise.
 - Code blocks, inline caches and compiled code belong to one realm. The optimizing tiers take no function of another
   realm for a callee, and the call profile records none. A program (`Assembly`) runs in one realm only.
-- `globalEpoch` is one counter for all realms: a change of a watched object of any realm moves it.
+- `globalEpoch` is one counter for all realms: a change of a watched object of any realm moves it. The code that leaves is
+  the code that rests on the object (`Tier2Code::rests`).
 - A write to the global object of a realm that does not run goes through the runtime (`VM::protoWritten`), which
   keeps that realm's record of its slots (`globalWatch`).
 - A new target of another realm with no `prototype` gives the object the prototype of its own realm
@@ -864,27 +940,17 @@ another realm takes about 140 ns. A context with one realm pays nothing: `bench/
 
 ## Rules the code keeps
 
-- A scan clears the registers past `stackTop`. Code that allocates while arguments sit past the caller's registers (a rest
+- A collection clears the registers past `stackTop`. Code that allocates while arguments sit past the caller's registers (a rest
   array of a bound call, `scriptVmJitCaptureArgs`) moves `stackTop` over them first.
 - The window of a call that `unwrapBound` may shift starts at the callee's own register: the target goes there.
 - `Shape::keyBits` is a filter. It can say that a name is not there, and never that it is there.
-- Counts, not a tracing collector. A cell of the new family has a 16-byte header with the count at offset 8; byte 7 has
-  its high bit set, which is how `detail::destroyUnreferenced` and the public API tell the families apart. Every register of
-  a live frame owns its value, but for a borrowed register inside its loop (above), which the arrays it reads keep alive,
-  and the registers a pure recursive function holds without counts until the gate counts them (above). The cycle
-  collector counts only references from cells, so a register held without a count changes nothing for it.
-- A cell is at most 8 KiB (larger storage is out of line), so `LocalHeap::ownerOf` finds the VM from any cell.
-- A chain of frees does not recurse (`VM::destroy`): a plain object whose values are all in its cell is freed in the
-  loop itself, the counters summed and set once, and the first value it frees is freed next; the rest wait in `pending_`.
-  The cycle collector reads such an object's values in place too.
-- Cycles are found by a collector that runs when the context's heap budget is passed, and also when the cells alive pass
-  a budget of their own (`VM::cellBudget_`: 131,072 to begin with, then what survived plus at least one cell for each 64
-  bytes of `Options::gcThreshold`, or four times as many when the collection found little), because the heap budget does not
-  see the buffers of arrays and strings. Each collection sets both budgets again (`ContextImpl::armBudgets`). A minor
-  collection looks at the young cells. A whole one costs as much as what is alive, so it runs only when the heap has doubled
-  since the last and has grown by four times `gcThreshold`. The collector's own vectors come from the payload pool, so a
-  steady-state workload makes no call to the general allocator (`core.steady_state`).
-- Storage out of line (array elements, typed-array bytes, long strings) comes from the payload pool (`payloadPool`,
+- Tracing, not counts ("Memory in the core and in compiled code"). A cell of the core has a 16-byte header, with the count
+  of its holders outside the heap at offset 8. Byte 7 has its high bit set, which is how the public API tells the
+  families apart.
+- A cell is at most 8 KiB (larger storage is out of line), so its block, and from there the context, is a mask away.
+- The collector's own vectors come from the payload pool, so a steady-state workload makes no call to the general allocator
+  (`core.steady_state`).
+- Storage out of line of more than 8 KiB (array elements, typed-array bytes, long strings) comes from the payload pool (`payloadPool`,
   libmem `SizeClassPool`). A block of 2 MiB or more asks the kernel for transparent huge pages (`hugeLargeBytes`): its
   first writes take one page fault for each 2 MiB, and it can hold up to 2 MiB resident past what was written. A freed
   block stays mapped for the next one of its size (64 MiB of them at most), and its pages go back after 250 ms. A
@@ -982,8 +1048,8 @@ over JSC's time; below 1.00 libscript is faster.
 
 ### Where the time goes
 
-(The table and the list below are from `4be6b64`, when the mean was 1.44x. Since then: closures and boxes are young
-cells, the young sweep costs less, array buffers and the parser's nodes left the general allocator, and in SSA code a
+(The table and the list below are from `4be6b64`, when the mean was 1.44x. Since then: a traced heap took the place of
+counts, scans and the cycle collector; array buffers and the parser's nodes left the general allocator, and in SSA code a
 direct call keeps its result and its first arguments in registers and one value stays in a register across calls.)
 
 The breakdown of 2026-11-25 (`4be6b64`): each workload profiled once by cycles and once by instructions, samples sorted
@@ -1057,7 +1123,7 @@ What this means for the design:
   it refuses and on x86-64) takes over after 2,000 more calls or loop iterations (`SCRIPT_VM_TIER1`, `SCRIPT_VM_TIER2` override in
   builds with `SCRIPT_JIT_ENV_OVERRIDE`; 0 turns a tier off). Tier 1 and tier 2 run on x86-64 and on arm64 (Linux).
 - Speed: see "Speed against JavaScriptCore" above.
-- x86-64 runs every tier arm64 does, with `Deferred` frames. Its code is not patched: the SSA tier checks the epoch where
+- x86-64 runs every tier arm64 does. Its code is not patched: the SSA tier checks the epoch where
   arm64 has a place to write a jump over, and checks the host's interrupt flag on back edges and calls. What arm64's SSA
   code does in place it does too, on a processor with SSE4.1 (`Asm::fpMath`; any since 2008): `Math.floor`, `ceil`,
   `trunc`, `round` and `abs`, `Math.min` and `Math.max` of two numbers (a NaN and the two zeros as the language has
@@ -1071,10 +1137,9 @@ What this means for the design:
   `RangeError`. Recursion run in place can take one frame for up to three levels.
 - Not compiled by tier 1: functions of more than 20,000 instructions.
 - A sparse array (see "Sparse arrays") never becomes dense again, and every read and store of it goes the long way.
-- `WeakMap`, `WeakSet`, `WeakRef` and `FinalizationRegistry` count their keys and targets like any reference, and the
-  cycle collector leaves those counts out (`NativeState::ephemeron`): a key or a target that only they hold goes at the
-  next collection that looks at it, not at once. A `WeakRef`'s target stays for the job that made the reference or
-  read it (`VM::keptEpoch`); a registry's callbacks run as a job in the queue the host drains.
+- A key or a target that only a `WeakMap`, `WeakSet`, `WeakRef` or `FinalizationRegistry` holds goes at the next collection. A
+  `WeakRef`'s target stays for the job that made the reference or read it (`VM::keptEpoch`); a registry's callbacks run as a
+  job in the queue the host drains.
 - A parameter list with a default has no separate environment for the body's `var`s (a closure in a default sees a body
   `var` of the same name).
 - Direct `eval` `var`s do not reach a name that was resolved to an outer function's variable (see above); `eval` code does not

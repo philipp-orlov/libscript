@@ -865,6 +865,72 @@ public:
         }
         l.uses.clear();
     }
+    // ---- for code that names arm64's registers itself (graph_emit.inc): no flags are remembered, nothing is folded ----
+    void raw(std::uint32_t v)
+    {
+        ins(v);
+        flags_ = Flags::None;
+    }
+    void rawImm(int rd, std::uint64_t v) { imm(rd, v); }
+    void rawAdd(int rd, int rn, std::int64_t v) { addImm(rd, rn, v); }
+    static bool rawLogical(std::uint64_t v, bool wide, std::uint32_t* field) noexcept { return logicalImm(v, wide, field); }
+    enum class At : std::uint8_t { StrB, LdrB, LdrSB, StrH, LdrH, LdrSH, StrW, LdrW, StrX, LdrX, StrS, LdrS, StrD, LdrD };
+    void rawMem(At what, int rt, int base, std::int32_t disp)
+    {
+        const int size = sizeOf(what);
+        const bool scaled = disp >= 0 && (disp & ((1 << size) - 1)) == 0 && (disp >> size) < 4096;
+        if (!scaled && !(disp >= -256 && disp <= 255)) {
+            addImm(kAddr, base, disp);
+            base = kAddr;
+            disp = 0;
+        }
+        access(formOf(what), size, rt, Ea{base, -1, 0, disp});
+    }
+    /// `[base + index << size]`, of whose index the low half counts.
+    void rawMemAt(At what, int rt, int base, int index)
+    {
+        const int size = sizeOf(what);
+        access(formOf(what), size, rt, Ea{base, index, size, 0, true});
+    }
+    void rawBranch(Label& l) { branch(0x14000000u, l); }
+    void rawCond(int cond, Label& l) { branchCondOnly(cond, l); }
+    static int sizeOf(At w) noexcept
+    {
+        static constexpr std::uint8_t size[] = {0, 0, 0, 1, 1, 1, 2, 2, 3, 3, 2, 2, 3, 3};
+        return size[int(w)];
+    }
+    static std::uint32_t formOf(At w) noexcept
+    {
+        static constexpr std::uint32_t form[] = {kStrB, kLdrB, kLdrSB, kStrH, kLdrH, kLdrSH, kStrW, kLdrW, kStrX, kLdrX, kStrS, kLdrS, kStrD, kLdrD};
+        return form[int(w)];
+    }
+    /// cbz (`nz`: cbnz).
+    void rawZero(bool nz, bool wide, int r, Label& l)
+    {
+        const std::uint32_t op = 0x34000000u | (wide ? 0x80000000u : 0u) | std::uint32_t(r);
+        const std::int32_t at = std::int32_t(buf.size());
+        std::uint32_t ordinal = 0;
+        bool near;
+        if (l.bound()) {
+            near = (at - l.pos) < (1 << 20) - 8;
+        } else {
+            ordinal = condOrdinal_++;
+            const std::vector<bool>& longs = longSet();
+            near = !longBranches && !(ordinal < longs.size() && longs[ordinal]);
+        }
+        if (!near) {
+            ins(op | (nz ? 0u : 0x01000000u) | (2u << 5));  // over the jump
+            branch(0x14000000u, l);
+        } else if (l.bound()) {
+            ins(op | (nz ? 0x01000000u : 0u) | (((std::uint32_t(l.pos - at) >> 2) & 0x7FFFFu) << 5));
+        } else {
+            l.uses.push_back(at);
+            forward_.emplace_back(at, ordinal);
+            ins(op | (nz ? 0x01000000u : 0u));
+        }
+    }
+    static int number(Reg r) noexcept { return X(r); }
+
     void jmp(Label& l) { branch(0x14000000u, l); }
     void jcc(Cond c, Label& l)
     {
@@ -1399,6 +1465,7 @@ public:
         moveStack(false, 8);
         ret();
     }
+    void callRuntimeAt(int r) { callRuntime(r); }
     void callAbs(const void* fn)
     {
         imm(kAddr, reinterpret_cast<std::uint64_t>(fn));
@@ -1425,6 +1492,50 @@ public:
     void push(Reg r) { pushX(X(r)); }
     void pop(Reg r) { popX(X(r)); }
     void nop() { ins(0xD503201Fu); }
+    // ---- code that keeps to the registers no call keeps (the matchers of regular expressions) ----
+    // It is called from C++ as it stands and pushes nothing, so it needs no `abiEnter` and leaves with `leafRet`.
+    /// The address of `l`, which is in this code and within a megabyte.
+    void adr(Reg d, Label& l)
+    {
+        const std::int32_t at = here();
+        if (l.bound()) {
+            ins(0x10000000u | ((std::uint32_t((l.pos - at) >> 2) & 0x7FFFFu) << 5) | std::uint32_t(X(d)));
+        } else {
+            l.uses.push_back(at);  // (`bind` fills in the distance where a conditional branch has it)
+            ins(0x10000000u | std::uint32_t(X(d)));
+        }
+    }
+    /// Both, as 32 bits, at `disp` (a multiple of 4 below 256) from `base`.
+    void store32x2(Reg base, std::int32_t disp, Reg lo, Reg hi)
+    {
+        ins(0x29000000u | ((std::uint32_t(disp / 4) & 0x7F) << 15) | (std::uint32_t(X(hi)) << 10) | (std::uint32_t(X(base)) << 5) | std::uint32_t(X(lo)));
+    }
+    /// A call into the runtime that keeps x4 to x13 but for x8, where the result goes.
+    void callKeeping(const void* fn)
+    {
+        ins(0xA9BA7BFDu);  // stp x29, x30, [sp, #-96]!
+        ins(0xA90117E4u);  // stp x4, x5, [sp, #16]
+        ins(0xA9021FE6u);  // stp x6, x7, [sp, #32]
+        ins(0xA9032BE9u);  // stp x9, x10, [sp, #48]
+        ins(0xA90433EBu);  // stp x11, x12, [sp, #64]
+        ins(0xF9002BEDu);  // str x13, [sp, #80]
+        imm(kAddr, reinterpret_cast<std::uint64_t>(fn));
+        ins(0xD63F0000u | (std::uint32_t(kAddr) << 5));  // blr
+        ins(0xAA0003E8u);                                // mov x8, x0
+        ins(0xF9402BEDu);  // ldr x13, [sp, #80]
+        ins(0xA94433EBu);  // ldp x11, x12, [sp, #64]
+        ins(0xA9432BE9u);  // ldp x9, x10, [sp, #48]
+        ins(0xA9421FE6u);  // ldp x6, x7, [sp, #32]
+        ins(0xA94117E4u);  // ldp x4, x5, [sp, #16]
+        ins(0xA8C67BFDu);  // ldp x29, x30, [sp], #96
+        flags_ = Flags::None;
+    }
+    /// The way back to C++, with rax for the result.
+    void leafRet()
+    {
+        ins(0xAA0803E0u);  // mov x0, x8
+        ret();
+    }
     /// Nops up to a boundary of `to` bytes (a loop's head: where the way round it starts in its line does not then depend
     /// on the length of what is before it; the nops run once, on the way in).
     void alignCode(std::int32_t to)

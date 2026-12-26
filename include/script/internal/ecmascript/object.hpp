@@ -21,6 +21,8 @@ struct SymbolCell : GCObject
     bool registered = false;  ///< created through Symbol.for, held by the registry
     bool isPrivate = false;   ///< a class's `#x`: no reflection sees it, and only its own object has it
 
+    static constexpr bool kTraced = true;
+
     SymbolCell() { kind = CellKind::Symbol; }
     std::size_t heapSize() const override { return sizeof(*this) + description.size() * 2; }
 };
@@ -49,6 +51,9 @@ struct BigIntCell : GCObject
     };
     bool negative = false;
     std::uint32_t count = 0;  ///< of the limbs that follow the cell
+
+    static constexpr bool kTraced = true;
+    static constexpr bool kLeaf = true;
 
     explicit BigIntCell(std::uint32_t limbs) noexcept : count(limbs) { kind = CellKind::BigInt; }
     Limb* limbs() noexcept { return reinterpret_cast<Limb*>(this + 1); }

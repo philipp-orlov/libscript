@@ -22,6 +22,7 @@ namespace script {
 namespace internal {
 namespace vm {
 
+enum class Op : std::uint16_t;
 struct CodeBlock;
 struct Ins;
 
@@ -29,9 +30,21 @@ namespace jit {
 struct CodeSpan;
 }
 
+/// The values that the code of a `Tier1Code::graphJob` will compare against: they live until it is dropped or its code is.
+const std::vector<JSValue>& graphJobHeld(const void* job) noexcept;
+/// The compile a helper has of the block of `code` (may be null) ends, or never begins.
+void dropGraphJobOf(Tier1Code* code, VM* vm) noexcept;
+
 /// What `compileTier1` makes. Owned by its code block.
 struct Tier1Code
 {
+    /// What code of the graph tier found out as it left (graph.hpp, `note`): per instruction, then per register for what the
+    /// code was entered with. Empty until there is something.
+    LeanVec<std::uint8_t> graphNotes;
+    LeanVec<std::uint32_t> graphHeads;  ///< the loop heads that code is wanted from, the last asked for last
+    std::uint32_t graphWait = 0;        ///< rounds of loops it has no way into, since it was made
+    void* graphJob = nullptr;           ///< a compile of the graph tier a helper is at (`GraphJob`)
+    std::uint8_t graphDrops = 0;        ///< how many of them came too late: what they had taken for constant had moved
     // One per compiled function, freed when its code is: from the payload pool, as are its tables (`Vec`).
     static void* operator new(std::size_t bytes) { return PoolAlloc<char>().allocate(bytes); }
     static void operator delete(void* p, std::size_t bytes) noexcept { PoolAlloc<char>().deallocate(static_cast<char*>(p), bytes); }
@@ -116,7 +129,7 @@ FastNative regexpTestNative() noexcept;
 /// `Array.prototype.includes` (data 0), `indexOf` (1) and `lastIndexOf` (2), and for the first two what they answer with no
 /// script run: `self` an array with no hole on the way, `from` an int32 or undefined; false for the rest.
 FastNative arrayIndexOfNative() noexcept;
-bool arraySearchQuick(JSValue self, JSValue needle, JSValue from, bool includes, JSValue* out) noexcept;
+bool arraySearchQuick(VM& vm, JSValue self, JSValue needle, JSValue from, bool includes, JSValue* out) noexcept;
 int regexpTestQuick(VM& vm, JSValue self, JSValue str);
 /// The usual cases of `parseInt` (a number, a short decimal string), without a call: false for the rest.
 bool parseIntQuick(JSValue v, JSValue r, JSValue* out) noexcept;
@@ -174,6 +187,8 @@ FastNative arrayBufferGetterNative() noexcept;
 /// The getter of `size` of `Map.prototype` and `Set.prototype`, and the class its data says.
 FastNative tableSizeNative() noexcept;
 ObjClass tableSizeClass(void* data) noexcept;
+/// How many entries a Map or a Set has.
+std::uint32_t tableSizeOf(JSObject* table) noexcept;
 /// Where compiled code reads the size of a Map or Set in its state: the first and the last entry (`entries` and the
 /// word after it), 32 bytes each, and how many of them are deleted. Not `ok` when the entries are not kept so.
 /// Also where optimized code probes the key index (`slots`, its begin and end) and an entry's `key`, `value` and `live`.
@@ -222,6 +237,13 @@ struct Tier2Code
     /// Where it relies on that: the offset of an instruction, and of the way out a jump there goes to once the epoch moves.
     Vec<std::pair<std::uint32_t, std::uint32_t>> epochSites;
     VM* listed = nullptr;                                         ///< whose `epochCodes` it is in
+    Vec<const void*> rests;                                       ///< the watched things it rests on (`VM::compileRests`), sorted
+    bool patched = false;  ///< its epoch checks are `epochSites`, written over once it no longer holds; else it compares `epoch`
+    /// Whether something it took for constant has changed since it was made.
+    bool outdated(std::uint32_t globalEpoch) const noexcept
+    {
+        return patched ? !epochSites.empty() && !listed : epoch != globalEpoch;
+    }
     /// Where a loop of it goes round with no look at the host's interrupt flag (made while the host had no interrupt
     /// handler): the offset of an instruction, and of the way out a jump there goes to once the host sets a handler.
     Vec<std::pair<std::uint32_t, std::uint32_t>> pollSites;
@@ -232,15 +254,17 @@ struct Tier2Code
     void* argsEntry = nullptr;                                    ///< `Tier1Code::argsEntry` of this code (null: `entry`)
     Vec<std::pair<std::uint32_t, std::uint32_t>> osr;     ///< (loop header, offset from `rx` of the way in)
     Vec<ValidityCell*> validities;
-    Vec<JSValue> held;                                    ///< values the code compares against, each counted
-    Vec<std::uint8_t> siteExits;                          ///< exits so far at each instruction
+    internal::Vec<JSValue> held;                                    ///< values the code compares against, each counted
+    Vec<std::uint8_t> siteExits;                          ///< exits so far at each instruction; 128 more: it has noted a kind this code does not know
     /// Calls whose callee it runs in place and whose guards leave before another instruction: (that one, the call).
     Vec<std::pair<std::uint32_t, std::uint32_t>> inlined;
     bool ctor = false;                                            ///< a frame `new` made may run it
     bool retired = false;                                         ///< taken out of use (`retireTier2`): made again when next asked for
     bool frameless = false;  ///< retired as the one frame of its block left it: none can be in it (none enters retired code)
+    std::uint16_t leaving = 0;  ///< exits of it that run an instruction: the way out goes back through it (`scriptVmOptExit`)
     Tier2Code* older = nullptr;                                   ///< a version it replaced, kept while frames may be in it
     Vec<std::uint64_t> exitRecs;                                  ///< the SSA tier's ways out of it (`scriptVmSsaExit`)
+    void* graph = nullptr;                                        ///< the graph tier's ways out of it (`GraphExits`), owned
     void* osrAddress(std::uint32_t header) const noexcept
     {
         for (const auto& e : osr)
@@ -272,6 +296,8 @@ JSValue generatorStarted(VM& vm, const JSValue* window, std::uint32_t n, CodeBlo
 JSValue asyncStopped(VM& vm, const JSValue* window, std::uint32_t n, CodeBlock* code, std::uint32_t pc);
 /// `AsyncEnter`, where the frame below is the job's.
 void jitAsyncEnter(VM* vm) noexcept;
+/// The block that a generator, or an async function that waits, goes on in.
+CodeBlock* generatorCode(JSObject* generator) noexcept;
 /// The registers of `c` some path from the entry reads before writing, past `this` and the parameters; `reached` gets which
 /// instructions a path from the entry reaches.
 std::vector<bool> readBeforeWritten(const CodeBlock& c, std::vector<bool>& reached);
@@ -286,16 +312,18 @@ std::vector<std::uint16_t> entryUndefs(const CodeBlock& c);
 int ssaTierMode() noexcept;
 /// From a loop that turned hot (`loop`, its header): only when a call in that loop is one to take in.
 CodeBlock* mergeInline(VM& vm, CodeBlock* code, std::uint32_t loop = ~0u);
-/// The same for the callees found hot since (`noteHot`), in a block that may be a copy already.
-CodeBlock* mergeAgain(VM& vm, CodeBlock* code);
+/// The same in a block looked at already, which may be a copy: for the callees found hot since (`noteHot`), or for the calls of
+/// the loop at `loop`, when it is not ~0u.
+CodeBlock* mergeAgain(VM& vm, CodeBlock* code, std::uint32_t loop);
 void noteHot(VM& vm, CodeBlock* code, std::uint32_t index, std::uint64_t uid);
 /// The block `f` (whose block is `code`, turning hot) runs from now on: `selfInline`'s copy when there is one, which `f` then
 /// holds in place of `code`. The copy starts cold, in the interpreter, which learns what its instructions make.
 CodeBlock* tierUpBlock(VM& vm, struct JSFunction* f, CodeBlock* code);
 /// Run the top frame, which belongs to a compiled function, from the instruction at `index`. Returns what `run` would.
 JSValue enterTier1(VM& vm, Tier1Code* code, std::uint32_t index);
-/// The same from the start, for one that entered other code from the same place just before.
-JSValue enterTier1Again(VM& vm, Tier1Code* code);
+/// The same from the start of `fr`, the top frame, after an `enterTier1` of this native frame: what the code returns, as a
+/// deferred frame holds it. 0 for an exception; one of C++ is thrown.
+std::uint64_t enterTier1Again(VM& vm, Frame* fr, const Tier1Code* code);
 
 /// The interpreter, restricted to one instruction of the top frame: used by compiled code for every instruction it does
 /// not translate itself. Returns the raw bits of `kStepFall` (went on to the next instruction), `kStepJump` (the frame's
@@ -357,6 +385,10 @@ bool numberLiteralPush(const CodeBlock& code, std::uint32_t i) noexcept;
 int jitNewArrayFilled(VM& vm, std::uint32_t index);
 int jitArrayPush(VM& vm, std::uint32_t index);
 int jitBinary(VM& vm, std::uint32_t index);
+/// `a op b` of two BigInts into the register `slot` of a deferred frame: 1, or 0 with nothing done when it is not for here
+/// (`jitArith` then). Null for an operator that has none. (bigint_fast.cpp)
+using BigEntry = std::uint64_t (SCRIPT_JIT_ABI*)(VM* vm, std::uint64_t a, std::uint64_t b, JSValue* slot);
+BigEntry bigEntry(Op op) noexcept;
 int jitArith(VM& vm, std::uint32_t index);  ///< `Add` to `UShr`: `jitBinary`, after two BigInts
 int jitBinaryImm(VM& vm, std::uint32_t index);
 int jitStepOne(VM& vm, std::uint32_t index);  ///< `Inc` and `Dec`
@@ -367,9 +399,12 @@ void jitUnwrapBound(VM& vm, JSValue* R, std::uint32_t base, std::uint32_t* argc)
 bool jitUnwrapCall(VM& vm, JSValue* R, std::uint32_t* base, std::uint32_t* argc) noexcept;
 /// The call's arguments in an array, for `arguments` and rest parameters.
 JSArray* jitCaptureArguments(VM& vm, const CodeBlock* c, const JSValue* args, std::uint32_t argc);
+void learnRest(CodeBlock* c, std::uint32_t argc) noexcept;
 int jitIn(VM& vm, std::uint32_t index);
 int jitToString(VM& vm, std::uint32_t index);
 int jitToConcat(VM& vm, std::uint32_t index);
+int jitAppendAll(VM& vm, std::uint32_t index);
+int jitAppend(VM& vm, std::uint32_t index);
 int jitStrCat(VM& vm, std::uint32_t index);
 int jitToNumber(VM& vm, std::uint32_t index);
 int jitUnary(VM& vm, std::uint32_t index);
@@ -427,6 +462,7 @@ int jitDelegateCall(VM& vm, std::uint32_t index);
 int jitDelegateDone(VM& vm, std::uint32_t index);
 int jitGetIteratorObj(VM& vm, std::uint32_t index);
 int jitNewRegExp(VM& vm, std::uint32_t index);
+int jitRestList(VM& vm, std::uint32_t index);
 int jitSharedRegExp(VM& vm, std::uint32_t index);
 int jitEnvHas(VM& vm, std::uint32_t index);
 int jitArgMap(VM& vm, std::uint32_t index);

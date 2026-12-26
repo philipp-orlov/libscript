@@ -734,6 +734,7 @@ CodeBlock* startBlock(VM& vm, CodeBlock* c)
     if (plan.start || plan.startTried)
         return plan.start;
     plan.startTried = true;
+    const VM::NoCollect noCollect(vm.ctx);
     CodeBlock* d = StartMaker(vm, c).make();
     if (!d)
         return nullptr;
@@ -749,6 +750,7 @@ CodeBlock* startBlock(VM& vm, CodeBlock* c)
         vm.releaseCode(d);
         return nullptr;
     }
+    vm.releaseCode(d);  // (no count of its own: `c` and the functions that take it keep it)
     return plan.start = d;
 }
 
@@ -760,11 +762,14 @@ CodeBlock* stepBlock(VM& vm, CodeBlock* c)
     if (plan.step || plan.stepTried || !vm.deferred)
         return plan.step;
     plan.stepTried = true;
+    const VM::NoCollect noCollect(vm.ctx);
     CodeBlock* d = StepMaker(vm, c).make();
     if (!d)
         return nullptr;
     d->gen = new GenPlan;
     d->gen->of = c;
+    ++c->refs;
+    vm.releaseCode(d);  // (no count of its own: the generator's block and its frames keep it)
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     if (const char* e = std::getenv("GENSTEP"); e && *e == '2')
         std::fputs(dump(*d).c_str(), stderr);

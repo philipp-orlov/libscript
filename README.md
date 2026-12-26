@@ -172,9 +172,9 @@ The numbers above come from the design, not from tuning one benchmark.
 <td width="50%" valign="top">
 
 ### 🧠 Memory that stays put
-Objects are counted, so most garbage is freed the moment it dies, not at the next collection. Short-lived objects
-skip even the counting: they are born young and swept in bulk. Nothing ever moves, so C++ can hold a pointer to any
-object. A cycle collector handles the rest. Once warm, a program **makes no call to `malloc`**, and
+Objects of the dynamic languages live in a traced heap: making one is a few instructions, dropping one costs nothing, and
+helper threads share the marking. C# objects are counted and go the moment they die. Nothing ever moves, so C++ can hold a
+pointer to any object. Once warm, a program **makes no call to `malloc`**, and
 [a test](tests/core/test_steady_state.cpp) holds that at zero. [More](docs/memory.md)
 
 </td>

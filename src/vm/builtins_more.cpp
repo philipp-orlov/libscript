@@ -1227,8 +1227,8 @@ void installMore(VM& vm)
         wrapPrimitive(vm, sp, ObjClass::String, empty);
         release(empty);
     }
-    method(vm, sp, "at", stringAt, 1);
-    method(vm, sp, "codePointAt", stringCodePointAt, 1);
+    method(vm, sp, "at", stringAt, 1)->flags |= JSFunction::kTame;
+    method(vm, sp, "codePointAt", stringCodePointAt, 1)->flags |= JSFunction::kTame;
     method(vm, sp, "normalize", stringNormalize, 0);
     method(vm, sp, "toLocaleLowerCase", [](VM& vm2, JSValue self, const JSValue* args, std::uint32_t argc, void*) -> JSValue {
         if (self.isNullish())
@@ -1292,6 +1292,7 @@ void installMore(VM& vm)
         vm.setIntrinsic(&vm.protos.bigint, bp);
         release(toJSValue(bp));
         JSFunction* bigCtor = constructor(vm, "BigInt", bigintCtor, 1, bp);
+        bigCtor->flags |= JSFunction::kTame;
         method(vm, bigCtor, "asIntN", bigintAsNFn, 2, nullptr);
         method(vm, bigCtor, "asUintN", bigintAsNFn, 2, reinterpret_cast<void*>(1));
         method(vm, bp, "toString", bigintToStringFn, 0);

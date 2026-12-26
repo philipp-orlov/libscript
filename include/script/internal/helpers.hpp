@@ -18,5 +18,11 @@ void runWithHelpers(unsigned helpers, void (*work)(void* context, bool first), v
 /// once. False, and nothing will run, when there is no helper to be had. There is one such work for the process.
 bool askHelper(void (*work)()) noexcept;
 
+/// Has a helper run `work(context)`, after what was given before it; what it throws ends the process. False, and it does not
+/// run, when there is no helper to be had.
+bool giveHelper(void (*work)(void* context), void* context) noexcept;
+/// Takes back what `giveHelper` was given with `context`: false when a helper has begun it.
+bool takeBack(void* context) noexcept;
+
 }  // namespace internal
 }  // namespace script

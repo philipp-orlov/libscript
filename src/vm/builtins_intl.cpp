@@ -22,6 +22,8 @@ Value intlNatives(script::Context& ctx);
 namespace vm {
 namespace bi {
 
+void installRelativeNatives(VM& vm, JSObject* natives);
+
 namespace {
 
 #include "intl_js.inc"
@@ -73,6 +75,7 @@ JSValue intlExports(VM& vm)
         return vm.throwError(ErrorCode::InternalError, e.what());
     }
     method(vm, asObject(natives.get()), "temporal", intlTemporal, 0);
+    installRelativeNatives(vm, asObject(natives.get()));
     CodeBlock* code = builtinModule(vm, BuiltinText::Intl, moduleText(), "<intl>", "intl");
     const Handle fn = Handle::adopt(toJSValue(vm.newFunction(vm.protos.function, code, nullptr, 0)));
     vm.releaseCode(code);

@@ -49,7 +49,7 @@ struct ImageStrings
     const std::uint8_t* table = nullptr;  ///< the table in the image, and where the image ends
     const std::uint8_t* end = nullptr;
     Vec<std::uint32_t> at;  ///< where in the table each string starts
-    Vec<Key> keys;          ///< null until asked for; each holds a count
+    internal::Vec<Key> keys;  ///< null until asked for
 };
 
 /// Let go of every `ImageStrings` of `vm`, at its teardown.

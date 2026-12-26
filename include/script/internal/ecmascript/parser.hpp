@@ -67,6 +67,11 @@ struct ModuleSyntax
     bool topLevelAwait = false;
 };
 
+class FunctionTexts;
+struct FunctionSummary;
+struct ProgramFunctions;
+class FunctionSink;
+
 class Parser
 {
 public:
@@ -103,6 +108,14 @@ public:
     /// `parseModule` then makes the function of a module a generator function (`ModuleInfo::twoStep`): the compiler has
     /// it stop after its call of `%module.export`.
     void twoStepModule() noexcept { twoStep_ = true; }
+    /// The functions that `texts` knows are stepped over (`NodeExtra::known`): for a script in JavaScript.
+    void useTexts(FunctionTexts* texts) noexcept { texts_ = texts; }
+    /// Step over the functions of `known`, which is of this source (those inside the one `parseFunctionAt` or
+    /// `parseArrowAt` is about to read).
+    void useKnown(const ProgramFunctions* known) noexcept { known_ = known; }
+    /// Tell `sink` of the functions read, for a source in JavaScript; a node of one it summarizes stands for it
+    /// (`NodeExtra::known`) as if it had been stepped over.
+    void useSink(FunctionSink* sink) noexcept { sink_ = sink; }
 
 private:
     bool checkRegExps_ = true;
@@ -110,6 +123,26 @@ private:
     bool dropUnread_ = false;
     bool legacyDecorators_ = false;  ///< TypeScript's old decorators: "/* @experimentalDecorators " is in the source
     bool twoStep_ = false;
+    FunctionTexts* texts_ = nullptr;
+    const ProgramFunctions* known_ = nullptr;
+    FunctionSink* sink_ = nullptr;
+    std::uint32_t inClass_ = 0;       ///< the classes around the token
+    std::uint32_t keepAt_ = ~0u;      ///< where a function starts whose tree is wanted: a promise's executor, a default export
+    std::uint32_t partStart_ = 0;  ///< where the function that is read again starts
+    /// The function that starts at the token, if it is one to step over.
+    const FunctionSummary* knownInner(bool isArrow) const;
+    /// Steps over it: the node that stands for it.
+    NodePtr stepOver(const FunctionSummary& known, NK kind);
+    /// What a function read may change: the state before it.
+    struct BeforeFunction
+    {
+        Node::Mark nodes;
+        std::size_t patterns;
+    };
+    BeforeFunction beforeFunction() const { return {Node::mark(), patternOnly_.size()}; }
+    /// `n`, a function just read, or what stands for it when the sink has made its summary.
+    NodePtr functionDone(NodePtr n, const BeforeFunction& before);
+    std::uint32_t blockEndLine_ = 0;  ///< the line of the last block's closing brace
     // ---- token plumbing ----
     void advance();
     bool at(Tok t) const noexcept { return cur_.type == t; }
@@ -226,7 +259,7 @@ private:
     NodePtr decoratorList();
     /// `evalBefore` is the count of `eval` calls when the arrow's text began, its parameters included.
     NodePtr arrowFromParams(std::vector<NodePtr> params, NodePtr returnType, std::uint32_t line, std::uint32_t evalBefore);
-    std::vector<NodePtr> argumentList();
+    std::vector<NodePtr> argumentList(bool executor = false);  ///< `executor`: of `new Promise`
     /// `allowModifiers` admits `private x: T` constructor parameter properties.
     std::vector<NodePtr> parameterList(bool allowModifiers = false);
 
@@ -250,6 +283,7 @@ private:
     {
         lexer_.next(cur_, regexAllowed);
         t_nodeColumn = cur_.col;
+        argumentsNames_ += cur_.type == Tok::Identifier && cur_.text.size() == 9 && cur_.text == u"arguments";
     }
     /// Where a call of `callee` is reported: a method's name, else where the callee starts.
     static std::uint32_t calleeColumn(const Node& callee)
@@ -285,6 +319,8 @@ private:
     bool noIn_ = false;      ///< parsing a for-in head: `in` ends the expression
     /// How many calls of a name `eval` have been parsed: a function holds one if the count moved while it was parsed.
     std::uint32_t evalCalls_ = 0;
+    /// The same for the functions and classes, the name `arguments` and the assignments that `Node::noAppends` is about.
+    std::uint32_t functions_ = 0, argumentsNames_ = 0, appends_ = 0;
     void noteCallee(const Node& callee)
     {
         if (callee.kind == NK::Identifier && callee.text == u"eval")
@@ -348,6 +384,7 @@ private:
         {
             labels.swap(p.labels_);
             ++p.fnDepth_;
+            ++p.functions_;
             arrow = isArrow;
             if (!isArrow)
                 ++p.plainFnDepth_;

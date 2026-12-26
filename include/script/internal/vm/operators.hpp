@@ -30,6 +30,14 @@ inline constexpr std::uint32_t kJoinedForNumber = 1u << 20;
 /// next append cheap would cost twice its length, and a rope made by doubling is long for nothing. It stays a rope,
 /// and each append adds a piece.
 inline constexpr std::uint32_t kJoinedToAppend = 1u << 22;
+/// Where a string that more than one may hold starts to grow in a shared buffer: short of it, a copy costs less.
+inline constexpr std::size_t kSharedLength = 256;
+/// The room of an append buffer for `length` units: twice that while small, half again above 64 KiB, so that a string
+/// kept after it is built holds less slack and the pool's freed blocks can be used again (2x never fits the next one).
+inline std::size_t appendRoom(std::size_t length) noexcept
+{
+    return length < (std::size_t(32) << 10) ? length * 2 : length + length / 2;
+}
 inline bool readInPieces(const StringCell* s) noexcept
 {
     return s->isRope() && s->length > kJoinedForNumber;
@@ -147,6 +155,8 @@ JSValue bigintBinary(VM& vm, Op op, JSValue a, JSValue b);
 bool bigintBinaryInto(VM& vm, Op op, JSValue a, JSValue b, JSValue& slot);
 /// Two BigInts in order: -1, 0 or 1.
 int bigintOrder(JSValue a, JSValue b) noexcept;
+/// The same against an int32.
+int bigintOrderInt(JSValue a, std::int32_t b) noexcept;
 /// 0 negation, 1 `~`, 2 `++`, 3 `--`.
 JSValue bigintUnary(VM& vm, int kind, JSValue a);
 JSValue bigintFromText(VM& vm, StringView text, bool* ok);

@@ -71,7 +71,7 @@ void churn(const char* name, const std::string& body, int rounds = 120, int from
     for (int r = 0; r < rounds; ++r) {
         (void)fn.call({Value(double(r))});
         ctx.runJobs();
-        if (r % 5 == 4)
+        if (r % 5 == 4 || r == from)
             ctx.collectGarbage();
         if (r == from)
             a = snap(ctx);
@@ -156,6 +156,20 @@ TEST(churnRegExp)
                     " s += re.test('xa' + i + 'b') ? 1 : 0; } return s;");
 }
 
+TEST(churnRegExpLiteral)
+{
+    // The texts of literals made anew: each RegExp of one holds a count of it.
+    churn("regexpliteral", "var s = 0; for (var i = 0; i < 40; i++) s += new Function('var s = 0; for (var k = 0; k < 20; k++) s += /q' +"
+                           " (r * 1000 + i) + 'z?/.test(\"q' + (r * 1000 + i) + '\") ? 1 : 0; return s;')(); return s;",
+          300, 200, true);  // (the caches of programs are full by round 200)
+}
+
+TEST(churnPendingPromises)
+{
+    // Promises that nothing settles, with more reactions than their cells have room for.
+    churn("pending", "for (var i = 0; i < 2000; i++) { var p = new Promise(function () {}); p.then(1); p.then(2); p.then(3); } return 0;");
+}
+
 TEST(churnJson)
 {
     churn("json", "var s = 0; for (var i = 0; i < 3000; i++) { var j = JSON.parse('{\"u' + r + '_' + i + '\":1,\"b\":[1,2,3]}');"
@@ -199,6 +213,8 @@ TEST(burstMapGivesBack)
                       " for (var i = 0; i < n; i++) m.set('x' + i, i); for (var i = 10; i < n; i++) m.delete('x' + i); return m.size;",
           60, 20);
     Context ctx(vmOptions());
+    // (The pool is the process's: from what the tests before left of it.)
+    const std::uint64_t heldBefore = ctx.stats().payloadMappedBytes - ctx.stats().payloadRetainedBytes;
     Value fn = ctx.eval("(function (n) { var m = globalThis.M || (globalThis.M = new Map()); for (var i = 0; i < n; i++) m.set(i, i);"
                         " for (var i = 10; i < n; i++) m.delete(i); return m.size; })", "<burst>", Language::JavaScript);
     (void)fn.call({Value(1000000.0)});
@@ -209,7 +225,7 @@ TEST(burstMapGivesBack)
     CHECK(ctx.stats().heapBytes < (2u << 20));
     // The table's own storage (out of line, in the payload pool) too.
     const Context::Stats st = ctx.stats();
-    CHECK(st.payloadMappedBytes - st.payloadRetainedBytes < (4u << 20));
+    CHECK(st.payloadMappedBytes - st.payloadRetainedBytes < heldBefore + (4u << 20));
 }
 
 TEST(burstJobsGiveBack)
@@ -286,6 +302,7 @@ TEST(aLargeArrayGrowsWithoutATrail)
 TEST(burstArrayGivesBack)
 {
     Context ctx(vmOptions());
+    const std::uint64_t heldBefore = ctx.stats().payloadMappedBytes - ctx.stats().payloadRetainedBytes;
     Value fn = ctx.eval("(function (n, how) { var a = globalThis.A || (globalThis.A = []); for (var i = 0; i < n; i++) a.push(i);"
                         " if (how) a.length = 10; else while (a.length > 10) a.pop(); return a.length; })",
                         "<burst>", Language::JavaScript);
@@ -297,7 +314,7 @@ TEST(burstArrayGivesBack)
         }
         CHECK(ctx.stats().heapBytes < (2u << 20));
         const Context::Stats st = ctx.stats();
-        CHECK(st.payloadMappedBytes - st.payloadRetainedBytes < (4u << 20));  // (the elements, out of line)
+        CHECK(st.payloadMappedBytes - st.payloadRetainedBytes < heldBefore + (4u << 20));  // (the elements, out of line)
     }
 }
 
@@ -309,7 +326,10 @@ TEST(anArrayFilledAndClearedKeepsItsBuffer)
     Value fn = ctx.eval("(function (n, how) { var a = globalThis.Q || (globalThis.Q = []); for (var i = 0; i < n; i++) a.push(i);"
                         " if (how) a.length = 0; else a.splice(1, a.length - 1); return a.length; })",
                         "<queue>", Language::JavaScript);
-    auto inUse = [&] { return ctx.stats().heapBytes; };
+    auto inUse = [&] {
+        ctx.collectGarbage();
+        return ctx.stats().heapBytes;
+    };
     for (int how = 0; how < 2; ++how) {
         (void)fn.call({Value(500000.0), Value(double(how))});
         const std::uint64_t held = inUse();
@@ -433,10 +453,10 @@ TEST(aDeepRecursionGivesItsStackPagesBack)
 }
 
 #if SCRIPT_LANG_PYTHON
-TEST(aBurstFreedByCountsAloneGivesItsBlocksBack)
+TEST(aBurstGivesItsBlocksBackToAProgramThatMakesLittle)
 {
-    // Python frees a burst of objects by reference counting: no collection follows, and the budget armed at the burst's
-    // peak is not reached again. The heap falling to a sixteenth of that budget trims the pools all the same.
+    // The budget armed at a burst's peak is not reached again by a program that makes little after it: the collector looks at
+    // the time as well, once a second, and what the burst took goes back.
     Context::Options options;
     options.language = Language::Python;
     Context ctx(options);
@@ -454,10 +474,14 @@ TEST(aBurstFreedByCountsAloneGivesItsBlocksBack)
     const std::uint64_t peak = ctx.stats().reservedBytes;
     for (int i = 0; i < 50; ++i)
         CHECK_EQ(round.call({Value(300.0)}).toInt(), 300);
-    // Not at once: only a heap that stays low for a second gives its blocks back (a program ending just after its burst
-    // would pay for it for nothing). Then the next MiB made finds it so.
+    // Not at once: a program ending just after its burst would pay for it for nothing.
     const std::uint64_t soon = ctx.stats().reservedBytes;
+    // (Later when the last collection took long, which it does with the checks of a sanitizer.)
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+    std::this_thread::sleep_for(std::chrono::milliseconds(4000));
+#else
     std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+#endif
     for (int i = 0; i < 50; ++i)
         CHECK_EQ(round.call({Value(300.0)}).toInt(), 300);
     const std::uint64_t after = ctx.stats().reservedBytes;

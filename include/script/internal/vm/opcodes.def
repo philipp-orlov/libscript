@@ -199,9 +199,11 @@ OP(Append, "RR-")
 OP(Unshare, "R--")
 // A sum of three or more pieces whose left side is a string by then (`'a' + x + 'b' + y`, a template): each piece is
 // made a string where it is evaluated (ToConcat: ToPrimitive with no hint, then ToString, as `+` does with a string
-// on its left), and StrCat joins registers b .. b + c - 1 into a.
+// on its left; a number stays one), and StrCat joins registers b .. b + c - 1 into a. AppendAll is StrCat and the Append
+// of what it makes to a.
 OP(ToConcat, "RR-")
 OP(StrCat, "RRN")
+OP(AppendAll, "RRN")
 OP(ArgCount, "R--")
 OP(SharedRegExp, "RKK")
 // `new Promise(executor)` with the executor's body in place (`Compiler::promiseInPlace`). JNotPromise jumps when the
@@ -277,6 +279,12 @@ OP(Decorator, "RN-")
 // JNotArrayIter ->slow: jumps unless an array is iterated as the language made it, as far as the VM knows now (slow is right
 // either way, and finds out): `[a, b] = [x, y]` then takes the values without the array (`Compiler::bindLiteral`).
 OP(JNotArrayIter, "NJ")
+// `f(x, ...rest)` of a rest parameter that is only passed on (`CodeBlock::kRestRegs`), its registers moved behind x: JNotRest a
+// ->slow jumps unless the call gave exactly a arguments past the fixed parameters; the call of f that follows has that count
+// (`learnRest` writes both). RestList a b c, there: the array of the c registers from b on and what the rest parameter iterates,
+// into b; the array of the rest parameter itself, once there has to be one, is in a.
+OP(JNotRest, "NJ")
+OP(RestList, "RRN")
 // JNotScriptFn a ->slow: jumps unless the register holds a function in JavaScript of this realm. `for...of` calls the `next`
 // of a program's iterator itself then (as `for await` does), so that the call can run in place; slow is right for any.
 OP(JNotScriptFn, "RJ")

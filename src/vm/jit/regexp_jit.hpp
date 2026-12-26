@@ -7,7 +7,7 @@
 
 #include <string_view>
 
-#include "script/internal/ecmascript/regexp.hpp"
+#include "script/internal/ecmascript/regexp_program.hpp"
 
 namespace script {
 namespace internal {
@@ -16,6 +16,19 @@ namespace jit {
 
 /// `regex::exec`, by the program's native matcher once it has run hot and where this build can make one.
 bool regexExec(const ecmascript::regex::Program& program, std::u16string_view input, std::size_t start, ecmascript::regex::Matcher& matcher);
+
+/// The same by the native matcher alone, for a caller with no `CodeLimit`: 1 a match, 0 none, -1 when there is no such
+/// matcher (yet) or no memory for its stack. `at` is no more than the length.
+inline int regexRun(const ecmascript::regex::Program& program, std::u16string_view input, std::uint32_t at, ecmascript::regex::Matcher& matcher)
+{
+    if (program.refuses(input, at))
+        return 0;
+    const ecmascript::regex::NativeMatcher* const m = program.native.load(std::memory_order_acquire);
+    if (!m || matcher.poll || matcher.room < program.registers) [[unlikely]]
+        return -1;
+    const std::uint32_t r = m->run(&matcher.frame, input.data(), std::uint32_t(input.size()), at);
+    return r > 1 ? -1 : int(r);
+}
 
 }  // namespace jit
 }  // namespace vm

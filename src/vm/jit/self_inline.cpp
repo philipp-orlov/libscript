@@ -40,7 +40,7 @@ bool inPlaceOp(Op op)
     case Op::Eq: case Op::Ne: case Op::StrictEq: case Op::StrictNe: case Op::In: case Op::InstanceOf:
     case Op::AddI: case Op::SubI: case Op::MulI: case Op::ModI: case Op::BitAndI: case Op::BitOrI: case Op::BitXorI:
     case Op::ShlI: case Op::ShrI: case Op::UShrI: case Op::Neg: case Op::ToNumber: case Op::ToNumeric: case Op::ToString:
-    case Op::ToConcat: case Op::StrCat:
+    case Op::ToConcat: case Op::StrCat: case Op::AppendAll:
     case Op::Not: case Op::BitNot: case Op::TypeOf: case Op::Inc: case Op::Dec: case Op::Append: case Op::Unshare:
     case Op::Jmp: case Op::JTrue: case Op::JFalse: case Op::JNullish: case Op::JNotNullish: case Op::JUndefined:
     case Op::JNotUndefined: case Op::JLt: case Op::JLe: case Op::JGt: case Op::JGe: case Op::JNotLt: case Op::JNotLe:
@@ -132,6 +132,7 @@ std::vector<std::uint16_t> entryUndefs(const CodeBlock& c)
 
 CodeBlock* selfInline(VM& vm, CodeBlock* c, JSFunction* f)
 {
+    const VM::NoCollect noCollect(vm.ctx);
     // A very small function (`fib`) goes one level deeper: its copy stays small, and its calls are most of what it does.
     const int depth = vm.selfInlining == 2 && !vm.selfInliningSet && c->code.size() <= 20 ? 3 : vm.selfInlining;
     if (c->selfInlined)
@@ -143,7 +144,7 @@ CodeBlock* selfInline(VM& vm, CodeBlock* c, JSFunction* f)
     if (!c->name || n == 0 || n > kSelfInlineMaxCode || !c->handlers.empty() || !c->evalScopes.empty() ||
         c->lines.size() != n)
         return nullptr;
-    if (c->flags & (CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs | CodeBlock::kArgCount |
+    if (c->flags & (CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs | CodeBlock::kArgCount | CodeBlock::kRestRegs |
                     CodeBlock::kClassConstructor | CodeBlock::kProgram | CodeBlock::kDerived))
         return nullptr;
     std::vector<bool> target(n + 1, false);
@@ -343,8 +344,7 @@ CodeBlock* selfInline(VM& vm, CodeBlock* c, JSFunction* f)
     d->inlinedFrom = c;
     ++c->refs;
     c->selfInlined = d;
-    // No count of its own: each function that takes it holds one (`tierUpBlock`).
-    --d->refs;
+    vm.releaseCode(d);  // (no count of its own: the functions that take it have it, `tierUpBlock`)
     return d;
 }
 
@@ -355,12 +355,10 @@ CodeBlock* tierUpBlock(VM& vm, JSFunction* f, CodeBlock* c)
     CodeBlock* d = selfInline(vm, c, f);
     if (!d)
         return c;
-    ++d->refs;
     if (c->only == f)
         c->only = nullptr;
     vm.functionMade(d, f);
     f->code = d;
-    vm.releaseCode(c);
     return d;
 }
 

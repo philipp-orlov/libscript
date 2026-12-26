@@ -118,8 +118,8 @@ template <bool Def>
 [[gnu::always_inline]] inline void setReg(VM& vm, JSValue& slot, JSValue value) noexcept
 {
     if constexpr (Def) {
+        (void)vm;
         slot = value;
-        vm.releaseDeferred(value);
     } else {
         (void)vm;
         const JSValue old = slot;
@@ -179,19 +179,30 @@ inline void retainReg(VM& vm, JSValue v) noexcept
 // The same, for code that runs in either mode.
 inline void setReg(VM& vm, JSValue& slot, JSValue value) noexcept
 {
-    vm.deferred ? setReg<true>(vm, slot, value) : setReg<false>(vm, slot, value);
+    setReg<true>(vm, slot, value);
 }
-inline void copyReg(VM& vm, JSValue& slot, JSValue value) noexcept
+inline void copyReg(VM&, JSValue& slot, JSValue value) noexcept
 {
-    vm.deferred ? copyReg<true>(slot, value) : copyReg<false>(slot, value);
+    copyReg<true>(slot, value);
 }
-inline void clearReg(VM& vm, JSValue& slot) noexcept
+inline void clearReg(VM&, JSValue& slot) noexcept
 {
-    vm.deferred ? clearReg<true>(slot) : clearReg<false>(slot);
+    clearReg<true>(slot);
 }
-inline void clearRegs(VM& vm, JSValue* R, std::uint32_t from, std::uint32_t to) noexcept
+inline void clearRegs(VM&, JSValue* R, std::uint32_t from, std::uint32_t to) noexcept
 {
-    vm.deferred ? clearRegs<true>(R, from, to) : clearRegs<false>(R, from, to);
+    clearRegs<true>(R, from, to);
+}
+
+/// `Op::ToConcat`: `v` as `+` with a string beside it takes it, a string, or a number whose text `StrCat` writes. Owned.
+inline JSValue pieceOf(VM& vm, JSValue v)
+{
+    const JSValue p = toPrimitiveHint(vm, v, 0);
+    if (p.isException() || p.isNumber() || isString(p))
+        return p;
+    const JSValue r = toStringValue(vm, p);
+    release(p);
+    return r;
 }
 
 /// A sloppy function's `this` as its frame gets it (OrdinaryCallBindThis): the global object for none, and for a primitive
@@ -488,6 +499,10 @@ inline JSValue forInMark(const CodeBlock* code, JSValue value, bool own) noexcep
 /// descriptors) when they were listed: no trap is asked again here, as other engines ask none.
 int forInStill(VM& vm, JSValue value, JSValue key)
 {
+    std::uint32_t at;
+    if (isObject(value) && hasElems(asObject(value)) && isString(key) && arrayIndexOf(key.asCell(), &at) &&
+        at < static_cast<JSArray*>(asObject(value))->length && !static_cast<JSArray*>(asObject(value))->holeAt(at))
+        return 1;  // (an element of its own)
     if (!isObject(value) || proxyOf(asObject(value)))
         return 1;
     return bi::objHasProperty(vm, asObject(value), static_cast<Key>(key.asCell()));
@@ -597,7 +612,8 @@ JSValue forInKeysNow(VM& vm, JSValue value, bool* own)
             else
                 named.push_back(k);
         });
-        std::sort(indexes.begin(), indexes.end());
+        if (!std::is_sorted(indexes.begin(), indexes.end()))  // (elements are; names may lie anywhere)
+            std::sort(indexes.begin(), indexes.end());
         indexes.erase(std::unique(indexes.begin(), indexes.end()), indexes.end());
         const bool first = earlier.empty();
         for (std::uint32_t index : indexes) {
@@ -1285,23 +1301,15 @@ JSValue* stringMethodRead(VM& vm, InlineCache& ic, Key key)
 }
 
 /// The slot a cached add stores into: one in place, or an out-of-line one (the buffer is made or grown to hold it).
-/// `*slot = v` for a slot of `o`: counted and the old value let go, unless `o` is young and counts nothing (docs/vm-core.md,
-/// "Young cells").
-inline void storeSlot(JSObject* o, JSValue* slot, JSValue v) noexcept
+/// `*slot = v` for a slot of `o`.
+inline void storeSlot(JSObject*, JSValue* slot, JSValue v) noexcept
 {
-    const JSValue old = *slot;
     *slot = v;
-    if (headerOf(reinterpret_cast<CellPtr>(o))->gc & VM::kYoungGc)
-        return;
-    retain(v);
-    release(old);
 }
-/// `*slot = v` for a new slot of `o`: counted unless `o` is young.
-inline void storeNewSlot(JSObject* o, JSValue* slot, JSValue v) noexcept
+/// `*slot = v` for a new slot of `o`.
+inline void storeNewSlot(JSObject*, JSValue* slot, JSValue v) noexcept
 {
     *slot = v;
-    if (!(headerOf(reinterpret_cast<CellPtr>(o))->gc & VM::kYoungGc))
-        retain(v);
 }
 inline JSValue* roomForAdd(VM& vm, JSObject* o, std::uint32_t index)
 {
@@ -1310,11 +1318,32 @@ inline JSValue* roomForAdd(VM& vm, JSObject* o, std::uint32_t index)
     return o->slotAt(index);
 }
 
-/// A store through the site's `PolyCache`: true when an entry applied and the store is done.
-int storePoly(VM& vm, CodeBlock* code, const InlineCache& ic, JSObject* o, JSValue v)
+/// `o.key = v` as the megamorphic store cache says: true when it did.
+bool megaStore(VM& vm, JSObject* o, Key key, JSValue v)
+{
+    const MegaStore& e = vm.megaStores[VM::megaSlot(o->h.shape, key)];
+    if (e.shape != o->h.shape || e.key != key)
+        return false;
+    if (e.next == 0) {
+        storeSlot(o, o->slotAt(e.index), v);
+        return true;
+    }
+    if ((e.validity && !e.validity->valid) || (o->h.flags & (cellflags::kIsProto | cellflags::kNotExtensible)))
+        return false;
+    const std::uint32_t next = e.next;
+    storeNewSlot(o, roomForAdd(vm, o, e.index), v);
+    o->h.shape = next;
+    return true;
+}
+
+/// A store through the site's `PolyCache`, or the megamorphic cache of a site marked for it: true when an entry applied and
+/// the store is done.
+int storePoly(VM& vm, CodeBlock* code, const InlineCache& ic, JSObject* o, Key key, JSValue v)
 {
     if (!ic.pad)
         return 0;
+    if (ic.flags & InlineCache::kMegaSite)
+        return megaStore(vm, o, key, v);
     const PolyCache& pc = code->poly[ic.pad - 1];
     for (std::uint8_t i = 0; i < pc.n; ++i) {
         const PolyEntry& e = pc.e[i];
@@ -1498,6 +1527,41 @@ void learnAdd(VM& vm, InlineCache& ic, JSObject* o, std::uint32_t before, Key ke
     ic.holder = nullptr;
 }
 
+/// A store of `key` to `o`, whose shape was `before`, is done: remember it, at the site while that has room for its shape,
+/// else in the megamorphic cache, to which the site then goes at once.
+void learnStore(VM& vm, CodeBlock* code, InlineCache& ic, JSObject* o, std::uint32_t before, Key key)
+{
+    bool mega = (ic.flags & InlineCache::kMegaSite) != 0;
+    if (!mega && ic.pad && ic.shape != 0 && ic.shape != before) {
+        const PolyCache& pc = code->poly[ic.pad - 1];
+        mega = pc.n == 4;
+        for (const PolyEntry& e : pc.e)
+            mega = mega && e.shape != before && (e.kind == PolyEntry::Write || e.kind == PolyEntry::Add);
+        if (mega && !vm.megaStores)
+            vm.megaStores = static_cast<MegaStore*>(std::calloc(std::size_t(1) << VM::kMegaBits, sizeof(MegaStore)));
+        mega = mega && vm.megaStores;
+    }
+    InlineCache found;
+    InlineCache& to = mega ? found : ic;
+    if (mega && o->isDictionary(vm))
+        return;
+    if (o->h.shape == before)
+        learnOwnWrite(vm, to, o, key, code);
+    else
+        learnAdd(vm, to, o, before, key, true, code);
+    if (!mega)
+        return;
+    ic.flags |= InlineCache::kMegaSite;
+    if (!found.shape)
+        return;
+    MegaStore& e = vm.megaStores[VM::megaSlot(before, key)];
+    if (e.validity)
+        vm.releaseValidity(e.validity);
+    detail::incRef(key);
+    if (e.key)
+        detail::decRef(e.key);
+    e = MegaStore{before, found.index, key, found.next, 0, found.validity};
+}
 
 /// A store by a computed key that is a symbol or a name (`this[kState] = v`), done from the site's `ElemCache` ways as
 /// `jitPutProp` does a named store from its inline cache: a write to an own data property, or an add. True when a way
@@ -1737,7 +1801,7 @@ JSArray* captureArguments(VM& vm, const JSValue* args, std::uint32_t argc)
 
 JSArray* captureArgumentsFor(VM& vm, const CodeBlock* c, const JSValue* args, std::uint32_t argc, JSValue callee)
 {
-    if (!(c->flags & CodeBlock::kRestOnly)) {
+    if (!(c->flags & (CodeBlock::kRestOnly | CodeBlock::kRestRegs))) {
         JSArray* all = captureArguments(vm, args, argc);
         if ((c->flags & CodeBlock::kArgsCallee) && isFunction(callee)) {
             // (A function that is not sloppy, or has other than plain parameters, finds the accessor that throws on
@@ -1755,10 +1819,60 @@ JSArray* captureArgumentsFor(VM& vm, const CodeBlock* c, const JSValue* args, st
         }
         return all;
     }
-    const std::uint32_t n = argc > c->nparams ? argc - c->nparams : 0;
+    const std::uint32_t fixed = (c->flags & CodeBlock::kRestRegs) ? restFrom(c) : c->nparams;
+    const std::uint32_t n = argc > fixed ? argc - fixed : 0;
     JSArray* rest = vm.newArray(vm.protos.array, 0, n);
-    rest->fillFresh(args + c->nparams, n);
+    rest->fillFresh(args + fixed, n);
     return rest;
+}
+
+/// `RestList` (opcodes.def) for the frame `fr`: false with an exception.
+bool restList(VM& vm, Frame* fr, const Ins* ins)
+{
+    JSValue* R = fr->R;
+    const std::uint32_t fixed = restFrom(fr->code), lead = ins->c;
+    JSValue& own = R[ins->a];
+    const bool plain = arrayIterationProtosIntact(vm);
+    std::uint32_t n = 0;
+    const JSValue* from = R + 1 + fixed;
+    Handle made;
+    if (fr->argc < fr->code->nparams) {
+        n = fr->argc > fixed ? fr->argc - fixed : 0;
+        if (!plain) {
+            // What the program iterates is the rest parameter's one array: the frame has it from now on.
+            JSArray* rest = vm.newArray(vm.protos.array, 0, n);
+            rest->fillFresh(from, n);
+            setReg(vm, own, toJSValue(rest));
+            fr->argc = fr->code->nparams;
+            vm.argsHigh = std::max(vm.argsHigh, &own + 1);  // (as an argument its caller lets go of)
+        }
+    }
+    if (fr->argc >= fr->code->nparams) {
+        auto* rest = static_cast<JSArray*>(asObject(own));
+        if (!arrayIterationIntact(vm, own) || spreadHoles(rest, rest->length)) {
+            made = Handle::adopt(spreadSource(vm, own));
+            if (made.get().isException())
+                return false;
+            rest = static_cast<JSArray*>(asObject(made.get()));
+        }
+        JSArray* list = vm.newArray(vm.protos.array, 0, lead + rest->length);
+        list->fillFresh(R + ins->b, lead);
+        for (std::uint32_t i = 0; i < rest->length; ++i) {
+            const JSValue v = rest->get(i);
+            retain(v);
+            list->append(vm, v);
+        }
+        setReg(vm, R[ins->b], toJSValue(list));
+        return true;
+    }
+    JSArray* list = vm.newArray(vm.protos.array, 0, lead + n);
+    list->fillFresh(R + ins->b, lead);
+    for (std::uint32_t i = 0; i < n; ++i) {
+        retain(from[i]);
+        list->append(vm, from[i]);
+    }
+    setReg(vm, R[ins->b], toJSValue(list));
+    return true;
 }
 
 /// What CreateDataPropertyOrThrow refuses (a class field or a computed class member defined on an object that cannot take
@@ -2073,7 +2187,7 @@ struct GenState : NativeState
     }
     JSValue callee = JSValue::undefined();
     /// The code it runs, which `pcIndex` is an index in: the callee's, or the one a merged copy in the callee now was made
-    /// from, which the copy holds.
+    /// from (`generatorCode` for the collector).
     CodeBlock* resumeCode = nullptr;
     // (These four in eight bytes: compiled code writes them at once, `Op::GenStop`.)
     alignas(8) std::uint32_t pcIndex = 0;
@@ -2105,11 +2219,7 @@ struct GenState : NativeState
     /// The body has ended (requests may still wait).
     void clear_() noexcept
     {
-        for (std::uint32_t i = 0; i < count; ++i) {
-            release(regs()[i]);
-            regs()[i] = JSValue::undefined();
-        }
-        release(callee);
+        count = 0;
         callee = JSValue::undefined();
     }
 };
@@ -2157,7 +2267,7 @@ JSValue newGenerator(VM& vm, JSFunction* f, CodeBlock* c, JSObject* proto)
         opt::planSuspends(*c);
     const std::size_t bytes = generatorBytes(c);
     const ObjClass cls = (c->flags & CodeBlock::kAsyncGen) ? ObjClass::AsyncGenerator : ObjClass::Generator;
-    if (bytes <= mem::LocalHeap::kMaxSmall) {
+    if (bytes <= TraceHeap::kMaxSmall) {
         const std::uint32_t shape = vm.rootShapeIdFor(proto, c->generatorShape);
         auto* o = static_cast<JSObject*>(vm.allocCell(bytes, Kind::Object, cls, 0));
         o->h.shape = shape;
@@ -2183,6 +2293,8 @@ JSValue newGenerator(VM& vm, JSFunction* f, CodeBlock* c, JSObject* proto)
 }
 
 }  // namespace
+
+CodeBlock* generatorCode(JSObject* generator) noexcept { return genStateOf(generator)->resumeCode; }
 
 std::unique_ptr<bi::AsyncGenRequests>* bi::asyncGenRequestsOf(JSValue v) noexcept
 {
@@ -2553,7 +2665,7 @@ bool iteratorOf(VM& vm, JSValue src, JSValue* iterator, JSValue* next)
 }
 
 /// `GenAt` to `GenFn`, of a deferred frame: its registers hold no counts, the generator's slots do.
-void genOp(VM& vm, JSValue* R, const Ins& in)
+void genOp(JSValue* R, const Ins& in)
 {
     const Op op = in.opcode();
     const bool reads = op == Op::GenAt || op == Op::GenGet || op == Op::GenFn;
@@ -2562,13 +2674,7 @@ void genOp(VM& vm, JSValue* R, const Ins& in)
     case Op::GenAt: R[in.a] = JSValue::int32(std::int32_t(g->pcIndex)); break;
     case Op::GenGet: R[in.a] = g->regs()[in.c]; break;
     case Op::GenFn: R[in.a] = g->callee; break;
-    case Op::GenPut: {
-        const JSValue old = g->regs()[in.b];
-        g->regs()[in.b] = R[in.c];
-        retain(R[in.c]);
-        release(old);
-        break;
-    }
+    case Op::GenPut: g->regs()[in.b] = R[in.c]; break;
     case Op::GenRun: g->state = GenState::Running; break;
     case Op::GenRaw: g->raw = R[in.b].bits == JSValue::int32(2).bits; break;
     case Op::GenStop:
@@ -3159,12 +3265,7 @@ L_DefEnv: {
 }
 
 L_NewBox: {
-    if constexpr (Def)
-        retain(R[ins->a]);  // the box's own count, where the register held none
-    Box* box = vm.newBox(R[ins->a]);  // takes the register's count
-    R[ins->a] = JSValue::cell(reinterpret_cast<CellPtr>(box));
-    if constexpr (Def)
-        release(R[ins->a]);
+    R[ins->a] = JSValue::cell(reinterpret_cast<CellPtr>(vm.newBox(R[ins->a])));
     NEXT();
 }
 L_GetBox:
@@ -3172,13 +3273,8 @@ L_GetBox:
     NEXT();
 L_PutBox: {
     Box* box = reinterpret_cast<Box*>(R[ins->a].asCell());
-    const JSValue old = box->value;
     vm.boxWritten(box);
     box->value = R[ins->b];
-    if (!vm.youngHeader(&box->h)) [[likely]] {  // (a young box counts nothing)
-        retain(box->value);
-        release(old);
-    }
     NEXT();
 }
 L_CopyBox: {
@@ -3193,13 +3289,8 @@ L_GetUpval:
     NEXT();
 L_PutUpval: {
     Box* box = fn->upvals()[ins->a];
-    const JSValue old = box->value;
     vm.boxWritten(box);
     box->value = R[ins->b];
-    if (!vm.youngHeader(&box->h)) [[likely]] {  // (a young box counts nothing)
-        retain(box->value);
-        release(old);
-    }
     NEXT();
 }
 L_LoadCallee:
@@ -3219,7 +3310,7 @@ L_TrapResult:
     }
     NEXT();
 L_GenAt: L_GenGet: L_GenPut: L_GenRun: L_GenStop: L_GenRaw: L_GenEnd: L_GenFn:
-    genOp(vm, R, *ins);
+    genOp(R, *ins);
     NEXT();
 L_GenStep:
     fr->pc = pc;
@@ -3241,6 +3332,17 @@ L_JNotCallee:
 L_JNotArrayIter:
     if (!arrayIterationProtosIntact(vm))
         pc += ins->jump();
+    NEXT();
+L_JNotRest: {
+    const std::uint32_t fixed = restFrom(code);
+    if (ins->a != (fr->argc > fixed ? fr->argc - fixed : 0))
+        pc += ins->jump();
+    NEXT();
+}
+L_RestList:
+    fr->pc = pc;
+    if (!restList(vm, fr, ins))
+        FAIL();
     NEXT();
 L_JNotScriptFn:
     if (const JSValue f = R[ins->a]; !isFunction(f) || (static_cast<JSFunction*>(asObject(f))->flags & JSFunction::kNative) ||
@@ -3347,14 +3449,10 @@ L_Append: {
 }
 L_ToConcat: {
     const JSValue a = R[ins->b];
-    if (isString(a) && ins->a == ins->b)
+    if ((isString(a) || a.isNumber()) && ins->a == ins->b)
         NEXT();
     fr->pc = pc;
-    const JSValue p = toPrimitiveHint(vm, a, 0);
-    if (p.isException())
-        FAIL();
-    const JSValue r = toStringValue(vm, p);
-    release(p);
+    const JSValue r = pieceOf(vm, a);
     if (r.isException())
         FAIL();
     SET(ins->a, r);
@@ -3368,12 +3466,21 @@ L_StrCat: {
     SET(ins->a, r);
     NEXT();
 }
+L_AppendAll: {
+    fr->pc = pc;
+    const JSValue r = appendAll(vm, R[ins->a], &R[ins->b], ins->c);
+    if (r.isException())
+        FAIL();
+    if (!r.isUndefined())
+        SET(ins->a, r);
+    NEXT();
+}
 L_Unshare:
     if (isString(R[ins->a])) {
         StringCell* s = asString(R[ins->a]);
         if (s->bits & StringCell::kSole) {
             s->bits &= std::uint8_t(~StringCell::kSole);
-            if (s->cellBytes > mem::LocalHeap::kMaxSmall) [[unlikely]]
+            if (s->cellBytes > TraceHeap::kMaxSmall) [[unlikely]]
                 vm.ctx.trimString(s);
         }
     }
@@ -3982,7 +4089,7 @@ L_PutProp: {
             }
         }
         fr->pc = pc;
-        if (const int r = storePoly(vm, code, ic, o, R[ins->c])) {
+        if (const int r = storePoly(vm, code, ic, o, key, R[ins->c])) {
             if (r < 0)
                 FAIL();
             ++pc;
@@ -3997,12 +4104,8 @@ L_PutProp: {
             ++pc;
             NEXT();
         }
-        if (cacheId != kNoCache && !setter) {
-            if (o->h.shape == before)
-                learnOwnWrite(vm, ic, o, key, code);
-            else
-                learnAdd(vm, ic, o, before, key, true, code);
-        }
+        if (cacheId != kNoCache && !setter)
+            learnStore(vm, code, ic, o, before, key);
         ++pc;
         NEXT();
     }
@@ -4504,6 +4607,11 @@ L_DefSetter: {
     JSObject* target = asObject(R[ins->a]);
     Key key = atoms[ins->b];
     JSValue fnv = R[ins->c];
+    if (target->h.cls == std::uint8_t(ObjClass::Arguments)) {  // (its `callee`, made by the merging inliner: no method of it)
+        retain(fnv);
+        target->putOwn(vm, key, fnv, attr::kWritable | attr::kConfigurable);
+        NEXT();
+    }
     auto* method = static_cast<JSFunction*>(asObject(fnv));
     Rare& rr = method->rareOf(vm);
     release(rr.home);
@@ -4987,6 +5095,8 @@ do_call: {
         const std::size_t at = c->code.size();
         for (std::uint32_t k = 0; k < c->nparams; ++k)
             c->prof[at + k] |= k < argc ? profBit(R[base + 2 + k]) : std::uint8_t(8);
+        if (c->flags & CodeBlock::kRestRegs)
+            learnRest(c, argc);
     }
 
     if (vm.frameTop >= vm.frameLimit || newR + c->nregs + 8 > vm.stackEnd || (c->tier1 && nativeStackLow())) [[unlikely]] {
@@ -5000,7 +5110,7 @@ do_call: {
             setReg<Def>(vm, newR[0], toObject(vm, newR[0]));  // a primitive `this`: an object of it
     }
     const std::uint32_t keep = 1 + (argc < c->nparams ? argc : c->nparams);
-    JSArray* argsArray = (c->flags & CodeBlock::kNeedsArgs) ? captureArgumentsFor(vm, c, newR + 1, argc, toJSValue(f)) : nullptr;
+    JSArray* argsArray = capturesArgs(c, argc) ? captureArgumentsFor(vm, c, newR + 1, argc, toJSValue(f)) : nullptr;
     // Past what is initialised the registers are fresh; below it, what this frame sits on top of may be the caller's dead
     // temporaries or arguments the callee has no parameter for, which let go of their values now.
     if (newR + c->nregs + 1 > vm.stackInit) [[unlikely]]
@@ -5024,7 +5134,7 @@ do_call: {
         // The array goes in the register after the parameters, which the clearing above left empty.
         if (newR + 1 + c->nparams >= vm.stackInit)
             vm.fillStack(newR + 2 + c->nparams);
-        setReg<Def>(vm, newR[1 + c->nparams], toJSValue(argsArray));
+        setReg<Def>(vm, newR[capturedAt(c)], toJSValue(argsArray));
     }
     *vm.frameTop++ = Frame{c, f, nullptr, newR, std::uint16_t(ins->a), 0, argc, isNew || isSuper, false, tailCarry,
                                           isNew ? callee : isSuper ? fr->newTarget : JSValue::undefined()};
@@ -5555,7 +5665,7 @@ throw_: {
 
 JSValue run(VM& vm)
 {
-    return vm.deferred ? runImpl<false, true>(vm, nullptr) : runImpl<false, false>(vm, nullptr);
+    return runImpl<false, true>(vm, nullptr);
 }
 
 }  // namespace
@@ -5584,7 +5694,7 @@ std::uint64_t stepInstruction(VM& vm, std::uint32_t index)
         return holds == negated ? kStepFall : kStepJump;
     }
     fr->pc = at;
-    return (vm.deferred ? runImpl<true, true>(vm, fall) : runImpl<true, false>(vm, fall)).bits;
+    return runImpl<true, true>(vm, fall).bits;
 }
 
 
@@ -5870,6 +5980,72 @@ bool megaGet(VM& vm, JSObject* o, Key key, JSValue* out) noexcept
     return true;
 }
 
+/// The entry of `megaStores` for a store of `key` to objects of `o`'s shape, when such a store is a plain one.
+static bool megaLearnPut(VM& vm, JSObject* o, Key key, MegaStore& e)
+{
+    if (key == vm.atoms.length || key == vm.atoms.symHasInstance || answersForKeys(o) || o->isProto() || o->cls() == ObjClass::Global || vm.isGlobal(o))
+        return false;
+    std::uint8_t attrs = 0;
+    const std::int32_t index = cachedOwnIndex(vm, o, key, &attrs);
+    ValidityCell* cell = nullptr;
+    std::uint32_t next = 0;
+    if (index >= 0) {
+        if (!(attrs & attr::kWritable) || (attrs & attr::kAccessor))
+            return false;
+    } else {
+        // An add: nothing above it has the key, and the shape goes on in its tree.
+        Shape* const s = cacheable(vm, o) ? o->shapeOf(vm) : nullptr;
+        if (!s || s->count >= kMaxFastProperties || (o->h.flags & cellflags::kNotExtensible))
+            return false;
+        for (JSObject* p = o->proto(vm); p; p = p->proto(vm)) {
+            if (answersForKeys(p) || proxyOf(p) || (p->cls() == ObjClass::Function && (static_cast<JSFunction*>(p)->flags & JSFunction::kLazyProps)) ||
+                p->findOwn(vm, key))
+                return false;
+        }
+        JSObject* const first = o->proto(vm);
+        cell = first ? vm.validityOf(first) : nullptr;
+        if (cell && !cell->valid)
+            return false;
+        Shape* const after = s->after(vm, key, attr::kDefault);
+        if (!after)
+            return false;
+        next = after->id;
+    }
+    if (cell)
+        vm.retainValidity(cell);
+    detail::incRef(key);
+    if (e.validity)
+        vm.releaseValidity(e.validity);
+    if (e.key)
+        detail::decRef(e.key);
+    e = MegaStore{o->h.shape, next ? o->shapeOf(vm)->count : std::uint32_t(index), key, next, 0, cell};
+    return true;
+}
+
+bool megaPut(VM& vm, JSObject* o, Key key, JSValue v) noexcept
+{
+    try {
+        if (!vm.megaStores && !(vm.megaStores = static_cast<MegaStore*>(std::calloc(std::size_t(1) << VM::kMegaBits, sizeof(MegaStore)))))
+            return false;
+        MegaStore& e = vm.megaStores[VM::megaSlot(o->h.shape, key)];
+        if ((e.shape != o->h.shape || e.key != key || (e.validity && !e.validity->valid)) && !megaLearnPut(vm, o, key, e))
+            return false;
+        if (!e.next) {
+            if (o->isProto())
+                return false;  // (a store there may be watched)
+            storeSlot(o, o->slotAt(e.index), v);
+            return true;
+        }
+        if (o->h.flags & (cellflags::kIsProto | cellflags::kNotExtensible))
+            return false;
+        storeNewSlot(o, roomForAdd(vm, o, e.index), v);
+        o->h.shape = e.next;
+        return true;
+    } catch (...) {
+        return false;  // (no memory: nothing was stored)
+    }
+}
+
 JSFunction* constructorToRun(VM& vm, JSFunction* f)
 {
     while (!(f->flags & JSFunction::kNative) && (f->code->flags & CodeBlock::kImplicit)) {
@@ -6078,10 +6254,11 @@ int jitPutProp(VM& vm, std::uint32_t index)
                 return 1;
             }
         }
-        if (const std::uint32_t was = o->h.shape; const int r = storePoly(vm, c.code, ic, o, R[ins->c])) {
+        if (const std::uint32_t was = o->h.shape; const int r = storePoly(vm, c.code, ic, o, key, R[ins->c])) {
             if (r < 0)
                 return 0;
-            promoteStore(c.code, ic, was);
+            if (!(ic.flags & InlineCache::kMegaSite))
+                promoteStore(c.code, ic, was);
             return 1;
         }
         const std::uint32_t before = o->h.shape;
@@ -6091,12 +6268,8 @@ int jitPutProp(VM& vm, std::uint32_t index)
                 return 0;
             return 1;
         }
-        if (c.cacheId != kNoCache && !setter) {
-            if (o->h.shape == before)
-                learnOwnWrite(vm, ic, o, key, c.code);
-            else
-                learnAdd(vm, ic, o, before, key, true, c.code);
-        }
+        if (c.cacheId != kNoCache && !setter)
+            learnStore(vm, c.code, ic, o, before, key);
         return 1;
     }
     if (!setProperty(vm, base, key, R[ins->c], c.code->strictAt(index)) && !vm.exception.isUndefined())
@@ -6256,9 +6429,9 @@ JSValue jitSuspend(VM& vm, std::uint32_t index)
 {
     Frame* fr = vm.frameTop - 1;
     const Ins* ins = fr->code->code.data() + index;
-    if (ins->opcode() == Op::Await && (vm.deferred ? awaitInPlace<true>(vm, fr, ins) : awaitInPlace<false>(vm, fr, ins)))
+    if (ins->opcode() == Op::Await && awaitInPlace<true>(vm, fr, ins))
         return JSValue::raw(kStepFall);
-    return vm.deferred ? suspendFrame<true>(vm, fr, ins) : suspendFrame<false>(vm, fr, ins);
+    return suspendFrame<true>(vm, fr, ins);
 }
 
 int jitArith(VM& vm, std::uint32_t index)
@@ -6266,8 +6439,11 @@ int jitArith(VM& vm, std::uint32_t index)
     JitCtx c = jitCtx(vm, index, false);
     const JSValue a = c.R[c.ins->b], b = c.R[c.ins->c];
     const Op op = c.ins->opcode();
-    if (isBigInt(a) && isBigInt(b) && op != Op::UShr)
+    if (isBigInt(a) && isBigInt(b) && op != Op::UShr) {
+        if (index < c.code->prof.size())
+            c.code->prof[index] |= 8 | kProfBig;
         return bigintBinaryInto(vm, op, a, b, c.R[c.ins->a]);
+    }
     return jitBinary(vm, index);
 }
 
@@ -6359,11 +6535,7 @@ int jitToString(VM& vm, std::uint32_t index)
 int jitToConcat(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
-    const JSValue p = toPrimitiveHint(vm, c.R[c.ins->b], 0);
-    if (p.isException())
-        return 0;
-    const JSValue r = toStringValue(vm, p);
-    release(p);
+    const JSValue r = pieceOf(vm, c.R[c.ins->b]);
     if (r.isException())
         return 0;
     setReg(vm, c.R[c.ins->a], r);
@@ -6377,6 +6549,37 @@ int jitStrCat(VM& vm, std::uint32_t index)
     if (r.isException())
         return 0;
     setReg(vm, c.R[c.ins->a], r);
+    return 1;
+}
+
+int jitAppend(VM& vm, std::uint32_t index)
+{
+    Frame* const fr = vm.frameTop - 1;
+    const Ins& in = fr->code->code[index];
+    const JSValue to = fr->R[in.a], tail = fr->R[in.b];
+    if (vm.deferred && isString(to) && isString(tail) && to != tail) {
+        // The register's own string, with room for a text that is there already: nothing to allocate.
+        StringCell *const s = asString(to), *const t = asString(tail);
+        const std::size_t length = std::size_t(s->length) + t->length;
+        if ((s->bits & StringCell::kSole) && s->rc == 0 && !s->interned && s->capacity() >= length &&
+            !(t->bits & (StringCell::kRope | StringCell::kLatin1))) {
+            std::memcpy(s->mutableChars() + s->length, t->text().data(), t->length * sizeof(Char));
+            s->length = std::uint32_t(length);
+            s->hash_ = 0;
+            return 1;
+        }
+    }
+    return jitBinary(vm, index);
+}
+
+int jitAppendAll(VM& vm, std::uint32_t index)
+{
+    JitCtx c = jitCtx(vm, index, false);
+    const JSValue r = appendAll(vm, c.R[c.ins->a], &c.R[c.ins->b], c.ins->c);
+    if (r.isException())
+        return 0;
+    if (!r.isUndefined())
+        setReg(vm, c.R[c.ins->a], r);
     return 1;
 }
 
@@ -6411,6 +6614,8 @@ int jitUnary(VM& vm, std::uint32_t index)
     if (isBigInt(n)) {
         JSValue r = bigintUnary(vm, neg ? 0 : 1, n);
         release(n);
+        if (index < c.code->prof.size())
+            c.code->prof[index] |= profBit(a);
         if (r.isException())
             return 0;
         setReg(vm, c.R[ins->a], r);
@@ -6749,6 +6954,12 @@ int jitIterInit(VM& vm, std::uint32_t index)
     return 1;
 }
 
+int jitRestList(VM& vm, std::uint32_t index)
+{
+    JitCtx c = jitCtx(vm, index, false);
+    return restList(vm, vm.frameTop - 1, c.ins);
+}
+
 int jitNewRegExp(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
@@ -6940,7 +7151,7 @@ int jitIterNext(VM& vm, std::uint32_t index)
     return 1;
 }
 
-bool generatorInCell(const CodeBlock* c) noexcept { return generatorBytes(c) <= mem::LocalHeap::kMaxSmall; }
+bool generatorInCell(const CodeBlock* c) noexcept { return generatorBytes(c) <= TraceHeap::kMaxSmall; }
 
 std::size_t generatorCellBytes(const CodeBlock* c) noexcept { return generatorBytes(c); }
 
@@ -6956,7 +7167,7 @@ bool generatorTakes(VM&, const Frame* fr, CodeBlock* d)
 int jitGenOp(VM& vm, std::uint32_t index)
 {
     Frame* fr = vm.frameTop - 1;
-    genOp(vm, fr->R, fr->code->code[index]);
+    genOp(fr->R, fr->code->code[index]);
     return 1;
 }
 
@@ -7105,6 +7316,20 @@ void jitUnwrapBound(VM& vm, JSValue* R, std::uint32_t base, std::uint32_t* argc)
         unwrapBound<false>(vm, R, base, argc);
 }
 
+/// A call of a block with `kRestRegs` that has no compiled code yet: each `JNotRest` expects this call's count from now on, and
+/// the call after it passes that many. (No frame is between the two.)
+void learnRest(CodeBlock* c, std::uint32_t argc) noexcept
+{
+    const std::uint32_t fixed = restFrom(c), n = argc > fixed ? argc - fixed : 0;
+    if (n > CodeBlock::kRestRoom)
+        return;
+    for (std::size_t i = 0; i + 1 < c->code.size(); ++i)
+        if (c->code[i].opcode() == Op::JNotRest) {
+            c->code[i + 1].c = std::uint16_t(c->code[i + 1].c - c->code[i].a + n);
+            c->code[i].a = std::uint16_t(n);
+        }
+}
+
 JSArray* jitCaptureArguments(VM& vm, const CodeBlock* c, const JSValue* args, std::uint32_t argc)
 {
     // The callee is in the register under `this`, as the call left it.
@@ -7175,6 +7400,16 @@ JSValue nameAtOnce(VM& vm, JSObject* o, JSValue k) noexcept
     return chunk && chunk[n % VM::kSmallIndexKeys] ? JSValue::cell(chunk[n % VM::kSmallIndexKeys]) : k;
 }
 
+/// A key that is the text of an index, of something that has elements (`for (i in a) a[i]`): the index as an int32, which
+/// names the same property. Any other key as it is.
+static inline JSValue indexOfElems(JSValue base, JSValue k) noexcept
+{
+    std::uint32_t at;
+    return isString(k) && isObject(base) && (hasElems(asObject(base)) || asObject(base)->cls() == ObjClass::TypedArray) &&
+                   !asString(k)->isRope() && arrayIndexOf(k.asCell(), &at) && at <= 0x7FFFFFFFu
+               ? JSValue::int32(std::int32_t(at)) : k;
+}
+
 int jitGetElem(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
@@ -7193,6 +7428,8 @@ int jitGetElem(VM& vm, std::uint32_t index)
         const double d = k.asDouble();
         if (d >= 0 && d < 2147483648.0 && double(std::int32_t(d)) == d)
             k = JSValue::int32(std::int32_t(d));
+    } else {
+        k = indexOfElems(base, k);
     }
     if (k.isInt32() && k.asInt32() >= 0) {
         if (isObject(base) && hasElems(asObject(base))) {
@@ -7222,6 +7459,20 @@ int jitGetElem(VM& vm, std::uint32_t index)
                 setReg(vm, R[ins->a], ch);
                 return 1;
             }
+        }
+    }
+    if (k.isInt32() && isObject(base) && asObject(base)->cls() == ObjClass::Plain && !hasElems(asObject(base)) &&
+        asObject(base)->isDictionary(vm)) {
+        // A map by numbers with many of them: its own data property of the name, when that name has been made.
+        const std::int32_t n = k.asInt32();
+        const Key* chunk = n < 0 || n >= std::int32_t(VM::kIndexKeys) ? nullptr
+                           : n < std::int32_t(VM::kSmallIndexKeys)    ? vm.smallIndexKeys
+                                                                      : vm.indexKeyChunks[std::size_t(n) / VM::kSmallIndexKeys];
+        const Key name = chunk ? chunk[std::size_t(n) % VM::kSmallIndexKeys] : nullptr;
+        std::uint8_t attrs = 0;
+        if (JSValue* slot = name ? asObject(base)->findOwn(vm, name, &attrs) : nullptr; slot && !(attrs & attr::kAccessor)) {
+            copyReg(vm, R[ins->a], *slot);
+            return 1;
         }
     }
     if (k.isInt32() && k.asInt32() >= 0 && isObject(base)) {
@@ -7362,7 +7613,7 @@ int jitPutElem(VM& vm, std::uint32_t index)
     const Ins* ins = c.ins;
     JSValue* R = c.R;
     const JSValue base = R[ins->a];
-    JSValue k = R[ins->b];
+    JSValue k = indexOfElems(base, R[ins->b]);
     if (!k.isCell() && isObject(base))
         k = nameAtOnce(vm, asObject(base), k);
     // A symbol or a name as the key: the site's cache, as a named store's.
@@ -7494,7 +7745,7 @@ std::uint64_t stepThrow(VM& vm, std::uint32_t index)
     const Ins* at = fr->code->code.data() + index;
     fr->pc = at + ((index + 1 < fr->code->code.size() && at[1].opcode() == Op::Cache) ? 2 : 1);
     vm.resumeThrow = true;
-    return (vm.deferred ? runImpl<true, true>(vm, nullptr) : runImpl<true, false>(vm, nullptr)).bits;
+    return runImpl<true, true>(vm, nullptr).bits;
 }
 
 // ----------------------------------------------------------------- calling ---
@@ -7513,8 +7764,8 @@ JSValue VM::callLight(JSValue callee, JSValue thisValue, const JSValue* args, st
         if (deferred && !(f->flags & JSFunction::kNative) && c && c->tier1 && !otherRealm(*this, f) && frameTop < frameLimit &&
             R + c->nregs + 8 <= stackEnd &&
             ((c->flags & (CodeBlock::kArrow | CodeBlock::kStrict | CodeBlock::kNoThis)) || isObject(thisValue)) &&
-            !(c->flags & (CodeBlock::kClassConstructor | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen |
-                          CodeBlock::kNeedsArgs))) [[likely]] {
+            !(c->flags & (CodeBlock::kClassConstructor | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen)) &&
+            !capturesArgs(c, argc)) [[likely]] {
             // A compiled ordinary function in a deferred frame, which holds no counts: `this` and the arguments go in, and
             // the parameters there is no argument for are undefined.
             if (R + c->nregs + 1 > stackInit)
@@ -7557,9 +7808,30 @@ JSValue VM::callRepeated(const RepeatedCall& rc, const JSValue* args, std::uint3
 {
     // What may change between calls: the code compiled or thrown away, and (a stub's, once compiled) its flags.
     CodeBlock* c = rc.fn ? rc.fn->code : nullptr;
+    if (c && rc.fit && rc.fit == c->tier1 && stackTop + c->nregs + 8 <= stackEnd && stackTop + c->nregs + 1 <= stackInit) [[likely]] {
+        // As below, by what the call before found.
+        JSValue* const R = stackTop;
+        const std::uint32_t np = c->nparams, n = argc < np ? argc : np;
+        R[0] = rc.bound;
+        for (std::uint32_t i = 0; i < n; ++i)
+            R[1 + i] = args[i];
+        for (std::uint32_t i = n; i < np; ++i)
+            R[1 + i] = JSValue::undefined();
+        Frame* const fr = frameTop++;
+        *fr = Frame{c, rc.fn, nullptr, R, 0, 0, argc, false, true, 0, JSValue::undefined()};
+        const JSValue result = JSValue::raw(enterTier1Again(*this, fr, rc.fit));
+        if (result.bits)
+            retain(result);
+        stackTop = R;
+        for (std::uint32_t i = 0; i <= n; ++i)
+            R[i] = JSValue::undefined();
+        if (frameTop == frameBase)
+            atHost();
+        return result;
+    }
     if (!c || !c->tier1 || stackTop + c->nregs + 8 > stackEnd ||
-        (c->flags & (CodeBlock::kClassConstructor | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen |
-                     CodeBlock::kNeedsArgs))) [[unlikely]]
+        (c->flags & (CodeBlock::kClassConstructor | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen)) ||
+        capturesArgs(c, argc)) [[unlikely]]
         return callInternal(rc.callee, rc.self, args, argc, false);
     JSValue* R = stackTop;
     if (R + c->nregs + 1 > stackInit) [[unlikely]]
@@ -7582,6 +7854,10 @@ JSValue VM::callRepeated(const RepeatedCall& rc, const JSValue* args, std::uint3
     const JSValue result = enterTier1(*this, c->tier1, 0);
     stackTop = R;
     clearRegs(*this, R, 0, 1 + n);
+    if (deferred && !isObject(boxed.get())) {
+        rc.bound = self;
+        rc.fit = c->tier1;
+    }
     if (frameTop == frameBase)
         atHost();
     return result;
@@ -7614,8 +7890,8 @@ JSValue VM::callInternal(JSValue callee, JSValue thisValue, const JSValue* args,
         return JSValue::exception();
     CodeBlock* c = f->code;
     if (!construct && c->tier1 &&
-        !(c->flags & (CodeBlock::kClassConstructor | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen |
-                      CodeBlock::kNeedsArgs))) {
+        !(c->flags & (CodeBlock::kClassConstructor | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen)) &&
+        !capturesArgs(c, argc)) {
         // A compiled ordinary function, the usual callback: `this` and the arguments it has parameters for go in. The rest
         // of its registers are undefined unless the frame sits on dead temporaries of a frame below (a native called
         // from a function whose own frame began inside its caller's): those are let go of, as a call between two
@@ -7668,7 +7944,7 @@ JSValue VM::callInternal(JSValue callee, JSValue thisValue, const JSValue* args,
         retainReg(*this, R[i]);
     const std::uint32_t keep = 1 + (argc < c->nparams ? argc : c->nparams);
     JSArray* argsArray = nullptr;
-    if (c->flags & CodeBlock::kNeedsArgs) {
+    if (capturesArgs(c, argc)) {
         stackTop = R + 1 + argc;  // what is above the top is nobody's
         argsArray = captureArgumentsFor(*this, c, R + 1, argc, toJSValue(f));
         stackTop = R;
@@ -7680,7 +7956,9 @@ JSValue VM::callInternal(JSValue callee, JSValue thisValue, const JSValue* args,
         if (!R[i].isUndefined())
             clearReg(*this, R[i]);
     if (argsArray)
-        setReg(*this, R[1 + c->nparams], toJSValue(argsArray));
+        setReg(*this, R[capturedAt(c)], toJSValue(argsArray));
+    if ((c->flags & CodeBlock::kRestRegs) && !c->tier1)
+        learnRest(c, argc);
     JSValue* savedTop = stackTop;
     *frameTop++ = Frame{c, f, nullptr, R, 0, 0, argc, construct, true, 0,
                                           construct ? (target.isUndefined() ? callee : target) : JSValue::undefined()};
@@ -7812,10 +8090,8 @@ JSValue VM::makeGenerator(JSFunction* f, JSValue thisValue, const JSValue* args,
             // Its functions run the block that starts it from now on, as an ordinary function.
             if (c->only == f)
                 c->only = nullptr;
-            ++d->refs;
             f->code = d;
             functionMade(d, f);
-            releaseCode(c);  // (`d` holds it on)
             return call(toJSValue(f), thisValue, args, argc);
         }
 #endif
@@ -8032,7 +8308,7 @@ std::size_t VM::runAwaits()
         R[1] = job.c;
         jobFrame = frameTop;
         *frameTop++ = Frame{step, static_cast<JSFunction*>(asObject(g->callee)), nullptr, R, 0, 0, 1, false, true, 0, JSValue::undefined()};
-        const JSValue out = ran++ ? enterTier1Again(*this, step->tier1) : enterTier1(*this, step->tier1, 0);
+        const JSValue out = ran++ ? JSValue::raw(enterTier1Again(*this, frameTop - 1, step->tier1)) : enterTier1(*this, step->tier1, 0);
         jobFrame = keep.outer;
         stackTop = R;
         atHost();
@@ -8067,19 +8343,6 @@ bool VM::resumeRaw(JSValue generator, int mode, JSValue sent, JSValue* out, bool
         throwError(ErrorCode::TypeError, "Generator is already running");
         return false;
     }
-    // A count on the generator while it runs. Most often only frames hold it, so its count goes back to zero with it
-    // already in the zero-count table: then nothing is left to do, and `destroy` is not called.
-    struct KeepGenerator
-    {
-        VM& vm;
-        CellPtr cell;
-        ~KeepGenerator()
-        {
-            if (--detail::cellCount(cell) == 0 && !(vm.deferred && headerOf(cell)->gc == kInZct))
-                detail::destroyUnreferenced(cell);
-        }
-    } keepGenerator{*this, generator.asCell()};
-    ++detail::cellCount(keepGenerator.cell);
     Handle keepSent = Handle::retained(sent);
     if (g->state == GenState::Start && mode != 0) {
         g->state = GenState::Done;
@@ -8315,26 +8578,6 @@ void VM::forgetSavedArgument(JSArray* a, std::uint32_t index) noexcept
     }
     if (!more)
         a->site &= 0x7FFFFFFFu;
-}
-
-void VM::dropSavedArguments(JSArray* a, bool deferred) noexcept
-{
-    for (std::size_t k = 0; k < savedArgs_.size();) {
-        if (savedArgs_[k].args == a) {
-            const JSValue v = savedArgs_[k].value;
-            savedArgs_[k] = savedArgs_.back();
-            savedArgs_.pop_back();
-            if (!tearingDown) {
-                if (deferred)
-                    releaseDeferred(v);
-                else
-                    release(v);
-            }
-            continue;
-        }
-        ++k;
-    }
-    a->site &= 0x7FFFFFFFu;
 }
 
 }  // namespace vm

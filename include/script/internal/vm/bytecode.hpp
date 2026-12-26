@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <string>
+#include <unordered_set>
 
 #include "script/internal/vm/vm.hpp"
 
@@ -59,11 +60,27 @@ struct Ins
     }
 };
 
-/// Whether the `NewRegExp` at `in` makes the first argument of the call that follows it (`s.match(/a/)`): the literal is
-/// then made by `bi::argRegExpLiteral`, which looks at the callee and at `this`. (No `NewRegExp` ends a function.)
+/// Whether the `NewRegExp` at `in` makes the first argument of the call that follows it (`s.match(/a/)`), with nothing but
+/// loads of the other arguments between them (`s.replace(/a/g, "b")`): the literal is then made by `bi::argRegExpLiteral`,
+/// which looks at the callee and at `this`. (No `NewRegExp` ends a function, and neither does a load.)
 inline bool regExpArgument(const Ins* in) noexcept
 {
-    return in[1].opcode() == Op::Call && in[1].b + 2u == in->a && in[1].c >= 1;
+    const Ins* next = in + 1;
+    for (;; ++next) {
+        switch (next->opcode()) {
+        case Op::LoadK: case Op::LoadInt: case Op::LoadUndef: case Op::LoadNull: case Op::LoadTrue: case Op::LoadFalse:
+        case Op::GetUpval: case Op::Closure:
+            break;
+        case Op::Mov: case Op::GetBox:
+            if (next->b == in->a)
+                return false;
+            break;
+        case Op::Call: return next->b + 2u == in->a && next->c >= 1;
+        default: return false;
+        }
+        if (next->a <= in->a)
+            return false;
+    }
 }
 static_assert(sizeof(Ins) == 8, "an instruction is eight bytes");
 
@@ -89,9 +106,11 @@ inline constexpr std::uint8_t kTableIter = 1, kOtherIter = 2;
 /// `CodeBlock::thisSlots`, counted on first use from the properties the code stores into `this`.
 inline std::uint8_t thisSlotsOf(CodeBlock* c) noexcept;
 
+/// The bit a BigInt sets besides the 8.
+inline constexpr std::uint8_t kProfBig = 4;
 inline std::uint8_t profBit(JSValue v) noexcept
 {
-    return v.isInt32() ? 1 : v.isDouble() ? 2 : 8;
+    return v.isInt32() ? 1 : v.isDouble() ? 2 : v.isCell() && !isVmCell(v.asCell()) && v.asCell()->kind == detail::CellKind::BigInt ? 8 | kProfBig : 8;
 }
 /// The operand kinds of `op`, three characters (see opcodes.def).
 const char* opKinds(Op op) noexcept;
@@ -117,6 +136,9 @@ struct EvalVar
     /// The call is in a parameter's default value, and this is a parameter (or the `arguments`) of that function, or this
     /// is a lexical declaration of the calling function: a `var` of the eval code cannot have its name.
     bool param = false;
+    /// A parameter that an arguments object maps: its index, and the name of the hidden variable with the object.
+    std::int16_t mapIndex = -1;
+    std::uint32_t margs = 0;
     /// kOuter: a function around the calling function declares it (a `var` of sloppy eval code with its name is a new
     /// variable of the calling function). kConst, kFnName: a constant; the own name of a function expression. kChecked:
     /// a read needs the check of the dead zone. kCatch: the parameter of a catch clause (a `var` with its name is also a
@@ -158,7 +180,7 @@ struct InlineCache
     std::uint32_t next = 0;
     std::uint16_t pad = 0;     ///< index + 1 of the site's `PolyCache`, 0 for none
     std::uint8_t aux = 0;      ///< the inline slot count of the receiver it learned on, + 1 (0: not known)
-    std::uint8_t flags = 0;    ///< kMegaSite: reads here go to the megamorphic table (they outgrow or escape this cache)
+    std::uint8_t flags = 0;    ///< kMegaSite: reads or stores here go to the megamorphic table (they outgrow or escape this cache)
     JSObject* holder = nullptr;
     ValidityCell* validity = nullptr;  ///< holds a count
 };
@@ -233,10 +255,13 @@ struct LazyInfo
     /// is then the hidden variable with its arguments object, one of `upvalNames` too.
     std::vector<std::int16_t> upvalMapIndex;
     std::u16string margsName;
-    /// The `const` names of the program's top level (`Compiler::globalConsts_`), one list for every stub of the program.
-    std::shared_ptr<const std::vector<std::u16string>> globalConsts;
+    /// The `const` names of the program's top level (`Compiler::globalConsts_`), one set for every stub of the program.
+    std::shared_ptr<const std::unordered_set<String>> globalConsts;
     /// The names the program's top level declares (`Compiler::globalDeclared_`), in the same way.
-    std::shared_ptr<const std::vector<std::u16string>> globalDeclared;
+    std::shared_ptr<const std::unordered_set<String>> globalDeclared;
+    /// The functions of the program that are left to compile, one table for all of them: the parser steps over them when it
+    /// reads the text of this one again. Null: not known.
+    std::shared_ptr<ecmascript::ProgramFunctions> functions;
     std::uint32_t line = 0;
     bool isDeclaration = false;
     bool isArrow = false;
@@ -311,10 +336,17 @@ struct CodeHead
         /// Code of the host (`ModuleInfo::hostScope`): its global names are the global object's properties, never the
         /// `let`, `const` and `class` that a program's scripts declare. So are those of the engine's own (`kBuiltin`).
         kHostScope = 2097152,
+        /// A rest parameter that is only passed on (`f(x, ...rest)`): a call makes no array of the arguments past the fixed
+        /// parameters. The next `kRestRoom` registers take them as parameters do, and `nparams` counts those and one more,
+        /// where the array is of a call with more (`capturesArgs`).
+        kRestRegs = 8388608,
+        kOrphan = 4194304,  ///< nothing counts it: in `VM::orphanCode_` until a collection finds no function of it
     };
+    static constexpr std::uint32_t kRestRoom = 4;
 
-    std::uint32_t refs = 1;
-    std::uint32_t length = 0;  ///< the `length` property: parameters before the first default
+    std::uint32_t refs = 1;  ///< holders of the block; its functions are not counted (a collection marks their blocks)
+    std::uint16_t length = 0;  ///< the `length` property: parameters before the first default
+    std::uint16_t markedAt = 0;  ///< the collection (`VM::markEpoch_`) that found it in use
     Key name = nullptr;        ///< holds a count; null for an anonymous function
     JSValue sourceText = JSValue::undefined();  ///< what `Function.prototype.toString` gave, made once; holds a count
     // (The one-byte members are next to each other in the gaps of the wider ones: a block is 48 bytes smaller.)
@@ -346,10 +378,10 @@ struct CodeHead
     struct ImageStrings* imageStrings = nullptr;  ///< the image's strings, which the body names by number (the VM's)
     /// Baseline machine code for this function, once it has run hot enough (jit.hpp); owned.
     struct Tier1Code* tier1 = nullptr;
-    /// The block a function of this one runs instead (`mergeInline`), or null. Each holds a count of the other, so that the
-    /// copy outlives the functions that run it (closures, each made for one call): `VM::dropCopies` cuts the two.
+    /// The block a function of this one runs instead (`mergeInline`), or null. This one keeps the copy in use, with no count
+    /// of it, so that the copy outlives the functions that run it (closures, each made for one call): `VM::dropCopies` cuts it off.
     CodeBlock* mergedCopy = nullptr;
-    /// The block `mergeInline` made this one from, taking the place of it in the function that was running it.
+    /// The block `mergeInline` made this one from, taking the place of it in the function that was running it; holds a count.
     CodeBlock* mergedFrom = nullptr;
     std::uint64_t rootUid = 0;  ///< the uid of the first block this one was made from by merging, its own when there is none
     std::uint64_t uid = 0;  ///< never reused; `VM::codeByUid` finds the block while it lives
@@ -374,13 +406,13 @@ struct GenPlan
     static constexpr std::uint16_t kDead = 0xFFFF;
     LeanVec<std::uint32_t> at;    ///< for the instruction it resumes at, where in `regs` that stop's list is
     LeanVec<std::uint16_t> regs;  ///< lists of `CodeBlock::suspendMax` entries: the register of each slot, `kDead` where it is not live
-    /// One step of the generator as an ordinary function (`stepBlock`), or null; it holds a count. In that block's own plan,
-    /// `of` is the generator's block.
+    /// One step of the generator as an ordinary function (`stepBlock`), or null. In that block's own plan, `of` is the
+    /// generator's block, and holds a count of it. (The generator's block keeps the step in use, with no count: `mergedCopy`.)
     CodeBlock* step = nullptr;
     CodeBlock* of = nullptr;
     bool stepTried = false;
-    /// What a call of the generator or async function runs, an ordinary function (`startBlock`), while it lives. That block's
-    /// own plan names in `starts` the block it was made from, and holds a count of it.
+    /// What a call of the generator or async function runs, an ordinary function (`startBlock`), or null; kept as `step` is.
+    /// That block's own plan names in `starts` the block it was made from, and holds a count of it.
     CodeBlock* start = nullptr;
     CodeBlock* starts = nullptr;
     bool startTried = false;
@@ -498,6 +530,15 @@ inline std::uint32_t kindFlags(const CodeBlock* c) noexcept
 {
     return !(c->flags & CodeBlock::kSmall) && c->gen && c->gen->starts ? static_cast<const CodeBlock*>(c->gen->starts)->flags : c->flags;
 }
+
+/// Whether a call of `c` with `argc` arguments puts an array of them in register `capturedAt(c)`.
+inline bool capturesArgs(const CodeHead* c, std::uint32_t argc) noexcept
+{
+    return (c->flags & CodeHead::kNeedsArgs) || ((c->flags & CodeHead::kRestRegs) && argc >= c->nparams);
+}
+/// The parameters before the rest parameter of a block with `kRestRegs`.
+inline std::uint32_t restFrom(const CodeHead* c) noexcept { return c->nparams - CodeHead::kRestRoom - 1u; }
+inline std::uint32_t capturedAt(const CodeHead* c) noexcept { return (c->flags & CodeHead::kRestRegs) ? c->nparams : c->nparams + 1u; }
 
 /// The instructions of a block, one per line, with its constants and children after them.
 std::string dump(const CodeBlock& block);

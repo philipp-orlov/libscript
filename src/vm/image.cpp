@@ -709,6 +709,7 @@ bool writeImage(VM& vm, const CodeBlock& code, std::vector<std::uint8_t>& out)
 CodeBlock* readImage(VM& vm, const std::uint8_t* data, std::size_t size, std::string_view file,
                      std::shared_ptr<const std::string_view> source, bool lazy)
 {
+    const VM::NoCollect noCollect(vm.ctx);
     Reader r{data, data + size};
     if (r.u32() != kMagic || r.u32() != kFormat || r.u64() != opsHash() || r.u32() != sizeof(Ins) || !source)
         return nullptr;
@@ -826,6 +827,7 @@ void readImageName(VM& vm, CodeBlock* stub)
 
 bool readImageBody(VM& vm, CodeBlock* stub)
 {
+    const VM::NoCollect noCollect(vm.ctx);
     vm.listCode(stub);
     Reader r{stub->imageBody, stub->imageBody + stub->imageBodyBytes, stub->imageStrings};
     stub->imageBody = nullptr;

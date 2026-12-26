@@ -133,6 +133,8 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
     }
 }
 
+struct GraphJob;
+
 struct GraphEmit
 {
     using Id = graph::Id;
@@ -2079,7 +2081,8 @@ struct GraphEmit
                 a.rawImm(d, kUndefined);
             } else {
                 int base = o;
-                std::uint32_t aux = B.liveShape(e.shape)->aux;
+                const Shape* const shape = B.liveShape(e.shape);  // (gone since the graph was made: no object has it)
+                std::uint32_t aux = shape ? shape->aux : 0;
                 if (e.holder) {
                     a.rawImm(kT2, reinterpret_cast<std::uint64_t>(e.holder));
                     base = kT2;
@@ -3001,6 +3004,7 @@ struct GraphEmit
         a.rawMem(At::StrX, kT3, kSp, stackMark);
     }
     static Tier2Code* compile(VM& vm, CodeBlock* code, const WaitingFrame& frame, const char** why);
+    static Tier2Code* finish(VM& vm, std::unique_ptr<GraphJob> job, const char** why);
 };
 
 /// Whether the graph tier compiles at all here.
@@ -3013,10 +3017,113 @@ bool graphTierOn() noexcept
     return on && Asm::hasToInt32();
 }
 
-/// The graph tier's code of `code`: its entry, and a way in at each loop head asked for. Null when refused (`why`).
+/// A compile of the graph tier: started by the thread of the VM, which makes the graphs; the passes over them and the choice of
+/// registers, which look at nothing else, are a helper's (`run`); then that thread again writes the code (`GraphEmit::finish`).
+struct GraphJob
+{
+    struct Piece
+    {
+        std::uint32_t root = 0;
+        graph::Front front;
+        std::unique_ptr<GraphLower> lower;
+        graph::Allocation regs;
+        std::unique_ptr<GraphEmit> emit;
+    };
+    CodeBlock* code;
+    const std::vector<std::uint8_t> notes;
+    const std::uint32_t epoch;  ///< `VM::globalEpoch` as the graphs were made
+    Baseline B;
+    std::vector<std::unique_ptr<Piece>> pieces;
+    const char* why = nullptr;
+    bool single = false;  ///< `CodeBlock::singleAssumed` as the graphs were made
+    std::atomic<bool> done{false};
+
+    GraphJob(VM& vm, CodeBlock* c)
+        : code(c), notes(c->tier1->graphNotes.begin(), c->tier1->graphNotes.end()), epoch(vm.globalEpoch),
+          B((Asm::longBranchDefault() = c->code.size() > 4000, vm), c)
+    {
+        Asm::longBranchDefault() = false;
+    }
+    /// Lets go of what the graphs hold. (`vm` null: the heap is gone already.)
+    void drop(VM* vm)
+    {
+        if (vm) {
+            for (ValidityCell* v : B.validities_)
+                vm->releaseValidity(v);
+            if (!vm->tearingDown)
+                for (JSValue v : B.held_)
+                    vm::release(v);
+        }
+        B.validities_.clear();
+        B.held_.clear();
+    }
+    void passes()
+    {
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+        static const bool dumps = std::getenv("GRAPH_DUMP") != nullptr, check = std::getenv("GRAPH_CHECK") != nullptr;
+#endif
+        for (auto& p : pieces) {
+            graph::Graph& g = p->lower->G;
+            graph::optimize(g, notes);
+            if ((why = g.why))
+                return;
+            graph::prepare(g);
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+            if (dumps)
+                std::fprintf(stderr, "-- made ready\n%s\n", g.dump().c_str());
+#endif
+            p->regs = graph::allocate(g, &GraphEmit::wants, GraphEmit::kFree);
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+            if (check && !p->regs.why)
+                p->regs.why = graph::verify(g, p->regs, &GraphEmit::wants);
+            if (check && p->regs.why) {
+                std::fprintf(stderr, "graph registers: %s\n%s\n%s\n", p->regs.why, dump(*code).c_str(), g.dump().c_str());
+                std::abort();
+            }
+#endif
+            if ((why = p->regs.why))
+                return;
+        }
+    }
+    static void run(void* job)
+    {
+        auto* const j = static_cast<GraphJob*>(job);
+        try {
+            j->passes();
+        } catch (...) {
+            j->why = "memory";
+        }
+        j->done.store(true, std::memory_order_release);
+    }
+};
+
+/// The compile a helper has of a block whose baseline code goes: waited for when it has begun.
+void dropGraphJob(void* job, VM* vm) noexcept
+{
+    auto* const j = static_cast<GraphJob*>(job);
+    if (!takeBack(j))
+        while (!j->done.load(std::memory_order_acquire))
+            std::this_thread::yield();
+    j->drop(vm);
+    delete j;
+}
+
+/// The graph tier's code of `code`: its entry, and a way in at each loop head asked for. Null when refused (`why`);
+/// `kCompileLater` while a helper is at it.
 Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame, const char** why)
 {
     *why = nullptr;
+    if (auto* const j = static_cast<GraphJob*>(code->tier1->graphJob)) {
+        if (!j->done.load(std::memory_order_acquire))
+            return kCompileLater;
+        code->tier1->graphJob = nullptr;
+        if (j->epoch == vm.globalEpoch && (!j->single || code->singleAssumed))
+            return finish(vm, std::unique_ptr<GraphJob>(j), why);
+        j->drop(&vm);
+        delete j;
+        if (code->tier1->graphDrops < 255)
+            ++code->tier1->graphDrops;
+    }
     if (!vm.deferred || *vm.interruptSet || (code->flags & CodeBlock::kGenerator)) {
         *why = "mode";
         return nullptr;
@@ -3045,10 +3152,8 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
 #endif
     if (frame.at != ~0u && std::find(code->tier1->graphHeads.begin(), code->tier1->graphHeads.end(), frame.at) == code->tier1->graphHeads.end())
         code->tier1->graphHeads.push_back(frame.at);
-    const std::vector<std::uint8_t> notes(code->tier1->graphNotes.begin(), code->tier1->graphNotes.end());
-    Asm::longBranchDefault() = code->code.size() > 4000;
-    Baseline B(vm, code);
-    Asm::longBranchDefault() = false;
+    auto job = std::make_unique<GraphJob>(vm, code);
+    Baseline& B = job->B;
     B.ssaOn_ = 2;
     B.waiting_ = frame;
     B.base_ = code->tier1;
@@ -3056,29 +3161,67 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
     B.ssaCtor_ = ssa::constructs(*code);
     auto fail = [&](const char* w) -> Tier2Code* {
         *why = w;
-        for (ValidityCell* v : B.validities_)
-            vm.releaseValidity(v);
-        for (JSValue v : B.held_)
-            vm::release(v);
-        B.validities_.clear();
-        B.held_.clear();
+        job->drop(&vm);
         return nullptr;
     };
-    struct Piece
-    {
-        std::uint32_t root;
-        graph::Front front;
-        std::unique_ptr<GraphLower> lower;
-        std::unique_ptr<GraphEmit> emit;
-    };
-    std::vector<std::unique_ptr<Piece>> pieces;
     std::vector<std::uint32_t> roots{0};
     for (std::uint32_t h : code->tier1->graphHeads)
         if (h != 0)
             roots.push_back(h);
+    for (std::uint32_t root : roots) {
+        auto p = std::make_unique<GraphJob::Piece>();
+        p->root = root;
+        p->front = graph::buildFront(*code, root, job->notes);
+        if (p->front.why)
+            return fail(p->front.why);
+        WaitingFrame w = frame;
+        if (w.at != root)
+            w.R = nullptr;
+        p->lower = std::make_unique<GraphLower>(B, p->front, job->notes, w);
+        const char* const bad = p->lower->run();
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+        static const bool check = std::getenv("GRAPH_CHECK") != nullptr;
+        if (dumps)
+            std::fprintf(stderr, "== graph %s from %u: %s\n%s\n%s\n", mapName(code).c_str(), root, bad ? bad : "", dump(*code).c_str(), p->lower->G.dump().c_str());
+        if (const char* wrong = check && !bad ? graph::verify(p->lower->G) : nullptr) {
+            std::fprintf(stderr, "graph wrong as made: %s\n%s\n%s\n", wrong, dump(*code).c_str(), p->lower->G.dump().c_str());
+            std::abort();
+        }
+#endif
+        if (bad)
+            return fail(bad);
+        job->pieces.push_back(std::move(p));
+    }
+    B.waiting_ = {};  // (its frame may be gone when the code is written)
+    job->single = code->singleAssumed;
+    bool later = vm.ctx.options.helperThreads && vm.tier1Threshold > 1 && code->tier1->graphDrops < 2;
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+    static const bool here = std::getenv("GRAPH_SYNC") || std::getenv("GRAPH_MAX") || std::getenv("GRAPH_MIN") || std::getenv("GRAPH_DUMP") || std::getenv("GRAPH_LIST");
+    later = later && !here;
+#endif
+    if (later && giveHelper(&GraphJob::run, job.get())) {
+        code->tier1->graphJob = job.release();
+        return kCompileLater;
+    }
+    GraphJob::run(job.get());
+    return finish(vm, std::move(job), why);
+}
+
+/// The machine code of a compile whose graphs are ready.
+Tier2Code* GraphEmit::finish(VM& vm, std::unique_ptr<GraphJob> job, const char** why)
+{
+    CodeBlock* const code = job->code;
+    Baseline& B = job->B;
+    auto fail = [&](const char* w) -> Tier2Code* {
+        *why = w;
+        job->drop(&vm);
+        return nullptr;
+    };
+    if (job->why)
+        return fail(job->why);
     auto table = std::make_unique<GraphExits>();
     table->code = code;
-    table->notes = notes;
+    table->notes = job->notes;
     std::deque<GraphEmit::Out> outs;
     std::deque<std::function<void()>> later;
     std::deque<Label> labels;
@@ -3087,62 +3230,15 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
     std::uint32_t slots = 0;
     std::uint64_t used = 0;
     B.limitNeed_ = 0;
-    for (std::uint32_t root : roots) {
-        auto p = std::make_unique<Piece>();
-        p->root = root;
-        p->front = graph::buildFront(*code, root, notes);
-        if (p->front.why)
-            return fail(p->front.why);
-        WaitingFrame w = frame;
-        if (w.at != root)
-            w.R = nullptr;
-        p->lower = std::make_unique<GraphLower>(B, p->front, notes, w);
-        if (const char* bad = p->lower->run()) {
-#if defined(SCRIPT_JIT_ENV_OVERRIDE)
-            if (dumps)
-                std::fprintf(stderr, "== graph %s from %u: %s\n%s\n%s\n", mapName(code).c_str(), root, bad, dump(*code).c_str(), p->lower->G.dump().c_str());
-#endif
-            return fail(bad);
-        }
+    auto& pieces = job->pieces;
+    for (auto& p : pieces) {
         graph::Graph& g = p->lower->G;
-#if defined(SCRIPT_JIT_ENV_OVERRIDE)
-        if (dumps)
-            std::fprintf(stderr, "== graph %s from %u\n%s\n%s\n", mapName(code).c_str(), root, dump(*code).c_str(), g.dump().c_str());
-        static const bool check = std::getenv("GRAPH_CHECK") != nullptr;
-        if (check)
-            if (const char* bad = graph::verify(g)) {
-                std::fprintf(stderr, "graph wrong as made: %s\n%s\n%s\n", bad, dump(*code).c_str(), g.dump().c_str());
-                std::abort();
-            }
-#endif
-        graph::optimize(g, notes);
-        if (g.why)
-            return fail(g.why);
-        graph::prepare(g);
-#if defined(SCRIPT_JIT_ENV_OVERRIDE)
-        if (dumps)
-            std::fprintf(stderr, "-- made ready\n%s\n", g.dump().c_str());
-#endif
-        p->emit.reset(new GraphEmit{B, B.a_, *code, g, *table, p->lower->polys, root, graph::allocate(g, &GraphEmit::wants, GraphEmit::kFree), {}, 0,
+        p->emit.reset(new GraphEmit{B, B.a_, *code, g, *table, p->lower->polys, p->root, std::move(p->regs), {}, 0,
                                     nullptr, outs, later, labels, exit, freeCell, usesFree, false, {}});
-#if defined(SCRIPT_JIT_ENV_OVERRIDE)
-        if (check && !p->emit->A.why)
-            p->emit->A.why = graph::verify(g, p->emit->A, &GraphEmit::wants);
-#endif
-        if (p->emit->A.why) {
-#if defined(SCRIPT_JIT_ENV_OVERRIDE)
-            if (check) {
-                std::fprintf(stderr, "graph registers: %s\n%s\n%s\n", p->emit->A.why, dump(*code).c_str(), g.dump().c_str());
-                std::abort();
-            }
-#endif
-            return fail(p->emit->A.why);
-        }
         p->emit->at_ = std::vector<Label>(g.blocks.size());
         slots = std::max(slots, p->emit->A.slots);
         used |= p->emit->A.used;
         B.limitNeed_ = std::max(B.limitNeed_, p->lower->need);
-        pieces.push_back(std::move(p));
     }
     A64& a = B.a_;
     if (B.n_ <= Baseline::kPoolCode)

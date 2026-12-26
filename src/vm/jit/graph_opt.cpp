@@ -763,81 +763,160 @@ struct Pass
             return true;
         return fresh1(b) && older(x, y);
     }
+    /// How a store takes places away: by the kind of memory they read (`mm`), of which the slots by shape and the facts of
+    /// shapes are apart, as most stores leave most of those.
+    static constexpr int kMemSlots = 9, kMemShapes = 10, kMems = 11;
+    static std::uint32_t memsOfPlace(NOp op, std::uint16_t reads)
+    {
+        if (op == NOp::LdSlot)
+            return 1u << kMemSlots;
+        if (op == NOp::CkShape || op == NOp::CkCls || op == NOp::CkFlags || op == NOp::LdOut)
+            return 1u << kMemShapes;
+        return reads & mm::All;
+    }
     bool memory()
     {
         // The places loads and checks name.
-        std::map<Place, std::uint32_t> ids;
         std::vector<Place> places;
         std::vector<PlaceInfo> info;
+        std::vector<std::uint32_t> mems;
         std::vector<std::uint64_t> from;  // shapes some store here takes an object away from
+        std::size_t loads = 0;
+        for (const GBlock& b : g.blocks)
+            for (Id v : b.code)
+                loads += (g.flags(v) & nf::Load) != 0;
+        std::size_t cap = 16;
+        while (cap < 2 * loads)
+            cap *= 2;
+        std::vector<std::uint32_t> table(cap, kNo);
+        auto cell = [&](const Place& p) {
+            std::uint64_t h = (std::uint64_t(p.base) << 32 | p.index) * 0x9E3779B97F4A7C15ull ^ (p.more + p.kind) * 0xC2B2AE3D27D4EB4Full;
+            for (std::size_t k = (h ^ h >> 32) & (cap - 1);; k = (k + 1) & (cap - 1)) {
+                if (table[k] == kNo)
+                    return k;
+                const Place& q = places[table[k]];
+                if (q.kind == p.kind && q.base == p.base && q.index == p.index && q.more == p.more)
+                    return k;
+            }
+        };
+        std::vector<std::uint32_t> placeAt(g.nodes.size(), kNo);  // of each load
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> bySlot;  // slots by number
+        std::vector<std::uint32_t> facts, boxes;  // facts of shapes, but for classes; boxes
         for (const GBlock& b : g.blocks)
             for (Id v : b.code) {
                 const Node& n = g.nodes[v];
                 if (n.op == NOp::StAdd)
                     from.push_back(n.imm >> 32);
-                if (!(g.flags(v) & nf::Load))
+                if (!(g.flags(v) & nf::Load) || n.op == NOp::LdPoly)
                     continue;
                 const Place p = placeOf(n);
-                auto [it, isNew] = ids.emplace(p, std::uint32_t(places.size()));
-                if (isNew) {
+                std::uint32_t& at = table[cell(p)];
+                if (at == kNo) {
+                    at = std::uint32_t(places.size());
                     places.push_back(p);
                     info.push_back({readsOf(n), n.op == NOp::LdSlot ? slotShape(n) : 0, n.rep, (g.flags(v) & nf::Guard) != 0 && n.rep == Rep::None});
-                } else if (n.op == NOp::LdSlot && info[it->second].shape != slotShape(n)) {
-                    info[it->second].shape = 0;
+                    mems.push_back(memsOfPlace(n.op, readsOf(n)));
+                    if (n.op == NOp::LdSlot)
+                        bySlot.emplace_back(slotIndex(n), at);
+                    else if (n.op == NOp::CkShape || n.op == NOp::CkFlags || n.op == NOp::LdOut)
+                        facts.push_back(at);
+                    else if (n.op == NOp::LdBox)
+                        boxes.push_back(at);
+                } else if (n.op == NOp::LdSlot && info[at].shape != slotShape(n)) {
+                    info[at].shape = 0;
                 }
+                placeAt[v] = at;
             }
         if (places.empty())
             return false;
+        std::sort(bySlot.begin(), bySlot.end());
+        std::sort(from.begin(), from.end());
         const std::uint32_t np = std::uint32_t(places.size()), nb = std::uint32_t(g.blocks.size());
-        if (std::uint64_t(np) * nb > 20000000)
+        const std::size_t words = (np + 63) / 64;
+        if (std::uint64_t(words) * nb > 4000000)
             return false;
-        auto steady = [&](std::uint64_t s) { return s && std::find(from.begin(), from.end(), s) == from.end(); };
-        // Places by the kind of memory they are in.
-        std::vector<std::vector<std::uint32_t>> byMem(16);
+        auto steady = [&](std::uint64_t s) { return s && !std::binary_search(from.begin(), from.end(), s); };
+        std::vector<std::uint64_t> placesOf(kMems * words, 0);
         for (std::uint32_t p = 0; p < np; ++p)
-            for (int m = 0; m < 16; ++m)
-                if (info[p].reads >> m & 1)
-                    byMem[std::size_t(m)].push_back(p);
-        // cur[p]: kNo gone, kUp as at the block's start, else the node that has it.
-        constexpr Id kUp = kNo - 1;
-        std::vector<std::vector<Id>> outOf(nb);
-        std::vector<Id> cur;
+            for (int m = 0; m < kMems; ++m)
+                if (mems[p] >> m & 1)
+                    placesOf[m * words + p / 64] |= 1ull << (p & 63);
+        // Along a block: when each place got its value last, and when each kind of memory or place was taken away.
+        constexpr Id kUp = kNo - 1;  // as at the block's start (kNo: gone)
+        std::uint32_t now = 1, start = 1, killedMems = 0;
+        std::uint32_t memGone[kMems] = {};
+        std::vector<std::uint32_t> setAt(np, 0), goneAt(np, 0), seenAt(np, 0), touched;
+        std::vector<Id> value(np, kNo);
+        auto begin = [&] {
+            start = ++now;
+            killedMems = 0;
+            touched.clear();
+        };
+        auto touch = [&](std::uint32_t p) {
+            if (seenAt[p] != start) {
+                seenAt[p] = start;
+                touched.push_back(p);
+            }
+        };
+        auto cur = [&](std::uint32_t p) -> Id {
+            std::uint32_t gone = goneAt[p];
+            for (std::uint32_t m = mems[p]; m; m &= m - 1)
+                gone = std::max(gone, memGone[__builtin_ctz(m)]);
+            if (setAt[p] > start && setAt[p] > gone)
+                return value[p];
+            return gone > start ? kNo : kUp;
+        };
+        auto set = [&](std::uint32_t p, Id v) {
+            setAt[p] = now;
+            value[p] = v;
+            touch(p);
+        };
+        auto takeAway = [&](std::uint32_t p) {
+            goneAt[p] = now;
+            touch(p);
+        };
+        auto takeKinds = [&](std::uint32_t kinds) {
+            killedMems |= kinds;
+            for (; kinds; kinds &= kinds - 1)
+                memGone[__builtin_ctz(kinds)] = now;
+        };
         auto step = [&](Id v) {
             const Node& n = g.nodes[v];
             const std::uint16_t w = writesOf(n) & mm::All;
+            ++now;
             if (w) {
-                for (int m = 0; m < 16; ++m)
-                    if (w >> m & 1)
-                        for (std::uint32_t p : byMem[std::size_t(m)]) {
-                            if (cur[p] == kNo)
+                if (n.op == NOp::StSlot || n.op == NOp::StAdd) {
+                    const std::uint32_t slot = n.op == NOp::StAdd ? std::uint32_t(n.imm & 0xFFFF) : slotIndex(n);
+                    for (auto it = std::lower_bound(bySlot.begin(), bySlot.end(), std::make_pair(slot, 0u)); it != bySlot.end() && it->first == slot; ++it) {
+                        const std::uint32_t p = it->second;
+                        if (!distinct(places[p].base, n.in[0]) &&
+                            !(n.op == NOp::StSlot && info[p].shape != slotShape(n) && steady(info[p].shape) && steady(slotShape(n))))
+                            takeAway(p);
+                    }
+                    if (n.op == NOp::StAdd) {
+                        // Only an object of the shape it leaves changes; the classes stay.
+                        for (std::uint32_t p : facts) {
+                            if (distinct(places[p].base, n.in[0]))
                                 continue;
-                            const Place& q = places[p];
-                            bool keep = false;
-                            switch (n.op) {
-                            case NOp::StSlot:
-                                keep = NOp(q.kind) == NOp::LdSlot && (q.more != slotIndex(n) || distinct(q.base, n.in[0]) ||
-                                                                       (info[p].shape != slotShape(n) && steady(info[p].shape) && steady(slotShape(n))));
-                                break;
-                            case NOp::StAdd:
-                                if (NOp(q.kind) == NOp::LdSlot)
-                                    keep = q.more != (n.imm & 0xFFFF) || distinct(q.base, n.in[0]);
-                                else if (NOp(q.kind) == NOp::CkShape || NOp(q.kind) == NOp::CkCls || NOp(q.kind) == NOp::CkFlags || NOp(q.kind) == NOp::LdOut) {
-                                    // Only an object of the shape it leaves changes.
-                                    keep = NOp(q.kind) == NOp::CkCls || distinct(q.base, n.in[0]);
-                                    if (!keep && NOp(q.kind) == NOp::CkShape && q.base != n.in[0] && cur[p] != kUp)
-                                        keep = shapeOf(cur[p]) != (n.imm >> 32);
-                                }
-                                break;
-                            case NOp::StBox: keep = NOp(q.kind) == NOp::LdBox && distinct(q.base, n.in[0]); break;
-                            default: break;
-                            }
-                            if (!keep)
-                                cur[p] = kNo;
+                            if (NOp(places[p].kind) == NOp::CkShape && places[p].base != n.in[0])
+                                if (const Id c = cur(p); c < kUp && shapeOf(c) != (n.imm >> 32))
+                                    continue;
+                            takeAway(p);
                         }
+                    }
+                    takeKinds(w);
+                } else if (n.op == NOp::StBox) {
+                    for (std::uint32_t p : boxes)
+                        if (!distinct(places[p].base, n.in[0]))
+                            takeAway(p);
+                } else {
+                    takeKinds(w | (w & mm::Slot ? 1u << kMemSlots : 0) | (w & mm::Shape ? 1u << kMemShapes : 0));
+                }
             }
-            auto gives = [&](const Place& p, Id value) {
-                if (auto it = ids.find(p); it != ids.end() && g.nodes[value].rep == info[it->second].rep)
-                    cur[it->second] = value;
+            ++now;
+            auto gives = [&](const Place& p, Id x) {
+                if (const std::uint32_t at = table[cell(p)]; at != kNo && g.nodes[x].rep == info[at].rep)
+                    set(at, x);
             };
             if (n.op == NOp::StSlot)
                 gives({std::uint8_t(NOp::LdSlot), n.in[0], kNo, slotIndex(n)}, n.in[1]);
@@ -850,57 +929,73 @@ struct Pass
                 gives({std::uint8_t(NOp::LdElemF), n.in[0], n.in[1], (std::uint64_t(n.flag & kFImm) << 40) | (n.flag & kFImm ? n.imm : 0) << 41}, n.in[2]);
             else if (n.op == NOp::NewObj)
                 gives({std::uint8_t(NOp::CkShape), v, kNo, 0}, v);
-            else if (g.flags(v) & nf::Load)
-                cur[ids.at(placeOf(n))] = v;
+            else if (v < placeAt.size() && placeAt[v] != kNo)
+                set(placeAt[v], v);
         };
         auto sameCheck = [&](std::uint32_t p, Id a, Id b) {  // two nodes state the same fact
             return NOp(places[p].kind) != NOp::CkShape || shapeOf(a) == shapeOf(b);
         };
         // What each block does, then: at which starts a place has a value on every way.
-        std::vector<std::vector<Id>> effect(nb);
+        std::vector<std::vector<std::pair<std::uint32_t, Id>>> effect(nb);  // the values it leaves, by place
+        std::vector<std::uint64_t> gone(nb * words, 0), made(nb * words, 0), in(nb * words, 0), outA(nb * words, ~0ull);
         for (std::uint32_t b = 0; b < nb; ++b) {
             if (g.blocks[b].gone)
                 continue;
-            cur.assign(np, kUp);
+            begin();
             for (Id v : g.blocks[b].code)
                 step(v);
-            effect[b] = cur;
+            std::uint64_t* const gb = &gone[b * words];
+            for (std::uint32_t m = killedMems; m; m &= m - 1)
+                for (std::size_t w = 0; w < words; ++w)
+                    gb[w] |= placesOf[std::size_t(__builtin_ctz(m)) * words + w];
+            for (std::uint32_t p : touched) {
+                const Id c = cur(p);
+                gb[p / 64] |= 1ull << (p & 63);
+                if (c < kUp) {
+                    made[b * words + p / 64] |= 1ull << (p & 63);
+                    effect[b].emplace_back(p, c);
+                }
+            }
+            std::sort(effect[b].begin(), effect[b].end());
         }
-        std::vector<std::vector<std::uint8_t>> in(nb, std::vector<std::uint8_t>(np, 1)), outA = in;
-        std::fill(in[0].begin(), in[0].end(), 0);
         for (bool changed = true; changed;) {
             changed = false;
             for (std::uint32_t b = 0; b < nb; ++b) {
                 if (g.blocks[b].gone)
                     continue;
-                for (std::uint32_t p = 0; p < np; ++p) {
-                    std::uint8_t a = b != 0;
+                for (std::size_t w = 0; w < words; ++w) {
+                    std::uint64_t a = b != 0 ? ~0ull : 0;
                     for (std::uint32_t q : g.blocks[b].preds)
-                        a &= outA[q][p];
-                    const std::uint8_t o = effect[b][p] == kNo ? 0 : effect[b][p] == kUp ? a : 1;
-                    if (a != in[b][p] || o != outA[b][p]) {
-                        in[b][p] = a;
-                        outA[b][p] = o;
+                        a &= outA[q * words + w];
+                    const std::uint64_t o = (a & ~gone[b * words + w]) | made[b * words + w];
+                    in[b * words + w] = a;
+                    if (o != outA[b * words + w]) {
+                        outA[b * words + w] = o;
                         changed = true;
                     }
                 }
             }
         }
         // The value at a block's start, made on demand; a check's fact is a `Proof` where the ways bring different ones.
-        std::map<std::pair<std::uint32_t, std::uint32_t>, Id> at;
+        std::unordered_map<std::uint64_t, Id> at;
         std::vector<std::vector<Id>> newPhis(nb);
         std::vector<std::uint32_t> badPlace(np, 0);
         std::function<Id(std::uint32_t, std::uint32_t)> atStart, atEnd;
-        atEnd = [&](std::uint32_t b, std::uint32_t p) { return effect[b][p] == kUp ? atStart(b, p) : g.real(effect[b][p]); };
+        atEnd = [&](std::uint32_t b, std::uint32_t p) {
+            if (!(made[b * words + p / 64] >> (p & 63) & 1))
+                return atStart(b, p);
+            return g.real(std::lower_bound(effect[b].begin(), effect[b].end(), std::make_pair(p, Id(0)))->second);
+        };
         atStart = [&](std::uint32_t b, std::uint32_t p) -> Id {
-            if (auto it = at.find({b, p}); it != at.end())
+            const std::uint64_t key = std::uint64_t(b) << 32 | p;
+            if (auto it = at.find(key); it != at.end())
                 return g.real(it->second);
             const GBlock& bl = g.blocks[b];
             if (bl.preds.size() == 1)
-                return at[{b, p}] = atEnd(bl.preds[0], p);
+                return at[key] = atEnd(bl.preds[0], p);
             const Id phi = newNode(info[p].rep == Rep::None ? NOp::Proof : NOp::Phi, b, bl.bc);
             g.nodes[phi].rep = info[p].rep;
-            at[{b, p}] = phi;
+            at[key] = phi;
             std::vector<Id> from2;
             for (std::uint32_t q : bl.preds)
                 from2.push_back(atEnd(q, p));
@@ -918,7 +1013,7 @@ struct Pass
             }
             if (one && first != kNo) {
                 replace(phi, first);
-                return at[{b, p}] = first;
+                return at[key] = first;
             }
             if (!agree)
                 badPlace[p] = 1;
@@ -939,18 +1034,17 @@ struct Pass
         for (std::uint32_t b = 0; b < nb; ++b) {
             if (g.blocks[b].gone)
                 continue;
-            cur.assign(np, kNo);
-            for (std::uint32_t p = 0; p < np; ++p)
-                if (in[b][p])
-                    cur[p] = kUp;
+            begin();
             const std::vector<Id> code = g.blocks[b].code;
             for (Id v : code) {
                 const Node n = g.nodes[v];  // (a copy: `atStart` makes nodes)
                 if (n.op == NOp::Dead)
                     continue;
-                if ((g.flags(v) & nf::Load) && n.op != NOp::LdPoly) {
-                    const std::uint32_t p = ids.at(placeOf(n));
-                    Id have = cur[p] == kUp ? atStart(b, p) : cur[p];
+                if (v < placeAt.size() && placeAt[v] != kNo) {
+                    const std::uint32_t p = placeAt[v];
+                    Id have = cur(p);
+                    if (have == kUp)
+                        have = in[b * words + p / 64] >> (p & 63) & 1 ? atStart(b, p) : kNo;
                     if (have != kNo)
                         have = g.real(have);
                     if (have != kNo && have != v && !badPlace[p] && g.nodes[have].rep == n.rep &&
@@ -959,7 +1053,8 @@ struct Pass
                             g.nodes[have].type &= n.type;
                         replace(v, have);
                         any = true;
-                        cur[p] = have;
+                        ++now;
+                        set(p, have);
                         continue;
                     }
                 }

@@ -36,6 +36,8 @@ struct Tier1Code
     /// code was entered with. Empty until there is something.
     LeanVec<std::uint8_t> graphNotes;
     LeanVec<std::uint32_t> graphHeads;  ///< the loop heads that code is wanted from
+    void* graphJob = nullptr;           ///< a compile of the graph tier a helper is at (`GraphJob`)
+    std::uint8_t graphDrops = 0;        ///< how many of them came too late: what they had taken for constant had moved
     // One per compiled function, freed when its code is: from the payload pool, as are its tables (`Vec`).
     static void* operator new(std::size_t bytes) { return PoolAlloc<char>().allocate(bytes); }
     static void operator delete(void* p, std::size_t bytes) noexcept { PoolAlloc<char>().deallocate(static_cast<char*>(p), bytes); }

@@ -32,11 +32,14 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <memory>
+#include <thread>
 #include <exception>
 #include <utility>
 #include <initializer_list>
 #include <tuple>
 
+#include "script/internal/helpers.hpp"
 #include "script/internal/stack_guard.hpp"
 #include "script/internal/vm/bytecode.hpp"
 #include "script/internal/vm/census.hpp"
@@ -1114,6 +1117,9 @@ struct WaitingFrame
     std::uint32_t args = 0;
 };
 Tier2Code* compileOptimizedCode(VM& vm, CodeBlock* code, const WaitingFrame& frame);
+/// What `compileOptimizedCode` gives while a helper is at the code: asked again in a while.
+Tier2Code* const kCompileLater = reinterpret_cast<Tier2Code*>(std::uintptr_t(1));
+void dropGraphJob(void* job, VM* vm) noexcept;
 
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
 /// SCRIPT_VM_PERFMAP=1: name the code for `perf report` in /tmp/perf-<pid>.map (`tier` is js for the baseline code,
@@ -1148,8 +1154,8 @@ std::string mapName(const CodeBlock* code)
 int tier2Compiles = 0;
 #endif
 
-/// Compile `code`'s optimized code and make it the function's entry; false when it could not be made.
-bool installTier2(VM* vm, CodeBlock* code, const WaitingFrame& frame)
+/// Compile `code`'s optimized code and make it the function's entry; false when it could not be made, or (`later`) is not made yet.
+bool installTier2(VM* vm, CodeBlock* code, const WaitingFrame& frame, bool* later)
 {
     const VM::CodeWork busy(*vm);
     const std::uint32_t epoch = vm->globalEpoch;
@@ -1157,7 +1163,8 @@ bool installTier2(VM* vm, CodeBlock* code, const WaitingFrame& frame)
     if (vm->ctx.options.helperThreads)
         prepareCode();
     Tier2Code* t = compileOptimizedCode(*vm, code, frame);
-    if (!t)
+    *later = t == kCompileLater;
+    if (!t || *later)
         return false;
     t->epoch = epoch;
     if (!t->epochSites.empty()) {
@@ -1217,7 +1224,7 @@ bool installTier2(VM* vm, CodeBlock* code, const WaitingFrame& frame)
 /// `scriptVmJitTier2` at loop head `header` of `code`, which frame `fr` runs while its function runs `code`'s copy
 /// (`mergedCopy`): the frame made the copy's (its registers past `code`'s undefined, as they are past a frame's own), the
 /// copy's optimized code made if it is not there; the way into it at that loop head, or null to stay.
-void* enterCopiedLoop(VM* vm, Frame* fr, CodeBlock* code, std::uint32_t header)
+void* enterCopiedLoop(VM* vm, Frame* fr, CodeBlock* code, std::uint32_t header, bool* later)
 {
     CodeBlock* const d = code->mergedCopy;
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
@@ -1236,8 +1243,8 @@ void* enterCopiedLoop(VM* vm, Frame* fr, CodeBlock* code, std::uint32_t header)
     if (at == ~0u || fr->R + d->nregs + 16 > vm->stackEnd)
         return nullptr;
     if (!d->tier2 || d->tier2->retired) {
-        if (d->tier2Tries >= 16 || !installTier2(vm, d, {fr->R, at})) {
-            if (d->tier2Tries < 255)
+        if (d->tier2Tries >= 16 || !installTier2(vm, d, {fr->R, at}, later)) {
+            if (d->tier2Tries < 255 && !*later)
                 ++d->tier2Tries;
             return nullptr;
         }
@@ -1343,10 +1350,16 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
         // A loop of a block whose function runs a copy with its calls in place by now: this frame moves to the copy and
         // goes on in the copy's optimized code at the same loop head, so that a loop that runs long (a program's main
         // loop) runs the calls in place too.
+        bool later = false;
         if (header != 0xFFFFFFFFu)
-            if (void* to = enterCopiedLoop(vm, fr, code, header))
+            if (void* to = enterCopiedLoop(vm, fr, code, header, &later))
                 return to;
-        if (!active && !installTier2(vm, code, {fr->R, header, fr->argc})) {
+        const bool failed = !later && !active && !installTier2(vm, code, {fr->R, header, fr->argc}, &later);
+        if (later) {
+            code->tier2Counter = std::max(1, vm->tier2Threshold / 8);
+            return nullptr;
+        }
+        if (failed) {
             // No room now, or a branch out of reach, or something it does not model: not for good, but each time later.
             if (code->tier2Tries < 255)
                 ++code->tier2Tries;
@@ -5031,6 +5044,7 @@ private:
     /// may be there more than once).
     friend struct GraphLower;
     friend struct GraphEmit;
+    friend struct GraphJob;
     bool graph_ = false;
     Label* back_ = nullptr;
     Label* way_ = nullptr;  ///< where the jump being emitted goes, for the graph tier (null: `at_` of its target)
@@ -10846,6 +10860,10 @@ void releaseTier1(Tier1Code* code, VM* vm) noexcept
 {
     if (!code)
         return;
+#if defined(__aarch64__)
+    if (code->graphJob)
+        dropGraphJob(code->graphJob, vm);
+#endif
     if (vm)
         for (ValidityCell* v : code->validities)
             vm->releaseValidity(v);

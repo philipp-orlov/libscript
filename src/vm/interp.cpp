@@ -1593,6 +1593,15 @@ inline bool elemStore(VM& vm, CodeBlock* code, std::size_t at, JSObject* o, Cell
     return false;
 }
 
+/// Whether the site has met more keys and shapes than `elemStore` remembers, or what it cannot remember.
+static bool elemStoreFull(const CodeBlock* code, std::size_t at)
+{
+    if (at >= code->elemSite.size() || !code->elemSite[at])
+        return false;
+    const ElemCache* ways = &code->elemCaches[code->elemSite[at] - 1];
+    return ways[0].misses >= 24 || std::all_of(ways, ways + ElemCache::kWays, [](const ElemCache& ec) { return ec.key != nullptr; });
+}
+
 /// After a store by `key` to `o`, whose shape was `before`: remember it for `elemStore`.
 void learnElemStore(VM& vm, CodeBlock* code, std::size_t at, JSObject* o, std::uint32_t before, Key key)
 {
@@ -7508,6 +7517,15 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitKeyedRead(VM* vm, std::uint64
     const JSValue base = JSValue::raw(objectBits), k = JSValue::raw(keyBits);
     if (!isObject(base) || asObject(base)->cls() != ObjClass::Plain)
         return 0;
+    if (k.isInt32() && k.asInt32() >= 0) {
+        // An index no object has by name: no name is made for it.
+        bool plain = true;
+        for (JSObject* o = asObject(base); o && plain; o = o->proto(*vm))
+            plain = o->cls() == ObjClass::Plain && !answersForKeys(o);
+        JSValue none;
+        if (plain && readAbsentIndex(*vm, asObject(base), std::uint32_t(k.asInt32()), &none))
+            return none.bits;
+    }
     const Key key = nameOf(*vm, k);
     if (!key)
         return 0;
@@ -7794,7 +7812,7 @@ int jitPutElem(VM& vm, std::uint32_t index)
     if (named && elemStore(vm, c.code, index, asObject(base), k.asCell(), R[ins->c]))
         return 1;
     noteElem(c.code, index, base);
-    if (named && scriptVmJitKeyedPut(&vm, base.bits, k.bits, R[ins->c].bits))
+    if (named && elemStoreFull(c.code, index) && scriptVmJitKeyedPut(&vm, base.bits, k.bits, R[ins->c].bits))
         return 1;
     if (k.isDouble()) {
         const double d = k.asDouble();

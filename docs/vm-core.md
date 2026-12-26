@@ -81,7 +81,8 @@ includes what it calls), and an exception handler is entered by looking its labe
 - Helpers (`jitGetProp` and the rest, in `interp.cpp`) are what the interpreter does for one instruction without the
   dispatch; stubs and templates without a fast path use them.
 - Generators, async functions and async generators are compiled too. A `yield` or an `await` writes the state into the
-  generator's cell; a resumption enters the compiled code at the instruction after it (`jitGenEnter`).
+  generator's cell; a resumption enters the compiled code at the instruction after it. Each register that is live at some
+  stop has one slot of its own in the generator (`GenPlan`, made by `planSuspends`).
 - Not compiled: functions of more than 20,000 instructions, and functions past `jit.codeCacheLimit` (tried again later).
 - A C++ exception cannot cross compiled frames (they carry no unwind information), so it is parked in a thread-local and the
   compiled frames leave as for a script exception; `enterTier1` throws it again.
@@ -109,8 +110,7 @@ the whole function (no `var`, no function declaration, no direct `eval`, no `"us
 `Promise.withResolvers()` is compiled the same way (`withResolversInPlace`): `JNotBuiltin` tests the method, and the
 object is made as the literal `{promise, resolve, reject}` is. The baseline code makes the promise and its functions
 in line (`promiseNew`: the heap's current block, the state's words written as constants) and fulfills a promise that
-nothing waits on with a value that is not an object in line. `destroyFrom` frees a promise with no reaction and a
-resolve or reject function without the destructor and the size switch. On arm64 (Cortex-X925): `new Promise` 60 to
+nothing waits on with a value that is not an object in line. On arm64 (Cortex-X925): `new Promise` 60 to
 17 ns, with `r(i)` in the body 89 to 15 ns, `withResolvers` 58 to 31 ns (JSC 13, 13, 11 ns). A stack trace of an error
 thrown in such a body has no frame for the executor and the constructor. A loop's fresh binding of a captured variable
 (`CopyBox`) is made in line too: a closure made in a loop 22 to 13 ns.
@@ -185,6 +185,9 @@ that instruction (an "exit"), and the next compile does not guess there. What it
   interpreter. Callees come from a constant (`f` a global) or the call site's profile (`CodeBlock::callProf`, by `uid`).
 - The `get` trap of a proxy runs in place too, as a call of the trap does (`merge_inline.cpp`, `Site::trap`). `ProxyPart`
   reads the trap, the handler and the target. `TrapResult` checks the answer against the target's own property.
+  Where the handlers of one shape have `get`, `set` and `has` is in a `TrapSet` (`VM::trapSets`) that the proxy points to;
+  a shape says whether one of its properties limits an answer (`Shape::pinned`).
+- A function run in place keeps its own mode, strict or not: `CodeBlock::strictAt` asks the innermost `InlineSite`.
 - Code of the host and code of the program do not run in one copy when the callee reads a global: the two may mean
   different things by one name (`CodeBlock::kHostScope`, `sameGlobals`).
 - A cell in native code: test byte 7 (`isVmCell`) before `GCObject::kind`. An object has values of its own at that place.
@@ -312,8 +315,38 @@ that the baseline code enters: a stub for each stop reads the address from `Tier
 code when it is null. A way in reads every value from the frame, so no register, fact or loaded value is kept across a
 stop. A stop is a barrier for every loop analysis. A function whose way in would need a register that the stop does not
 keep is refused. `Tier1Code::starts` holds the addresses a resumption jumps to. An exit goes to the plain address of its
-instruction, so a guard that fails right after a way in cannot come back to the same way in. Calls in the body of a
-generator are not merged (`mergeInline` refuses generators). `SCRIPT_VM_SSA` sets the mode: 0 off (tier 2 only), 1 every instruction through the baseline templates, 2 (the
+instruction, so a guard that fails right after a way in cannot come back to the same way in. A merged copy of a generator
+does not serve the generators that began before it: each goes on in the block it stopped in (`GenState::resumeCode`).
+
+**Steps of a generator.** After 200 resumptions `stepBlock` (gen_step.cpp) makes one step of a generator into an ordinary
+function of the generator and the value sent (`GenPlan::step`). It begins with a search for the stop, reads the live slots,
+and ends at the next `yield`, whose slots it writes back. Each loop with a `yield` in it is copied for the ways in, so that
+every loop keeps one head. `next()`, `for...of` and `yield*` call the step from compiled code (`genStep`), and `mergeInline`
+runs it in place behind a guard (`JNotGen`) in a loop that steps one generator. A handler around the copy ends the generator
+when the step throws. The generator's own code does what a step does not: the first run up to `GenStart`, `throw(e)`,
+`return(v)`, and all that follows a `return(v)` whose `finally` block yields (`GenState::Returning`).
+
+Async functions and async generators have steps too: an `await` is a stop. Before the stop, `JNotAwaited` asks whether the
+frame may go on at once: it is the job's frame, no other job waits, and the value awaited is there. Then `AwaitVal` reads the
+value and the step goes on. `VM::runAwaits` runs the jobs that resume an async function: it calls the step from the host level
+with one frame, and a step that awaits a plain value puts its own next job in the queue.
+
+`VM::runThens` is the same loop for the reactions of `then`: a compiled handler is called with no layer between, and its
+result goes into the promise. Both loops prefetch the cells of a job a few turns away: when many functions wait at once,
+those cells have left the caches. In optimized code `p.then(f, r)`, `p.catch(r)` and `Promise.resolve(v)` are one
+C call (`ssaPromiseCall`), which answers only while nothing the program changed could be seen (`promisePristine`).
+
+**Starts of generators and async functions.** The call of a generator or an async function that is hot runs an ordinary
+function that `startBlock` (gen_step.cpp) makes, and its function objects have that block (`GenPlan::start`; `kindFlags` tells
+what kind of function it is). For a generator it runs the parameters and makes the generator (`GenNew`). For an async function
+it runs the body in the frame of the call. At the first `await` that does not go on at once, `AsyncStop` makes the generator
+that waits, from the registers that are live there, and gives the promise; from there the steps go on. `AsyncRet` gives the
+promise of a result, or the result itself where the caller awaits it next. A handler around the body makes a rejected promise
+(`AsyncFail`). `mergeInline` runs a start in place as any other function: an async function that never waits, called and
+awaited in a loop, costs no promise, no generator and no job. `AsyncEnter` and `AsyncLeave` make the frame of a call the job's
+frame when the job's frame awaits its result.
+
+`SCRIPT_VM_SSA` sets the mode: 0 off (tier 2 only), 1 every instruction through the baseline templates, 2 (the
 default) with its own fast paths. On x86-64, whose code is not patched (`Asm::kPatches`), what arm64 writes over with a
 jump is checked against the VM's epoch, which moves instead (`VM::functionMade`).
 
@@ -375,6 +408,27 @@ included, and the caller's budget (600 instructions, 8 sites) counts all of it. 
 160 instructions called in a loop: 5.3 -> 3.0 ns per call (Node 3.3). `T2INL=1` names each callee refused for its size
 once, with the share run (`refused: NAME line L size N > 80, ran R of M`).
 
+**A callee found hot later is merged later, and so is a loop.** The profile of a site names its first four callees. A site that has met more
+gives `mergeInline` none to choose, and a callee that comes later was not there to choose. So one call in 4096 that compiled
+code makes at a call or a `for...of` step (when `VM::ticks` runs out) goes to `noteHot`. It counts the callee that most of
+these calls run. At 12 more than all others, `mergeAgain` makes a new copy of the block with that callee in place, at most
+three times. The copy may be made from a copy: `CodeBlock::rootUid` names the first block, and a guard compares it, so
+that a guard made for a function takes each copy of it. `filter(fn)(data)` after six other functions and generators:
+14.3 -> 7.6 ns per element (Bun 6.0).
+
+A loop may turn hot after its block was looked at for another loop, or before its calls had run. So before the code for a
+loop is made, `mergeAgain` looks once more for calls to take in, when the block has no copy yet. It takes only those between
+the head of the loop and its last back edge that are in no function run in place already. These copies count to the same three;
+a look that finds nothing does not. The frame goes on in the copy at the same loop (`enterCopiedLoop`): `CodeBlock::loopHeads`
+of a copy names each loop by where its head is in the first block.
+
+**What keeps a copy, a step and a start.** Each is a block made from another block. It holds a count of that block
+(`mergedFrom`; `GenPlan::of` and `starts` in the plan of a step and of a start). The other block names it (`mergedCopy`,
+`GenPlan::step`, `GenPlan::start`) and holds no count, but the collector marks it from there. So it lives as long as the block
+it was made from, and outlives closures that are made for one call; both go in the collection that finds neither.
+`VM::dropCopies` takes a copy that went cold off its block, at the host level after a full collection: the copy then lives only
+while a function, a frame or a generator runs it, and the block makes another when it turns hot again.
+
 Audit (pechka's test suite and libscript's `bench/`, x86-64): 114 refused callees before the weighting, 47 after. What
 is left, and why it stays a call:
 
@@ -399,7 +453,13 @@ such product, an int32 difference it is taken from, relations, and uses that tru
 the generator in the call (`bi::asyncGenNextAwaited`). A native knows such a call by the frame's `pc` and by where its
 arguments lie (`resultAwaited`). The result is the iterator result itself; a promise is made only when the generator has to
 wait. The `await` of either takes one job, so the order of jobs does not change. Called from the job's frame, the generator's
-own awaits go on in place (`awaitInPlace`) while no other job waits. A step of `for await` took 141 ns and takes 57 ns.
+own awaits go on in place (`awaitInPlace`) while no other job waits.
+
+An async generator is one cell, as a generator is (`ObjClass::AsyncGenerator`). Its requests (`bi::AsyncGenRequests`) are made
+only when one has to wait. `for await` steps it with `AsyncGenNext`: in the job's frame, while no other job waits, the value
+goes into the loop's register with no result object. Everything else is left to the call of `next` that follows. Compiled
+code calls the generator's step itself (`genStep`); `asyncGenSteppedHere` does the rest when the step threw, ended, or stopped
+at an `await`. A step of `for await` took 57 ns and takes 8 ns.
 
 **`a.pop()` of a cell** takes the cell out in place. A push and a pop of an object took 20.2 ns and take 3.9 ns.
 
@@ -553,8 +613,15 @@ before the way through the code parts, is not made. An exit that finds it alive 
   then reads of `done` and `value`. The call can run in place. The register of `next` is undefined during these steps, so
   an error there does not close the iterator. A built-in iterator goes the general way (`IterNext`).
 
-**`Map` and `Set`** (`ssaTableCall`): `get` and `has` with an int32 or an atom look in the table in compiled code. Another
-key, or an entry whose key could be equal with other bits, goes to `scriptVmSsaTableFind`.
+**The walk of a Map or a Set** (`bi::tableWalk`): `IterInit` of one that iterates as made makes no iterator. The two registers
+hold the table and, as a number, the sequence of the entry given last. The sequences of a table's entries have no gaps until
+entries move up over deleted ones, so compiled code finds the next entry by a subtraction and checks its number; past a deleted
+entry the runtime searches. A table with gaps gets the iterator, which knows its place. `IterClose` of a walk makes the iterator
+only when something gave its prototypes a `return`.
+
+**`Map`, `Set` and the weak ones** (`ssaTableCall`): `get` and `has` with an int32, an object or an atom look in the table in
+compiled code. Another key, or an entry whose key could be equal with other bits, goes to `scriptVmSsaTableFind`. `set`, `add`
+and `delete` are plain C calls (`scriptVmSsaTablePut`), with the registers kept.
 
 **Numbers.** `x ** 2`, `x ** 0.5` and `Math.clz32` are done in place.
 
@@ -786,8 +853,7 @@ A literal `InitProp` (`{a: 1, b: 2}`) in baseline code whose cache was empty at 
 
 A BigInt keeps its limbs in its cell. Where an operator has met BigInts (`kProfBig` in `CodeBlock::prof`), compiled code
 calls an entry of the runtime for that operator (`bigEntry`) with the two values and the address of the result's register. The
-entry writes a new cell straight into the zero-count table, with no buffer between. It runs nothing, throws nothing and
-collects nothing: for another type, a large value or a collection that is due it answers 0, and `jitArith` does the
+entry runs nothing, throws nothing and collects nothing: for another type, a large value or a collection that is due it answers 0, and `jitArith` does the
 operation. Comparisons look at the sign, the number of limbs and the top limb in line (`bigOrder`, `bigEqual`).
 
 A program that computes in a field takes remainders by the same few moduli. The second time a modulus is met, `BigModuli`
@@ -917,7 +983,9 @@ The host API (`Value`, `Context`, `Object`, `call`, `construct`, wrappers, `decl
 `StackOverflow`, memory limits) works on it; `javascript.*`, `typescript.*`, `python.*`, `lua.*`, `core.*` and `vm.*` pass.
 
 Generators keep their registers in a copy and resume through a nested `run`; an async function is a generator that a promise
-drives; a generator's `return(v)` throws a marker that `finally` blocks see and `catch` blocks do not.
+drives; a generator's `return(v)` throws a marker (a box of `v`) that `finally` blocks see and `catch` blocks do not. A loop
+that ends early closes a generator as made with no frame when no `finally` is around its stop: `closeGenerator` ends it, and
+closes the iterator of the one `for...of` around the stop.
 
 ## test262
 

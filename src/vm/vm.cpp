@@ -140,6 +140,10 @@ VM::VM(ContextImpl& context) : ctx(context)
     atoms.null_ = internKey("null");
     atoms.true_ = internKey("true");
     atoms.false_ = internKey("false");
+    wordNames[kNull] = atoms.null_;
+    wordNames[kUndefined] = atoms.undefined_;
+    wordNames[kTrue] = atoms.true_;
+    wordNames[kFalse] = atoms.false_;
     {
         struct Well
         {
@@ -808,7 +812,7 @@ VM::MemoryFigures VM::memoryFigures() const noexcept
     f.codeRetiredBytes = retiredCodeBytes();
     f.codeDroppedBytes = codeDropped_;
     f.valueStackBytes = std::uint64_t(std::max(stackInit, stackPeak_) - stackBase) * sizeof(JSValue);
-    f.tableBytes = (finalizable_.capacity() + ctx.held.capacity()) * sizeof(CellPtr) + jobs.items.capacity() * sizeof(MicroJob) +
+    f.tableBytes = (finalizable_.capacity() + ctx.held.capacity()) * sizeof(CellPtr) + jobs.capacity() * sizeof(MicroJob) +
                    jobContexts.items.capacity() * sizeof(JSValue);
     return f;
 }

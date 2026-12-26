@@ -368,8 +368,15 @@ struct TableIter : IteratorState
     std::uint64_t last = 0;
     std::uint32_t at = ~0u;  ///< where the entry of `last` is (`TableState::after`)
     int kind;  // 0 keys, 1 values, 2 entries
+    std::uint32_t first, second;  ///< where in an entry a step finds its value, or a pair's two
 
-    TableIter(JSValue t, int k) : table(t), state(tableOf(asObject(t))), kind(k) { retain(table); }
+    TableIter(JSValue t, int k) : table(t), state(tableOf(asObject(t))), kind(k)
+    {
+        retain(table);
+        how = kind == 2 ? kTablePairs : kTableValues;
+        second = std::uint32_t(state->isMap ? offsetof(Entry_, value) : offsetof(Entry_, key));
+        first = kind == 1 ? second : std::uint32_t(offsetof(Entry_, key));
+    }
     ~TableIter() override { release(table); }
     std::size_t cellBytes() const override { return sizeof *this; }
     void values(Vec<JSValue>& out) const override { out.push_back(table); }
@@ -411,8 +418,6 @@ struct TableIter : IteratorState
     }
     int stepPair(VM&, JSValue* first, JSValue* second) override
     {
-        if (kind != 2)
-            return -2;
         if (!isObject(table))
             return 0;
         TableState* t = state;
@@ -433,21 +438,6 @@ struct TableIter : IteratorState
 };
 
 }  // namespace
-
-int tablePairStep(IteratorState* st, JSValue* out) noexcept
-{
-    auto* ti = static_cast<TableIter*>(st);
-    if (ti->kind != 2 || !isObject(ti->table))
-        return -2;
-    TableState* t = ti->state;
-    const Entry_* e = t->after(ti->last, &ti->at);
-    if (!e)
-        return -2;  // (the end: the general step lets the table go)
-    ti->last = e->seq;
-    out[0] = e->key;
-    out[1] = t->isMap ? e->value : e->key;
-    return 1;
-}
 
 namespace {
 
@@ -901,11 +891,9 @@ NATIVE(setOperation)
 
 }  // namespace
 
-/// The iterator of a Map or Set as made, whose prototype gives the iterator it was made with: that iterator and its `next`,
-/// owned, with nothing looked up or called.
-bool tableIterate(VM& vm, JSValue src, JSValue* iterator, JSValue* next)
+/// Whether `o` is a Map or Set as made, whose prototype gives the iterator it was made with.
+static bool tablePristine(VM& vm, JSObject* o)
 {
-    JSObject* o = asObject(src);
     const bool map = o->cls() == ObjClass::Map;
     if (!map && o->cls() != ObjClass::Set)
         return false;
@@ -923,13 +911,108 @@ bool tableIterate(VM& vm, JSValue src, JSValue* iterator, JSValue* next)
         slot = ip->findOwn(vm, vm.atoms.next, &attrs);
         if (!slot || (attrs & attr::kAccessor) || slot->bits != vm.origNativeNext[family].bits)
             return false;
-        if (vm.watchMethod(proto, proto) && vm.watchMethod(ip, ip))
+        if (vm.watchMethod(proto, proto) && vm.watchMethod(ip, ip)) {
             epoch = vm.globalEpoch;
+            vm.tableShapes[map][0] = vm.tableShapes[map][1] = 0;
+        }
     }
+    return true;
+}
+
+/// Its iterator and that one's `next`, owned, with nothing looked up or called.
+bool tableIterate(VM& vm, JSValue src, JSValue* iterator, JSValue* next)
+{
+    JSObject* o = asObject(src);
+    if (!tablePristine(vm, o))
+        return false;
+    const bool map = o->cls() == ObjClass::Map;
+    const int family = map ? kMapIterator : kSetIterator;
     *iterator = newNativeIterator<TableIter>(vm, family, src, map ? 2 : 1);
     *next = vm.origNativeNext[family];
     retain(*next);
     return true;
+}
+
+bool tableWalk(VM& vm, JSValue src, JSValue* state)
+{
+    if (!isObject(src) || !tablePristine(vm, asObject(src)))
+        return false;
+    JSObject* o = asObject(src);
+    const TableState* t = tableOf(o);
+    const std::uint64_t first = t->entries.empty() ? t->nextSeq : t->entries.front().seq;
+    // (The numbers have gaps after entries moved up over deleted ones: an iterator that knows its place walks such a table.)
+    if (!t->entries.empty() && t->entries.back().seq - first != t->entries.size() - 1)
+        return false;
+    *state = JSValue::boxNumber(double(first - 1));
+    const bool map = o->cls() == ObjClass::Map;
+    std::uint32_t(&shapes)[2] = vm.tableShapes[map];
+    if (const Shape* s = o->shapeOf(vm); vm.tableEpoch[map] == vm.globalEpoch && (s->flags & Shape::kRoot) &&
+                                         !(s->flags & Shape::kOwnRoot) && s->id != shapes[0] && s->id != shapes[1])
+        shapes[shapes[0] ? 1 : 0] = s->id;
+    return true;
+}
+
+bool walksTable(JSValue src, JSValue state) noexcept
+{
+    return state.isNumber() && isObject(src) && (asObject(src)->cls() == ObjClass::Map || asObject(src)->cls() == ObjClass::Set);
+}
+
+/// The next entry of a walk, whose sequence is its state then; null at the end.
+static const Entry_* walkStep(JSValue src, JSValue* state) noexcept
+{
+    const TableState* t = tableOf(asObject(src));
+    const auto last = std::uint64_t(state->asNumber());
+    if (t->entries.empty() || t->entries.back().seq <= last)
+        return nullptr;
+    // Where the entry after `last` is while no numbers are missing before it.
+    const std::uint64_t first = t->entries.front().seq;
+    std::uint32_t before = last >= first ? std::uint32_t(std::min<std::uint64_t>(last - first, t->entries.size() - 1)) : ~0u;
+    const Entry_* e = t->after(last, &before);
+    if (e)
+        *state = JSValue::boxNumber(double(e->seq));
+    return e;
+}
+
+bool tableWalkPair(JSValue src, JSValue* state, JSValue* first, JSValue* second)
+{
+    const Entry_* e = walkStep(src, state);
+    if (!e)
+        return false;
+    *first = e->key;
+    *second = asObject(src)->cls() == ObjClass::Map ? e->value : e->key;
+    retain(*first);
+    retain(*second);
+    return true;
+}
+
+JSValue tableWalkItem(VM& vm, JSValue src, JSValue* state)
+{
+    const Entry_* e = walkStep(src, state);
+    if (!e)
+        return JSValue::hole();
+    Handle key = Handle::retained(e->key);
+    if (asObject(src)->cls() == ObjClass::Set)
+        return key.take();
+    Handle value = Handle::retained(e->value);
+    JSArray* pair = vm.newArray(vm.protos.array, 0, 2);
+    Handle keep = Handle::adopt(toJSValue(pair));
+    pair->append(vm, key.take());
+    pair->append(vm, value.take());
+    return keep.take();
+}
+
+JSValue tableWalkIterator(VM& vm, JSValue src, JSValue state)
+{
+    const bool map = asObject(src)->cls() == ObjClass::Map;
+    const int family = map ? kMapIterator : kSetIterator;
+    for (JSObject* p = vm.protos.iteratorFamilies[family]; p; p = p->proto(vm)) {
+        if (p->cls() != ObjClass::Proxy && !p->findOwn(vm, vm.atoms.return_))
+            continue;
+        const JSValue it = newNativeIterator<TableIter>(vm, family, src, map ? 2 : 1);
+        static_cast<TableIter*>(iteratorStateOf(asObject(it)))->last = std::uint64_t(state.asNumber());
+        return it;
+    }
+    return JSValue::undefined();
 }
 
 namespace {
@@ -1375,6 +1458,16 @@ FastNative tableHasNative() noexcept
     return bi::tableHas;
 }
 
+FastNative tableSetNative() noexcept
+{
+    return bi::tableSet;
+}
+
+FastNative tableDeleteNative() noexcept
+{
+    return bi::tableDelete;
+}
+
 ObjClass tableClassOf(void* data) noexcept
 {
     return bi::kindOf(data).cls;
@@ -1397,6 +1490,27 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaTableFind(std::uint64_t self,
     if (clsAndHas & 1)
         return JSValue::boolean(e != nullptr).bits;
     return e ? e->value.bits : JSValue::undefined().bits;  // (borrowed: the table holds it)
+}
+
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaTablePut(std::uint64_t self, std::uint64_t key, std::uint64_t value,
+                                                            std::uint64_t clsAndDelete)
+{
+    const JSValue o = JSValue::raw(self), k = JSValue::raw(key);
+    const auto cls = ObjClass(clsAndDelete >> 1);
+    if (!isObject(o) || asObject(o)->cls() != cls)
+        return JSValue::exception().bits;
+    bi::TableState* t = bi::tableOf(asObject(o));
+    // (A string that is no atom may have to be made one, and a weak table takes objects only.)
+    if (!t || (isString(k) && !asString(k)->interned) || (t->weak && !isObject(k)))
+        return JSValue::exception().bits;
+    if (clsAndDelete & 1)
+        return JSValue::boolean(t->remove(k)).bits;
+    try {
+        t->set(k, JSValue::raw(value));
+    } catch (...) {
+        return JSValue::exception().bits;
+    }
+    return self;
 }
 
 JSObject* newTableObject(VM& vm, JSFunction* f)
@@ -1445,12 +1559,27 @@ TableLayout tableLayout() noexcept
         l.key = std::int32_t(offsetof(bi::Entry_, key));
         l.value = std::int32_t(offsetof(bi::Entry_, value));
         l.live = std::int32_t(offsetof(bi::Entry_, live));
+        l.seq = std::int32_t(offsetof(bi::Entry_, seq));
+        l.nextSeq = std::int32_t(reinterpret_cast<const char*>(&t.nextSeq) - base);
         t.index.slots.assign(3, 0);
         const std::uint32_t* slotWords[2];
         std::memcpy(slotWords, &t.index.slots, sizeof slotWords);
         l.ok = sizeof(bi::Entry_) == 32 && words[0] == t.entries.data() && words[1] == t.entries.data() + 1 &&
                slotWords[0] == t.index.slots.data() && slotWords[1] == t.index.slots.data() + 3 && sizeof(bool) == 1;
         return l;
+    }();
+    return layout;
+}
+
+IterLayout iterLayout() noexcept
+{
+    static const IterLayout layout = [] {
+        alignas(bi::TableIter) char room[sizeof(bi::TableIter)] = {};
+        auto* t = reinterpret_cast<bi::TableIter*>(room);
+        const char* base = reinterpret_cast<const char*>(static_cast<NativeState*>(t));
+        auto at = [&](const auto& field) { return std::int32_t(reinterpret_cast<const char*>(&field) - base); };
+        return IterLayout{at(t->family), at(t->how), at(t->table), at(t->state), at(t->last), at(t->at), at(t->first), at(t->second),
+                          std::int32_t(offsetof(bi::Entry_, seq)), bi::IteratorState::kTableValues, bi::IteratorState::kTablePairs};
     }();
     return layout;
 }

@@ -93,9 +93,9 @@ struct JSObject
     static constexpr std::uint8_t kPromiseSlots = 0;
     static constexpr std::size_t kRegExpStateBytes = 24;
     /// The native state an object keeps in its own cell, after its slots in place (a promise's, a RegExp's), or null.
-    NativeState* embeddedState() noexcept
+    [[gnu::always_inline]] NativeState* embeddedState() noexcept
     {
-        if (cls() == ObjClass::Generator || cls() == ObjClass::Iterator || cls() == ObjClass::Map || cls() == ObjClass::Set ||
+        if (cls() == ObjClass::Generator || cls() == ObjClass::AsyncGenerator || cls() == ObjClass::Iterator || cls() == ObjClass::Map || cls() == ObjClass::Set ||
             cls() == ObjClass::Date) {
             // (A generator with too many registers for a cell, an iterator helper, a Map or Set made by its constructor
             // and a Date of a subclass have their state on the side.)
@@ -345,16 +345,14 @@ enum class ElemKind : std::uint8_t
 inline constexpr std::uint32_t kElemSize[] = {1, 1, 1, 2, 2, 4, 4, 4, 8, 8, 8, 2};
 
 struct ProxyState;
-/// The proxy state of an object that is a proxy, else null.
+/// The proxy state of a function that is a proxy, else null.
 ProxyState* proxyOfRare(JSObject* o) noexcept;
-/// (Asked of every object a property is looked for in: the test of the class is in place, the rest out of line.)
-inline ProxyState* proxyOf(JSObject* o) noexcept
-{
-    if (o->cls() == ObjClass::Proxy || (o->cls() == ObjClass::Function && (o->h.flags & cellflags::kHasRare)))
-        return proxyOfRare(o);
-    return nullptr;
-}
-JSValue proxyGet(VM& vm, JSObject* proxy, Key key, JSValue receiver);
+inline ProxyState* proxyOf(JSObject* o) noexcept;
+/// (Instruction `index` of `site` reads: its profile learns of the trap, `noteTrap`.)
+JSValue proxyGet(VM& vm, JSObject* proxy, Key key, JSValue receiver, CodeBlock* site = nullptr, std::uint32_t index = 0);
+/// The `get` trap a read of a proxy at `index` runs, for the merging inliner (`callProf`, as a call's callee): the one script
+/// function's code it has met, or ~0 once there were several.
+void noteTrap(CodeBlock* code, std::uint32_t index, JSValue trap);
 bool proxySet(VM& vm, JSObject* proxy, Key key, JSValue value, JSValue receiver, bool strict);
 /// `Op::ProxyPart`: of the proxy `v` its `get` trap (`which` 0), handler (1) or target (2), borrowed; else undefined.
 JSValue proxyPart(VM& vm, JSValue v, unsigned which) noexcept;
@@ -418,6 +416,8 @@ struct ProxyState : NativeState
 {
     JSValue target = JSValue::undefined();
     JSValue handler = JSValue::undefined();
+    /// Where the handler has its traps, good while the handler has the shape it names. Null: not known. (Owned by the VM.)
+    const TrapSet* traps = nullptr;
     ~ProxyState() override
     {
         release(target);
@@ -428,6 +428,7 @@ struct ProxyState : NativeState
         release(target);
         release(handler);
         target = handler = JSValue::undefined();
+        traps = nullptr;
     }
     void values(Vec<JSValue>& out) const override
     {
@@ -435,6 +436,15 @@ struct ProxyState : NativeState
         out.push_back(handler);
     }
 };
+/// (Asked of every object a property is looked for in.)
+inline ProxyState* proxyOf(JSObject* o) noexcept
+{
+    if (o->cls() == ObjClass::Proxy)
+        return static_cast<ProxyState*>(o->rare()->ext);
+    if (o->cls() == ObjClass::Function && (o->h.flags & cellflags::kHasRare))
+        return proxyOfRare(o);
+    return nullptr;
+}
 
 /// What an ArrayBuffer's object keeps (in its `Rare::ext`).
 /// The typed arrays on a buffer: the first two are kept in place, since a buffer almost always has one.

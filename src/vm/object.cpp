@@ -300,7 +300,7 @@ CodeBlock* VM::newCodeBlock(Key name, std::uint32_t length, bool constructor, bo
     code->name = name;
     if (name)
         detail::incRef(name);
-    code->uid = nextCodeUid_++;
+    code->rootUid = code->uid = nextCodeUid_++;
     if (listed)
         codeByUid_.insert(code->uid, code);
     ctx.hastenCollection(sizeof(CodeBlock));
@@ -351,7 +351,7 @@ CodeBlock* VM::newCodeStub()
     static_assert(sizeof(CodeHead) % alignof(CodeBlock) == 0 && sizeof(CodeHead) <= 192, "a stub is one block of 192 bytes");
     auto* head = ::new (allocStub()) CodeHead();
     head->flags = CodeBlock::kSmall;
-    head->uid = nextCodeUid_++;
+    head->rootUid = head->uid = nextCodeUid_++;
     return static_cast<CodeBlock*>(head);
 }
 
@@ -459,6 +459,16 @@ void VM::destroyCode(CodeBlock* code) noexcept
     for (const InlineSite& s : code->inlineSites)
         if (s.callee)
             releaseCode(s.callee);
+    if (code->gen && code->gen->of) {
+        if (code->gen->of->gen->step == code)
+            code->gen->of->gen->step = nullptr;
+        releaseCode(code->gen->of);
+    }
+    if (code->gen && code->gen->starts) {
+        if (code->gen->starts->gen->start == code)
+            code->gen->starts->gen->start = nullptr;
+        releaseCode(code->gen->starts);
+    }
     if (code->tier2) {
         releaseTier2(code->tier2, this);
         code->tier2 = nullptr;
@@ -476,13 +486,9 @@ void VM::destroyCode(CodeBlock* code) noexcept
         }
     }
     delete code->lazy;
-    for (CodeBlock* from : {code->mergedFrom, code->mergedBefore}) {
-        if (!from)
-            continue;
-        if (from->mergedInto == code->uid) {
-            from->mergedInto = 0;
+    if (CodeBlock* from = code->mergedFrom) {
+        if (from->mergedCopy == code)
             from->mergedCopy = nullptr;
-        }
         releaseCode(from);
     }
     if (CodeBlock* from = code->inlinedFrom) {
@@ -521,11 +527,13 @@ JSFunction* VM::newFunction(JSObject* proto, CodeBlock* code, Box* const* upvalu
             freeStorage(outside, 8u * n);
         throw;
     }
-    // The copy of the block with its calls run in place, when a function of it has one (asked now: making the cell may have
-    // freed a copy that no function was left of).
-    if (code->mergedInto) [[unlikely]]
-        if (CodeBlock* d = codeByUid(code->mergedInto))
-            code = d;
+    // What a call of a generator or an async function runs, when that is a block of its own by now (asked now: making the
+    // cell may have freed one).
+    if (!(code->flags & CodeBlock::kSmall) && code->gen && code->gen->start) [[unlikely]]
+        code = code->gen->start;
+    // The copy of the block with its calls run in place, when a function of it has one.
+    while (code->mergedCopy) [[unlikely]]
+        code = code->mergedCopy;
     f->slots = nullptr;
     f->code = code;
     f->flags = JSFunction::kLazyProps | (code->constructor ? JSFunction::kConstructor : 0u) | realmBits;
@@ -1339,10 +1347,11 @@ void JSObject::materialize(VM& vm)
         detail::incRef(text);
     putOwn(vm, vm.atoms.name, JSValue::cell(text), kReadOnlyConfigurable);
     const bool script = !(f->flags & JSFunction::kNative);
-    const bool plainAsync = script && (f->code->flags & CodeBlock::kAsync) && !(f->code->flags & CodeBlock::kAsyncGen);
-    if (script && (f->code->flags & CodeBlock::kGenerator) && !plainAsync) {
+    const std::uint32_t kind = script ? kindFlags(f->code) : 0;
+    const bool plainAsync = (kind & CodeBlock::kAsync) && !(kind & CodeBlock::kAsyncGen);
+    if ((kind & CodeBlock::kGenerator) && !plainAsync) {
         // A generator function's `prototype` is what its generators inherit from; it has no `constructor`.
-        JSObject* prototype = vm.newObject((f->code->flags & CodeBlock::kAsyncGen) ? vm.protos.asyncGenerator : vm.protos.generator);
+        JSObject* prototype = vm.newObject((kind & CodeBlock::kAsyncGen) ? vm.protos.asyncGenerator : vm.protos.generator);
         putOwn(vm, vm.atoms.prototype, toJSValue(prototype), attr::kWritable);
     } else if ((f->flags & JSFunction::kConstructor) && !(f->flags & JSFunction::kNative)) {
         JSObject* prototype = vm.newObject(vm.protos.object);

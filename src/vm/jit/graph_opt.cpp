@@ -1858,11 +1858,10 @@ struct Pass
             return false;  // (by the table too another shape's may be it)
         fn = 0;
         bool one = true;
-        const void* const c = reinterpret_cast<const void*>(n.imm);
         for (const GetEntry& e : g.gets[read.aux]) {
             if (!e.constant || e.valid)
                 return false;
-            if (code ? !e.fn || (e.fn != c && e.from != c) : e.constant != n.imm)
+            if ((code ? e.code : e.constant) != n.imm)
                 continue;
             one = one && (!fn || fn == e.constant);
             fn = e.constant;

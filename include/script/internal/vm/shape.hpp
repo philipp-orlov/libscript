@@ -215,6 +215,9 @@ struct Shape
         unsigned n = 0;
     };
     FirstMade* firstMade = nullptr;  ///< a first root's (`VM::settling_` lists those that have it)
+    /// One of its properties limits what a proxy's `get` or `set` trap may answer: not configurable, and an accessor or not
+    /// writable.
+    bool pinned = false;
     Shape* base = nullptr;
     Shape* nextAux = nullptr;
     /// A first root's: the ids of the roots for 3, 8, 16 and 24 inline slots (0: none yet), where `new` finds them.

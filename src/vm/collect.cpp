@@ -157,6 +157,15 @@ struct VM::Tracer
                     value(v);
 #endif
             heldBy(c, [this](CodeBlock* other) { code(other); });
+            // The blocks made from it, which hold a count of it: they live as long as it does.
+            if (c->mergedCopy)
+                code(c->mergedCopy);
+            if (c->gen) {
+                if (c->gen->step)
+                    code(c->gen->step);
+                if (c->gen->start)
+                    code(c->gen->start);
+            }
         }
 
         /// The blocks that `c` holds a count of.
@@ -170,10 +179,12 @@ struct VM::Tracer
                     visit(s.callee);
             if (c->mergedFrom)
                 visit(c->mergedFrom);
-            if (c->mergedBefore)
-                visit(c->mergedBefore);
             if (c->inlinedFrom)
                 visit(c->inlinedFrom);
+            if (c->gen && c->gen->of)
+                visit(c->gen->of);
+            if (c->gen && c->gen->starts)
+                visit(c->gen->starts);
         }
 
         void state(JSObject* o, NativeState* s)
@@ -264,6 +275,11 @@ struct VM::Tracer
                         storage(a->data, a->ownBytes());
                     break;
                 }
+                case ObjClass::Generator:
+                case ObjClass::AsyncGenerator:
+                    if (CodeBlock* c = generatorCode(o))
+                        code(c);
+                    [[fallthrough]];
                 default:
                     if (NativeState* st = o->embeddedState())
                         state(o, st);
@@ -456,6 +472,9 @@ struct VM::Tracer
 
         // The VM itself: whatever it keeps in a field of its own. Not the views made lately, which it does not keep alive.
         std::fill(std::begin(vm.rootHits_), std::end(vm.rootHits_), RootHit{});
+        for (TrapSet& s : vm.trapSets)
+            vm.clearTrapSet(s);
+        std::fill(std::begin(vm.pristineGenerators), std::end(vm.pristineGenerators), PristineGenerator{});
         const char* const views = reinterpret_cast<const char*>(vm.freshViews);
         m.words(&vm, std::size_t(views - reinterpret_cast<const char*>(&vm)));
         m.words(views + sizeof vm.freshViews, sizeof(VM) - std::size_t(views - reinterpret_cast<const char*>(&vm)) - sizeof vm.freshViews);

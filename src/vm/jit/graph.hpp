@@ -270,6 +270,9 @@ enum : std::uint16_t {
     X(PutElem, None, nf::Effect | nf::Cold)                       \
     X(ArrCall, Tag, nf::Effect | nf::Cold)                        \
     X(TabFind, Tag, nf::Effect | nf::Guard | nf::CCall)           \
+    X(IsGen, I32, nf::Effect)                                     \
+    X(LdGen, Tag, nf::Effect)                                     \
+    X(StGen, None, nf::Effect)                                    \
     X(CallC, Tag, nf::Effect | nf::Guard | nf::CCall)             \
     X(NewObj, Tag, nf::Effect | nf::Cold)                         \
     X(NewArr, Tag, nf::Effect | nf::Cold)                         \
@@ -421,7 +424,7 @@ struct GetEntry
     std::uint64_t holder;
     const void* valid;
     std::uint64_t constant;
-    const void *fn, *from;  ///< a constant function's code, and what that is a copy of
+    std::uint64_t code;  ///< a constant function's: the `rootUid` of its code (else 0)
     bool operator==(const GetEntry& o) const
     {
         return shape == o.shape && index == o.index && holder == o.holder && valid == o.valid && constant == o.constant;

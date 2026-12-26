@@ -294,7 +294,7 @@ if(SCRIPT_VM)
     endif()
     if(SCRIPT_VM_TIERS GREATER 0)
         list(APPEND SCRIPT_CORE_SOURCES src/vm/jit/ssa_build.cpp src/vm/jit/graph_front.cpp src/vm/jit/graph_opt.cpp src/vm/jit/graph_alloc.cpp src/vm/jit/lir.cpp src/vm/jit/lir_opt.cpp
-            src/vm/jit/merge_inline.cpp)
+            src/vm/jit/merge_inline.cpp src/vm/jit/gen_step.cpp)
     endif()
 else()
     set(SCRIPT_VM_TIER_MAX 0)

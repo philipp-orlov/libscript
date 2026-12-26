@@ -77,6 +77,21 @@ struct MegaEntry
     std::uint64_t spare[3];
 };
 
+/// Where the handlers of one shape have the traps most asked for (`VM::trapSets`).
+struct TrapSet
+{
+    enum Which : unsigned { kGet, kSet, kHas, kCount };
+    struct Slot
+    {
+        bool known = false;
+        std::uint32_t index = 0;             ///< of the slot, or `VM::kMegaAbsent` for no trap (where a `MegaEntry` has it)
+        JSObject* holder = nullptr;          ///< a prototype that has it; null: the handler itself
+        ValidityCell* validity = nullptr;    ///< holds a count: while it is valid, the prototypes are as they were
+    };
+    std::uint32_t shape = 0;
+    Slot slot[kCount];
+};
+
 /// An entry of the megamorphic store cache (`VM::megaStores`): `o.key = v` on objects of shape `shape` writes slot `index`,
 /// and (`next`, while `validity` holds) adds the property, after which the shape is `next`. Holds a count of `key` and of
 /// `validity`.
@@ -378,6 +393,73 @@ struct MicroJob
     JSValue a, b, c;
 };
 
+/// The queue of the jobs: those that wait lie from `at` to `past`, in room that has twice their number or more once it had to
+/// grow, so that a queue which fills and drains moves few of them. Compiled code reads `at` and `past`.
+struct JobQueue
+{
+    MicroJob* at = nullptr;
+    MicroJob* past = nullptr;
+
+    JobQueue() = default;
+    JobQueue(const JobQueue&) = delete;
+    JobQueue& operator=(const JobQueue&) = delete;
+    ~JobQueue() { giveBack(); }
+    bool empty() const noexcept { return at == past; }
+    std::size_t size() const noexcept { return std::size_t(past - at); }
+    std::size_t capacity() const noexcept { return std::size_t(limit_ - room_); }
+    MicroJob& front() noexcept { return *at; }
+    void push_back(const MicroJob& job)
+    {
+        if (past == limit_) [[unlikely]]
+            makeRoom(size() * 2 <= capacity() ? capacity() : capacity() * 2);
+        *past++ = job;
+    }
+    void pop_front() noexcept
+    {
+        if (++at == past)
+            at = past = room_;
+    }
+    void clear() noexcept { at = past = room_; }
+    MicroJob* begin() noexcept { return at; }
+    MicroJob* end() noexcept { return past; }
+    /// After a burst: a queue that holds under a quarter of its room goes back to twice what it holds (`floor` at least).
+    void shrinkIfIdle(std::size_t floor) noexcept
+    {
+        if (capacity() <= floor || size() * 4 > capacity())
+            return;
+        try {
+            makeRoom(std::max(floor, size() * 2));
+        } catch (...) {
+        }
+    }
+
+private:
+    MicroJob* room_ = nullptr;
+    MicroJob* limit_ = nullptr;
+
+    void giveBack() noexcept
+    {
+        if (room_)
+            PoolAlloc<MicroJob>().deallocate(room_, capacity());
+    }
+    [[gnu::noinline]] void makeRoom(std::size_t wanted)
+    {
+        const std::size_t n = size();
+        if (wanted != capacity() || !wanted) {
+            wanted = std::max<std::size_t>(wanted, 64);
+            MicroJob* fresh = PoolAlloc<MicroJob>().allocate(wanted);
+            std::copy(at, past, fresh);
+            giveBack();
+            room_ = fresh;
+            limit_ = fresh + wanted;
+        } else {
+            std::copy(at, past, room_);
+        }
+        at = room_;
+        past = room_ + n;
+    }
+};
+
 /// The byte offset in `code->source` of instruction `at`'s position (its line and column), or npos when either is not
 /// known. For error messages that quote the source, read only when an error is made.
 std::size_t sourceOffsetAt(const CodeBlock* code, std::size_t at);
@@ -433,6 +515,7 @@ struct RealmState
     JSValue origIteratorNext = JSValue::undefined();  ///< the `next` of array iterators, as made
     /// The `next` of generator objects as installed, which iteration may skip the result object for.
     JSValue origGeneratorNext = JSValue::undefined();
+    JSValue origGeneratorReturn = JSValue::undefined();
     JSValue origIteratorSelf = JSValue::undefined();  ///< %IteratorPrototype%[Symbol.iterator] as made
     std::uint32_t generatorEpoch = ~0u;               ///< where `globalEpoch` was when both were found as made
     /// Shapes of generators found as made since then (`generatorPristine`), each with its prototype (which the shape keeps)
@@ -441,8 +524,7 @@ struct RealmState
     {
         std::uint32_t shape = 0, protoShape = 0;
         JSObject* proto = nullptr;
-    } pristineGenerators[4];
-    std::uint32_t pristineNext = 0;
+    } pristineGenerators[32];  // (each at the low bits of its shape's id)
     /// `%AsyncGeneratorPrototype%.next` and `%AsyncIteratorPrototype%[Symbol.asyncIterator]` as made, and where
     /// `globalEpoch` was when both were found so.
     JSValue origAsyncGenNext = JSValue::undefined();
@@ -454,8 +536,7 @@ struct RealmState
     /// Where `globalEpoch` was when `Object.prototype` was found with no `then`, and plain objects' shapes over it found
     /// with none of their own since (`bi::noThen`): such an object is no thenable while it stands.
     std::uint32_t noThenEpoch = ~0u;
-    std::uint32_t noThenShapes[4] = {};
-    std::uint32_t noThenNext = 0;
+    std::uint32_t noThenShapes[16] = {};  // (each at the low bits of its id)
     /// The `next` of each family of built-in iterators (array, string, map, set, regexp) as installed, indexed by `IteratorFamily`.
     JSValue origNativeNext[8] = {};
     /// The RegExp constructor and `RegExp.prototype.exec` as made, and the slots a plain RegExp counts on staying as they are.
@@ -501,6 +582,7 @@ struct RealmState
     /// `[Symbol.iterator]` of Set's and Map's prototypes as made, and where `globalEpoch` was when they were found so.
     JSValue tableIterators[2] = {JSValue::undefined(), JSValue::undefined()};
     std::uint32_t tableEpoch[2] = {~0u, ~0u};
+    std::uint32_t tableShapes[2][2] = {};  ///< the shapes of such tables, for compiled code (`bi::tableWalk`)
     /// The slot of `Array[Symbol.species]` as made, and where `globalEpoch` was when arrays were found to make plain arrays.
     JSValue arraySpecies = JSValue::undefined();
     std::uint32_t arraySpeciesEpoch = ~0u;
@@ -659,7 +741,7 @@ struct VM : EngineRuntime, RealmState
             stackPeak_ = stackInit;
         if (stackInit > stackTop)
             stackInit = stackTop;
-        if (!retiredCode_.empty() || stackTrimDue_ || codeDropDue_ || shapeRecycleDue_) [[unlikely]]
+        if (!retiredCode_.empty() || stackTrimDue_ || codeDropDue_ || shapeRecycleDue_ || copyDropDue_) [[unlikely]]
             dueAtHost();
     }
     /// What `atHost` seldom has to do.
@@ -907,6 +989,7 @@ struct VM : EngineRuntime, RealmState
     std::uint8_t selfInlining = 0;
     /// Whether a function turning hot takes the code of the functions its calls reached into its own block (`mergeInline`).
     bool mergeInlining = false;
+    bool copiesMade = false;  ///< `mergeInline` has made a copy of a block (`dropCopies`)
     /// Whether the SSA tier takes a `typeof` that has met numbers only for "number", with one check of its operand.
     /// 2 (testing): every such place, whatever it has met, until its check fails.
     std::uint8_t typeofNumbers = 1;
@@ -937,6 +1020,12 @@ struct VM : EngineRuntime, RealmState
         if (upTo > stackFillLimit) [[unlikely]]
             commitStack(upTo);
         const std::uint64_t undefined = JSValue::undefined().bits;
+#if defined(__GNUC__)
+        // (Four at a time: the registers of a frame that a job makes are filled anew for each job, `scanAtHost`.)
+        typedef std::uint64_t Four __attribute__((vector_size(32), aligned(8), may_alias));
+        for (const Four four = {undefined, undefined, undefined, undefined}; upTo - p >= 4; p += 4)
+            *reinterpret_cast<volatile Four*>(p) = four;
+#endif
         for (; p < upTo; ++p)
             const_cast<volatile std::uint64_t&>(p->bits) = undefined;
         stackInit = upTo;
@@ -1182,6 +1271,18 @@ struct VM : EngineRuntime, RealmState
         Key key = nullptr;
     };
     TrapKey trapKeys[16];
+    /// By the low bits of the handler's shape. A set is made over when a shape with the same bits needs it: proxies point to
+    /// it, and look at its shape.
+    TrapSet trapSets[32];
+    void clearTrapSet(TrapSet& s) noexcept
+    {
+        for (TrapSet::Slot& t : s.slot)
+            if (t.validity)
+                releaseValidity(t.validity);
+        s = TrapSet{};
+    }
+    /// The property names of `null`, `undefined`, `true` and `false`, by the value's bits.
+    Key wordNames[kUndefined + 1] = {};
     static constexpr std::size_t kSmallIndexKeys = 1024;
     Key smallIndexKeys[kSmallIndexKeys] = {};
     /// The same for the integers below `kIndexKeys` (an object used as a map by ids): 1024 to a chunk, each chunk made when
@@ -1231,7 +1332,7 @@ struct VM : EngineRuntime, RealmState
     bool savedArgument(const JSArray* a, std::uint32_t index, JSValue* out) const noexcept;
     /// The parameter `index` of `a` was stored: what was kept of its mapping is let go of.
     void forgetSavedArgument(JSArray* a, std::uint32_t index) noexcept;
-    /// `a` dies: what was kept for it is let go of (`deferred`: through the zero-count table).
+    /// `a` dies: what was kept for it is let go of.
     /// What `Symbol.for` made, found by description: open addressing over a power-of-two table, null for a free slot. Each
     /// holds a count; after a collection the ones nothing else holds go (`sweepSymbolRegistry`): nobody can tell.
     internal::Vec<Key> symbolRegistry;
@@ -1264,8 +1365,6 @@ struct VM : EngineRuntime, RealmState
     JSValue evalIndirect(std::string_view source, bool* compiled = nullptr);
     /// A direct `eval` of `source` from the function running now, which sees that function's variables.
     JSValue evalDirect(JSValue source);
-    /// The key and value a pair step in compiled code found (`jitPairStep`): not counted, held by the table's entry.
-    JSValue pairOut[2] = {};
     FastNative functionCallNative = nullptr;  ///< `Function.prototype.call`'s (`unwrapCall`)
     /// Names of properties that held a fraction where optimized code had only seen whole numbers: a bit for each, by a hash
     /// (two names may share one). Code made later takes no read of such a name for a whole number.
@@ -1459,7 +1558,7 @@ struct VM : EngineRuntime, RealmState
     /// Room for the boxes a closure with many captures gathers; the interpreter cannot hold a vector across its jumps.
     Vec<Box*> boxScratch;
     // ---- promises (builtins_promise.cpp) ----
-    Fifo<MicroJob> jobs;
+    JobQueue jobs;
     /// Counts the jobs: the target of a WeakRef made or read in the job that runs is held until the job ends.
     std::uint64_t keptEpoch = 1;
     /// Which value a way into a loop of the optimized code did not take: its register plus one, written by that code
@@ -1477,11 +1576,14 @@ struct VM : EngineRuntime, RealmState
     /// `resumeGenerator` without the result object: `*out` is the value (owned), `*done` whether it returned.
     /// `rawResult`, when given, receives the iterator result a `yield*` passes on as it is (owned), and `*out` is then unset.
     JSValue startAsync(JSFunction* f, JSValue thisValue, const JSValue* args, std::uint32_t argc, bool awaited = false);
+    /// Runs the jobs at the front of the queue that are fulfilled `await`s (their kind is 4) of functions that have a step,
+    /// with no frame left; how many. Another job, or one that needs more than its function's step, stays for `runJobs`.
+    std::size_t runAwaits();
+    /// The same for the jobs of `then` (kinds 0 and 2) at the front of the queue.
+    std::size_t runThens();
     bool resumeRaw(JSValue generator, int mode, JSValue sent, JSValue* out, bool* done, JSValue* rawResult = nullptr);
-    /// What a generator'"'"'s `return(v)` throws at the `yield` it waits in, so that `finally` blocks run and `catch` blocks do
-    /// not; `returnValue` is `v`. Both owned.
-    JSValue returnMarker = JSValue::undefined();
-    JSValue returnValue = JSValue::undefined();
+    /// The `next` that stands for one that cannot be called (`keptNext`): a cell that is no function. Owned.
+    JSValue noNext = JSValue::undefined();
     /// Set while a `throw` is being delivered to a suspended generator.
     bool resumeThrow = false;
     /// The generator (owned) that an async function became when it came to its first `await`, for `startAsync`.
@@ -1536,6 +1638,7 @@ private:
     void dropColdCode() noexcept;
     /// Raise every compiled block's `codeAge` (a full collection).
     void ageCode() noexcept;
+    void dropCopies() noexcept;
     static constexpr std::uint8_t kColdAge = 8;
     std::uint64_t codeDropped_ = 0;  ///< bytes of baseline code `dropColdCode` freed
     /// Compiles under way: retired code is not freed meanwhile.
@@ -1544,6 +1647,7 @@ private:
     bool stackTrimDue_ = false;
     /// A full collection found the code region above three quarters of `codeCacheLimit`: `atHost` drops cold code.
     bool codeDropDue_ = false;
+    bool copyDropDue_ = false;
     bool lastCollectMinor_ = false;  ///< whether the collection `afterCollect` follows was a minor one
     /// The highest `stackInit` seen at `atHost` since the last trim (a scan at the host lowers `stackInit` itself).
     JSValue* stackPeak_ = nullptr;

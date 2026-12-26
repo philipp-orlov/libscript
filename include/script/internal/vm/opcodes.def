@@ -114,6 +114,9 @@ OP(NewTarget, "R--")
 OP(SetNewTarget, "R--")
 OP(GenStart, "---")
 OP(GetIteratorObj, "RR-")
+// DelegateCall a b c: a step of `yield*` along the iterator in b (its `next` in b + 1) with c sent as c + 1 says: 0 `next`,
+// 1 `throw`, 2 `return`. Into a what comes, and into c + 1 what that is: 0 an inner generator's value, 1 the last value,
+// 2 the iterator's own result object, which is not done, 3 what the generator returns.
 OP(DelegateCall, "RRR")
 OP(DelegateCallAsync, "RRR")
 OP(DelegateDone, "RR-")
@@ -141,7 +144,7 @@ OP(KeysOf, "RRR")
 OP(IterInit, "RR-")
 OP(IterNext, "RRN")
 OP(Yield, "RR-")
-OP(Await, "RR-")
+OP(Await, "RRN")  // c: what b holds is used by nothing else
 // AsyncIterInit a b c: b's async iterator into a and its `next` into a+1, or its sync one wrapped to look async; what
 // `b[Symbol.asyncIterator]` gave is in c already when c is not 0.
 OP(AsyncIterInit, "RRR")
@@ -222,10 +225,11 @@ OP(JNotArgs, "RNJ")
 OP(JNotGetter, "RKJ")
 // JNotSetter: the same of a store site's cache and the accessor's setter.
 OP(JNotSetter, "RKJ")
-// IterNextPair a it ->slow: the next value of a native iterator of `[key, value]` pairs (a Map's entries, an array's), its
-// two elements in a and a+1 with no pair made; done, a hole in a. Any other iterator, or arrays that do not iterate as made
-// (the pair would be iterated to take it apart): to slow, with nothing done (`for (const [k, v] of x)`).
-OP(IterNextPair, "RRJ")
+// JNotPairs a ->slow: jumps unless registers a and a + 1 hold the walk of a Map (IterInit) or a native iterator of
+// `[key, value]` pairs (a Map's entries, an array's) with its own `next`, while arrays iterate as made (a pair would be iterated to take it apart). IterPair a b: the
+// next pair of that iterator in b (a walk's place in b + 1), its two elements in a and a + 1 with no pair made; done, a hole in a.
+OP(JNotPairs, "RJ")
+OP(IterPair, "RR-")
 // NewThis a b: the object `new` of the script function in b makes before its body runs (a plain object whose prototype is
 // the function's `prototype` when that is an object, `Object.prototype` otherwise), into a. A `New` whose constructor runs
 // in place starts with it, `this` its register (`mergeInline`).
@@ -289,3 +293,41 @@ OP(JNotScriptFn, "RJ")
 // value in a, which the trap gave for the name c of the proxy in b, checked against the target's own property (a TypeError).
 OP(ProxyPart, "RRN")
 OP(TrapResult, "RRA")
+// One step of a generator as a function (`stepBlock`), of the generator in a (in b for GenAt, GenGet and GenFn). GenAt a b:
+// the instruction it goes on at, an int32. GenGet a b c, GenPut a b c: the value it keeps in slot c, into a; slot b set to c.
+// GenRun: it runs. GenStop a b c: it stopped, to go on at instruction b with what it is sent in register c & 0x7FFF, at a
+// `yield*` when bit 15 is set. GenRaw a b: what it yields is an inner iterator's result as it is when b is 2. GenEnd a b: it is
+// done, and its b slots keep nothing. GenFn a b: its function.
+OP(GenAt, "RR-")
+OP(GenGet, "RRN")
+OP(GenPut, "RNR")
+OP(GenRun, "R--")
+OP(GenStop, "RNN")
+OP(GenRaw, "RR-")
+OP(GenEnd, "RN-")
+OP(GenFn, "RR-")
+// GenStep a b c: `DelegateCall` for a `next`.
+OP(GenStep, "RRR")
+// AsyncGenNext a b c: a step of `for await` along the iterator in b (its `next` in b + 1). Into c what it did: 0 the value is
+// in a, 1 it was done, 3 what the `await` that follows waits for is in a; 2 nothing, and the call of `next` is still to do.
+OP(AsyncGenNext, "RRR")
+// Where a step comes to an `await`. JNotAwaited a b ->stop: jumps unless what a holds is awaited at once, with no other job
+// between (`awaitInPlace`); b as `Await`'s c. AwaitVal a b: a <- what the `await` of b gives, for which JNotAwaited did
+// not jump.
+OP(JNotAwaited, "RNJ")
+OP(AwaitVal, "RR-")
+// What an async function or a generator is until it first stops (`startBlock`). GenNew a b c, AsyncStop a b c: a <- the new
+// generator, or the promise of the async function that comes to an `await`, made from the b registers from a on: the function,
+// what it awaits, then what its generator keeps; the constant c has the uid of its block and the instruction it goes on at
+// (`startKey`). AsyncRet a b c: a <- the promise of its result b, or b itself where an `await` of a comes next that b serves as
+// well (`fulfillsAsItIs`): c is 1 there, 0 where not, 2 to ask the caller's frame. AsyncFail a b: a <- a promise that b rejects.
+// AsyncEnter: called from the job's frame, which awaits its result, the frame is the job's (`VM::jobFrame`) until AsyncLeave.
+OP(GenNew, "RNK")
+OP(AsyncStop, "RNK")
+OP(AsyncRet, "RRN")
+OP(AsyncFail, "RR-")
+OP(AsyncEnter, "---")
+OP(AsyncLeave, "---")
+// JNotGen a b ->slow: jumps unless register a holds a generator that can go on, of the code whose uid is the constant b, with
+// its state in its cell, and register a + 1 the language's own `next`: its step runs in place (`mergeInline`).
+OP(JNotGen, "RKJ")

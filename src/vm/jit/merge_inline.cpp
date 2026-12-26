@@ -16,6 +16,7 @@
 #include "script/internal/vm/object.hpp"
 #include "script/internal/vm/operators.hpp"
 #include "script/internal/vm/vm.hpp"
+#include "ssa.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -48,6 +49,8 @@ std::unordered_set<std::uint64_t>& refusedNoted()
     return s;
 }
 #endif
+constexpr std::uint32_t kMergeMaxStep = 200;  ///< a generator's step taken in by the loop that steps it (`stepMergeable`)
+constexpr std::size_t kMergeMaxStepped = 200;  ///< a block that takes steps in (each loop of theirs is there twice)
 constexpr std::uint32_t kMergeLarge = 1000;
 constexpr std::uint32_t kMergeMaxListed = 8;  ///< parameters of a callee run in place of `f(...list)` or `f.apply(t, list)`
 
@@ -86,6 +89,47 @@ bool mergeOp(Op op)
 bool needsSelf(Op op)
 {
     return op == Op::GetUpval || op == Op::PutUpval || op == Op::LoadCallee;
+}
+
+/// What a step (`stepBlock`) or a start (`startBlock`) has besides what `mergeOp` lets through.
+bool stepOp(Op op)
+{
+    switch (op) {
+    case Op::GenAt: case Op::GenGet: case Op::GenPut: case Op::GenRun: case Op::GenStop: case Op::GenRaw: case Op::GenEnd:
+    case Op::GenFn: case Op::GenStep: case Op::JNotAwaited: case Op::AwaitVal: case Op::JNotGen: case Op::JHole: case Op::IterInit:
+    case Op::IterNext: case Op::JNotPairs: case Op::IterPair: case Op::IterClose: case Op::JNotScriptFn: case Op::CheckObject:
+    case Op::GetIteratorObj: case Op::CallSpread: case Op::CopyBox: case Op::GenNew: case Op::AsyncStop: case Op::AsyncRet:
+    case Op::AsyncFail: case Op::AsyncEnter: case Op::AsyncLeave: case Op::AsyncIterInit:
+    case Op::AsyncGenNext:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/// Whether `C` is what a call of a generator or an async function runs (`startBlock`).
+bool startsOther(const CodeBlock* C) { return C->gen && C->gen->starts; }
+
+/// Whether `C`, the step of a generator (`stepBlock`), may run in place where a `for...of` or a `yield*` steps it: as `mergeOp`, with
+/// what a step has and with its handlers, which the copy keeps.
+bool stepMergeable(const CodeBlock* C)
+{
+    if (!C->gen || !C->gen->of || C->code.size() > kMergeMaxStep || C->lines.size() != C->code.size() || C->nregs > 250 ||
+        (C->flags & CodeBlock::kLazy))
+        return false;
+    for (std::uint32_t j = 0; j < C->code.size(); j = opt::nextOf(*C, j)) {
+        const Op op = C->code[j].opcode();
+        if (mergeOp(op) || needsSelf(op)) {
+            if (op == Op::Closure)
+                for (const UpvalDesc& d : C->children[C->code[j].b]->upvals)
+                    if (!d.fromParentLocal)
+                        return false;
+            continue;
+        }
+        if (!stepOp(op))
+            return false;
+    }
+    return true;
 }
 
 /// The share of `C` that runs, as far as its profile tells (with the SSA tier): its size scaled by how many of its
@@ -200,14 +244,14 @@ bool readAfterCall(const CodeBlock& c, std::uint32_t k, unsigned lo, unsigned hi
                 push(opt::nextOf(c, j));
             push(opt::jumpTarget(c, j));
             for (const Handler& h : c.handlers)
-                if (j >= h.start && j < h.end)
+                if (j >= h.start && j < h.end && int(h.reg) != reg)  // (the handler's register is written on the way there)
                     push(h.target);
         };
         after(k);
         while (!work.empty()) {
             const std::uint32_t j = work.back();
             work.pop_back();
-            const opt::Effects e = opt::effectsOf(c, j);
+            const opt::Effects e = ssa::effects(c, j);
             if (!e.ok)
                 return true;
             if (reg < 0) {
@@ -277,7 +321,7 @@ bool plainConstructor(const CodeBlock& C)
 }
 
 /// Whether the function `C` may be run in place of a call with `argc` arguments. `extraArgs`: more arguments than `C` has
-/// parameters are let through (a callback of a loop of the engine, which gets the element, its index and the array; up to
+/// parameters are let through (a callback that gets the element, its index and the array and takes the element only; up to
 /// 8 more at any call): they lie where the callee's other registers start, and it sets each of those before it reads it
 /// (`readBeforeWritten` says which the copy must set first). A function whose only use of its arguments is a rest parameter (`kRestOnly`) takes
 /// any number: the copy makes the array of those past its parameters (`restArray`), as its frame would have.
@@ -291,7 +335,7 @@ bool mergeable(VM& vm, const CodeBlock* C, unsigned argc, bool extraArgs = false
         return false;
     const bool rest = restArray(C) || argumentsObject(C);
     extraArgs = extraArgs || rest || argc <= C->nparams + 8u;
-    if (!n || (n > kMergeMaxCallee && runSize(C) > kMergeMaxCallee) || !C->handlers.empty() || !C->evalScopes.empty() || C->lines.size() != n ||
+    if (!n || (n > kMergeMaxCallee && runSize(C) > kMergeMaxCallee) || (!C->handlers.empty() && !startsOther(C)) || !C->evalScopes.empty() || C->lines.size() != n ||
         (C->prof.empty() && !(C->flags & CodeBlock::kBuiltin)) || (argc > C->nparams && !extraArgs) || C->uid > 0x7fffffffu ||
         C->inlinedFrom || JSFunction::outOfLine(C->upvals.size()))
         return false;
@@ -328,7 +372,7 @@ bool mergeable(VM& vm, const CodeBlock* C, unsigned argc, bool extraArgs = false
             // (The function is in the call's register.)
         } else if (op == Op::CallSpread && rest && j > 0 && handsOn(*C, j - 1, restReg)) {
             // (A call with those arguments.)
-        } else if (needsSelf(op) || (forNew && op == Op::FieldInit) ? C->made != 1 || !C->only || C->only->code != C : !mergeOp(op)) {
+        } else if (needsSelf(op) || (forNew && op == Op::FieldInit) ? C->made != 1 || !C->only || C->only->code != C : !mergeOp(op) && !(startsOther(C) && stepOp(op))) {
             return false;
         }
         if (!opt::effectsOf(*C, j).ok)
@@ -517,16 +561,27 @@ std::int64_t closureOf(const CodeBlock& c, const Writers& w, std::uint32_t at, s
     return -1;
 }
 
+/// The block `uid`, or what runs in its place now: the copy that its one function has, what a call of a generator runs, a
+/// generator's step.
+CodeBlock* blockNow(VM& vm, std::uint64_t uid)
+{
+    CodeBlock* C = uid ? vm.codeByUid(uid) : nullptr;
+    if (C && C->gen && C->gen->start)
+        C = C->gen->start;
+    while (C && C->mergedCopy && C->made == 1)
+        C = C->mergedCopy;
+    if (C && C->gen && C->gen->of)
+        C = C->gen->of->gen->step;
+    return C;
+}
+
 /// The functions the call at `at` has called, as far as that is few: as their blocks are now.
 std::vector<CodeBlock*> calleesAt(VM& vm, const CodeBlock& c, std::uint32_t at)
 {
     std::vector<CodeBlock*> out;
     auto add = [&](std::uint64_t uid) {
-        CodeBlock* C = uid ? vm.codeByUid(uid) : nullptr;
-        // The one function of a block that runs another by now.
-        while (C && C->mergedInto && C->made == 1)
-            C = vm.codeByUid(C->mergedInto);
-        if (C && std::find(out.begin(), out.end(), C) == out.end())
+        CodeBlock* C = blockNow(vm, uid);
+        if (C && std::none_of(out.begin(), out.end(), [&](const CodeBlock* o) { return o->rootUid == C->rootUid; }))
             out.push_back(C);
     };
     if (ssaTierMode() >= 2 && at < c.callTargetAt.size() && c.callTargetAt[at]) {
@@ -542,14 +597,22 @@ std::vector<CodeBlock*> calleesAt(VM& vm, const CodeBlock& c, std::uint32_t at)
     return out;
 }
 
+/// The function that most calls at `at` run by now, when there is one (`noteHot`).
+std::vector<CodeBlock*> hotCallee(VM& vm, const CodeBlock& c, std::uint32_t at)
+{
+    const CodeBlock::CallTargets* t = at < c.callTargetAt.size() && c.callTargetAt[at] ? &c.callTargets[c.callTargetAt[at] - 1] : nullptr;
+    CodeBlock* C = t && t->hits >= 4 ? blockNow(vm, t->hot) : nullptr;
+    return C ? std::vector<CodeBlock*>{C} : std::vector<CodeBlock*>{};
+}
+
 /// The function `f.call(...)` at `at` has run, when it was one: as its block is now.
 std::vector<CodeBlock*> viaCallee(VM& vm, const CodeBlock& c, std::uint32_t at)
 {
     std::vector<CodeBlock*> out;
     const std::uint64_t uid = c.callTargets[c.callTargetAt[at] - 1].viaUid;
     CodeBlock* C = uid && uid != ~std::uint64_t(0) ? vm.codeByUid(uid) : nullptr;
-    while (C && C->mergedInto && C->made == 1)
-        C = vm.codeByUid(C->mergedInto);
+    while (C && C->mergedCopy && C->made == 1)
+        C = C->mergedCopy;
     if (C)
         out.push_back(C);
     return out;
@@ -886,8 +949,9 @@ void forwardFreshArrays(VM& vm, CodeBlock& d, Append&& append, JumpTo&& jumpTo, 
 }
 
 /// A copy of `c` with its calls of small functions run in place; with `deeper`, the calls in what `c` itself already runs in
-/// place. Null when there are none.
-CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool more = false)
+/// place; with `hot`, only those whose callee was found hot (`noteHot`), anywhere; with `more`, those of the loop at `loop`
+/// that are in no function run in place already. Null when there are none.
+CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool hot = false, bool more = false)
 {
     const std::uint32_t n = std::uint32_t(c->code.size());
     // (A block with no call has no call profile yet; its reads of getters may still be taken in. Compiled code holds the
@@ -895,15 +959,17 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
     if (n && c->callProf.empty() && ssaTierMode() >= 2)
         c->callProf.assign(n, 0);
     if (!n || c->callProf.size() != n || c->prof.empty() || c->lines.size() != n || !c->evalScopes.empty() ||
-        c->inlinedFrom || (c->mergedFrom && !more) || (!more && c->inlineSites.empty() == deeper))
+        c->inlinedFrom || (!hot && !more && (c->mergedFrom || c->inlineSites.empty() == deeper)))
         return nullptr;
     // (A method of the engine written in JavaScript calls what every program gives it: no one callee to take in.)
     if (c->flags & CodeBlock::kBuiltin)
         return nullptr;
     // (A program is merged as a function is: it runs as the function `runProgram` makes for it, which takes the copy, and
     // its loop moves there as it runs, `enterCopiedLoop`. Its global declarations are kept as they are.)
-    if (c->flags & (CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs | CodeBlock::kArgCount |
-                    CodeBlock::kClassConstructor | CodeBlock::kDerived | CodeBlock::kLazy))
+    // A generator (an async function too) goes on after a stop in the block it stopped in (`GenState::resumeCode`): one that
+    // has started keeps the block it has.
+    if (c->flags & (CodeBlock::kNeedsArgs | CodeBlock::kArgCount | CodeBlock::kClassConstructor | CodeBlock::kDerived |
+                    CodeBlock::kLazy))
         return nullptr;
 
     // The calls to take in: their callee, and what it adds.
@@ -937,6 +1003,9 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
         /// One of several functions of its code: its variables are read through the function in the call's register
         /// (`FnBox`), which the copy leaves as it is until it returns.
         bool viaFn = false;
+        /// A step of `for...of` or `yield*` along a generator: the callee is the generator's step (`stepBlock`), which `JNotGen`
+        /// tests for.
+        bool step = false;
     };
     std::vector<Site> sites;
     Writers writers;  // (for `closureOf`, made at the first callback that needs it)
@@ -946,6 +1015,11 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
     // With the SSA tier, which inlines nothing itself, a tiny callee (`uint` in compiled C) is taken in at many more sites.
     const bool ssaTier = ssaTierMode() >= 2;
     auto tiny = [&](const CodeBlock* C) { return ssaTier && C->code.size() <= kMergeTinyCallee; };
+    // A callee left out for the size of the copy is not to come in later, when it is found hot (`noteHot`).
+    auto leftOut = [&](std::uint32_t at, const CodeBlock* C) {
+        if (at < c->callTargetAt.size() && c->callTargetAt[at])
+            c->callTargets[c->callTargetAt[at] - 1].refused = C->uid;
+    };
     // `Function.prototype.call` as the engine made it, for the `f.call(...)` sites: the first test of their guard.
     JSValue callNative = JSValue::undefined();
     if (ssaTier && vm.protos.function) {
@@ -968,22 +1042,21 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
         }
         argsListIs(vm, JSValue::undefined(), 0);
     }
-    // Once more (`mergeAgain`): the calls of the loop that turned hot, but none in a function run in place already, nor the
-    // long way of one.
-    std::int64_t loopEnd = -1;
+    std::int64_t loopEnd = -1;  // (with `more`: the last jump back to `loop`)
     for (std::uint32_t j = 0; more && j < n; j = opt::nextOf(*c, j))
         if (opt::jumpTarget(*c, j) == std::int64_t(loop))
             loopEnd = std::max<std::int64_t>(loopEnd, j);
     for (std::uint32_t j = 0; j < n; j = opt::nextOf(*c, j)) {
+        // (Nor the long way of one that runs in place, after the literal it makes for itself, when it does.)
         if (more && (j < loop || std::int64_t(j) > loopEnd ||
-                      std::any_of(c->inlineSites.begin(), c->inlineSites.end(), [&](const InlineSite& s) {
-                          return (j >= s.start && j < s.end) || s.end == j || (s.end + 1 == j && c->code[s.end].opcode() == Op::NewRegExp);
-                      })))
+                     std::any_of(c->inlineSites.begin(), c->inlineSites.end(), [&](const InlineSite& s) {
+                         return (j >= s.start && j < s.end) || s.end == j || (s.end + 1 == j && c->code[s.end].opcode() == Op::NewRegExp);
+                     })))
             continue;
         const Ins& in = c->code[j];
         // `o.name` of a getter the site's cache has found on a prototype: its body run in place behind a test of the receiver.
         // A store to a setter's property likewise, the value its argument.
-        if (ssaTier && !deeper && (in.opcode() == Op::GetProp || in.opcode() == Op::PutProp) && j + 1 < n &&
+        if (ssaTier && !deeper && !hot && (in.opcode() == Op::GetProp || in.opcode() == Op::PutProp) && j + 1 < n &&
             c->code[j + 1].opcode() == Op::Cache) {
             const bool set = in.opcode() == Op::PutProp;
             JSValue fn = JSValue::undefined();
@@ -1017,8 +1090,43 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
             }
             continue;
         }
+        // The generator a `for...of` or a `yield*` steps: its step in place.
+        if (ssaTier && (in.opcode() == Op::IterNext || in.opcode() == Op::GenStep)) {
+            std::vector<CodeBlock*> steps = hot ? hotCallee(vm, *c, j) : calleesAt(vm, *c, j);
+            // (A generator's code from before its calls were taken in place serves only those that began then.)
+            if (steps.size() > 1)
+                steps.erase(std::remove_if(steps.begin(), steps.end(), [](const CodeBlock* C) { return C->gen && C->gen->of && C->gen->of->mergedCopy; }),
+                            steps.end());
+            // One generator only: with several at each site, the copies at the next level multiply.
+            if (steps.size() != 1)
+                continue;
+            for (CodeBlock* C : steps) {
+                auto same = [&](const CodeBlock* b) { return b->source == C->source && b->srcStart == C->srcStart && b->srcEnd == C->srcEnd; };
+                if (!stepMergeable(C) || !sameGlobals(*c, *C) || same(c))
+                    continue;
+                if (deeper || hot) {
+                    bool within = hot, again = false;
+                    for (const InlineSite& s : c->inlineSites)
+                        if (j >= s.start && j < s.end) {
+                            within = true;
+                            again = again || (s.callee && same(s.callee));
+                        }
+                    if (!within || again)
+                        continue;
+                }
+                const std::uint32_t cost = std::uint32_t(C->code.size()) + 8;
+                if (normal >= kMergeMaxSites || added + cost > kMergeMaxAdded || c->code.size() + added + cost > (hot ? 2 * kMergeMaxStepped : kMergeMaxStepped))
+                    continue;
+                added += cost;
+                ++normal;
+                sites.push_back(Site{j, C});
+                sites.back().step = true;
+                sites.back().viaFn = takesSelf(C);
+            }
+            continue;
+        }
         // `new f(...)` of a constructor the optimizing tier does not run in place itself.
-        if (ssaTier && in.opcode() == Op::New && in.a <= in.b && c->callProf[j] &&
+        if (ssaTier && !hot && in.opcode() == Op::New && in.a <= in.b && c->callProf[j] &&
             !(j < c->prof.size() && (c->prof[j] & opt::kProfFailed))) {
             for (CodeBlock* C : calleesAt(vm, *c, j)) {
                 if (C == c || !sameGlobals(*c, *C) || !mergeable(vm, C, in.c, false, true) || plainConstructor(*C))
@@ -1053,7 +1161,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
         const bool spread = ssaTier && in.opcode() == Op::CallSpread && in.c <= 1;
         if ((in.opcode() != Op::Call && !spread) || in.a > in.b)
             continue;
-        if (spread && !c->callProf[j])
+        if ((spread && !c->callProf[j]) || (hot && in.opcode() != Op::Call))
             continue;
         const CodeBlock::CallTargets* targets =
             !spread && j < c->callTargetAt.size() && c->callTargetAt[j] ? &c->callTargets[c->callTargetAt[j] - 1] : nullptr;
@@ -1067,7 +1175,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
         JSValue bound = JSValue::undefined();
         unsigned nbound = 0;
         if (!via && !apply && targets && targets->viaBound) {
-            if (spread || deeper)
+            if (spread || deeper || hot)
                 continue;
             bound = boundAt(vm, *c, j, &nbound);
             if (bound.isUndefined() || targets->viaBound != nbound + 1)
@@ -1076,7 +1184,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
         if (!c->callProf[j] && !via && !apply) {
             // No script callee seen: a native array method that calls back, whose loop in JavaScript is run in place.
             JSValue native = JSValue::undefined();
-            CodeBlock* C = ssaTier && !deeper ? arrayLoopAt(vm, *c, j, &native) : nullptr;
+            CodeBlock* C = ssaTier && !deeper && !hot ? arrayLoopAt(vm, *c, j, &native) : nullptr;
             const std::uint32_t cost = C ? std::uint32_t(C->code.size()) + C->nregs + 4 : 0;
             if (C && sameGlobals(*c, *C) && mergeable(vm, C, in.c) && normal < kMergeMaxSites && added + cost <= kMergeMaxAdded) {
                 added += cost;
@@ -1087,10 +1195,10 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
         }
         // (A call in a loop of the engine run in place here: the callback, with the three arguments every callback gets.)
         bool inEngineLoop = false;
-        if (deeper)
+        if (deeper || hot)
             for (const InlineSite& s : c->inlineSites)
                 inEngineLoop = inEngineLoop || (j >= s.start && j < s.end && s.callee && (s.callee->flags & CodeBlock::kBuiltin));
-        for (CodeBlock* C : via || apply ? viaCallee(vm, *c, j) : calleesAt(vm, *c, j)) {
+        for (CodeBlock* C : hot ? hotCallee(vm, *c, j) : via || apply ? viaCallee(vm, *c, j) : calleesAt(vm, *c, j)) {
             // (A list's length is tested against the callee's parameters: a few, each an element.)
             if (list && (C->nparams > kMergeMaxListed || inEngineLoop))
                 continue;
@@ -1099,7 +1207,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
             if (!bound.isUndefined()) {
                 // The bound function's target, with the bound and the given arguments as its parameters.
                 const CodeBlock* T = static_cast<JSFunction*>(asObject(static_cast<JSFunction*>(asObject(bound))->rare()->boundTarget))->code;
-                if ((T != C && T->mergedInto != C->uid) || restArray(C) || argumentsObject(C) || in.c + nbound > C->nparams)
+                if ((T != C && T->mergedCopy != C) || restArray(C) || argumentsObject(C) || in.c + nbound > C->nparams)
                     continue;
             }
             // A callback made for the call, of the variables around it: run in place through their boxes.
@@ -1114,7 +1222,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
             // One of several functions of its code that reads its variables: through the function the call names.
             const bool viaFn = ssaTier && closureAt < 0 && !inEngineLoop && !list && !via && !apply && bound.isUndefined() && C != c &&
                                (C->made != 1 || !C->only || C->only->code != C) && !restArray(C) && !argumentsObject(C) && takesSelf(C);
-            if (C == c || !sameGlobals(*c, *C) || !mergeable(vm, C, list ? C->nparams : in.c - (via ? 1u : 0u) + nbound, inEngineLoop, false,
+            if (C == c || !sameGlobals(*c, *C) || !mergeable(vm, C, list ? C->nparams : in.c - (via ? 1u : 0u) + nbound, ssaTier, false,
                                      closureAt >= 0 ? 1 : viaFn ? 2 : 0)) {
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
                 // The audit of callees too large to run in place (docs/jit.md, "Inlining"): each named once.
@@ -1138,13 +1246,15 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
 #endif
                 continue;
             }
-            if (deeper) {
+            if (hot && (via || apply))
+                continue;
+            if (deeper || hot) {
                 // In a function run in place, and none it is in is that function (whose block may be another by now).
                 auto same = [&](const CodeBlock* b) { return b == C || (b->source == C->source && b->srcStart == C->srcStart && b->srcEnd == C->srcEnd); };
-                bool within = false, again = same(c);
+                bool within = hot, again = same(c);
                 for (const InlineSite& s : c->inlineSites) {
                     // The long way of one run in place (after the literal it makes for itself, when it does).
-                    again = again || s.end == j || (s.end + 1 == j && c->code[s.end].opcode() == Op::NewRegExp);
+                    again = again || (s.end == j && (!hot || !s.callee || same(s.callee))) || (s.end + 1 == j && c->code[s.end].opcode() == Op::NewRegExp);
                     if (j >= s.start && j < s.end) {
                         within = true;
                         again = again || (s.callee && same(s.callee));
@@ -1158,8 +1268,10 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
             }
             const std::uint32_t cost = std::uint32_t(C->code.size()) + C->nregs + 4;
             if (tiny(C)) {
-                if (sites.size() >= kMergeMaxTinySites || addedTiny + cost > kMergeMaxTinyAdded)
+                if (sites.size() >= kMergeMaxTinySites || addedTiny + cost > kMergeMaxTinyAdded) {
+                    leftOut(j, C);
                     continue;
+                }
                 addedTiny += cost;
                 sites.push_back(Site{j, C});
                 sites.back().viaCall = via;
@@ -1176,6 +1288,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                                  C->name ? toUtf8(static_cast<StringCell*>(C->name)->text()).c_str() : "anon", j,
                                  c->name ? toUtf8(static_cast<StringCell*>(c->name)->text()).c_str() : "anon", normal, added, cost);
 #endif
+                leftOut(j, C);
                 continue;
             }
             added += cost;
@@ -1312,7 +1425,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
     auto put = [&](Ins in, std::uint32_t line, const CodeBlock& from, std::uint32_t at) {
         d->code.push_back(in);
         d->lines.push_back(line);
-        putSide(from, at, in.opcode() == Op::Call);
+        putSide(from, at, in.opcode() == Op::Call || in.opcode() == Op::IterNext || in.opcode() == Op::GenStep);
         return std::uint32_t(d->code.size() - 1);
     };
     auto jumpTo = [&](std::uint32_t from, std::uint32_t to) {
@@ -1455,6 +1568,14 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
     // The caller's instruction `k` (and its cache word) as it was, its registers, names and constants its own.
     std::vector<std::uint32_t> moved(n + 1, 0);
     std::vector<std::pair<std::uint32_t, std::uint32_t>> ownJumps;  // (new index, old target)
+    std::vector<Handler> handlers;  // (of what runs in place: before the caller's)
+    std::map<std::string_view, std::uint16_t> nameOf;
+    auto nameFor = [&](std::string_view text) {
+        auto [it, fresh] = nameOf.emplace(text, std::uint16_t(d->atoms.size()));
+        if (fresh)
+            d->atoms.push_back(vm.internKey(text));
+        return it->second;
+    };
     for (std::uint32_t k = 0; k < n;) {
         moved[k] = std::uint32_t(d->code.size());
         Ins in = c->code[k];
@@ -1466,12 +1587,18 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
             // The caller tests the result right after the call (`if (o.m())`): each return gets its own copy of the test,
             // so no value has to join the returns first. A return that a test of the same register jumps to (`a || b`)
             // gets copies that know the answer and go straight to where the caller's test would.
-            const std::uint32_t testAt = k + len;
-            const bool tested = ssaTier && testAt < n && !site->setter && !site->construct && !site->trap &&
+            std::uint32_t testAt = k + len;
+            // (A step's: whether it gave the last value.)
+            while (site->step && testAt < n && c->code[testAt].opcode() == Op::Nop)
+                ++testAt;
+            const bool lastTested = site->step && testAt < n &&
+                                    (in.opcode() == Op::GenStep ? c->code[testAt].opcode() == Op::JStrictEqI && c->code[testAt].a == in.c + 1 && c->code[testAt].b == 1
+                                                                : c->code[testAt].opcode() == Op::JHole && c->code[testAt].a == in.a);
+            const bool tested = ssaTier && testAt < n && !site->step && !site->setter && !site->construct && !site->trap &&
                                 (c->code[testAt].opcode() == Op::JTrue || c->code[testAt].opcode() == Op::JFalse) &&
                                 c->code[testAt].a == in.a;
-            const std::uint32_t testTaken = tested ? std::uint32_t(opt::jumpTarget(*c, testAt)) : 0;
-            const std::uint32_t testNext = tested ? opt::nextOf(*c, testAt) : 0;
+            const std::uint32_t testTaken = tested || lastTested ? std::uint32_t(opt::jumpTarget(*c, testAt)) : 0;
+            const std::uint32_t testNext = tested || lastTested ? opt::nextOf(*c, testAt) : 0;
             const std::uint16_t proxy = in.b, trapName = in.c;
             if (site->trap)  // (the one site here: the call it stands for)
                 in = Ins::make(Op::Call, in.a, std::uint16_t(c->nregs + 1), 3);
@@ -1479,8 +1606,10 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                 CodeBlock* C = site->callee;
                 const unsigned via = site->viaCall || site->list == 2 ? 1u : 0u;
                 // (A getter's frame goes past the caller's registers, the receiver as its `this` in its first.)
-                const unsigned given = site->getter ? c->nregs : in.b + 1u + via;
-                const unsigned argc = site->setter ? 1u : site->getter ? 0u : site->list ? C->nparams : in.c - via + site->nbound;
+                // (A step's too, with the generator's function before them: a call in the step takes the registers past its own.)
+                const unsigned given = site->step ? c->nregs + 1u : site->getter ? c->nregs : in.b + 1u + via;
+                const auto fnReg = std::uint16_t(site->step ? c->nregs : in.b);
+                const unsigned argc = site->step ? 1u : site->setter ? 1u : site->getter ? 0u : site->list ? C->nparams : in.c - via + site->nbound;
                 // (A store's receiver is its first operand, the value its third.)
                 const std::uint16_t recv = site->setter ? in.a : in.b;
                 // (A list is held in the two registers past the callee's while its elements are taken, with their index.)
@@ -1519,7 +1648,19 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                     put(Ins::make(Op::ProxyPart, std::uint16_t(given), proxy, 1), line, *c, n);
                 }
                 std::uint32_t guard;
-                if (site->getter) {
+                if (site->step) {
+                    guard = put(Ins::make(Op::JNotGen, in.b, std::uint16_t(d->consts.size()), 0), line, *c, n);
+                    d->consts.push_back(JSValue::int32(std::int32_t(C->gen->of->uid)));
+                    if (d->consts.size() > 0xFFFF)
+                        tooFar = true;
+                    if (site->viaFn)
+                        put(Ins::make(Op::GenFn, fnReg, in.b), line, *c, n);
+                    put(Ins::make(Op::Mov, std::uint16_t(inner), in.b), line, *c, n);
+                    if (in.opcode() == Op::GenStep)
+                        put(Ins::make(Op::Mov, std::uint16_t(inner + 1), in.c), line, *c, n);
+                    else
+                        put(Ins::make(Op::LoadUndef, std::uint16_t(inner + 1)), line, *c, n);
+                } else if (site->getter) {
                     // The receiver of the one shape, the chain and the getter as the read's cache found them; that cache
                     // (a copy) next to the test.
                     guard = put(Ins::make(site->setter ? Op::JNotSetter : Op::JNotGetter, recv, std::uint16_t(0), 0), line, *c, n);
@@ -1634,6 +1775,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                     const Ins& lit = c->code[literal->second.at];
                     put(Ins::make(Op::NewRegExp, literal->second.reg, lit.b, lit.c), line, *c, literal->second.at);
                 }
+                const unsigned used = std::max(C->nregs, 1u + argc);  // (more arguments than it takes lie past its registers)
                 const std::uint32_t body = std::uint32_t(d->code.size());
                 const std::uint32_t cn = std::uint32_t(C->code.size());
                 std::vector<std::uint32_t> cmoved(cn + 1, 0);
@@ -1685,6 +1827,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                         for (unsigned q = 0; q <= argc; ++q)
                             put(Ins::make(Op::LoadUndef, std::uint16_t(given + q)), C->lines[m], *C, m);
                 };
+                const bool awaited = in.opcode() == Op::Call && k + len < n && awaitsResult(&c->code[k + len], in.a);
                 const auto restReg = std::uint16_t(1u + C->nparams);
                 bool lengthRead = false;
                 for (std::uint32_t m = 0; m < cn; ++m) {
@@ -1779,6 +1922,68 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                         put(Ins::make(Op::NewRegExp, std::uint16_t(ci.a + inner), lit.b, lit.c), C->lines[m], *C, m);
                         continue;
                     }
+                    if (site->step && op == Op::GenRaw)  // (told by the register it names, below)
+                        continue;
+                    if (site->step && op == Op::Ret) {
+                        // A step comes back with a value, or with an inner iterator's result, or done (`GenEnd` before it).
+                        const std::uint32_t cl = C->lines[m];
+                        const bool last = C->code[m - 1].opcode() == Op::GenEnd;
+                        const bool raw = !last && m >= 2 && C->code[m - 2].opcode() == Op::GenRaw;
+                        const auto rawReg = std::uint16_t(raw ? C->code[m - 2].b + inner : 0);
+                        const auto from = std::uint16_t(ci.a + inner);
+                        auto leave = [&](bool isLast) {
+                            const std::uint32_t at = put(Ins::make(Op::Jmp), cl, *C, cn);
+                            if (lastTested)
+                                ownJumps.emplace_back(at, isLast ? testTaken : testNext);
+                            else
+                                outs.push_back(at);
+                        };
+                        auto end = [&] {
+                            put(Ins::make(Op::LoadUndef, std::uint16_t(in.b + 1u)), cl, *C, cn);
+                            put(Ins::make(in.c ? Op::LoadUndef : Op::LoadHole, in.a), cl, *C, cn);
+                            leave(true);
+                        };
+                        const auto t = std::uint16_t(inner + 2);
+                        auto read = [&](std::uint16_t to, std::string_view name) {
+                            put(Ins::make(Op::GetProp, to, from, nameFor(name)), cl, *C, cn);
+                            d->caches.emplace_back();
+                            put(Ins::make(Op::Cache, std::uint16_t(d->caches.size() - 1)), cl, *C, cn);
+                        };
+                        if (in.opcode() == Op::GenStep) {
+                            const auto what = std::uint16_t(in.c + 1u);
+                            put(raw ? Ins::make(Op::Mov, what, rawReg) : Ins::make(Op::LoadInt, what, last ? 1 : 0), cl, *C, cn);
+                            if (raw) {
+                                // The inner iterator's result object says to each `yield*` whether it is done.
+                                const std::uint32_t test = put(Ins::make(Op::JStrictNeI, what, 2), cl, *C, cn);
+                                read(t, "done");
+                                const std::uint32_t more = put(Ins::make(Op::JFalse, t), cl, *C, cn);
+                                read(in.a, "value");
+                                put(Ins::make(Op::LoadInt, what, 1), cl, *C, cn);
+                                leave(true);
+                                jumpTo(test, std::uint32_t(d->code.size()));
+                                jumpTo(more, std::uint32_t(d->code.size()));
+                            }
+                            put(Ins::make(Op::Mov, in.a, from), cl, *C, cn);
+                            leave(last);
+                        } else if (last) {
+                            end();
+                        } else {
+                            if (raw) {
+                                // The result object's `done` and `value`, as the loop reads them of any iterator's.
+                                const std::uint32_t test = put(Ins::make(Op::JStrictNeI, rawReg, 2), cl, *C, cn);
+                                read(t, "done");
+                                const std::uint32_t more = put(Ins::make(Op::JFalse, t), cl, *C, cn);
+                                end();
+                                jumpTo(more, std::uint32_t(d->code.size()));
+                                read(in.a, "value");
+                                leave(false);
+                                jumpTo(test, std::uint32_t(d->code.size()));
+                            }
+                            put(Ins::make(Op::Mov, in.a, from), cl, *C, cn);
+                            leave(false);
+                        }
+                        continue;
+                    }
                     if (op == Op::Ret) {
                         // The value to the call's destination, the registers let go as the frame of a call would have on its
                         // way out, then on after the call.
@@ -1788,7 +1993,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                             put(Ins::make(Op::TrapResult, std::uint16_t(ci.a + inner), proxy, trapName), C->lines[m], *C, m);
                         if (!site->setter)
                             put(Ins::make(Op::Mov, in.a, std::uint16_t((site->construct ? 0 : ci.a) + inner)), C->lines[m], *C, m);
-                        for (unsigned r = 0; r < C->nregs; ++r)
+                        for (unsigned r = 0; r < used; ++r)
                             put(Ins::make(Op::LoadUndef, std::uint16_t(inner + r)), C->lines[m], *C, m);
                         releaseSaved(m);
                         if (site->trap)
@@ -1810,7 +2015,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                                 put(Ins::make(truthy ? Op::LoadTrue : Op::LoadFalse, in.a), C->lines[m], *C, m);
                             else
                                 put(Ins::make(Op::Mov, in.a, std::uint16_t(C->code[j].a + inner)), C->lines[m], *C, m);
-                            for (unsigned r = 0; r < C->nregs; ++r)
+                            for (unsigned r = 0; r < used; ++r)
                                 put(Ins::make(Op::LoadUndef, std::uint16_t(inner + r)), C->lines[m], *C, m);
                             releaseSaved(m);
                             const bool taken = truthy == (c->code[testAt].opcode() == Op::JTrue);
@@ -1818,6 +2023,18 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                         }
                         continue;
                     }
+                    if (startsOther(C) && (op == Op::AsyncEnter || op == Op::AsyncLeave)) {
+                        // (Its frame is the caller's: the job's when the caller's is.)
+                        put(Ins::make(Op::Nop), C->lines[m], *C, m);
+                        continue;
+                    }
+                    if (startsOther(C) && op == Op::JNotAwaited && !awaited) {
+                        // The caller goes on after the call: no `await` in it goes on at once.
+                        calleeJumps.emplace_back(put(Ins::make(Op::Jmp), C->lines[m], *C, m), std::uint32_t(opt::jumpTarget(*C, m)));
+                        continue;
+                    }
+                    if (op == Op::AsyncRet && ci.c == 2)
+                        ci.c = awaited;
                     if (op == Op::FieldInit) {
                         // Fixed when the class was made: the one function of this code has it, or none.
                         const Rare* rr = C->only->rare();
@@ -1856,14 +2073,14 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                     if (site->viaFn && needsSelf(op)) {
                         // Through the function in the call's register.
                         if (op == Op::LoadCallee) {
-                            put(Ins::make(Op::Mov, std::uint16_t(ci.a + inner), in.b), C->lines[m], *C, m);
+                            put(Ins::make(Op::Mov, std::uint16_t(ci.a + inner), fnReg), C->lines[m], *C, m);
                         } else if (op == Op::GetUpval) {
                             const auto reg = std::uint16_t(ci.a + inner);
-                            put(Ins::make(Op::FnBox, reg, in.b, ci.b), C->lines[m], *C, m);
+                            put(Ins::make(Op::FnBox, reg, fnReg, ci.b), C->lines[m], *C, m);
                             put(Ins::make(Op::GetBox, reg, reg), C->lines[m], *C, m);
                         } else {
                             const auto reg = std::uint16_t(inner + C->nregs);
-                            put(Ins::make(Op::FnBox, reg, in.b, ci.a), C->lines[m], *C, m);
+                            put(Ins::make(Op::FnBox, reg, fnReg, ci.a), C->lines[m], *C, m);
                             put(Ins::make(Op::PutBox, reg, std::uint16_t(ci.b + inner)), C->lines[m], *C, m);
                             put(Ins::make(Op::LoadUndef, reg), C->lines[m], *C, m);
                         }
@@ -1949,6 +2166,17 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                     jumpTo(at, known.at(t));
                 d->inlineSites.push_back(InlineSite{body, std::uint32_t(d->code.size()), guard, C});
                 ++C->refs;
+                // A step's own handlers, and one around all of it: a generator that throws is done.
+                for (const Handler& h : C->handlers)
+                    handlers.push_back(Handler{cmoved[h.start], cmoved[h.end], cmoved[h.target], std::uint16_t(h.reg + inner), h.isCatch});
+                if (site->step) {
+                    const auto thrown = std::uint16_t(inner + 2);
+                    handlers.push_back(Handler{body, std::uint32_t(d->code.size()), std::uint32_t(d->code.size()), thrown});
+                    put(Ins::make(Op::GenEnd, in.b, std::uint16_t(C->gen->of->suspendMax)), line, *c, n);
+                    if (in.opcode() == Op::IterNext)
+                        put(Ins::make(Op::LoadUndef, std::uint16_t(in.b + 1u)), line, *c, n);
+                    put(Ins::make(Op::Throw, thrown), line, *c, n);
+                }
                 // A callee that is itself a merged copy brings the calls it runs in place.
                 for (const InlineSite& s : C->inlineSites) {
                     d->inlineSites.push_back(InlineSite{cmoved[s.start], cmoved[s.end], cmoved[s.site], s.callee});
@@ -2005,6 +2233,8 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
         else
             jumpTo(at, moved[t]);
     }
+    for (const Handler& h : handlers)
+        d->handlers.push_back(h);
     for (const Handler& h : c->handlers) {
         Handler g = h;
         g.start = moved[h.start];
@@ -2026,35 +2256,31 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
         if (s.callee)
             ++s.callee->refs;
     }
-    // The loop heads of the first block, where they are now (`CodeBlock::suspendAt` of a copy): through `c`'s own pairs
+    // The loop heads of the first block, where they are now (`CodeBlock::loopHeads` of a copy): through `c`'s own pairs
     // when `c` is a copy already.
-    for (std::size_t k = 0; !c->inlineSites.empty() && k + 1 < c->suspendAt.size(); k += 2) {
-        d->suspendAt.push_back(c->suspendAt[k]);
-        d->suspendAt.push_back(moved[c->suspendAt[k + 1]]);
-    }
-    for (std::size_t k = 0; deeper && k + 1 < c->movedHeads.size(); k += 2) {
-        d->movedHeads.push_back(c->movedHeads[k]);
-        d->movedHeads.push_back(moved[c->movedHeads[k + 1]]);
-    }
-    if (more || c->inlineSites.empty()) {
-        LeanVec<std::uint32_t>& heads = more ? d->movedHeads : d->suspendAt;
+    if (!c->inlineSites.empty()) {
+        for (std::size_t k = 0; k + 1 < c->loopHeads.size(); k += 2) {
+            d->loopHeads.push_back(c->loopHeads[k]);
+            d->loopHeads.push_back(moved[c->loopHeads[k + 1]]);
+        }
+    } else {
         for (std::uint32_t j = 0; j < n; j = opt::nextOf(*c, j)) {
             const std::int64_t t = opt::jumpTarget(*c, j);
             if (t < 0 || t > std::int64_t(j))
                 continue;
             bool seen = false;
-            for (std::size_t k = 0; k < heads.size(); k += 2)
-                seen = seen || heads[k] == std::uint32_t(t);
+            for (std::size_t k = 0; k < d->loopHeads.size(); k += 2)
+                seen = seen || d->loopHeads[k] == std::uint32_t(t);
             if (!seen) {
-                heads.push_back(std::uint32_t(t));
-                heads.push_back(moved[std::size_t(t)]);
+                d->loopHeads.push_back(std::uint32_t(t));
+                d->loopHeads.push_back(moved[std::size_t(t)]);
             }
         }
     }
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     if (std::getenv("T2INL")) {
         auto nm = [](const CodeBlock* b) { return b->name ? toUtf8(static_cast<StringCell*>(b->name)->text()) : std::string("anon"); };
-        std::fprintf(stderr, "merge %s line %u: %zu -> %zu instructions, sites:", nm(c).c_str(),
+        std::fprintf(stderr, "merge%s %s line %u: %zu -> %zu instructions, sites:", hot ? " (hot)" : more ? " (loop)" : "", nm(c).c_str(),
                      c->lines.empty() ? 0u : unsigned(positionLine(c->lines[0])), c->code.size(), d->code.size());
         for (const Site& s : sites)
             std::fprintf(stderr, " %s:%u@%u", nm(s.callee).c_str(), s.callee->lines.empty() ? 0u : unsigned(positionLine(s.callee->lines[0])), s.at);
@@ -2066,24 +2292,9 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
     return d;
 }
 
-}  // namespace
-
-CodeBlock* mergeInline(VM& vm, CodeBlock* c, std::uint32_t loop)
+/// `d`, a copy of `c` with calls run in place, with the calls in those run in place too, or null for null.
+CodeBlock* mergeLevels(VM& vm, CodeBlock* c, CodeBlock* d)
 {
-    // Once; and up to `kMergeAgain` times more for a loop that turns hot when `c` has code for others: the calls in it had
-    // not run then.
-    constexpr std::uint8_t kMergeAgain = 3;
-    const bool again = c->mergeTries != 0;
-    if (again && (c->mergeTries > kMergeAgain || loop == ~0u || ssaTierMode() < 2))
-        return nullptr;
-    if (!again)
-        c->mergeTries = 1;
-    const VM::NoCollect noCollect(vm.ctx);
-    CodeBlock* d = mergeOnce(vm, c, loop, false, again);
-#if defined(SCRIPT_JIT_ENV_OVERRIDE)
-    if (again && std::getenv("T2INL"))
-        std::fprintf(stderr, "merge again %s loop %u: %s\n", c->name ? toUtf8(static_cast<StringCell*>(c->name)->text()).c_str() : "anon", loop, d ? "done" : "nothing");
-#endif
     for (unsigned level = 1; d && level < kMergeMaxLevels && ssaTierMode() >= 2; ++level) {
         CodeBlock* e = mergeOnce(vm, d, ~0u, true);
         if (!e)
@@ -2092,12 +2303,41 @@ CodeBlock* mergeInline(VM& vm, CodeBlock* c, std::uint32_t loop)
         d = e;
     }
     if (d) {
-        // (A copy of a copy takes its place: it is the copy of the first block.)
-        d->mergeTries = std::uint8_t(c->mergeTries + again);
-        d->mergedFrom = c->mergedFrom ? c->mergedFrom : c;
-        d->mergedBefore = c->mergedFrom ? c : nullptr;
-        c->movedHeads.swap(d->movedHeads);
+        d->mergedFrom = c;
+        d->mergeTried = true;
+        d->rootUid = c->rootUid;
+        for (CodeBlock::CallTargets& t : d->callTargets)
+            t.hot = 0, t.hits = 0;  // (what `noteHot` finds in the copy is what the copy has not in place)
+        if (c->gen && (c->gen->of || c->gen->starts)) {
+            d->gen = new GenPlan;
+            d->gen->of = c->gen->of;
+            d->gen->starts = c->gen->starts;
+            if (d->gen->of)
+                ++d->gen->of->refs;
+            if (d->gen->starts)
+                ++d->gen->starts->refs;
+        }
     }
+    return d;
+}
+
+}  // namespace
+
+CodeBlock* mergeInline(VM& vm, CodeBlock* c, std::uint32_t loop)
+{
+    if (c->mergeTried)
+        return nullptr;
+    c->mergeTried = true;
+    const VM::NoCollect noCollect(vm.ctx);
+    return mergeLevels(vm, c, mergeOnce(vm, c, loop, false));
+}
+
+CodeBlock* mergeAgain(VM& vm, CodeBlock* c, std::uint32_t loop)
+{
+    const VM::NoCollect noCollect(vm.ctx);
+    CodeBlock* d = mergeLevels(vm, c, mergeOnce(vm, c, loop, false, loop == ~0u, loop != ~0u));
+    if (d)
+        d->remerged = std::uint8_t(c->remerged + 1);
     return d;
 }
 

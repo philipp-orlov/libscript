@@ -631,6 +631,8 @@ struct GraphLower
     Id asBits(Id v)
     {
         using namespace graph;
+        if (const JSValue* const k = constant(v); k && k->isNumber())
+            return kint(toInt32(k->asNumber()));  // (`& 0xffffffff`)
         const Node n = at(v);
         if (n.rep == Rep::I32)
             return v;

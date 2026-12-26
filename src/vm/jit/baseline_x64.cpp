@@ -443,11 +443,11 @@ extern "C" SCRIPT_JIT_ABI int scriptVmJitFillStack(VM* vm, JSValue* upTo)
 /// after it, before the block is hot; when it is made again; how soon it is asked for whether a helper is done; and for blocks of what size.
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
 std::int32_t earlyKnob(const char* name, std::int32_t v) { const char* const s = std::getenv(name); return s ? std::atoi(s) : v; }
-const std::int32_t kEarlyAt = earlyKnob("EARLY_AT", 200), kEarlyRest = earlyKnob("EARLY_REST", 200), kEarlyAgain = earlyKnob("EARLY_AGAIN", 60),
+const std::int32_t kEarlyAt = earlyKnob("EARLY_AT", 100000), kEarlyRest = earlyKnob("EARLY_REST", 200), kEarlyAgain = earlyKnob("EARLY_AGAIN", 60),
                    kEarlyLook = earlyKnob("EARLY_LOOK", 30), kEarlyMost = earlyKnob("EARLY_MOST", 3);
 const std::size_t kEarlyLeast = std::size_t(earlyKnob("EARLY_LEAST", 24)), kEarlyLargest = std::size_t(earlyKnob("EARLY_LARGEST", 3000));
 #else
-constexpr std::int32_t kEarlyAt = 200, kEarlyRest = 200, kEarlyAgain = 60, kEarlyLook = 30, kEarlyMost = 3;
+constexpr std::int32_t kEarlyAt = 100000, kEarlyRest = 200, kEarlyAgain = 60, kEarlyLook = 30, kEarlyMost = 3;
 constexpr std::size_t kEarlyLeast = 24, kEarlyLargest = 3000;
 #endif
 
@@ -1528,7 +1528,7 @@ void* enterCopiedLoop(VM* vm, Frame* fr, CodeBlock* code, std::uint32_t header, 
 /// and each time is worth more of them.
 std::int32_t lookAgain(const VM& vm, const CodeBlock& code) noexcept
 {
-    return std::min(std::max(1, vm.tier2Threshold / 8), std::max(3, 8000 / std::int32_t(code.code.size() + 1)));
+    return std::min(std::max(1, vm.tier2Threshold / 4), std::max(3, 32000 / std::int32_t(code.code.size() + 1)));
 }
 
 /// The rounds of a loop in the baseline code, after optimized code was left there, until it is looked at again for a way in: a
@@ -2032,7 +2032,7 @@ CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::
             // `super(n)` of a class of arrays: the array at once, with the prototype `this` was made with.
             vm.stackTop = R + code->nregs;
             JSObject* proto = asObject(R[base + 1])->proto(vm);
-            JSArray* a = vm.newFreshArray(nullptr, 0, argc ? std::uint32_t(R[base + 2].asInt32()) : 0);
+            JSArray* a = vm.newFreshArray(code, index, argc ? std::uint32_t(R[base + 2].asInt32()) : 0);
             if (proto && proto != vm.protos.array)
                 a->h.shape = vm.rootShapeFor(proto, 0)->id;
             return {handOver(vm, toJSValue(a).bits), 1};
@@ -5876,6 +5876,7 @@ private:
     bool spreadSite(std::uint32_t i, Label& exc);
     bool shortGet(std::uint32_t i, const Ins& in);
     bool shortPut(std::uint32_t i, const Ins& in);
+    bool shortElem(std::uint32_t i, const Ins& in);
     bool shortCompare(std::uint32_t i, const Ins& in);
     bool shortArith(std::uint32_t i, const Ins& in);
     void emitLeft();

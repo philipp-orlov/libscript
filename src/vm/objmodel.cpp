@@ -719,9 +719,44 @@ int objHasProperty(VM& vm, JSObject* o, Key key)
     return vm.exception.isUndefined() ? 0 : -1;
 }
 
+/// `a[key] = value` for an element that is there, the next one, or a `length` that is not longer; false with nothing done for
+/// any other key, and where something else than the array has a say.
+static bool putElement(VM& vm, JSArray* a, Key key, JSValue value) noexcept
+{
+    if ((a->h.flags & cellflags::kFrozen) || a->isProto())
+        return false;
+    std::uint32_t index;
+    if (key == vm.atoms.length) {
+        if (!value.isInt32() || value.asInt32() < 0 || std::uint32_t(value.asInt32()) > a->length)
+            return false;
+        if (std::uint32_t(value.asInt32()) < a->length) {
+            if (a->shapeOf(vm)->count || a->isDictionary(vm))
+                return false;
+            a->resize(vm, std::uint32_t(value.asInt32()));
+        }
+        return true;
+    }
+    if (!arrayIndexOf(key, &index))
+        return false;
+    try {
+        if (index < a->length && !a->holeAt(index)) {
+            retain(value);
+            a->put(vm, index, value);
+            return true;
+        }
+        if (index != a->length || (a->h.flags & cellflags::kNotExtensible) || !vm.plainHoles(a))
+            return false;
+        retain(value);
+        a->append(vm, value);
+        return true;
+    } catch (...) {
+        return false;  // (no memory: nothing was stored)
+    }
+}
+
 bool setThrough(VM& vm, JSObject* o, Key key, JSValue value, JSValue receiver) noexcept
 {
-    if (o->cls() != ObjClass::Plain || !isObject(receiver))
+    if ((o->cls() != ObjClass::Plain && o->cls() != ObjClass::Array) || !isObject(receiver))
         return false;
     if (asObject(receiver) != o) {
         ProxyState* const ps = asObject(receiver)->cls() == ObjClass::Proxy ? proxyOf(asObject(receiver)) : nullptr;
@@ -732,7 +767,7 @@ bool setThrough(VM& vm, JSObject* o, Key key, JSValue value, JSValue receiver) n
             if (!knownTrap(vm, ps, t, &trap) || !trap.isUndefined())
                 return false;
     }
-    return megaPut(vm, o, key, value);
+    return o->cls() == ObjClass::Array ? putElement(vm, static_cast<JSArray*>(o), key, value) : megaPut(vm, o, key, value);
 }
 
 int objSet(VM& vm, JSObject* o, Key key, JSValue value, JSValue receiver)

@@ -810,6 +810,20 @@ JSValue defineOrdinaryImpl(VM& vm, JSObject* o, Key key, const PropDesc& desc, b
         if (!(attrs & attr::kWritable) && index >= sparseLength(vm, o))
             return reject();
     }
+    // A dense element is enumerable, and writable and configurable unless the array is frozen: a descriptor that agrees with
+    // that gives it a value at most.
+    if (hasElems(o) && indexKey && index < static_cast<JSArray*>(o)->length && !static_cast<JSArray*>(o)->holeAt(index)) {
+        auto* const a = static_cast<JSArray*>(o);
+        const bool open = !elementsFrozen(a);
+        if (!desc.isAccessor() && (!desc.hasWritable || desc.writable == open) && (!desc.hasEnumerable || desc.enumerable) &&
+            (!desc.hasConfigurable || desc.configurable == open) && (open || !desc.hasValue || sameValueOf(vv, a->get(index)))) {
+            if (open && desc.hasValue) {
+                retain(vv);
+                a->setAt(vm, index, vv);
+            }
+            return JSValue::undefined();
+        }
+    }
     // An element of an array with attributes to be changed becomes a property of its own, which the generic steps below handle.
     if (hasElems(o) && indexKey && !demoteIndexElement(vm, static_cast<JSArray*>(o), index, key))
         return reject();

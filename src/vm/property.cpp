@@ -410,7 +410,8 @@ namespace {
 bool setArrayLength(VM& vm, JSArray* a, JSValue value, bool strict)
 {
     std::uint32_t wanted;
-    if (!arrayLengthOf(vm, value, &wanted))
+    // (The value is not looked at when `length` is read only; and looking at it may make it so.)
+    if (!(a->h.flags & cellflags::kFrozen) && !arrayLengthOf(vm, value, &wanted))
         return false;
     if (a->h.flags & cellflags::kFrozen)
         return refuse(vm, strict, "Cannot assign to read only property 'length' of a frozen array");

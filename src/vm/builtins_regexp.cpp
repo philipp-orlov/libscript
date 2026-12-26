@@ -144,7 +144,8 @@ std::shared_ptr<const regex::Program> programForShared(StringView source, unsign
             return e.program;
     }
     auto program = regex::compile(source, flags, error);
-    if (!program || source.size() > 1024)
+    // (A long pattern too: its machine code is the most work, and two literals may well share an entry of `regexpLiterals`.)
+    if (!program || source.size() > 8192)
         return program;
     std::shared_ptr<const regex::Program> old;  // let go of outside the lock
     std::lock_guard<std::mutex> guard(lock);

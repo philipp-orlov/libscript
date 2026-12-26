@@ -3022,51 +3022,6 @@ struct GraphLower
         def(v);
         return true;
     }
-    /// `super()` or `super(n)` over Array, `parent` the class above: the array at once, with the prototype that `new` gave `this`.
-    bool superArray(JSValue parent)
-    {
-        using namespace graph;
-        const Ins& in = code.code[i_];
-        VM& vm = B.vm_;
-        if (in.c > 1 || !isFunction(parent) || !inPlace() || noted(i_, note::Shape | note::NotInt | note::NotNum | note::Miss))
-            return false;
-        // The classes between have no constructor, and each names the next in its shape (`builtinUnderImplicit`).
-        auto* f = static_cast<JSFunction*>(asObject(parent));
-        if (toJSValue(f).bits != vm.arrayConstructor.bits) {
-            JSFunction* const under = otherRealm(vm, f) ? nullptr : builtinUnderImplicit(vm, f);
-            if (!under || toJSValue(under).bits != vm.arrayConstructor.bits)
-                return false;
-        }
-        // `new.target`: what this copy has just written, or the one function of this code. A class keeps its `prototype`.
-        const Ins* const set = i_ && code.code[i_ - 1].opcode() == Op::SetNewTarget && G.blocks[b_].bc < i_ ? &code.code[i_ - 1] : nullptr;
-        const Id written = set ? asTag(reg(set->a)) : kNo;
-        const JSValue made = set ? (at(written).op == NOp::KTag ? JSValue::raw(at(written).imm) : JSValue::undefined())
-                             : code.made == 1 && code.only && code.only->code == &code ? toJSValue(code.only) : JSValue::undefined();
-        if (!isFunction(made) || (static_cast<JSFunction*>(asObject(made))->flags & JSFunction::kNative))
-            return false;
-        auto* const cls = static_cast<JSFunction*>(asObject(made));
-        if (!(cls->code->flags & CodeBlock::kDerived) || !vm.prototypeAt2(cls) || !isObject(*cls->slotAt(2)))
-            return false;
-        JSObject* const proto = asObject(*cls->slotAt(2));
-        for (; toJSValue(f).bits != vm.arrayConstructor.bits; f = static_cast<JSFunction*>(f->proto(vm))) {
-            if (f->isDictionary(vm))
-                return false;
-            B.holdValue(toJSValue(f));
-            ckShape(konst(toJSValue(f)), f->h.shape);
-        }
-        B.holdValue(made);
-        B.holdValue(toJSValue(proto));
-        if (!set)
-            ckBits(make(NOp::LdNew, ty::Any), made.bits);
-        const Id n = in.c ? asI32(reg(in.b + 2u)) : kNo;
-        const std::uint16_t ep = i_ < code.elemProf.size() ? code.elemProf[i_] : 0;
-        const Id v = make(NOp::NewArr, ty::Obj, n);
-        at(v).aux = std::uint32_t(!vm.arrayKinds || (ep & elemprof::kArray) ? ObjClass::Array : ep & elemprof::kNumArray ? ObjClass::NumArray : ObjClass::IntArray);
-        at(v).imm = vm.rootShapeFor(proto, 0)->id;
-        at(v).state = here();
-        def(v);
-        return true;
-    }
     /// `v instanceof f` for a function whose `prototype` is where it is made: a walk along the shapes' prototypes.
     bool instanceOf()
     {
@@ -3595,13 +3550,10 @@ struct GraphLower
                 ckNot(v, JSValue::boolean(true).bits);
             return;
         }
-        case Op::GetSuperCtor: case Op::GetSuperCtorOf: {
+        case Op::GetSuperCtorOf: {
             // The parent is in the shape of the class.
-            const JSFunction* const only = op == Op::GetSuperCtor && code.made == 1 && code.only && code.only->code == &code ? code.only : nullptr;
-            if (op == Op::GetSuperCtor && !only)
-                return generic();
-            const Id v = only ? make(NOp::LdFn, ty::Obj) : asTag(reg(in.b));
-            const JSValue f = only ? toJSValue(only) : at(v).op == NOp::KTag ? JSValue::raw(at(v).imm) : B.guessBefore(i_, in.b);
+            const Id v = asTag(reg(in.b));
+            const JSValue f = at(v).op == NOp::KTag ? JSValue::raw(at(v).imm) : B.guessBefore(i_, in.b);
             JSObject* const up = isFunction(f) && !noted(i_, note::Shape) && !asObject(f)->isDictionary(B.vm_) ? asObject(f)->proto(B.vm_) : nullptr;
             if (!up || up->cls() != ObjClass::Function || !constructorFunction(static_cast<JSFunction*>(up)))
                 return generic();
@@ -3619,8 +3571,7 @@ struct GraphLower
             if (isFunction(f) && (static_cast<JSFunction*>(asObject(f))->flags & JSFunction::kNative) &&
                 asObject(f)->rare()->native == objectCtorNative())
                 return defAs(in.b + 1u);
-            if (!superArray(f))
-                generic();
+            generic();
             return;
         }
         case Op::CheckDerivedRet: {

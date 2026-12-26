@@ -2119,7 +2119,6 @@ struct GraphEmit
             break;
         case NOp::LdFnBox: ld(At::LdrX, outG(v), gpr(n.in[0], kT0), kFnUpvals + std::int32_t(8 * n.imm)); break;
         case NOp::LdFn: ld(At::LdrX, outG(v), kFr, kFrameFn); break;
-        case NOp::LdNew: ld(At::LdrX, outG(v), kFr, kFrameNewTarget); break;
         case NOp::LdBox:
             if (n.rep == Rep::Raw) {
                 ld(At::LdrD, kVT, gpr(n.in[0], kT0), kBoxValue);
@@ -3432,7 +3431,7 @@ struct GraphEmit
             return;
         }
         Label& done = labels.emplace_back();
-        coldWays(v, slow, [this, x = n.in[0], site, cls](Label&) {
+        coldWays(v, slow, [this, x = n.in[0], bc = n.bc](Label&) {
             if (x != kNo)
                 a.raw(0x2A0003E0u | unsigned(gpr(x, kT0)) << 16 | 1u);  // mov w1, w
             else
@@ -3444,32 +3443,16 @@ struct GraphEmit
             a.rawImm(1, ~0ull);
             a.bind(fine);
             movX(0, kVm);
-            a.rawImm(2, site);
-            a.rawImm(3, std::uint64_t(cls));
+            a.rawImm(2, reinterpret_cast<std::uint64_t>(B.code_));
+            a.rawImm(3, bc);
             cCall(reinterpret_cast<std::uint64_t>(&graphNewArray));
             movX(kT3, 8);
         }, done, d);
         a.bind(done);
-        if (n.imm) {  // of a class: `superArray`
-            a.rawImm(kT3, n.imm);
-            ld(At::StrW, kT3, d, std::int32_t(offsetof(JSArray, h) + offsetof(CellHeader, shape)));
-        }
     }
-    /// `VM::newFreshArray`, of the kind and with the number of the place that made it.
-    static JSArray* graphNewArray(VM* vm, std::uint32_t n, std::uint32_t site, std::uint32_t cls) noexcept
+    static JSArray* graphNewArray(VM* vm, std::uint32_t n, CodeBlock* code, std::uint32_t index) noexcept
     {
-        if (n == ~0u)
-            return nullptr;
-        try {
-            JSArray* const a = vm->newArray(vm->protos.array, 0, n);
-            a->h.cls = std::uint8_t(cls);
-            a->site = site;
-            a->resize(*vm, n);  // (room is there: nothing is thrown)
-            handOver(*vm, toJSValue(a).bits);
-            return a;
-        } catch (...) {
-            return nullptr;
-        }
+        return n == ~0u ? nullptr : scriptVmSsaNewArray(vm, n, code, index);
     }
     void newClos(Id v)
     {

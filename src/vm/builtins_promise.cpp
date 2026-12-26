@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Promise, the job queue the host drains with `Context::runJobs`, and async functions (generators that a promise drives).
+#include "script/internal/stack_guard.hpp"
 #include "builtins_util.hpp"
 #include "script/internal/vm/jit.hpp"
 
@@ -276,33 +277,37 @@ inline bool promisePristine(VM& vm, JSValue p)
 
 void rejectPromise(VM& vm, JSValue promise, JSValue reason) { settle(vm, promise, PromiseData::Rejected, reason); }
 
-/// Whether `o` is a plain object over `Object.prototype` (an iterator result, a record an async generator yields) or an
-/// array over `Array.prototype`, with no `then` of its own or there: what resolves to it is fulfilled with no lookup. The shapes found so are kept while
-/// `globalEpoch` stands.
+/// Whether `o` is a plain object or an array with no `then` of its own or on its prototypes, all of them ordinary objects:
+/// what resolves to it is fulfilled with no lookup. The shapes found so are kept while `globalEpoch` stands, which also says
+/// that `Object.prototype` and `Array.prototype` have none.
 bool noThen(VM& vm, JSObject* o)
 {
     if (o->cls() != ObjClass::Plain && o->cls() != ObjClass::Array)
         return false;
     const std::uint32_t shape = o->h.shape;
-    if (vm.noThenEpoch == vm.globalEpoch)
-        for (std::uint32_t s : vm.noThenShapes)
-            if (s == shape)
-                return true;
+    std::uint32_t& found = vm.noThenShapes[shape % std::size(vm.noThenShapes)];
+    if (vm.noThenEpoch == vm.globalEpoch && found == shape)
+        return true;
     Shape* sh = o->shapeOf(vm);
     JSObject* op = vm.protos.object;
     JSObject* ap = vm.protos.array;
-    const bool array = o->cls() == ObjClass::Array;
-    if (sh->isDictionary() || sh->proto != (array ? ap : op) || o->findOwn(vm, vm.atoms.then) || op->findOwn(vm, vm.atoms.then) ||
-        (array && (ap->proto(vm) != op || ap->findOwn(vm, vm.atoms.then))))
+    if (sh->isDictionary() || !sh->proto || o->findOwn(vm, vm.atoms.then))
         return false;
+    JSObject* last = nullptr;
+    for (JSObject* p = sh->proto; p; p = p->proto(vm)) {
+        if ((p->cls() != ObjClass::Plain && p != ap) || proxyOf(p) || p->findOwn(vm, vm.atoms.then))
+            return false;
+        last = p;
+    }
     if (vm.noThenEpoch != vm.globalEpoch) {
-        if (!vm.watchMethod(ap, op))
+        if (op->findOwn(vm, vm.atoms.then) || ap->findOwn(vm, vm.atoms.then) || ap->proto(vm) != op || !vm.watchMethod(ap, op))
             return true;
         vm.noThenEpoch = vm.globalEpoch;
         for (std::uint32_t& s : vm.noThenShapes)
             s = 0;
     }
-    vm.noThenShapes[vm.noThenNext++ % 4] = shape;
+    if (sh->proto == op || sh->proto == ap || vm.watchMethod(sh->proto, last))
+        found = shape;
     return true;
 }
 
@@ -1294,6 +1299,11 @@ void awaitValue(VM& vm, JSValue out, JSValue generator, JSValue promise)
         return;
     }
     JSValue awaited = promiseResolve(vm, out);
+    if (awaited.isException()) {  // (its `constructor` threw: so does the `await`, at once)
+        Handle reason = Handle::adopt(takeException(vm));
+        asyncResume(vm, generator, promise, 1, reason.get());
+        return;
+    }
     Handle awaitedKeep = Handle::adopt(awaited);
     performAwait(vm, awaited, generator, promise);
 }
@@ -1337,43 +1347,6 @@ void asyncResume(VM& vm, JSValue generator, JSValue promise, int mode, JSValue s
 
 // ---------------------------------------------------------- async generators ---
 
-struct AsyncGenRequest
-{
-    int mode;  // 0 next, 1 throw, 2 return
-    Handle value;
-    Handle promise;
-};
-
-struct AsyncGenState : NativeState
-{
-    Handle generator;  ///< the frame, which resumes through `resumeRaw`
-    Fifo<AsyncGenRequest> queue;
-    bool running = false;
-    bool awaitingReturn = false;  ///< the value of a `return(value)` request is awaited: fulfilled, the generator returns it
-
-    void clear(VM&) noexcept override
-    {
-        generator = Handle();
-        queue.clear();
-    }
-    void values(Vec<JSValue>& out) const override
-    {
-        out.push_back(generator.get());
-        for (const AsyncGenRequest& r : queue) {
-            out.push_back(r.value.get());
-            out.push_back(r.promise.get());
-        }
-    }
-};
-
-AsyncGenState* asyncGenOf(JSValue v)
-{
-    if (isObject(v) && asObject(v)->cls() == ObjClass::Native)
-        if (Rare* r = asObject(v)->rare())
-            return r->ext && &typeid(*r->ext) == &typeid(AsyncGenState) ? static_cast<AsyncGenState*>(r->ext) : nullptr;
-    return nullptr;
-}
-
 void asyncGenDrain(VM& vm, JSValue outer);
 
 /// An `await` in an async generator: go on when what was awaited settles. Something that is no object is fulfilled at once.
@@ -1384,13 +1357,19 @@ void asyncGenAwait(VM& vm, JSValue outer, JSValue out)
         return;
     }
     JSValue awaited = promiseResolve(vm, out);
+    if (awaited.isException()) {
+        Handle reason = Handle::adopt(takeException(vm));
+        asyncGenStep(vm, outer, 1, reason.get());
+        return;
+    }
     Handle awaitedKeep = Handle::adopt(awaited);
     performAwait(vm, awaited, outer, JSValue::undefined(), 6);
 }
 
+/// The step that request `front` of `outer` has come to.
 void asyncGenStep(VM& vm, JSValue outer, int mode, JSValue sent)
 {
-    AsyncGenState* st = asyncGenOf(outer);
+    AsyncGenRequests* st = asyncGenRequestsOf(outer)->get();
     JSValue out;
     bool done;
     if (st->awaitingReturn) {
@@ -1399,7 +1378,7 @@ void asyncGenStep(VM& vm, JSValue outer, int mode, JSValue sent)
             mode = 2;
     }
     const bool ok =
-        resumeAsJob(vm, vm.frameTop == vm.frameBase ? vm.frameTop : nullptr, st->generator.get(), mode, sent, &out, &done);
+        resumeAsJob(vm, vm.frameTop == vm.frameBase ? vm.frameTop : nullptr, outer, mode, sent, &out, &done);
     const JSValue front = st->queue.front().promise.get();
     if (!ok) {
         JSValue e = takeException(vm);
@@ -1427,7 +1406,7 @@ void asyncGenStep(VM& vm, JSValue outer, int mode, JSValue sent)
 
 void asyncGenDrain(VM& vm, JSValue outer)
 {
-    AsyncGenState* st = asyncGenOf(outer);
+    AsyncGenRequests* st = asyncGenRequestsOf(outer)->get();
     if (!st || st->running || st->queue.empty())
         return;
     st->running = true;
@@ -1458,48 +1437,122 @@ void asyncGenDrain(VM& vm, JSValue outer)
 
 bool asyncGenIdle(JSValue v)
 {
-    const AsyncGenState* st = asyncGenOf(v);
-    return st && !st->running && st->queue.empty();
+    const auto* requests = asyncGenRequestsOf(v);
+    return requests && (!*requests || (!(*requests)->running && (*requests)->queue.empty())) && !generatorRuns(v);
 }
+
+namespace {
+
+/// What the async generator `self` keeps of its requests, made if it is not there.
+std::unique_ptr<AsyncGenRequests>& asyncGenRequestsMade(VM& vm, JSValue self)
+{
+    auto& st = *asyncGenRequestsOf(self);
+    if (!st) {
+        vm.needsFinalizer(asObject(self));
+        st = std::make_unique<AsyncGenRequests>();
+    }
+    return st;
+}
+
+/// The request that the async generator `self` runs in the call of its `next`, which has made none, is made now.
+AsyncGenRequests& asyncGenRequestMade(VM& vm, JSValue self)
+{
+    auto& st = asyncGenRequestsMade(vm, self);
+    if (!st->running) {
+        st->queue.push_back(AsyncGenRequest{0, Handle(), Handle()});
+        st->running = true;
+    }
+    return *st;
+}
+
+enum class AsyncGenDid { Threw, Waits, Gave };
+
+/// What a step of the async generator `self` with no request did, which gave `out` and `done`, or threw (not `ok`): `out` is
+/// (owned) what it threw, the promise of what it gives after its `await`, or what it gave.
+AsyncGenDid asyncGenStepped(VM& vm, JSValue self, bool ok, JSValue* out, bool done)
+{
+    Handle keep = Handle::retained(self);
+    AsyncGenDid did = AsyncGenDid::Gave;
+    if (!ok) {
+        did = AsyncGenDid::Threw;
+        *out = takeException(vm);
+    } else if (!done && vm.suspendedOnAwait) {
+        const Handle awaited = Handle::adopt(*out);
+        *out = newPromiseObject(vm);
+        asyncGenRequestMade(vm, self).queue.front().promise = Handle::retained(*out);
+        asyncGenAwait(vm, self, awaited.get());
+        return AsyncGenDid::Waits;
+    }
+    // (It has a request when its body called one of its own methods.)
+    if (AsyncGenRequests* st = asyncGenRequestsOf(self)->get(); st && st->running) {
+        st->queue.pop_front();
+        st->running = false;
+        asyncGenDrain(vm, self);
+    }
+    return did;
+}
+
+/// `next(sent)` of the idle async generator `self`: what `asyncGenStepped` says of its step. `jobFrame`: whether its awaits
+/// may go on in place.
+AsyncGenDid asyncGenAdvance(VM& vm, JSValue self, JSValue sent, bool jobFrame, JSValue* out, bool* done)
+{
+    Handle keep = Handle::retained(self);
+    const bool ok = resumeAsJob(vm, jobFrame ? vm.frameTop : nullptr, self, 0, sent, out, done);
+    return asyncGenStepped(vm, self, ok, out, ok && *done);
+}
+
+/// Whether the `await` of a result goes on in place (`awaitInPlace`), with no `then` of the program's there to see the result.
+bool resultAtOnce(const VM& vm) { return vm.jobs.empty() && !vm.asyncContextUsed && vm.noThenEpoch == vm.globalEpoch; }
+
+/// What the `await` of an async generator's `next` waits for, when that gave or threw `out` (which it takes): owned.
+JSValue asyncGenAnswer(VM& vm, AsyncGenDid did, JSValue out, bool done)
+{
+    if (did == AsyncGenDid::Waits)
+        return out;
+    Handle result = Handle::adopt(did == AsyncGenDid::Gave ? iterResult(vm, out, done) : out);
+    if (did == AsyncGenDid::Gave && fulfillsAsItIs(vm, result.get()))
+        return result.take();
+    const JSValue promise = newPromiseObject(vm);
+    if (did == AsyncGenDid::Gave)
+        resolvePromise(vm, promise, result.get());
+    else
+        rejectPromise(vm, promise, result.get());
+    return promise;
+}
+
+}  // namespace
 
 JSValue asyncGenNextAwaited(VM& vm, JSValue self, JSValue sent)
 {
-    AsyncGenState* st = asyncGenOf(self);
-    Handle keep = Handle::retained(self);
-    // (The request's promise is made when something waits for it: the program sees the request only through `queue`.)
-    st->queue.push_back(AsyncGenRequest{0, Handle::retained(sent), Handle()});
-    st->running = true;
     JSValue out;
-    bool done;
+    bool done = false;
     // Called from the job's frame, the generator's frame may go on in place as that one may (as in `VM::startAsync`).
-    const bool inJob = vm.jobFrame && vm.jobFrame == vm.frameTop - 1;
-    const bool ok = resumeAsJob(vm, inJob ? vm.frameTop : nullptr, st->generator.get(), 0, sent, &out, &done);
-    Handle outKeep = ok ? Handle::adopt(out) : Handle();
-    if (ok && !done && vm.suspendedOnAwait) {
-        Handle promise = Handle::adopt(newPromiseObject(vm));
-        st->queue.front().promise = promise;
-        asyncGenAwait(vm, self, out);
-        return promise.take();
+    const AsyncGenDid did = asyncGenAdvance(vm, self, sent, vm.jobFrame && vm.jobFrame == vm.frameTop - 1, &out, &done);
+    return asyncGenAnswer(vm, did, out, done);
+}
+
+int asyncGenNextHere(VM& vm, JSValue self, JSValue* out)
+{
+    if (!asyncGenIdle(self) || !resultAtOnce(vm))
+        return 2;
+    Handle keep = Handle::retained(self);
+    bool done = false;
+    const bool ok = resumeAsJob(vm, vm.frameTop, self, 0, JSValue::undefined(), out, &done);
+    return asyncGenSteppedHere(vm, self, ok, out, ok && done);
+}
+
+int asyncGenSteppedHere(VM& vm, JSValue self, bool ok, JSValue* out, bool done)
+{
+    const AsyncGenDid did = asyncGenStepped(vm, self, ok, out, done);
+    if (did == AsyncGenDid::Gave && resultAtOnce(vm))
+        return done ? 1 : 0;
+    if (did == AsyncGenDid::Threw && resultAtOnce(vm)) {
+        vm.exception = std::exchange(*out, JSValue::undefined());
+        vm.exceptionCode = ErrorCode::Exception;
+        return -1;
     }
-    Handle result;
-    if (ok) {
-        result = Handle::adopt(iterResult(vm, out, done));
-        retain(out);
-    }
-    if (!ok || !fulfillsAsItIs(vm, result.get())) {
-        Handle promise = Handle::adopt(newPromiseObject(vm));
-        if (ok) {
-            resolvePromise(vm, promise.get(), result.get());
-        } else {
-            Handle e = Handle::adopt(takeException(vm));
-            rejectPromise(vm, promise.get(), e.get());
-        }
-        result = promise;
-    }
-    st->queue.pop_front();
-    st->running = false;
-    asyncGenDrain(vm, self);
-    return result.take();
+    *out = asyncGenAnswer(vm, did, *out, done);
+    return 3;
 }
 
 namespace {
@@ -1512,7 +1565,7 @@ NATIVE(asyncGenEnqueue)
         return asyncGenNextAwaited(vm, self, arg(args, argc, 0));
     JSValue promise = newPromiseObject(vm);
     Handle promiseKeep = Handle::adopt(promise);
-    AsyncGenState* st = asyncGenOf(self);
+    auto* const st = asyncGenRequestsOf(self);
     if (!st) {
         JSValue e = vm.makeError(ErrorCode::TypeError, "next method called on an incompatible receiver");
         rejectPromise(vm, promise, e);
@@ -1520,7 +1573,11 @@ NATIVE(asyncGenEnqueue)
         return promiseKeep.take();
     }
     Handle keep = Handle::retained(self);
-    st->queue.push_back(AsyncGenRequest{mode, Handle::retained(arg(args, argc, 0)), promiseKeep});
+    if (generatorRuns(self))
+        asyncGenRequestMade(vm, self);
+    else
+        asyncGenRequestsMade(vm, self);
+    (*st)->queue.push_back(AsyncGenRequest{mode, Handle::retained(arg(args, argc, 0)), promiseKeep});
     asyncGenDrain(vm, self);
     return promiseKeep.take();
 }
@@ -1658,6 +1715,20 @@ NATIVE(syncWrapStep)
 
 }  // namespace
 
+void asyncStopped(VM& vm, JSValue generator, JSValue promise, JSValue out, bool done)
+{
+    if (out.isException()) {
+        Handle e = Handle::adopt(takeException(vm));
+        rejectPromise(vm, promise, e.get());
+        return;
+    }
+    Handle keep = Handle::adopt(out);
+    if (done)
+        resolvePromise(vm, promise, out);
+    else
+        awaitValue(vm, out, generator, promise);
+}
+
 JSValue asyncStarted(VM& vm, JSValue generator, JSValue out)
 {
     Handle gen = Handle::adopt(generator);
@@ -1676,20 +1747,6 @@ JSValue asyncStarted(VM& vm, JSValue generator, JSValue out)
     }
     return promiseKeep.take();
 }
-
-JSValue asyncGeneratorStart(VM& vm, JSValue generator, JSObject* proto)
-{
-    Handle gen = Handle::adopt(generator);
-    JSObject* outer = vm.newObject(proto ? proto : vm.protos.asyncGenerator);
-    Handle outerKeep = Handle::adopt(toJSValue(outer));
-    outer->h.cls = std::uint8_t(ObjClass::Native);
-    auto* st = new AsyncGenState();
-    st->generator = gen;
-    outer->rareOf(vm).ext = st;
-    return outerKeep.take();
-}
-
-bool isAsyncGenerator(JSValue v) { return asyncGenOf(v) != nullptr; }
 
 JSValue asyncFromSyncIterator(VM& vm, JSValue iterator, JSValue next)
 {
@@ -1744,16 +1801,6 @@ PromiseLayout promiseLayout()
 #pragma GCC diagnostic pop
 }
 
-bool promiseLetGo(NativeState* state, JSValue out[2]) noexcept
-{
-    auto* d = static_cast<PromiseData*>(state);
-    if (d->first.set || d->more)
-        return false;
-    out[0] = d->result;
-    out[1] = d->reactionContext;
-    return true;
-}
-
 std::uint32_t resolverCellImage(VM& vm, int which, void** slots)
 {
     if (!vm.resolverShared[0])
@@ -1781,6 +1828,28 @@ void promiseSettleFirst(VM& vm, JSValue promise, JSValue value, bool reject)
         rejectPromise(vm, promise, value);
     else
         resolvePromise(vm, promise, value);
+}
+
+JSValue promiseCallQuick(VM& vm, FastNative f, JSValue self, JSValue a, JSValue b)
+{
+    if (f == promiseResolveStatic) {
+        if (self.bits != vm.promiseCtor.bits)
+            return JSValue::hole();
+        if (fulfillsAsItIs(vm, a)) {
+            const JSValue made = newPromiseObject(vm);
+            retain(a);
+            dataOf(made)->result = a;
+            dataOf(made)->state = PromiseData::Fulfilled;
+            return made;
+        }
+        if (!promisePristine(vm, a))
+            return JSValue::hole();
+        retain(a);
+        return a;
+    }
+    if (!promisePristine(vm, self))
+        return JSValue::hole();
+    return f == promiseCatch ? promiseThenInPlace(vm, self, JSValue::undefined(), a) : promiseThenInPlace(vm, self, a, b);
 }
 
 JSValue promiseThenInPlace(VM& vm, JSValue promise, JSValue onFulfilled, JSValue onRejected)
@@ -1888,6 +1957,116 @@ void installPromise(VM& vm)
 
 }  // namespace bi
 
+std::int32_t promiseResultOffset() noexcept
+{
+    static const std::int32_t offset = [] {
+        alignas(bi::PromiseData) char room[sizeof(bi::PromiseData)] = {};
+        auto* d = reinterpret_cast<bi::PromiseData*>(room);
+        return std::int32_t(JSObject::bytesFor(JSObject::kPromiseSlots)) +
+               std::int32_t(reinterpret_cast<const char*>(&d->result) - reinterpret_cast<const char*>(static_cast<NativeState*>(d)));
+    }();
+    return offset;
+}
+
+namespace bi {
+namespace {
+
+/// `settle` of a promise that is fulfilled with `value`, whose count goes along.
+void fulfillOwned(VM& vm, JSValue promise, JSValue value)
+{
+    PromiseData* d = dataOf(promise);
+    if (d->state != PromiseData::Pending || d->more || vm.asyncContextUsed) [[unlikely]] {
+        settle(vm, promise, PromiseData::Fulfilled, value);
+        release(value);
+        return;
+    }
+    d->result = value;
+    d->state = PromiseData::Fulfilled;
+    if (!d->first.set)
+        return;
+    retain(value);
+    d->first.set = false;
+    vm.enqueueOwned(JSValue::undefined(), d->first.job, d->first.onFulfilled.take(), d->first.derived.take(), value);
+    if (!d->first.onRejected.get().isUndefined())
+        release(d->first.onRejected.take());
+}
+
+}  // namespace
+}  // namespace bi
+
+std::size_t VM::runThens()
+{
+    std::size_t ran = 0;
+    if (frameTop != frameBase || !deferred || nativeStackLow())
+        return 0;
+    JSValue* const R = stackTop;
+    while (!jobs.empty() && !asyncContextUsed && realms_.empty()) {
+        const MicroJob job = jobs.front();
+        // (Of many reactions that wait at once, the cells of a job a few turns away have left the caches.)
+        if (jobs.size() > 8) {
+            const auto fetch = [](JSValue v, std::size_t at) {
+                if (v.isCell())
+                    __builtin_prefetch(reinterpret_cast<const char*>(v.asCell()) + at);
+            };
+            fetch(jobs.begin()[8].b, 0);
+            fetch(jobs.begin()[8].b, 64);
+            fetch(jobs.begin()[4].a, 0);
+            fetch(jobs.begin()[4].c, 0);
+        }
+        if (job.kind == 2) {
+            // A promise follows another: a reaction with no handlers, which takes the count of the one that follows.
+            if (job.c.bits != promiseThen.bits || !bi::promisePristine(*this, job.b))
+                break;
+            jobs.pop_front();
+            bi::performThen(*this, job.b, JSValue::undefined(), JSValue::undefined(), job.a);
+            release(job.a);
+        } else if (job.kind == 0 && bi::dataOf(job.b)) {
+            JSValue result = job.c;
+            if (job.a.isUndefined()) {
+                jobs.pop_front();
+                retain(result);
+            } else {
+                // A compiled ordinary function (`callLight`, which says what goes into its frame).
+                auto* f = static_cast<JSFunction*>(asObject(job.a));
+                CodeBlock* c = f->code;
+                if ((f->flags & JSFunction::kNative) || !c || !c->tier1 || !(c->flags & (CodeBlock::kArrow | CodeBlock::kStrict | CodeBlock::kNoThis)) ||
+                    (c->flags & (CodeBlock::kClassConstructor | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs)) ||
+                    R + c->nregs + 8 > stackEnd)
+                    break;
+                jobs.pop_front();
+                fillStack(R + c->nregs + 1);
+                R[0] = JSValue::undefined();
+                if (c->nparams)
+                    R[1] = job.c;
+                for (std::uint32_t i = 2; i <= c->nparams; ++i)
+                    R[i] = JSValue::undefined();
+                *frameTop++ = Frame{c, f, nullptr, R, 0, 0, 1, false, true, 0, JSValue::undefined()};
+                result = ran ? JSValue::raw(enterTier1Again(*this, frameTop - 1, c->tier1)) : enterTier1(*this, c->tier1, 0);
+                stackTop = R;
+                atHost();
+            }
+            if (result.isException()) [[unlikely]] {
+                const JSValue e = bi::takeException(*this);
+                bi::rejectPromise(*this, job.b, e);
+                release(e);
+            } else if (bi::fulfillsAsItIs(*this, result)) {
+                bi::fulfillOwned(*this, job.b, result);
+            } else {
+                bi::resolvePromise(*this, job.b, result);
+                release(result);
+            }
+            release(job.a);
+        } else {
+            break;
+        }
+        release(job.b);
+        release(job.c);
+        ++ran;
+        ++keptEpoch;
+    }
+    return ran;
+}
+
 std::size_t VM::runJobs()
 {
     std::size_t ran = 0;
@@ -1920,6 +2099,11 @@ std::size_t VM::runJobs()
         ++keptEpoch;  // the host's own job is over: what a WeakRef showed in it is the collector's again
     for (;;) {
         while (!jobs.empty()) {
+            const int kind = jobs.front().kind;
+            if (const std::size_t n = kind == 4 ? runAwaits() : kind <= 2 ? runThens() : 0) {
+                ran += n;
+                continue;
+            }
             MicroJob job = jobs.front();
             jobs.pop_front();
             // The job runs in the context it was queued in; then the one around `runJobs` is current again. One call
@@ -1975,6 +2159,10 @@ std::size_t VM::runJobs()
         atHost();
     return ran;
 }
+
+FastNative promiseThenNative() noexcept { return bi::promiseThen; }
+FastNative promiseCatchNative() noexcept { return bi::promiseCatch; }
+FastNative promiseResolveNative() noexcept { return bi::promiseResolveStatic; }
 
 }  // namespace vm
 }  // namespace internal

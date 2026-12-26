@@ -17,8 +17,6 @@ using namespace bi;
 ProxyState* proxyOfRare(JSObject* o) noexcept
 {
     Rare* r = o->rare();
-    if (o->cls() == ObjClass::Proxy) [[likely]]
-        return static_cast<ProxyState*>(r->ext);
     if (r && r->ext)
         return &typeid(*r->ext) == &typeid(ProxyState) ? static_cast<ProxyState*>(r->ext) : nullptr;
     return nullptr;
@@ -117,6 +115,7 @@ NATIVE(proxyRevoke)
         if (ProxyState* ps = proxyOf(asObject(r.boundThis))) {
             release(ps->handler);
             ps->handler = JSValue::null();
+            ps->traps = nullptr;
         }
         release(r.boundThis);
         r.boundThis = JSValue::undefined();

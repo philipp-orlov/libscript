@@ -62,8 +62,6 @@ struct GraphLower
     std::vector<std::uint8_t>& notes;
     const WaitingFrame& waiting;
     graph::Graph G;
-    /// The shapes of a read of several (`LdPoly`), by `aux`.
-    std::vector<std::vector<Baseline::ReadEntry>> polys;
 
     std::vector<std::uint16_t> guess_;
     std::vector<Id> nodeOf_;            // per value of the front
@@ -76,6 +74,7 @@ struct GraphLower
     std::uint32_t state_ = kNo;
     std::uint32_t defAt_ = 0;           // the front's next value
     bool ended_ = false;
+    std::vector<Id> fnChecks_;          // the checks of `JNotCode`
 
     GraphLower(Baseline& base, const graph::Front& f, std::vector<std::uint8_t>& n, const WaitingFrame& w)
         : B(base), code(*f.code), F(f), notes(n), waiting(w)
@@ -627,6 +626,40 @@ struct GraphLower
     Id ckType(Id o, std::uint16_t set) { return make1(NOp::CkType, 0, o, 0, set); }
     Id ckObj(Id o) { return ckType(o, graph::ty::Obj); }
     Id ckShape(Id o, std::uint32_t shape) { return make1(NOp::CkShape, 0, o, shape, 0, ckType(o, graph::ty::Cell)); }
+    template <class E>
+    Id ckShapes(Id o, const std::vector<E>& es)
+    {
+        std::vector<std::uint32_t> shapes;
+        for (const E& e : es)
+            shapes.push_back(e.shape);
+        std::sort(shapes.begin(), shapes.end());
+        shapes.erase(std::unique(shapes.begin(), shapes.end()), shapes.end());
+        const auto same = std::find(G.sets.begin(), G.sets.end(), shapes);
+        const std::uint32_t k = std::uint32_t(same - G.sets.begin());
+        if (same == G.sets.end())
+            G.sets.push_back(std::move(shapes));
+        return make1(NOp::CkShapes, 0, o, 0, k, ckType(o, graph::ty::Cell));
+    }
+    /// Leave out the shapes of objects with fewer slots in them than `new` gives under their prototype now. Whether there were some.
+    template <class E>
+    bool dropOutgrown(std::vector<E>& es) const
+    {
+        const auto rest = std::remove_if(es.begin(), es.end(), [&](const E& e) {
+            const Shape* s = B.liveShape(e.shape);
+            return s->proto && s->root && s->root->base && s->root->base->slotHint > s->aux;
+        });
+        if (rest == es.end() || rest == es.begin())
+            return false;
+        es.erase(rest, es.end());
+        return true;
+    }
+    /// Whether the cache of the property site `i` has all the shapes it has room for: there may be more.
+    bool cacheFull(std::uint32_t i) const
+    {
+        const std::uint16_t id = code.code[i + 1].opcode() == Op::Cache ? code.code[i + 1].a : kNoCache;
+        const std::uint16_t pad = id == kNoCache ? 0 : code.caches[id].pad;
+        return pad && pad <= code.poly.size() && code.poly[pad - 1].n == sizeof(PolyCache::e) / sizeof(PolyEntry);
+    }
     Id ckCls(Id o, ObjClass cls) { return make1(NOp::CkCls, 0, o, 0, std::uint32_t(cls), ckObj(o)); }
     Id ckBits(Id v, std::uint64_t bits) { return make1(NOp::CkBits, 0, v, bits); }
     Id ckEpoch() { return make(NOp::CkEpoch, 0); }
@@ -929,8 +962,8 @@ struct GraphLower
         const Id o = asTag(reg(in.b));
         if (!(at(o).type & ty::Cell))
             return false;
-        // Where checks of shapes go on failing, a read of one shape takes others too.
-        if (es.size() == 1 && !(shapeLessons() && !es[0].view && !es[0].absent && !es[0].watched && !B.ssaMethodConst(i_, &bits))) {
+        // Where checks of shapes go on failing, a read of one shape that failed takes others too.
+        if (es.size() == 1 && !(noted(i_, note::Shape) && shapeLessons() && !es[0].view && !es[0].absent && !es[0].watched && !B.ssaMethodConst(i_, &bits))) {
             const Baseline::ReadEntry& e = es[0];
             const std::uint32_t aux = B.liveShape(e.shape)->aux;
             if (e.view) {
@@ -1007,16 +1040,57 @@ struct GraphLower
         }
         if (watched)
             ckEpoch();
-        const Id v = make(NOp::LdPoly, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), o, ckType(o, ty::Cell));
-        const auto same = std::find(polys.begin(), polys.end(), es);
-        at(v).aux = std::uint32_t(same - polys.begin());
-        if (same == polys.end())
-            polys.push_back(es);
         if (one) {
-            at(v).cond = 1;  // (the shapes only)
+            ckShapes(o, es);
             def(konst(JSValue::raw(bits)));
             return true;
         }
+        std::vector<GetEntry> gets;
+        for (const Baseline::ReadEntry& e : es) {
+            GetEntry t{e.shape, e.index, e.holder ? e.holder->h.aux : B.liveShape(e.shape)->aux,
+                       e.holder ? toJSValue(e.holder).bits : 0, e.validity, e.absent ? JSValue::undefined().bits : e.constant, 0};
+            if (e.constant && !e.absent)
+                if (const CodeBlock* c = static_cast<JSFunction*>(asObject(JSValue::raw(e.constant)))->code)
+                    t.code = c->rootUid;
+            if (std::none_of(gets.begin(), gets.end(), [&](const GetEntry& x) { return x.shape == t.shape; }))
+                gets.push_back(t);
+        }
+        // Objects of one class, some of which have gained more: one place for all.
+        const GetEntry& a = gets[0];
+        if (gets.size() > 1 && !noted(i_, note::Miss) && !cacheFull(i_) && std::all_of(gets.begin(), gets.end(), [&](const GetEntry& e) {
+                return !e.constant && !e.holder && !e.valid && e.index == a.index && (e.index < e.aux ? a.index < a.aux : e.aux == a.aux);
+            })) {
+            def(ldSlot(o, 0, a.index, a.aux, ckShapes(o, gets)));
+            return true;
+        }
+        // Objects made before their class had grown are taken to be gone.
+        if (std::vector<GetEntry> now = gets; !noted(i_, note::Miss) && !cacheFull(i_) && dropOutgrown(now)) {
+            const Id tok = ckShapes(o, now);
+            if (const GetEntry& e = now[0]; now.size() == 1 && !e.valid && !e.holder) {
+                def(e.constant ? konst(JSValue::raw(e.constant)) : ldSlot(o, e.shape, e.index, e.aux, tok));
+                return true;
+            }
+            gets = std::move(now);
+        }
+        const Id v = make(NOp::LdPoly, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), o, ckType(o, ty::Cell));
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+        if (std::getenv("GRAPH_GETS")) {
+            auto text = [](Key k) { return k && k->kind == script::detail::CellKind::String ? toUtf8(static_cast<StringCell*>(k)->text()) : std::string("$"); };
+            std::fprintf(stderr, "GET %s@%u .%s:", mapName(&code).c_str(), i_, text(code.atoms[in.c]).c_str());
+            for (const GetEntry& e : gets) {
+                const Shape* sh = B.liveShape(e.shape);
+                std::string keys;
+                for (const Shape* q = sh; q && q->count; q = q->parent)
+                    keys = text(q->key) + "," + keys;
+                std::fprintf(stderr, " [%x i%u a%u fl%x root%x proto%p {%s}%s]", e.shape, e.index, e.aux, sh->flags, sh->root->id, (void*)sh->proto, keys.c_str(), e.holder ? " H" : e.constant ? " K" : "");
+            }
+            std::fprintf(stderr, "\n");
+        }
+#endif
+        const auto same = std::find(G.gets.begin(), G.gets.end(), gets);
+        at(v).aux = std::uint32_t(same - G.gets.begin());
+        if (same == G.gets.end())
+            G.gets.push_back(std::move(gets));
         if (B.megaTable()) {
             at(v).flag |= kFTable;
             at(v).imm = reinterpret_cast<std::uint64_t>(code.atoms[in.c]);
@@ -1141,6 +1215,21 @@ struct GraphLower
         for (std::uint8_t k = 0; ic.pad && k < code.poly[ic.pad - 1].n; ++k) {
             const PolyEntry& e = code.poly[ic.pad - 1].e[k];
             take(e.shape, e.index, e.kind == PolyEntry::Add ? e.next : 0, e.validity);
+        }
+        const bool many = es.size() > 1;
+        if (many && !noted(i_, note::Other) && !cacheFull(i_))
+            dropOutgrown(es);
+        if (many && !noted(i_, note::Other) && !cacheFull(i_) && std::all_of(es.begin(), es.end(), [&](const PutEntry& e) {
+                return !e.next && e.index == es[0].index && (e.index < e.aux ? es[0].index < es[0].aux : e.aux == es[0].aux);
+            })) {
+            const Id tok = ckShapes(o, es);
+            const Id x = asTag(reg(code.code[i_].c));
+            const Id s = make(NOp::StSlot, 0, o, x, tok);
+            const Id out = es[0].index >= es[0].aux ? ldOut(o, tok, s) : kNo;
+            at(s).in[3] = out;
+            at(s).imm = es[0].index;
+            at(s).aux = es[0].aux;
+            return true;
         }
         const Id v = make(NOp::StPoly, 0, o, asTag(reg(code.code[i_].c)), ckType(o, ty::Cell));
         at(v).aux = std::uint32_t(G.puts.size());
@@ -1460,6 +1549,38 @@ struct GraphLower
         at(v).state = here();
         return true;
     }
+    /// Reads and writes of a generator's state. They stay where they are, in their order: nothing else in the graph knows it.
+    void generatorState()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        const GenLayout& L = genLayout();
+        const Op op = in.opcode();
+        const bool reads = op == Op::GenAt || op == Op::GenGet || op == Op::GenFn;
+        const Id gen = asTag(reg(reads ? in.b : in.a));
+        const auto store = [&](std::int32_t field, unsigned bytes, std::uint64_t word, Id v = kNo) {
+            const Id s = make1(NOp::StGen, 0, gen, word, std::uint32_t(field), v);
+            at(s).cond = std::uint8_t(bytes);
+        };
+        switch (op) {
+        case Op::GenAt: {
+            const Id v = make1(NOp::LdGen, ty::Int, gen, 0, std::uint32_t(L.pcIndex));
+            at(v).cond = 1;
+            def(v);
+            return;
+        }
+        case Op::GenGet: def(make1(NOp::LdGen, ty::Any, gen, 0, std::uint32_t(L.regs + 8 * in.c))); return;
+        case Op::GenFn: def(make1(NOp::LdGen, ty::Any, gen, 0, std::uint32_t(L.callee))); return;
+        case Op::GenPut: store(L.regs + 8 * in.b, 8, 0, asTag(reg(in.c))); return;
+        case Op::GenRun: store(L.state, 1, L.running); return;
+        case Op::GenRaw: store(L.raw, 1, 0, cmpBits(EQ, asTag(reg(in.b)), JSValue::int32(2).bits)); return;
+        case Op::GenStop: store(L.pcIndex, 8, genStopWord(in.b, in.c & 0x7FFF, (in.c & 0x8000) != 0)); return;
+        default:
+            store(L.count, 4, 0);
+            store(L.callee, 8, kUndefined);
+            store(L.state, 1, L.done);
+        }
+    }
     bool getGlobal()
     {
         using namespace graph;
@@ -1473,7 +1594,7 @@ struct GraphLower
             return false;
         JSObject* g = B.vm_.global;
         std::uint8_t attrs = 0;
-        JSValue* slot = g->findOwn(B.vm_, code.atoms[code.code[i_].b], &attrs);
+        JSValue* slot = B.vm_.globalVar(code, code.atoms[code.code[i_].b], &attrs);
         if (!slot || (attrs & attr::kAccessor))
             return false;
         JSValue* inl = g->inl();
@@ -2118,6 +2239,14 @@ struct GraphLower
         const Id c = make1(NOp::IsTest, ty::Bool, v, kind == 0 ? i_ : kind == 1 ? 0 : in.b, kind);
         branch(c, false);
     }
+    /// Whether block `d` runs before the block in hand each time.
+    bool dominated(std::uint32_t d) const
+    {
+        std::uint32_t b = b_;
+        while (b != kNo && b != d)
+            b = G.blocks[b].idom;
+        return b == d;
+    }
     bool codeTest()
     {
         using namespace graph;
@@ -2152,7 +2281,7 @@ struct GraphLower
         };
         if (!want.isInt32()) {
             if (exits)
-                ckBits(v, want.bits);
+                fnChecks_.push_back(ckBits(v, want.bits));
             else
                 fork(cmpBits(EQ, v, want.bits));
             return true;
@@ -2164,7 +2293,7 @@ struct GraphLower
         }
         if (const JSValue* k = constant(v); k && isFunction(*k)) {
             const CodeBlock* now = static_cast<JSFunction*>(asObject(*k))->code;
-            const bool same = now && (now == C || now->mergedFrom == C);
+            const bool same = now && now->rootUid == C->rootUid;
             // (The code a function runs is only ever changed for a copy of itself.)
             if (same) {
                 if (!exits)
@@ -2173,16 +2302,12 @@ struct GraphLower
             }
         }
         // One of the functions known of the shapes read: it is that very one, or none of this code.
-        if (const Node& r = at(v); r.op == NOp::LdPoly && !r.cond) {
+        if (const Node& r = at(v); r.op == NOp::LdPoly) {
             std::uint64_t found = 0;
             bool plain = !(r.flag & kFTable);
-            for (const Baseline::ReadEntry& e : polys[r.aux]) {
-                if (!e.constant) {
-                    plain = plain && e.absent;
-                    continue;
-                }
-                const CodeBlock* now = static_cast<JSFunction*>(asObject(JSValue::raw(e.constant)))->code;
-                if (!now || (now != C && now->mergedFrom != C))
+            for (const GetEntry& e : G.gets[r.aux]) {
+                plain = plain && e.constant;
+                if (e.code != C->rootUid)
                     continue;
                 plain = plain && (!found || found == e.constant);
                 found = e.constant;
@@ -2191,31 +2316,26 @@ struct GraphLower
                 if (exits) {
                     if (!found)
                         return never(), true;
-                    ckBits(v, found);
+                    fnChecks_.push_back(ckBits(v, found));
                     return true;
                 }
                 fork(found ? cmpBits(EQ, v, found) : kint(0));
                 return true;
             }
         }
-        JSFunction* one = nullptr;
-        if (C->made == 1 && C->only && C->only->code == C) {
-            one = C->only;
-        } else if (CodeBlock* d = B.vm_.codeByUid(C->mergedInto); d && d->mergedFrom == C && d->made == 1 && d->only && d->only->code == d) {
-            one = d->only;
-        }
+        JSFunction* const one = onlyFunctionOf(C);
         if (one && !noted(i_, note::Shape)) {
             B.holdValue(toJSValue(one));
             if (exits) {
-                ckBits(v, toJSValue(one).bits);
+                fnChecks_.push_back(ckBits(v, toJSValue(one).bits));
                 return true;
             }
         }
         if (exits) {
-            make1(NOp::CkFn, 0, v, reinterpret_cast<std::uint64_t>(C), 0, ckObj(v));
+            fnChecks_.push_back(make1(NOp::CkFn, 0, v, C->rootUid, 0, ckObj(v)));
             return true;
         }
-        const Id c = make1(NOp::IsFn, ty::Bool, v, reinterpret_cast<std::uint64_t>(C));
+        const Id c = make1(NOp::IsFn, ty::Bool, v, C->rootUid);
         at(c).aux = 1;
         fork(c);
         return true;
@@ -2489,10 +2609,23 @@ struct GraphLower
         case Op::GetUpval: case Op::GetBox: getBox(); return;
         case Op::PutUpval: case Op::PutBox: putBox(); return;
         case Op::FnBox: {
+            // It moves no further out of a loop than the check that this is a function with that variable; where a branch asked,
+            // it stays.
             const Id f = asTag(reg(in.b));
-            def(make1(NOp::LdFnBox, ty::Box, f, in.c));
+            Id check = kNo;
+            for (Id c : fnChecks_)
+                if (at(c).in[0] == f && dominated(at(c).block))
+                    check = c;
+            const Id box = make1(NOp::LdFnBox, ty::Box, f, in.c, 0, check);
+            if (check == kNo)
+                at(box).flag |= kFPin;
+            def(box);
             return;
         }
+        case Op::GenAt: case Op::GenGet: case Op::GenFn: case Op::GenPut: case Op::GenRun: case Op::GenStop: case Op::GenRaw:
+        case Op::GenEnd:
+            generatorState();
+            return;
         case Op::LoadCallee: def(make(NOp::LdFn, ty::Obj)); return;
         case Op::GetGlobal:
             if (!getGlobal())
@@ -2522,6 +2655,9 @@ struct GraphLower
         case Op::JHole: branch(cmpBits(EQ, asTag(reg(in.a)), kHole), true); return;
         case Op::JNotCallee: branch(cmp(NOp::CmpT, EQ, asTag(reg(in.a)), make(NOp::LdFn, ty::Obj)), false); return;
         case Op::JNotCode: codeTest(); return;
+        case Op::JNotGen:
+            branch(make1(NOp::IsGen, ty::Bool, asTag(reg(in.a)), std::uint32_t(code.consts[in.b].asInt32()), 0, asTag(reg(in.a + 1u))), false);
+            return;
         case Op::JNotGetter: case Op::JNotSetter: testJump(0); return;
         case Op::JNotScriptFn: testJump(1); return;
         case Op::JNotArgs: testJump(2); return;

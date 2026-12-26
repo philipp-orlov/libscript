@@ -33,7 +33,7 @@ using Id = std::uint32_t;
 inline constexpr Id kNo = ~0u;
 
 /// How a value is held: a boxed value, an int32 (a truth value too: 0 or 1), a double, an address that is no cell.
-enum class Rep : std::uint8_t { None, Tag, I32, F64, Ptr };
+enum class Rep : std::uint8_t { None, Tag, I32, F64, Ptr, I64 };  // (I64: a whole number a double holds)
 
 /// What a value can be: a set of these.
 namespace ty {
@@ -165,6 +165,13 @@ enum : std::uint16_t {
     X(F2I, I32, nf::Pure | nf::Guard)                             \
     X(TruncF, I32, nf::Pure)                                      \
     X(TruncTag, I32, nf::Pure | nf::Guard)                        \
+    X(WholeTag, I32, nf::Pure | nf::Guard)                        \
+    X(WholeL, I64, nf::Pure | nf::Guard)                          \
+    X(SxL, I64, nf::Pure)                                         \
+    X(UxL, I64, nf::Pure)                                         \
+    X(TruncL, I32, nf::Pure)                                      \
+    X(AddL, I64, nf::Pure)                                        \
+    X(SubL, I64, nf::Pure)                                        \
     X(AddI, I32, nf::Pure)                                        \
     X(SubI, I32, nf::Pure)                                        \
     X(MulI, I32, nf::Pure)                                        \
@@ -213,6 +220,7 @@ enum : std::uint16_t {
     X(LooseEq, I32, nf::Pure | nf::CCall | nf::Guard)             \
     X(CkType, None, nf::Pure | nf::Guard)                         \
     X(CkShape, None, nf::Load | nf::Guard)                        \
+    X(CkShapes, None, nf::Load | nf::Guard)                       \
     X(CkCls, None, nf::Load | nf::Guard)                          \
     X(CkBits, None, nf::Pure | nf::Guard)                         \
     X(CkNotBits, None, nf::Pure | nf::Guard)                      \
@@ -243,6 +251,7 @@ enum : std::uint16_t {
     X(LdLenAny, I32, nf::Load | nf::Guard)                        \
     X(LdElemAny, Tag, nf::Load | nf::Guard | nf::CCall)           \
     X(IsFn, I32, nf::Load)                                        \
+    X(IsShape, I32, nf::Load)                                     \
     X(IsTest, I32, nf::Load)                                      \
     X(LdStrLen, I32, nf::Pure)                                    \
     X(LdChar, I32, nf::Pure | nf::Guard)                          \
@@ -268,6 +277,9 @@ enum : std::uint16_t {
     X(PutElem, None, nf::Effect | nf::Cold)                       \
     X(ArrCall, Tag, nf::Effect | nf::Cold)                        \
     X(TabFind, Tag, nf::Effect | nf::Guard | nf::CCall)           \
+    X(IsGen, I32, nf::Effect)                                     \
+    X(LdGen, Tag, nf::Effect)                                     \
+    X(StGen, None, nf::Effect)                                    \
     X(CallC, Tag, nf::Effect | nf::Guard | nf::CCall)             \
     X(NewObj, Tag, nf::Effect | nf::Cold)                         \
     X(NewArr, Tag, nf::Effect | nf::Cold)                         \
@@ -286,6 +298,7 @@ enum : std::uint16_t {
     X(BrType, None, nf::Term)                                     \
     X(BrTypeOf, None, nf::Term)                                   \
     X(BrFn, None, nf::Term)                                       \
+    X(BrShape, None, nf::Term)                                    \
     X(BrTest, None, nf::Term)                                     \
     X(BrInst, None, nf::Term | nf::Guard)                         \
     X(BrStrict, None, nf::Term | nf::CCall)                       \
@@ -351,6 +364,7 @@ inline constexpr std::uint8_t kFImm = 1;      ///< the second operand is `imm`
 inline constexpr std::uint8_t kFKnown = 2;    ///< the input is known to be a cell (an object): no test of it
 inline constexpr std::uint8_t kFDirty = 4;    ///< BoxF64: may be a NaN of another kind than the canonical one; MulIO: a zero may be negative
 inline constexpr std::uint8_t kFTable = 128;  ///< LdPoly: another shape asks the megamorphic table (`imm`: the name)
+inline constexpr std::uint8_t kFAll = 16;     ///< LdPoly, StPoly: the shape is surely one of those listed
 inline constexpr std::uint8_t kFNum = 8;      ///< a store: the old value is a number (nothing to let go of)
 inline constexpr std::uint8_t kFLow = 16;     ///< MulIO: only the low 32 bits of the product are wanted
 inline constexpr std::uint8_t kFHoisted = 32; ///< a guard made before the loop it was in
@@ -409,10 +423,27 @@ struct CCallee
     static constexpr std::int64_t kVm = 4, kImm = 16;
 };
 
+/// What a read under several shapes finds in an object of one of them (`LdPoly`): `constant`, unless 0; else the slot `index` of the
+/// object or of `holder`, of which `aux` are in the cell. Good while `valid` is.
+struct GetEntry
+{
+    std::uint32_t shape, index, aux;
+    std::uint64_t holder;
+    const void* valid;
+    std::uint64_t constant;
+    std::uint64_t code;  ///< a constant function's: the `rootUid` of its code (else 0)
+    bool operator==(const GetEntry& o) const
+    {
+        return shape == o.shape && index == o.index && holder == o.holder && valid == o.valid && constant == o.constant;
+    }
+};
+
 struct Graph
 {
     std::vector<CCallee> callees;  ///< of `CallC`, by their `aux`
     std::vector<std::vector<PutEntry>> puts;
+    std::vector<std::vector<GetEntry>> gets;
+    std::vector<std::vector<std::uint32_t>> sets;  ///< of shapes, in order: `CkShapes`, `IsShape` by their `aux`
     const CodeBlock* code = nullptr;
     std::vector<Node> nodes;
     std::vector<GBlock> blocks;  ///< in layout order, each after its dominator
@@ -470,6 +501,7 @@ inline NOp testOf(NOp op) noexcept
     case NOp::BrType: return NOp::IsType;
     case NOp::BrTypeOf: return NOp::IsTypeOf;
     case NOp::BrFn: return NOp::IsFn;
+    case NOp::BrShape: return NOp::IsShape;
     case NOp::BrTest: return NOp::IsTest;
     case NOp::BrInst: return NOp::InstOf;
     case NOp::BrStrict: return NOp::StrictEq;

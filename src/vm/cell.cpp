@@ -129,7 +129,7 @@ std::size_t cellBytesOf(const detail::GCObject* cell) noexcept
                 case ObjClass::Function: return JSFunction::bytesFor(static_cast<const JSFunction*>(o)->nUpvals);
                 case ObjClass::Promise: return JSObject::bytesFor(o->h.aux) + JSObject::kPromiseStateBytes;
                 case ObjClass::RegExpCell: return JSObject::bytesFor(o->h.aux) + JSObject::kRegExpStateBytes;
-                case ObjClass::Generator: case ObjClass::Iterator: case ObjClass::Map: case ObjClass::Set:
+                case ObjClass::Generator: case ObjClass::AsyncGenerator: case ObjClass::Iterator: case ObjClass::Map: case ObjClass::Set:
                 case ObjClass::Date: {
                     const NativeState* st = const_cast<JSObject*>(o)->embeddedState();
                     return JSObject::bytesFor(o->h.aux) + (st ? st->cellBytes() : 0);
@@ -234,6 +234,8 @@ void VM::dueAtHost() noexcept
         trimStack();
     if (codeDropDue_)
         dropColdCode();
+    if (copyDropDue_)
+        dropCopies();
     if (shapeRecycleDue_)
         recycleShapeIds();
 }
@@ -268,6 +270,8 @@ void VM::releaseRoots() noexcept
     });
     bi::dropAsyncWaits(*this);
     megaClear();
+    for (TrapSet& s : trapSets)
+        clearTrapSet(s);
     // (Views go without leaving their lists from here on.)
     std::fill(std::begin(freshViews), std::end(freshViews), nullptr);
     freshViewLive = 0;
@@ -307,6 +311,7 @@ void VM::releaseRoots() noexcept
         finalize(*this, reinterpret_cast<JSObject*>(c));
     finalizable_.clear();
     deadRoots_.clear();
+    settling_.clear();
     releaseDeadStates();
     freeOrphanCode(true);
     realms_.clear();

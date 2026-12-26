@@ -1561,7 +1561,8 @@ struct Pass
                     }
                     if (have != kNo && have != v && !badPlace[p] && g.nodes[have].rep == n.rep &&
                         (n.op != NOp::CkShape || shapeOf(have) == n.imm)) {
-                        if (g.nodes[have].type && n.type && g.nodes[have].op != NOp::Phi)
+                        // (Of a value that was stored, what a slot can hold says nothing where it was made: it may be the hole there.)
+                        if (g.nodes[have].type && n.type && g.nodes[have].op == n.op)
                             g.nodes[have].type &= n.type;
                         replace(v, have);
                         any = true;

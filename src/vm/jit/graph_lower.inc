@@ -11,6 +11,10 @@
 static double graphRemainder(double x, double y) noexcept { return remainderOf(x, y); }
 static double graphPower(double x, double y) noexcept { return power(x, y); }
 
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+int graphCount = 0;  ///< compiles so far, for the switches that name one
+#endif
+
 struct GraphLower
 {
     using Id = graph::Id;
@@ -708,6 +712,9 @@ struct GraphLower
         }
         if (strict || (within(fa, ty::Str) && within(fb, ty::Str)))
             return cmp(NOp::StrictEq, EQ, asTag(a()), asTag(b()));
+        // `==` in place but for an object against a string, a number and the like, which runs its methods.
+        if (!strict && !noted(i_, note::Shape))
+            return cmp(NOp::LooseEq, EQ, asTag(a()), asTag(b()));
         return kNo;
     }
 
@@ -1246,6 +1253,34 @@ struct GraphLower
         else
             branch(c, jumpWhen);
     }
+    /// `kind` 0: the test of a getter or a setter (`getterTest`), 1: `scriptFnTest`, 2: `argsListTest`.
+    void testJump(std::uint32_t kind)
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        const Id v = asTag(reg(in.a));
+        if (kind == 0 && !noted(i_, note::Shape)) {
+            if (const PolyEntry* e = B.getterEntry(i_)) {
+                // Guards the getter's body gains from too.
+                Id pair;
+                if (e->kind == PolyEntry::OwnAccessor) {
+                    const Id tok = ckShape(v, e->shape);
+                    pair = ldSlot(v, e->shape, e->index, B.liveShape(e->shape)->aux, tok);
+                } else {
+                    ckShape(v, e->shape);
+                    const Id tok = ckValid(e->validity);
+                    B.holdValue(toJSValue(e->holder));
+                    pair = ldSlot(konst(toJSValue(e->holder)), e->holder->h.shape, e->index, e->holder->h.aux, tok);
+                }
+                make1(NOp::CkPair, 0, pair, code.consts[in.b].bits, std::uint32_t(in.opcode() == Op::JNotSetter ? kGsSetter : kGsGetter));
+                if (G.blocks[b_].succs.size() >= 2)
+                    branch(kint(1), false);
+                return;
+            }
+        }
+        const Id c = make1(NOp::IsTest, ty::Bool, v, kind == 0 ? i_ : kind == 1 ? 0 : in.b, kind);
+        branch(c, false);
+    }
     bool codeTest()
     {
         using namespace graph;
@@ -1306,6 +1341,21 @@ struct GraphLower
         const Ins& in = code.code[i_];
         const Op op = in.opcode();
         auto imm16 = [&]() { return std::int32_t(std::int16_t(in.c)); };
+        #if defined(SCRIPT_JIT_ENV_OVERRIDE)
+        // GRAPH_GEN=from,to,compile: the property, element and call instructions there the generic way, in that compile on.
+        static const char* const gen = std::getenv("GRAPH_GEN");
+        if (gen) {
+            static const std::vector<unsigned> g = [] {
+                std::vector<unsigned> v(3, 0);
+                std::sscanf(gen, "%u,%u,%u", &v[0], &v[1], &v[2]);
+                return v;
+            }();
+            const bool some = op == Op::GetProp || op == Op::PutProp || op == Op::InitProp || op == Op::GetElem || op == Op::PutElem || op == Op::PutUpval ||
+                              op == Op::PutBox || op == Op::GetGlobal || op == Op::Call || op == Op::NewThis || op == Op::GetUpval || op == Op::GetBox;
+            if (some && unsigned(graphCount) >= g[2] && i_ >= g[0] && i_ < g[1])
+                return generic();
+        }
+#endif
         switch (op) {
         case Op::Nop: return;
         case Op::LoadK: def(konst(code.consts[in.kIndex()])); return;
@@ -1431,6 +1481,9 @@ struct GraphLower
         case Op::JHole: branch(cmpBits(EQ, asTag(reg(in.a)), kHole), true); return;
         case Op::JNotCallee: branch(cmp(NOp::CmpT, EQ, asTag(reg(in.a)), make(NOp::LdFn, ty::Obj)), false); return;
         case Op::JNotCode: codeTest(); return;
+        case Op::JNotGetter: case Op::JNotSetter: testJump(0); return;
+        case Op::JNotScriptFn: testJump(1); return;
+        case Op::JNotArgs: testJump(2); return;
         case Op::JLt: compareJump(Op::Lt, in.a, in.b, false, 0, true); return;
         case Op::JLe: compareJump(Op::Le, in.a, in.b, false, 0, true); return;
         case Op::JGt: compareJump(Op::Gt, in.a, in.b, false, 0, true); return;

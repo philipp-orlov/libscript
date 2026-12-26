@@ -196,12 +196,14 @@ enum : std::uint16_t {
     X(Truth, I32, nf::Pure)                                       \
     X(IsType, I32, nf::Pure)                                      \
     X(StrictEq, I32, nf::Pure | nf::CCall)                        \
+    X(LooseEq, I32, nf::Pure | nf::CCall | nf::Guard)             \
     X(CkType, None, nf::Pure | nf::Guard)                         \
     X(CkShape, None, nf::Load | nf::Guard)                        \
     X(CkCls, None, nf::Load | nf::Guard)                          \
     X(CkBits, None, nf::Pure | nf::Guard)                         \
     X(CkNotBits, None, nf::Pure | nf::Guard)                      \
     X(CkFn, None, nf::Load | nf::Guard)                           \
+    X(CkPair, None, nf::Load | nf::Guard)                         \
     X(CkValid, None, nf::Load | nf::Guard)                        \
     X(CkEpoch, None, nf::Load | nf::Guard)                        \
     X(CkBound, None, nf::Pure | nf::Guard)                        \
@@ -222,6 +224,7 @@ enum : std::uint16_t {
     X(LdLenAny, I32, nf::Load | nf::Guard)                        \
     X(LdElemAny, Tag, nf::Load | nf::Guard)                       \
     X(IsFn, I32, nf::Load)                                        \
+    X(IsTest, I32, nf::Load)                                      \
     X(LdStrLen, I32, nf::Pure)                                    \
     X(LdChar, I32, nf::Pure | nf::Guard)                          \
     X(CharStr, Tag, nf::Pure | nf::Guard)                         \

@@ -39,6 +39,8 @@ std::uint16_t readsOf(const Node& n) noexcept
     switch (n.op) {
     case NOp::CkShape: case NOp::CkCls: case NOp::CkFlags: case NOp::LdOut: return mm::Shape;
     case NOp::CkFn: case NOp::IsFn: case NOp::InstOf: case NOp::LdPoly: return mm::Shape | mm::Slot | mm::Glob;
+    case NOp::CkPair: return mm::Slot | mm::Glob;
+    case NOp::IsTest: return mm::Shape | mm::Slot | mm::Glob | mm::Len | mm::Epoch;
     case NOp::LdLenAny: return mm::Shape | mm::Len;
     case NOp::LdElemAny: return mm::Shape | mm::Len | mm::Elem | mm::Glob;
     case NOp::CkValid: return mm::Glob;
@@ -243,7 +245,7 @@ struct Pass
                 n.in[1] = kNo;
             }
             break;
-        case NOp::CmpT: case NOp::StrictEq:
+        case NOp::CmpT: case NOp::StrictEq: case NOp::LooseEq:
             if (y && x->op == NOp::KTag && y->op != NOp::KTag) {
                 std::swap(n.in[0], n.in[1]);
                 return fold(v);
@@ -915,7 +917,7 @@ struct Pass
                     cur[p] = kUp;
             const std::vector<Id> code = g.blocks[b].code;
             for (Id v : code) {
-                const Node& n = g.nodes[v];
+                const Node n = g.nodes[v];  // (a copy: `atStart` makes nodes)
                 if (n.op == NOp::Dead)
                     continue;
                 if ((g.flags(v) & nf::Load) && n.op != NOp::LdPoly) {
@@ -938,7 +940,14 @@ struct Pass
         }
         for (std::uint32_t b = 0; b < nb; ++b)
             if (!newPhis[b].empty())
-                g.blocks[b].code.insert(g.blocks[b].code.begin(), newPhis[b].begin(), newPhis[b].end());
+            {
+                // (The phis of a block stay together at its start: what looks at them stops at the first other node.)
+                auto& code = g.blocks[b].code;
+                const auto isPhi = [&](Id v) { return g.nodes[v].op == NOp::Phi; };
+                const auto mid = std::stable_partition(newPhis[b].begin(), newPhis[b].end(), isPhi);
+                code.insert(std::find_if_not(code.begin(), code.end(), isPhi), mid, newPhis[b].end());
+                code.insert(code.begin(), newPhis[b].begin(), mid);
+            }
         settle();
         phis();
         if (any)

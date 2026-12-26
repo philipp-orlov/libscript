@@ -356,8 +356,10 @@ Front buildFront(const CodeBlock& code, std::uint32_t root, const std::vector<st
         if (total > 16000)
             return refuse("size");
         bool never = false;
-        for (std::uint32_t i = bbs[b].start; i < bbs[b].end && !never; i = opt::nextOf(code, i))
-            never = neverRan(code, i) && !(i < notes.size() && (notes[i] & note::Ran));
+        // (The way out that takes the place of such a block notes it at its first instruction.)
+        if (!(bbs[b].start < notes.size() && (notes[bbs[b].start] & note::Ran)))
+            for (std::uint32_t i = bbs[b].start; i < bbs[b].end && !never; i = opt::nextOf(code, i))
+                never = neverRan(code, i);
         cold.push_back(never && b != rootBb);
         part.succs.emplace_back();
         if (!cold[c])

@@ -29,13 +29,13 @@ struct GraphExit
     std::uint32_t probe = ~0u; ///< the slot whose value says which note (an int32 was wanted)
     std::uint32_t first = 0, count = 0;
     std::uint32_t taken = 0;
-    bool learned = false;      ///< it has taught something
 };
 struct GraphExits
 {
     CodeBlock* code = nullptr;
     std::vector<GraphExit> exits;
     std::vector<GraphSlot> slots;
+    std::vector<std::uint8_t> notes;  ///< `CodeBlock::graphNotes` as the code was made
     std::uint32_t total = 0;
 };
 
@@ -100,14 +100,16 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
         ++x.taken;
         ++table->total;
         const bool current = tier2Current(code) && code->tier2->graph == table;
-        x.learned = x.learned || fresh;
-        const std::uint32_t most = x.learned || (note & graph::note::Ran) ? 2 : 8;
+        // What the code was not made with: made again the second time, whichever copy of the check failed the first.
+        const bool news = (note & ~(x.teach < table->notes.size() ? table->notes[x.teach] : 0)) != 0;
+        const std::uint32_t most = news ? (fresh ? 2 : 1) : 8;
         if (current && (x.kind == 2 || x.taken >= most || table->total > 40)) {
             // A site that goes on failing after it has been heard: its caches have nothing more to say.
-            if (!fresh && note && x.teach < code->prof.size())
+            // (A test for a callee hears of it in no other way, `guardExits`.)
+            if ((!news || code->code[x.bc].opcode() == Op::JNotCode) && note && x.teach < code->prof.size())
                 code->prof[x.teach] |= opt::kProfFailed;
             retireTier2(*vm, code);
-            if ((fresh || x.kind == 2) && code->tier2Tries)
+            if ((news || x.kind == 2) && code->tier2Tries)
                 --code->tier2Tries;
             code->tier2Counter = std::min(code->tier2Counter, 300);
         } else if (code->tier2Counter > 300) {
@@ -175,7 +177,8 @@ struct GraphEmit
         case NOp::Generic: case NOp::BrGen: w.early = caller; w.regIn = 0; break;
         case NOp::CallJs: w.late = caller; w.regIn = 0; w.out = 8; break;
         case NOp::CallF1: case NOp::CallF2: w.regIn = 0; w.out = 32; break;
-        case NOp::StrictEq: w.outEarly = true; break;
+        case NOp::StrictEq: case NOp::LooseEq: w.outEarly = true; break;
+        case NOp::IsTest: w.early = bit(8) | bit(2) | bit(0); w.outEarly = true; break;
         case NOp::NewObj: w.early = bit(8) | bit(3) | bit(2) | bit(1); w.out = 8; w.regIn = 0; break;
         case NOp::PutElem: w.early = bit(1) | bit(2) | bit(3); break;
         case NOp::LdElemAny: case NOp::LdPoly: case NOp::LdChar: case NOp::MinF: case NOp::MaxF: case NOp::RoundF: case NOp::Truth: case NOp::IsFn:
@@ -1089,7 +1092,7 @@ struct GraphEmit
             a.bind(end);
             break;
         }
-        case NOp::StrictEq: strictEq(v); break;
+        case NOp::StrictEq: case NOp::LooseEq: strictEq(v); break;
         case NOp::CkType: {
             const std::uint16_t t = nd(n.in[0]).type;
             checkType(gpr(n.in[0], kT0), std::uint16_t(n.aux), t && !(t & ~ty::Cell), out(v));
@@ -1117,6 +1120,28 @@ struct GraphEmit
             cond(n.op == NOp::CkBits ? NE : EQ, out(v));
             return;
         case NOp::CkFn: checkFn(gpr(n.in[0], kT0), n.imm, out(v)); return;
+        case NOp::CkPair:
+            ld(At::LdrX, kT3, gpr(n.in[0], kT0), std::int32_t(n.aux));
+            cmpXI(kT3, n.imm);
+            cond(NE, out(v));
+            return;
+        case NOp::IsTest: {
+            Label no, end;
+            const int x = gpr(n.in[0], kT0), d = outG(v);
+            movX(8, x);
+            if (n.aux == 0)
+                B.getterTest(RAX, n.bc, no);
+            else if (n.aux == 1)
+                B.scriptFnTest(RAX, no);
+            else
+                B.argsListTest(RAX, std::uint32_t(n.imm), no);
+            a.rawImm(d, 1);
+            a.rawBranch(end);
+            a.bind(no);
+            a.rawImm(d, 0);
+            a.bind(end);
+            break;
+        }
         case NOp::IsFn: {
             Label no, end;
             const int x = gpr(n.in[0], kT0), d = outG(v);
@@ -1452,8 +1477,10 @@ struct GraphEmit
         cmpX(x, y);
         const bool nan = (nd(n.in[0]).type & ty::Dbl) && (ty2 & ty::Dbl);
         const bool numbers = (nd(n.in[0]).type & ty::Num) && (ty2 & ty::Num);
-        const bool cells = (both & (ty::Str | ty::Big)) != 0;
-        if (!numbers && !cells) {
+        const bool loose = n.op == NOp::LooseEq;
+        const bool cells = !loose && (both & (ty::Str | ty::Big)) != 0;
+        Label* const bad = loose ? &out(v) : nullptr;
+        if (!loose && !numbers && !cells) {
             cset(d, EQ);
             return;
         }
@@ -1464,7 +1491,7 @@ struct GraphEmit
         a.bind(end);
         const std::uint64_t live = A.across[place_];
         const Loc ol = A.out(v);
-        later.push_back([this, x, y, d, nan, numbers, cells, live, ol, &same, &differ, &end] {
+        later.push_back([this, x, y, d, nan, numbers, loose, bad, cells, live, ol, &same, &differ, &end] {
             if (nan) {
                 // The same bits are equal, but for a double that is no number.
                 a.bind(same);
@@ -1485,7 +1512,7 @@ struct GraphEmit
                 cmpX(x, kOff);
                 cond(LO, notNumbers);
                 cmpX(y, kOff);
-                cond(LO, end);
+                cond(LO, loose ? notNumbers : end);
                 // (Two int32s that differ in their bits differ.)
                 rrr(0x8A000000u, kT3, x, y);
                 cmpX(kT3, kTag);
@@ -1515,8 +1542,11 @@ struct GraphEmit
                 a.rawBranch(end);
             }
             a.bind(notNumbers);
-            if (cells) {
-                // Two cells, neither an object: their contents.
+            if (loose)
+                looseDiffer(x, y, d, *bad, end);
+            if (cells || loose) {
+                // Two cells, neither an object: their contents. (Any two primitives, for `==`.)
+                if (!loose) {
                 rrr(0xAA000000u, kT3, x, y);
                 tstX(kT3, kNotCell);
                 cond(NE, end);
@@ -1528,21 +1558,73 @@ struct GraphEmit
                 ld(At::LdrB, kT3, y, kHdrKind);
                 a.raw(0x72000000u | f | unsigned(kT3) << 5 | kZ);
                 cond(NE, end);
+                }
                 const std::vector<int> r = kept(live & ~(ol >= 0 ? 1ull << ol : 0));
                 const std::int32_t room = save(r);
                 movX(kT0, x);
                 movX(kT1, y);
                 movX(0, kT0);
                 movX(1, kT1);
-                cCall(reinterpret_cast<std::uint64_t>(&graphStrictEquals));
+                if (loose)
+                    movX(2, kVm);
+                cCall(loose ? reinterpret_cast<std::uint64_t>(&graphLooseEquals) : reinterpret_cast<std::uint64_t>(&graphStrictEquals));
                 movX(kT3, 8);
                 restore(r, room);
+                if (loose) {
+                    cmpXI(kT3, 2);
+                    cond(EQ, *bad);
+                }
                 movX(d, kT3);
                 a.rawBranch(end);
             } else {
                 a.rawBranch(end);
             }
         });
+    }
+    /// `x == y` of two that differ in their bits, not two numbers: d is 0 as this begins. Undefined and null, and two
+    /// objects, are done here; an object and another primitive leaves; two primitives go on.
+    void looseDiffer(int x, int y, int d, Label& bad, Label& end)
+    {
+        using namespace graph;
+        std::uint32_t f = 0;
+        const auto nullish = [&](int r) {
+            A64::rawLogical(~std::uint64_t(8), true, &f);
+            a.raw(0x92000000u | f | unsigned(r) << 5 | unsigned(kT3));
+            cmpXI(kT3, kNull);
+        };
+        Label xNot, xPrim, prims;
+        nullish(x);
+        cond(NE, xNot);
+        nullish(y);
+        cset(d, EQ);
+        a.rawBranch(end);
+        a.bind(xNot);
+        nullish(y);
+        cond(EQ, end);
+        const auto isObject = [&](int r, Label& no) {
+            tstX(r, kNotCell);
+            cond(NE, no);
+            ld(At::LdrB, kT3, r, kHdrKind);
+            A64::rawLogical(0x80, false, &f);
+            a.raw(0x72000000u | f | unsigned(kT3) << 5 | kZ);
+            cond(EQ, no);
+        };
+        isObject(x, xPrim);
+        isObject(y, bad);
+        a.rawBranch(end);
+        a.bind(xPrim);
+        isObject(y, prims);
+        a.rawBranch(bad);
+        a.bind(prims);
+    }
+    /// (2: a BigInt against a string, which may fail and makes a BigInt: not here.)
+    static std::uint64_t graphLooseEquals(std::uint64_t x, std::uint64_t y, VM* vm) noexcept
+    {
+        const JSValue l = JSValue::raw(x), r = JSValue::raw(y);
+        if ((isBigInt(l) && isString(r)) || (isString(l) && isBigInt(r)))
+            return 2;
+        bool ok = true;
+        return looseEquals(*vm, l, r, &ok) ? 1 : 0;
     }
     static std::uint64_t graphStrictEquals(std::uint64_t x, std::uint64_t y) noexcept { return strictEquals(JSValue::raw(x), JSValue::raw(y)) ? 1 : 0; }
     /// A C function: arguments in x0..., the result in x8 (and x0).
@@ -2146,30 +2228,6 @@ struct GraphEmit
         movX(outG(v), 8);
     }
     /// A jump the runtime decides: what it is, as `kStepJump` or `kStepFall`, in x8.
-    void stepJump(std::uint32_t i)
-    {
-        const Ins& in = code.code[i];
-        if (in.opcode() >= Op::JLt && in.opcode() <= Op::JNotGeI) {
-            Label decided;
-            const bool imm = in.opcode() >= Op::JLtI;
-            a.mov(RSI, B.R(in.a));
-            if (imm)
-                a.movImm(RDX, JSValue::int32(std::int16_t(in.b)).bits);
-            else
-                a.mov(RDX, B.R(in.b));
-            a.mov(RDI, R12);
-            a.movImm(RCX, std::uint64_t(in.opcode()));
-            a.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmSsaCompareJump));
-            a.callC(RAX);
-            a.test(RAX, RAX);
-            a.jcc(CNE, decided);
-            B.callStep(i);
-            a.bind(decided);
-            return;
-        }
-        B.callStep(i);
-    }
-
     // ---- blocks ----
     bool argsInRegs = false;
     std::vector<std::uint32_t> order_;
@@ -2230,12 +2288,12 @@ struct GraphEmit
         }
         case NOp::BrF: branchTo(compare(n), bl, next); return;
         case NOp::BrGen: {
-            stepJump(n.bc);
-            Label taken;
-            a.cmpI(RAX, std::int32_t(kStepJump));
-            a.jcc(CE, at_[bl.succs[0]]);
-            a.cmpI(RAX, std::int32_t(kStepFall));
-            a.jcc(CNE, B.tail_);
+            Label& back = labels.emplace_back();
+            B.back_ = &back;
+            B.way_ = &at_[bl.succs[0]];
+            B.emit(n.bc);
+            B.back_ = B.way_ = nullptr;
+            a.bind(back);
             jumpTo(bl.succs[1], next);
             return;
         }
@@ -2378,8 +2436,29 @@ struct GraphEmit
                     terminator(b, v, next);
                 else
                     node(v);
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+                if (stackMark && n.op != NOp::Param && !(G.flags(v) & nf::Term)) {
+                    // GRAPH_CHECK: the stack is where it was and the frame's mark is whole.
+                    Label fine;
+                    ld(At::LdrX, kT3, kSp, stackMark);
+                    a.rawImm(kT2, kStackMark);
+                    cmpX(kT3, kT2);
+                    cond(EQ, fine);
+                    a.raw(0xD4200000u | (n.bc & 0xFFFF) << 5);
+                    a.bind(fine);
+                }
+#endif
             }
         }
+    }
+    static constexpr std::uint64_t kStackMark = 0x5AFE5AFE5AFE5AFEull;
+    std::int32_t stackMark = 0;  ///< GRAPH_CHECK: where in the stack it is
+    void markStack()
+    {
+        if (!stackMark)
+            return;
+        a.rawImm(kT3, kStackMark);
+        a.rawMem(At::StrX, kT3, kSp, stackMark);
     }
     static Tier2Code* compile(VM& vm, CodeBlock* code, const WaitingFrame& frame, const char** why);
 };
@@ -2407,7 +2486,7 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
         return nullptr;
     }
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
-    static int count = 0;
+    int& count = graphCount;
     static const int most = std::getenv("GRAPH_MAX") ? std::atoi(std::getenv("GRAPH_MAX")) : 0x7fffffff;
     static const int least = std::getenv("GRAPH_MIN") ? std::atoi(std::getenv("GRAPH_MIN")) : 0;
     if (const char* only = std::getenv("GRAPH_ONLY"); only && mapName(code) != only) {
@@ -2459,6 +2538,7 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
             roots.push_back(h);
     auto table = std::make_unique<GraphExits>();
     table->code = code;
+    table->notes = notes;
     std::deque<GraphEmit::Out> outs;
     std::deque<std::function<void()>> later;
     std::deque<Label> labels;
@@ -2529,12 +2609,19 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
         a.usePool();
     B.usesKept_ = (used & GraphEmit::kKept) != 0;
     B.keptSlot_ = std::int32_t(slots);
-    B.spill_ = std::int32_t((8 * (slots + 2) + 15) & ~15u);
+    std::int32_t stackMark = 0;
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+    static const bool check = std::getenv("GRAPH_CHECK") != nullptr;
+    if (check)
+        stackMark = std::int32_t(8 + 8 * (slots + 2));
+#endif
+    B.spill_ = std::int32_t((8 * (slots + 2 + (stackMark ? 1 : 0)) + 15) & ~15u);
     std::vector<std::pair<std::uint32_t, std::uint32_t>> osr;
     std::uint32_t argsAt = 0;
     std::deque<Label> bads;
     for (auto& p : pieces) {
         GraphEmit& e = *p->emit;
+        e.stackMark = stackMark;
         Label& toBase = bads.emplace_back();
         if (p->root == 0) {
             // The function's entry, and the one with `this` and two arguments in registers: all of them in x0, x1, x2 first.
@@ -2547,6 +2634,7 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
                 B.ssaEntryLimits(RDI, RSI, 16 + 8 + B.spill_, toBase);
             a.enter(RBX, R13, 8 + B.spill_);
             B.ssaKeptSave();
+            e.markStack();
             a.mov(R13, RSI);
             a.mov(RBX, RDI);
             for (unsigned r : wanted)
@@ -2555,6 +2643,7 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
             argsAt = std::uint32_t(a.here());
             a.enter(RBX, R13, 8 + B.spill_);
             B.ssaKeptSave();
+            e.markStack();
             a.mov(R13, RSI);
             a.mov(RBX, RDI);
             static constexpr int from[3] = {8, 3, 2};
@@ -2570,6 +2659,7 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
             osr.emplace_back(p->root, std::uint32_t(a.here()));
             a.reserveStack(B.spill_);
             B.ssaKeptSave();
+            e.markStack();
             if (B.limitNeed_)
                 B.ssaEntryLimits(RBX, R13, 0, toBase);
         }

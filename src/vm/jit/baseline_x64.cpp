@@ -3131,6 +3131,7 @@ private:
         HelperFn helper;
         bool saved;  ///< the template has already saved the variables (and a C call since has clobbered the registers)
         Label* back;  ///< where it goes on (null: at the next instruction)
+        Label* way;   ///< where a jump goes (null: the interpreter has set where)
     };
     std::deque<Slow> slows_;
 
@@ -3925,7 +3926,7 @@ private:
     Label& slow(std::uint32_t i, HelperFn helper = nullptr, bool saved = false)
     {
         sideDoor();
-        slows_.push_back(Slow{i, Label{}, helper, saved, back_});
+        slows_.push_back(Slow{i, Label{}, helper, saved, back_, way_});
         slowNext_.insert(i + length(i));
         return slows_.back().label;
     }
@@ -4751,6 +4752,10 @@ private:
     }
     void go(std::uint32_t i, std::uint32_t target)
     {
+        if (way_) {
+            a_.jmp(*way_);
+            return;
+        }
         snapFacts(i, target);
         if (target <= i) {
             tick(i);
@@ -4762,6 +4767,10 @@ private:
     /// Jump to `target` if `cond` holds.
     void goIf(Cond cond, std::uint32_t i, std::uint32_t target)
     {
+        if (way_) {
+            a_.jcc(cond, *way_);
+            return;
+        }
         if (target > i) {
             snapFacts(i, target);
             a_.jcc(cond, at_[target]);
@@ -5013,6 +5022,7 @@ private:
     friend struct GraphEmit;
     bool graph_ = false;
     Label* back_ = nullptr;
+    Label* way_ = nullptr;  ///< where the jump being emitted goes, for the graph tier (null: `at_` of its target)
     bool ssaCtor_ = false;  ///< made for frames `new` makes too
     /// Registers from the frame's first to past the largest frame a direct call pushes (`ssaDirectCall`); 0 for none.
     /// The ways in check the stack limits for that once, and the calls do not.
@@ -5632,6 +5642,10 @@ void Baseline::emitTails()
             a_.jcc(CNE, exception(s.index));
         } else {
             callStep(s.index);
+            if (s.way) {
+                a_.cmpI(RAX, std::int32_t(kStepJump));
+                a_.jcc(CE, *s.way);
+            }
             a_.cmpI(RAX, std::int32_t(kStepFall));
             a_.jcc(CNE, tail_);
         }

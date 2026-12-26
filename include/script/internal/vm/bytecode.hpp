@@ -512,12 +512,10 @@ struct CodeBlock : CodeHead
     /// set in a loop: how many rounds the call has made as the counter runs out (`scriptVmJitTier2`).
     std::uint32_t hotness = 0;
     /// Counts a call without compiled code: whether it is time to make it (`VM::tier1Threshold`). Long code waits longer: the
-    /// time to compile grows with its length, and code that runs straight through gains little from each call. Not without
-    /// end: what a call gains grows with the length too.
-    static constexpr std::uint32_t kLongestWait = 60;
+    /// time to compile grows with its length, and code that runs straight through gains little from each call.
     bool callsMature(std::uint32_t threshold) noexcept
     {
-        return threshold && ++hotness >= threshold + (threshold > 1 ? std::min(std::uint32_t(code.size() / 64), kLongestWait) : 0);
+        return threshold && ++hotness >= threshold + (threshold > 1 ? std::uint32_t(code.size() / 64) : 0);
     }
     /// The block this one was made from by `selfInline`, which runs the function's calls of itself in place one level deep;
     /// holds a count. Null for a block the compiler made.

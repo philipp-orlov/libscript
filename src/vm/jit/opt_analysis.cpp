@@ -268,9 +268,11 @@ bool liveBefore(const CodeBlock& c, Effects (*effects)(const CodeBlock&, std::ui
                 from(std::uint32_t(t));
             for (std::size_t x = 0; x < words; ++x)
                 w[x] = use[words * j + x] | (w[x] & keep[words * j + x]);
+            // (A handler's own register is written on the way there.)
             for (const Handler& h : c.handlers)
                 if (j >= h.start && j < h.end)
-                    from(h.target);
+                    for (std::size_t x = 0; h.target < n && x < words; ++x)
+                        w[x] |= live[words * h.target + x] & ~(x == h.reg / 64u ? std::uint64_t(1) << (h.reg % 64) : 0);
             for (std::size_t x = 0; x < words; ++x)
                 if (live[words * j + x] != w[x]) {
                     live[words * j + x] = w[x];

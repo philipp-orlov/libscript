@@ -156,6 +156,20 @@ TEST(churnRegExp)
                     " s += re.test('xa' + i + 'b') ? 1 : 0; } return s;");
 }
 
+TEST(churnRegExpLiteral)
+{
+    // The texts of literals made anew: each RegExp of one holds a count of it.
+    churn("regexpliteral", "var s = 0; for (var i = 0; i < 40; i++) s += new Function('var s = 0; for (var k = 0; k < 20; k++) s += /q' +"
+                           " (r * 1000 + i) + 'z?/.test(\"q' + (r * 1000 + i) + '\") ? 1 : 0; return s;')(); return s;",
+          60, 20, true);
+}
+
+TEST(churnPendingPromises)
+{
+    // Promises that nothing settles, with more reactions than their cells have room for.
+    churn("pending", "for (var i = 0; i < 2000; i++) { var p = new Promise(function () {}); p.then(1); p.then(2); p.then(3); } return 0;");
+}
+
 TEST(churnJson)
 {
     churn("json", "var s = 0; for (var i = 0; i < 3000; i++) { var j = JSON.parse('{\"u' + r + '_' + i + '\":1,\"b\":[1,2,3]}');"

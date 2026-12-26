@@ -481,8 +481,6 @@ struct VM::Tracer
 
         // The VM itself: whatever it keeps in a field of its own. Not the views made lately, which it does not keep alive.
         std::fill(std::begin(vm.rootHits_), std::end(vm.rootHits_), RootHit{});
-        if (vm.replaceHits)
-            std::fill_n(vm.replaceHits.get(), kReplaceHits, ReplaceHit{});
         for (TrapSet& s : vm.trapSets)
             vm.clearTrapSet(s);
         vm.forgetAccessors();
@@ -652,6 +650,12 @@ struct VM::Tracer
             }
             vm.savedArgs_[k] = vm.savedArgs_.back();
             vm.savedArgs_.pop_back();
+        }
+        for (std::size_t k = 0; vm.replaceHits && k < kReplaceHits; ++k) {
+            ReplaceHit& hit = vm.replaceHits[k];
+            for (const std::uint64_t cell : {hit.text, hit.re, hit.with, hit.result})
+                if (hit.text && dead(nullptr, JSValue::raw(cell)))
+                    hit = {};
         }
         const auto forget = [](CodeBlock* c) {
             if (c->only && !TraceHeap::marked(c->only))

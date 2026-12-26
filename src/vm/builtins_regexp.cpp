@@ -1834,7 +1834,7 @@ std::uint64_t replaceMade(VM& vm, JSValue re, JSValue input, JSValue with, bool 
         vm.replaceHits = std::make_unique<VM::ReplaceHit[]>(VM::kReplaceHits);
     VM::ReplaceHit* hit = nullptr;
     if (vm.replaceHits) {
-        hit = &vm.replaceHits[((input.bits ^ re.bits << 13 ^ with.bits << 27) * base::kGoldenRatio64) >> 55];
+        hit = &vm.replaceHits[((input.bits ^ re.bits << 13 ^ with.bits << 27) * base::kGoldenRatio64) >> 53];
         if (hit->text == input.bits && hit->re == re.bits && hit->with == with.bits) {
             if (flags & regex::kGlobal)
                 *o->slotAt(0) = JSValue::int32(0);

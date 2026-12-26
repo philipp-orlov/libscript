@@ -1898,6 +1898,16 @@ CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::
             const std::uint32_t n = argc ? std::uint32_t(R[base + 2].asInt32()) : 0;
             return {handOver(vm, toJSValue(vm.newFreshArray(code, index, n)).bits), 1};
         }
+        if (isSuper && toJSValue(f).bits == vm.arrayConstructor.bits && isObject(R[base + 1]) &&
+            (argc == 0 || (argc == 1 && R[base + 2].isInt32() && std::uint32_t(R[base + 2].asInt32()) <= JSArray::kMaxDenseGap))) {
+            // `super(n)` of a class of arrays: the array at once, with the prototype `this` was made with.
+            vm.stackTop = R + code->nregs;
+            JSObject* proto = asObject(R[base + 1])->proto(vm);
+            JSArray* a = vm.newFreshArray(nullptr, 0, argc ? std::uint32_t(R[base + 2].asInt32()) : 0);
+            if (proto && proto != vm.protos.array)
+                a->h.shape = vm.rootShapeFor(proto, 0)->id;
+            return {handOver(vm, toJSValue(a).bits), 1};
+        }
         Rare* r = f->rare();
         if (isNew && (f->flags & JSFunction::kTypedCtor) && argc == 1 && R[base + 2].isInt32() &&
             std::uint32_t(R[base + 2].asInt32()) <= (1u << 24)) {

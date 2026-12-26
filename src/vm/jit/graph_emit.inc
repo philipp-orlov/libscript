@@ -1428,6 +1428,28 @@ struct GraphEmit
             a.raw(0x1E22C000u | unsigned(d) << 5 | unsigned(d));
             break;
         }
+        case NOp::MathFn: {
+            // Of a function of `Math` that takes a number (`mathUnaryNative`): the C function behind it.
+            const int f = gpr(n.in[0], kT0);
+            Label& bad = out(v);
+            tstX(f, kNotCell);
+            cond(NE, bad);
+            ld(At::LdrB, kT3, f, kHdrCls);
+            cmpWI(kT3, int(ObjClass::Function));
+            cond(NE, bad);
+            ld(At::LdrB, kT3, f, kHdrFlags);
+            a.rawImm(kT2, cellflags::kHasRare);
+            rrr(0x6A000000u, kZ, kT3, kT2);
+            cond(EQ, bad);
+            ld(At::LdrX, kT1, f, kObjSlots);
+            ld(At::LdrX, kT1, kT1, -16);
+            ld(At::LdrX, kT2, kT1, kRareNative);
+            a.rawImm(kT3, reinterpret_cast<std::uint64_t>(mathUnaryNative()));
+            cmpX(kT2, kT3);
+            cond(NE, bad);
+            ld(At::LdrX, outG(v), kT1, kRareData);
+            break;
+        }
         case NOp::CallF1: case NOp::CallF2: {
             const graph::List<int> r = kept(A.across[place_] & ~(1ull << (A.out(v) >= 0 ? A.out(v) : 63)));
             const std::int32_t room = save(r);
@@ -1439,8 +1461,15 @@ struct GraphEmit
                 if (l != 32 + k)
                     m.push_back({l, 32 + k, n.in[k]});
             }
+            if (n.flag & kFImm) {
+                Loc l = A.in(n.in[1], place_);
+                if (l < 0 && l > kFrameLoc && l != kNowhere)
+                    l -= room / 8;
+                m.push_back({l, kT3, n.in[1]});
+            }
             moves(m);
-            a.rawImm(kT3, n.imm);
+            if (!(n.flag & kFImm))
+                a.rawImm(kT3, n.imm);
             a.raw(0xAA1E03FBu);  // mov x27, x30
             a.raw(0xD63F0000u | unsigned(kT3) << 5);
             a.raw(0xAA1B03FEu);
@@ -1736,11 +1765,14 @@ struct GraphEmit
                 cond(VS, nan);
                 elem(At::StrD, x, n);
                 a.bind(back);
-                later.push_back([this, v, &nan, &back] {
+                later.push_back([this, v, place = place_, &nan, &back] {
+                    const std::uint32_t was = place_;
+                    place_ = place;
                     a.bind(nan);
                     a.rawImm(kT3, kCanonicalNaN);
                     fmovDX(kVT, kT3);
                     elem(At::StrD, kVT, nd(v));
+                    place_ = was;
                     a.rawBranch(back);
                 });
                 return;

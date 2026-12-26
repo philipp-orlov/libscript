@@ -18,7 +18,7 @@ ProxyState* proxyOfRare(JSObject* o) noexcept
 {
     Rare* r = o->rare();
     if (r && r->ext)
-        return &typeid(*r->ext) == &typeid(ProxyState) ? static_cast<ProxyState*>(r->ext) : nullptr;
+        return &typeid(*r->ext) == &typeid(FunctionProxy) ? &static_cast<FunctionProxy*>(r->ext)->state : nullptr;
     return nullptr;
 }
 
@@ -64,6 +64,19 @@ NATIVE(proxyCall)
     return vm.call(trap, ps->handler, callArgs, 3);
 }
 
+/// The shared header and `Rare` of proxies, made once (freed in `VM::~VM`).
+void makeProxyShared(VM& vm)
+{
+    void* block = ::operator new(sizeof(SlotsHeader) + sizeof(Rare));
+    auto* header = static_cast<SlotsHeader*>(block);
+    auto* r = ::new (static_cast<char*>(block) + sizeof(SlotsHeader)) Rare();
+    header->rare = r;
+    header->capacity = 0;
+    header->pad = 1;
+    r->dict = new Dictionary();
+    vm.proxyShared = block;
+}
+
 }  // namespace
 }  // namespace bi
 JSValue makeProxy(VM& vm, JSValue target, JSValue handler)
@@ -71,34 +84,34 @@ JSValue makeProxy(VM& vm, JSValue target, JSValue handler)
     using namespace bi;
     if (!isObject(target) || !isObject(handler))
         return typeError(vm, "Cannot create proxy with a non-object as target or handler");
-    auto* state = new ProxyState();
-    retain(target);
-    retain(handler);
-    state->target = target;
-    state->handler = handler;
-    state->traps = vm.trapSetFor(asObject(handler)->h.shape, false);
+    const ProxyState state{target, handler, vm.trapSetFor(asObject(handler)->h.shape, false)};
     JSObject* proto = asObject(target)->proto(vm);
-    JSObject* o;
-    if (isFunction(target)) {
-        auto* f = vm.newNativeFunction(vm.protos.function, proxyCall, nullptr, nullptr, 0);
-        f->rareOf(vm).nativeData = f;
-        if (static_cast<JSFunction*>(asObject(target))->flags & JSFunction::kNative
-                ? (static_cast<JSFunction*>(asObject(target))->flags & JSFunction::kConstructor) != 0
-                : static_cast<JSFunction*>(asObject(target))->code->constructor)
-            f->flags |= JSFunction::kConstructor;
-        f->flags &= ~JSFunction::kLazyProps;
-        o = f;
-    } else {
-        o = vm.newObject(proto);
-        o->h.cls = std::uint8_t(ObjClass::Proxy);
-    }
-    Handle keep = Handle::adopt(toJSValue(o));
-    delete o->rareOf(vm).ext;
-    o->rareOf(vm).ext = state;
     // In dictionary mode no inline cache can match its shape, so every read and write of a proxy reaches its traps.
-    o->toDictionary(vm);
+    if (!isFunction(target)) {
+        if (!vm.proxyShared) [[unlikely]]
+            makeProxyShared(vm);
+        const std::uint32_t shape = vm.sharedDictShape(proto, 0)->id;
+        auto* p = static_cast<JSProxy*>(vm.allocCell(sizeof(JSProxy), Kind::Object, ObjClass::Proxy));
+        p->h.shape = shape;
+        p->h.flags |= cellflags::kHasRare;
+        p->slots = reinterpret_cast<JSValue*>(static_cast<SlotsHeader*>(vm.proxyShared) + 1);
+        p->state = state;
+        return toJSValue(p);
+    }
+    auto* f = vm.newNativeFunction(vm.protos.function, proxyCall, nullptr, nullptr, 0);
+    f->rareOf(vm).nativeData = f;
+    if (static_cast<JSFunction*>(asObject(target))->flags & JSFunction::kNative
+            ? (static_cast<JSFunction*>(asObject(target))->flags & JSFunction::kConstructor) != 0
+            : static_cast<JSFunction*>(asObject(target))->code->constructor)
+        f->flags |= JSFunction::kConstructor;
+    f->flags &= ~JSFunction::kLazyProps;
+    Handle keep = Handle::adopt(toJSValue(f));
+    auto* ext = new FunctionProxy();
+    ext->state = state;
+    f->rareOf(vm).ext = ext;
+    f->toDictionary(vm);
     if (proto)
-        o->setProto(vm, proto);
+        f->setProto(vm, proto);
     return keep.take();
 }
 namespace bi {

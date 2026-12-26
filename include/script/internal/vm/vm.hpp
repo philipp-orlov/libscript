@@ -1529,6 +1529,8 @@ struct VM : EngineRuntime, RealmState
     /// The slot header and `Rare` (one block each) that all resolve functions of promises share, and all reject functions
     /// (`SlotsHeader::pad` 1): such a function is one cell, its promise and its flag in its two variables. Freed with the VM.
     void* resolverShared[2] = {nullptr, nullptr};
+    /// The same of proxies (`JSProxy`), with an empty dictionary.
+    void* proxyShared = nullptr;
     /// The native function being called, set where each native is entered: the resolvers find their cell by it.
     JSFunction* nativeCallee = nullptr;
     /// Prototypes found to have no enumerable name, and the shape they had then (compared, not followed).

@@ -2615,9 +2615,9 @@ constexpr std::int32_t kTypedKind = std::int32_t(offsetof(JSTypedArray, kind));
 constexpr std::int32_t kTypedBuffer = std::int32_t(offsetof(JSTypedArray, buffer));
 constexpr std::int32_t kTypedByteOffset = std::int32_t(offsetof(JSTypedArray, byteOffset));
 constexpr std::int32_t kRareNative = std::int32_t(offsetof(Rare, native));
-constexpr std::int32_t kProxyTarget = std::int32_t(offsetof(ProxyState, target));
-constexpr std::int32_t kProxyHandler = std::int32_t(offsetof(ProxyState, handler));
-constexpr std::int32_t kProxyTraps = std::int32_t(offsetof(ProxyState, traps));
+constexpr std::int32_t kProxyTarget = std::int32_t(sizeof(JSObject) + offsetof(ProxyState, target));  // (of a `JSProxy`)
+constexpr std::int32_t kProxyHandler = std::int32_t(sizeof(JSObject) + offsetof(ProxyState, handler));
+constexpr std::int32_t kProxyTraps = std::int32_t(sizeof(JSObject) + offsetof(ProxyState, traps));
 constexpr std::int32_t kVmOpenTargets = std::int32_t(offsetof(VM, openTargets));
 constexpr std::int32_t kVmRealmBits = std::int32_t(offsetof(VM, realmBits));
 constexpr std::int32_t kTrapKnown = std::int32_t(offsetof(TrapSet::Slot, known));
@@ -9201,9 +9201,7 @@ void* makeTrapStub(TrapSet::Which which, bool any)
     object(RAX, ObjClass::Proxy);
     // The trap, where the handler's `TrapSet` says it is (`quickTrap`).
     Label valid, own;
-    a.mov(RSI, mem(RAX, kObjSlots));
-    a.mov(RSI, mem(RSI, -16));
-    a.mov(RSI, mem(RSI, kRareExt));
+    a.mov(RSI, RAX);
     a.mov(RDI, mem(RSI, kProxyTraps));
     a.test(RDI, RDI);
     a.jcc(CE, no);
@@ -9311,10 +9309,7 @@ void* makeTrapStub(TrapSet::Which which, bool any)
     }
     if (which != TrapSet::kHas) {
         // A target known to limit no answer.
-        a.mov(RDI, mem(RSI, kObjSlots));
-        a.mov(RDI, mem(RDI, -16));
-        a.mov(RDI, mem(RDI, kRareExt));
-        a.mov(RDI, mem(RDI, kProxyTarget));
+        a.mov(RDI, mem(RSI, kProxyTarget));
         a.mov(RDI, mem(RDI, 0));
         a.mov32(RCX, RDI);
         a.aluI32(4, RCX, std::int32_t(std::size(static_cast<VM*>(nullptr)->openTargets) - 1));

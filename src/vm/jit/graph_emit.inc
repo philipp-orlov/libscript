@@ -3513,18 +3513,15 @@ struct GraphEmit
         ld(At::LdrB, kT3, o, kHdrCls);
         cmpWI(kT3, std::int32_t(ObjClass::Proxy));
         cond(NE, none);
-        ld(At::LdrX, kT3, o, kObjSlots);
-        ld(At::LdrX, kT3, kT3, -16);
-        ld(At::LdrX, kT3, kT3, kRareExt);
         if (n.aux) {
-            ld(At::LdrX, d, kT3, n.aux == 1 ? kProxyHandler : kProxyTarget);
+            ld(At::LdrX, d, o, n.aux == 1 ? kProxyHandler : kProxyTarget);
         } else {
             // (`d`: who has the trap. What is no function goes no further.)
             constexpr std::int32_t slot = std::int32_t(offsetof(TrapSet, slot) + TrapSet::kGet * sizeof(TrapSet::Slot));
             Label valid, own, slots, have;
-            ld(At::LdrX, kT2, kT3, kProxyTraps);
+            ld(At::LdrX, kT2, o, kProxyTraps);
             a.rawZero(false, true, kT2, ask);
-            ld(At::LdrX, d, kT3, kProxyHandler);
+            ld(At::LdrX, d, o, kProxyHandler);
             ld(At::LdrW, kT3, d, 0);
             ld(At::LdrW, kT0, kT2, std::int32_t(offsetof(TrapSet, shape)));  // (the proxy is not wanted any more)
             cmpW(kT3, kT0);
@@ -3587,10 +3584,7 @@ struct GraphEmit
         const Node& n = nd(v);
         const int o = gpr(n.in[0], kT0);
         Label &ask = labels.emplace_back(), &end = labels.emplace_back();
-        ld(At::LdrX, kT3, o, kObjSlots);
-        ld(At::LdrX, kT3, kT3, -16);
-        ld(At::LdrX, kT3, kT3, kRareExt);
-        ld(At::LdrX, kT3, kT3, kProxyTarget);
+        ld(At::LdrX, kT3, o, kProxyTarget);
         ld(At::LdrX, kT3, kT3, 0);
         // (A target known to limit none: `VM::openTargets`.)
         std::uint32_t f = 0;

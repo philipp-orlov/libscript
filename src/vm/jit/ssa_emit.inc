@@ -13474,9 +13474,6 @@ bool Baseline::ssaSmall(std::uint32_t i, const ssa::Bits& liveAfter)
             needObject(RDX, none);  // (what comes after hears of nothing: both ways go on there)
             a_.cmpI8(mem(RDX, kHdrCls), std::uint8_t(ObjClass::Proxy));
             a_.jcc(CNE, none);
-            a_.mov(RDX, mem(RDX, kObjSlots));
-            a_.mov(RDX, mem(RDX, -16));
-            a_.mov(RDX, mem(RDX, kRareExt));
             a_.mov(RAX, mem(RDX, in.c == 1 ? kProxyHandler : kProxyTarget));
             a_.bind(none);
             ssaDef(i, 0);
@@ -13491,9 +13488,6 @@ bool Baseline::ssaSmall(std::uint32_t i, const ssa::Bits& liveAfter)
             needObject(RDX, have);
             a_.cmpI8(mem(RDX, kHdrCls), std::uint8_t(ObjClass::Proxy));
             a_.jcc(CNE, have);
-            a_.mov(RDX, mem(RDX, kObjSlots));
-            a_.mov(RDX, mem(RDX, -16));
-            a_.mov(RDX, mem(RDX, kRareExt));
             a_.mov(RCX, mem(RDX, kProxyTraps));
             a_.test(RCX, RCX);
             a_.jcc(CE, ask);
@@ -13520,10 +13514,7 @@ bool Baseline::ssaSmall(std::uint32_t i, const ssa::Bits& liveAfter)
         if (!part) {
             // The usual target, as `unpinned` has it: a plain object or an array with nothing that limits the answer.
             Label ask;
-            a_.mov(RDX, mem(RSI, kObjSlots));
-            a_.mov(RDX, mem(RDX, -16));
-            a_.mov(RDX, mem(RDX, kRareExt));
-            a_.mov(RDX, mem(RDX, kProxyTarget));
+            a_.mov(RDX, mem(RSI, kProxyTarget));
             a_.movImm(RCX, reinterpret_cast<std::uint64_t>(vm_.global));
             a_.cmp(RDX, RCX);
             a_.jcc(CE, ask);

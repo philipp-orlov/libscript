@@ -1027,7 +1027,8 @@ another realm takes about 140 ns. A context with one realm pays nothing: `bench/
   limit on the size of a block kept so (`retainBlockMaxBytes`, 8 MiB) was tried and taken out: json-stringify-inspector
   makes and frees larger strings in every iteration, and ran 10% slower.
 - A proxy is an object in dictionary mode whose class is `Proxy` (or a function, for a callable target): no inline cache
-  can match it, so every read and write of one reaches its traps. The caches also refuse a prototype chain with a proxy in it.
+  can match it, so every read and write of one reaches its traps. A proxy that is no function is a cell of 48 bytes
+  with its target and handler in it (`JSProxy`); until it has a property of its own it shares an empty `Rare` with the others. The caches also refuse a prototype chain with a proxy in it.
 - Cells are below 2^47. The first heap of the process asks libcore (`sys::vmSetAddressCeiling`) to map below that limit
   (LC-1), from a window the kernel's own placement leaves alone, so it holds on aarch64 Linux too. If the window is full
   the kernel chooses and a cell above the limit aborts with a message.

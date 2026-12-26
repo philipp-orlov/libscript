@@ -456,35 +456,36 @@ struct PrimitiveBox : NativeState
 };
 
 /// What a proxy's object keeps: where its operations go when its handler has no trap, and the handler (null once revoked).
-struct ProxyState : NativeState
+struct ProxyState
 {
     JSValue target = JSValue::undefined();
     JSValue handler = JSValue::undefined();
     /// Where the handler has its traps, good while the handler has the shape it names. Null: not known. (Owned by the VM.)
     const TrapSet* traps = nullptr;
-    ~ProxyState() override
-    {
-        release(target);
-        release(handler);
-    }
-    void clear(VM&) noexcept override
-    {
-        release(target);
-        release(handler);
-        target = handler = JSValue::undefined();
-        traps = nullptr;
-    }
+};
+/// A proxy that is no function. It has no slots in place, and until it gets a property of its own (a private name) its
+/// `Rare`, with an empty dictionary, is the one all of them share (`VM::proxyShared`).
+struct JSProxy : JSObject
+{
+    ProxyState state;
+};
+static_assert(sizeof(JSProxy) == 48, "a proxy is as small as a size class");
+/// What a proxy that is a function has as `Rare::ext`.
+struct FunctionProxy : NativeState
+{
+    ProxyState state;
+    void clear(VM&) noexcept override { state = ProxyState(); }
     void values(Vec<JSValue>& out) const override
     {
-        out.push_back(target);
-        out.push_back(handler);
+        out.push_back(state.target);
+        out.push_back(state.handler);
     }
 };
 /// (Asked of every object a property is looked for in.)
 inline ProxyState* proxyOf(JSObject* o) noexcept
 {
     if (o->cls() == ObjClass::Proxy)
-        return static_cast<ProxyState*>(o->rare()->ext);
+        return &static_cast<JSProxy*>(o)->state;
     if (o->cls() == ObjClass::Function && (o->h.flags & cellflags::kHasRare))
         return proxyOfRare(o);
     return nullptr;

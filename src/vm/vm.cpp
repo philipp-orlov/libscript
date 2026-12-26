@@ -450,9 +450,11 @@ VM::~VM()
         freePayload(frameBase, sizeof(Frame) * frameCapacity);
     std::free(megaRead);
     std::free(megaStores);
-    for (void* block : resolverShared)
+    for (void* block : {resolverShared[0], resolverShared[1], proxyShared})
         if (block) {
-            reinterpret_cast<Rare*>(static_cast<char*>(block) + sizeof(SlotsHeader))->~Rare();
+            auto* r = reinterpret_cast<Rare*>(static_cast<char*>(block) + sizeof(SlotsHeader));
+            delete r->dict;
+            r->~Rare();
             ::operator delete(block);
         }
 }

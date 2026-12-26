@@ -2419,21 +2419,21 @@ NATIVE(arrayPush)
 
 NATIVE(arrayPop)
 {
-    if (!hasElems(self) || (asObject(self)->h.flags & cellflags::kFrozen) || protoElements(vm, self))
+    if (!hasElems(self) || (asObject(self)->h.flags & (cellflags::kFrozen | cellflags::kNotExtensible)) || protoElements(vm, self))
         return arrayPopGeneric(vm, self);
     return mutateGeneric(vm, self, args, argc, data, arrayPopImpl);
 }
 
 NATIVE(arrayShift)
 {
-    if (!hasElems(self) || (asObject(self)->h.flags & cellflags::kFrozen) || protoElements(vm, self))
+    if (!hasElems(self) || (asObject(self)->h.flags & (cellflags::kFrozen | cellflags::kNotExtensible)) || protoElements(vm, self))
         return arrayShiftGeneric(vm, self);
     return mutateGeneric(vm, self, args, argc, data, arrayShiftImpl);
 }
 
 NATIVE(arrayUnshift)
 {
-    if (!hasElems(self) || (asObject(self)->h.flags & cellflags::kFrozen) || protoElements(vm, self))
+    if (!hasElems(self) || (asObject(self)->h.flags & (cellflags::kFrozen | cellflags::kNotExtensible)) || protoElements(vm, self))
         return arrayUnshiftGeneric(vm, self, args, argc);
     return mutateGeneric(vm, self, args, argc, data, arrayUnshiftImpl);
 }
@@ -2441,21 +2441,21 @@ NATIVE(arrayUnshift)
 NATIVE(arraySplice)
 {
     // (What is not a plain array, or makes its result by another species: the language's own steps.)
-    if (!hasElems(self) || (asObject(self)->h.flags & cellflags::kFrozen) || !arraySpeciesPlain(vm, self) || protoElements(vm, self))
+    if (!hasElems(self) || (asObject(self)->h.flags & (cellflags::kFrozen | cellflags::kNotExtensible)) || !arraySpeciesPlain(vm, self) || protoElements(vm, self))
         return arraySpliceGeneric(vm, self, args, argc);
     return mutateGeneric(vm, self, args, argc, data, arraySpliceImpl);
 }
 
 NATIVE(arrayReverse)
 {
-    if (!hasElems(self) || (asObject(self)->h.flags & cellflags::kFrozen) || protoElements(vm, self))
+    if (!hasElems(self) || (asObject(self)->h.flags & (cellflags::kFrozen | cellflags::kNotExtensible)) || protoElements(vm, self))
         return arrayReverseGeneric(vm, self);
     return mutateGeneric(vm, self, args, argc, data, arrayReverseImpl);
 }
 
 NATIVE(arrayFill)
 {
-    if (!hasElems(self) || (asObject(self)->h.flags & cellflags::kFrozen))
+    if (!hasElems(self) || (asObject(self)->h.flags & (cellflags::kFrozen | cellflags::kNotExtensible)) || protoElements(vm, self))
         return arrayFillGeneric(vm, self, args, argc);
     return mutateGeneric(vm, self, args, argc, data, arrayFillImpl);
 }
@@ -2503,14 +2503,14 @@ NATIVE(arrayCopyWithinImpl)
 /// A fresh array of the elements of `self`, a hole read as undefined: what toReversed, toSorted, toSpliced and with start from.
 NATIVE(arrayCopyWithin)
 {
-    if (!hasElems(self) || (asObject(self)->h.flags & cellflags::kFrozen) || protoElements(vm, self))
+    if (!hasElems(self) || (asObject(self)->h.flags & (cellflags::kFrozen | cellflags::kNotExtensible)) || protoElements(vm, self))
         return arrayCopyWithinGeneric(vm, self, args, argc);
     return mutateGeneric(vm, self, args, argc, data, arrayCopyWithinImpl);
 }
 
 NATIVE(arraySort)
 {
-    if (!hasElems(self) || (asObject(self)->h.flags & cellflags::kFrozen) || protoElements(vm, self))
+    if (!hasElems(self) || (asObject(self)->h.flags & (cellflags::kFrozen | cellflags::kNotExtensible)) || protoElements(vm, self))
         return arraySortGeneric(vm, self, args, argc);
     return mutateGeneric(vm, self, args, argc, data, arraySortImpl);
 }

@@ -78,6 +78,13 @@ bool execProgram(VM& vm, const regex::Program& program, StringView s, std::size_
     return jit::regexExec(program, s, start, matcher);
 }
 
+/// The same for the loops over the matches of a text: straight into the native matcher while there is one that is set up.
+[[gnu::always_inline]] inline bool execNext(VM& vm, const regex::Program& program, StringView s, std::size_t start, regex::Matcher& matcher)
+{
+    const int found = jit::regexRun(program, s, std::uint32_t(start), matcher);
+    return found >= 0 ? found != 0 : execProgram(vm, program, s, start, matcher);
+}
+
 /// What matches run in: its registers are read before anything else can match. Shared, since a literal in a loop makes a
 /// RegExp every time round.
 regex::Matcher& scratch();
@@ -138,31 +145,37 @@ void RegExpText::compile()
 
 std::shared_ptr<const regex::Program> programForShared(StringView source, unsigned flags, std::string& error)
 {
-    // Direct-mapped, 512 entries: a new pattern takes the place of the one in its slot, so what the cache holds stays
-    // where it is however many patterns a program makes (a map emptied whole when full went up and down by 512 programs).
+    // Four places for each of 128 hashes, the last taken first: a new pattern takes the place of the one of its hash that
+    // was asked for the longest ago, so what the cache holds stays where it is however many patterns a program makes (a map
+    // emptied whole when full went up and down by 512 programs).
     struct Entry
     {
         String source;
         unsigned flags = 0;
         std::shared_ptr<const regex::Program> program;
     };
-    static constexpr std::size_t kEntries = 512;
+    static constexpr std::size_t kEntries = 512, kWays = 4, kLongest = 8192;
     static std::mutex lock;
     static Entry* const cache = new Entry[kEntries];  // (never destroyed: the pool its texts are in may be gone first)
-    Entry& e = cache[(std::hash<StringView>()(source) ^ flags * 0x9E3779B1u) & (kEntries - 1)];
+    Entry* const set = &cache[((std::hash<StringView>()(source) ^ flags * 0x9E3779B1u) & (kEntries / kWays - 1)) * kWays];
     {
         std::lock_guard<std::mutex> guard(lock);
-        if (e.program && e.flags == flags && StringView(e.source) == source)
-            return e.program;
+        for (Entry* e = set; e < set + kWays; ++e)
+            if (e->program && e->flags == flags && StringView(e->source) == source) {
+                std::rotate(set, e, e + 1);
+                return set->program;
+            }
     }
     auto program = regex::compile(source, flags, error);
-    if (!program || source.size() > 1024)
+    if (!program || source.size() > kLongest)
         return program;
     std::shared_ptr<const regex::Program> old;  // let go of outside the lock
     std::lock_guard<std::mutex> guard(lock);
-    e.source.assign(source);
-    e.flags = flags;
-    old = std::exchange(e.program, program);
+    Entry* const last = set + kWays - 1;
+    last->source.assign(source);
+    last->flags = flags;
+    old = std::exchange(last->program, program);
+    std::rotate(set, last, last + 1);
     return program;
 }
 
@@ -189,25 +202,32 @@ RegExpData* thisRegExp(VM& vm, JSValue self, const char* method)
 
 bool initializeWith(VM& vm, JSObject* o, RegExpText* text);
 
-/// Set up `o` as a RegExp for `pattern` and `flags`; false with an exception pending.
-bool initialize(VM& vm, JSObject* o, StringView pattern, StringView flagText)
+/// The state of a RegExp for `pattern` and `flags`, with one count; null with an exception pending.
+RegExpText* textFor(VM& vm, StringView pattern, StringView flagText)
 {
     unsigned bits = 0;
     if (!regex::parseFlags(flagText, bits)) {
         vm.throwError(ErrorCode::SyntaxError, "Invalid regular expression flags");
-        return false;
+        return nullptr;
     }
     std::string error;
     auto program = programFor(pattern, bits, error);
     if (!program) {
         vm.throwError(ErrorCode::SyntaxError, "Invalid regular expression: /" + toUtf8(pattern) + "/: " + error);
-        return false;
+        return nullptr;
     }
     auto* text = new RegExpText();
     text->program = std::move(program);
     text->source = String(pattern);
     text->flags = bits;
-    return initializeWith(vm, o, text);
+    return text;
+}
+
+/// Set up `o` as a RegExp for `pattern` and `flags`; false with an exception pending.
+bool initialize(VM& vm, JSObject* o, StringView pattern, StringView flagText)
+{
+    RegExpText* const text = textFor(vm, pattern, flagText);
+    return text && initializeWith(vm, o, text);
 }
 
 /// A RegExp object, its state (of `text`, whose count it takes) in its own cell, with the shape `shape` (the root, when
@@ -228,6 +248,20 @@ JSObject* newRegExpCell(VM& vm, RegExpText* text, const Shape* shape)
     ::new (static_cast<void*>(o->embeddedState())) RegExpData(text);
     static_cast<RegExpData*>(o->embeddedState())->realm = std::uint8_t(vm.realmBits >> JSFunction::kRealmShift);
     return o;
+}
+
+/// A RegExp of `text` (whose count it takes) as a literal makes it, `lastIndex` 0. Owned.
+JSValue newRegExpOf(VM& vm, RegExpText* text)
+{
+    JSObject* o = newRegExpCell(vm, text, vm.regexpLiteralShape);
+    if (vm.regexpLiteralShape) {
+        *o->slotAt(0) = JSValue::int32(0);
+        return toJSValue(o);
+    }
+    Handle keep = Handle::adopt(toJSValue(o));
+    o->putOwn(vm, vm.atoms.lastIndex, JSValue::int32(0), attr::kWritable);
+    vm.regexpLiteralShape = vm.shapeById(o->h.shape);
+    return keep.take();
 }
 
 /// Set up `o` as a RegExp of `text`, whose count it takes.
@@ -877,6 +911,13 @@ void unshareLiterals(VM& vm)
         }
 }
 
+/// `rx` is about to be seen by the program.
+inline void beforeSeen(VM& vm, JSValue rx)
+{
+    if (const RegExpData* d = dataOf(rx); d && d->shared)
+        unshareLiterals(vm);
+}
+
 bool pristineLong(VM& vm, JSValue rx)
 {
     if (!isObject(rx))
@@ -1013,11 +1054,11 @@ NATIVE(regexpCtor)
         sourceValue = Handle::retained(pattern);
         flagValue = Handle::retained(flags);
     }
-    JSObject* o;
+    JSObject* o = nullptr;
     Handle keep;
-    if (called) {
-        o = vm.newObject(vm.protos.regexp);
-        keep = Handle::adopt(toJSValue(o));
+    const bool plain = called || sameValueOf(vm.newTarget, vm.regexpCtor);
+    if (plain) {
+        // (`RegExp.prototype` cannot be replaced: the object is one as a literal makes it.)
     } else if (!isObject(self)) {
         // Another new target (`VM::construct`, `kLateThis`): its `prototype` is read after the source of the pattern is.
         keep = Handle::adopt(lateThis(vm, static_cast<JSFunction*>(asObject(vm.regexpCtor))));
@@ -1043,9 +1084,11 @@ NATIVE(regexpCtor)
         flagText = String(asString(t)->text());
         release(t);
     }
+    if (plain)
+        return newRegExp(vm, StringView(source), StringView(flagText));
     if (!initialize(vm, o, StringView(source), StringView(flagText)))
         return JSValue::exception();
-    dataOf(keep.get())->legacy = called || sameValueOf(vm.newTarget, vm.regexpCtor);
+    dataOf(keep.get())->legacy = false;
     return keep.take();
 }
 
@@ -1215,8 +1258,7 @@ NATIVE(regexpTest)
         const int hit = builtinTest(vm, self, text.get());
         return hit < 0 ? JSValue::exception() : JSValue::boolean(hit != 0);
     }
-    if (RegExpData* d = dataOf(self); d && d->shared)
-        unshareLiterals(vm);
+    beforeSeen(vm, self);
     JSValue r = regExpExec(vm, self, text.get());
     if (r.isException())
         return r;
@@ -1418,6 +1460,13 @@ bool substitute(VM& vm, String& out, StringView matched, StringView s, std::size
     return true;
 }
 
+/// A string of units that are in no string yet: a short one is not looked up among the interned.
+inline JSValue textOfUnits(VM& vm, StringView units)
+{
+    return units.size() > 1 && units.size() <= ContextImpl::kInternedLength && !vm.tearingDown ? shortPart(vm, units.data(), units.size())
+                                                                                               : makeString(vm, units);
+}
+
 /// Symbol.replace for a plain RegExp: the matches first, then what replaces them.
 JSValue fastReplace(VM& vm, JSValue self, RegExpData* d, JSValue textValue, JSValue replacement, bool functional, JSValue templValue)
 {
@@ -1450,7 +1499,7 @@ JSValue fastReplace(VM& vm, JSValue self, RegExpData* d, JSValue textValue, JSVa
         Bounds lastMatch;
         regex::Matcher& matcher = scratch();
         const std::size_t groups = d->program().groups;
-        while (at <= s.size() && execProgram(vm, d->program(), s, at, matcher)) {
+        while (at <= s.size() && execNext(vm, d->program(), s, at, matcher)) {
             const std::size_t ms = std::size_t(matcher.registers[0]), me = std::size_t(matcher.registers[1]);
             lastMatch.assign(matcher.registers.data(), 2 * groups);
             if (count < kFew) {
@@ -1472,10 +1521,9 @@ JSValue fastReplace(VM& vm, JSValue self, RegExpData* d, JSValue textValue, JSVa
         noteLegacyBounds(vm, d, textValue, lastMatch.data(), groups);
         if (total > 0xFFFFFFF0u)
             return vm.throwError(ErrorCode::RangeError, "Invalid string length");
-        // (The empty string and one of one unit are the VM's own: `makeString`.)
-        Char one[1];
-        StringCell* cell = total > 1 ? vm.ctx.newStringUnset(total) : nullptr;
-        Char* out = cell ? cell->mutableChars() : one;
+        Char small[ContextImpl::kInternedLength];
+        StringCell* cell = total > std::size(small) ? vm.ctx.newStringUnset(total) : nullptr;
+        Char* out = cell ? cell->mutableChars() : small;
         const Span* spans = count <= kFew ? few : more.data();
         std::size_t copied = 0;
         for (std::size_t i = 0; i < count; ++i) {
@@ -1489,7 +1537,7 @@ JSValue fastReplace(VM& vm, JSValue self, RegExpData* d, JSValue textValue, JSVa
             copied = spans[i].to;
         }
         std::memcpy(out, s.data() + copied, (s.size() - copied) * sizeof(Char));
-        return cell ? fromValue(vm, detail::Access::adopt(Type::String, cell)) : makeString(vm, StringView(one, total));
+        return cell ? fromValue(vm, detail::Access::adopt(Type::String, cell)) : textOfUnits(vm, StringView(small, total));
     }
     // The bounds of every match, one match after another: a few of them without an allocation.
     const std::size_t groups = d->program().groups, width = 2 * groups;
@@ -1499,7 +1547,7 @@ JSValue fastReplace(VM& vm, JSValue self, RegExpData* d, JSValue textValue, JSVa
     std::size_t count = 0;
     regex::Matcher& matcher = scratch();
     for (;;) {
-        if (at > s.size() || !execProgram(vm, d->program(), s, at, matcher)) {
+        if (at > s.size() || !execNext(vm, d->program(), s, at, matcher)) {
             if ((sticky || global) && !writeLastIndex(vm, o, 0))
                 return JSValue::exception();
             break;
@@ -1581,7 +1629,22 @@ JSValue fastReplace(VM& vm, JSValue self, RegExpData* d, JSValue textValue, JSVa
     }
     if (copied < s.size())
         out += s.substr(copied);
-    return makeString(vm, StringView(out));
+    return textOfUnits(vm, StringView(out));
+}
+
+/// `s.replace(re, text)` of strings and a RegExp as a literal makes it.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmStringReplace(VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
+{
+    if (argc != 2 || !isString(thisAndArgs[0]) || !isString(thisAndArgs[2]) || !asMade(*vm, thisAndArgs[1]))
+        return 0;
+    try {
+        const JSValue r = fastReplace(*vm, thisAndArgs[1], dataOf(thisAndArgs[1]), thisAndArgs[0], thisAndArgs[2], false, thisAndArgs[2]);
+        if (!r.isException())
+            return directResult(*vm, r);
+        vm->clearException();  // (too long a text: the native throws it)
+    } catch (...) {
+    }
+    return 0;
 }
 
 JSValue genericReplace(VM& vm, JSValue rx, JSValue S, JSValue replaceValue, bool functional, JSValue templValue)
@@ -1707,6 +1770,7 @@ NATIVE(regexpReplace)
     }
     if (pristine(vm, self))
         return fastReplace(vm, self, dataOf(self), text.get(), replacement, functional, templ.get());
+    beforeSeen(vm, self);
     return genericReplace(vm, self, text.get(), replacement, functional, templ.get());
 }
 
@@ -1765,7 +1829,7 @@ JSValue globalMatch(VM& vm, JSValue re, JSValue text)
         return at >= 0 ? keep.take() : JSValue::null();
     }
     regex::Matcher& matcher = scratch();
-    while (last <= s.size() && execProgram(vm, d->program(), s, last, matcher)) {
+    while (last <= s.size() && execNext(vm, d->program(), s, last, matcher)) {
         const std::int32_t from = matcher.registers[0], to = matcher.registers[1];
         out->append(vm, partOf(vm, text, s, std::size_t(from), std::size_t(to - from)));
         lastMatch.assign(matcher.registers.data(), 2 * groups);
@@ -1841,6 +1905,7 @@ NATIVE(regexpSearch)
         return JSValue::exception();
     if (pristine(vm, self))
         return plainSearch(vm, dataOf(self), text.get());
+    beforeSeen(vm, self);
     Handle previous = Handle::adopt(getProperty(vm, self, vm.atoms.lastIndex));
     if (previous.get().isException())
         return previous.get();
@@ -1880,13 +1945,13 @@ JSValue fastSplit(VM& vm, RegExpData* d, JSValue text, double limit)
     const std::size_t groups = program->groups;
     const bool unicode = (d->flags() & (regex::kUnicode | regex::kUnicodeSets)) != 0;
     if (s.empty()) {
-        if (!execProgram(vm, *program, s, 0, matcher) || matcher.registers[1] != 0)
+        if (!execNext(vm, *program, s, 0, matcher) || matcher.registers[1] != 0)
             out->append(vm, makeString(vm, s));
         return keep.take();
     }
     std::size_t p = 0, q = 0;
     while (q < s.size()) {
-        if (!execProgram(vm, *program, s, q, matcher))
+        if (!execNext(vm, *program, s, q, matcher))
             break;
         // (Nothing matches while the pieces are made: the registers stay as they are.)
         const std::int32_t* const bounds = matcher.registers.data();
@@ -1938,6 +2003,7 @@ NATIVE(regexpSplit)
         }
         return fastSplit(vm, dataOf(self), text.get(), limit);
     }
+    beforeSeen(vm, self);
     Handle ctor = Handle::adopt(speciesConstructor(vm, self, vm.regexpCtor));
     if (ctor.get().isException())
         return ctor.get();
@@ -2100,6 +2166,7 @@ NATIVE(regexpMatchAll)
         return newNativeIterator<MatchAllIter>(vm, kRegExpStringIterator, matcher.get(), text.get(), (d->flags() & regex::kGlobal) != 0,
                                                (d->flags() & (regex::kUnicode | regex::kUnicodeSets)) != 0);
     }
+    beforeSeen(vm, self);
     Handle ctor = Handle::adopt(speciesConstructor(vm, self, vm.regexpCtor));
     if (ctor.get().isException())
         return ctor.get();
@@ -2233,11 +2300,8 @@ bool isRegExpValue(VM& vm, JSValue v, bool* ok)
 
 JSValue newRegExp(VM& vm, StringView pattern, StringView flags)
 {
-    JSObject* o = vm.newObject(vm.protos.regexp);
-    Handle keep = Handle::adopt(toJSValue(o));
-    if (!initialize(vm, o, pattern, flags))
-        return JSValue::exception();
-    return keep.take();
+    RegExpText* const text = textFor(vm, pattern, flags);
+    return text ? newRegExpOf(vm, text) : JSValue::exception();
 }
 
 JSValue newRegExpLiteral(VM& vm, JSValue pattern, JSValue flags)
@@ -2265,15 +2329,7 @@ JSValue newRegExpLiteral(VM& vm, JSValue pattern, JSValue flags)
     }
     auto* text = static_cast<RegExpText*>(l.text.get());
     ++text->refs;
-    JSObject* o = newRegExpCell(vm, text, vm.regexpLiteralShape);
-    Handle keep = Handle::adopt(toJSValue(o));
-    if (vm.regexpLiteralShape) {
-        *o->slotAt(0) = JSValue::int32(0);
-        return keep.take();
-    }
-    o->putOwn(vm, vm.atoms.lastIndex, JSValue::int32(0), attr::kWritable);
-    vm.regexpLiteralShape = vm.shapeById(o->h.shape);
-    return keep.take();
+    return newRegExpOf(vm, text);
 }
 
 JSValue sharedRegExpLiteral(VM& vm, JSValue pattern, JSValue flags)
@@ -2302,14 +2358,11 @@ JSValue sharedRegExpLiteral(VM& vm, JSValue pattern, JSValue flags)
 
 JSValue argRegExpLiteral(VM& vm, JSValue callee, JSValue self, JSValue pattern, JSValue flags)
 {
-    if (vm.shareMatchLiterals && isString(self) && isFunction(callee)) {
-        auto* f = static_cast<JSFunction*>(asObject(callee));
-        const Rare* r = (f->flags & JSFunction::kNative) ? f->rare() : nullptr;
-        const StringView fl = asString(flags)->text();
-        if (r && r->native == stringMatchOrSearch && !r->nativeData && r->boundTarget.isUndefined() &&
-            fl.find(u'g') == StringView::npos && fl.find(u'y') == StringView::npos)
-            return sharedRegExpLiteral(vm, pattern, flags);
-    }
+    // (A global one is left with `lastIndex` 0, as it was; a sticky one is not.)
+    if (vm.shareMatchLiterals && isString(self) && asString(flags)->text().find(u'y') == StringView::npos)
+        for (const JSValue v : vm.regexpTakers)
+            if (v == callee)
+                return sharedRegExpLiteral(vm, pattern, flags);
     return newRegExpLiteral(vm, pattern, flags);
 }
 
@@ -2354,10 +2407,15 @@ void installRegExp(VM& vm)
     JSObject* sp = vm.protos.string;
     JSFunction* match = method(vm, sp, "match", stringMatchOrSearch, 1, reinterpret_cast<void*>(0));
     match->rare()->direct = scriptVmStringMatch;
-    vm.stringMatch = toJSValue(match);
-    retain(vm.stringMatch);
     method(vm, sp, "search", stringMatchOrSearch, 1, reinterpret_cast<void*>(1));
     method(vm, sp, "matchAll", stringMatchOrSearch, 1, reinterpret_cast<void*>(2));
+    std::size_t takers = 0;
+    for (const char* name : {"match", "search", "matchAll", "replace", "replaceAll", "split"}) {
+        const JSValue f = *sp->findOwn(vm, Name(vm, name).key);
+        vm.regexpTakers[takers++] = f;
+        retain(f);
+    }
+    static_cast<JSFunction*>(asObject(vm.regexpTakers[3]))->rare()->direct = scriptVmStringReplace;
 }
 
 /// The getters of `RegExp.$1` to `RegExp.$9` (data 1 to 9), `input` (0), `lastMatch` (10), `lastParen` (11), `leftContext` (12) and

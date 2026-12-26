@@ -1421,13 +1421,15 @@ private:
         } else {
             a_.jcc(CAE, constant(high));
         }
+        // (By the units each way can begin with, few for most: a pattern of hundreds of words has hundreds of these.)
+        std::uint32_t ways[256] = {};
+        for (std::size_t k = 0; k < n; ++k)
+            for (std::uint32_t w = 0; w < 8; ++w)
+                for (std::uint32_t units = c.firsts[k].open ? ~0u : c.firsts[k].low[w]; units; units &= units - 1)
+                    ways[32 * w + std::uint32_t(__builtin_ctz(units))] |= 1u << k;
         Bytes t(256 * width);
-        for (std::uint32_t u = 0; u < 256; ++u) {
-            std::uint32_t bits = 0;
-            for (std::size_t k = 0; k < n; ++k)
-                bits |= c.firsts[k].open || c.firsts[k].has(u) ? 1u << k : 0;
-            put(t, u, bits);
-        }
+        for (std::uint32_t u = 0; u < 256; ++u)
+            put(t, u, ways[u]);
         look(std::move(t), RAX);
         a_.bind(*have);
         if (c.starts) {

@@ -1,0 +1,508 @@
+// Copyright (c) 2026 Philipp Orlov
+// SPDX-License-Identifier: Apache-2.0
+
+// The usual cases of built-in methods of strings and arrays, called straight from compiled code (`DirectNative`): the
+// receiver and the arguments are as most programs give them, and no code of the program can run. An answer of 0 says
+// that nothing happened: the native itself is called then, and it is the native that knows every rule and throws.
+#include <algorithm>
+#include <cstring>
+#include <string>
+
+#include "builtins_util.hpp"
+#include "parts.hpp"
+
+#include "script/internal/vm/convert.hpp"
+#include "script/internal/vm/object.hpp"
+#include "script/internal/vm/vm.hpp"
+
+namespace script {
+namespace internal {
+namespace vm {
+
+namespace bi {
+namespace {
+
+#define DIRECT(name) \
+    extern "C" SCRIPT_JIT_ABI std::uint64_t name([[maybe_unused]] VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
+
+/// A value the caller holds (the receiver itself) as an answer.
+inline std::uint64_t sameValue(VM& vm, JSValue v) noexcept
+{
+    if (!vm.deferred)
+        retain(v);
+    return v.bits;
+}
+
+/// The text of `v`, a string; null data when it is none, or a rope there is no memory to join.
+inline StringView textOf(JSValue v) noexcept
+{
+    if (!isString(v)) [[unlikely]]
+        return StringView();
+    StringCell* const s = asString(v);
+    if (s->bits & StringCell::kOutOfLine) {
+        try {
+            return s->text();
+        } catch (...) {
+            return StringView();
+        }
+    }
+    return s->text();
+}
+
+inline std::int64_t fromEnd(std::int64_t v, std::int64_t n) noexcept
+{
+    if (v < 0)
+        v = v + n < 0 ? 0 : v + n;
+    return v > n ? n : v;
+}
+
+// ------------------------------------------------------------------- strings ---
+
+/// `slice` (0), `substring` (1) and `substr` (2) with int32 places.
+template <int How>
+[[gnu::always_inline]] inline std::uint64_t sliceString(VM& vm, const JSValue* a, std::uint32_t argc) noexcept
+{
+    if (!argc || !a[1].isInt32() || (argc > 1 && !a[2].isInt32() && !a[2].isUndefined()))
+        return 0;
+    const StringView s = textOf(a[0]);
+    if (!s.data())
+        return 0;
+    const std::int64_t n = std::int64_t(s.size());
+    std::int64_t from = a[1].asInt32(), to = argc > 1 && a[2].isInt32() ? a[2].asInt32() : n;
+    if (How == 1) {
+        from = from < 0 ? 0 : from > n ? n : from;
+        to = to < 0 ? 0 : to > n ? n : to;
+        if (to < from)
+            std::swap(from, to);
+    } else {
+        from = fromEnd(from, n);
+        to = How == 0 ? fromEnd(to, n) : to < 0 ? from : to < n - from ? from + to : n;
+        if (to < from)
+            to = from;
+    }
+    try {
+        return directResult(vm, partOf(vm, a[0], s, std::size_t(from), std::size_t(to - from)));
+    } catch (...) {
+        return 0;
+    }
+}
+
+DIRECT(scriptVmStringSlice) { return sliceString<0>(*vm, thisAndArgs, argc); }
+DIRECT(scriptVmStringSubstring) { return sliceString<1>(*vm, thisAndArgs, argc); }
+DIRECT(scriptVmStringSubstr) { return sliceString<2>(*vm, thisAndArgs, argc); }
+
+/// `trim` (3), `trimStart` (1) and `trimEnd` (2) of a text whose ends are ASCII.
+template <int Ends>
+[[gnu::always_inline]] inline std::uint64_t trimString(VM& vm, const JSValue* a) noexcept
+{
+    const StringView s = textOf(a[0]);
+    if (!s.data())
+        return 0;
+    // (The space, and tab to carriage return.)
+    auto space = [](Char c) { return c <= u' ' && ((std::uint64_t(1) << 32 | std::uint64_t(0x1F) << 9) >> c & 1) != 0; };
+    std::size_t from = 0, to = s.size();
+    if (Ends & 1) {
+        while (from < to && space(s[from]))
+            ++from;
+        if (from < to && s[from] >= 0xA0)
+            return 0;
+    }
+    if (Ends & 2) {
+        while (to > from && space(s[to - 1]))
+            --to;
+        if (to > from && s[to - 1] >= 0xA0)
+            return 0;
+    }
+    try {
+        return directResult(vm, partOf(vm, a[0], s, from, to - from));
+    } catch (...) {
+        return 0;
+    }
+}
+
+DIRECT(scriptVmStringTrim) { (void)argc; return trimString<3>(*vm, thisAndArgs); }
+DIRECT(scriptVmStringTrimStart) { (void)argc; return trimString<1>(*vm, thisAndArgs); }
+DIRECT(scriptVmStringTrimEnd) { (void)argc; return trimString<2>(*vm, thisAndArgs); }
+
+/// `toLowerCase` (`Lo` is `A`) and `toUpperCase` (`a`) of a short ASCII text.
+template <Char Lo>
+[[gnu::always_inline]] inline std::uint64_t caseOfString(VM& vm, const JSValue* a) noexcept
+{
+    const StringView s = textOf(a[0]);
+    if (!s.data() || s.size() > ContextImpl::kInternedLength || vm.tearingDown)
+        return 0;
+    Char to[ContextImpl::kInternedLength];
+    std::uint32_t all = 0, letters = 0;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        const Char c = s[i];
+        const std::uint32_t letter = Char(c - Lo) <= 25;
+        all |= c;
+        letters |= letter;
+        to[i] = Char(c ^ letter << 5);
+    }
+    if (all >= 0x80)
+        return 0;
+    if (!letters)
+        return sameValue(vm, a[0]);
+    try {
+        if (s.size() == 1)
+            return directResult(vm, partOf(vm, a[0], StringView(to, 2), 0, 1));
+        return directResult(vm, shortPart(vm, to, s.size()));
+    } catch (...) {
+        return 0;
+    }
+}
+
+DIRECT(scriptVmStringLower) { (void)argc; return caseOfString<u'A'>(*vm, thisAndArgs); }
+DIRECT(scriptVmStringUpper) { (void)argc; return caseOfString<u'a'>(*vm, thisAndArgs); }
+
+/// `s.concat(...)` of strings.
+DIRECT(scriptVmStringConcat)
+{
+    if (argc != 1 || !isString(thisAndArgs[0]) || !isString(thisAndArgs[1]))
+        return 0;
+    try {
+        const JSValue r = concatStrings(*vm, thisAndArgs[0], thisAndArgs[1]);
+        if (!r.isException())
+            return directResult(*vm, r);
+        vm->clearException();  // (too long: the native throws it)
+    } catch (...) {
+    }
+    return 0;
+}
+
+/// `String.fromCharCode(a, b, ...)` of int32s.
+DIRECT(scriptVmFromCharCode)
+{
+    if (argc < 2 || argc > ContextImpl::kInternedLength || vm->tearingDown)
+        return 0;
+    Char units[ContextImpl::kInternedLength];
+    for (std::uint32_t i = 0; i < argc; ++i) {
+        const JSValue v = thisAndArgs[1 + i];
+        if (!v.isInt32())
+            return 0;
+        units[i] = Char(std::uint32_t(v.asInt32()));
+    }
+    if (argc == 2) {
+        // (Written as one word: it is read as one, and that waits for two smaller writes to be over.)
+        const std::uint32_t both = (std::uint32_t(thisAndArgs[1].asInt32()) & 0xFFFF) | std::uint32_t(thisAndArgs[2].asInt32()) << 16;
+        std::memcpy(units, &both, sizeof both);
+    }
+    try {
+        return directResult(*vm, shortPart(*vm, units, argc));
+    } catch (...) {
+        return 0;
+    }
+}
+
+// -------------------------------------------------------------------- arrays ---
+
+/// What `plainArray` needs to know of the prototypes, found again after something changed: whether it holds.
+[[gnu::noinline]] bool lookAtArrays(VM& vm, JSValue v) noexcept
+{
+    try {
+        return isObject(v) && arraySpeciesPlain(vm, v) && vm.arraySpeciesEpoch == vm.globalEpoch && vm.plainHoleStores();
+    } catch (...) {
+        return false;  // (no memory)
+    }
+}
+
+/// `v` as an array that is only its elements: the shape arrays have with no names of their own, `Array.prototype` and
+/// `Object.prototype` with nothing a hole could meet, Array's species as made, and elements that can change. Else null.
+[[gnu::always_inline]] inline JSArray* plainArray(VM& vm, JSValue v) noexcept
+{
+    if (!isObject(v) || vm.arraySpeciesEpoch != vm.globalEpoch || !vm.holeCellPlain() ||
+        static_cast<const JSArray*>(vm.protos.array)->length) [[unlikely]]
+        if (!lookAtArrays(vm, v))
+            return nullptr;
+    JSObject* const o = asObject(v);
+    if (o->h.shape != vm.arraySpeciesShape || o->cls() != ObjClass::Array || (o->h.flags & (cellflags::kFrozen | cellflags::kNotExtensible)))
+        [[unlikely]]
+        return nullptr;
+    return static_cast<JSArray*>(o);
+}
+
+/// An array that is not young and has all its elements, given to compiled code: young when it can be, of the site of the
+/// call that made it.
+[[gnu::always_inline]] inline std::uint64_t handArray(VM& vm, JSArray* a)
+{
+    if (vm.youngAllowed()) {
+        const Frame& fr = vm.frameTop[-1];
+        CodeBlock* const code = fr.code;
+        const std::size_t at = std::size_t(fr.pc - code->code.data()) - 1;
+        const std::uint32_t site = at < code->allocSites.size() && code->allocSites[at] ? code->allocSites[at]
+                                   : at < code->code.size()                             ? vm.allocSiteFor(code, std::uint32_t(at))
+                                                                                        : vm.nativeSite(VM::kArraySite);
+        if (vm.addYoung(reinterpret_cast<CellPtr>(a), site)) {
+            if (a->ownsElems())
+                vm.noteYoungStore(reinterpret_cast<CellPtr>(a), 8u * (std::size_t(a->capacity) + 1));
+            return toJSValue(a).bits;
+        }
+    }
+    return directResult(vm, toJSValue(a));
+}
+
+/// Whether `v` can be an element of `a` as `a` is: any value of an array of values, an int32 of one of int32s, a number of
+/// one of doubles.
+inline bool fits(const JSArray* a, JSValue v) noexcept { return a->boxed() || (a->ints() ? v.isInt32() : v.isNumber()); }
+/// What `store` holds for `v`, which fits; a count is taken of it.
+inline JSValue stored(const JSArray* a, JSValue v) noexcept
+{
+    if (a->nums())
+        return JSArray::rawOf(v);
+    retain(v);
+    return v;
+}
+
+DIRECT(scriptVmArraySlice)
+{
+    JSArray* const a = plainArray(*vm, thisAndArgs[0]);
+    if (!a || (argc > 0 && !thisAndArgs[1].isInt32() && !thisAndArgs[1].isUndefined()) ||
+        (argc > 1 && !thisAndArgs[2].isInt32() && !thisAndArgs[2].isUndefined()))
+        return 0;
+    const std::int64_t n = a->length;
+    const std::int64_t from = argc > 0 && thisAndArgs[1].isInt32() ? fromEnd(thisAndArgs[1].asInt32(), n) : 0;
+    const std::int64_t to = argc > 1 && thisAndArgs[2].isInt32() ? fromEnd(thisAndArgs[2].asInt32(), n) : n;
+    const std::uint32_t count = to > from ? std::uint32_t(to - from) : 0;
+    JSArray* out = nullptr;
+    try {
+        out = vm->newArray(vm->protos.array, 0, count);
+        out->appendRange(*vm, a, std::uint32_t(from), count);
+        return handArray(*vm, out);
+    } catch (...) {
+        if (out)
+            release(toJSValue(out));
+        return 0;
+    }
+}
+
+DIRECT(scriptVmArrayConcat)
+{
+    std::uint64_t room = 0;
+    if (vm->concatSpreadEpoch != vm->globalEpoch)
+        return 0;  // (the native looks at Symbol.isConcatSpreadable, and notes what it found)
+    for (std::uint32_t i = 0; i <= argc; ++i) {
+        const JSValue v = thisAndArgs[i];
+        const JSArray* const a = !i || isObject(v) ? plainArray(*vm, v) : nullptr;
+        if ((!i || isObject(v)) && (!a || a->h.shape != vm->concatSpreadShape))
+            return 0;
+        room += a ? a->length : 1;
+    }
+    if (room > (1u << 20))
+        return 0;
+    JSArray* out = nullptr;
+    try {
+        out = vm->newArray(vm->protos.array, 0, std::uint32_t(room));
+        for (std::uint32_t i = 0; i <= argc; ++i) {
+            const JSValue v = thisAndArgs[i];
+            if (isObject(v)) {
+                const auto* const a = static_cast<const JSArray*>(asObject(v));
+                out->appendRange(*vm, a, 0, a->length);
+            } else {
+                retain(v);
+                out->append(*vm, v);
+            }
+        }
+        return handArray(*vm, out);
+    } catch (...) {
+        if (out)
+            release(toJSValue(out));
+        return 0;
+    }
+}
+
+DIRECT(scriptVmArraySplice)
+{
+    JSArray* const a = plainArray(*vm, thisAndArgs[0]);
+    if (!a || !argc || !thisAndArgs[1].isInt32() || (argc > 1 && !thisAndArgs[2].isInt32()))
+        return 0;
+    const std::int64_t n = a->length;
+    const std::uint32_t start = std::uint32_t(fromEnd(thisAndArgs[1].asInt32(), n));
+    const std::int64_t most = n - start, asked = argc > 1 ? thisAndArgs[2].asInt32() : most;
+    const std::uint32_t count = std::uint32_t(asked < 0 ? 0 : asked < most ? asked : most);
+    const std::uint32_t inserted = argc > 2 ? argc - 2 : 0;
+    const JSValue* const given = thisAndArgs + 3;
+    for (std::uint32_t i = 0; i < inserted; ++i)
+        if (!fits(a, given[i]))
+            return 0;
+    JSArray* out = nullptr;
+    try {
+        out = vm->newArray(vm->protos.array, 0, count);
+        if (inserted > count)
+            a->reserve(*vm, a->length + (inserted - count));
+    } catch (...) {
+        if (out)
+            release(toJSValue(out));
+        return 0;
+    }
+    // Nothing fails from here. The removed elements move, with their counts.
+    JSValue* const at = a->store + start;
+    std::memcpy(out->store, at, 8u * std::size_t(count));
+    out->h.cls = a->h.cls;
+    out->length = count;
+    if (a->boxed()) {
+        if (start + std::uint64_t(count) <= a->packed)
+            out->packed = count;
+        else
+            out->repack();
+        a->packed = std::min(a->packed, start);
+    }
+    for (std::uint32_t i = 0; i < std::min(count, inserted); ++i)
+        at[i] = stored(a, given[i]);
+    if (inserted < count) {
+        a->closeGap(*vm, start + inserted, count - inserted);
+    } else if (inserted > count) {
+        a->insertGap(*vm, start + count, inserted - count);
+        for (std::uint32_t i = count; i < inserted; ++i)
+            a->store[start + i] = stored(a, given[i]);
+    }
+    if (a->boxed())
+        a->repack(start);
+    if (inserted < count)
+        a->shrinkIfIdle(*vm, std::uint32_t(n));
+    try {
+        return handArray(*vm, out);
+    } catch (...) {
+        return directResult(*vm, toJSValue(out));  // (no memory to note the site)
+    }
+}
+
+DIRECT(scriptVmArrayShift)
+{
+    (void)argc;
+    JSArray* const a = plainArray(*vm, thisAndArgs[0]);
+    if (!a)
+        return 0;
+    if (!a->length)
+        return JSValue::undefined().bits;
+    const JSValue v = a->get(0);  // (its count goes with it)
+    const std::uint32_t old = a->length;
+    a->closeGap(*vm, 0, 1);
+    if (a->packed)
+        --a->packed;
+    a->shrinkIfIdle(*vm, old);
+    return v.isHole() ? JSValue::undefined().bits : directResult(*vm, v);
+}
+
+DIRECT(scriptVmArrayUnshift)
+{
+    JSArray* const a = plainArray(*vm, thisAndArgs[0]);
+    if (!a || !argc || a->length > 0x7FFFFFFFu - argc)
+        return 0;
+    for (std::uint32_t i = 0; i < argc; ++i)
+        if (!fits(a, thisAndArgs[1 + i]))
+            return 0;
+    try {
+        a->insertGap(*vm, 0, argc);
+    } catch (...) {
+        return 0;
+    }
+    for (std::uint32_t i = 0; i < argc; ++i)
+        a->store[i] = stored(a, thisAndArgs[1 + i]);
+    if (a->boxed())
+        a->repack();
+    return JSValue::int32(std::int32_t(a->length)).bits;
+}
+
+/// `push` of any number of values (one is mostly stored by compiled code itself).
+DIRECT(scriptVmArrayPush)
+{
+    JSArray* const a = plainArray(*vm, thisAndArgs[0]);
+    if (!a || a->length > 0x7FFFFFFFu - argc)
+        return 0;
+    for (std::uint32_t i = 0; i < argc; ++i)
+        if (!fits(a, thisAndArgs[1 + i]))
+            return 0;
+    try {
+        a->reserve(*vm, a->length + argc);
+    } catch (...) {
+        return 0;
+    }
+    for (std::uint32_t i = 0; i < argc; ++i) {
+        const JSValue v = thisAndArgs[1 + i];
+        a->store[a->length++] = stored(a, v);
+        if (a->boxed())
+            a->noteStore(a->length - 1, v);
+    }
+    return JSValue::int32(std::int32_t(a->length)).bits;
+}
+
+DIRECT(scriptVmArrayReverse)
+{
+    (void)argc;
+    JSArray* const a = plainArray(*vm, thisAndArgs[0]);
+    if (!a)
+        return 0;
+    std::reverse(a->store, a->store + a->length);
+    if (a->boxed() && a->packed != a->length) {
+        a->packed = 0;
+        a->repack();
+    }
+    return sameValue(*vm, thisAndArgs[0]);
+}
+
+/// `fill(v)` of the whole array, whose kind goes by `v` when it holds no cells.
+DIRECT(scriptVmArrayFill)
+{
+    JSArray* const a = plainArray(*vm, thisAndArgs[0]);
+    if (!a || argc != 1)
+        return 0;
+    const JSValue v = thisAndArgs[1];
+    const std::uint32_t n = a->length;
+    if (a->boxed() && a->packed < n)
+        return 0;
+    if (!n)
+        return sameValue(*vm, thisAndArgs[0]);
+    if (!fits(a, v)) {
+        a->h.cls = std::uint8_t(v.isNumber() ? ObjClass::NumArray : ObjClass::Array);
+        vm->noteKindChange(a, v.isNumber() ? elemprof::kNumArray : elemprof::kArray);
+    }
+    if (v.isCell())
+        detail::cellCount(v.asCell()) += n;
+    std::fill_n(a->store, n, a->nums() ? JSArray::rawOf(v) : v);
+    if (a->boxed()) {
+        a->packed = 0;
+        a->repack();
+    }
+    return sameValue(*vm, thisAndArgs[0]);
+}
+
+}  // namespace
+
+void installDirect(VM& vm)
+{
+    auto give = [&](JSObject* o, const char* name, DirectNative fn) {
+        const Key key = vm.internKey(std::string_view(name));
+        const JSValue* const slot = o->findOwn(vm, key);
+        detail::decRef(key);
+        if (slot && isFunction(*slot))
+            static_cast<JSFunction*>(asObject(*slot))->rare()->direct = fn;
+    };
+    JSObject* const sp = vm.protos.string;
+    give(sp, "slice", scriptVmStringSlice);
+    give(sp, "substring", scriptVmStringSubstring);
+    give(sp, "substr", scriptVmStringSubstr);
+    give(sp, "trim", scriptVmStringTrim);
+    give(sp, "trimStart", scriptVmStringTrimStart);
+    give(sp, "trimEnd", scriptVmStringTrimEnd);
+    give(sp, "toLowerCase", scriptVmStringLower);
+    give(sp, "toUpperCase", scriptVmStringUpper);
+    give(sp, "concat", scriptVmStringConcat);
+    JSObject* const ap = vm.protos.array;
+    give(ap, "slice", scriptVmArraySlice);
+    give(ap, "concat", scriptVmArrayConcat);
+    give(ap, "splice", scriptVmArraySplice);
+    give(ap, "shift", scriptVmArrayShift);
+    give(ap, "unshift", scriptVmArrayUnshift);
+    give(ap, "push", scriptVmArrayPush);
+    give(ap, "reverse", scriptVmArrayReverse);
+    give(ap, "fill", scriptVmArrayFill);
+    const JSValue* const ctor = sp->findOwn(vm, vm.atoms.constructor);
+    if (ctor && isObject(*ctor))
+        give(asObject(*ctor), "fromCharCode", scriptVmFromCharCode);
+}
+
+}  // namespace bi
+}  // namespace vm
+}  // namespace internal
+}  // namespace script

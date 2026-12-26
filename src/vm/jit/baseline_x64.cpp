@@ -6108,7 +6108,7 @@ void Baseline::emit(std::uint32_t i)
         const HelperFn helper = in.opcode() == Op::NewRegExp ? &helperThunk<jitNewRegExp> : &helperThunk<jitSharedRegExp>;
         if (in.opcode() == Op::NewRegExp) {
             const StringView flags = asString(code_->consts[in.c])->text();
-            if (!vm_.shareMatchLiterals || !regExpArgument(&in) || flags.find(u'g') != StringView::npos || flags.find(u'y') != StringView::npos) {
+            if (!vm_.shareMatchLiterals || !regExpArgument(&in) || flags.find(u'y') != StringView::npos) {
                 helperOp(i, helper);
                 return;
             }
@@ -6117,8 +6117,18 @@ void Baseline::emit(std::uint32_t i)
         // `bi::argRegExpLiteral`).
         Label& other = slow(i, helper);
         if (in.opcode() == Op::NewRegExp) {
+            // (Which of them it is goes by the name it was read by, a little before; the callee is compared.)
+            JSValue taker = vm_.regexpTakers[0];
+            for (std::uint32_t j = i; j-- > 0 && i - j < 16;)
+                if (const Ins& read = code_->code[j]; read.opcode() == Op::GetProp && read.a == in.a - 2u) {
+                    const JSValue* const named = vm_.protos.string->findOwn(vm_, code_->atoms[read.c]);
+                    for (const JSValue v : vm_.regexpTakers)
+                        if (named && v == *named)
+                            taker = v;
+                    break;
+                }
             a_.mov(RAX, R(in.a - 2u));
-            a_.movImm(RCX, vm_.stringMatch.bits);
+            a_.movImm(RCX, taker.bits);
             a_.cmp(RAX, RCX);
             a_.jcc(CNE, other);
             a_.mov(RAX, R(in.a - 1u));

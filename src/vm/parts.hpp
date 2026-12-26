@@ -81,11 +81,45 @@ namespace bi {
     return a[0] == b[0] && a[1] == b[1] && a[count - 1] == b[count - 1];
 }
 
-/// `count` units from `from` of the string `whole`, whose text is `s`. Owned. All of it is `whole` itself. A part
-/// is copied and not looked up among the interned strings: the look costs more than the copy. A short part that was
-/// cut twice running (a method, a flag, a small number) is kept (`VM::recentParts`) and the same cell given from then
-/// on. A long part that is a good share of the text points into it (`makeSubstring`), so a small part never keeps a
-/// large text alive.
+/// A string of the `count` units at `units`, 2 to 32 of them. Owned. Not looked up among the interned strings: the look
+/// costs more than the copy. A text that was made twice running (a method, a flag, a small number) is kept
+/// (`VM::recentParts`) and the same cell given from then on.
+inline JSValue shortPart(VM& vm, const Char* units, std::size_t count)
+{
+    // Its hash: of its length and its first and last four units (all of them, of two or three).
+    std::uint64_t head = 0, tail = 0;
+    if (count >= 4) {
+        std::memcpy(&head, units, 8);
+        std::memcpy(&tail, units + count - 4, 8);
+    } else {
+        head = units[0] | std::uint64_t(units[1]) << 16;
+        tail = units[count - 1];
+    }
+    const std::uint64_t hash = ((head * base::kGoldenRatio64) ^ (tail + count)) * 0xC2B2AE3D27D4EB4Full;
+    const std::size_t at = std::size_t(hash >> 54);
+    const std::uint32_t tag = std::uint32_t(hash >> 16) | 1;
+    if (vm.recentTags[at] != tag) {
+        vm.recentTags[at] = tag;  // the first time, or another part's place: only noted
+        return JSValue::cell(newShortString(vm, units, count));
+    }
+    // (What is kept is in its own cell or flat: `newShortString` made it.)
+    const JSValue kept = vm.recentParts[at];
+    if (!kept.isUndefined() && asString(kept)->length == count &&
+        sameShort(reinterpret_cast<const Char*>(asString(kept) + 1), units, count)) [[likely]] {
+        retain(kept);
+        return kept;
+    }
+    const JSValue made = JSValue::cell(newShortString(vm, units, count));  // (its one count is the caller's)
+    const JSValue old = vm.recentParts[at];
+    vm.recentParts[at] = made;
+    retain(made);
+    release(old);
+    return made;
+}
+
+/// `count` units from `from` of the string `whole`, whose text is `s`. Owned. All of it is `whole` itself, a short part
+/// is a `shortPart`. A long part that is a good share of the text points into it (`makeSubstring`), so a small part
+/// never keeps a large text alive.
 inline JSValue partOf(VM& vm, JSValue whole, StringView s, std::size_t from, std::size_t count)
 {
     const Char* const units = s.data() + from;
@@ -102,37 +136,8 @@ inline JSValue partOf(VM& vm, JSValue whole, StringView s, std::size_t from, std
         retain(whole);
         return whole;
     }
-    if (count <= ContextImpl::kInternedLength && !vm.tearingDown) [[likely]] {
-        // Its hash: of its length and its first and last four units (all of them, of two or three).
-        std::uint64_t head = 0, tail = 0;
-        if (count >= 4) {
-            std::memcpy(&head, units, 8);
-            std::memcpy(&tail, units + count - 4, 8);
-        } else {
-            head = units[0] | std::uint64_t(units[1]) << 16;
-            tail = units[count - 1];
-        }
-        const std::uint64_t hash = ((head * base::kGoldenRatio64) ^ (tail + count)) * 0xC2B2AE3D27D4EB4Full;
-        const std::size_t at = std::size_t(hash >> 54);
-        const std::uint32_t tag = std::uint32_t(hash >> 16) | 1;
-        if (vm.recentTags[at] != tag) {
-            vm.recentTags[at] = tag;  // the first time, or another part's place: only noted
-            return JSValue::cell(newShortString(vm, units, count));
-        }
-        // (What is kept is in its own cell or flat: `newShortString` made it.)
-        const JSValue kept = vm.recentParts[at];
-        if (!kept.isUndefined() && asString(kept)->length == count &&
-            sameShort(reinterpret_cast<const Char*>(asString(kept) + 1), units, count)) [[likely]] {
-            retain(kept);
-            return kept;
-        }
-        const JSValue made = JSValue::cell(newShortString(vm, units, count));  // (its one count is the caller's)
-        const JSValue old = vm.recentParts[at];
-        vm.recentParts[at] = made;
-        retain(made);
-        release(old);
-        return made;
-    }
+    if (count <= ContextImpl::kInternedLength && !vm.tearingDown) [[likely]]
+        return shortPart(vm, units, count);
     return makeSubstring(vm, whole, from, count);
 }
 

@@ -266,6 +266,8 @@ JSValue argRegExpLiteral(VM& vm, JSValue callee, JSValue self, JSValue pattern, 
 JSValue sharedRegExpLiteral(VM& vm, JSValue pattern, JSValue flags);
 void installRegExp(VM& vm);
 void installArrayCallbacks(VM& vm);
+/// The direct ways into methods of strings and arrays (`Rare::direct`), after the methods are there.
+void installDirect(VM& vm);
 /// What the typed array methods share with the constructors and the array iterators.
 /// The `this` of a constructor that `VM::construct` gave none (`JSFunction::kLateThis`): a new object with the
 /// `prototype` of the new target, read now, or with that of `callee`, the constructor itself (`VM::nativeCallee` as the

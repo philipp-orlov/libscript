@@ -821,37 +821,80 @@ NATIVE(arrayToLocaleString)
     return makeString(vm, StringView(out));
 }
 
-/// The first of `p[from..end)` that is `x` or `hole`, else `end`: four a step.
-std::uint32_t findWord(const std::uint64_t* p, std::uint32_t from, std::uint32_t end, std::uint64_t x, std::uint64_t hole) noexcept
+/// The first of `p[from..end)` that is one of the `N` words `x`, else `end`: eight a step.
+template<std::size_t N>
+std::uint32_t findWord(const std::uint64_t* p, std::uint32_t from, std::uint32_t end, const std::uint64_t (&x)[N]) noexcept
 {
     std::uint32_t i = from;
 #if defined(__x86_64__)
     // (Two 32-bit halves equal is a 64-bit word equal: SSE2 has no 64-bit compare.)
-    const __m128i vx = _mm_set1_epi64x(std::int64_t(x)), vh = _mm_set1_epi64x(std::int64_t(hole));
-    auto eq64 = [](__m128i a, __m128i b) {
-        const __m128i e = _mm_cmpeq_epi32(a, b);
-        return _mm_and_si128(e, _mm_shuffle_epi32(e, 0xB1));
+    auto pair = [&](std::uint32_t at) {
+        const __m128i a = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + at));
+        __m128i hit = _mm_setzero_si128();
+        for (std::uint64_t w : x) {
+            const __m128i e = _mm_cmpeq_epi32(a, _mm_set1_epi64x(std::int64_t(w)));
+            hit = _mm_or_si128(hit, _mm_and_si128(e, _mm_shuffle_epi32(e, 0xB1)));
+        }
+        return hit;
     };
-    for (; i + 4 <= end; i += 4) {
-        const __m128i a = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + i));
-        const __m128i b = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + i + 2));
-        const __m128i hit = _mm_or_si128(_mm_or_si128(eq64(a, vx), eq64(a, vh)), _mm_or_si128(eq64(b, vx), eq64(b, vh)));
-        if (_mm_movemask_epi8(hit))
+    for (; i + 8 <= end; i += 8)
+        if (_mm_movemask_epi8(_mm_or_si128(_mm_or_si128(pair(i), pair(i + 2)), _mm_or_si128(pair(i + 4), pair(i + 6)))))
             break;
-    }
 #elif defined(__aarch64__)
-    const uint64x2_t vx = vdupq_n_u64(x), vh = vdupq_n_u64(hole);
-    for (; i + 4 <= end; i += 4) {
-        const uint64x2_t a = vld1q_u64(p + i), b = vld1q_u64(p + i + 2);
-        const uint64x2_t hit = vorrq_u64(vorrq_u64(vceqq_u64(a, vx), vceqq_u64(a, vh)), vorrq_u64(vceqq_u64(b, vx), vceqq_u64(b, vh)));
+    auto pair = [&](std::uint32_t at) {
+        const uint64x2_t a = vld1q_u64(p + at);
+        uint64x2_t hit = vceqq_u64(a, vdupq_n_u64(x[0]));
+        for (std::size_t k = 1; k < N; ++k)
+            hit = vorrq_u64(hit, vceqq_u64(a, vdupq_n_u64(x[k])));
+        return hit;
+    };
+    for (; i + 8 <= end; i += 8) {
+        const uint64x2_t hit = vorrq_u64(vorrq_u64(pair(i), pair(i + 2)), vorrq_u64(pair(i + 4), pair(i + 6)));
         if (vmaxvq_u32(vreinterpretq_u32_u64(hit)))
             break;
     }
 #endif
     for (; i < end; ++i)
-        if (p[i] == x || p[i] == hole)
-            return i;
+        for (std::uint64_t w : x)
+            if (p[i] == w)
+                return i;
     return end;
+}
+std::uint32_t findWord(const std::uint64_t* p, std::uint32_t from, std::uint32_t end, std::uint64_t x, std::uint64_t hole) noexcept
+{
+    const std::uint64_t either[2] = {x, hole};
+    return findWord(p, from, end, either);
+}
+
+/// The first element of `a` from `at` on (below its length) that is equal to `needle`, which is no string, BigInt or symbol,
+/// or a hole; else the length. `-0` is `0`; a NaN is found only with `nan`.
+std::uint32_t findPlain(const JSArray* a, std::uint32_t at, JSValue needle, bool nan) noexcept
+{
+    const auto* p = reinterpret_cast<const std::uint64_t*>(a->store);
+    const std::uint32_t n = a->length;
+    const std::uint64_t hole = a->nums() ? JSArray::kNumHole : kHole;
+    if (!needle.isNumber())
+        return findWord(p, at, n, a->boxed() ? needle.bits : hole, hole);
+    const double d = needle.asNumber();
+    const bool whole = d >= -2147483648.0 && d <= 2147483647.0 && double(std::int32_t(d)) == d;
+    if (a->ints() || (d != d && !nan))
+        return findWord(p, at, n, whole ? JSValue::int32(std::int32_t(d)).bits : hole, hole);
+    if (d != d && a->boxed()) {
+        while (at < n && p[at] != hole && !(a->store[at].isDouble() && std::isnan(a->store[at].asNumber())))
+            ++at;
+        return at;
+    }
+    // A double has one form, a whole number among values two, and zero one more.
+    auto form = [&](double v) { return a->nums() ? JSArray::rawOf(JSValue::boxDouble(v)).bits : JSValue::boxDouble(v).bits; };
+    if (d == 0) {
+        const std::uint64_t zeros[4] = {form(0.0), form(-0.0), JSValue::int32(0).bits, hole};
+        return findWord(p, at, n, zeros);
+    }
+    if (whole && a->boxed()) {
+        const std::uint64_t both[3] = {form(d), JSValue::int32(std::int32_t(d)).bits, hole};
+        return findWord(p, at, n, both);
+    }
+    return findWord(p, at, n, form(d), hole);
 }
 
 /// includes, indexOf and lastIndexOf (data 0, 1, 2) over anything with a length.
@@ -889,67 +932,12 @@ NATIVE(arrayIndexOfGeneric)
         return JSValue::exception();
     double k = (n >= 0 ? n : std::max(len + n, 0.0)) + 0.0;
     JSArray* dense = hasElems(o.get()) ? static_cast<JSArray*>(asObject(o.get())) : nullptr;
-    if (dense && dense->boxed() && needle.isDouble()) {
-        // A double that is no whole number and no NaN among values: it is held one way only, its bits.
-        const double d = needle.asNumber();
-        if (d == d && d != std::trunc(d)) {
-            const std::uint32_t end = std::uint32_t(std::min(len, double(dense->length)));
-            const std::uint32_t from = k < double(end) ? std::uint32_t(k) : end;
-            const std::uint32_t at = findWord(reinterpret_cast<const std::uint64_t*>(dense->store), from, end, needle.bits, kHole);
-            if (at < end && dense->store[at].bits == needle.bits)
-                return mode == 0 ? JSValue::boolean(true) : JSValue::int32(std::int32_t(at));
-            k = double(at);
-        }
-    }
-    if (dense && !dense->boxed() && needle.isNumber()) {
-        // A number among int32s or doubles: the words compared as they are, up to the first match or hole (read through
-        // the prototype by the loop below). Each kind holds a number one way only; +-0 among doubles goes the long way.
-        const double d = needle.asNumber();
-        const std::uint64_t hole = dense->nums() ? JSArray::kNumHole : kHole;
-        std::uint64_t x = hole;  // (nothing but a hole: no element can be the needle)
-        bool fast = true;
-        if (dense->ints()) {
-            if (d == double(std::int32_t(d)))
-                x = JSValue::int32(std::int32_t(d)).bits;
-        } else if (d == 0) {
-            fast = false;
-        } else if (d != d) {
-            if (mode == 0)
-                x = kCanonicalNaN;
-        } else {
-            std::memcpy(&x, &d, sizeof x);
-        }
-        if (fast) {
-            const std::uint32_t end = std::uint32_t(std::min(len, double(dense->length)));
-            const std::uint32_t from = k < double(end) ? std::uint32_t(k) : end;
-            const std::uint32_t at = findWord(reinterpret_cast<const std::uint64_t*>(dense->store), from, end, x, hole);
-            if (at < end && dense->store[at].bits == x && x != hole)
-                return mode == 0 ? JSValue::boolean(true) : JSValue::int32(std::int32_t(at));
-            k = double(at);
-        }
-    }
-    if (dense && (isObject(needle) || isSymbol(needle) || needle.isNull() || needle.isBool())) {
-        // A value equal only to itself: the dense elements compared by their bits, up to a hole (read through the
-        // prototype by the loop below).
-        // (Counted in an integer: a double that is stepped waits on its own sum each time round.)
-        const std::uint32_t end = std::uint32_t(std::min(len, double(dense->length)));
-        std::uint32_t i = k < double(end) ? std::uint32_t(k) : end;
-        if (dense->boxed()) {
-            const JSValue* const values = dense->store;
-            for (; i < end; ++i) {
-                const JSValue e = values[i];
-                if (e.bits == needle.bits)
-                    return mode == 0 ? JSValue::boolean(true) : JSValue::boxNumber(double(i));
-                if (e.isHole())
-                    break;
-            }
-        } else {
-            // (An array of int32s or of doubles holds no such value.)
-            while (i < end && !dense->holeAt(i))
-                ++i;
-        }
-        if (double(i) > k)
-            k = double(i);
+    if (dense && k < double(dense->length) && !(needle.isCell() && !isObject(needle))) {
+        // Compared as words, up to the first match or hole (which the loop below reads through the prototype).
+        const std::uint32_t at = findPlain(dense, std::uint32_t(k), needle, mode == 0);
+        if (double(at) < len && at < dense->length && !dense->holeAt(at))
+            return mode == 0 ? JSValue::boolean(true) : JSValue::boxNumber(double(at));
+        k = double(at);
     }
     for (; k < len; ++k) {
         if (dense && k < double(dense->length) && !dense->at(std::uint32_t(k)).isHole()) {
@@ -1657,31 +1645,24 @@ bool arraySearchQuick(JSValue self, JSValue needle, JSValue from, bool includes,
     const auto* a = static_cast<const JSArray*>(asObject(self));
     const std::int64_t n = a->length, given = from.isInt32() ? from.asInt32() : 0;
     std::int64_t at = given < 0 ? std::max<std::int64_t>(n + given, 0) : given;
-    if (needle.isDouble() || (needle.isInt32() && a->nums()))
-        return false;  // (more than one form of a number, NaN)
-    if (needle.isCell() && !isObject(needle)) {
+    if (at < n && needle.isCell() && !isObject(needle)) {
         // A string, a BigInt or a symbol: compared by what it holds.
+        const bool text = isString(needle);
         for (; at < n; ++at) {
             const JSValue v = a->get(std::uint32_t(at));
             if (v.isHole())
                 return false;
-            if (v == needle || (v.isCell() && strictEquals(v, needle)))
+            if (v == needle)
+                break;
+            if (!v.isCell() || (text && (!isString(v) || asString(v)->length != asString(needle)->length)))
+                continue;
+            if (strictEquals(v, needle))
                 break;
         }
-    } else if (needle.isInt32() && a->boxed()) {
-        // Among values a number can be a double too: -0, or a whole number.
-        for (; at < n; ++at) {
-            const JSValue v = a->store[at];
-            if (v.isHole())
-                return false;
-            if (v == needle || (v.isDouble() && v.asNumber() == needle.asInt32()))
-                break;
-        }
-    } else {
-        // Anything else is the same only with the same bits.
-        for (; at < n && a->store[at] != needle; ++at)
-            if (a->holeAt(std::uint32_t(at)))
-                return false;
+    } else if (at < n) {
+        at = bi::findPlain(a, std::uint32_t(at), needle, includes);
+        if (at < n && a->holeAt(std::uint32_t(at)))
+            return false;
     }
     *out = includes ? JSValue::boolean(at < n) : JSValue::int32(at < n ? std::int32_t(at) : -1);
     return true;

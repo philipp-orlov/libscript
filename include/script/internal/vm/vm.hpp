@@ -439,7 +439,10 @@ struct RealmState
     /// The RegExp constructor and `RegExp.prototype.exec` as made, and the slots a plain RegExp counts on staying as they are.
     JSValue regexpCtor = JSValue::undefined();
     JSValue regexpExec = JSValue::undefined();
-    JSValue stringMatch = JSValue::undefined();  ///< `String.prototype.match` as made
+    /// `match`, `search`, `matchAll`, `replace`, `replaceAll` and `split` of `String.prototype` as made: what they are given
+    /// a RegExp for, none of them shows it to the program while `RegExp.prototype` is as made.
+    JSValue regexpTakers[6] = {JSValue::undefined(), JSValue::undefined(), JSValue::undefined(),
+                               JSValue::undefined(), JSValue::undefined(), JSValue::undefined()};
     JSValue promiseCtor = JSValue::undefined();  ///< the Promise constructor as made
     JSValue arrayConstructor = JSValue::undefined();    ///< the Array constructor as made
     /// What `RegExp.$1`, `RegExp.lastMatch` and the like read: the last successful match of a RegExp made by the constructor.
@@ -869,6 +872,8 @@ struct VM : EngineRuntime, RealmState
     void noteHoleShape(CodeBlock* code, std::uint32_t index, JSArray* a);
     /// `holeStoreCell` and an `Array.prototype` with no elements: whether a hole store into a plain array is plain now.
     bool plainHoleStores();
+    /// What `holeStoreCell` found, while it holds; false also when it has to be asked.
+    bool holeCellPlain() const noexcept { return holeCell_ && holeCell_->valid && holePlain_; }
     /// Whether a hole of `a`, or an index past its end, is met by nothing: no index among its own names, no element and no
     /// proxy above it.
     bool plainHoles(JSArray* a);
@@ -1565,7 +1570,7 @@ public:
     /// The site of instruction `index` of `code`, made on first use (0, which is no site, when there is no room).
     std::uint32_t allocSiteFor(CodeBlock* code, std::uint32_t index);
     /// The sites of the cells that natives make for compiled code.
-    enum NativeSite : std::uint32_t { kMatchSite, kSliceSite, kNativeSites };
+    enum NativeSite : std::uint32_t { kMatchSite, kArraySite, kNativeSites };
     std::uint32_t nativeSite(NativeSite which) { return nativeSites_[which] ? nativeSites_[which] : nativeSiteSlow(which); }
     std::uint32_t nativeSiteSlow(NativeSite which);
     AllocSite& allocSite(std::uint32_t id) noexcept { return siteChunks_[id >> 10][id & 1023]; }

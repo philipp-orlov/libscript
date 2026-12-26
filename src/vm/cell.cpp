@@ -1689,7 +1689,10 @@ void VM::releaseRealmRoots(RealmState& s) noexcept
     }
     release(s.regexpCtor);
     release(s.regexpExec);
-    release(s.stringMatch);
+    for (JSValue& v : s.regexpTakers) {
+        release(v);
+        v = JSValue::undefined();
+    }
     release(s.promiseCtor);
     release(s.promiseThen);
     for (JSValue& v : s.tableIterators) {
@@ -1711,7 +1714,7 @@ void VM::releaseRealmRoots(RealmState& s) noexcept
         release(c);
         c = JSValue::undefined();
     }
-    s.regexpCtor = s.regexpExec = s.stringMatch = s.promiseCtor = s.arrayConstructor = JSValue::undefined();
+    s.regexpCtor = s.regexpExec = s.promiseCtor = s.arrayConstructor = JSValue::undefined();
     if (s.global) {
         detail::decRef(reinterpret_cast<CellPtr>(s.global));
         s.global = nullptr;

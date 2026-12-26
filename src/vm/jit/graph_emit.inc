@@ -4488,6 +4488,21 @@ struct GraphJob
     bool single = false;  ///< `CodeBlock::singleAssumed` as the graphs were made
     std::atomic<bool> done{false};
     GraphJob* next = nullptr;  ///< in `dead`
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+    /// GRAPH_TIMES: ms on the clock when the graphs were asked for, given to a helper, begun and ready there.
+    double asked = now(), given = 0, start = 0, ready = 0;
+    static double now()
+    {
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+    void times(const char* what) const
+    {
+        static const bool on = std::getenv("GRAPH_TIMES") != nullptr;
+        if (on && begun)
+            std::fprintf(stderr, "job at %.2f made %.2f queued %.2f worked %.2f waits %.2f %s %s:%u n %zu\n", asked, given - asked, start - given, ready - start, now() - ready, what, mapName(code).c_str(),
+                         code->lines.empty() ? 0u : unsigned(positionLine(code->lines[0])), code->code.size());
+    }
+#endif
 
     /// Jobs done with, of any context, which hold nothing of a heap: each is thousands of pieces to free. The helper that
     /// has the next compile frees them, or one asked to when there are several.
@@ -4566,6 +4581,9 @@ struct GraphJob
     static void run(void* job)
     {
         auto* const j = static_cast<GraphJob*>(job);
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+        j->start = now();
+#endif
         try {
             const graph::Arena::Use use(&j->arena);
             j->passes();
@@ -4575,6 +4593,9 @@ struct GraphJob
             j->why = "memory";
         }
         const bool helping = j->begun;
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+        j->ready = now();
+#endif
         j->done.store(true, std::memory_order_release);  // (the job may be gone from here on)
         if (helping)
             sweep();
@@ -4623,11 +4644,17 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
             return kCompileLater;
         code->tier1->graphJob = nullptr;
         // (Its loops do not look at the host's flag: of no use once a handler is set, which changed only the code made by then.)
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+        j->times("taken");
+#endif
         if (j->ends(vm) && (!j->single || code->singleAssumed) && !*vm.interruptSet) {
             for (const void* r : j->rests)
                 vm.restOn(r);
             return finish(vm, GraphJobPtr(j, {true}), why);
         }
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+        j->begun = true, j->times("DROPPED"), j->begun = false;
+#endif
         j->drop(&vm);
         EndGraphJob{true}(j);
         if (code->tier1->graphDrops < 255)
@@ -4739,6 +4766,9 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
 #endif
     if (later) {
         job->begins(vm);
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+        job->given = GraphJob::now();
+#endif
         if (giveHelper(&GraphJob::run, job.get())) {
             code->tier1->graphJob = job.release();
             return kCompileLater;

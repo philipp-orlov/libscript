@@ -466,6 +466,8 @@ struct CodeBlock : CodeHead
     std::uint32_t optExits = 0;     ///< guards of the optimizing code that failed
     /// Runs left of optimized-code sites that had learned nothing when it was made, before it makes way for a new compile.
     std::int32_t tier2Budget = 0;
+    /// Runs before there is baseline code. Then `tier2Counter` as it was when a call last entered that code, or when it was
+    /// set in a loop: how many rounds the call has made as the counter runs out (`scriptVmJitTier2`).
     std::uint32_t hotness = 0;
     /// The block this one was made from by `selfInline`, which runs the function's calls of itself in place one level deep;
     /// holds a count. Null for a block the compiler made.

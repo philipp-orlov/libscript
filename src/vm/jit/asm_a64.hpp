@@ -1269,12 +1269,14 @@ public:
         access(kStrW, 2, kVal, a);
         setFlags(Flags::Add);
     }
-    void dec32(const Mem& m)
+    void dec32(const Mem& m, const Mem* also = nullptr)
     {
         const Ea a = ea(m, 2);
         access(kLdrW, 2, kVal, a);
         ins(0x71000400u | (std::uint32_t(kVal) << 5) | kVal);
         access(kStrW, 2, kVal, a);
+        if (also)
+            access(kStrW, 2, kVal, ea(*also, 2));
         setFlags(Flags::Sub);
     }
     // ---- three operands: what the optimizing compiler uses for its typed variables where the assembler has them ----

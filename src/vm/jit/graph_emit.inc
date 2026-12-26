@@ -3620,7 +3620,7 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
     auto& heads = code->tier1->graphHeads;
     if (frame.at == ~0u) {
         heads.clear();
-    } else {
+    } else if (!frame.brief) {
         if (const auto had = std::find(heads.begin(), heads.end(), frame.at); had != heads.end())
             heads.erase(had);
         heads.push_back(frame.at);

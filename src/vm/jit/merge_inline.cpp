@@ -208,9 +208,11 @@ bool argsReadInPlace(VM& vm, const CodeBlock& C, const std::vector<bool>& reache
 /// registers past its own, `argsReadInPlace`).
 bool readAfterCall(const CodeBlock& c, std::uint32_t k, unsigned lo, unsigned hi)
 {
+    if (lo >= c.nregs)
+        return false;
     const std::uint32_t n = std::uint32_t(c.code.size());
     std::vector<std::uint8_t> seen(n, 0);
-    std::vector<std::uint32_t> work, order;
+    std::vector<std::uint32_t> work;
     std::vector<std::uint16_t> wanted;
     auto walk = [&](int reg) {
         // (With `reg` negative: every instruction after the call, and the registers of the range they read. Otherwise
@@ -1010,16 +1012,18 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
     // Once more (`mergeAgain`): the calls of the loop that turned hot, but none in a function run in place already, nor the
     // long way of one.
     std::int64_t loopEnd = -1;
-    for (std::uint32_t j = 0; more && j < n; j = opt::nextOf(*c, j))
+    for (std::uint32_t j = loop; more && j < n; j = opt::nextOf(*c, j))
         if (opt::jumpTarget(*c, j) == std::int64_t(loop))
-            loopEnd = std::max<std::int64_t>(loopEnd, j);
-    for (std::uint32_t j = 0; j < n; j = opt::nextOf(*c, j)) {
-        if (more && (j < loop || std::int64_t(j) > loopEnd ||
-                      std::any_of(c->inlineSites.begin(), c->inlineSites.end(), [&](const InlineSite& s) {
-                          return (j >= s.start && j < s.end) || s.end == j || (s.end + 1 == j && c->code[s.end].opcode() == Op::NewRegExp);
-                      })))
-            continue;
+            loopEnd = j;
+    for (std::uint32_t j = more ? loop : 0; j < (more ? std::uint32_t(loopEnd + 1) : n); j = opt::nextOf(*c, j)) {
         const Ins& in = c->code[j];
+        const Op op = in.opcode();
+        if (op != Op::Call && op != Op::CallSpread && op != Op::New && op != Op::GetProp && op != Op::PutProp)
+            continue;
+        if (more && std::any_of(c->inlineSites.begin(), c->inlineSites.end(), [&](const InlineSite& s) {
+                return (j >= s.start && j < s.end) || s.end == j || (s.end + 1 == j && c->code[s.end].opcode() == Op::NewRegExp);
+            }))
+            continue;
         // `o.name` of a getter the site's cache has found on a prototype: its body run in place behind a test of the receiver.
         // A store to a setter's property likewise, the value its argument.
         if (ssaTier && !deeper && (in.opcode() == Op::GetProp || in.opcode() == Op::PutProp) && j + 1 < n &&

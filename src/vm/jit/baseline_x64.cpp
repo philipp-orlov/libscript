@@ -1185,11 +1185,15 @@ struct WaitingFrame
     const JSValue* R = nullptr;
     std::uint32_t at = ~0u;
     std::uint32_t args = 0;
+    bool brief = false;  ///< the frame will not be in the loop long enough for a way in there to pay
 };
 Tier2Code* compileOptimizedCode(VM& vm, CodeBlock* code, const WaitingFrame& frame);
 /// What `compileOptimizedCode` gives while a helper is at the code: asked again in a while.
 Tier2Code* const kCompileLater = reinterpret_cast<Tier2Code*>(std::uintptr_t(1));
 void dropGraphJob(void* job, VM* vm) noexcept;
+#if defined(__aarch64__)
+bool graphTierOn() noexcept;
+#endif
 
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
 /// SCRIPT_VM_PERFMAP=1: name the code for `perf report` in /tmp/perf-<pid>.map (`tier` is js for the baseline code,
@@ -1429,6 +1433,19 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
                 return nullptr;
             }
         }
+        // A call that has gone round its loops a few times only soon ends: optimized code is made for the calls after it, with
+        // no way in at this loop (a graph of its own each).
+#if defined(__aarch64__)
+        constexpr std::int32_t kBriefRounds = 200;
+        const bool brief = graphTierOn() && header != 0xFFFFFFFFu && std::int32_t(code->hotness) < kBriefRounds && vm->tier2Threshold > kBriefRounds;
+#else
+        constexpr bool brief = false;  // (no graph tier)
+#endif
+        struct Entered  // (what is left of this call counts from here on)
+        {
+            CodeBlock* code;
+            ~Entered() { code->hotness = std::uint32_t(std::max(0, code->tier2Counter)); }
+        } const entered{code};
         const bool active = code->tier2 && !code->tier2->retired && !wanted && (copied || code->tier1->entry == code->tier2->entry);
         code->constructed = code->constructed || fr->construct;
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
@@ -1479,10 +1496,14 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
         // goes on in the copy's optimized code at the same loop head, so that a loop that runs long (a program's main
         // loop) runs the calls in place too.
         bool later = false;
+        if (brief && code->mergedCopy && code->mergedCopy->tier1) {
+            code->tier2Counter = vm->tier2Threshold;
+            return nullptr;
+        }
         if (header != 0xFFFFFFFFu)
             if (void* to = enterCopiedLoop(vm, fr, code, header, &later))
                 return to;
-        const bool failed = !later && !active && !installTier2(vm, code, {fr->R, header, fr->argc}, &later);
+        const bool failed = !later && !active && !installTier2(vm, code, {fr->R, header, fr->argc, brief}, &later);
         if (later) {
             code->tier2Counter = std::max(1, vm->tier2Threshold / 8);
             return nullptr;

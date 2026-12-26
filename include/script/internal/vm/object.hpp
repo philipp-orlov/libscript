@@ -543,6 +543,8 @@ struct JSFunction : JSObject
         kConstructor = 2,
         /// (The bit under the realm's: compiled code tests both at once, `JSFunction::kNative | JSFunction::kRealmMask`.)
         kNative = 1u << 23,
+        /// A native that runs no script when its receiver and its arguments are no objects (it may allocate and throw).
+        kTame = 4,
         kTypedCtor = 8,   ///< a typed array's constructor (its kind + 1 in its native data): `new` gives it no `this`
         kBound = 16,      ///< made by `bind`: `instanceof` asks what it is bound to
         /// A native that runs no script, throws no C++ exception, reads neither `VM::newTarget` nor `VM::nativeCallee` and

@@ -1352,11 +1352,66 @@ struct GraphLower
     }
 
     // ---- calls ----
+    /// The native the call in hand most likely calls: a method of a string or a number, or what the register was read from.
+    JSFunction* nativeGuess()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        if (in.opcode() != Op::Call)
+            return nullptr;
+        JSValue g = B.guessBefore(i_, in.b);
+        for (std::uint32_t j = i_; !isFunction(g) && j-- > 0;) {
+            if (code.code[j].opcode() == Op::Cache)
+                continue;
+            const auto& wr = F.eff[j].wr;
+            if (std::find(wr.begin(), wr.end(), std::uint16_t(in.b)) == wr.end())
+                continue;
+            if (code.code[j].opcode() != Op::GetProp)
+                break;
+            const std::uint16_t t = think(in.b + 1u);
+            const JSValue base = B.guessBefore(j, code.code[j].b);
+            JSObject* const o = isObject(base) ? asObject(base) : within(t, ty::Str) ? B.vm_.protos.string : within(t, ty::Num) ? B.vm_.protos.number : nullptr;
+            std::uint8_t attrs = 0;
+            const JSValue* slot = o ? o->findOwn(B.vm_, code.atoms[code.code[j].c], &attrs) : nullptr;
+            if (slot && !(attrs & attr::kAccessor))
+                g = *slot;
+            break;
+        }
+        if (!isFunction(g))
+            return nullptr;
+        auto* f = static_cast<JSFunction*>(asObject(g));
+        return (f->flags & JSFunction::kNative) && !otherRealm(B.vm_, f) && f->rare() && f->rare()->boundTarget.isUndefined() ? f : nullptr;
+    }
+    /// A native that runs no script here: what is known of memory stays.
+    bool tameCall()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        JSFunction* const f = noted(i_, note::Shape) || in.c > 4 ? nullptr : nativeGuess();
+        if (!f || !(f->flags & (JSFunction::kLeaf | JSFunction::kTame)))
+            return false;
+        const bool leaf = (f->flags & JSFunction::kLeaf) != 0;
+        for (unsigned k = 1; k < in.c + 2u && !leaf; ++k)
+            if (!(think(in.b + k) & ty::Prim))
+                return false;
+        B.holdValue(toJSValue(f));
+        ckBits(asTag(reg(in.b)), toJSValue(f).bits);
+        for (unsigned k = 1; k < in.c + 2u && !leaf; ++k)
+            prim(in.b + k);
+        quiet(ty::Prim);
+        return true;
+    }
     bool mathCall()
     {
         using namespace graph;
         const Ins& in = code.code[i_];
         JSFunction* f = noted(i_, note::Shape | note::NotNum) ? nullptr : B.ssaMathCallee(i_, ssa::kNone);
+        if (!f && in.c == 1 && !noted(i_, note::Shape | note::NotNum)) {
+            f = nativeGuess();
+            const MathOp m = f ? mathOp(f->rare()->native, f->rare()->nativeData) : MathOp::None;
+            if (m == MathOp::None || m >= MathOp::Min || m == MathOp::Imul)
+                f = nullptr;
+        }
         if (!f)
             return false;
         const MathOp m = mathOp(f->rare()->native, f->rare()->nativeData);
@@ -1464,6 +1519,15 @@ struct GraphLower
                 const Id s = arg(0);
                 const Id tok = ckType(s, ty::Str);
                 def(make(NOp::LdChar, ty::Int, s, index(in.b + 2u), tok));
+                return true;
+            }
+            if (nat == stringCodePointNative()) {
+                callee(f);
+                const Id s = arg(0);
+                const Id tok = ckType(s, ty::Str);
+                const Id v = make(NOp::LdChar, ty::Int, s, index(in.b + 2u), tok);
+                at(v).aux = 1;
+                def(v);
                 return true;
             }
             return false;
@@ -1639,7 +1703,7 @@ struct GraphLower
     bool call()
     {
         using namespace graph;
-        if (mathCall() || nativeCall())
+        if (mathCall() || nativeCall() || tameCall())
             return true;
         const Ins& in = code.code[i_];
         CodeBlock* C = B.ssaDirectCallee(i_);

@@ -2060,6 +2060,46 @@ struct GraphEmit
         a.rawAdd(kT2, s, kStrChars);
         a.rawMemAt(At::LdrH, d, kT2, i);
         a.bind(have);
+        if (n.aux) {
+            // `codePointAt`: a first half with a second half after it is the code point of both.
+            const auto less = [this](int to, int from, unsigned k) {  // (`k` below 0x10000)
+                a.raw(0x51400000u | (k >> 12) << 10 | unsigned(from) << 5 | unsigned(to));
+                a.raw(0x51000000u | (k & 0xFFF) << 10 | unsigned(to) << 5 | unsigned(to));
+            };
+            const auto below1024 = [this](int r) { a.raw(0x7100001Fu | 0x400u << 10 | unsigned(r) << 5); };
+            Label& first = labels.emplace_back();
+            Label& done = labels.emplace_back();
+            less(kT3, d, 0xD800);
+            below1024(kT3);
+            cond(LO, first);
+            a.bind(done);
+            later.push_back([this, s, i, d, less, below1024, &first, &done] {
+                Label inside, chars;
+                a.bind(first);
+                a.raw(0x11000400u | unsigned(i) << 5 | kT3);
+                ld(At::LdrW, kT2, s, kStrLength);
+                cmpW(kT3, kT2);
+                cond(HS, done);
+                ld(At::LdrB, kT2, s, kStrBits);
+                a.rawImm(kT3, StringCell::kOutOfLine);
+                rrr(0x6A000000u, kZ, kT2, kT3);
+                cond(EQ, inside);
+                ld(At::LdrX, kT2, s, kStrChars);
+                a.rawBranch(chars);
+                a.bind(inside);
+                a.rawAdd(kT2, s, kStrChars);
+                a.bind(chars);
+                a.raw(0x11000400u | unsigned(i) << 5 | kT3);
+                a.rawMemAt(At::LdrH, kT2, kT2, kT3);
+                less(kT2, kT2, 0xDC00);
+                below1024(kT2);
+                cond(HS, done);
+                a.raw(0x0B000000u | unsigned(d) << 16 | 10u << 10 | unsigned(kT2) << 5 | unsigned(d));  // second + first << 10
+                a.rawImm(kT3, std::uint32_t(0x10000 - (0xD800 << 10)));
+                rrr(0x0B000000u, d, d, kT3);
+                a.rawBranch(done);
+            });
+        }
         later.push_back([this, s, i, d, &bad, &outside, &have] {
             Label narrow;
             a.bind(outside);

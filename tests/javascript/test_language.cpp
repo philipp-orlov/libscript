@@ -7020,6 +7020,49 @@ for (const s of [known.slice(1, -1), "class A { static { " + known.slice(1, -1) 
              std::string("120|named|1|10:13|stored2|11|0,1,2,3|true|later|2|1|true|false|true|false|true|f|block|true|7|184|/ return 8 }|5|7|1|3|1,2,0,1,undefined|8|330|359:68\n0\nSyntaxError,SyntaxError,SyntaxError,SyntaxError"));
 }
 
+TEST(restParametersThatAreOnlyPassedOn)
+{
+    // Such a parameter has no array (`CodeBlock::kRestRegs`): each function against one that reads the parameter another way
+    // too, with more and fewer arguments than there are registers for, and an array iterator of the program's own.
+    js::Context::Options options;
+    options.runtimeCode = true;  // (`eval`)
+    js::Context ctx(options);
+    CHECK_EQ(ctx.eval(R"js(
+function n(){ return arguments.length+':'+Array.prototype.join.call(arguments,',') }
+class T { constructor(...a){ this.a=a } }
+class D extends T { constructor(x,...r){ super(...r); this.x=x } }
+class S extends T { constructor(...r){ super(1,2,...r) } }
+const o={x:42,g:n,m(...r){return this.x+n(7,...r)},u(i,g,...r){return g.call(this,this.x+i,...r)}};
+const text=[
+ '(...r)=>n(...r)','(...r)=>n(1,...r)','(...r)=>o.g(...r)','(...r)=>o?.g(1,2,...r)','(...r)=>new T(...r).a','(...r)=>new T(0,0,...r).a',
+ '(...r)=>new D(...r).x+"/"+new D(...r).a','(...r)=>new S(...r).a','(...r)=>o.m(...r)','(...r)=>o.u(3,function(...z){return this.x+n(...z)},...r)',
+ '(a=5,...r)=>n(a,...r)','({length:a}=[9],...r)=>n(a,...r)','(a,...r)=>{let s="";for(let i=0;i<3;i++)s+=n(i,...r);return s}','(...r)=>n(...r)+n(1,...r)+n(...r)',
+ '(...r)=>n.bind(null,9)(...r)','(...r)=>Math.max(...r)','(...r)=>String.fromCharCode(65,...r).length','function f(k,...r){return k>0&&k<9?f(k-1,...r):n(...r)}',
+ '(...r)=>{try{(void 0)(...r)}catch(e){return e instanceof TypeError}}','(...r)=>{try{return n(1,...r)}finally{n(...r)}}',
+ '(...r)=>{r;return n(...r)}','(...r)=>(()=>n(...r))()','(...r)=>{r=[1];return n(...r)}','(...r)=>{let s=n(...r);{let r=[8,9];s+=n(...r)}return s}',
+ '(...r)=>n(...r,1)','(...r)=>n(...r,...r)','(...r)=>{var r;return n(...r)}','(...r)=>{function r(){}return typeof r+n(1)}','(...r)=>n({r}.r.length,...r)',
+ '(a,b,...r)=>n(b,a,...r)','(...r)=>{let v=0;for(const a of [1,2])v+=n(a,...r).length;return v}'];
+const sets=[[],[1],[1,2],[1,2,3],[1,2,3,4],[1,2,3,4,5],[1,2,3,4,5,6,7,8,9]];
+const bad=[];
+for(const s of text)for(const k of [0,1]){
+  // the same function, and one that also reads the parameter another way
+  const f=eval('('+s+')'), g=eval('('+(s.includes('=>{')?s.replace('=>{','=>{typeof '+(s.includes('function r')?'0':'r')+';'):s.replace('=>','=>(typeof r,')+(s.includes('=>')?')':''))+')');
+  for(const a of k?sets:sets.slice().reverse()){let v;for(let i=0;i<150;i++)v=f(...a);if(String(v)!==String(g(...a)))bad.push(s+' '+a+': '+v+' for '+g(...a))}
+}
+const one=(...r)=>n(...r),two=(a,...r)=>n(a,...r);
+let h=0;for(let i=0;i<5000;i++)h+=one(i,1).length+two(i,1,2,3,4,5,6,7).length+two().length;
+const orig=Array.prototype[Symbol.iterator];let seen=[];
+function twice(...r){return n(...r)+' '+n(0,...r)}
+Array.prototype[Symbol.iterator]=function*(){if(!seen.includes(this))seen.push(this);for(let i=0;i<this.length;i++)yield this[i]+1};
+const p=twice(1,2)+' '+twice(1,2,3,4,5,6)+' '+seen.length;
+Array.prototype[Symbol.iterator]=function(){this.push('z');return orig.call(this)};
+function mended(...r){const a=n(...r);Array.prototype[Symbol.iterator]=orig;return a+' '+n(...r)}
+const q=mended(1,2);
+[bad.join('; '),h,p,q,one.length,two.length,twice.length,(function(a,b,...c){n(...c)}).length].join('|');
+)js", "<test>").toString(),
+             std::string("|147780|2:2,3 3:0,2,3 6:2,3,4,5,6,7 7:0,2,3,4,5,6,7 2|3:1,2,z 3:1,2,z|0|1|0|2"));
+}
+
 TEST(directEvalStoresToMappedParameters)
 {
     // The parameters of a sloppy function that its arguments object maps, stored to and read by eval code, also by eval code in

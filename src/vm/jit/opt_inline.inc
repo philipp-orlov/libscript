@@ -40,7 +40,7 @@ bool Baseline::inlinable(const CodeBlock* C) const
     if (!C || C == code_ || (C->flags & CodeBlock::kLazy) || C->prof.size() < C->code.size() + C->nparams || C->code.size() > kInlineMaxCode ||
         JSFunction::outOfLine(C->upvals.size()))
         return false;
-    if (C->flags & (CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs |
+    if (C->flags & (CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs | CodeBlock::kRestRegs |
                     CodeBlock::kClassConstructor))
         return false;
     if ((C->flags & CodeBlock::kArrow) && readsThis(*C))
@@ -1182,7 +1182,7 @@ void Baseline::planDirectCalls()
             continue;
         CodeBlock* C = fn->code;
         if (!C || argc > C->nparams ||
-            (C->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs |
+            (C->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs | CodeBlock::kRestRegs |
                          CodeBlock::kClassConstructor)))
             continue;  // (`arguments.length` alone reads the count the frame is pushed with)
         if (inlineCall(i, true))
@@ -1255,7 +1255,7 @@ void Baseline::planCodeCall(std::uint32_t i)
     const unsigned argc = in.c;
     auto takes = [&](CodeBlock* C) {
         return C && !(C->inlinedFrom && C != code_) && argc <= C->nparams &&
-               !(C->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs |
+               !(C->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs | CodeBlock::kRestRegs |
                              CodeBlock::kClassConstructor | CodeBlock::kProgram));
     };
     // A site that has called up to four functions: each by its code, compared in turn.
@@ -2350,7 +2350,7 @@ bool Baseline::inlineNew(std::uint32_t i, bool decideOnly)
         return false;
     CodeBlock* C = f->code;
     if (!C || !C->constructor || (C->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen |
-                                              CodeBlock::kNeedsArgs | CodeBlock::kArgCount | CodeBlock::kDerived)))
+                                              CodeBlock::kNeedsArgs | CodeBlock::kRestRegs | CodeBlock::kArgCount | CodeBlock::kDerived)))
         return false;
     // A base class's constructor as a function's. Its field initialiser (fixed when the class is made) is undefined, and
     // the call of it jumped over; or one that only defines private fields as constants, which is taken in too.

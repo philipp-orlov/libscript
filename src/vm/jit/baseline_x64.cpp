@@ -1724,6 +1724,8 @@ CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::
             return {0, 0};
         if (tierUpBlock(vm, runs, c) != c)
             return {0, 0};
+        if (c->flags & CodeBlock::kRestRegs)
+            learnRest(c, argc);
         compileTier1(vm, c);
         if (!c->tier1)
             return {0, 0};
@@ -1747,7 +1749,7 @@ CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::
             setRegister(vm, newR[0], toObject(vm, newR[0]));  // a primitive `this`: an object of it
     }
     const std::uint32_t keep = 1 + (argc < c->nparams ? argc : c->nparams);
-    JSArray* argsArray = (c->flags & CodeBlock::kNeedsArgs) ? jitCaptureArguments(vm, c, newR + 1, argc) : nullptr;
+    JSArray* argsArray = capturesArgs(c, argc) ? jitCaptureArguments(vm, c, newR + 1, argc) : nullptr;
     if (newR + c->nregs + 1 > vm.stackInit) [[unlikely]]
         vm.fillStack(newR + c->nregs + 1);  // one past: compiled code's test of the stack wants it
     {
@@ -1767,7 +1769,7 @@ CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::
         // In the register after the parameters, which the clearing above left empty.
         if (newR + 1 + c->nparams >= vm.stackInit)
             vm.fillStack(newR + 2 + c->nparams);
-        setRegister(vm, newR[1 + c->nparams], toJSValue(argsArray));
+        setRegister(vm, newR[capturedAt(c)], toJSValue(argsArray));
     }
     *vm.frameTop++ =
         Frame{c, runs, nullptr, newR, std::uint16_t(ins->a), 0, argc, construct, true, 0,
@@ -1896,15 +1898,18 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitNewPromise(VM* vm, JSValue* t
 /// The array a callee with `kNeedsArgs` finds in the register after its parameters (its `arguments`, or its rest
 /// parameter's array), made from the arguments in its frame-to-be: compiled code calls this before it pushes that frame.
 /// 1, or 0 with the exception parked.
+/// (`kRestRegs`: only of a call with more arguments than there are registers for.)
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitCaptureArgs(VM* vm, const CodeBlock* c, JSValue* newR, std::uint32_t argc)
 {
+    if (!capturesArgs(c, argc))
+        return 1;
     JSValue* const top = vm->stackTop;
     try {
         // (A scan clears the registers past the top, and bound arguments may sit past the caller's own.)
         vm->stackTop = std::max(top, newR + 1 + argc);
         JSArray* a = jitCaptureArguments(*vm, c, newR + 1, argc);
         vm->stackTop = top;
-        setRegister(*vm, newR[1 + c->nparams], toJSValue(a));
+        setRegister(*vm, newR[capturedAt(c)], toJSValue(a));
         return 1;
     } catch (...) {
         vm->stackTop = top;
@@ -4028,11 +4033,13 @@ private:
         slowNext_.insert(i + length(i));
         return slows_.back().label;
     }
+    /// The flags of a callee that may want an array of a call's `argc` arguments (`capturesArgs`).
+    static std::int32_t capturing(unsigned argc) { return CodeBlock::kNeedsArgs | (argc > CodeBlock::kRestRoom ? CodeBlock::kRestRegs : 0); }
     /// In a call sequence, the callee's function in RAX, its code in RCX, its baseline code in RDX and its registers in R9:
     /// a callee with `kNeedsArgs` goes to `cap`, where `captureArgs` follows.
-    void captureTest(Label& cap, Label& back)
+    void captureTest(Label& cap, Label& back, unsigned argc)
     {
-        a_.testI32(mem(RCX, kCbFlags), CodeBlock::kNeedsArgs);
+        a_.testI32(mem(RCX, kCbFlags), capturing(argc));
         a_.jcc(CNE, cap);
         a_.bind(back);
     }
@@ -6050,6 +6057,7 @@ void Baseline::emit(std::uint32_t i)
         return;
     case Op::NewTarget: helperOp(i, &helperThunk<jitNewTarget>); return;
     case Op::CallSpread: callSpread(i, in); return;
+    case Op::RestList: helperOp(i, &helperThunk<jitRestList>); return;
     case Op::ForInHas: {
         // The object's shape as `KeysOf` found it: it has every key still. Else the runtime looks (`jitForInHas`).
         const std::uint32_t target = i + 1 + std::uint32_t(std::int32_t(in.jump16()));
@@ -6370,7 +6378,7 @@ void Baseline::emit(std::uint32_t i)
         compare(i, in);
         return;
     case Op::Jmp: case Op::JTrue: case Op::JFalse: case Op::JNullish: case Op::JNotNullish: case Op::JUndefined:
-    case Op::JNotUndefined: case Op::JHole: case Op::JNotCallee: case Op::JNotCode: case Op::JNotArrayIter: case Op::JNotScriptFn: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter:
+    case Op::JNotUndefined: case Op::JHole: case Op::JNotCallee: case Op::JNotCode: case Op::JNotArrayIter: case Op::JNotRest: case Op::JNotScriptFn: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter:
     case Op::JLt: case Op::JLe: case Op::JGt: case Op::JGe: case Op::JNotLt: case Op::JNotLe: case Op::JNotGt:
     case Op::JNotGe: case Op::JStrictNe: case Op::JStrictEq: case Op::JEq: case Op::JNe:
     case Op::JLtI: case Op::JLeI: case Op::JGtI: case Op::JGeI: case Op::JNotLtI: case Op::JNotLeI: case Op::JNotGtI:
@@ -7757,6 +7765,10 @@ void Baseline::jumps(std::uint32_t i, const Ins& in)
         a_.bind(yes);
         return;
     }
+    case Op::JNotRest:
+        a_.cmpI32(mem(R13, kFrameArgc), std::int32_t(restFrom(code_) + in.a));
+        goIf(in.a ? CNE : CA, i, i + 1 + std::uint32_t(in.jump()));
+        return;
     case Op::JNotCallee: {
         const std::uint32_t target = i + 1 + std::uint32_t(in.jump());
         a_.mov(RAX, R(in.a));
@@ -9478,7 +9490,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
                                          CodeBlock::kAsyncGen;
             // (Tested after the checks, which are the same for it.)
             Label cap, back;
-            a_.testI32(mem(RCX, kCbFlags), capture ? refused : refused | CodeBlock::kNeedsArgs);
+            a_.testI32(mem(RCX, kCbFlags), capture ? refused : refused | capturing(nargs));
             a_.jcc(CNE, miss);
             auto checks = [&] {
                 // (Arguments past the parameters: in a deferred frame they sit in registers the callee's code sees to.)
@@ -9526,7 +9538,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             };
             checks();
             if (capture) {
-                a_.testI32(mem(RCX, kCbFlags), CodeBlock::kNeedsArgs);
+                a_.testI32(mem(RCX, kCbFlags), capturing(nargs));
                 a_.jcc(CNE, cap);
             }
             a_.bind(back);
@@ -9712,7 +9724,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
         // (A class with no constructor of its own takes the long way, which runs the constructor it inherits, or makes
         // the typed array of a class over one, with none of the constructors that only pass their arguments on.)
         a_.testI32(mem(RCX, kCbFlags), CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kImplicit |
-                                           (def_ ? 0 : std::int32_t(CodeBlock::kNeedsArgs)));
+                                           (def_ ? 0 : capturing(argc)));
         a_.jcc(CNE, helper);
         // (Arguments past the parameters: in a deferred frame they sit in registers the callee's code sees to.)
         if (!def_) {
@@ -9816,7 +9828,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
         a_.lea(R9, R(base + 1));
         Label cap, back;
         if (def_)
-            captureTest(cap, back);
+            captureTest(cap, back, argc);
         a_.dec32(mem(R12, kVmTicks));
         topFrame();
         a_.lea(RDI, mem(R11, std::int32_t(sizeof(Frame))));

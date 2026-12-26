@@ -313,7 +313,12 @@ struct CodeHead
         /// Code of the host (`ModuleInfo::hostScope`): its global names are the global object's properties, never the
         /// `let`, `const` and `class` that a program's scripts declare. So are those of the engine's own (`kBuiltin`).
         kHostScope = 2097152,
+        /// A rest parameter that is only passed on (`f(x, ...rest)`): a call makes no array of the arguments past the fixed
+        /// parameters. The next `kRestRoom` registers take them as parameters do, and `nparams` counts those and one more,
+        /// where the array is of a call with more (`capturesArgs`).
+        kRestRegs = 4194304,
     };
+    static constexpr std::uint32_t kRestRoom = 4;
 
     std::uint32_t refs = 1;
     std::uint32_t length = 0;  ///< the `length` property: parameters before the first default
@@ -459,6 +464,15 @@ struct CodeBlock : CodeHead
     CodeBlock(const CodeBlock&) = delete;
     CodeBlock& operator=(const CodeBlock&) = delete;
 };
+
+/// Whether a call of `c` with `argc` arguments puts an array of them in register `capturedAt(c)`.
+inline bool capturesArgs(const CodeHead* c, std::uint32_t argc) noexcept
+{
+    return (c->flags & CodeHead::kNeedsArgs) || ((c->flags & CodeHead::kRestRegs) && argc >= c->nparams);
+}
+/// The parameters before the rest parameter of a block with `kRestRegs`.
+inline std::uint32_t restFrom(const CodeHead* c) noexcept { return c->nparams - CodeHead::kRestRoom - 1u; }
+inline std::uint32_t capturedAt(const CodeHead* c) noexcept { return (c->flags & CodeHead::kRestRegs) ? c->nparams : c->nparams + 1u; }
 
 /// The instructions of a block, one per line, with its constants and children after them.
 std::string dump(const CodeBlock& block);

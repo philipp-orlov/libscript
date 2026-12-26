@@ -91,6 +91,7 @@ struct Binding
     /// through the object, which `Fn::margsName` holds.
     std::int16_t mapIndex = -1;
     const String* margs = nullptr;  ///< in the scopes around eval code: that variable (null: `Fn::margsName`)
+    bool passedOn = false;    ///< a rest parameter that is only passed on (`CodeBlock::kRestRegs`): the register is where its array would be
     bool catchParam = false;  ///< the name of `catch (e)`: a function of a block inside is still a `var` outside it
 };
 
@@ -562,6 +563,37 @@ bool mentions(const Node& n, const String& name)
         if (child && mentions(*child, name))
             return true;
     return false;
+}
+
+/// Whether the rest parameter `name` is only passed on in `n`, each time as the last argument of a call and the only spread
+/// one: `calls` counts them. (Not looked for inside functions: `Fn::captured` tells of those.)
+bool onlyPassedOn(const Node& n, const String& name, unsigned& calls)
+{
+    checkNativeStack();
+    if (n.kind == NK::Identifier || n.kind == NK::FunctionDecl || n.kind == NK::ClassDecl) {
+        if (n.text == name)
+            return false;
+    }
+    if (n.kind == NK::With)
+        return false;
+    if (isFunctionNode(n))
+        return true;
+    std::size_t args = n.list.size();
+    if ((n.kind == NK::Call || n.kind == NK::NewExpr) && args && n.list.back() && n.list.back()->kind == NK::Spread && !n.list.back()->declared &&
+        n.list.back()->a->kind == NK::Identifier && n.list.back()->a->text == name) {
+        for (std::size_t i = 0; i + 1 < args; ++i)
+            if (!n.list[i] || n.list[i]->kind == NK::Spread)
+                return false;
+        ++calls;
+        --args;
+    }
+    for (const ecmascript::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
+        if (*child && !onlyPassedOn(**child, name, calls))
+            return false;
+    for (std::size_t i = 0; i < args; ++i)
+        if (n.list[i] && !onlyPassedOn(*n.list[i], name, calls))
+            return false;
+    return true;
 }
 
 /// Marks the names of `declAt` that statement `at` of a list mentions where they can be read before they are initialised.
@@ -4897,7 +4929,19 @@ std::uint16_t Compiler::call(const Node& n, int dst, bool isNew)
     for (const ecmascript::NodePtr& arg : n.list)
         spread = spread || arg->kind == NK::Spread;
     std::uint32_t argc = std::uint32_t(n.list.size());
-    if (spread && !isNew && !superCall && n.list.size() == 1 && !n.list[0]->declared && n.list[0]->kind == NK::Spread) {
+    // `f(x, ...rest)` of a rest parameter that is only passed on: x, then the registers that have its arguments.
+    std::uint16_t passed = 0;
+    if (spread && (fn_->block->flags & CodeBlock::kRestRegs) && n.list.back()->kind == NK::Spread && !n.list.back()->declared &&
+        n.list.back()->a->kind == NK::Identifier)
+        if (const Binding* b = findInScopes(*fn_, n.list.back()->a->text); b && b->passedOn)
+            passed = b->reg;
+    if (passed) {
+        --argc;
+        for (std::uint32_t i = 0; i < argc; ++i) {
+            const std::uint16_t r = temp();
+            expr(*n.list[i], r);
+        }
+    } else if (spread && !isNew && !superCall && n.list.size() == 1 && !n.list[0]->declared && n.list[0]->kind == NK::Spread) {
         // `f(...src)`: the source itself goes where the array would, and the call (count 1) spreads a plain array as it is
         // or makes the array of what the source iterates.
         const std::uint16_t arr = temp();
@@ -4950,9 +4994,25 @@ std::uint16_t Compiler::call(const Node& n, int dst, bool isNew)
         emit(Op::FreshThisIfBound, std::uint16_t(base + 1), flag);
         fn_->top = at;
     }
+    Label called;
+    if (passed) {
+        // The usual way: as many as the calls of this function pass (`learnRest`), and nobody sees an array iterated.
+        const std::uint16_t arr = passed, first = temps(CodeBlock::kRestRoom);
+        Label slow;
+        for (std::uint32_t k = 0; k < CodeBlock::kRestRoom; ++k)
+            emit(Op::Mov, std::uint16_t(first + k), std::uint16_t(arr - CodeBlock::kRestRoom + k));
+        emitJump(Op::JNotArrayIter, 0, slow);
+        emitJump(Op::JNotRest, 0, slow);
+        emit(superCall ? Op::SuperCall : isNew ? Op::New : Op::Call, d, base, argc);
+        jump(called);
+        bind(slow);
+        emit(Op::RestList, arr, std::uint16_t(base + 2), argc);
+        argc = 0;
+    }
     emit(spread ? (superCall ? Op::SuperSpread : isNew ? Op::NewSpread : Op::CallSpread)
                 : (superCall ? Op::SuperCall : isNew ? Op::New : Op::Call),
          d, base, argc);
+    bind(called);
     if (superCall && thisBindsLate()) {
         // A second `super()` runs the parent constructor again and is an error once it has returned.
         const std::uint16_t at = fn_->top;
@@ -6771,6 +6831,7 @@ void Compiler::resume(const Node& n, CodeBlock* stub)
         stub->lines.swap(made->lines);
         stub->caches.swap(made->caches);
         stub->nregs = made->nregs;
+        stub->nparams = made->nparams;
         stub->flags |= made->flags;
         stub->flags &= ~std::uint32_t(CodeBlock::kLazy);
         vm_.releaseCode(made);
@@ -6807,9 +6868,25 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
                            argsUsed && argsLengthOnly;
     if (countOnly)
         block->flags |= CodeBlock::kArgCount;
-    const bool needsArgs = hasRest || (!arrow && !countOnly && (argsUsed || fn_->captured.count(String(u"%all"))));
+    bool needsArgs = hasRest || (!arrow && !countOnly && (argsUsed || fn_->captured.count(String(u"%all"))));
     // A rest parameter and no `arguments`: the call makes the rest array itself, in the register after the parameters.
     const bool restOnly = hasRest && !(!arrow && (argsUsed || fn_->captured.count(String(u"%all"))));
+    // No array at all where the parameter is only passed on: its arguments have registers of their own (`kRestRegs`).
+    bool passedOn = restOnly && n.list[fixed]->a->kind == NK::Identifier && !n.evalInside && !fn_->captured.count(n.list[fixed]->a->text) &&
+                    !(block->flags & (CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen));
+    if (passedOn) {
+        const String& name = n.list[fixed]->a->text;
+        unsigned calls = 0;
+        for (std::size_t i = 0; i < fixed && passedOn; ++i)
+            passedOn = onlyPassedOn(*n.list[i], name, calls);
+        passedOn = passedOn && !calls && onlyPassedOn(*n.d, name, calls) && calls;
+    }
+    if (passedOn) {
+        needsArgs = false;
+        block->flags |= CodeBlock::kRestRegs;
+        block->nparams = std::uint16_t(fixed + CodeBlock::kRestRoom + 1);
+        fn_->top = std::uint16_t(1 + block->nparams);
+    } else
     // `this`, the fixed parameters, then (if any) the arguments array.
     fn_->top = std::uint16_t(1 + fixed + (needsArgs ? 1 : 0));
     block->nregs = fn_->top;
@@ -7021,7 +7098,15 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
     }
 
     paramTdz_ = ParamTdz();
-    if (hasRest) {
+    if (passedOn) {
+        Binding b;
+        b.name = n.list[fixed]->a->text;
+        b.kind = BKind::Let;
+        b.reg = std::uint16_t(fixed + CodeBlock::kRestRoom + 1);
+        b.initialized = true;
+        b.passedOn = true;
+        fn_->scopes.back().bindings.push_back(b);
+    } else if (hasRest) {
         const Node& rest = *n.list[fixed];
         const Node& target = *rest.a;
         std::vector<String> names;

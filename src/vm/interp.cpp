@@ -1793,7 +1793,7 @@ JSArray* captureArguments(VM& vm, const JSValue* args, std::uint32_t argc)
 
 JSArray* captureArgumentsFor(VM& vm, const CodeBlock* c, const JSValue* args, std::uint32_t argc, JSValue callee)
 {
-    if (!(c->flags & CodeBlock::kRestOnly)) {
+    if (!(c->flags & (CodeBlock::kRestOnly | CodeBlock::kRestRegs))) {
         JSArray* all = captureArguments(vm, args, argc);
         if ((c->flags & CodeBlock::kArgsCallee) && isFunction(callee)) {
             // (A function that is not sloppy, or has other than plain parameters, finds the accessor that throws on
@@ -1811,10 +1811,60 @@ JSArray* captureArgumentsFor(VM& vm, const CodeBlock* c, const JSValue* args, st
         }
         return all;
     }
-    const std::uint32_t n = argc > c->nparams ? argc - c->nparams : 0;
+    const std::uint32_t fixed = (c->flags & CodeBlock::kRestRegs) ? restFrom(c) : c->nparams;
+    const std::uint32_t n = argc > fixed ? argc - fixed : 0;
     JSArray* rest = vm.newArray(vm.protos.array, 0, n);
-    rest->fillFresh(args + c->nparams, n);
+    rest->fillFresh(args + fixed, n);
     return rest;
+}
+
+/// `RestList` (opcodes.def) for the frame `fr`: false with an exception.
+bool restList(VM& vm, Frame* fr, const Ins* ins)
+{
+    JSValue* R = fr->R;
+    const std::uint32_t fixed = restFrom(fr->code), lead = ins->c;
+    JSValue& own = R[ins->a];
+    const bool plain = arrayIterationProtosIntact(vm);
+    std::uint32_t n = 0;
+    const JSValue* from = R + 1 + fixed;
+    Handle made;
+    if (fr->argc < fr->code->nparams) {
+        n = fr->argc > fixed ? fr->argc - fixed : 0;
+        if (!plain) {
+            // What the program iterates is the rest parameter's one array: the frame has it from now on.
+            JSArray* rest = vm.newArray(vm.protos.array, 0, n);
+            rest->fillFresh(from, n);
+            setReg(vm, own, toJSValue(rest));
+            fr->argc = fr->code->nparams;
+            vm.argsHigh = std::max(vm.argsHigh, &own + 1);  // (as an argument its caller lets go of)
+        }
+    }
+    if (fr->argc >= fr->code->nparams) {
+        auto* rest = static_cast<JSArray*>(asObject(own));
+        if (!arrayIterationIntact(vm, own) || spreadHoles(rest, rest->length)) {
+            made = Handle::adopt(spreadSource(vm, own));
+            if (made.get().isException())
+                return false;
+            rest = static_cast<JSArray*>(asObject(made.get()));
+        }
+        JSArray* list = vm.newArray(vm.protos.array, 0, lead + rest->length);
+        list->fillFresh(R + ins->b, lead);
+        for (std::uint32_t i = 0; i < rest->length; ++i) {
+            const JSValue v = rest->get(i);
+            retain(v);
+            list->append(vm, v);
+        }
+        setReg(vm, R[ins->b], toJSValue(list));
+        return true;
+    }
+    JSArray* list = vm.newArray(vm.protos.array, 0, lead + n);
+    list->fillFresh(R + ins->b, lead);
+    for (std::uint32_t i = 0; i < n; ++i) {
+        retain(from[i]);
+        list->append(vm, from[i]);
+    }
+    setReg(vm, R[ins->b], toJSValue(list));
+    return true;
 }
 
 /// What CreateDataPropertyOrThrow refuses (a class field or a computed class member defined on an object that cannot take
@@ -2992,6 +3042,17 @@ L_JNotCallee:
 L_JNotArrayIter:
     if (!arrayIterationProtosIntact(vm))
         pc += ins->jump();
+    NEXT();
+L_JNotRest: {
+    const std::uint32_t fixed = restFrom(code);
+    if (ins->a != (fr->argc > fixed ? fr->argc - fixed : 0))
+        pc += ins->jump();
+    NEXT();
+}
+L_RestList:
+    fr->pc = pc;
+    if (!restList(vm, fr, ins))
+        FAIL();
     NEXT();
 L_JNotScriptFn:
     if (const JSValue f = R[ins->a]; !isFunction(f) || (static_cast<JSFunction*>(asObject(f))->flags & JSFunction::kNative) ||
@@ -4717,6 +4778,8 @@ do_call: {
         const std::size_t at = c->code.size();
         for (std::uint32_t k = 0; k < c->nparams; ++k)
             c->prof[at + k] |= k < argc ? profBit(R[base + 2 + k]) : std::uint8_t(8);
+        if (c->flags & CodeBlock::kRestRegs)
+            learnRest(c, argc);
     }
 
     if (vm.frameTop >= vm.frameLimit || newR + c->nregs + 8 > vm.stackEnd || (c->tier1 && nativeStackLow())) [[unlikely]] {
@@ -4730,7 +4793,7 @@ do_call: {
             setReg<Def>(vm, newR[0], toObject(vm, newR[0]));  // a primitive `this`: an object of it
     }
     const std::uint32_t keep = 1 + (argc < c->nparams ? argc : c->nparams);
-    JSArray* argsArray = (c->flags & CodeBlock::kNeedsArgs) ? captureArgumentsFor(vm, c, newR + 1, argc, toJSValue(f)) : nullptr;
+    JSArray* argsArray = capturesArgs(c, argc) ? captureArgumentsFor(vm, c, newR + 1, argc, toJSValue(f)) : nullptr;
     // Past what is initialised the registers are fresh; below it, what this frame sits on top of may be the caller's dead
     // temporaries or arguments the callee has no parameter for, which let go of their values now.
     if (newR + c->nregs + 1 > vm.stackInit) [[unlikely]]
@@ -4754,7 +4817,7 @@ do_call: {
         // The array goes in the register after the parameters, which the clearing above left empty.
         if (newR + 1 + c->nparams >= vm.stackInit)
             vm.fillStack(newR + 2 + c->nparams);
-        setReg<Def>(vm, newR[1 + c->nparams], toJSValue(argsArray));
+        setReg<Def>(vm, newR[capturedAt(c)], toJSValue(argsArray));
     }
     *vm.frameTop++ = Frame{c, f, nullptr, newR, std::uint16_t(ins->a), 0, argc, isNew || isSuper, false, tailCarry,
                                           isNew ? callee : isSuper ? fr->newTarget : JSValue::undefined()};
@@ -6467,6 +6530,12 @@ int jitIterInit(VM& vm, std::uint32_t index)
     return 1;
 }
 
+int jitRestList(VM& vm, std::uint32_t index)
+{
+    JitCtx c = jitCtx(vm, index, false);
+    return restList(vm, vm.frameTop - 1, c.ins);
+}
+
 int jitNewRegExp(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
@@ -6761,6 +6830,20 @@ void jitUnwrapBound(VM& vm, JSValue* R, std::uint32_t base, std::uint32_t* argc)
         unwrapBound<true>(vm, R, base, argc);
     else
         unwrapBound<false>(vm, R, base, argc);
+}
+
+/// A call of a block with `kRestRegs` that has no compiled code yet: each `JNotRest` expects this call's count from now on, and
+/// the call after it passes that many. (No frame is between the two.)
+void learnRest(CodeBlock* c, std::uint32_t argc) noexcept
+{
+    const std::uint32_t fixed = restFrom(c), n = argc > fixed ? argc - fixed : 0;
+    if (n > CodeBlock::kRestRoom)
+        return;
+    for (std::size_t i = 0; i + 1 < c->code.size(); ++i)
+        if (c->code[i].opcode() == Op::JNotRest) {
+            c->code[i + 1].c = std::uint16_t(c->code[i + 1].c - c->code[i].a + n);
+            c->code[i].a = std::uint16_t(n);
+        }
 }
 
 JSArray* jitCaptureArguments(VM& vm, const CodeBlock* c, const JSValue* args, std::uint32_t argc)
@@ -7152,8 +7235,8 @@ JSValue VM::callLight(JSValue callee, JSValue thisValue, const JSValue* args, st
         if (deferred && !(f->flags & JSFunction::kNative) && c && c->tier1 && !otherRealm(*this, f) && frameTop < frameLimit &&
             R + c->nregs + 8 <= stackEnd &&
             ((c->flags & (CodeBlock::kArrow | CodeBlock::kStrict | CodeBlock::kNoThis)) || isObject(thisValue)) &&
-            !(c->flags & (CodeBlock::kClassConstructor | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen |
-                          CodeBlock::kNeedsArgs))) [[likely]] {
+            !(c->flags & (CodeBlock::kClassConstructor | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen)) &&
+            !capturesArgs(c, argc)) [[likely]] {
             // A compiled ordinary function in a deferred frame, which holds no counts: `this` and the arguments go in, and
             // the parameters there is no argument for are undefined.
             if (R + c->nregs + 1 > stackInit)
@@ -7197,8 +7280,8 @@ JSValue VM::callRepeated(const RepeatedCall& rc, const JSValue* args, std::uint3
     // What may change between calls: the code compiled or thrown away, and (a stub's, once compiled) its flags.
     CodeBlock* c = rc.fn ? rc.fn->code : nullptr;
     if (!c || !c->tier1 || stackTop + c->nregs + 8 > stackEnd ||
-        (c->flags & (CodeBlock::kClassConstructor | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen |
-                     CodeBlock::kNeedsArgs))) [[unlikely]]
+        (c->flags & (CodeBlock::kClassConstructor | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen)) ||
+        capturesArgs(c, argc)) [[unlikely]]
         return callInternal(rc.callee, rc.self, args, argc, false);
     JSValue* R = stackTop;
     if (R + c->nregs + 1 > stackInit) [[unlikely]]
@@ -7253,8 +7336,8 @@ JSValue VM::callInternal(JSValue callee, JSValue thisValue, const JSValue* args,
         return JSValue::exception();
     CodeBlock* c = f->code;
     if (!construct && c->tier1 &&
-        !(c->flags & (CodeBlock::kClassConstructor | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen |
-                      CodeBlock::kNeedsArgs))) {
+        !(c->flags & (CodeBlock::kClassConstructor | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen)) &&
+        !capturesArgs(c, argc)) {
         // A compiled ordinary function, the usual callback: `this` and the arguments it has parameters for go in. The rest
         // of its registers are undefined unless the frame sits on dead temporaries of a frame below (a native called
         // from a function whose own frame began inside its caller's): those are let go of, as a call between two
@@ -7307,7 +7390,7 @@ JSValue VM::callInternal(JSValue callee, JSValue thisValue, const JSValue* args,
         retainReg(*this, R[i]);
     const std::uint32_t keep = 1 + (argc < c->nparams ? argc : c->nparams);
     JSArray* argsArray = nullptr;
-    if (c->flags & CodeBlock::kNeedsArgs) {
+    if (capturesArgs(c, argc)) {
         stackTop = R + 1 + argc;  // what is above the top is nobody's
         argsArray = captureArgumentsFor(*this, c, R + 1, argc, toJSValue(f));
         stackTop = R;
@@ -7319,7 +7402,9 @@ JSValue VM::callInternal(JSValue callee, JSValue thisValue, const JSValue* args,
         if (!R[i].isUndefined())
             clearReg(*this, R[i]);
     if (argsArray)
-        setReg(*this, R[1 + c->nparams], toJSValue(argsArray));
+        setReg(*this, R[capturedAt(c)], toJSValue(argsArray));
+    if ((c->flags & CodeBlock::kRestRegs) && !c->tier1)
+        learnRest(c, argc);
     JSValue* savedTop = stackTop;
     *frameTop++ = Frame{c, f, nullptr, R, 0, 0, argc, construct, true, 0,
                                           construct ? (target.isUndefined() ? callee : target) : JSValue::undefined()};

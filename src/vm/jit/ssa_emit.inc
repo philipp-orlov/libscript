@@ -1243,6 +1243,7 @@ bool Baseline::ssaLoopKeepsShapes(std::uint32_t h, bool stores) const
         case Op::New:
         case Op::NewThis:     // (made in place: a new object of its own shape; what an allocation may run is queued as jobs)
         case Op::JNotArrayIter:
+        case Op::JNotRest:
         case Op::JNotGetter:  // (a test; the getter's body run in place is looked at as the loop's own code)
         case Op::JNotArgs:    // (likewise the list test of a call run in place)
             break;
@@ -3645,6 +3646,10 @@ bool Baseline::ssaBranch(std::uint32_t b, std::uint32_t i)
         a_.cmp(RAX, RDX);
         ssaCondEdges(b, CNE);
         return true;
+    case Op::JNotRest:
+        a_.cmpI32(mem(R13, kFrameArgc), std::int32_t(restFrom(code_) + in.a));
+        ssaCondEdges(b, in.a ? CNE : CA);
+        return true;
     case Op::JNotScriptFn: {
         Label no;
         loadValue(name_[in.a], RAX);
@@ -4442,7 +4447,7 @@ bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out)
     if (!C || !C->constructor ||
         (C->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen |
                      (thisOnly ? CodeBlock::kDerived | CodeBlock::kImplicit
-                               : (C->flags & CodeBlock::kImplicit) ? 0 : CodeBlock::kNeedsArgs | CodeBlock::kArgCount))))
+                               : (C->flags & CodeBlock::kImplicit) ? 0 : CodeBlock::kNeedsArgs | CodeBlock::kArgCount | CodeBlock::kRestRegs))))
         return false;
     // A base class's constructor, or a derived one whose parent is such. A class's field initialiser is fixed when the class
     // is made: undefined (the call of it jumped over), or one that only defines fields as constants, which is taken in too.
@@ -4779,7 +4784,7 @@ bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out)
                 const CodeBlock* SC = sf->code;
                 if ((sf->flags & JSFunction::kNative) || otherRealm(vm_, sf) || !SC || !SC->constructor ||
                     (SC->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen |
-                                  CodeBlock::kDerived | CodeBlock::kImplicit | CodeBlock::kNeedsArgs | CodeBlock::kArgCount)))
+                                  CodeBlock::kDerived | CodeBlock::kImplicit | CodeBlock::kNeedsArgs | CodeBlock::kArgCount | CodeBlock::kRestRegs)))
                     return false;
                 r[ci.a] = RV{};
                 r[ci.a].k = RV::Super;
@@ -4850,7 +4855,7 @@ bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out)
         const CodeBlock* U = body->code;
         if ((body->flags & JSFunction::kNative) || otherRealm(vm_, body) || !U || !U->constructor ||
             (U->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen |
-                         CodeBlock::kImplicit | CodeBlock::kNeedsArgs | CodeBlock::kArgCount)))
+                         CodeBlock::kImplicit | CodeBlock::kNeedsArgs | CodeBlock::kArgCount | CodeBlock::kRestRegs)))
             return false;
     }
     if (!walk(walk, body, argv.data(), in.c, body == f))
@@ -8256,7 +8261,7 @@ CodeBlock* Baseline::ssaDirectCallee(std::uint32_t i) const
     CodeBlock* C = vm_.codeByUid(code_->callProf[i]);
     if (!C || C->inlinedFrom || (!def_ && in.c > C->nparams) ||
         (C->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs | CodeBlock::kArgCount |
-                     CodeBlock::kClassConstructor | CodeBlock::kProgram)))
+                     CodeBlock::kClassConstructor | CodeBlock::kProgram)) || capturesArgs(C, in.c))
         return nullptr;
     return C;
 }
@@ -9140,7 +9145,7 @@ bool Baseline::ssaNative(std::uint32_t i)
     case Op::Lt: case Op::Le: case Op::Gt: case Op::Ge:
         return !failed;
     case Op::JNullish: case Op::JNotNullish: case Op::JUndefined: case Op::JNotUndefined: case Op::JHole:
-    case Op::JNotCode: case Op::JNotCallee: case Op::JNotArrayIter: case Op::JNotScriptFn: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter:
+    case Op::JNotCode: case Op::JNotCallee: case Op::JNotArrayIter: case Op::JNotRest: case Op::JNotScriptFn: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter:
         return true;
     case Op::IterNextPair: case Op::ForInHas:
         return !failed;

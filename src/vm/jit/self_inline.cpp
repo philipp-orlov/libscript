@@ -143,7 +143,7 @@ CodeBlock* selfInline(VM& vm, CodeBlock* c, JSFunction* f)
     if (!c->name || n == 0 || n > kSelfInlineMaxCode || !c->handlers.empty() || !c->evalScopes.empty() ||
         c->lines.size() != n)
         return nullptr;
-    if (c->flags & (CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs | CodeBlock::kArgCount |
+    if (c->flags & (CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs | CodeBlock::kArgCount | CodeBlock::kRestRegs |
                     CodeBlock::kClassConstructor | CodeBlock::kProgram | CodeBlock::kDerived))
         return nullptr;
     std::vector<bool> target(n + 1, false);

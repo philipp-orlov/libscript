@@ -333,6 +333,7 @@ void jitUnwrapBound(VM& vm, JSValue* R, std::uint32_t base, std::uint32_t* argc)
 bool jitUnwrapCall(VM& vm, JSValue* R, std::uint32_t* base, std::uint32_t* argc) noexcept;
 /// The call's arguments in an array, for `arguments` and rest parameters.
 JSArray* jitCaptureArguments(VM& vm, const CodeBlock* c, const JSValue* args, std::uint32_t argc);
+void learnRest(CodeBlock* c, std::uint32_t argc) noexcept;
 int jitIn(VM& vm, std::uint32_t index);
 int jitToString(VM& vm, std::uint32_t index);
 int jitToConcat(VM& vm, std::uint32_t index);
@@ -381,6 +382,7 @@ int jitDelegateCall(VM& vm, std::uint32_t index);
 int jitDelegateDone(VM& vm, std::uint32_t index);
 int jitGetIteratorObj(VM& vm, std::uint32_t index);
 int jitNewRegExp(VM& vm, std::uint32_t index);
+int jitRestList(VM& vm, std::uint32_t index);
 int jitSharedRegExp(VM& vm, std::uint32_t index);
 int jitEnvHas(VM& vm, std::uint32_t index);
 int jitArgMap(VM& vm, std::uint32_t index);

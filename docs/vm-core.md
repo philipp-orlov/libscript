@@ -72,6 +72,10 @@ includes what it calls), and an exception handler is entered by looking its labe
   with a count of their own), `length`, array and typed-array elements, boxes and up-values, `Ret` (including constructors),
   and calls: a compiled script callee gets its frame pushed in line and is called directly; natives and the rest go through
   `scriptVmJitCall`; one-argument `Math` natives are called without any of that.
+- A rest parameter that is only passed on (`function f(x, ...r) { g(x, ...r) }`) has no array (`CodeBlock::kRestRegs`). Its
+  first four arguments arrive in registers, as parameters do. The call of `g` is an ordinary `Call` with the count that the
+  calls of `f` were seen to pass (`learnRest`). `JNotRest` guards it. Another count, or an array iterator of the program's
+  own, takes the long way (`RestList`). A call with more than four makes the array, in the register after them.
 - Helpers (`jitGetProp` and the rest, in `interp.cpp`) are what the interpreter does for one instruction without the
   dispatch; stubs and templates without a fast path use them.
 - Generators, async functions and async generators are compiled too. A `yield` or an `await` writes the state into the

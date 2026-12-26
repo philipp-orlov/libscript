@@ -483,6 +483,19 @@ struct GraphEmit
                 r.push_back(k);
         return r;
     }
+    /// The registers a C call in `v` must keep: those of what lives on, and, for a way out taken after the call, those of
+    /// its state (a value may have its last use there).
+    std::uint64_t keptFor(Id v) const
+    {
+        std::uint64_t live = A.across[place_];
+        if (nd(v).state != kNo)
+            G.eachState(nd(v), [&](std::uint16_t, Id x) {
+                if (const Loc l = isK(nd(x).op) ? graph::kNowhere : A.at(x, 4 * place_ + 1); l >= 0)
+                    live |= 1ull << l;
+            });
+        const Loc o = A.out(v);
+        return o >= 0 ? live & ~(1ull << o) : live;
+    }
     std::int32_t save(const std::vector<int>& r)
     {
         const std::int32_t room = std::int32_t((8 * r.size() + 15) & ~std::size_t(15));
@@ -1495,7 +1508,7 @@ struct GraphEmit
         if (nan)
             a.rawBranch(same);
         a.bind(end);
-        const std::uint64_t live = A.across[place_];
+        const std::uint64_t live = loose ? keptFor(v) : A.across[place_];
         const Loc ol = A.out(v);
         later.push_back([this, x, y, d, nan, numbers, loose, bad, cells, live, ol, &same, &differ, &end] {
             if (nan) {
@@ -2124,8 +2137,7 @@ struct GraphEmit
         using namespace graph;
         const Node& n = nd(v);
         const CCallee& c = G.callees[n.aux];
-        const Loc ol = A.out(v);
-        const std::vector<int> r = kept(A.across[place_] & ~(ol >= 0 ? 1ull << ol : 0));
+        const std::vector<int> r = kept(keptFor(v));
         Label& bad = out(v);
         const std::int32_t room = save(r);
         std::vector<Move> m;
@@ -2157,7 +2169,6 @@ struct GraphEmit
         const Node& n = nd(v);
         const int o = gpr(n.in[0], kT0), key = gpr(n.in[1], kT1), d = outG(v);
         const bool has = n.aux & 1;
-        const Loc ol = A.out(v);
         Label& bad = out(v);
         Label& call = labels.emplace_back();
         Label& done = labels.emplace_back();
@@ -2166,7 +2177,7 @@ struct GraphEmit
         B.tableProbe(has, ObjClass(n.aux >> 1), call, done);
         a.bind(call);
         // (The object and the key where they were: no register of the probe's holds either.)
-        const std::vector<int> r = kept(A.across[place_] & ~(ol >= 0 ? 1ull << ol : 0));
+        const std::vector<int> r = kept(keptFor(v));
         movX(0, o);
         movX(1, key);
         const std::int32_t room = save(r);

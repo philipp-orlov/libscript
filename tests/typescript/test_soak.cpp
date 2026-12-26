@@ -123,7 +123,8 @@ TEST(steadyStateHeapDoesNotDrift)
     ctx.collectGarbage();
     const ts::Context::Stats after = ctx.stats();
 
-    CHECK(after.liveObjects <= base.liveObjects + 64);
+    // (What a dead frame left on the machine stack may keep the objects of one round: no more, however many rounds ran.)
+    CHECK(after.liveObjects <= base.liveObjects + 256);
     CHECK(after.liveStrings <= base.liveStrings + 64);
     CHECK(after.heapBytes <= base.heapBytes + (64u << 10));
     CHECK(after.strings <= base.strings + 32);

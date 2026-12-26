@@ -4331,7 +4331,7 @@ struct GraphEmit
     void jumpTable(const graph::List<Label*>& ways, int tmp)
     {
         Label table;
-        table.uses.push_back(std::int32_t(a.here()));
+        a.waitHere(table);
         a.raw(0x10000000u | unsigned(tmp));                                            // adr
         a.raw(0x8B204800u | unsigned(kT3) << 16 | unsigned(tmp) << 5 | unsigned(tmp));  // add tmp, tmp, w17, uxtw 2
         a.raw(0xD61F0000u | unsigned(tmp) << 5);                                       // br

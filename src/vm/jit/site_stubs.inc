@@ -4,21 +4,6 @@
 // The calls and the element accesses of the baseline code, once for all functions (part of baseline_x64.cpp). The code of such
 // a site is more than a thousand bytes, which take longer to write than most sites run.
 
-/// What a place of the baseline code calls (`VM::siteCode`), with the index of its instruction in rsi. Each reads the
-/// instruction for what else it needs, does it, and answers in rdx: 0 when it is done, 1 when it threw, 2 when the interpreter
-/// ran it and the frame goes on elsewhere (rax as from `scriptVmJitStep`); rsi is the index still. The operands are in rax,
-/// rcx and r8 (a call's are not), and what the instruction makes comes back in rax: the site writes its register, which is
-/// much faster than to find the register from here. `Truth`, `Strict`, `Loose` and `Lt` to `Ge` answer in rax only: 0 or 1,
-/// or 2 for what the runtime is to do. The registers compiled code keeps fixed are kept; no other is.
-enum class Site : unsigned
-{
-    Call, New, GetElem, PutElem, GetProp, PutProp, GetGlobal, TypeOf, InstanceOf, Truth, Strict, Loose, Lt, Le, Gt, Ge,
-    Arith,                    // Add to UShr, then the same with an immediate, Inc and Dec (`arithSites`)
-    Helper = Arith + 24,      // the helpers of `siteHelpers`: rdx 0 or 1, or 2 for what the interpreter is to run
-    Count = Helper + 72
-};
-static_assert(unsigned(Site::Count) == sizeof(VM::siteCode) / sizeof(void*), "the VM has room for them");
-
 /// The operations of `Site::Arith`.
 constexpr Op kArithSites[] = {Op::Add, Op::Sub, Op::Mul, Op::Div, Op::Mod, Op::BitAnd, Op::BitOr, Op::BitXor, Op::Shl, Op::Shr,
                               Op::UShr, Op::AddI, Op::SubI, Op::MulI, Op::ModI, Op::BitAndI, Op::BitOrI, Op::BitXorI, Op::ShlI,
@@ -47,7 +32,7 @@ constexpr HelperFn kSiteHelpers[] = {
     &helperThunk<jitPutElem>, &helperThunk<jitPutGlobal>, &helperThunk<jitGenOp>,
     &helperThunk<jitNewClass>, &helperThunk<jitDefMember>,
 };
-static_assert(std::size(kSiteHelpers) <= unsigned(Site::Count) - unsigned(Site::Helper));
+static_assert(std::size(kSiteHelpers) <= unsigned(Site::Step) - unsigned(Site::Helper));
 
 /// The code of every `Site`, made once; null members where there is no room for it.
 void* const* siteTable(VM& vm, CodeBlock* code)
@@ -86,14 +71,12 @@ void Baseline::site(Site s, std::uint32_t i)
 {
     a_.movImm(RSI, i);
     siteCall(s);
-    a_.test32(RDX, RDX);
-    a_.jcc(CNE, left_);
+    a_.jz32(RDX, left_, true);
 }
 
 void Baseline::siteCall(Site s)
 {
-    a_.mov(R11, mem(R12, vmOffset(&vm_.siteCode[unsigned(s)])));
-    a_.callReg(R11);
+    a_.callSite(unsigned(s));
     Label after;
     a_.bind(after);  // (what the assembler knew of the registers is gone)
 }
@@ -169,9 +152,8 @@ bool Baseline::shortSite(std::uint32_t i, const Ins& in)
         a_.cmpI(RAX, std::int32_t(kFalse));
         a_.jcc(CE, no);
         siteCall(Site::Truth);
-        a_.test32(RAX, RAX);
         if (op == Op::Not) {
-            a_.jcc(CE, no);
+            a_.jz32(RAX, no);
             a_.bind(yes);
             a_.movImm(RAX, kFalse);
             a_.jmp(done);
@@ -181,7 +163,7 @@ bool Baseline::shortSite(std::uint32_t i, const Ins& in)
             write(in.a, RAX);
         } else {
             const std::uint32_t target = i + 1 + std::uint32_t(in.jump());
-            a_.jcc(op == Op::JTrue ? CE : CNE, op == Op::JTrue ? no : yes);
+            a_.jz32(RAX, op == Op::JTrue ? no : yes, op != Op::JTrue);
             a_.bind(op == Op::JTrue ? yes : no);
             go(i, target);
             a_.bind(op == Op::JTrue ? no : yes);
@@ -335,8 +317,7 @@ bool Baseline::shortCompare(std::uint32_t i, const Ins& in)
         a_.jcc(holds, yes);
         a_.jmp(done);
         ask();
-        a_.test32(RAX, RAX);
-        a_.jcc(negated ? CNE : CE, done);
+        a_.jz32(RAX, done, negated);
         a_.bind(yes);
         go(i, target);
         a_.bind(done);
@@ -442,14 +423,24 @@ bool Baseline::shortArith(std::uint32_t i, const Ins& in)
 /// Where a shared piece of code did not finish an instruction (`Site`).
 void Baseline::emitLeft()
 {
-    if (left_.uses.empty())
+    if (!left_.waited())
         return;
     a_.bind(left_);
     a_.aluI32(7, RDX, 1);
     a_.jcc(CNE, tail_);
-    a_.mov(RDI, R12);
-    a_.call(throw_);
+    callShared(Site::Throw, throw_);
     a_.jmp(tail_);
+}
+
+/// The call of one of `Site::Step`, `Throw` and `Tier2`, whose argument is in rsi; `own` the function's own copy of it.
+void Baseline::callShared(Site s, Label& own)
+{
+    if (sites_) {
+        siteCall(s);
+        return;
+    }
+    a_.mov(RDI, R12);
+    a_.call(own);
 }
 
 void Baseline::writeSites(void** table)
@@ -460,6 +451,7 @@ void Baseline::writeSites(void** table)
     auto begin = [&](Site s) {
         a.align(16);
         at[unsigned(s)] = a.here();
+        a.siteEnter();
     };
     Label helper, step;  // the helper in rax, or the interpreter, for the instruction in rsi: how it ended to rdx
     auto toHelper = [&](HelperFn f) {
@@ -468,7 +460,7 @@ void Baseline::writeSites(void** table)
     };
     auto finished = [&] {
         a.movImm(RDX, 0);
-        a.ret();
+        a.siteRet();
     };
     // The block in r10, and the address of the instruction in r11.
     auto instruction = [&] {
@@ -895,10 +887,10 @@ void Baseline::writeSites(void** table)
     auto answers = [&](Label& yes, Label& no) {
         a.bind(yes);
         a.movImm(RAX, 1);
-        a.ret();
+        a.siteRet();
         a.bind(no);
         a.movImm(RAX, 0);
-        a.ret();
+        a.siteRet();
     };
     begin(Site::Truth);
     {
@@ -925,10 +917,10 @@ void Baseline::writeSites(void** table)
         a.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmSsaStrictEquals));
         a.callC(RAX);
         a.pop(RSI);
-        a.ret();
+        a.siteRet();
         a.bind(asked);
         a.movImm(RAX, 2);
-        a.ret();
+        a.siteRet();
         answers(yes, no);
     }
     for (unsigned k = 0; k < 4; ++k) {
@@ -942,10 +934,10 @@ void Baseline::writeSites(void** table)
         loadNumber(1, RCX, RDX);
         a.ucomisd(rel.swap ? 1 : 0, rel.swap ? 0 : 1);
         a.setccZx(rel.dc, RAX);
-        a.ret();
+        a.siteRet();
         a.bind(bad);
         a.movImm(RAX, 2);
-        a.ret();
+        a.siteRet();
     }
     for (unsigned k = 0; k < std::size(kArithSites); ++k) {
         begin(Site(unsigned(Site::Arith) + k));
@@ -1036,7 +1028,7 @@ void Baseline::writeSites(void** table)
             a.test(RAX, RAX);
             a.jcc(CNE, store);
             a.movImm(RDX, 1);
-            a.ret();
+            a.siteRet();
         }
         a.bind(bad);
         toHelperRead(step1 ? &helperThunk<jitStepOne> : k >= 11 ? &helperThunk<jitBinaryImm> : &helperThunk<jitArith>);
@@ -1060,7 +1052,7 @@ void Baseline::writeSites(void** table)
         operand(RAX, 1);
         a.movImm(RDX, 0);
         a.bind(threw);
-        a.ret();
+        a.siteRet();
         a.bind(stepRead);
         a.push(RSI);
         a.mov(RDI, R12);
@@ -1086,7 +1078,7 @@ void Baseline::writeSites(void** table)
         a.aluI32(7, RAX, 2);
         a.jcc(CE, step);
         a.movImm(RDX, 1);
-        a.ret();
+        a.siteRet();
         a.bind(fine);
         finished();
         a.bind(step);
@@ -1098,8 +1090,31 @@ void Baseline::writeSites(void** table)
         a.cmpI(RAX, std::int32_t(kStepFall));
         a.jcc(CE, fine);
         a.movImm(RDX, 2);
-        a.ret();
+        a.siteRet();
     }
+    for (const auto& [s, fn] : {std::pair{Site::Step, reinterpret_cast<std::uint64_t>(&scriptVmJitStep)},
+                                {Site::Throw, reinterpret_cast<std::uint64_t>(&scriptVmJitThrow)},
+                                {Site::Tier2, reinterpret_cast<std::uint64_t>(&scriptVmJitTier2)}}) {
+        begin(s);
+        a.push(RSI);
+        a.mov(RDI, R12);
+        a.movImm(RAX, fn);
+        a.callC(RAX);
+        a.pop(RSI);
+        a.siteRet();
+    }
+    begin(Site::BoxWritten);
+    a.aluI(5, RSP, 8);  // (the stack as in the function, for the call of a stub)
+    watchedWrite(RAX);
+    a.aluI(0, RSP, 8);
+    a.siteRet();
+    a.align(16);
+    at[unsigned(Site::Tail)] = a.here();
+    tailCode();
+    at[unsigned(Site::RetNew)] = a.here();
+    returnCode(true, false);
+    at[unsigned(Site::Ret)] = a.here();
+    returnCode(false, false);
     if (a.failed())
         return;
     const CodeSpan span = allocateCode(a.buf.size());
@@ -1120,6 +1135,7 @@ void Baseline::writeSites(void** table)
             for (unsigned j = 0; j < unsigned(Site::Count); ++j)
                 end = at[j] > at[k] ? std::min(end, at[j]) : end;
             const std::string name = k < 16 ? kNames[k] : k < unsigned(Site::Helper) ? opName(kArithSites[k - unsigned(Site::Arith)])
+                                     : k >= unsigned(Site::Step) ? "leave" + std::to_string(k - unsigned(Site::Step))
                                                                                        : "helper" + std::to_string(k - unsigned(Site::Helper));
             std::fprintf(map, "%llx %x site:%s\n", static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(table[k])),
                          unsigned(end - at[k]), name.c_str());
@@ -1228,6 +1244,7 @@ void Baseline::writeCallSite(std::int32_t* at, Label& interpreter)
     };
     a.align(16);
     at[unsigned(Site::Call)] = a.here();
+    a.siteEnter();
     operands();
     a.push(RSI);  // (and the stack is aligned as at a site)
     needObject(RAX, step);
@@ -1544,10 +1561,10 @@ void Baseline::writeCallSite(std::int32_t* at, Label& interpreter)
         a.mov8(mem(R10, RSI, 1), RDX);
         a.bind(out);
         a.movImm(RDX, 0);
-        a.ret();
+        a.siteRet();
         a.bind(threw);
         a.movImm(RDX, 1);
-        a.ret();
+        a.siteRet();
     }
     // The long way (`callPrepare`): it makes the call itself, or a frame that is entered here, or it leaves the instruction to
     // the interpreter.
@@ -1572,6 +1589,7 @@ void Baseline::writeCallSite(std::int32_t* at, Label& interpreter)
     // ---- `new`: of an ordinary compiled function here, `this` made in place when the function's `prototype` is one already ----
     a.align(16);
     at[unsigned(Site::New)] = a.here();
+    a.siteEnter();
     {
         Label cap, back, viaRuntime, made;
         operands();
@@ -1717,6 +1735,7 @@ void Baseline::writeElemSites(std::int32_t* at, Label& helper, Label& helperRead
         Label bad, notInt, typed, hole, given, notBare, otherClass, ints, args, doubles, isView, noObject, dict;
         a.align(16);
         at[unsigned(Site::GetElem)] = a.here();
+        a.siteEnter();
         needInt(RCX, notInt);
         a.test32(RCX, RCX);
         a.jcc(CS, bad);
@@ -1739,7 +1758,7 @@ void Baseline::writeElemSites(std::int32_t* at, Label& helper, Label& helperRead
         a.bind(written);
         a.mov(RAX, RDX);
         a.movImm(RDX, 0);
-        a.ret();
+        a.siteRet();
         a.bind(hole);
         a.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Arguments));
         a.jcc(CE, bad);
@@ -1882,6 +1901,7 @@ void Baseline::writeElemSites(std::int32_t* at, Label& helper, Label& helperRead
         Label bad, isNumber, typed, hole, done, stored, append, ints, doubles, kinds;
         a.align(16);
         at[unsigned(Site::PutElem)] = a.here();
+        a.siteEnter();
         needInt(RCX, bad);
         a.test32(RCX, RCX);
         a.jcc(CS, bad);
@@ -1909,7 +1929,7 @@ void Baseline::writeElemSites(std::int32_t* at, Label& helper, Label& helperRead
         a.bind(done);
         note();
         a.movImm(RDX, 0);
-        a.ret();
+        a.siteRet();
         a.bind(hole);
         {
             Label noNumber;
@@ -1985,7 +2005,7 @@ void Baseline::writeElemSites(std::int32_t* at, Label& helper, Label& helperRead
         a.jmp(done);
         a.bind(ignored);
         a.movImm(RDX, 0);
-        a.ret();
+        a.siteRet();
         a.bind(f64);
         a.mov(R10, mem(RAX, kTypedData));
         loadNumber(0, R8, RDX);

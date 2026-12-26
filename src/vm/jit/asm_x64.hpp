@@ -44,6 +44,7 @@ struct Label
     std::int32_t pos = -1;           ///< where it is bound, or -1
     std::vector<std::int32_t> uses;  ///< offsets of 32-bit displacements waiting for it
     bool bound() const noexcept { return pos >= 0; }
+    bool waited() const noexcept { return !uses.empty(); }
 };
 
 class X64
@@ -360,6 +361,12 @@ public:
     void cmpI32(const Mem& m, std::int32_t imm) { aluI32(7, m, imm); }
     void test(Reg a, Reg c) { opReg(true, 0x85, c, a); }
     void test32(Reg a, Reg c) { opReg(false, 0x85, c, a); }
+    /// To `l` if the 32 bits of `r` are zero (`nz`: if they are not). No flags to rely on after it.
+    void jz32(Reg r, Label& l, bool nz = false)
+    {
+        test32(r, r);
+        jcc(nz ? CNE : CE, l);
+    }
     void testI(Reg a, std::int32_t imm)
     {
         opReg(true, 0xF7, 0, a);
@@ -637,6 +644,29 @@ public:
     void callMem(const Mem& m) { opMem(false, 0xFF, 2, m); }
     void jmpMem(const Mem& m) { opMem(false, 0xFF, 4, m); }
     void ret() { b(0xC3); }
+    // A shared piece of code (`Site`), of which the code region holds one.
+    std::vector<std::pair<std::int32_t, std::uint32_t>> siteCalls;  ///< the displacements of the calls and jumps, and which piece each is to
+    void callSite(std::uint32_t which)
+    {
+        b(0xE8);
+        siteCalls.emplace_back(here(), which);
+        d32(0);
+    }
+    /// A jump to one, which leaves the function.
+    void jmpSite(std::uint32_t which)
+    {
+        b(0xE9);
+        siteCalls.emplace_back(here(), which);
+        d32(0);
+    }
+    void siteEnter() {}
+    void siteRet() { ret(); }
+    /// The calls and jumps to them in code that will run from `rx`, `table` with the address of each piece.
+    void linkSites(const std::uint8_t* rx, void* const* table) noexcept
+    {
+        for (const auto& [at, which] : siteCalls)
+            patch32(at, std::int32_t(static_cast<const std::uint8_t*>(table[which]) - (rx + at + 4)));
+    }
     void push(Reg r)
     {
         rex(false, 0, 0, r);

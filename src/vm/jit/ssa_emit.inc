@@ -1547,6 +1547,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
     ssa_ = &g;
     base_ = base;
     ssaCtor_ = ssa::constructs(*code_);
+    offsets_.assign(n_ + 1, ~0u);
     // (Where a read that has left its code counts its misses, `ssaColdRead`: made whole now, the code has its addresses.)
     if (code_->callProf.empty())
         for (std::uint32_t i = 0; i < n_ && code_->callProf.empty(); i += length(i))
@@ -2500,7 +2501,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
         a_.jmp(blockLabel_[b]);
         Label blamed;
         for (auto& [r, l] : blames) {
-            if (l->uses.empty())
+            if (!l->waited())
                 continue;
             a_.bind(*l);
             a_.movImm(RAX, std::uint64_t(r) + 1);

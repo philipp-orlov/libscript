@@ -1184,6 +1184,39 @@ struct WaitingFrame
     std::uint32_t args = 0;
     bool brief = false;  ///< the frame will not be in the loop long enough for a way in there to pay
 };
+/// What code written by a helper needs of the VM, looked up before by the VM's own thread (graph_emit.inc).
+struct GraphSeen
+{
+    struct Site
+    {
+        std::uint32_t bc;
+        HoleRec* hole;            ///< of a `push` (`VM::holeRecAt`)
+        std::uint32_t array;      ///< of an array made (`VM::arraySiteOf`)
+        std::uint32_t upvals;     ///< of a function made: how many variables it takes
+        std::uint32_t fnFlags;
+    };
+    struct Callee
+    {
+        std::uint64_t uid;
+        CodeBlock* code;
+        std::uint32_t params;
+        bool plainThis, newTarget;  ///< a `this` that is no object is the global one there; reads `new.target`
+    };
+    std::vector<Site> sites;  ///< by `bc`
+    std::vector<Callee> callees;
+    std::array<std::uint64_t, 8> typeNames{};
+    ValidityCell* holeCell = nullptr;  ///< `VM::holeStoreCell`
+    bool protoIsArray = false;
+    std::uint32_t arrayShape = 0, argumentsShape = 0, functionShape = 0, realmBits = 0;
+    JSObject* arrayProto = nullptr;
+    JSObject* global = nullptr;
+    std::uint64_t generatorNext = 0;
+    const Site* at(std::uint32_t bc) const noexcept
+    {
+        const auto s = std::lower_bound(sites.begin(), sites.end(), bc, [](const Site& x, std::uint32_t i) { return x.bc < i; });
+        return s != sites.end() && s->bc == bc ? &*s : nullptr;
+    }
+};
 Tier2Code* compileOptimizedCode(VM& vm, CodeBlock* code, const WaitingFrame& frame);
 /// What `compileOptimizedCode` gives while a helper is at the code: asked again in a while.
 Tier2Code* const kCompileLater = reinterpret_cast<Tier2Code*>(std::uintptr_t(1));
@@ -1369,6 +1402,13 @@ bool runCopy(VM& vm, Frame* fr, CodeBlock* code, CodeBlock** owner, CodeBlock* d
 
 constexpr unsigned kMergeAgain = 3;  // how often a block takes in calls found worth it later (`mergeAgain`)
 
+/// A frame goes into the optimized code at `header` (`Tier1Code::graphUses`).
+void noteLoopEntered(Tier1Code& t, std::uint32_t header) noexcept
+{
+    for (std::size_t k = 0; k < t.graphHeads.size() && k < 2; ++k)
+        t.graphUses[k] += t.graphHeads[k] == header;
+}
+
 /// `scriptVmJitTier2` at loop head `header` of `code`, which frame `fr` runs while its function runs `code`'s copy
 /// (`mergedCopy`): the frame made the copy's (its registers past `code`'s undefined, as they are past a frame's own), the
 /// copy's optimized code made if it is not there; the way into it at that loop head, or null to stay.
@@ -1405,6 +1445,7 @@ void* enterCopiedLoop(VM* vm, Frame* fr, CodeBlock* code, std::uint32_t header, 
     void* const to = d->tier2->osrAddress(at);
     if (!to)
         return nullptr;
+    noteLoopEntered(*d->tier1, at);
     vm->fillStack(fr->R + d->nregs);
     for (JSValue* r = fr->R + code->nregs; r < fr->R + d->nregs; ++r)
         *r = JSValue::undefined();
@@ -1514,7 +1555,7 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
         }
         // A loop that turns hot when its block was looked at already, for another loop or before the calls in it had run: its
         // own calls are taken in.
-        if (!active && vm->mergeInlining && header != 0xFFFFFFFFu && code->mergeTried && !code->mergedCopy && code->remerged < kMergeAgain &&
+        if (!active && vm->mergeInlining && header != 0xFFFFFFFFu && code->mergeTried && !code->mergedCopy && code->remerged < kMergeAgain && !code->tier1->graphJob &&
             ssaTierMode() >= 2 && !fr->construct && owner && *owner == code && !(code->flags & CodeBlock::kGenerator))
             if (CodeBlock* d = mergeAgain(*vm, code, header))
                 runCopy(*vm, fr, code, owner, d);
@@ -1550,6 +1591,8 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
         }
         // A frame `new` made stays in the baseline code, unless the optimized code was made for those too.
         void* const to = header == 0xFFFFFFFFu || (fr->construct && !code->tier2->ctor) ? nullptr : code->tier2->osrAddress(header);
+        if (to)
+            noteLoopEntered(*code->tier1, header);
         // A generator may go on in the baseline code (a guard failed, or it threw): a loop is entered again after a few rounds.
         code->tier2Counter = code->tier2->graph ? 300 : !(code->flags & CodeBlock::kGenerator) ? 0x40000000 : to ? 3 : 1000;
         return to;
@@ -2927,6 +2970,20 @@ private:
     /// the register read, as it is now. Calls and joins between are passed over: only for code that checks the guess.
     JSValue guessBefore(std::uint32_t i, unsigned reg) const
     {
+        // (The graph tier asks for a call's function once for each kind it may be.)
+        if (!graph_)
+            return guessedBefore(i, reg);
+        if (guessAt_ != i || guessReg_ != reg) {
+            guess_ = guessedBefore(i, reg);
+            guessAt_ = i;
+            guessReg_ = reg;
+        }
+        return guess_;
+    }
+    mutable std::uint32_t guessAt_ = ~0u, guessReg_ = 0;
+    mutable JSValue guess_;
+    JSValue guessedBefore(std::uint32_t i, unsigned reg) const
+    {
         for (std::uint32_t j = i; j-- > 0;) {
             if (code_->code[j].opcode() == Op::Cache)
                 continue;
@@ -3221,16 +3278,17 @@ private:
     /// (VM::holeStoreCell), with `tmp` as scratch; false, emitting nothing, when it can be now.
     bool plainHoleGuard(Reg tmp, Label& fail, std::uint32_t i, Reg arr = RAX)
     {
-        JSObject* const ap = vm_.protos.array;
-        ValidityCell* const cell = vm_.holeStoreCell();
+        JSObject* const ap = seen_ ? seen_->arrayProto : vm_.protos.array;
+        ValidityCell* const cell = seen_ ? seen_->holeCell : vm_.holeStoreCell();
         if (!cell)
             return false;
-        hold(cell);
+        if (!seen_)
+            hold(cell);
         // A plain array, or one of the shape the site met last whose prototypes have no element while its cell holds
         // (`HoleRec`, which the runtime fills).
-        HoleRec* const rec = vm_.holeRecAt(code_, i);
+        HoleRec* const rec = seen_ ? seen_->at(i)->hole : vm_.holeRecAt(code_, i);
         Label recorded, chain;
-        a_.cmpI32(mem(arr, 0), std::int32_t(vm_.rootShapeFor(ap, 0)->id));
+        a_.cmpI32(mem(arr, 0), std::int32_t(seen_ ? seen_->arrayShape : vm_.rootShapeFor(ap, 0)->id));
         a_.jcc(CNE, recorded);
         a_.movImm(tmp, reinterpret_cast<std::uint64_t>(cell));
         a_.cmpI32(mem(tmp, kValidityValid), 0);
@@ -3248,7 +3306,7 @@ private:
         a_.cmpI32(mem(tmp, std::int32_t(offsetof(ValidityCell, holes))), 1);
         a_.jcc(CNE, fail);
         a_.bind(chain);
-        if (ap->cls() == ObjClass::Array) {
+        if (seen_ ? seen_->protoIsArray : ap->cls() == ObjClass::Array) {
             a_.movImm(tmp, reinterpret_cast<std::uint64_t>(ap));
             a_.cmpI32(mem(tmp, kArrayLength), 0);
             a_.jcc(CNE, fail);
@@ -3444,7 +3502,10 @@ private:
     bool allocArray(Label& slow, ObjClass cls = ObjClass::Array, std::uint32_t site = 0)
     {
         CellHeader h{};
-        h.shape = vm_.rootShapeFor(cls == ObjClass::Arguments ? vm_.protos.arguments : vm_.protos.array, 0)->id;
+        if (seen_)
+            h.shape = cls == ObjClass::Arguments ? seen_->argumentsShape : seen_->arrayShape;
+        else
+            h.shape = vm_.rootShapeFor(cls == ObjClass::Arguments ? vm_.protos.arguments : vm_.protos.array, 0)->id;
         h.cls = std::uint8_t(cls);
         h.kind = std::uint8_t(0x80 | std::uint8_t(Kind::Object));
         allocCellHere(sizeof(JSArray), h, slow, false);
@@ -4636,7 +4697,7 @@ private:
     /// yet, the iteration's epoch not current: the call the long way sees to those). rax and rdx are lost.
     void argsListTest(Reg v, std::uint32_t want, Label& no)
     {
-        const std::uint32_t root = vm_.arrayRootShape;
+        const std::uint32_t root = seen_ ? seen_->arrayShape : vm_.arrayRootShape;
         if (!root) {
             a_.jmp(no);
             return;
@@ -4648,10 +4709,10 @@ private:
         a_.cmpI32(mem(v, 0), std::int32_t(root));
         if (!(want & 0x8000u)) {
             // Or, for `apply`, an arguments object with no property of its own (`argsListIs`).
-            if (!vm_.argumentsRootShape)
+            if (!seen_ && !vm_.argumentsRootShape)
                 vm_.argumentsRootShape = vm_.rootShapeFor(vm_.protos.arguments, 0)->id;
             a_.jcc(CE, rootShape);
-            a_.cmpI32(mem(v, 0), std::int32_t(vm_.argumentsRootShape));
+            a_.cmpI32(mem(v, 0), std::int32_t(seen_ ? seen_->argumentsShape : vm_.argumentsRootShape));
             a_.jcc(CNE, no);
             a_.cmpI8(mem(v, kHdrCls), std::uint8_t(ObjClass::Arguments));
             a_.jcc(CNE, no);
@@ -5175,13 +5236,14 @@ private:
     /// In the first realm that is one test, of the native bit and the realm's bits together; `scratch` is written in another.
     void testScriptHere(const Mem& m, Reg scratch)
     {
-        if (!vm_.realmBits) {
+        const std::uint32_t realm = seen_ ? seen_->realmBits : vm_.realmBits;
+        if (!realm) {
             a_.testI32(m, JSFunction::kNative | JSFunction::kRealmMask);
             return;
         }
         a_.mov32(scratch, m);
         a_.aluI32(4, scratch, std::int32_t(JSFunction::kNative | JSFunction::kRealmMask));
-        a_.aluI32(7, scratch, std::int32_t(vm_.realmBits));
+        a_.aluI32(7, scratch, std::int32_t(realm));
     }
     /// To `no` unless `r` holds a function in JavaScript of this realm (`JNotScriptFn`). Uses rdi.
     void scriptFnTest(Reg r, Label& no)
@@ -5405,6 +5467,7 @@ private:
     friend struct GraphEmit;
     friend struct GraphJob;
     bool graph_ = false;
+    const GraphSeen* seen_ = nullptr;  ///< while a helper may be writing the code
     Label* back_ = nullptr;
     Label* way_ = nullptr;  ///< where the jump being emitted goes, for the graph tier (null: `at_` of its target)
     bool ssaCtor_ = false;  ///< made for frames `new` makes too

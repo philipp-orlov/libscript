@@ -250,11 +250,31 @@ bool argsReadInPlace(VM& vm, const CodeBlock& C, const std::vector<bool>& reache
 /// Whether a register of [`lo`, `hi`) is read after the call at `k` of `c` before it is written again: a function run in
 /// place there would have its registers over a value still wanted (the arguments one run in place around it keeps in
 /// registers past its own, `argsReadInPlace`).
-bool readAfterCall(const CodeBlock& c, std::uint32_t k, unsigned lo, unsigned hi)
+/// `live`: of `c`, for all the calls asked about.
+struct LiveRegs
+{
+    std::vector<std::uint64_t> before;  ///< `opt::liveBefore`
+    std::size_t words = 0;
+    int known = 0;  ///< -1: it does not know these instructions
+};
+bool readAfterCall(const CodeBlock& c, std::uint32_t k, unsigned lo, unsigned hi, LiveRegs& live)
 {
     if (lo >= c.nregs)
         return false;
     const std::uint32_t n = std::uint32_t(c.code.size());
+    if (!live.known)
+        live.known = opt::liveBefore(c, ssa::effects, live.before, live.words) ? 1 : -1;
+    if (live.known > 0) {
+        const auto read = [&](std::uint32_t at, int but) {
+            for (unsigned r = lo; at < n && r < hi && r < c.nregs; ++r)
+                if (int(r) != but && (live.before[live.words * at + r / 64] >> (r % 64) & 1))
+                    return true;
+            return false;
+        };
+        return read(opt::nextOf(c, k), -1) || std::any_of(c.handlers.begin(), c.handlers.end(), [&](const Handler& h) {
+            return k >= h.start && k < h.end && read(h.target, int(h.reg));  // (the handler's register is written on the way there)
+        });
+    }
     std::vector<std::uint8_t> seen(n, 0);
     std::vector<std::uint32_t> work;
     std::vector<std::uint16_t> wanted;
@@ -1053,6 +1073,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
     bool writersTried = false;
     std::uint32_t added = 0, addedTiny = 0;
     unsigned normal = 0;
+    LiveRegs live;
     // With the SSA tier, which inlines nothing itself, a tiny callee (`uint` in compiled C) is taken in at many more sites.
     const bool ssaTier = ssaTierMode() >= 2;
     auto tiny = [&](const CodeBlock* C) { return ssaTier && copySize(C) <= kMergeTinyCallee; };
@@ -1188,7 +1209,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                     }
                     if (!within || again)
                         continue;
-                    if (readAfterCall(*c, j, in.b + 1u + in.c, in.b + 2u + in.c + C->nregs + 32u))
+                    if (readAfterCall(*c, j, in.b + 1u + in.c, in.b + 2u + in.c + C->nregs + 32u, live))
                         continue;
                 }
                 const std::uint32_t cost = copySize(C) + C->nregs + 5;
@@ -1310,7 +1331,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                 if (!within || again)
                     continue;
                 // (Its registers would lie past the call's, where the one around it may keep its arguments.)
-                if (readAfterCall(*c, j, in.b + 2u + in.c, in.b + 2u + in.c + C->nregs + 32u))
+                if (readAfterCall(*c, j, in.b + 2u + in.c, in.b + 2u + in.c + C->nregs + 32u, live))
                     continue;
             }
             const std::uint32_t cost = copySize(C) + C->nregs + 4;

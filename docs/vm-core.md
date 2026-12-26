@@ -867,7 +867,12 @@ A site that sees more shapes than that is marked megamorphic (`InlineCache::flag
 an object it inherits from, or nowhere. It also answers for an inherited getter that returns one field or one constant
 (`plainGetter`): `MegaEntry::getter` marks it, because the answer is not the same for another receiver
 (`Reflect.get(o, k, receiver)`, `megaByGetter`). An entry with a validity cell holds while the cell is valid. A new getter
-on a prototype ends the validity of its chain.
+on a prototype ends the validity of its chain. The cell keeps a list of its entries (`VM::megaLink`), and its end clears them
+(`VM::endValidity`), so a read that hits asks no cell.
+Compiled code reads the first part of the table only (`MegaPlace`, 16 bytes an entry). `tag` has the shape and 32 bits of the
+name's address, and the other bits of the address are in the place of the entry: one comparison tells both. `where` says
+where the value is: an offset in the object, an offset in its slots out of line, or an address (a slot of a prototype, or the
+value in the entry). A hit takes 13 to 17 instructions, which the graph tier has in place.
 The table learns a read that needs a validity cell when it misses for the second time (`MegaEntry::missed`): the shapes of a
 class made for one object are read once and get no entry. The first miss is answered by a lookup (`megaReadPlain`). A data
 property of the object itself needs no cell, and is learned at once. A read that the table cannot hold is not tried again

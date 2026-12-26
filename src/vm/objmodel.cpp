@@ -71,7 +71,7 @@ bool knownTrap(VM& vm, ProxyState* ps, VM::TrapKey* t, JSValue* trap)
 void learnTrap(VM& vm, ProxyState* ps, TrapSet::Which which, Key key) noexcept
 {
     const std::uint32_t shape = asObject(ps->handler)->h.shape;
-    const MegaEntry& e = vm.megaRead[VM::megaSlot(shape, key)];
+    const MegaEntry& e = *vm.megaOf(shape, key);
     if (e.absent || e.getter)  // (a dictionary's, or what a getter answers: no slot of the handler's own or above it)
         return;
     TrapSet& set = *vm.trapSetFor(shape, true);

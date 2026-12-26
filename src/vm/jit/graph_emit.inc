@@ -247,23 +247,22 @@ struct EndGraphJob
 };
 using GraphJobPtr = std::unique_ptr<GraphJob, EndGraphJob>;
 
-/// The megamorphic tables for the graph tier's code (`VM::megaRead`, `VM::megaStores`; the VM is in x21): called with the
-/// object in x14 and the key in x15, whose cells they may be asked about whatever they are. Both registers stay.
+/// The megamorphic table of stores for the graph tier's code (`VM::megaStores`; the VM is in x21): called with the object in
+/// x14 and the key in x15, a cell of any kind. Both registers stay.
 struct GraphStubs
 {
-    void* read = nullptr;   ///< x17: what `x14[x15]` reads, or 0 when the table does not say. Uses x16.
     void* store = nullptr;  ///< `x14[x15] = x16`. x17: 1 when it is done, else 0 and nothing is. Uses x1.
 };
 
 const GraphStubs& graphStubs()
 {
     static const GraphStubs result = [] {
-        static_assert(offsetof(VM, megaRead) < 32760 && offsetof(VM, megaStores) < 32760, "one load finds a table");
+        static_assert(offsetof(VM, megaStores) < 32760, "one load finds the table");
         GraphStubs st;
         A64 a;
         using At = A64::At;
         constexpr int kObj = 14, kKey = 15, kVal = 16, kOut = 17, kVm = 21, kStack = 28;
-        constexpr int EQ = 0, NE = 1, HS = 2;
+        constexpr int NE = 1, HS = 2;
         const auto rrr = [&a](std::uint32_t op, int d, int n, int m) { a.raw(op | unsigned(m) << 16 | unsigned(n) << 5 | unsigned(d)); };
         const auto cmpW = [&](int n, int m) { rrr(0x6B000000u, 31, n, m); };
         const auto enter = [&a] {
@@ -288,56 +287,6 @@ const GraphStubs& graphStubs()
             a.rawZero(false, true, t, miss);
             a.raw(0x8B000000u | 12u << 16 | unsigned(log2) << 10 | unsigned(t) << 5 | 12);  // add x12, t, x12, lsl #log2
         };
-        {
-            Label miss, own, held, slots, out, absent, same;
-            enter();
-            a.rawMem(At::LdrW, kVal, kObj, 0);
-            entry(kVal, kOut, std::int32_t(offsetof(VM, megaRead)), 6, miss);
-            a.rawMem(At::LdrW, 13, 12, kMegaShape);
-            cmpW(13, kVal);
-            a.rawCond(NE, miss);
-            a.rawMem(At::LdrX, 13, 12, kMegaKey);
-            rrr(0xEB000000u, 31, 13, kKey);
-            a.rawCond(NE, miss);
-            a.rawMem(At::LdrW, 13, 12, kMegaIndex);
-            a.rawMem(At::LdrX, kVal, 12, kMegaValid);  // (none for what the shape alone says)
-            a.rawZero(false, true, kVal, same);
-            a.rawMem(At::LdrW, kVal, kVal, kValidityValid);
-            a.rawZero(false, false, kVal, miss);
-            a.bind(same);
-            a.rawMem(At::LdrX, kOut, 12, kMegaHolder);
-            a.rawZero(false, true, kOut, own);
-            a.rawMem(At::LdrX, kVal, 12, kMegaNoKey);
-            a.rawZero(false, true, kVal, held);
-            a.rawMem(At::LdrW, kVal, kVal, kValidityValid);
-            a.rawZero(false, false, kVal, miss);
-            a.bind(held);
-            static_assert(VM::kMegaValue == 0xFFFFFFFEu, "no slot from there on");
-            a.raw(0x3100081Fu | 13u << 5);  // cmn w13, #2
-            a.rawCond(HS, absent);
-            a.rawBranch(slots);
-            a.bind(own);
-            rrr(0xAA0003E0u, kOut, 0, kObj);  // mov
-            a.bind(slots);
-            a.rawMem(At::LdrB, kVal, kOut, kHdrAux);
-            rrr(0x6B000000u, kVal, 13, kVal);  // subs
-            a.rawCond(HS, out);
-            a.rawAdd(kOut, kOut, kObjInline);
-            a.rawMemAt(At::LdrX, kOut, kOut, 13);
-            leave();
-            a.bind(out);
-            a.rawMem(At::LdrX, kOut, kOut, kObjSlots);
-            a.rawMemAt(At::LdrX, kOut, kOut, kVal);
-            leave();
-            a.bind(absent);
-            a.rawMem(At::LdrX, kOut, 12, kMegaVal);
-            leave();
-            a.bind(miss);
-            a.rawImm(kOut, 0);
-            leave();
-        }
-        a.align(16);
-        const std::int32_t storeAt = a.here();
         {
             Label miss, write, chain, out, done;
             enter();
@@ -400,10 +349,8 @@ const GraphStubs& graphStubs()
         if (!span)
             return st;
         commitCode(span, a.buf.data(), a.buf.size());
-        st.read = span.rx;
-        st.store = span.rx + storeAt;
-        perfMapStub(st.read, std::size_t(storeAt), "megaRead");
-        perfMapStub(st.store, a.buf.size() - std::size_t(storeAt), "megaStore");
+        st.store = span.rx;
+        perfMapStub(st.store, a.buf.size(), "megaStore");
         return st;
     }();
     return result;
@@ -2764,18 +2711,13 @@ struct GraphEmit
         if (table && (n.flag & kFMega)) {
             // The table alone, by a name (`imm`) or a key that is one of the program's names or symbols, or is in no table.
             Label& slow = labels.emplace_back();
-            if (n.imm)
-                a.rawImm(kT1, n.imm);
-            else
-                movX(kT1, value(n.in[1], kT1));
-            movX(kT0, o);
+            const int key = n.imm ? -1 : value(n.in[1], kT1);
             if (!n.imm && !(nd(n.in[1]).type & ty::Cell))
                 a.rawBranch(slow);
             else
-                tableCall(graphStubs().read, slow);
-            movX(d, kT3);
+                readTable(v, d, o, key, slow, end);
             a.bind(end);
-            askTable(v, d, slow, end);
+            askTable(v, d, o, key, slow, end);
             return;
         }
         ld(At::LdrW, kT1, o, 0);
@@ -2815,23 +2757,75 @@ struct GraphEmit
         a.bind(end);
         if (!table)
             return;
-        later.push_back([this, v, o, d, key = n.imm, &bad, &end, &slow = labels.emplace_back()] {
+        later.push_back([this, v, o, d, &bad, &end, &slow = labels.emplace_back()] {
             a.bind(bad);
-            movX(kT0, o);
-            a.rawImm(kT1, key);
-            tableCall(graphStubs().read, slow);
-            movX(d, kT3);
+            readTable(v, d, o, -1, slow, end);
             a.rawBranch(end);
         });
-        askTable(v, d, labels.back(), end);
+        askTable(v, d, o, -1, labels.back(), end);
     }
-    /// A read the table did not answer (the object in x14, the key in x15): the runtime's, which puts it there.
-    void askTable(Id v, int d, Label& slow, Label& end)
+    /// What `o` reads by the megamorphic table under the name of `v`, or under the key in `key`: into `d`, or on to `slow`. It
+    /// goes on behind for what is in a slot in place, and at `end` for the rest.
+    void readTable(Id v, int d, int o, int key, Label& slow, Label& end)
+    {
+        using namespace graph;
+        constexpr int kT4 = 27;  // (it has something only during a `tableCall`)
+        const Node& n = nd(v);
+        const auto shifted = [&](std::uint32_t op, int to, int a, int b, unsigned by) { rrr(op | by << 10, to, a, b); };
+        static_assert(offsetof(VM, megaRead) < 32760, "one load finds the table");
+        ld(At::LdrW, kT2, o, 0);
+        if (key < 0) {
+            const std::uint64_t tag = VM::megaTag(0, reinterpret_cast<const void*>(n.imm));
+            a.raw(0xF2C00000u | std::uint32_t(tag >> 32 & 0xFFFF) << 5 | kT2);  // movk x16, #..., lsl #32
+            a.raw(0xF2E00000u | std::uint32_t(tag >> 48) << 5 | kT2);  // movk x16, #..., lsl #48
+            a.rawAdd(kT3, kT2, std::int64_t(VM::megaKeyPart(reinterpret_cast<const void*>(n.imm))));
+        } else {
+            if (nd(n.in[1]).type & ~ty::Cell) {
+                rrr(0xEA000000u, kZ, key, kNotCell);
+                cond(NE, slow);
+            }
+            a.raw(0xD344FC00u | unsigned(key) << 5 | kT4);  // lsr x27, key, #4
+            shifted(0x8B000000u, kT3, kT2, kT4, 0);  // (`VM::megaKeyPart`)
+            shifted(0x8B000000u, kT3, kT3, kT4, 6);
+            shifted(0x8B400000u, kT3, kT3, kT4, 32);
+            shifted(0xAA000000u, kT2, kT2, kT4, 32);
+        }
+        ld(At::LdrX, kT4, kVm, std::int32_t(offsetof(VM, megaRead)));
+        a.raw(0xD37C0000u | (VM::kMegaBits - 1) << 10 | unsigned(kT3) << 5 | kT3);  // ubfiz x17, x17, #4, #kMegaBits
+        rrr(0x8B000000u, kT3, kT4, kT3);
+        a.raw(0xA9400000u | unsigned(kT3) << 10 | unsigned(kT3) << 5 | kT4);  // ldp x27, x17, [x17]
+        rrr(0xEB000000u, kZ, kT4, kT2);
+        cond(NE, slow);
+        a.raw(0xF1000000u | unsigned(MegaPlace::kInPlace) << 10 | unsigned(kT3) << 5 | kZ);  // cmp x17, #kInPlace
+        Label& other = labels.emplace_back();
+        cond(HI, other);
+        a.raw(0xF8606800u | unsigned(kT3) << 16 | unsigned(o) << 5 | unsigned(d));  // ldr d, [o, x17]
+        later.push_back([this, d, o, &other, &end] {
+            Label out;
+            a.bind(other);
+            cond(LT, out);
+            ld(At::LdrX, d, kT3, 0);
+            a.rawBranch(end);
+            a.bind(out);
+            ld(At::LdrX, kT2, o, kObjSlots);
+            rrr(0xCB000000u, kT3, kT2, kT3);
+            ld(At::LdrX, d, kT3, -8);
+            a.rawBranch(end);
+        });
+    }
+    /// A read the table did not answer: the runtime's, which puts it there.
+    void askTable(Id v, int d, int o, int key, Label& slow, Label& end)
     {
         const graph::List<int> r = kept(keptFor(v));
         Label& leave = out(v);
-        later.push_back([this, d, r, named = nd(v).imm == 0, &slow, &end, &leave] {
+        later.push_back([this, d, r, o, key, name = nd(v).imm, &slow, &end, &leave] {
             a.bind(slow);
+            const bool named = name == 0;
+            movX(kT0, o);
+            if (named)
+                movX(kT1, key);
+            else
+                a.rawImm(kT1, name);
             const std::int32_t room = save(r);
             movX(0, kVm);
             movX(1, kT0);

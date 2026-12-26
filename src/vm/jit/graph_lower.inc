@@ -1654,7 +1654,7 @@ struct GraphLower
             return true;
         }
         if (const PrivateCache* pc = noted(i_, note::Other | note::Miss) ? nullptr : privateSite()) {
-            if (noted(i_, note::Shape) || pc->several) {
+            if ((noted(i_, note::Shape) || pc->several) && B.megaTable()) {
                 // Objects of several shapes (of classes that extend the one with the name): by the table.
                 const Id o = asTag(reg(in.b));
                 def(readTable(o, asTag(reg(in.c)), ckObj(o), 0));
@@ -1704,7 +1704,7 @@ struct GraphLower
             return true;
         }
         if (ep && !(ep & ~named)) {
-            if (noted(i_, note::Miss))
+            if (noted(i_, note::Miss) || !B.megaTable())
                 return false;
             const Id tok = ckObj(o);
             def(readTable(o, asTag(reg(in.c)), tok, 0));

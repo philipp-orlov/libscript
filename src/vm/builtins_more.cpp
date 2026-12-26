@@ -868,7 +868,7 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmReflect(VM* vm, std::uint64_t ta
         }
         if (!how && megaByGetter(*vm, o, k.asCell()))  // (the getter answers for the receiver)
             return 0;
-        return how ? JSValue::boolean(vm->megaRead[VM::megaSlot(o->h.shape, k.asCell())].index != VM::kMegaAbsent).bits : found.bits;
+        return how ? JSValue::boolean(vm->megaOf(o->h.shape, k.asCell())->index != VM::kMegaAbsent).bits : found.bits;
     } catch (...) {
         return 0;
     }

@@ -36,6 +36,7 @@ ValidityCell* VM::allocValidity()
     cell->refs = 1;
     cell->valid = 1;
     cell->holes = 0;
+    cell->reads = 0;
     return cell;
 }
 
@@ -49,6 +50,45 @@ void VM::releaseValidity(ValidityCell* cell) noexcept
 {
     if (--cell->refs == 0)
         freeValidity(cell);
+}
+
+// A list names an entry `i` by `2 * i + 1`, or `2 * i + 2` as the one whose `absent` the cell is.
+void VM::megaLink(std::uint32_t i) noexcept
+{
+    MegaEntry& e = megaRead->entry[i];
+    for (std::uint32_t k = 0; k < 2; ++k) {
+        ValidityCell* const cell = k ? e.absent : e.validity;
+        if (!cell)
+            continue;
+        e.before[k] = 0;
+        e.after[k] = std::uint16_t(cell->reads);
+        cell->reads = 2 * i + k + 1;
+        if (const std::uint32_t n = e.after[k])
+            megaRead->entry[(n - 1) / 2].before[(n - 1) % 2] = std::uint16_t(cell->reads);
+    }
+}
+
+void VM::megaUnlink(std::uint32_t i) noexcept
+{
+    MegaEntry& e = megaRead->entry[i];
+    for (std::uint32_t k = 0; k < 2; ++k) {
+        ValidityCell* const cell = k ? e.absent : e.validity;
+        if (!cell || !cell->valid)  // (`endValidity` left no list)
+            continue;
+        if (const std::uint32_t n = e.after[k])
+            megaRead->entry[(n - 1) / 2].before[(n - 1) % 2] = e.before[k];
+        if (const std::uint32_t n = e.before[k])
+            megaRead->entry[(n - 1) / 2].after[(n - 1) % 2] = e.after[k];
+        else
+            cell->reads = e.after[k];
+    }
+}
+
+void VM::endValidity(ValidityCell* cell) noexcept
+{
+    cell->valid = 0;
+    for (std::uint32_t n = std::exchange(cell->reads, 0); n; n = megaRead->entry[(n - 1) / 2].after[(n - 1) % 2])
+        megaRead->place[(n - 1) / 2].tag = 0;
 }
 
 ValidityCell* VM::absenceOf(JSObject* o)
@@ -66,7 +106,7 @@ void VM::dictionaryGains(Dictionary& d) noexcept
 {
     if (!d.absent)
         return;
-    d.absent->valid = 0;
+    endValidity(d.absent);
     releaseValidity(d.absent);
     d.absent = nullptr;
 }
@@ -213,14 +253,14 @@ void VM::invalidateChain(JSObject* proto)
     if (r->watched)
         watchedChanged(*r);
     if (r->validity) {
-        r->validity->valid = 0;
+        endValidity(r->validity);
         releaseValidity(r->validity);
         r->validity = nullptr;
     }
     // Each of these cells is registered with every object of its chain, so this list reaches all of them: no walk
     // down to the objects that inherit from this one.
     for (ValidityCell* c : r->protoUsers) {
-        c->valid = 0;
+        endValidity(c);
         releaseValidity(c);
     }
     r->protoUsers.clear();

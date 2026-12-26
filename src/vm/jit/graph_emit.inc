@@ -416,8 +416,14 @@ struct GraphEmit
         case NOp::CallF1: case NOp::CallF2: w.regIn = 0; w.out = 32; break;
         case NOp::TypeOf: w.outEarly = true; break;
         case NOp::ArrCall: w.early = bit(8) | bit(3) | bit(2) | bit(1) | bit(0) | bit(32) | bit(33); w.outEarly = true; break;
-        case NOp::TabFind: case NOp::RxExec: w.early = bit(8) | bit(3) | bit(2) | bit(1) | bit(0); w.outEarly = true; break;
-        case NOp::CallC: case NOp::PureC: w.outEarly = true; w.regIn = 0; break;
+        case NOp::TabFind: w.early = bit(8) | bit(3) | bit(2) | bit(1) | bit(0); w.outEarly = true; break;
+        case NOp::CallC:
+            w.outEarly = true;
+            w.regIn = 0;
+            if (g.callees[n.aux].regexp)
+                w.early = bit(8);
+            break;
+        case NOp::PureC: w.outEarly = true; w.regIn = 0; break;
         case NOp::PxPart: w.outEarly = true; break;
         case NOp::IsTest: case NOp::BrTest: w.early = bit(8) | bit(2) | bit(0); break;
         case NOp::NewObj: w.early = bit(8) | bit(3) | bit(2) | bit(1); w.out = 8; w.regIn = 0; break;
@@ -589,7 +595,7 @@ struct GraphEmit
         case NOp::CkI: return n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::Neg ? note::Overflow : note::Shape;
         case NOp::CkEpoch: case NOp::Jump: case NOp::CallJs: case NOp::NewObj: case NOp::NewBox: case NOp::NewClos: return 0;
         case NOp::LdLenAny: return n.cond ? note::Miss : note::Shape;
-        case NOp::PxOpen: case NOp::RxExec: return note::Miss;
+        case NOp::PxOpen: return note::Miss;
         case NOp::Leave: return std::uint8_t(n.aux);
         default: return note::Shape;
         }
@@ -1798,7 +1804,6 @@ struct GraphEmit
         case NOp::LdArgc: ld(At::LdrW, outG(v), kFr, kFrameArgc); break;
         case NOp::ArrCall: arrCall(v); break;
         case NOp::TabFind: tabFind(v); break;
-        case NOp::RxExec: rxExec(v); break;
         case NOp::CallC: case NOp::PureC: callC(v); break;
         case NOp::PxPart: proxyPartOf(v); break;
         case NOp::PxOpen: proxyOpen(v); return;
@@ -3263,6 +3268,9 @@ struct GraphEmit
         const CCallee& c = G.callees[n.aux];
         const std::vector<int> r = kept(keptFor(v));
         Label& bad = out(v);
+        Label end;
+        if (c.regexp)
+            c.site ? refusesSite(v, c, end) : refuses(v, c, end);
         const std::int32_t room = save(r);
         std::vector<Move> m;
         for (std::size_t k = 0; k < c.args.size(); ++k) {
@@ -3282,10 +3290,158 @@ struct GraphEmit
             else if (c.args[k] >= CCallee::kImm)
                 a.rawImm(int(k), std::uint64_t(c.args[k] - CCallee::kImm));
         }
+        if (c.regexp)
+            movX(3, 8);
         cCall(c.fn);
         cAnswer(r, room);
         a.rawZero(false, true, kT3, bad);
         movX(outG(v), kT3);
+        a.bind(end);
+    }
+    /// `Program::refuses` in line, for a call of a `CCallee::regexp` with an object and a string: null or false and on to `end`
+    /// when the unit at `lastIndex` (at 0, for an expression that has no use for it) can begin no match. All else goes on to
+    /// the call: with x8 not zero when the RegExp is as a literal makes it, with an int32 in `lastIndex` and a `plain`
+    /// program, the string has its units, and the first unit fits.
+    void refuses(Id v, const graph::CCallee& c, Label& end)
+    {
+        using namespace graph;
+        const unsigned kind = c.regexp;
+        if (!c.header) {
+            a.rawImm(8, 0);
+            return;
+        }
+        const RegExpPlaces p = regexpPlaces();
+        const Node& n = nd(v);
+        const int o = gpr(n.in[kind == 3], kT0), s = gpr(n.in[kind != 3], kT1), x = 8;
+        Label slow, call, still, inside;
+        std::uint32_t f = 0;
+        const auto any = [&](int r, unsigned bits) {  // (`bits`: ones side by side)
+            A64::rawLogical(bits, false, &f);
+            a.raw(0x72000000u | f | unsigned(r) << 5 | kZ);
+        };
+        if (kind != 1) {
+            ld(At::LdrW, kT2, kVm, std::int32_t(offsetof(VM, regexpEpoch)));
+            ld(At::LdrW, kT3, kVm, kVmGlobalEpoch);
+            cmpW(kT2, kT3);
+            cond(NE, slow);
+        }
+        ld(At::LdrX, kT2, o, 0);
+        A64::rawLogical(~(std::uint64_t(0xFF) << 40), true, &f);  // (but for its flags)
+        a.raw(0x92000000u | f | unsigned(kT2) << 5 | kT2);
+        a.rawImm(kT3, c.header);
+        cmpX(kT2, kT3);
+        cond(NE, slow);
+        ld(At::LdrB, kT2, s, kStrBits);
+        any(kT2, StringCell::kRope);
+        cond(NE, slow);
+        any(kT2, StringCell::kLatin1);
+        cond(NE, slow);
+        ld(At::LdrX, kT2, o, p.lastIndex);
+        cmpX(kT2, kTag);
+        cond(LO, slow);
+        ld(At::LdrX, x, o, p.text);
+        ld(At::LdrB, kT3, x, p.moves);
+        ld(At::LdrX, x, x, p.plain);
+        a.rawZero(false, true, x, call);
+        if (kind == 3) {
+            a.rawZero(true, false, kT3, slow);
+            a.rawImm(kT2, 0);
+        } else {
+            cmpWI(kT3, 0);
+            a.raw(0x1A800000u | unsigned(kT2) << 16 | std::uint32_t(EQ) << 12 | unsigned(kZ) << 5 | kT2);  // csel w16, wzr, w16, eq
+        }
+        ld(At::LdrB, kT3, x, p.oneStart);
+        a.rawZero(false, false, kT3, call);
+        ld(At::LdrW, kT3, s, kStrLength);
+        cmpW(kT2, kT3);
+        cond(HS, slow);
+        ld(At::LdrB, kT3, s, kStrBits);
+        any(kT3, StringCell::kFlattened | StringCell::kSlice);
+        a.rawAdd(kT3, s, kStrChars);
+        cond(EQ, inside);
+        ld(At::LdrX, kT3, s, kStrChars);
+        a.bind(inside);
+        a.rawMemAt(At::LdrH, kT3, kT3, kT2);
+        cmpWI(kT3, 256);
+        cond(HS, call);
+        a.raw(0x8B400000u | unsigned(kT3) << 16 | 3u << 10 | unsigned(x) << 5 | unsigned(x));  // add x, x, unit >> 3
+        ld(At::LdrB, x, x, p.starts);
+        A64::rawLogical(7, false, &f);
+        a.raw(0x12000000u | f | unsigned(kT3) << 5 | kT3);
+        rrr(0x1AC02400u, x, x, kT3);  // lsr
+        any(x, 1);
+        cond(NE, call);
+        // (No match: a `lastIndex` that counts is 0 again.)
+        if (kind != 3) {
+            a.rawZero(false, false, kT2, still);
+            ld(At::StrX, kTag, o, p.lastIndex);
+            a.bind(still);
+        }
+        a.rawImm(outG(v), kind == 2 ? kFalse : kNull);
+        a.rawBranch(end);
+        a.bind(slow);
+        a.rawImm(x, 0);
+        a.bind(call);
+    }
+    /// `refuses` for the RegExp of a literal's site, a constant: nothing to look at but the text.
+    void refusesSite(Id v, const graph::CCallee& c, Label& end)
+    {
+        using namespace graph;
+        const unsigned kind = c.regexp;
+        const Node& n = nd(v);
+        const int s = gpr(n.in[kind != 3], kT1), x = 8;
+        Label slow, call, inside, no;
+        std::uint32_t f = 0;
+        const auto any = [&](int r, unsigned bits) {  // (`bits`: ones side by side)
+            A64::rawLogical(bits, false, &f);
+            a.raw(0x72000000u | f | unsigned(r) << 5 | kZ);
+        };
+        ld(At::LdrB, kT2, s, kStrBits);
+        any(kT2, StringCell::kRope);
+        cond(NE, slow);
+        any(kT2, StringCell::kLatin1);
+        cond(NE, slow);
+        a.rawImm(x, 1);
+        if (c.starts) {
+            ld(At::LdrW, kT3, s, kStrLength);
+            a.rawZero(false, false, kT3, no);
+            any(kT2, StringCell::kFlattened | StringCell::kSlice);
+            a.rawAdd(kT3, s, kStrChars);
+            cond(EQ, inside);
+            ld(At::LdrX, kT3, s, kStrChars);
+            a.bind(inside);
+            ld(At::LdrH, kT3, kT3, 0);
+            int only = -1, count = 0;
+            for (int u = 0; u < 256; ++u)
+                if (c.units[u >> 5] >> (u & 31) & 1) {
+                    only = u;
+                    ++count;
+                }
+            if (count == 1) {
+                cmpWI(kT3, only);
+                cond(EQ, call);
+            }
+            cmpWI(kT3, 256);
+            cond(HS, call);
+            if (count > 1) {
+                a.rawImm(kT2, reinterpret_cast<std::uint64_t>(c.starts));
+                a.raw(0x8B400000u | unsigned(kT3) << 16 | 3u << 10 | unsigned(kT2) << 5 | unsigned(kT2));  // add x16, x16, unit >> 3
+                ld(At::LdrB, kT2, kT2, 0);
+                A64::rawLogical(7, false, &f);
+                a.raw(0x12000000u | f | unsigned(kT3) << 5 | kT3);
+                rrr(0x1AC02400u, kT2, kT2, kT3);  // lsr
+                any(kT2, 1);
+                cond(NE, call);
+            }
+            a.bind(no);
+            a.rawImm(outG(v), kind == 2 ? kFalse : kNull);
+            a.rawBranch(end);
+        } else {
+            a.rawBranch(call);
+        }
+        a.bind(slow);
+        a.rawImm(x, 0);
+        a.bind(call);
     }
     void tabFind(Id v)
     {
@@ -3312,104 +3468,6 @@ struct GraphEmit
         movX(8, kT3);
         a.bind(done);
         movX(d, 8);
-    }
-    /// `re.exec(s)`, or (`aux`) `re.test(s)`: that a sticky RegExp made by a literal does not match at `lastIndex` is mostly seen by
-    /// the first unit there (`regex::Program::refuses`); anything else the runtime does.
-    void rxExec(Id v)
-    {
-        using namespace graph;
-        const Node& n = nd(v);
-        const int o = gpr(n.in[0], kT0), s = gpr(n.in[1], kT1), d = outG(v);
-        RegExpLayout at{};
-        regexpLayout(&at);
-        Label& bad = out(v);
-        Label &call = labels.emplace_back(), &done = labels.emplace_back(), &outside = labels.emplace_back(), &have = labels.emplace_back();
-        const auto masked = [this](int to, int from, std::uint32_t mask) {
-            std::uint32_t f = 0;
-            A64::rawLogical(mask, false, &f);
-            a.raw(0x12000000u | f | unsigned(from) << 5 | unsigned(to));
-        };
-        if (n.aux) {  // (`exec` is as it was made)
-            ld(At::LdrW, 2, kVm, kVmRegexpEpoch);
-            ld(At::LdrW, 3, kVm, kVmGlobalEpoch);
-            cmpW(2, 3);
-            cond(NE, call);
-        }
-        ld(At::LdrW, 2, o, 0);
-        a.rawImm(3, n.imm);
-        cmpW(2, 3);
-        cond(NE, call);
-        ld(At::LdrB, 2, o, kHdrCls);
-        masked(2, 2, kClassMask);
-        cmpWI(2, std::int32_t(ObjClass::RegExpCell));
-        cond(NE, call);
-        ld(At::LdrX, 2, o, at.text);
-        ld(At::LdrW, 3, 2, at.flags);
-        masked(3, 3, ecmascript::regex::kSticky);
-        a.rawZero(false, false, 3, call);
-        ld(At::LdrX, 2, 2, at.program);
-        a.rawZero(false, true, 2, call);
-        ld(At::LdrB, 3, 2, at.oneStart);
-        a.rawZero(false, false, 3, call);
-        ld(At::LdrX, 8, o, kObjInline);
-        cmpX(8, kTag);
-        cond(LO, call);
-        ld(At::LdrW, 3, s, kStrLength);
-        cmpW(8, 3);
-        cond(HS, call);
-        ld(At::LdrB, 3, s, kStrBits);
-        a.rawImm(kT2, StringCell::kOutOfLine);
-        rrr(0x6A000000u, kZ, 3, kT2);
-        cond(NE, outside);
-        a.rawAdd(kT2, s, kStrChars);
-        a.rawMemAt(At::LdrH, 3, kT2, 8);
-        cmpWI(3, 256);
-        cond(HS, call);
-        a.bind(have);
-        a.raw(0x53057C00u | 3u << 5 | 8u);  // lsr w8, w3, 5
-        rrr(0x8B000800u, 8, 2, 8);          // add x8, x2, x8, lsl 2
-        ld(At::LdrW, 8, 8, at.starts);
-        rrr(0x1AC02400u, 8, 8, 3);  // lsr w8, w8, w3
-        masked(8, 8, 1);
-        a.rawZero(true, false, 8, call);
-        a.rawMem(At::StrX, kTag, o, kObjInline);  // (0)
-        a.rawImm(d, n.aux ? kFalse : kNull);
-        a.bind(done);
-        const std::uint32_t place = place_;
-        later.push_back([this, v, o, s, d, place, &bad, &call, &done, &outside, &have] {
-            Label narrow;
-            a.bind(outside);
-            a.rawImm(kT2, StringCell::kRope);
-            rrr(0x6A000000u, kZ, 3, kT2);
-            cond(NE, call);
-            a.rawImm(kT2, StringCell::kLatin1);
-            rrr(0x6A000000u, kZ, 3, kT2);
-            ld(At::LdrX, kT2, s, kStrChars);
-            cond(NE, narrow);
-            a.rawMemAt(At::LdrH, 3, kT2, 8);
-            cmpWI(3, 256);
-            cond(LO, have);
-            a.rawBranch(call);
-            a.bind(narrow);
-            a.rawMemAt(At::LdrB, 3, kT2, 8);
-            a.rawBranch(have);
-            a.bind(call);
-            const std::uint32_t was = place_;
-            place_ = place;
-            const std::vector<int> r = kept(keptFor(v));
-            const bool test = nd(v).aux != 0;
-            movX(kT2, s);
-            movX(1, o);
-            movX(2, kT2);
-            const std::int32_t room = save(r);
-            place_ = was;
-            movX(0, kVm);
-            cCall(test ? reinterpret_cast<std::uint64_t>(&scriptVmSsaRegexpTest) : reinterpret_cast<std::uint64_t>(&scriptVmSsaRegexpExec));
-            cAnswer(r, room);
-            a.rawZero(false, true, kT3, bad);
-            movX(d, kT3);
-            a.rawBranch(done);
-        });
     }
     /// `Op::ProxyPart`: `aux` 0 the `get` trap, where the handler's `TrapSet` says it is, 1 the handler, 2 the target.
     void proxyPartOf(Id v)

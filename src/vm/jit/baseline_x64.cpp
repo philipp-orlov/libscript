@@ -2495,7 +2495,6 @@ constexpr std::int32_t kVmAsyncContextUsed = std::int32_t(offsetof(VM, asyncCont
 constexpr std::int32_t kVmNoThenEpoch = std::int32_t(offsetof(VM, noThenEpoch));
 constexpr std::int32_t kVmJobFrame = std::int32_t(offsetof(VM, jobFrame));
 constexpr std::int32_t kVmTicks = std::int32_t(offsetof(VM, ticks));
-constexpr std::int32_t kVmRegexpEpoch = std::int32_t(offsetof(VM, regexpEpoch));
 constexpr std::int32_t kVmEntryBlame = std::int32_t(offsetof(VM, entryBlame));
 constexpr std::int32_t kVmInterruptSet = std::int32_t(offsetof(VM, interruptSet));
 constexpr std::int32_t kVmFrameTop = std::int32_t(offsetof(VM, frameTop));

@@ -562,7 +562,12 @@ struct RealmState
     JSValue promiseCtor = JSValue::undefined();  ///< the Promise constructor as made
     JSValue arrayConstructor = JSValue::undefined();    ///< the Array constructor as made
     /// What `RegExp.$1`, `RegExp.lastMatch` and the like read: the last successful match of a RegExp made by the constructor.
-    JSValue legacyInput = JSValue::undefined();  ///< counted
+    JSValue legacyInput = JSValue::undefined();  ///< `RegExp.input`, which a program can set
+    JSValue legacyText = JSValue::undefined();   ///< the text that match was in
+    /// A RegExp: the groups of that match are not noted yet. Whoever reads them has it match `legacyText` from `legacyAt` once
+    /// more (`settleLegacy`). Undefined: `legacyBounds` has them.
+    JSValue legacyRegExp = JSValue::undefined();
+    std::uint32_t legacyAt = 0;
     std::int32_t legacyBounds[20] = {};
     std::uint8_t legacyGroups = 0;
     bool legacyInvalid = false;                  ///< a subclass instance matched since: the accessors throw
@@ -804,6 +809,16 @@ struct VM : EngineRuntime, RealmState
         std::uint8_t aux = 0;
     };
     RootHit rootHits_[32];
+    /// What `text.replace(re, with)` gave lately, by the three cells (`with` without a `$`, `re` as a literal makes it):
+    /// programs clean the same texts over and over. Made by optimized code's first such call, emptied by each collection.
+    struct ReplaceHit
+    {
+        std::uint64_t text = 0, re = 0, with = 0, result = 0;
+        std::uint32_t at = 0;  ///< where the last match began to look; `kNoMatch`: there was none
+        static constexpr std::uint32_t kNoMatch = ~0u;
+    };
+    static constexpr std::size_t kReplaceHits = 512;
+    std::unique_ptr<ReplaceHit[]> replaceHits;
     /// The table of shapes by id; it never moves, so compiled code can name it.
     Shape* const* shapeTable() const noexcept { return shapeTable_; }
     /// Whether `new` of `f` finds `prototype` as a data property in slot 2 (`Shape::kProtoAt2`).

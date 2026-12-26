@@ -1826,6 +1826,14 @@ struct GraphLower
             JSObject* const o = isObject(base) ? asObject(base) : within(t, ty::Str) ? B.vm_.protos.string : within(t, ty::Num) ? B.vm_.protos.number : nullptr;
             std::uint8_t attrs = 0;
             const JSValue* slot = o ? o->findOwn(B.vm_, code.atoms[code.code[j].c], &attrs) : nullptr;
+            // `re.exec`, `text.match`: what has the method is not known, but few others have one of that name.
+            for (JSObject* const proto : {B.vm_.protos.regexp, B.vm_.protos.string}) {
+                if (slot || !proto || !(t & (proto == B.vm_.protos.regexp ? ty::Obj : ty::Str)))
+                    continue;
+                slot = proto->findOwn(B.vm_, code.atoms[code.code[j].c], &attrs);
+                if (slot && !(isFunction(*slot) && asObject(*slot)->rare() && regexpCallOf(static_cast<JSFunction*>(asObject(*slot)), in.c)))
+                    slot = nullptr;
+            }
             if (slot && !(attrs & attr::kAccessor))
                 g = *slot;
             break;
@@ -1936,6 +1944,53 @@ struct GraphLower
         def(v);
         return true;
     }
+    /// Whether `v` is the RegExp of a literal's site, as `literalRegExp` gives it.
+    bool ofSite(Id v)
+    {
+        RegExpKnown known;
+        return at(v).op == NOp::KTag && regexpKnown(JSValue::raw(at(v).imm), &known);
+    }
+    /// Notes for the emitter that the call `v` is `exec` (1), `test` (2) or `match` (3) of the RegExp `re`.
+    void regexpCall(Id v, std::uint8_t kind, Id re)
+    {
+        graph::CCallee& c = G.callees[at(v).aux];
+        c.regexp = kind;
+        c.header = regexpHeader(B.vm_);
+        RegExpKnown known;
+        if (at(re).op == graph::NOp::KTag && regexpKnown(JSValue::raw(at(re).imm), &known) && !known.moves) {
+            c.site = true;
+            c.starts = known.starts;
+            if (c.starts)
+                std::copy_n(c.starts, std::size(c.units), c.units);
+        }
+    }
+    /// The one RegExp of a literal's site as a constant: for `test` or `exec` (`SharedRegExp`), or as the first argument of a
+    /// method of strings that does not show it to the program.
+    bool literalRegExp()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        const bool shared = in.opcode() == Op::SharedRegExp;
+        const JSValue pattern = code.consts[in.b], flags = code.consts[in.c];
+        if (noted(i_, note::Shape))
+            return false;
+        if (!shared) {
+            if (!B.vm_.shareMatchLiterals || !regExpArgument(&in) || asString(flags)->text().find(u'y') != StringView::npos)
+                return false;
+            const Node f = at(asTag(reg(in.a - 2u)));
+            if (f.op != NOp::KTag || std::none_of(std::begin(B.vm_.regexpTakers), std::end(B.vm_.regexpTakers), [&](JSValue t) { return t.bits == f.imm; }))
+                return false;
+        }
+        JSValue site;
+        if (!regexpOfSite(B.vm_, pattern, flags, &site))
+            return false;
+        if (!shared)
+            ckType(asTag(reg(in.a - 1u)), ty::Str);
+        B.holdValue(site);
+        ckEpoch();
+        def(konst(site));
+        return true;
+    }
     Id callC(std::uint16_t type, std::uint64_t fn, std::vector<std::int64_t> args, Id a, Id b = kNo, Id c = kNo)
     {
         using namespace graph;
@@ -2002,19 +2057,6 @@ struct GraphLower
             }
         if (in.c > 3)
             return false;
-        if (RegExpLayout layout; in.c == 1 && B.vm_.regexpLiteralShape)
-            if (JSFunction* f = nativeGuess(); f && (f->rare()->native == regexpExecNative() || f->rare()->native == regexpTestNative()) &&
-                                               regexpLayout(&layout)) {
-                callee(f);
-                const bool test = f->rare()->native == regexpTestNative();
-                const Id o = arg(0), s = arg(1);
-                ckObj(o);
-                const Id v = make(NOp::RxExec, test ? std::uint16_t(ty::Bool) : std::uint16_t(ty::Obj | ty::Null), o, s, ckType(s, ty::Str));
-                at(v).aux = test;
-                at(v).imm = B.vm_.regexpLiteralShape->id;
-                def(v);
-                return true;
-            }
         if (JSFunction* f = B.ssaArrayCallee(i_)) {
             callee(f);
             const Id o = arg(0);
@@ -2081,6 +2123,27 @@ struct GraphLower
                 return viewCall(f);
             return false;
         }
+        if (JSFunction* f = in.c == 1 || in.c == 2 ? nativeGuess() : nullptr) {
+            const WholeCall whole = regexpCallOf(f, in.c);
+            const std::uint16_t two = think(in.b + 1u) | think(in.b + 2u);  // (the text and the expression)
+            if (whole && (two & ty::Str) && (in.c == 1 ? two & ty::Obj : think(in.b + 3u) & ty::Str)) {
+                callee(f);
+                const std::uint8_t kind = in.c != 1 ? 0 : f->rare()->native == regexpExecNative() ? 1 : f->rare()->native == regexpTestNative() ? 2 : 3;
+                if (kind) {
+                    if (ofSite(arg(kind == 3)))
+                        ckEpoch();
+                    ckObj(arg(kind == 3));
+                    ckType(arg(kind != 3), ty::Str);
+                }
+                const Id v = callC(kind == 2 ? ty::Bool : kind ? ty::Obj | ty::Null : ty::Str, reinterpret_cast<std::uint64_t>(whole),
+                                   kind ? std::vector<std::int64_t>{kVm, 0, 1} : std::vector<std::int64_t>{kVm, 0, 1, 2}, arg(0), arg(1), kind ? kNo : arg(2));
+                at(v).cond = 1;
+                if (kind)
+                    regexpCall(v, kind, arg(kind == 3));
+                def(v);
+                return true;
+            }
+        }
         JSFunction* f = B.ssaLeafCallee(i_, ssa::kNone);
         if (!f || host::numberEntry(f))
             return false;
@@ -2112,10 +2175,13 @@ struct GraphLower
         if (nat == regexpTestNative()) {
             callee(f);
             const Id o = arg(0), s = arg(1);
+            if (ofSite(o))
+                ckEpoch();
             ckObj(o);
             ckType(s, ty::Str);
-            const Id v = callC(ty::Bool, reinterpret_cast<std::uint64_t>(&scriptVmSsaRegexpTest), {kVm, 0, 1}, o, s);
+            const Id v = callC(ty::Bool, reinterpret_cast<std::uint64_t>(regexpCallOf(f, 1)), {kVm, 0, 1}, o, s);
             at(v).cond = 1;
+            regexpCall(v, 2, o);
             def(v);
             return true;
         }
@@ -2923,7 +2989,7 @@ struct GraphLower
             return !noted(i_, note::Shape) && within(think(in.a), ty::Str) && prim(in.a) && (op == Op::Unshare || prim(in.b)) ? quiet() : generic();
         case Op::ToString: case Op::ToConcat: return prim(in.b) ? quiet(op == Op::ToString ? ty::Str | ty::Num : ty::Any) : generic();
         case Op::StrCat: return quiet(ty::Str);
-        case Op::NewRegExp: return quiet(ty::Obj);
+        case Op::NewRegExp: case Op::SharedRegExp: return literalRegExp() ? void() : quiet(ty::Obj);
         case Op::InstanceOf:
             if (!instanceOf())
                 generic();

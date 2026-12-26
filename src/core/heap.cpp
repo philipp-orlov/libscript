@@ -745,6 +745,8 @@ void ContextImpl::useTracedHeap()
 
 void ContextImpl::collectTracedIfDue()
 {
+    if (tearingDown || noCollect)
+        return;  // (the look at the time is for one that can collect)
     bool due = heapBytes >= nextGcBytes;
     if (!due && totalAllocated >= timeCheckAt_) {
         timeCheckAt_ = totalAllocated + kTimeCheckBytes;
@@ -757,7 +759,7 @@ void ContextImpl::collectTracedIfDue()
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     due = due || (gcStress && ++stressed % gcStress == 0);
 #endif
-    if (due && !tearingDown && !noCollect)
+    if (due)
         collectCycles(false, true);
 }
 

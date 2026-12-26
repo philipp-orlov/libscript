@@ -48,7 +48,6 @@ std::uint16_t readsOf(const Node& n) noexcept
     case NOp::LdElemAny: return mm::Shape | mm::Len | mm::Elem | mm::Glob | (n.aux & ~0xC1u ? mm::Typed | mm::TyHdr : 0);
     case NOp::CkValid: return mm::Glob;
     // (A proxy's state changes in calls only. What limits a trap's answer are the attributes of the target's properties.)
-    case NOp::RxExec: return mm::Shape | mm::Slot | mm::Glob;
     case NOp::PxPart: return mm::Shape | mm::Slot | mm::Glob;
     case NOp::PxOpen: return mm::Shape | mm::Slot;
     case NOp::CkEpoch: return mm::Epoch;
@@ -68,7 +67,7 @@ std::uint16_t readsOf(const Node& n) noexcept
 std::uint16_t writesOf(const Node& n) noexcept
 {
     switch (n.op) {
-    case NOp::StSlot: case NOp::StOut: case NOp::RxExec: return mm::Slot;
+    case NOp::StSlot: case NOp::StOut: return mm::Slot;
     case NOp::StPoly: return n.cond ? mm::Slot | mm::Shape : mm::Slot;  // (`cond`: one of them gains the property)
     case NOp::StAdd: return mm::Slot | mm::Shape;
     case NOp::StBox: return mm::Box | mm::Epoch;  // (a variable taken for a constant is one no more)
@@ -2265,6 +2264,305 @@ struct Pass
         }
     }
 
+    // ---- unswitch ----
+    /// A small loop with a way inside that does not depend on the round: the question is asked once, before it, and there is a loop
+    /// for each answer. What only one answer needs is then done in each round of its loop, so that `hoist` may take it out (a check
+    /// of a row's kind behind "is this a matrix or a view of one").
+    static bool sameTest(const Node& a, const Node& b)
+    {
+        return a.op == b.op && a.cond == b.cond && a.flag == b.flag && a.imm == b.imm && a.aux == b.aux && std::equal(a.in, a.in + 4, b.in);
+    }
+    bool unswitch()
+    {
+        std::size_t added = 0;
+        bool any = false;
+        for (int times = 0; times < 8 && added < 400; ++times) {
+            bool done = false;
+            for (std::uint32_t h = 0; h < g.blocks.size() && !done; ++h)
+                done = g.blocks[h].header && !g.blocks[h].gone && unswitchOne(h, added);
+            if (!done)
+                break;
+            any = true;
+        }
+        return any;
+    }
+    bool unswitchOne(std::uint32_t h, std::size_t& added)
+    {
+        const std::uint32_t pre = preheader(h), nb = std::uint32_t(g.blocks.size());
+        if (pre == kNo || g.blocks[pre].succs.size() != 1 || g.nodes[g.blocks[pre].code.back()].op != NOp::Jump ||
+            std::count_if(g.blocks[h].preds.begin(), g.blocks[h].preds.end(), [&](std::uint32_t p) { return p < h; }) != 1 ||
+            noted(g.blocks[h].bc, note::NoHoist))
+            return false;
+        std::vector<std::uint32_t> body;
+        std::size_t size = 0;
+        Id test = kNo;
+        for (std::uint32_t b = h; b < nb; ++b) {
+            if (g.blocks[b].gone || !inLoop(b, h))
+                continue;
+            if (b != h && g.blocks[b].header)
+                return false;
+            body.push_back(b);
+            size += g.blocks[b].code.size();
+            for (Id v : g.blocks[b].code) {
+                const NOp op = g.nodes[v].op;
+                if (runsCode(op) || (writesFrame(op) && op != NOp::PutElem))
+                    return false;
+            }
+        }
+        if (size > 150 || added + size > 400)
+            return false;
+        for (std::uint32_t b : body) {
+            const Id v = g.blocks[b].code.back();
+            const Node& n = g.nodes[v];
+            const auto& s = g.blocks[b].succs;
+            if (s.size() != 2 || s[0] == s[1] || n.state != kNo || n.ext != kNo)
+                continue;
+            switch (n.op) {
+            case NOp::Br: case NOp::BrI: case NOp::BrF: case NOp::BrT: case NOp::BrBits: case NOp::BrNull: case NOp::BrTruth: case NOp::BrType: case NOp::BrTypeOf: break;
+            default: continue;
+            }
+            if (std::all_of(n.in, n.in + 4, [&](Id x) { return x == kNo || isConst(g.nodes[x].op) || !inLoop(g.nodes[x].block, h); })) {
+                test = v;
+                break;
+            }
+        }
+        if (test == kNo)
+            return false;
+        added += size;
+        std::vector<std::uint8_t> inBody(nb, 0);
+        for (std::uint32_t b : body)
+            inBody[b] = 1;
+        // Constants are of both loops.
+        for (std::uint32_t b : body) {
+            auto& code = g.blocks[b].code;
+            auto& to = g.blocks[pre].code;
+            for (Id v : code)
+                if (isConst(g.nodes[v].op)) {
+                    g.nodes[v].block = pre;
+                    to.insert(to.end() - 1, v);
+                }
+            code.erase(std::remove_if(code.begin(), code.end(), [&](Id v) { return isConst(g.nodes[v].op); }), code.end());
+        }
+        // The copy: its blocks, then what is in them.
+        const std::uint32_t way[2] = {nb, nb + 1};
+        std::vector<std::uint32_t> copyOf(nb, kNo);
+        g.blocks.resize(nb + 2 + body.size());
+        for (std::size_t k = 0; k < body.size(); ++k)
+            copyOf[body[k]] = nb + 2 + std::uint32_t(k);
+        const Id nodes = Id(g.nodes.size());
+        std::vector<Id> twin(nodes, kNo);
+        for (std::uint32_t b : body)
+            for (Id v : g.blocks[b].code) {
+                const Node n = g.nodes[v];
+                twin[v] = Id(g.nodes.size());
+                g.nodes.push_back(n);
+                g.nodes.back().block = copyOf[b];
+                g.blocks[copyOf[b]].code.push_back(twin[v]);
+                if (v < held_.size() && held_[v]) {
+                    held_.resize(g.nodes.size(), 0);
+                    held_[twin[v]] = held_[v];
+                }
+            }
+        auto twinOf = [&](Id v) { return v != kNo && !unmade(v) && v < nodes && twin[v] != kNo ? twin[v] : v; };
+        auto stateOf = [&](std::uint32_t s) {
+            if (s == kNo)
+                return s;
+            State t = g.states[s];
+            const std::uint32_t first = std::uint32_t(g.regs.size());
+            for (std::uint32_t k = 0; k < t.count; ++k) {
+                const auto r = g.regs[t.first + k];
+                g.regs.emplace_back(r.first, twinOf(r.second));
+            }
+            t.first = first;
+            g.states.push_back(t);
+            return std::uint32_t(g.states.size() - 1);
+        };
+        for (std::uint32_t b : body) {
+            for (Id v : g.blocks[b].code) {
+                Node& n = g.nodes[twin[v]];
+                for (Id& x : n.in)
+                    x = twinOf(x);
+                if (n.ext != kNo) {
+                    std::vector<Id> l = g.lists[n.ext];
+                    for (Id& x : l)
+                        x = twinOf(x);
+                    n.ext = std::uint32_t(g.lists.size());
+                    g.lists.push_back(std::move(l));
+                }
+                n.state = stateOf(n.state);
+            }
+            const std::uint32_t state = stateOf(g.blocks[b].state);
+            GBlock& c = g.blocks[copyOf[b]];
+            const GBlock& o = g.blocks[b];
+            c.bc = o.bc;
+            c.state = state;
+            for (std::uint32_t p : o.preds)
+                c.preds.push_back(p == pre ? way[1] : copyOf[p]);
+            for (std::uint32_t s : o.succs)
+                c.succs.push_back(inBody[s] ? copyOf[s] : s);
+        }
+        for (std::uint32_t e = 0; e < nb; ++e) {
+            if (inBody[e] || g.blocks[e].gone)
+                continue;
+            const std::vector<std::uint32_t> preds = g.blocks[e].preds;
+            for (std::size_t k = 0; k < preds.size(); ++k)
+                if (inBody[preds[k]]) {
+                    g.blocks[e].preds.push_back(copyOf[preds[k]]);
+                    for (Id v : g.blocks[e].code)
+                        if (g.nodes[v].op == NOp::Phi) {
+                            auto& l = g.lists[g.nodes[v].ext];
+                            l.push_back(twinOf(l[k]));
+                        }
+                }
+        }
+        // The question, before both.
+        {
+            Node t = g.nodes[test];
+            t.block = pre;
+            g.nodes[g.blocks[pre].code.back()] = t;
+            g.blocks[pre].succs = {way[0], way[1]};
+            for (int k = 0; k < 2; ++k) {
+                const Id j = newNode(NOp::Jump, way[k], g.blocks[pre].bc);
+                GBlock& w = g.blocks[way[k]];
+                w.code = {j};
+                w.preds = {pre};
+                w.succs = {k ? copyOf[h] : h};
+                w.bc = g.blocks[pre].bc;
+                w.state = g.blocks[pre].state;
+            }
+            std::replace(g.blocks[h].preds.begin(), g.blocks[h].preds.end(), pre, way[0]);
+        }
+        // A way out of a loop, which meets that of the other now, has a block of its own where its source has another way too.
+        std::vector<std::uint8_t> side(g.blocks.size(), 0);  // the loop a block is of: 1, the copy 2
+        for (std::uint32_t b : body)
+            side[b] = 1, side[copyOf[b]] = 2;
+        std::vector<std::uint32_t> outs[2];
+        for (std::uint32_t e = 0; e < nb; ++e)
+            for (std::size_t k = 0; !side[e] && k < g.blocks[e].preds.size(); ++k) {
+                const std::uint32_t p = g.blocks[e].preds[k], x = std::uint32_t(g.blocks.size());
+                if (!side[p] || g.blocks[p].succs.size() < 2)
+                    continue;
+                const Id j = newNode(NOp::Jump, x, g.blocks[e].bc);
+                GBlock w;
+                w.code = {j};
+                w.preds = {p};
+                w.succs = {e};
+                w.bc = g.blocks[e].bc;
+                g.blocks.push_back(std::move(w));
+                side.push_back(side[p]);
+                outs[side[p] - 1].push_back(x);
+                g.blocks[e].preds[k] = x;
+                *std::find(g.blocks[p].succs.begin(), g.blocks[p].succs.end(), e) = x;
+            }
+        // What the loop made and is wanted after it: of the loop that ran.
+        std::map<std::pair<Id, std::uint32_t>, Id> from;
+        std::function<Id(Id, std::uint32_t)> atStart;
+        auto atEnd = [&](Id v, std::uint32_t b) { return side[b] == 1 ? v : side[b] ? twin[v] : atStart(v, b); };
+        atStart = [&](Id v, std::uint32_t b) {
+            if (const auto it = from.find({v, b}); it != from.end())
+                return it->second;
+            const std::vector<std::uint32_t> preds = g.blocks[b].preds;
+            if (preds.size() == 1)
+                return from[{v, b}] = atEnd(v, preds[0]);
+            const Node n = g.nodes[v];
+            const bool token = n.rep == Rep::None;
+            const Id phi = newNode(token ? NOp::Proof : NOp::Phi, b, g.blocks[b].bc);
+            from[{v, b}] = phi;
+            auto& code = g.blocks[b].code;
+            if (token) {
+                g.nodes[phi].imm = n.op == NOp::CkShape || n.op == NOp::Proof ? n.imm : 0;
+                code.insert(std::find_if(code.begin(), code.end(), [&](Id x) { return g.nodes[x].op != NOp::Phi; }), phi);
+                return phi;
+            }
+            code.insert(code.begin(), phi);
+            std::vector<Id> l;
+            for (std::uint32_t p : preds)
+                l.push_back(atEnd(v, p));
+            Node& m = g.nodes[phi];
+            m.rep = n.rep;
+            m.type = n.type;
+            m.ext = std::uint32_t(g.lists.size());
+            g.lists.push_back(std::move(l));
+            return phi;
+        };
+        auto ofBody = [&](Id v) { return v != kNo && !unmade(v) && v < nodes && twin[v] != kNo; };
+        for (std::uint32_t b = 0; b < nb; ++b) {
+            if (inBody[b] || g.blocks[b].gone)
+                continue;
+            auto state = [&](std::uint32_t s) {
+                if (s != kNo)
+                    for (std::uint32_t k = g.states[s].first, e = k + g.states[s].count; k < e; ++k)
+                        if (ofBody(g.regs[k].second))
+                            g.regs[k].second = atStart(g.regs[k].second, b);
+            };
+            const std::vector<Id> code = g.blocks[b].code;
+            for (Id v : code) {
+                for (int k = 0; k < 4; ++k)
+                    if (const Id x = g.nodes[v].in[k]; ofBody(x)) {
+                        const Id by = atStart(x, b);
+                        g.nodes[v].in[k] = by;
+                    }
+                if (const std::uint32_t e = g.nodes[v].ext; e != kNo)
+                    for (std::size_t k = 0; k < g.lists[e].size(); ++k)
+                        if (const Id x = g.lists[e][k]; ofBody(x)) {
+                            const Id by = g.nodes[v].op == NOp::Phi ? atEnd(x, g.blocks[b].preds[k]) : atStart(x, b);
+                            g.lists[e][k] = by;
+                        }
+                state(g.nodes[v].state);
+            }
+            state(g.blocks[b].state);
+        }
+        // Each loop goes the way of its answer.
+        for (std::uint32_t b : body) {
+            if (!sameTest(g.nodes[g.blocks[b].code.back()], g.nodes[g.blocks[pre].code.back()]) || g.blocks[b].succs.size() != 2 ||
+                g.blocks[b].succs[0] == g.blocks[b].succs[1])
+                continue;
+            for (int k = 0; k < 2; ++k) {
+                const std::uint32_t at = k ? copyOf[b] : b;
+                const std::uint32_t off = g.blocks[at].succs[1 - k];
+                Node& n = g.nodes[g.blocks[at].code.back()];
+                const std::uint32_t bc = n.bc;
+                n = Node{};
+                n.op = NOp::Jump;
+                n.bc = bc;
+                n.block = at;
+                g.blocks[at].succs = {g.blocks[at].succs[k]};
+                cutEdge(at, off);
+            }
+        }
+        // In order: what was before, a loop and then the other, the rest.
+        std::vector<std::uint32_t> order;
+        for (std::uint32_t b = 0; b < h; ++b)
+            order.push_back(b);
+        order.push_back(way[0]);
+        order.insert(order.end(), body.begin(), body.end());
+        order.insert(order.end(), outs[0].begin(), outs[0].end());
+        order.push_back(way[1]);
+        for (std::uint32_t b : body)
+            order.push_back(copyOf[b]);
+        order.insert(order.end(), outs[1].begin(), outs[1].end());
+        for (std::uint32_t b = h; b < nb; ++b)
+            if (!inBody[b])
+                order.push_back(b);
+        std::vector<std::uint32_t> now(g.blocks.size());
+        std::vector<GBlock> blocks(g.blocks.size());
+        for (std::uint32_t k = 0; k < order.size(); ++k)
+            now[order[k]] = k;
+        for (std::uint32_t k = 0; k < order.size(); ++k) {
+            blocks[k] = std::move(g.blocks[order[k]]);
+            for (std::uint32_t& p : blocks[k].preds)
+                p = now[p];
+            for (std::uint32_t& s : blocks[k].succs)
+                s = now[s];
+            for (Id v : blocks[k].code)
+                g.nodes[v].block = k;
+        }
+        g.blocks = std::move(blocks);
+        sweep();  // (first: what no loop goes to any more has no dominator)
+        shape();
+        return true;
+    }
+
     // ---- frame ----
     // `StFrame` writes a register's slot before something that reads the frame. The slots a call reads are listed in its
     // `lists` entry `aux`; one it writes, or that it may use for what it calls, holds nothing known after.
@@ -3318,6 +3616,19 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes)
     if (on('h')) {
         p.hoist();
         checked("hoist");
+        if (on('u') && p.unswitch()) {
+            checked("unswitch");
+            p.types();
+            if (on('v'))
+                p.values();
+            if (on('k'))
+                p.kinds();
+            if (on('m'))
+                p.memory();
+            checked("values after unswitch");
+            p.hoist();
+            checked("hoist after unswitch");
+        }
         p.types();
         if (on('v'))
             p.values();

@@ -906,10 +906,20 @@ keeps what makes the next remainders quick:
 - When every match has the same text at a known distance from its start, the search looks for the whole text
   (`textAhead`, `findUnits`), and the matcher runs only where the text is.
 - A search that can match only where it starts tests the first unit before it calls the matcher (`Program::refuses`).
-  Optimized code does the test in place for `exec` and `test` of a sticky literal with an int32 `lastIndex` (`Op::RxExec`).
+  The graph tier does this test in line for `exec` and `test` (`GraphEmit::refuses`, `RegExpPlaces`).
+- The graph tier calls `exec`, `match`, and `replace` with a text, as C functions that run no script (`WholeCall`,
+  `regexpCallOf`). Such a function answers 0 for any other call, and the instruction then runs in baseline code.
+- A literal whose site has its one RegExp (below) is a constant in the graph tier (`literalRegExp`, `regexpOfSite`). The code
+  then rests on `RegExp.prototype` as made, and a call looks only at the text (`refusesSite`).
+- The groups that `RegExp.$1` and its kin report are found when a program reads them (`settleLegacy`). A match notes only the
+  RegExp, the text and where it began to look.
+- A short text that a match cuts out is an atom only when it was cut out a little while ago too (`textOnce`). Until then it
+  is a string of its own.
 - When every match begins with a unit of a set, or at the start or the end of the input (`^\s+|\s+$`), the search goes
   from one such place to the next (`Program::edges`, `edgeSet`).
-- `s.replace(re, text)` with no `$` in the text makes no match object (`replaceQuick`), while the RegExp is as it was made.
+- `s.replace(re, text)` with no `$` in the text makes no match object (`replaceMade`), while the RegExp is as it was made.
+- `VM::replaceHits` keeps what such calls gave, by the three cells. The first call from optimized code makes the table, and each
+  collection empties it. `compile` empties it too.
 - A lookaround whose inside only tests runs in place, with a position register of its own (`peekEnd`).
 - With `SCRIPT_JIT_ENV_OVERRIDE`, `SCRIPT_VM_REGEXDUMP=<dir>` writes the code of each matcher to a file.
 - Start search: the first unit by a SIMD scan; without one, a unit that every match has at a fixed distance from its

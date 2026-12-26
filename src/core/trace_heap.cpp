@@ -274,6 +274,7 @@ void TraceHeap::endMark(bool trim) noexcept
         tail = &b->next;
     }
     blocks_.resize(kept);
+    markedBytes_ = takenBytes_;
     if (!trim)
         return;
     // Whole segments that nobody uses go back to the system, but for a part of what is in use.

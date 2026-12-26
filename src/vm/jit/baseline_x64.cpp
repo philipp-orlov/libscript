@@ -523,6 +523,24 @@ void spreadElemKind(CodeBlock& code, std::uint32_t index, std::uint8_t bits) noe
         each([&](std::uint8_t& p) { p |= p & 11 ? bits : 0; });  // (not where nothing has run)
 }
 
+/// While an exit of `code`'s optimized code is under way.
+struct LeavingTier2
+{
+    Tier2Code* const t;
+    explicit LeavingTier2(const CodeBlock* code) noexcept : t(code->tier2)
+    {
+        if (t)
+            ++t->leaving;
+    }
+    ~LeavingTier2()
+    {
+        if (t)
+            --t->leaving;
+    }
+    LeavingTier2(const LeavingTier2&) = delete;
+    LeavingTier2& operator=(const LeavingTier2&) = delete;
+};
+
 /// A guard of optimized code failed at instruction `index` (kind 0: it has not run, kind 1: it has). Records that, so that
 /// the next compile does not guess there, and (kind 0) runs it in the interpreter.
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmOptExit(VM* vm, std::uint32_t index, int kind)
@@ -530,6 +548,7 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmOptExit(VM* vm, std::uint32_t in
     try {
         Frame* fr = vm->frameTop - 1;
         CodeBlock* code = fr->code;
+        const LeavingTier2 leaving(code);
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
         if (kind != 0 && std::getenv("T2EXITS"))
             std::fprintf(stderr, "tier2 leave %s @%u %s kind %d prof %d elem %d (n=%zu tries %d)\n",
@@ -10192,7 +10211,7 @@ void releaseRetiredOf(VM& vm, CodeBlock* code) noexcept
 bool framelessRetired(const CodeBlock* code) noexcept
 {
     for (const Tier2Code* t = code->tier2; t; t = t->older)
-        if ((t != code->tier2 || t->retired) && !t->frameless)
+        if ((t != code->tier2 || t->retired) && (!t->frameless || t->leaving))
             return false;
     return true;
 }

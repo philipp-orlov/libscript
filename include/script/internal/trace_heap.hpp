@@ -142,6 +142,8 @@ public:
     std::uint64_t liveBytes() const noexcept { return takenBytes_ - roomLeft() - freedBytes_; }
     /// Bytes of blocks in use, and of those nobody uses that keep their pages.
     std::uint64_t reservedBytes() const noexcept { return std::uint64_t(backed_) * kBlockBytes; }
+    /// What the last collection left.
+    std::uint64_t markedBytes() const noexcept { return markedBytes_; }
     std::uint64_t countCells(Space space) const noexcept;
     /// How many cells the last collection freed.
     std::uint64_t freedCells() const noexcept { return cellsBefore_ - cellsAfter_; }
@@ -209,6 +211,7 @@ private:
     std::size_t backed_ = 0;
     std::uint64_t takenBytes_ = 0;  ///< marked by the last collection, and every run taken since
     std::uint64_t freedBytes_ = 0;  ///< of buffers in `freed_`
+    std::uint64_t markedBytes_ = 0;
     std::uint64_t cellsBefore_ = 0, cellsAfter_ = 0;  ///< around the last collection, without the buffers
 };
 

@@ -419,6 +419,9 @@ constexpr std::uint64_t kCollectIntervalNs = 1000000000u;
 constexpr std::uint64_t kCollectShare = 32;
 /// `Cycles::Manual`: the host collects. The engine does it only once the heap has grown by this many budgets.
 constexpr std::uint64_t kManualShare = 4;
+/// Collections that take more than one part in this of the time are dear: the heap may grow further between them (`paceBudget`).
+constexpr std::uint64_t kDearShare = 20;
+constexpr unsigned kMaxBudgetShare = 4;  ///< at most by this many times `Options::gcThreshold`
 constexpr std::uint64_t kTimeCheckBytes = 1u << 20;  ///< made between two looks at the time
 /// How much is made between two looks at whether the heap has fallen that far.
 constexpr std::uint64_t kBurstCheckBytes = 1u << 20;
@@ -676,11 +679,22 @@ void ContextImpl::collectIfDue()
         throw Error(ErrorCode::OutOfMemory, "the context exceeded its memory limit");
 }
 
+/// A program that makes a lot and keeps little spends its time collecting a small heap again and again: twice the budget
+/// halves that. It goes back once collections are rare or cheap.
+void ContextImpl::paceBudget(std::uint64_t took, std::uint64_t ran) noexcept
+{
+    if (took * kDearShare > ran && budgetShare_ < kMaxBudgetShare)
+        budgetShare_ *= 2;
+    else if (took * kDearShare * 4 < ran && budgetShare_ > 1)
+        budgetShare_ /= 2;
+}
+
 /// Both budgets are re-armed from the size that survived, so a program that legitimately grows is not punished with ever
 /// more frequent collections. After each collection, whoever asked for it: an engine has a budget of its own.
 void ContextImpl::armBudgets() noexcept
 {
     std::uint64_t baseBytes = options.gcThreshold ? options.gcThreshold : (1u << 20);
+    baseBytes *= budgetShare_;
     if (traced && options.cycles == Context::Options::Cycles::Manual)
         baseBytes *= kManualShare;
     // What survived is walked each time, so a small heap waits for a fixed growth: twice a small number comes too soon.
@@ -827,8 +841,11 @@ void ContextImpl::collectCycles(bool minor, bool paced)
             lastTrimNs_ = now;
         ++gcRuns;
         vm().collect(paced);
-        lastCollectNs_ = sys::monotonicNs();
-        lastCollectTook_ = lastCollectNs_ - now;
+        const std::uint64_t end = sys::monotonicNs();
+        if (paced && lastCollectNs_)
+            paceBudget(end - now, now - lastCollectNs_);
+        lastCollectNs_ = end;
+        lastCollectTook_ = end - now;
         if (!typedIfAny()) {
             if (trimsNow) {
                 trimBuffers();

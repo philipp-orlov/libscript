@@ -17,7 +17,7 @@ TEST(garbageGoesOnceEnoughOfItIsMade)
     ctx.eval("for (let i = 0; i < 2000000; i++) { const o = { a: i, b: [i, i] }; o.a; }");
     const auto after = ctx.stats();
     CHECK(after.gcRuns > before.gcRuns);
-    CHECK(after.heapBytes < before.heapBytes + (32u << 20));  // of 200 MiB made; a budget is 16 MiB
+    CHECK(after.heapBytes < before.heapBytes + (80u << 20));  // of 200 MiB made; a budget is 16 MiB, or 64 where collections are dear
 }
 
 TEST(whatThingsWeighStaysWhatItIs)

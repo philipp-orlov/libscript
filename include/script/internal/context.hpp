@@ -168,10 +168,8 @@ struct ContextImpl
     };
     bool askedByHost = false;    ///< `Context::collectGarbage` collects, with no other call of the API under way
     std::uint32_t apiDepth = 0;  ///< how many calls of the public API are under way (`EngineStack`)
-#if defined(SCRIPT_JIT_ENV_OVERRIDE)
     std::uint32_t gcStress = 0;  ///< testing (`SCRIPT_GC_STRESS`): a collection each time this many runs of cells are used up
     std::uint32_t stressed = 0;
-#endif
     /// The end of the part of the machine stack that the engine uses, on a stack that is not the thread's own (`EngineStack`).
     void* stackTop = nullptr;
     /// Room for a cell of the traced heap: may collect first. Throws `Error(OutOfMemory)`, with nothing taken, for a context
@@ -315,6 +313,8 @@ struct ContextImpl
     std::uint64_t gcCellRoom() const noexcept { return options.gcThreshold / 64; }
     void collectIfDue();
     void armBudgets() noexcept;
+    void paceBudget(std::uint64_t took, std::uint64_t ran) noexcept;
+    unsigned budgetShare_ = 1;  ///< how many times `Options::gcThreshold` the heap may grow between collections (`paceBudget`)
     void shrinkAfterBurst() noexcept;
     /// Refuse, with `Error(OutOfMemory)`, memory that would take the heap past `Options::memoryLimit`. Call it before
     /// building anything whose size a program chooses -- a cell, an array of a given length, a joined string -- so the

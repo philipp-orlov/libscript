@@ -218,6 +218,7 @@ struct Tier2Code
     bool ctor = false;                                            ///< a frame `new` made may run it
     bool retired = false;                                         ///< taken out of use (`retireTier2`): made again when next asked for
     bool frameless = false;  ///< retired as the one frame of its block left it: none can be in it (none enters retired code)
+    std::uint16_t leaving = 0;  ///< exits of it that run an instruction: the way out goes back through it (`scriptVmOptExit`)
     Tier2Code* older = nullptr;                                   ///< a version it replaced, kept while frames may be in it
     Vec<std::uint64_t> exitRecs;                                  ///< the SSA tier's ways out of it (`scriptVmSsaExit`)
     void* osrAddress(std::uint32_t header) const noexcept

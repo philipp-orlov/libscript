@@ -13,6 +13,7 @@
 #include <cstdlib>
 #include <mutex>
 #include <thread>
+#include <utility>
 
 #include "script/internal/context.hpp"
 #include "script/internal/helpers.hpp"
@@ -92,10 +93,8 @@ struct VM::Tracer
                     c->gcColor = 1;
                 return;
             }
-            if (TraceHeap::mark<Shared>(c) && TraceHeap::spaceOf(c) != TraceHeap::Space::Leaves) {
-                __builtin_prefetch(c);
+            if (TraceHeap::mark<Shared>(c) && TraceHeap::spaceOf(c) != TraceHeap::Space::Leaves)
                 work.push_back(c);
-            }
         }
         template <class T>
         BASE_ALWAYS_INLINE void pointer(T* p)
@@ -287,10 +286,25 @@ struct VM::Tracer
         void drain()
         {
             std::uint32_t untilLook = 256;
+            // A cell is fetched when it leaves the list and looked at some cells later: most are in no cache yet.
+            constexpr unsigned kAhead = 24;
+            detail::GCObject* ahead[kAhead] = {};
+            unsigned at = 0;
             for (;;) {
-                while (!work.empty()) {
-                    detail::GCObject* const c = work.back();
-                    work.pop_back();
+                for (unsigned empty = 0; empty < kAhead;) {
+                    detail::GCObject* next = nullptr;
+                    if (!work.empty()) {
+                        next = work.back();
+                        work.pop_back();
+                        __builtin_prefetch(next);
+                    }
+                    detail::GCObject* const c = std::exchange(ahead[at], next);
+                    at = (at + 1) % kAhead;
+                    if (!c) {
+                        empty = next ? 0 : empty + 1;
+                        continue;
+                    }
+                    empty = 0;
                     look(c);
                     if constexpr (Shared) {
                         if (--untilLook == 0) {
@@ -543,7 +557,7 @@ struct VM::Tracer
         const void* const here = __builtin_frame_address(0);
         listOutside();
         heap.beginMark();
-        const unsigned helpers = heap.liveBytes() >= kSharedBytes ? ctx.options.helperThreads : 0;
+        const unsigned helpers = heap.markedBytes() >= kSharedBytes ? ctx.options.helperThreads : 0;
         if (!helpers) {
             Marker<false> m(*this);
             roots(m);

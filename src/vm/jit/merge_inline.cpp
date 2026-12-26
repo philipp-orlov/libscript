@@ -1460,7 +1460,9 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                 // (And the rest parameter's array while it is made, past those.)
                 const bool args = argumentsObject(C), rest = restArray(C) || args;
                 const unsigned past = (site->list ? 2u : 0u) + (rest ? 1u : 0u);
-                const std::uint16_t restAt = std::uint16_t(inner + C->nregs + (site->list ? 2u : 0u));
+                // (All of that is past the arguments too: there may be more of them than the callee has registers.)
+                const unsigned beyond = inner + std::max<unsigned>(C->nregs, argc + 1);
+                const std::uint16_t restAt = std::uint16_t(beyond + (site->list ? 2u : 0u));
                 const unsigned scratch = site->bound.isUndefined() ? 0u : 1u;  // (the bound function, for its guard)
                 SCRIPT_VM_CENSUS(MergedSites);
                 std::vector<bool> reached;
@@ -1469,8 +1471,8 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                 const unsigned restFrom = args ? 0u : C->nparams;
                 const unsigned restCount = argc > restFrom ? argc - restFrom : 0u;
                 const bool inPlace = rest && restCount <= 16 && argsReadInPlace(vm, *C, reached, restCount);
-                const auto saveAt = std::uint16_t(inner + C->nregs + 1 + past + scratch);
-                const unsigned top = inner + C->nregs + 1 + past + scratch + (inPlace ? restCount + 1 : 0u);
+                const auto saveAt = std::uint16_t(beyond + 1 + past + scratch);
+                const unsigned top = beyond + 1 + past + scratch + (inPlace ? restCount + 1 : 0u);
                 // (A trap's proxy, for the check: before the call's registers, as the frame of a call the trap makes runs over all past its own.)
                 const auto proxyAt = std::uint16_t(c->nregs);
                 d->nregs = std::max<std::uint32_t>(d->nregs, top);
@@ -1520,7 +1522,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                         if (d->consts.size() > 0xFFFFFFu)
                             tooFar = true;
                     };
-                    const auto held = std::uint16_t(inner + C->nregs + 1 + past);
+                    const auto held = std::uint16_t(beyond + 1 + past);
                     konst(site->bound, held);
                     guard = put(Ins::make(Op::JStrictNe, in.b, held, 0), line, *c, k);
                     put(Ins::make(Op::LoadUndef, held), line, *c, n);
@@ -1568,7 +1570,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                 // parameter's register, read as `list[k]` is. (These instructions have no profile of their own yet.)
                 std::int64_t guardList = -1;
                 if (site->list) {
-                    const auto list = std::uint16_t(inner + 1), held = std::uint16_t(inner + C->nregs), at = std::uint16_t(held + 1);
+                    const auto list = std::uint16_t(inner + 1), held = std::uint16_t(beyond), at = std::uint16_t(held + 1);
                     const std::uint16_t want = std::uint16_t(argc | (site->list == 1 && (in.c & 1) ? 0x8000u : 0u));
                     guardList = put(Ins::make(Op::JNotArgs, list, want, 0), line, *c, n);
                     put(Ins::make(Op::Mov, held, list), line, *c, n);

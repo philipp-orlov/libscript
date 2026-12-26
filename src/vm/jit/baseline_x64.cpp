@@ -9133,7 +9133,19 @@ void* makeTrapStub(TrapSet::Which which, bool any)
     a.push(R9);
     a.push(R9);
     if (any) {
-        // A string that is an atom, or a symbol.
+        // A string that is an atom, or a symbol; for a small integer the name the VM keeps for it.
+        Label text;
+        a.cmp(RDX, R14);
+        a.jcc(CB, text);
+        a.mov32(RDX, RDX);
+        a.aluI32(7, RDX, std::int32_t(VM::kSmallIndexKeys));
+        a.jcc(CAE, no);
+        a.mov(RDX, mem(R12, RDX, 8, std::int32_t(offsetof(VM, smallIndexKeys))));
+        a.test(RDX, RDX);
+        a.jcc(CE, no);
+        a.mov(mem(RSP, 24), RDX);
+        a.jmp(known);
+        a.bind(text);
         a.test(RDX, R15);
         a.jcc(CNE, no);
         a.cmpI8(mem(RDX, kGcKind), std::uint8_t(detail::CellKind::Symbol));

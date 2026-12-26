@@ -804,6 +804,8 @@ void VM::dueAtHost() noexcept
         trimStack();
     if (codeDropDue_)
         dropColdCode();
+    if (copyDropDue_)
+        dropCopies(false);
     if (shapeRecycleDue_)
         recycleShapeIds();
 }
@@ -1883,6 +1885,8 @@ void VM::releaseRoots() noexcept
         if (slot.state && slot.global)
             releaseRealmRoots(*slot.state);
     realms_.clear();
+
+    dropCopies(true);
 
     // What is still alive is held by a handle the embedder forgot or sits in a cycle. Pin everything, cut every edge,
     // then give back the memory, so that nothing is touched after it is freed.

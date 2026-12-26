@@ -371,6 +371,16 @@ included, and the caller's budget (600 instructions, 8 sites) counts all of it. 
 160 instructions called in a loop: 5.3 -> 3.0 ns per call (Node 3.3). `T2INL=1` names each callee refused for its size
 once, with the share run (`refused: NAME line L size N > 80, ran R of M`).
 
+**A callee found hot later is merged later.** The profile of a site names its first four callees. A site that has met more
+gives `mergeInline` none to choose, and a callee that comes later was not there to choose. So one call in 4096 that compiled
+code makes at a call or a `for...of` step (when `VM::ticks` runs out) goes to `noteHot`. It counts the callee that most of
+these calls run. At 12 more than all others, `mergeAgain` makes a new copy of the block with that callee in place, at most
+three times. The copy may be made from a copy: `CodeBlock::rootUid` names the first block, and a guard compares it, so
+that a guard made for a function takes each copy of it. A block holds the copy made from it (`mergedCopy`), so the
+copy outlives closures that are made for one call. `VM::dropCopies` cuts the two at the host level after a full collection:
+when no function runs any of them, or when the copy went cold. `filter(fn)(data)` after six other functions and generators:
+14.3 -> 7.6 ns per element (Bun 6.0).
+
 Audit (pechka's test suite and libscript's `bench/`, x86-64): 114 refused callees before the weighting, 47 after. What
 is left, and why it stays a call:
 

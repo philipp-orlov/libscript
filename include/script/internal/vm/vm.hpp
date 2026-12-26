@@ -727,7 +727,7 @@ struct VM : EngineRuntime, RealmState
             stackPeak_ = stackInit;
         if (deferred)
             scanAtHost();
-        if (!retiredCode_.empty() || stackTrimDue_ || codeDropDue_ || shapeRecycleDue_) [[unlikely]]
+        if (!retiredCode_.empty() || stackTrimDue_ || codeDropDue_ || shapeRecycleDue_ || copyDropDue_) [[unlikely]]
             dueAtHost();
     }
     /// What `atHost` seldom has to do.
@@ -1005,6 +1005,7 @@ struct VM : EngineRuntime, RealmState
     std::uint8_t selfInlining = 0;
     /// Whether a function turning hot takes the code of the functions its calls reached into its own block (`mergeInline`).
     bool mergeInlining = false;
+    bool copiesMade = false;  ///< `mergeInline` has made a copy of a block (`dropCopies`)
     /// Whether the SSA tier takes a `typeof` that has met numbers only for "number", with one check of its operand.
     /// 2 (testing): every such place, whatever it has met, until its check fails.
     std::uint8_t typeofNumbers = 1;
@@ -1568,6 +1569,7 @@ private:
     void dropColdCode() noexcept;
     /// Raise every compiled block's `codeAge` (a full collection).
     void ageCode() noexcept;
+    void dropCopies(bool all) noexcept;
     static constexpr std::uint8_t kColdAge = 8;
     std::uint64_t codeDropped_ = 0;  ///< bytes of baseline code `dropColdCode` freed
     /// Compiles under way: retired code is not freed meanwhile.
@@ -1576,6 +1578,7 @@ private:
     bool stackTrimDue_ = false;
     /// A full collection found the code region above three quarters of `codeCacheLimit`: `atHost` drops cold code.
     bool codeDropDue_ = false;
+    bool copyDropDue_ = false;
     bool lastCollectMinor_ = false;  ///< whether the collection `afterCollect` follows was a minor one
     /// The highest `stackInit` seen at `atHost` since the last trim (a scan at the host lowers `stackInit` itself).
     JSValue* stackPeak_ = nullptr;

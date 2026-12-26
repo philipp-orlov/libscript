@@ -274,6 +274,9 @@ std::vector<std::uint16_t> entryUndefs(const CodeBlock& c);
 int ssaTierMode() noexcept;
 /// From a loop that turned hot (`loop`, its header): only when a call in that loop is one to take in.
 CodeBlock* mergeInline(VM& vm, CodeBlock* code, std::uint32_t loop = ~0u);
+/// The same for the callees found hot since (`noteHot`), in a block that may be a copy already.
+CodeBlock* mergeAgain(VM& vm, CodeBlock* code);
+void noteHot(VM& vm, CodeBlock* code, std::uint32_t index, std::uint64_t uid);
 /// The block `f` (whose block is `code`, turning hot) runs from now on: `selfInline`'s copy when there is one, which `f` then
 /// holds in place of `code`. The copy starts cold, in the interpreter, which learns what its instructions make.
 CodeBlock* tierUpBlock(VM& vm, struct JSFunction* f, CodeBlock* code);
@@ -303,8 +306,13 @@ struct GenLayout
     std::uint8_t start, suspended, running, done;
 };
 const GenLayout& genLayout() noexcept;
+/// The state of a new generator of `code` that goes on at `pc` with `count` values kept, before its callee and those values
+/// are stored: `kGenStateWords` words, for `Op::GenNew` in compiled code.
+inline constexpr unsigned kGenStateWords = 6;
+void generatorImage(CodeBlock* code, std::uint32_t count, std::uint32_t pc, std::uint64_t words[kGenStateWords]);
 /// Whether the generators of `c` have their state in their own cells, after the header.
 bool generatorInCell(const CodeBlock* c) noexcept;
+std::size_t generatorCellBytes(const CodeBlock* c) noexcept;  ///< the bytes of such a cell
 /// Whether frame `fr` may go on in block `d`, a copy of its own with more registers: the state of its generator, when it has
 /// one, must have room for what `d` keeps at a stop.
 bool generatorTakes(VM& vm, const Frame* fr, CodeBlock* d);

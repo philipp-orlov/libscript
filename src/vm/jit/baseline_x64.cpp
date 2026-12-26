@@ -1206,6 +1206,31 @@ CodeBlock** codeOwner(Frame* fr, CodeBlock* code) noexcept
     return fr->fn ? &fr->fn->code : nullptr;
 }
 
+/// Puts `d`, which merging made from `code`, in the place of `code` where `owner` names it (`codeOwner` of the frame `fr`).
+/// False when `d` could not be compiled; it is gone then.
+bool runCopy(VM& vm, Frame* fr, CodeBlock* code, CodeBlock** owner, CodeBlock* d)
+{
+    compileTier1(vm, d);
+    if (!d->tier1) {
+        d->mergedFrom = nullptr;  // (it has no count of `code` yet)
+        vm.releaseCode(d);
+        return false;
+    }
+    if (fr->fn && owner == &fr->fn->code) {
+        if (code->only == fr->fn)
+            code->only = nullptr;
+        vm.functionMade(d, fr->fn);
+    }
+    code->mergedCopy = d;
+    ++d->refs;
+    vm.copiesMade = true;
+    *owner = d;  // the function's count of `code` is now `d`'s
+    // A small one, with the profile of what was hot already, is optimized soon.
+    if (vm.tier2Threshold > 0 && d->code.size() <= 200)
+        d->tier2Counter = vm.tier2Threshold / 8 + 1;
+    return true;
+}
+
 /// `scriptVmJitTier2` at loop head `header` of `code`, which frame `fr` runs while its function runs `code`'s copy
 /// (`mergedCopy`): the frame made the copy's (its registers past `code`'s undefined, as they are past a frame's own), the
 /// copy's optimized code made if it is not there; the way into it at that loop head, or null to stay.
@@ -1222,9 +1247,13 @@ void* enterCopiedLoop(VM* vm, Frame* fr, CodeBlock* code, std::uint32_t header)
     if (!d || !d->tier1 || fr->construct || !owner || *owner != d || d->handlers.size() < code->handlers.size() ||
         d->nregs < code->nregs || !generatorTakes(*vm, fr, d))
         return nullptr;
-    std::uint32_t at = ~0u;
+    // (A copy's loops are named by where they are in the first block.)
+    std::uint32_t at = ~0u, first = code->mergedFrom ? ~0u : header;
+    for (std::size_t k = 0; code->mergedFrom && k + 1 < code->loopHeads.size(); k += 2)
+        if (code->loopHeads[k + 1] == header)
+            first = code->loopHeads[k];
     for (std::size_t k = 0; k + 1 < d->loopHeads.size(); k += 2)
-        if (d->loopHeads[k] == header)
+        if (d->loopHeads[k] == first)
             at = d->loopHeads[k + 1];
     if (at == ~0u || fr->R + d->nregs + 16 > vm->stackEnd)
         return nullptr;
@@ -1314,26 +1343,9 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
             const bool atStop = header != 0xFFFFFFFFu && (code->flags & CodeBlock::kGenerator) && header > 0 &&
                                 ssa::stops(code->code[header - 1].opcode());
             if (CodeBlock* d = mergeInline(*vm, code, atStop ? 0xFFFFFFFFu : header)) {
-                compileTier1(*vm, d);
-                if (d->tier1) {
-                    if (owner == &fr->fn->code) {
-                        if (code->only == fr->fn)
-                            code->only = nullptr;
-                        vm->functionMade(d, fr->fn);
-                    }
-                    code->mergedInto = d->uid;
-                    code->mergedCopy = d;
-                    *owner = d;  // the function's count of `code` is now `d`'s
-                    // A small one, with the profile of what was hot already, is optimized soon.
-                    if (vm->tier2Threshold > 0 && d->code.size() <= 200)
-                        d->tier2Counter = vm->tier2Threshold / 8 + 1;
-                    if (header == 0xFFFFFFFFu) {
-                        code->tier2Counter = vm->tier2Threshold > 0 ? vm->tier2Threshold : 0x40000000;
-                        return nullptr;
-                    }
-                } else {
-                    d->mergedFrom = nullptr;
-                    vm->releaseCode(d);
+                if (runCopy(*vm, fr, code, owner, d) && header == 0xFFFFFFFFu) {
+                    code->tier2Counter = vm->tier2Threshold > 0 ? vm->tier2Threshold : 0x40000000;
+                    return nullptr;
                 }
             }
         }
@@ -1381,6 +1393,60 @@ SCRIPT_JIT_ABI int helperThunk(VM* vm, std::uint32_t index)
     }
 }
 
+constexpr unsigned kMergeAgain = 3;  // how often a block takes in a callee found hot later
+
+/// Whether the call at `index` of `code` is one `mergeInline` had too many callees to choose from, and `noteHot` may find
+/// block `uid` the hot one: the call counts then, to be looked at.
+bool mayMergeLater(const CodeBlock* code, std::uint32_t index, std::uint64_t uid) noexcept
+{
+    if (index >= code->callTargetAt.size() || !code->callTargetAt[index] || code->remerged >= kMergeAgain || !code->mergeTried)
+        return false;
+    const CodeBlock::CallTargets& t = code->callTargets[code->callTargetAt[index] - 1];
+    return t.more && t.refused != uid;
+}
+
+/// One call in 4096 of compiled code comes through the runtime (`VM::ticks`): the one of instruction `index` of `code`, which
+/// the top frame runs, ran block `uid`. Where most of these are of one block at a site that has met too many for
+/// `mergeInline` to choose, or met this one later, the block takes that callee in: its next calls run a copy (`mergeAgain`).
+void noteHotCallee(VM& vm, CodeBlock* code, std::uint32_t index, std::uint64_t uid)
+{
+    constexpr unsigned kHits = 12;
+    if (index >= code->callTargetAt.size() || !code->callTargetAt[index] || !vm.mergeInlining)
+        return;
+    CodeBlock::CallTargets& t = code->callTargets[code->callTargetAt[index] - 1];
+    if (t.hot != uid && t.hits) {
+        --t.hits;
+        return;
+    }
+    t.hot = uid;
+    if (uid == t.refused || ++t.hits < kHits)
+        return;
+    Frame* fr = vm.frameTop - 1;
+    CodeBlock** const owner = codeOwner(fr, code);
+    if (!code->mergeTried || code->mergedCopy || !code->tier1 || code->remerged >= kMergeAgain || fr->construct || !owner || *owner != code ||
+        (code->flags & CodeBlock::kGenerator)) {
+        t.hits = 0;
+        return;
+    }
+    CodeBlock* d = mergeAgain(vm, code);
+    t.hits = 0;
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+    if (std::getenv("T2INL") && !d) {
+        const CodeBlock* C = vm.codeByUid(uid);
+        std::fprintf(stderr, "refused: hot line %u at line %u @%u\n", C ? unsigned(positionLine(C->lines[0])) : 0u, unsigned(positionLine(code->lines[0])), index);
+    }
+#endif
+    if (d)
+        ++d->remerged;
+    if (!d || !runCopy(vm, fr, code, owner, d)) {
+        t.refused = uid;
+    } else {
+        // Its other functions take the copy at their next call (`scriptVmJitTier2`).
+        code->tier1->entry = code->tier1->ctorEntry = code->tier1->argsEntry = code->tier1->rx;
+        code->tier2Counter = 1;
+    }
+}
+
 /// `callProf` and `callTargets` of a call the runtime makes (compiled code does the same, `Stubs::noteCallee`).
 inline void noteCallee(CodeBlock* code, std::uint32_t index, std::uint64_t uid) noexcept
 {
@@ -1405,15 +1471,17 @@ inline void noteCallee(CodeBlock* code, std::uint32_t index, std::uint64_t uid) 
 CodeBlock* mergedBlock(VM& vm, JSFunction* f) noexcept
 {
     CodeBlock* c = f->code;
-    CodeBlock* d = vm.codeByUid(c->mergedInto);
-    if (!d)
+    CodeBlock* d = c;
+    while (d->mergedCopy)
+        d = d->mergedCopy;
+    if (d == c)
         return c;
     if (c->only == f)
         c->only = nullptr;
     ++d->refs;
     f->code = d;
     vm.functionMade(d, f);
-    vm.releaseCode(c);  // (`d` holds it on)
+    vm.releaseCode(c);  // (`d` holds it on, by way of what it was made from)
     return d;
 }
 
@@ -1459,6 +1527,9 @@ CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::
             vm.throwError(ErrorCode::Interrupted, "execution was interrupted");
             return {0, 1};
         }
+        if (ins->opcode() == Op::Call && isFunction(R[ins->b]))
+            if (const CodeBlock* c = static_cast<JSFunction*>(asObject(R[ins->b]))->code)
+                noteHotCallee(vm, code, index, c->uid);
     }
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     static const bool callDbg = std::getenv("CALLDBG") != nullptr;
@@ -1618,7 +1689,7 @@ CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::
     }
     JSFunction* const runs = construct && (f->code->flags & CodeBlock::kImplicit) ? constructorToRun(vm, f) : f;
     CodeBlock* c = runs->code;
-    if (c->mergedInto && !construct) [[unlikely]]
+    if (c->mergedCopy && !construct) [[unlikely]]
         c = mergedBlock(vm, f);
     if (c->flags & CodeBlock::kLazy)
         return {0, 0};  // the interpreter compiles it
@@ -2150,7 +2221,7 @@ constexpr std::int32_t kCbTier1 = std::int32_t(offsetof(CodeBlock, tier1));
 constexpr std::int32_t kCbAge = std::int32_t(offsetof(CodeBlock, codeAge));  // 0 on each call (`VM::dropColdCode`)
 constexpr std::int32_t kCbGen = std::int32_t(offsetof(CodeBlock, gen));
 constexpr std::int32_t kCbUid = std::int32_t(offsetof(CodeBlock, uid));
-constexpr std::int32_t kCbMergedFrom = std::int32_t(offsetof(CodeBlock, mergedFrom));
+constexpr std::int32_t kCbRootUid = std::int32_t(offsetof(CodeBlock, rootUid));
 constexpr std::int32_t kCbConstructor = std::int32_t(offsetof(CodeBlock, constructor));
 constexpr std::int32_t kCbThisSlots = std::int32_t(offsetof(CodeBlock, thisSlots));
 constexpr std::int32_t kCbFlags = std::int32_t(offsetof(CodeBlock, flags));
@@ -2848,6 +2919,118 @@ private:
         allocCellHere(JSObject::bytesFor(aux), h, slow, shapeInR8, site);
         a_.mov(mem(RAX, kObjSlots), 0);
         return true;
+    }
+    /// `IterInit` of a generator that iterates as generators do, one of those found so (`generatorPristine`): to `done`.
+    void generatorIterates(const Ins& in, Label& done)
+    {
+        auto at = [&](const void* field) {
+            return mem(R12, std::int32_t(reinterpret_cast<const char*>(field) - reinterpret_cast<const char*>(&vm_)));
+        };
+        Label other, found;
+        a_.mov(RAX, R(in.b));
+        needObject(RAX, other);
+        a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Generator));
+        a_.jcc(CNE, other);
+        a_.mov32(RCX, at(&vm_.generatorEpoch));
+        a_.alu32(7, RCX, at(&vm_.globalEpoch));
+        a_.jcc(CNE, other);
+        a_.mov32(RCX, mem(RAX, 0));
+        for (const auto& e : vm_.pristineGenerators) {
+            Label next;
+            a_.alu32(7, RCX, at(&e.shape));
+            a_.jcc(CNE, next);
+            a_.mov(RDX, at(&e.proto));
+            a_.mov32(RDX, mem(RDX, 0));
+            a_.alu32(7, RDX, at(&e.protoShape));
+            a_.jcc(CE, found);
+            a_.bind(next);
+        }
+        a_.jmp(other);
+        a_.bind(found);
+        write(in.a, RAX);
+        a_.mov(RCX, at(&vm_.origGeneratorNext));
+        write(in.a + 1u, RCX);
+        a_.jmp(done);
+        a_.bind(other);
+    }
+    /// `Op::GenNew`: the generator made here, as `generatorStarted` does, when its function has its `prototype` where one is
+    /// made and the block knows the root shape of that; else the runtime's way.
+    void genNew(std::uint32_t i, const Ins& in)
+    {
+        const auto key = std::uint64_t(code_->consts[in.c].asNumber());
+        CodeBlock* of = vm_.codeByUid(key / 4096);
+        const std::size_t bytes = of ? generatorCellBytes(of) : 0;
+        if (!def_ || !mem::LocalHeap::kCanPopInline || vm_.ctx.options.memoryLimit || !of || (of->flags & CodeBlock::kAsyncGen) ||
+            !generatorInCell(of) || in.b != 2u + of->suspendMax) {
+            helperOrStep(i, &helperThunk<jitStartStopped>);
+            return;
+        }
+        Label& bad = slow(i, &helperThunk<jitStartStopped>);
+        a_.movImm(RDI, reinterpret_cast<std::uint64_t>(vm_.shapeTable()));
+        auto shapeOf = [&](Reg id, Reg to) {
+            if (to != id)
+                a_.mov32(to, id);
+            a_.aluI32(4, to, std::int32_t(kShapeIndexMask));
+            a_.mov(to, mem(RDI, to, 8));
+        };
+        // Its `prototype` (rcx), in slot 2.
+        a_.mov(RAX, R(in.a));
+        a_.mov32(RSI, mem(RAX, 0));
+        shapeOf(RSI, RSI);
+        a_.testI8(mem(RSI, kShapeFlags), Shape::kProtoAt2);
+        a_.jcc(CE, bad);
+        a_.testI8(mem(RSI, kShapeFlags), Shape::kDictionary);
+        a_.jcc(CNE, bad);
+        a_.mov(RCX, mem(RAX, kObjSlots));
+        a_.test(RCX, RCX);
+        a_.jcc(CE, bad);
+        a_.mov(RCX, mem(RCX, 16));
+        // The root shape of that prototype, as `VM::rootShapeIdFor` finds it: its id in r8.
+        a_.movImm(RSI, reinterpret_cast<std::uint64_t>(&of->generatorShape));
+        a_.mov32(R8, mem(RSI, 0));
+        a_.test32(R8, R8);
+        a_.jcc(CE, bad);
+        shapeOf(R8, RSI);
+        a_.test(RSI, RSI);
+        a_.jcc(CE, bad);
+        a_.alu32(7, R8, mem(RSI, kShapeId));
+        a_.jcc(CNE, bad);
+        a_.cmp(RCX, mem(RSI, kShapeProto));
+        a_.jcc(CNE, bad);
+        a_.testI8(mem(RSI, kShapeFlags), Shape::kRoot);
+        a_.jcc(CE, bad);
+        a_.testI8(mem(RSI, kShapeFlags), Shape::kOwnRoot);
+        a_.jcc(CNE, bad);
+        CellHeader h{};
+        h.cls = std::uint8_t(ObjClass::Generator);
+        h.flags = cellflags::kYoung;
+        h.kind = std::uint8_t(0x80 | std::uint8_t(Kind::Object));
+        allocCellHere(bytes, h, bad, true);
+        a_.mov(mem(RAX, kObjSlots), 0);
+        const std::int32_t state = std::int32_t(JSObject::bytesFor(0));
+        const GenLayout& gl = genLayout();
+        std::uint64_t words[kGenStateWords];
+        generatorImage(of, of->suspendMax, std::uint32_t(key % 4096), words);
+        for (unsigned k = 0; k < kGenStateWords; ++k) {
+            const std::int32_t at = state + std::int32_t(8 * k);
+            if (std::int32_t(8 * k) == gl.callee)
+                continue;
+            if (words[k] <= std::uint64_t(INT32_MAX)) {
+                a_.mov(mem(RAX, at), std::int32_t(words[k]));
+            } else {
+                a_.movImm(RCX, words[k]);
+                a_.mov(mem(RAX, at), RCX);
+            }
+        }
+        a_.mov(RCX, R(in.a));
+        a_.inc32(mem(RCX, kHdrRc));
+        a_.mov(mem(RAX, state + gl.callee), RCX);
+        for (std::uint32_t k = 0; k < of->suspendMax; ++k) {
+            a_.mov(RCX, R(in.a + 2u + k));
+            retain(RCX);
+            a_.mov(mem(RAX, state + gl.regs + std::int32_t(8 * k)), RCX);
+        }
+        write(in.a, RAX);
     }
     /// `Op::PromiseNew`: the promise and the functions asked for made here, as `bi::promiseNewInPlace` does, while the
     /// heap's current blocks have room and no collection is due; else the runtime's way for the whole instruction.
@@ -6014,7 +6197,8 @@ void Baseline::emit(std::uint32_t i)
         deliver(i, in.a);
         return;
     case Op::AsyncRet: case Op::AsyncFail: helperOrStep(i, &helperThunk<jitAsyncEnd>); return;
-    case Op::GenNew: case Op::AsyncStop: helperOrStep(i, &helperThunk<jitStartStopped>); return;
+    case Op::GenNew: genNew(i, in); return;
+    case Op::AsyncStop: helperOrStep(i, &helperThunk<jitStartStopped>); return;
     case Op::AsyncEnter: {
         Label on;
         asyncEntered(on);
@@ -6117,6 +6301,8 @@ void Baseline::emit(std::uint32_t i)
         write(in.a + 1u, RCX);
         a_.jmp(done);
         a_.bind(bad);
+        if (def_ && i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed))
+            generatorIterates(in, done);
         helperOrStep(i, &helperThunk<jitIterInit>);
         a_.bind(done);
         return;
@@ -6489,9 +6675,14 @@ void Baseline::emit(std::uint32_t i)
             // Read from the block's list: a whole block takes a stub's place there (`VM::fullCode`).
             a_.movImm(RCX, reinterpret_cast<std::uint64_t>(&code_->children[in.b]));
             a_.mov(RCX, mem(RCX, 0));
+            Label last, more;
+            a_.bind(more);
             a_.mov(RDX, mem(RCX, kCbMergedCopy));
             a_.test(RDX, RDX);
-            a_.cmov(CNE, RCX, RDX);
+            a_.jcc(CE, last);
+            a_.mov(RCX, RDX);
+            a_.jmp(more);
+            a_.bind(last);
         };
         childOrCopy();
         a_.cmpI8(mem(RCX, kCbMade), 2);
@@ -7487,14 +7678,10 @@ void Baseline::jumps(std::uint32_t i, const Ins& in)
         a_.mov(RCX, mem(RAX, kFnCode));
         if (callee) {
             // That block, or a copy of it with calls run in place that its function runs now (`mergeInline`).
-            Label same;
-            a_.movImm(RDX, reinterpret_cast<std::uint64_t>(callee));
-            a_.cmp(RDX, RCX);
-            a_.jcc(CE, same);
             a_.test(RCX, RCX);  // (a native function has no block)
             a_.jcc(CE, no);
-            a_.cmp(RDX, mem(RCX, kCbMergedFrom));
-            a_.bind(same);
+            a_.movImm(RDX, callee->rootUid);
+            a_.cmp(RDX, mem(RCX, kCbRootUid));
         } else {
             a_.test(RCX, RCX);
             a_.jcc(CE, no);
@@ -9055,7 +9242,8 @@ void Baseline::call(std::uint32_t i, const Ins& in)
     unsigned looked = 0;
     for (unsigned r = 1 + argc; r < window; ++r)
         looked += windowPlain(i, base + 1 + r) ? 0 : 1;
-    const bool roomy = window <= 1 + argc + 6 || ((def_ || looked <= 6) && window <= 1 + argc + 40);
+    // (A deferred frame's hold no counts: `clearWindow` leaves them, however many there are.)
+    const bool roomy = def_ || window <= 1 + argc + 6 || (looked <= 6 && window <= 1 + argc + 40);
     // `super(...)` is such a call too, as a construction: the frame says so, and its `new.target` is this frame's.
     const bool isSuper = in.opcode() == Op::SuperCall;
     const bool fast = (in.opcode() == Op::Call || isSuper) && roomy;
@@ -9313,7 +9501,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
         const bool viaCall = !isSuper && code_->tier1 && argc >= 1 && i < code_->callTargetAt.size() && code_->callTargetAt[i] &&
                              code_->callTargets[code_->callTargetAt[i] - 1].viaCall;
         const unsigned window2 = window ? window - 1 : 0;
-        const bool roomy2 = window2 <= argc + 6 || (def_ && window2 <= argc + 40);
+        const bool roomy2 = def_ || window2 <= argc + 6;
         // A bound script function with the same number of bound arguments each time (only known when optimized code is
         // made): its target, `this` and arguments put in the window here, then the same sequence.
         const std::uint8_t vb = !isSuper && code_->tier1 && i < code_->callTargetAt.size() && code_->callTargetAt[i]
@@ -10613,6 +10801,8 @@ void VM::releaseRetiredCodeOffStack() noexcept
     retiredCode_.resize(keep);
 }
 
+void noteHot(VM& vm, CodeBlock* code, std::uint32_t index, std::uint64_t uid) { noteHotCallee(vm, code, index, uid); }
+
 void VM::ageCode() noexcept
 {
     codeByUid_.forEach([](std::uint64_t, CodeBlock* code) {
@@ -10622,6 +10812,47 @@ void VM::ageCode() noexcept
     const std::size_t limit = ctx.options.jit.codeCacheLimit;
     if (limit && codeInUse() > limit / 4 * 3)
         codeDropDue_ = true;
+    copyDropDue_ = copiesMade;
+}
+
+/// Lets go of the copies `mergeInline` made that no function runs: when nothing but a block and its copies holds them, or
+/// the copy went cold (its block makes another when it turns hot again). `all`: each, for the end of the VM. Only with no
+/// frame left, as `dropColdCode`.
+void VM::dropCopies(bool all) noexcept
+{
+    copyDropDue_ = false;
+    if (!copiesMade || (!all && (codeWork_ || frameTop != frameBase)))
+        return;
+    std::vector<CodeBlock*> cut;  // (each with a copy to let go of)
+    try {
+        codeByUid_.forEach([&](std::uint64_t, CodeBlock* code) {
+            if (!code->mergedCopy)
+                return;
+            // What the two at each end of a link hold of each other.
+            auto own = [](const CodeBlock* b) { return std::uint32_t(b->mergedCopy != nullptr) + std::uint32_t(b->mergedFrom != nullptr); };
+            bool unused = true, cold = true;
+            const CodeBlock* first = code;
+            while (first->mergedFrom)
+                first = first->mergedFrom;
+            for (const CodeBlock* b = first; b; b = b->mergedCopy)
+                unused = unused && b->refs == own(b);
+            for (const CodeBlock* b = code->mergedCopy; b; b = b->mergedCopy)
+                cold = cold && b->refs == own(b) && b->codeAge >= kColdAge;
+            if (all || unused || cold)
+                cut.push_back(code);
+        });
+    } catch (...) {  // (out of memory: at another time)
+    }
+    for (CodeBlock* code : cut)
+        ++code->refs;
+    for (CodeBlock* code : cut) {
+        CodeBlock* const d = code->mergedCopy;
+        code->mergedCopy = nullptr;
+        code->mergeTried = false;
+        releaseCode(d);
+    }
+    for (CodeBlock* code : cut)
+        releaseCode(code);
 }
 
 /// Only with no frame left: a compiled call sequence reads the callee's baseline code again after a call into the
@@ -10635,7 +10866,7 @@ void VM::dropColdCode() noexcept
         return;
     std::size_t dropped = 0;
     codeByUid_.forEach([&](std::uint64_t, CodeBlock* code) {
-        if (!code->tier1 || code->codeAge < kColdAge || code->mergedCopy || code->mergedFrom || code->mergedInto ||
+        if (!code->tier1 || code->codeAge < kColdAge || code->mergedCopy || code->mergedFrom ||
             (code->flags & (CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen)))
             return;
         if (code->tier2) {
@@ -10975,6 +11206,7 @@ std::size_t VM::retiredCodeBytes() const noexcept { return 0; }
 void VM::releaseRetiredCode() noexcept { retiredCode_.clear(); }
 void VM::releaseRetiredCodeOffStack() noexcept {}
 void VM::ageCode() noexcept {}
+void VM::dropCopies(bool) noexcept {}
 void VM::dropColdCode() noexcept { codeDropDue_ = false; }
 JSValue enterTier1(VM&, Tier1Code*, std::uint32_t) { return JSValue::exception(); }
 JSValue enterTier1Again(VM&, Tier1Code*) { return JSValue::exception(); }

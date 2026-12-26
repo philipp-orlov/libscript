@@ -304,7 +304,7 @@ CodeBlock* VM::newCodeBlock(Key name, std::uint32_t length, bool constructor, bo
     code->name = name;
     if (name)
         detail::incRef(name);
-    code->uid = nextCodeUid_++;
+    code->rootUid = code->uid = nextCodeUid_++;
     if (listed)
         codeByUid_.insert(code->uid, code);
     return code;
@@ -354,7 +354,7 @@ CodeBlock* VM::newCodeStub()
     static_assert(sizeof(CodeHead) % alignof(CodeBlock) == 0 && sizeof(CodeHead) <= 192, "a stub is one block of 192 bytes");
     auto* head = ::new (allocStub()) CodeHead();
     head->flags = CodeBlock::kSmall;
-    head->uid = nextCodeUid_++;
+    head->rootUid = head->uid = nextCodeUid_++;
     return static_cast<CodeBlock*>(head);
 }
 
@@ -465,13 +465,8 @@ void VM::releaseCode(CodeBlock* code) noexcept
         }
     }
     delete code->lazy;
-    if (CodeBlock* from = code->mergedFrom) {
-        if (from->mergedInto == code->uid) {
-            from->mergedInto = 0;
-            from->mergedCopy = nullptr;
-        }
-        releaseCode(from);
-    }
+    if (code->mergedFrom)
+        releaseCode(code->mergedFrom);
     if (CodeBlock* from = code->inlinedFrom) {
         if (from->selfInlined == code)
             from->selfInlined = nullptr;
@@ -499,9 +494,8 @@ JSFunction* VM::newFunction(JSObject* proto, CodeBlock* code, Box* const* upvalu
     if (!(code->flags & CodeBlock::kSmall) && code->gen && code->gen->start) [[unlikely]]
         code = code->gen->start;
     // The copy of the block with its calls run in place, when a function of it has one.
-    if (code->mergedInto) [[unlikely]]
-        if (CodeBlock* d = codeByUid(code->mergedInto))
-            code = d;
+    while (code->mergedCopy) [[unlikely]]
+        code = code->mergedCopy;
     ++code->refs;  // (what the allocation frees may have held it)
     JSFunction* f;
     Box** outside = nullptr;  // the variables of a closure of more than its cell holds (`JSFunction::outOfLine`)

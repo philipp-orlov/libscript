@@ -3848,8 +3848,8 @@ void Baseline::ssaCodeIs(std::uint32_t vf, CodeBlock* callee, std::uint64_t uid,
     if (callee && callee->made == 1 && callee->only && callee->only->code == callee) {
         one = callee->only;
     } else if (callee) {
-        CodeBlock* d = vm_.codeByUid(callee->mergedInto);
-        if (d && d->mergedFrom == callee && d->made == 1 && d->only && d->only->code == d)
+        CodeBlock* d = callee->mergedCopy;
+        if (d && d->made == 1 && d->only && d->only->code == d)
             one = d->only;
     }
     if (one) {
@@ -3869,14 +3869,10 @@ void Baseline::ssaCodeIs(std::uint32_t vf, CodeBlock* callee, std::uint64_t uid,
     a_.mov(RCX, mem(RAX, kFnCode));
     if (callee) {
         // That block, or a copy of it with calls run in place that its function runs now (`mergeInline`).
-        Label same;
-        a_.movImm(RDX, reinterpret_cast<std::uint64_t>(callee));
-        a_.cmp(RDX, RCX);
-        a_.jcc(CE, same);
         a_.test(RCX, RCX);  // (a native function has no block)
         a_.jcc(CE, no);
-        a_.cmp(RDX, mem(RCX, kCbMergedFrom));
-        a_.bind(same);
+        a_.movImm(RDX, callee->rootUid);
+        a_.cmp(RDX, mem(RCX, kCbRootUid));
     } else {
         a_.test(RCX, RCX);
         a_.jcc(CE, no);
@@ -8517,7 +8513,7 @@ void Baseline::ssaDirectCall(std::uint32_t i, CodeBlock* C, Label& slow)
     // (The frame record is past the top until the top moves: written early, it frees rax and rcx.)
     a_.mov(mem(RSI, kFrameCode), RCX);
     a_.mov(mem(RSI, kFrameFn), RAX);
-    if (Asm::kPatchesPoll && !*vm_.interruptSet) {
+    if (Asm::kPatchesPoll && !*vm_.interruptSet && !mayMergeLater(code_, i, C->uid)) {
         // The host has no interrupt handler: the call counts nothing down (a load and a store of one word on each
         // call). When the host sets one, a jump out is written over the instruction that comes next
         // (`VM::interruptArmed`, as at a loop's back edge): the call is made by the interpreter, and this code makes
@@ -9562,8 +9558,9 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
     };
     // Whether forward input `in` of a phi can be checked to be an int32 on its way in (a boxed value that is not a constant).
     auto checkable = [&](std::uint32_t in) { return !sval_[in].isConst && (cls[in] == 0 || cls[in] == 1 || cls[in] == 3); };
-    auto doubleOp = [](Op op) {
-        return op == Op::Add || op == Op::Sub || op == Op::Mul || op == Op::AddI || op == Op::SubI || op == Op::MulI || op == Op::Neg ||
+    auto doubleOp = [](const Ins& in) {
+        const Op op = in.opcode();
+        return op == Op::Mod || (op == Op::ModI && std::int16_t(in.c) > 0) || op == Op::Add || op == Op::Sub || op == Op::Mul || op == Op::AddI || op == Op::SubI || op == Op::MulI || op == Op::Neg ||
                op == Op::Div || op == Op::ToNumeric;
     };
     for (bool changed = true; changed;) {
@@ -9579,8 +9576,8 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
                 m = std::max(m, oc);
             }
             std::uint8_t c = std::max(cls[v], m);
-            // Doubles only where the double path has the operation (not `ModI`, `Inc`, `Dec`): else the template.
-            if (c == 2 && !doubleOp(code_->code[g.values[v].at].opcode()))
+            // Doubles only where the double path has the operation (not `Inc`, `Dec`): else the template.
+            if (c == 2 && !doubleOp(code_->code[g.values[v].at]))
                 c = 3;
             if (c != cls[v]) {
                 cls[v] = c;

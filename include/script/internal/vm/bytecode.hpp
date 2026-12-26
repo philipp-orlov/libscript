@@ -345,10 +345,12 @@ struct CodeHead
     struct ImageStrings* imageStrings = nullptr;  ///< the image's strings, which the body names by number (the VM's)
     /// Baseline machine code for this function, once it has run hot enough (jit.hpp); owned.
     struct Tier1Code* tier1 = nullptr;
-    std::uint64_t mergedInto = 0;  ///< the uid of the block a function of this one runs instead (`mergeInline`)
-    CodeBlock* mergedCopy = nullptr;  ///< that block while it lives (it holds a count of this one): compiled code reads it
-    /// The block `mergeInline` made this one from, taking the place of it in the function that was running it (holds a count).
+    /// The block a function of this one runs instead (`mergeInline`), or null. Each holds a count of the other, so that the
+    /// copy outlives the functions that run it (closures, each made for one call): `VM::dropCopies` cuts the two.
+    CodeBlock* mergedCopy = nullptr;
+    /// The block `mergeInline` made this one from, taking the place of it in the function that was running it.
     CodeBlock* mergedFrom = nullptr;
+    std::uint64_t rootUid = 0;  ///< the uid of the first block this one was made from by merging, its own when there is none
     std::uint64_t uid = 0;  ///< never reused; `VM::codeByUid` finds the block while it lives
     std::shared_ptr<const String> file;  ///< the name of the program's file, shared by the functions of it
     /// The program text, shared by every function of it, and where this function's own text lies in it (bytes).
@@ -361,6 +363,7 @@ struct CodeHead
     /// Full collections since its compiled code was last entered (0 on each call into it): `VM::dropColdCode`.
     std::uint8_t codeAge = 0;
     bool loopShapesVary = false;  ///< a loop of its optimized code was refused an object for its shape
+    std::uint8_t remerged = 0;  ///< how often merging took in a callee found hot later (`noteHot`)
 };
 
 struct CodeBlock;
@@ -427,6 +430,10 @@ struct CodeBlock : CodeHead
         /// merging inliner runs in place behind a test of `call` or `apply`. Apart from `uid`, whose first entry the call templates take for the callee
         /// register's guess.
         std::uint64_t viaUid = 0;
+        /// What one call in 4096 ran here (`noteHot`): the block that most of the last ones ran, and by how many more.
+        std::uint64_t hot = 0;
+        std::uint64_t refused = 0;  ///< a block that merging did not take here: not asked for again
+        std::uint8_t hits = 0;
     };
     LeanVec<CallTargets> callTargets;
     LeanVec<std::uint32_t> callTargetAt;

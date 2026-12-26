@@ -2206,6 +2206,20 @@ static JSValue asyncEnd(VM& vm, const Ins& in, JSValue result)
     return awaited && bi::fulfillsAsItIs(vm, result) ? result : bi::asyncStarted(vm, JSValue::undefined(), result);
 }
 
+void generatorImage(CodeBlock* code, std::uint32_t count, std::uint32_t pc, std::uint64_t words[kGenStateWords])
+{
+    static_assert(sizeof(GenState) == 8 * kGenStateWords, "a generator's state in words");
+    alignas(GenState) unsigned char buffer[sizeof(GenState)] = {};
+    auto* g = ::new (static_cast<void*>(buffer)) GenState();
+    g->room = code->suspendMax;
+    g->resumeCode = code;
+    g->pcIndex = pc;
+    g->count = count;
+    std::memcpy(words, buffer, sizeof buffer);
+    g->count = 0;
+    g->~GenState();
+}
+
 /// `GenNew` and `AsyncStop`.
 static JSValue startStopped(VM& vm, const CodeBlock* code, const JSValue* R, const Ins& in)
 {
@@ -3162,9 +3176,8 @@ L_JNotCode: {
     if (isFunction(v)) {
         const CodeBlock* callee = static_cast<JSFunction*>(asObject(v))->code;
         // (A native function as the constant: a loop of the engine stands for it, on a `this` that is an object.)
-        same = callee ? (want.isInt32() ? callee->uid == std::uint64_t(want.asInt32()) ||
-                                              (callee->mergedFrom && callee->mergedFrom->uid == std::uint64_t(want.asInt32()))
-                                        : v.bits == want.bits) &&
+        const CodeBlock* named = callee && want.isInt32() ? vm.codeByUid(std::uint64_t(want.asInt32())) : nullptr;
+        same = callee ? (want.isInt32() ? named && named->rootUid == callee->rootUid : v.bits == want.bits) &&
                             ((callee->flags & (CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kNoThis)) || isObject(R[ins->a + 1]))
                       : v.bits == want.bits && isObject(R[ins->a + 1]);
     }
@@ -6707,6 +6720,11 @@ int jitIterNext(VM& vm, std::uint32_t index)
         const bool table = o && o->cls() == ObjClass::Iterator && bi::iteratorStateOf(asObject(R[it])) &&
                            bi::iteratorStateOf(asObject(R[it]))->how == bi::IteratorState::kTableValues;
         c.code->elemProf[index] |= table ? elemprof::kTableIter : elemprof::kOtherIter;
+#if SCRIPT_VM_TIERS
+        if (vm.ticks <= 1 && o && o->cls() == ObjClass::Generator)
+            if (const GenPlan* plan = genStateOf(asObject(R[it]))->resumeCode->gen; plan && plan->step)
+                noteHot(vm, c.code, index, plan->step->uid);
+#endif
         JSValue value;
         const int step = iteratorStep(vm, R[it], R[it + 1], &value);
         if (step <= 0) {
@@ -6768,6 +6786,8 @@ int jitIterNext(VM& vm, std::uint32_t index)
 }
 
 bool generatorInCell(const CodeBlock* c) noexcept { return generatorBytes(c) <= mem::LocalHeap::kMaxSmall; }
+
+std::size_t generatorCellBytes(const CodeBlock* c) noexcept { return generatorBytes(c); }
 
 bool generatorTakes(VM&, const Frame* fr, CodeBlock* d)
 {
@@ -7773,6 +7793,14 @@ std::size_t VM::runAwaits()
         if (!step || !step->tier1 || g->state != GenState::Suspended || R + step->nregs + 8 > stackEnd)
             break;
         jobs.pop_front();
+        // (Of many functions that wait at once, the generator of a job a few turns away has left the caches.)
+        if (jobs.size() > 4)
+            if (const MicroJob& soon = jobs.begin()[3]; soon.kind == 4) {
+                const char* const at = reinterpret_cast<const char*>(asObject(soon.a));
+                __builtin_prefetch(at);
+                __builtin_prefetch(at + 64);
+                __builtin_prefetch(at + 128);
+            }
         fillStack(R + step->nregs + 1);
         if (ticks <= 1 && !*interruptSet)  // (as `runStep`)
             ticks = 4096;

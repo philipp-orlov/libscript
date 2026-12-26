@@ -390,6 +390,7 @@ struct GraphEmit
     static constexpr Id kNo = graph::kNo;
     static constexpr int kT0 = 14, kT1 = 15, kT2 = 16, kT3 = 17, kRegs = 19, kOff = 20, kVm = 21, kFr = 22, kTag = 23, kNotCell = 24, kSp = 28, kZ = 31;
     static constexpr int kVT = 31;
+    static constexpr int kMod = 28;  ///< the first of three registers `ModF` works in
     static constexpr std::uint64_t kFree = 0x7FFFFFFF00000000ull | 0x3FFFu | (1u << 18) | (1u << 25) | (1u << 26);
     static constexpr std::uint64_t kKept = (1u << 25) | (1u << 26);
 
@@ -425,6 +426,7 @@ struct GraphEmit
         case NOp::Generic: case NOp::BrGen: w.early = caller; w.regIn = 0; break;
         case NOp::CallJs: w.late = caller; w.regIn = 0; w.out = 8; break;
         case NOp::CallF1: case NOp::CallF2: w.regIn = 0; w.out = 32; break;
+        case NOp::ModF: w.early = bit(32 + kMod) | bit(33 + kMod) | bit(34 + kMod); break;
         case NOp::TypeOf: w.outEarly = true; break;
         case NOp::LooseEq: w.outEarly = true; break;  // (its way out is taken after the call: what it was given is still there)
         case NOp::ArrCall: w.early = bit(8) | bit(3) | bit(2) | bit(1) | bit(0) | bit(32) | bit(33); w.outEarly = true; break;
@@ -1424,6 +1426,7 @@ struct GraphEmit
             a.raw(0x1E600C00u | unsigned(d) << 16 | 12u << 12 | unsigned(kVT) << 5 | unsigned(d));  // fcsel d, v31, d, gt
             break;
         }
+        case NOp::ModF: remainder(v); break;
         case NOp::FroundF: {
             const int d = outF(v);
             a.raw(0x1E624000u | unsigned(fpr(n.in[0])) << 5 | unsigned(d));
@@ -3736,6 +3739,53 @@ struct GraphEmit
         movX(8, kT3);
         a.bind(done);
         movX(d, 8);
+    }
+    /// `remainderOf` of a dividend that has no sign: in place where the quotient is exact enough.
+    void remainder(Id v)
+    {
+        using namespace graph;
+        const Node& n = nd(v);
+        const int x = fpr(n.in[0], kMod), y = fpr(n.in[1], kMod + 1), d = outF(v);
+        Label &slow = labels.emplace_back(), &end = labels.emplace_back();
+        fmovXD(kT3, x);
+        cmpXI(kT3, 0);
+        cond(LT, slow);
+        a.raw(0x1E60C000u | unsigned(x) << 5 | unsigned(kMod));      // fabs
+        a.raw(0x1E60C000u | unsigned(y) << 5 | unsigned(kMod + 1));
+        rrr(0x1E601800u, kMod + 2, kMod, kMod + 1);                  // fdiv
+        a.raw(0x1E65C000u | unsigned(kMod + 2) << 5 | unsigned(kMod + 2));  // frintz
+        fmovXD(kT3, kMod + 2);
+        a.rawImm(kT2, 0x4340000000000000ull);  // (2^53)
+        cmpX(kT3, kT2);
+        cond(HS, slow);
+        a.raw(0x1F408000u | unsigned(kMod + 1) << 16 | unsigned(kMod) << 10 | unsigned(kMod + 2) << 5 | kVT);  // fmsub
+        fcmp0(kVT);
+        cond(LT, slow);  // (or no number)
+        movD(d, kVT);
+        a.bind(end);
+        const std::uint32_t place = place_;
+        later.push_back([this, v, d, place, &slow, &end] {
+            a.bind(slow);
+            const std::uint32_t was = place_;
+            place_ = place;
+            const graph::List<int> r = kept(keptFor(v));
+            const std::int32_t room = save(r);
+            graph::List<Move> m;
+            for (int k = 0; k < 2; ++k) {
+                Loc l = A.in(nd(v).in[k], place_);
+                if (l < 0 && l > kFrameLoc && l != kNowhere)
+                    l -= room / 8;  // (the stack has moved)
+                if (l != 32 + k)
+                    m.push_back({l, 32 + k, nd(v).in[k]});
+            }
+            moves(m);
+            place_ = was;
+            cCall(reinterpret_cast<std::uint64_t>(&graphRemainder));
+            movD(kVT, 0);
+            restore(r, room);
+            movD(d, kVT);
+            a.rawBranch(end);
+        });
     }
     /// The root uid of the code the value runs when it is called, 0 for what is no script function.
     void functionUid(Id v)

@@ -4001,7 +4001,7 @@ static void floats(Graph& g)
                 }
             }
             // (A C function in line may make a string; those of doubles alone make nothing.)
-            if ((g.flags(v) & (nf::Call | nf::Cold | nf::JsCall)) || ((g.flags(v) & nf::CCall) && op != NOp::CallF1 && op != NOp::CallF2))
+            if ((g.flags(v) & (nf::Call | nf::Cold | nf::JsCall)) || ((g.flags(v) & nf::CCall) && op != NOp::CallF1 && op != NOp::CallF2 && op != NOp::ModF))
                 open.clear();
         }
     }

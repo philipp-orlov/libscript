@@ -877,10 +877,11 @@ struct GraphLower
         case Op::Sub: def(make(NOp::SubF, ty::Num, a, b)); return;
         case Op::Mul: def(make(NOp::MulF, ty::Num, a, b)); return;
         case Op::Div: def(make(NOp::DivF, ty::Num, a, b)); return;
+        case Op::Mod: def(make(NOp::ModF, ty::Num, a, b)); return;
         default: break;
         }
         const Id v = make(NOp::CallF2, ty::Num, a, b);
-        at(v).imm = op == Op::Mod ? reinterpret_cast<std::uint64_t>(&graphRemainder) : reinterpret_cast<std::uint64_t>(&graphPower);
+        at(v).imm = reinterpret_cast<std::uint64_t>(&graphPower);
         def(v);
     }
 

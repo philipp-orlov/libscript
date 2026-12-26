@@ -1404,7 +1404,7 @@ NATIVE(functionRestricted)
         const auto* f = static_cast<const JSFunction*>(asObject(self));
         constexpr std::uint32_t kNotSloppy = CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kClassConstructor |
                                              CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen;
-        if (f->code && !(f->flags & JSFunction::kBound) && (f->flags & JSFunction::kConstructor) && !(f->code->flags & kNotSloppy))
+        if (f->code && !(f->flags & JSFunction::kBound) && (f->flags & JSFunction::kConstructor) && !(kindFlags(f->code) & kNotSloppy))
             return JSValue::undefined();
     }
     return typeError(vm, "'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them");

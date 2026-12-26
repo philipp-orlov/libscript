@@ -42,11 +42,53 @@ bool stepOp(Op op)
     switch (op) {
     case Op::NewClass: case Op::InitFields: case Op::InitFieldsOf: case Op::SuperCall: case Op::SuperSpread: case Op::SetEvalScope:
     case Op::SetNewTarget: case Op::NewEnv: case Op::DeclEnv: case Op::DefEnv: case Op::EnvSet: case Op::EnvGet: case Op::EnvHas:
-    case Op::Await: case Op::DelegateCallAsync: case Op::ArgCount: case Op::NewTarget: case Op::CheckDerivedRet:
+    case Op::DelegateCallAsync: case Op::ArgCount: case Op::NewTarget: case Op::CheckDerivedRet:
         return false;
     default:
         return true;
     }
+}
+
+/// A new block with no code yet for a function that runs instructions of the generator or async function `c`.
+CodeBlock* functionOf(VM& vm, CodeBlock* c)
+{
+    CodeBlock* d = vm.newCodeBlock(c->name, c->length, false);
+    d->flags = c->flags & ~(CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs |
+                            CodeBlock::kSmall | CodeBlock::kLazy | CodeBlock::kArgCount | CodeBlock::kRestOnly);
+    for (JSValue v : c->consts) {
+        retain(v);
+        d->consts.push_back(v);
+    }
+    for (Key k : c->atoms) {
+        detail::incRef(k);
+        d->atoms.push_back(k);
+    }
+    for (std::size_t i = 0; i < c->children.size(); ++i) {
+        CodeBlock* child = vm.fullCode(c->children[i]);  // two blocks name it from here on: no stub, which has one place
+        ++child->refs;
+        d->children.push_back(child);
+    }
+    d->upvals = c->upvals;
+    d->evalHome = c->evalHome;
+    d->file = c->file;
+    d->source = c->source;
+    d->srcStart = c->srcStart;
+    d->srcEnd = c->srcEnd;
+    return d;
+}
+
+/// Sets the jump at `from` to `to`; false when that is too far.
+bool setTarget(CodeBlock& d, std::uint32_t from, std::uint32_t to)
+{
+    Ins& in = d.code[from];
+    const std::int32_t delta = std::int32_t(to) - std::int32_t(from) - 1;
+    const char* kinds = opKinds(in.opcode());
+    if (kinds[1] != '-' && kinds[1] != 'J' && kinds[2] == 'J') {  // two operands: 16 bits in c
+        in.c = std::uint16_t(std::int16_t(delta));
+        return delta >= -32768 && delta <= 32767;
+    }
+    in.setJump(delta);
+    return true;
 }
 
 struct Loop
@@ -72,7 +114,7 @@ public:
     {
         // (Its generators must all have their state in their cells: `jitGenOp`'s templates find it there.)
         if (!n_ || n_ > kStepMaxCode || !generatorInCell(c_) || c_->lines.size() != n_ || !c_->evalScopes.empty() || c_->nregs > 0x7FF0 - kOwn ||
-            (c_->flags & CodeBlock::kAsync) || !c_->gen || !findStops() || !findLoops())
+            !c_->gen || !findStops() || !findLoops())
             return nullptr;
         layOut();
         flow();
@@ -91,11 +133,15 @@ private:
         std::uint32_t pc, copy;
     };
 
-    bool isStop(std::uint32_t i) const { return c_->code[i].opcode() == Op::Yield || c_->code[i].opcode() == Op::YieldDelegate; }
+    bool isStop(std::uint32_t i) const
+    {
+        const Op op = c_->code[i].opcode();
+        return op == Op::Yield || op == Op::YieldDelegate || op == Op::Await;
+    }
     bool ends(std::uint32_t i) const
     {
         const Op op = c_->code[i].opcode();
-        return op == Op::Jmp || op == Op::Ret || op == Op::Throw || op == Op::ThrowError || isStop(i);
+        return op == Op::Jmp || op == Op::Ret || op == Op::Throw || op == Op::ThrowError || (isStop(i) && op != Op::Await);
     }
 
     /// Where the jump at `i` goes, or -1. A step never finds its inner iterator without a `return`: that jump is none.
@@ -137,14 +183,16 @@ private:
                 values_.push_back(std::uint32_t(done));
             }
         }
-        return !stops_.empty() && stops_[0].start;
+        // (An async function has no `GenStart`: a step goes on after an `await` only.)
+        first_ = !stops_.empty() && stops_[0].start ? stops_[0].pc : 0;
+        return !stops_.empty() && (first_ || (c_->flags & CodeBlock::kAsync));
     }
 
     bool findLoops()
     {
-        for (std::uint32_t i = stops_[0].pc; i < n_; i = opt::nextOf(*c_, i)) {
+        for (std::uint32_t i = first_; i < n_; i = opt::nextOf(*c_, i)) {
             const std::int64_t t = opt::jumpTarget(*c_, i);
-            if (t > std::int64_t(n_) - 1 || (t >= 0 && t < std::int64_t(stops_[0].pc)))
+            if (t > std::int64_t(n_) - 1 || (t >= 0 && t < std::int64_t(first_)))
                 return false;
             if (t < 0 || t > std::int64_t(i))
                 continue;
@@ -362,30 +410,9 @@ private:
 
     CodeBlock* write()
     {
-        CodeBlock* d = d_ = vm_.newCodeBlock(c_->name, c_->length, false);
-        d->flags = c_->flags & ~(CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs |
-                                 CodeBlock::kSmall | CodeBlock::kLazy | CodeBlock::kArgCount | CodeBlock::kRestOnly);
+        CodeBlock* d = d_ = functionOf(vm_, c_);
         d->nparams = 1;
         d->nregs = c_->nregs + kOwn;
-        for (JSValue v : c_->consts) {
-            retain(v);
-            d->consts.push_back(v);
-        }
-        for (Key k : c_->atoms) {
-            detail::incRef(k);
-            d->atoms.push_back(k);
-        }
-        for (std::size_t i = 0; i < c_->children.size(); ++i) {
-            CodeBlock* child = vm_.fullCode(c_->children[i]);  // two blocks name it from here on: no stub, which has one place
-            ++child->refs;
-            d->children.push_back(child);
-        }
-        d->upvals = c_->upvals;
-        d->evalHome = c_->evalHome;
-        d->file = c_->file;
-        d->source = c_->source;
-        d->srcStart = c_->srcStart;
-        d->srcEnd = c_->srcEnd;
 
         // The way to each stop.
         emit(Ins::make(Op::GenAt, kScratch, kGen), c_->lines[0]);
@@ -435,18 +462,7 @@ private:
         d_->lines.push_back(line);
         return here() - 1;
     }
-    void jumpTo(std::uint32_t from, std::uint32_t to)
-    {
-        Ins& in = d_->code[from];
-        const std::int32_t delta = std::int32_t(to) - std::int32_t(from) - 1;
-        const char* kinds = opKinds(in.opcode());
-        if (kinds[1] != '-' && kinds[1] != 'J' && kinds[2] == 'J') {  // two operands: 16 bits in c
-            in.c = std::uint16_t(std::int16_t(delta));
-            tooLarge_ = tooLarge_ || delta < -32768 || delta > 32767;
-        } else {
-            in.setJump(delta);
-        }
-    }
+    void jumpTo(std::uint32_t from, std::uint32_t to) { tooLarge_ = !setTarget(*d_, from, to) || tooLarge_; }
     void jump(std::uint32_t from, Place to) { jumps_.emplace_back(from, to); }
 
     /// The jump to stops `lo` to `hi`, by the place in `kScratch`, and what each loads.
@@ -480,6 +496,13 @@ private:
         Ins in = c_->code[i];
         const Op op = in.opcode();
         if (isStop(i)) {
+            if (op == Op::Await) {
+                // (The test is next to the call whose result is awaited: `awaitsResult`.)
+                const std::uint32_t test = emit(Ins::make(Op::JNotAwaited, std::uint16_t(in.b + kOwn), in.c || in.a == in.b), line);
+                emit(Ins::make(Op::AwaitVal, std::uint16_t(in.a + kOwn), std::uint16_t(in.b + kOwn)), line);
+                jump(emit(Ins::make(Op::Jmp), line), target(it.copy, i + 1));
+                jumpTo(test, here());
+            }
             const std::uint16_t* live = c_->gen->liveAt(i + 1);
             bool cleared = false;
             for (std::uint32_t k = 0; k < c_->suspendMax; ++k) {
@@ -536,6 +559,8 @@ private:
         const std::uint32_t at = emit(in, line);
         if (const std::int64_t t = jumpOf(i); t >= 0)
             jump(at, target(it.copy, std::uint32_t(t)));
+        if (op == Op::KeysOf)  // (no shape id outlives a stop: `forInMark`)
+            emit(Ins::make(Op::LoadUndef, std::uint16_t(in.c + 1)), line);
         if (opt::nextOf(*c_, i) == i + 2) {
             Ins word = c_->code[i + 1];
             if (word.a != kNoCache) {
@@ -552,6 +577,7 @@ private:
     CodeBlock* d_ = nullptr;
     const std::uint32_t n_;
     std::vector<Stop> stops_;
+    std::uint32_t first_ = 0;  ///< where its body begins
     std::vector<Loop> loops_;
     std::vector<std::uint32_t> delegates_, values_;  ///< the calls of `yield*`, and the reads of the value they end in
     std::vector<std::vector<std::uint8_t>> in_;      ///< for each copy, the instructions it has
@@ -564,7 +590,188 @@ private:
     bool tooLarge_ = false;
 };
 
+/// What a call of a generator or an async function runs (`GenPlan::start`): an ordinary function, which is called and taken in
+/// (`mergeInline`) as any other. A generator's runs its parameters, up to `GenStart`, and makes the generator. An async
+/// function's runs its body in its own frame until the first `await` that does not go on at once; there it makes the
+/// generator that waits, which the steps take from there, and gives the promise. All three of its ways out give one.
+///
+/// Registers: the function's own, then the window of `GenNew` and `AsyncStop`: the function, what is awaited, what is kept.
+class StartMaker
+{
+public:
+    StartMaker(VM& vm, CodeBlock* c) : vm_(vm), c_(c), n_(std::uint32_t(c->code.size())), async_(!(c->flags & CodeBlock::kAsyncGen) && (c->flags & CodeBlock::kAsync)) {}
+
+    CodeBlock* make()
+    {
+        if (!n_ || n_ > kStepMaxCode || !generatorInCell(c_) || c_->lines.size() != n_ || !c_->evalScopes.empty() || c_->uid > 0x7fffffffu ||
+            c_->nregs + c_->suspendMax > 0x7FF0)
+            return nullptr;
+        end_ = n_;
+        if (!async_)
+            for (end_ = 0; end_ < n_ && c_->code[end_].opcode() != Op::GenStart;)
+                end_ = opt::nextOf(*c_, end_);
+        if (end_ + 1 > n_ + (async_ ? 1 : 0))
+            return nullptr;
+        for (std::uint32_t i = 0; i < end_; i = opt::nextOf(*c_, i))
+            if (opt::jumpTarget(*c_, i) > std::int64_t(end_))
+                return nullptr;
+        window_ = c_->nregs;
+        d_ = functionOf(vm_, c_);
+        d_->flags |= c_->flags & (CodeBlock::kNeedsArgs | CodeBlock::kArgCount | CodeBlock::kRestOnly);
+        d_->nparams = c_->nparams;
+        d_->nregs = c_->nregs + c_->suspendMax + 2;
+        body();
+        if (async_)
+            ends();
+        else
+            generator();
+        for (const Handler& h : c_->handlers)
+            if (h.start < end_ && moved_[h.start] < moved_[std::min(h.end, end_)])
+                d_->handlers.push_back(Handler{moved_[h.start], moved_[std::min(h.end, end_)], moved_[h.target], h.reg, h.isCatch});
+        if (async_)
+            d_->handlers.push_back(Handler{0, moved_[n_], fail_, window_, false});
+        d_->prof.assign(d_->code.size() + d_->nparams + 2, 0);
+        if (failed_ || d_->consts.size() > 0xFFFF) {
+            vm_.releaseCode(d_);
+            return nullptr;
+        }
+        return d_;
+    }
+
+private:
+    std::uint32_t here() const { return std::uint32_t(d_->code.size()); }
+    std::uint32_t emit(Ins in, std::uint32_t line)
+    {
+        d_->code.push_back(in);
+        d_->lines.push_back(line);
+        return here() - 1;
+    }
+
+    void body()
+    {
+        if (async_)
+            emit(Ins::make(Op::AsyncEnter), c_->lines[0]);
+        moved_.assign(n_ + 1, 0);
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> jumps;
+        for (std::uint32_t i = 0; i < end_; ++i) {
+            moved_[i] = here();
+            Ins in = c_->code[i];
+            const std::uint32_t line = c_->lines[i];
+            switch (in.opcode()) {
+            case Op::Await:
+                stops_.emplace_back(emit(Ins::make(Op::JNotAwaited, in.b, in.c || in.a == in.b), line), i);
+                emit(Ins::make(Op::AwaitVal, in.a, in.b), line);
+                continue;
+            case Op::Ret:
+                if (async_)
+                    leave(Ins::make(Op::AsyncRet, window_, in.a, 2), line);
+                else
+                    emit(in, line);
+                continue;
+            case Op::Cache:
+                if (in.a != kNoCache) {
+                    in.a = std::uint16_t(d_->caches.size());
+                    d_->caches.emplace_back();
+                    failed_ = failed_ || d_->caches.size() >= kNoCache;
+                }
+                emit(in, line);
+                continue;
+            default:
+                break;
+            }
+            const std::uint32_t at = emit(in, line);
+            if (const std::int64_t t = opt::jumpTarget(*c_, i); t >= 0)
+                jumps.emplace_back(at, std::uint32_t(t));
+            if (in.opcode() == Op::KeysOf)  // (no shape id outlives a stop: `forInMark`)
+                emit(Ins::make(Op::LoadUndef, std::uint16_t(in.c + 1)), line);
+        }
+        for (std::uint32_t i = end_; i <= n_; ++i)
+            moved_[i] = here();
+        for (const auto& [at, to] : jumps)
+            jumpTo(at, moved_[to]);
+    }
+
+    void jumpTo(std::uint32_t from, std::uint32_t to) { failed_ = !setTarget(*d_, from, to) || failed_; }
+
+    /// One of the ways out of an async function: `in` puts its promise into the window's first register.
+    void leave(Ins in, std::uint32_t line)
+    {
+        emit(in, line);
+        emit(Ins::make(Op::AsyncLeave), line);
+        emit(Ins::make(Op::Ret, window_), line);
+    }
+
+    /// The window of `op` for a generator that goes on at `pc`, and `op`.
+    Ins windowOf(Op op, std::uint32_t pc, std::uint32_t line)
+    {
+        emit(Ins::make(Op::LoadCallee, window_), line);
+        const std::uint16_t* live = c_->gen->liveAt(pc);
+        for (std::uint32_t k = 0; k < c_->suspendMax; ++k)
+            emit(live[k] == GenPlan::kDead ? Ins::make(Op::LoadUndef, std::uint16_t(window_ + 2 + k)) : Ins::make(Op::Mov, std::uint16_t(window_ + 2 + k), live[k]), line);
+        d_->consts.push_back(startKey(c_->uid, pc));
+        return Ins::make(op, window_, std::uint16_t(2 + c_->suspendMax), std::uint16_t(d_->consts.size() - 1));
+    }
+
+    void generator()
+    {
+        const std::uint32_t line = c_->lines[end_];
+        emit(Ins::make(Op::LoadUndef, std::uint16_t(window_ + 1)), line);
+        emit(windowOf(Op::GenNew, end_ + 1, line), line);
+        emit(Ins::make(Op::Ret, window_), line);
+    }
+
+    void ends()
+    {
+        for (const auto& [test, i] : stops_) {
+            const std::uint32_t line = c_->lines[i];
+            jumpTo(test, here());
+            emit(Ins::make(Op::Mov, std::uint16_t(window_ + 1), c_->code[i].b), line);
+            leave(windowOf(Op::AsyncStop, i + 1, line), line);
+        }
+        fail_ = here();
+        leave(Ins::make(Op::AsyncFail, window_, window_), c_->lines[0]);
+    }
+
+    VM& vm_;
+    CodeBlock* const c_;
+    CodeBlock* d_ = nullptr;
+    const std::uint32_t n_;
+    const bool async_;
+    std::uint32_t end_ = 0;   ///< the end of what it runs of the code
+    std::uint32_t fail_ = 0;  ///< where what an async function throws goes
+    std::uint16_t window_ = 0;
+    std::vector<std::uint32_t> moved_;  ///< where each instruction is
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> stops_;  ///< the test of each `await`, and that `await`
+    bool failed_ = false;
+};
+
 }  // namespace
+
+CodeBlock* startBlock(VM& vm, CodeBlock* c)
+{
+    if (!c->suspendMax)
+        opt::planSuspends(*c);
+    GenPlan& plan = *c->gen;
+    if (plan.start || plan.startTried)
+        return plan.start;
+    plan.startTried = true;
+    CodeBlock* d = StartMaker(vm, c).make();
+    if (!d)
+        return nullptr;
+    d->gen = new GenPlan;
+    d->gen->starts = c;
+    ++c->refs;
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+    if (const char* e = std::getenv("GENSTEP"); e && *e == '2')
+        std::fputs(dump(*d).c_str(), stderr);
+#endif
+    compileTier1(vm, d);
+    if (!d->tier1) {
+        vm.releaseCode(d);
+        return nullptr;
+    }
+    return plan.start = d;
+}
 
 CodeBlock* stepBlock(VM& vm, CodeBlock* c)
 {

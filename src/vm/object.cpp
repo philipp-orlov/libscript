@@ -443,6 +443,11 @@ void VM::releaseCode(CodeBlock* code) noexcept
             releaseCode(s.callee);
     if (code->gen && code->gen->step)
         releaseCode(code->gen->step);
+    if (code->gen && code->gen->starts) {
+        if (code->gen->starts->gen->start == code)
+            code->gen->starts->gen->start = nullptr;
+        releaseCode(code->gen->starts);
+    }
     if (code->tier2) {
         releaseTier2(code->tier2, this);
         code->tier2 = nullptr;
@@ -490,6 +495,9 @@ JSFunction* VM::newFunction(JSObject* proto, CodeBlock* code, Box* const* upvalu
     // A stub has one function at most: its place is known when the whole block takes it.
     if ((code->flags & CodeBlock::kSmall) && code->made)
         code = fullCode(code);
+    // What a call of a generator or an async function runs, when that is a block of its own by now.
+    if (!(code->flags & CodeBlock::kSmall) && code->gen && code->gen->start) [[unlikely]]
+        code = code->gen->start;
     // The copy of the block with its calls run in place, when a function of it has one.
     if (code->mergedInto) [[unlikely]]
         if (CodeBlock* d = codeByUid(code->mergedInto))
@@ -1207,10 +1215,11 @@ void JSObject::materialize(VM& vm)
         detail::incRef(text);
     putOwn(vm, vm.atoms.name, JSValue::cell(text), kReadOnlyConfigurable);
     const bool script = !(f->flags & JSFunction::kNative);
-    const bool plainAsync = script && (f->code->flags & CodeBlock::kAsync) && !(f->code->flags & CodeBlock::kAsyncGen);
-    if (script && (f->code->flags & CodeBlock::kGenerator) && !plainAsync) {
+    const std::uint32_t kind = script ? kindFlags(f->code) : 0;
+    const bool plainAsync = (kind & CodeBlock::kAsync) && !(kind & CodeBlock::kAsyncGen);
+    if ((kind & CodeBlock::kGenerator) && !plainAsync) {
         // A generator function's `prototype` is what its generators inherit from; it has no `constructor`.
-        JSObject* prototype = vm.newObject((f->code->flags & CodeBlock::kAsyncGen) ? vm.protos.asyncGenerator : vm.protos.generator);
+        JSObject* prototype = vm.newObject((kind & CodeBlock::kAsyncGen) ? vm.protos.asyncGenerator : vm.protos.generator);
         putOwn(vm, vm.atoms.prototype, toJSValue(prototype), attr::kWritable);
     } else if ((f->flags & JSFunction::kConstructor) && !(f->flags & JSFunction::kNative)) {
         JSObject* prototype = vm.newObject(vm.protos.object);

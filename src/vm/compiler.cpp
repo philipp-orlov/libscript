@@ -2423,7 +2423,7 @@ std::uint16_t Compiler::expr(const Node& n, int dst)
             const std::uint16_t d = dest(dst);
             const std::uint16_t inner = fn_->top;
             const std::uint16_t v = exprAny(*n.a);
-            emit(Op::Await, d, v);
+            emit(Op::Await, d, v, v >= inner);
             fn_->top = inner;
             (void)mark;
             return d;

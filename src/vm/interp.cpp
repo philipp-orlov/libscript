@@ -2061,6 +2061,16 @@ struct GenState : NativeState
             }
         pcIndex = pc;
     }
+    /// The first values a new generator keeps: the `n` from `values`, for instruction `pc` where it goes on.
+    void keep(const JSValue* values, std::uint32_t n, std::uint32_t pc) noexcept
+    {
+        for (std::uint32_t k = 0; k < n; ++k) {
+            regs()[k] = values[k];
+            retain(values[k]);
+        }
+        count = n;
+        pcIndex = pc;
+    }
     JSValue callee = JSValue::undefined();
     /// The code it runs, which `pcIndex` is an index in: the callee's, or the one a merged copy in the callee now was made
     /// from, which the copy holds.
@@ -2163,7 +2173,52 @@ JSValue newGenerator(VM& vm, JSFunction* f, CodeBlock* c, JSObject* proto)
 
 }  // namespace
 
-bool awaitsResult(const Ins* next, std::uint32_t dst) noexcept { return next->opcode() == Op::Await && next->b == dst; }
+bool awaitsResult(const Ins* next, std::uint32_t dst) noexcept
+{
+    // (A variable that holds the promise is read again.)
+    if (next->opcode() == Op::JNotAwaited)
+        return next->a == dst && next->b;
+    return next->opcode() == Op::Await && next->b == dst && (next->a == dst || next->c);
+}
+
+/// Whether the top frame was called by the one below it, which awaits its result next.
+static bool callerAwaits(const VM& vm) noexcept
+{
+    const Frame* fr = vm.frameTop - 1;
+    if (fr == vm.frameBase || !fr[-1].pc || fr[-1].pc == fr[-1].code->code.data())
+        return false;
+    // (The registers of a frame that a native made lie elsewhere.)
+    const Ins* call = fr[-1].pc - 1;
+    return call->opcode() == Op::Call && fr->R == fr[-1].R + call->b + 1 && awaitsResult(fr[-1].pc, call->a);
+}
+
+/// What `AsyncRet` and `AsyncFail` give for `result`, owned.
+static JSValue asyncEnd(VM& vm, const Ins& in, JSValue result)
+{
+    if (in.opcode() == Op::AsyncFail) {
+        vm.exception = result;
+        vm.exceptionCode = ErrorCode::Exception;
+        retain(result);
+        return bi::asyncStarted(vm, JSValue::undefined(), JSValue::exception());
+    }
+    retain(result);
+    const bool awaited = in.c == 2 ? callerAwaits(vm) : in.c != 0;
+    return awaited && bi::fulfillsAsItIs(vm, result) ? result : bi::asyncStarted(vm, JSValue::undefined(), result);
+}
+
+/// `GenNew` and `AsyncStop`.
+static JSValue startStopped(VM& vm, const CodeBlock* code, const JSValue* R, const Ins& in)
+{
+    const auto key = std::uint64_t(code->consts[in.c].asNumber());
+    CodeBlock* of = vm.codeByUid(key / 4096);
+    return (in.opcode() == Op::GenNew ? generatorStarted : asyncStopped)(vm, R + in.a, in.b, of, key % 4096);
+}
+
+void jitAsyncEnter(VM* vm) noexcept
+{
+    if (callerAwaits(*vm))
+        vm->jobFrame = vm->frameTop - 1;
+}
 
 bool resultAwaited(const VM& vm, const JSValue* args) noexcept
 {
@@ -2179,14 +2234,19 @@ bool resultAwaited(const VM& vm, const JSValue* args) noexcept
 
 namespace {
 
-/// An `await` that goes on at once: a job resumed this frame with no frame under it, no other job waits, and what it
+/// An `await` that goes on at once: a job resumed the frame `fr` with no frame under it, no other job waits, and what it
 /// awaits needs nothing of the program's to be fulfilled (`awaitedAtOnce`). The job that would resume the frame would be
 /// the next to run, with nothing between that the program could see, so the value goes to its register here.
+bool awaitedHere(VM& vm, const Frame* fr, JSValue awaited, JSValue* result)
+{
+    return fr == vm.jobFrame && vm.jobs.empty() && !vm.asyncContextUsed && bi::awaitedAtOnce(vm, awaited, result);
+}
+
 template <bool Def>
 bool awaitInPlace(VM& vm, Frame* fr, const Ins* ins)
 {
     JSValue v;
-    if (fr != vm.jobFrame || !vm.jobs.empty() || vm.asyncContextUsed || !bi::awaitedAtOnce(vm, fr->R[ins->b], &v))
+    if (!awaitedHere(vm, fr, fr->R[ins->b], &v))
         return false;
     copyReg<Def>(fr->R[ins->a], v);
     return true;
@@ -4944,6 +5004,34 @@ L_JNotPairs: {
         pc += ins->jump();
     NEXT();
 }
+L_JNotAwaited: {
+    JSValue v;
+    if (!awaitedHere(vm, fr, R[ins->a], &v))
+        pc += ins->jump16();
+    NEXT();
+}
+L_AsyncEnter:
+    if (vm.jobFrame && vm.jobFrame == fr - 1)
+        jitAsyncEnter(&vm);
+    NEXT();
+L_AsyncLeave:
+    if (vm.jobFrame == fr)
+        vm.jobFrame = fr - 1;
+    NEXT();
+L_GenNew: L_AsyncStop:
+    fr->pc = pc;
+    setReg<Def>(vm, R[ins->a], startStopped(vm, code, R, *ins));
+    NEXT();
+L_AsyncRet: L_AsyncFail:
+    fr->pc = pc;
+    setReg<Def>(vm, R[ins->a], asyncEnd(vm, *ins, R[ins->b]));
+    NEXT();
+L_AwaitVal: {
+    JSValue v;
+    bi::awaitedAtOnce(vm, R[ins->b], &v);
+    copyReg<Def>(R[ins->a], v);
+    NEXT();
+}
 L_IterPair:
     fr->pc = pc;
     if (!iterPair(vm, R, *ins))
@@ -6384,6 +6472,12 @@ int jitIsPairs(VM* vm, JSValue iterator, JSValue next) noexcept
     return pairIterator(*vm, iterator, next) != nullptr;
 }
 
+int jitAwaited(VM* vm, JSValue v) noexcept
+{
+    JSValue result;
+    return bi::awaitedAtOnce(*vm, v, &result);
+}
+
 int jitArraysIterate(VM* vm) noexcept
 {
     return arrayIterationProtosIntact(*vm);
@@ -6688,6 +6782,20 @@ int jitGenOp(VM& vm, std::uint32_t index)
 {
     Frame* fr = vm.frameTop - 1;
     genOp(vm, fr->R, fr->code->code[index]);
+    return 1;
+}
+
+int jitAsyncEnd(VM& vm, std::uint32_t index)
+{
+    JitCtx c = jitCtx(vm, index, false);
+    setReg(vm, c.R[c.ins->a], asyncEnd(vm, *c.ins, c.R[c.ins->b]));
+    return 1;
+}
+
+int jitStartStopped(VM& vm, std::uint32_t index)
+{
+    JitCtx c = jitCtx(vm, index, false);
+    setReg(vm, c.R[c.ins->a], startStopped(vm, c.code, c.R, *c.ins));
     return 1;
 }
 
@@ -7364,9 +7472,105 @@ bool VM::ensureCompiled(JSFunction* f)
     return true;
 }
 
+namespace {
+
+/// The new state `g` of a call of `f`: what is live of its first registers where it goes on, before instruction `pc`.
+void keepArguments(VM& vm, JSFunction* f, GenState* g, JSValue self, const JSValue* args, std::uint32_t argc, std::uint32_t pc)
+{
+    CodeBlock* c = f->code;
+    const std::uint16_t* live = c->gen->liveAt(pc);
+    for (std::uint32_t k = 0; k < c->suspendMax; ++k) {
+        const std::uint32_t r = live[k];
+        JSValue v = JSValue::undefined();
+        if (r == 0)
+            v = self;
+        else if (r <= c->nparams)
+            v = r <= argc ? args[r - 1] : v;
+        else if (r == 1u + c->nparams && (c->flags & CodeBlock::kNeedsArgs))
+            v = toJSValue(captureArgumentsFor(vm, c, args, argc, toJSValue(f)));
+        if (r <= c->nparams)
+            retain(v);
+        g->regs()[k] = v;
+        g->count = k + 1;
+    }
+    g->pcIndex = pc;
+}
+
+/// The step `step` of the generator `g`, which is suspended: what it yields, awaits or returns (owned), or the exception
+/// sentinel. `g` is held by the caller.
+JSValue runStep(VM& vm, JSValue generator, GenState* g, CodeBlock* step, JSValue sent)
+{
+    JSValue* R = vm.stackTop;
+    if (vm.frameTop >= vm.frameLimit || R + step->nregs + 8 > vm.stackEnd)
+        return vm.throwError(ErrorCode::StackOverflow, "Maximum call stack size exceeded");
+    vm.fillStack(R + step->nregs + 1);
+    // (Optimized loops count nothing down while the host has no interrupt handler: the steps they make count again here.)
+    if (vm.ticks <= 1 && !*vm.interruptSet)
+        vm.ticks = 4096;
+    R[0] = generator;
+    R[1] = sent;
+    if (!step->tier1)
+        for (std::uint32_t i = 2; i < step->nregs; ++i)
+            R[i] = JSValue::undefined();
+    *vm.frameTop++ = Frame{step, static_cast<JSFunction*>(asObject(g->callee)), nullptr, R, 0, 0, 1, false, true, 0, JSValue::undefined()};
+    const JSValue result = step->tier1 ? enterTier1(vm, step->tier1, 0) : run(vm);
+    vm.stackTop = R;
+    if (vm.frameTop == vm.frameBase)
+        vm.atHost();
+    if (g->state == GenState::Running) {  // it threw
+        g->state = GenState::Done;
+        g->clear(vm);
+    }
+    return result;
+}
+
+}  // namespace
+
+JSValue generatorStarted(VM& vm, const JSValue* window, std::uint32_t n, CodeBlock* code, std::uint32_t pc)
+{
+    auto* f = static_cast<JSFunction*>(asObject(window[0]));
+    JSObject* proto = (code->flags & CodeBlock::kAsyncGen) ? vm.protos.asyncGenerator : vm.protos.generator;
+    Handle read;
+    if (vm.prototypeAt2(f)) {
+        if (isObject(*f->slotAt(2)))
+            proto = asObject(*f->slotAt(2));
+    } else {
+        read = Handle::adopt(getProperty(vm, toJSValue(f), vm.atoms.prototype));
+        if (isObject(read.get()))
+            proto = asObject(read.get());
+    }
+    const JSValue made = newGenerator(vm, f, code, proto);
+    genStateOf(asObject(made))->keep(window + 2, n - 2, pc);
+    return (code->flags & CodeBlock::kAsyncGen) ? bi::asyncGeneratorStart(vm, made, proto) : made;
+}
+
+JSValue asyncStopped(VM& vm, const JSValue* window, std::uint32_t n, CodeBlock* code, std::uint32_t pc)
+{
+    const JSValue made = newGenerator(vm, static_cast<JSFunction*>(asObject(window[0])), code, vm.protos.generator);
+    GenState* g = genStateOf(asObject(made));
+    g->keep(window + 2, n - 2, pc);
+    g->resumeDst = code->code[pc - 1].a;
+    g->state = GenState::Suspended;
+    retain(window[1]);
+    return bi::asyncStarted(vm, made, window[1]);
+}
+
 JSValue VM::makeGenerator(JSFunction* f, JSValue thisValue, const JSValue* args, std::uint32_t argc, bool awaited)
 {
     CodeBlock* c = f->code;
+#if SCRIPT_VM_TIERS
+    if (c->gen && c->gen->start ? true : deferred && tier1Threshold && !(c->gen && c->gen->startTried) && ++c->hotness >= tier1Threshold)
+        if (CodeBlock* d = startBlock(*this, c)) {
+            // Its functions run the block that starts it from now on, as an ordinary function.
+            if (c->only == f)
+                c->only = nullptr;
+            ++d->refs;
+            f->code = d;
+            functionMade(d, f);
+            releaseCode(c);  // (`d` holds it on)
+            return call(toJSValue(f), thisValue, args, argc);
+        }
+#endif
     if ((c->flags & CodeBlock::kAsync) && !(c->flags & CodeBlock::kAsyncGen))
         return startAsync(f, thisValue, args, argc, awaited);
     // The generator's prototype is read once the parameters have been worked out, and falls back to its realm's.
@@ -7390,22 +7594,7 @@ JSValue VM::makeGenerator(JSFunction* f, JSValue thisValue, const JSValue* args,
         }
         Handle keep = Handle::adopt(newGenerator(*this, f, c, proto));
         GenState* g = genStateOf(asObject(keep.get()));
-        const std::uint16_t* live = c->gen->liveAt(1);
-        for (std::uint32_t k = 0; k < c->suspendMax; ++k) {
-            const std::uint32_t r = live[k];
-            JSValue v = JSValue::undefined();
-            if (r == 0)
-                v = self0;
-            else if (r <= c->nparams)
-                v = r <= argc ? args[r - 1] : v;
-            else if (r == 1u + c->nparams && (c->flags & CodeBlock::kNeedsArgs))
-                v = toJSValue(captureArgumentsFor(*this, c, args, argc, toJSValue(f)));
-            if (r <= c->nparams)
-                retain(v);
-            g->regs()[k] = v;
-            g->count = k + 1;
-        }
-        g->pcIndex = 1;
+        keepArguments(*this, f, g, self0, args, argc, 1);
         if (c->flags & CodeBlock::kAsyncGen)
             return bi::asyncGeneratorStart(*this, keep.take(), proto);
         return keep.take();
@@ -7509,9 +7698,13 @@ namespace {
 CodeBlock* stepOf([[maybe_unused]] VM& vm, [[maybe_unused]] CodeBlock* c)
 {
 #if SCRIPT_VM_TIERS
-    if (c->gen->stepTried)
-        return c->gen->step;
-    if (!vm.tier1Threshold || (c->flags & CodeBlock::kAsync) || ++c->hotness < vm.tier1Threshold)
+    if (c->gen->stepTried) {
+        CodeBlock* step = c->gen->step;
+        if (step && !step->tier1 && !step->tier1Failed && vm.tier1Threshold && ++step->hotness >= vm.tier1Threshold)
+            compileTier1(vm, step);  // (its code went cold and was let go of)
+        return step;
+    }
+    if (!vm.tier1Threshold || ++c->hotness < vm.tier1Threshold)
         return nullptr;
     CodeBlock* step = stepBlock(vm, c);
     if (step)
@@ -7547,39 +7740,67 @@ bool yielded(VM& vm, GenState* g, JSValue result, bool finished, JSValue* out, b
     return true;
 }
 
-/// `resumeRaw` for a `next`: by the generator's step.
+/// `resumeRaw` for a `next`, or for what an `await` gave: by the generator's step.
 bool stepGenerator(VM& vm, JSValue generator, GenState* g, CodeBlock* step, JSValue sent, JSValue* out, bool* done, JSValue* rawResult)
 {
-    JSValue* R = vm.stackTop;
-    if (vm.frameTop >= vm.frameLimit || R + step->nregs + 8 > vm.stackEnd) {
-        vm.throwError(ErrorCode::StackOverflow, "Maximum call stack size exceeded");
-        return false;
-    }
-    vm.fillStack(R + step->nregs + 1);
-    // (Optimized loops count nothing down while the host has no interrupt handler: the steps they make count again here.)
-    if (vm.ticks <= 1 && !*vm.interruptSet)
-        vm.ticks = 4096;
-    R[0] = generator;
-    R[1] = sent;
-    if (!step->tier1)
-        for (std::uint32_t i = 2; i < step->nregs; ++i)
-            R[i] = JSValue::undefined();
-    *vm.frameTop++ = Frame{step, static_cast<JSFunction*>(asObject(g->callee)), nullptr, R, 0, 0, 1, false, true, 0, JSValue::undefined()};
-    const JSValue result = step->tier1 ? enterTier1(vm, step->tier1, 0) : run(vm);
-    vm.stackTop = R;
-    if (vm.frameTop == vm.frameBase)
-        vm.atHost();
-    const bool finished = g->state != GenState::Suspended;
-    if (g->state == GenState::Running) {  // it threw
-        g->state = GenState::Done;
-        g->clear(vm);
-    }
+    const JSValue result = runStep(vm, generator, g, step, sent);
     if (result.isException())
         return false;
+    const bool finished = g->state != GenState::Suspended;
+    if (!finished)
+        vm.suspendedOnAwait = g->resumeCode->code[g->pcIndex - 1].opcode() == Op::Await;
     return yielded(vm, g, result, finished, out, done, rawResult);
 }
 
 }  // namespace
+
+std::size_t VM::runAwaits()
+{
+    std::size_t ran = 0;
+    if (frameTop != frameBase || !deferred)
+        return 0;
+    struct JobFrame
+    {
+        VM& vm;
+        Frame* const outer;
+        ~JobFrame() { vm.jobFrame = outer; }
+    } keep{*this, jobFrame};
+    JSValue* const R = stackTop;
+    while (!jobs.empty() && jobs.front().kind == 4 && !asyncContextUsed && realms_.empty()) {
+        const MicroJob job = jobs.front();
+        GenState* g = genStateOf(asObject(job.a));
+        CodeBlock* step = g->resumeCode->gen->step;
+        if (!step || !step->tier1 || g->state != GenState::Suspended || R + step->nregs + 8 > stackEnd)
+            break;
+        jobs.pop_front();
+        fillStack(R + step->nregs + 1);
+        if (ticks <= 1 && !*interruptSet)  // (as `runStep`)
+            ticks = 4096;
+        R[0] = job.a;
+        R[1] = job.c;
+        jobFrame = frameTop;
+        *frameTop++ = Frame{step, static_cast<JSFunction*>(asObject(g->callee)), nullptr, R, 0, 0, 1, false, true, 0, JSValue::undefined()};
+        const JSValue out = ran++ ? enterTier1Again(*this, step->tier1) : enterTier1(*this, step->tier1, 0);
+        jobFrame = keep.outer;
+        stackTop = R;
+        atHost();
+        if (g->state == GenState::Suspended && !isObject(out) && !out.isException()) {
+            // It awaits a value that is fulfilled as it is: the counts of its generator and its promise go on into that job.
+            jobs.push_back(MicroJob{4, 0, job.a, job.b, out});
+        } else {
+            if (g->state == GenState::Running) {  // it threw
+                g->state = GenState::Done;
+                g->clear(*this);
+            }
+            bi::asyncStopped(*this, job.a, job.b, out, g->state != GenState::Suspended);
+            release(job.a);
+            release(job.b);
+        }
+        release(job.c);
+        ++keptEpoch;
+    }
+    return ran;
+}
 
 bool VM::resumeRaw(JSValue generator, int mode, JSValue sent, JSValue* out, bool* done, JSValue* rawResult)
 {

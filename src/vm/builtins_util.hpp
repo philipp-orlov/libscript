@@ -342,6 +342,9 @@ JSValue callSymbolMethod(VM& vm, JSValue pattern, Key symbol, JSValue string, co
 /// The promise of an async function that has run to its first `await`, where it suspended as `generator` and awaits `out`, or
 /// without one (`generator` undefined) to its result or the pending exception, `out`. Both are owned.
 JSValue asyncStarted(VM& vm, JSValue generator, JSValue out);
+/// The async function that `generator` and `promise` are of came to an `await` of `out` (owned), or it is `done` with `out`,
+/// or threw.
+void asyncStopped(VM& vm, JSValue generator, JSValue promise, JSValue out, bool done);
 /// Whether `v` is an async generator that runs nothing and has no request.
 bool asyncGenIdle(JSValue v);
 /// `next(sent)` of an idle async generator whose result (owned) only an `await` sees: the iterator result itself when the

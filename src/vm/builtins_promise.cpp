@@ -1292,6 +1292,11 @@ void awaitValue(VM& vm, JSValue out, JSValue generator, JSValue promise)
         return;
     }
     JSValue awaited = promiseResolve(vm, out);
+    if (awaited.isException()) {  // (its `constructor` threw: so does the `await`, at once)
+        Handle reason = Handle::adopt(takeException(vm));
+        asyncResume(vm, generator, promise, 1, reason.get());
+        return;
+    }
     Handle awaitedKeep = Handle::adopt(awaited);
     performAwait(vm, awaited, generator, promise);
 }
@@ -1382,6 +1387,11 @@ void asyncGenAwait(VM& vm, JSValue outer, JSValue out)
         return;
     }
     JSValue awaited = promiseResolve(vm, out);
+    if (awaited.isException()) {
+        Handle reason = Handle::adopt(takeException(vm));
+        asyncGenStep(vm, outer, 1, reason.get());
+        return;
+    }
     Handle awaitedKeep = Handle::adopt(awaited);
     performAwait(vm, awaited, outer, JSValue::undefined(), 6);
 }
@@ -1656,6 +1666,20 @@ NATIVE(syncWrapStep)
 
 }  // namespace
 
+void asyncStopped(VM& vm, JSValue generator, JSValue promise, JSValue out, bool done)
+{
+    if (out.isException()) {
+        Handle e = Handle::adopt(takeException(vm));
+        rejectPromise(vm, promise, e.get());
+        return;
+    }
+    Handle keep = Handle::adopt(out);
+    if (done)
+        resolvePromise(vm, promise, out);
+    else
+        awaitValue(vm, out, generator, promise);
+}
+
 JSValue asyncStarted(VM& vm, JSValue generator, JSValue out)
 {
     Handle gen = Handle::adopt(generator);
@@ -1886,6 +1910,17 @@ void installPromise(VM& vm)
 
 }  // namespace bi
 
+std::int32_t promiseResultOffset() noexcept
+{
+    static const std::int32_t offset = [] {
+        alignas(bi::PromiseData) char room[sizeof(bi::PromiseData)] = {};
+        auto* d = reinterpret_cast<bi::PromiseData*>(room);
+        return std::int32_t(JSObject::bytesFor(JSObject::kPromiseSlots)) +
+               std::int32_t(reinterpret_cast<const char*>(&d->result) - reinterpret_cast<const char*>(static_cast<NativeState*>(d)));
+    }();
+    return offset;
+}
+
 std::size_t VM::runJobs()
 {
     std::size_t ran = 0;
@@ -1918,6 +1953,11 @@ std::size_t VM::runJobs()
         ++keptEpoch;  // the host's own job is over: what a WeakRef showed in it is the collector's again
     for (;;) {
         while (!jobs.empty()) {
+            if (jobs.front().kind == 4)
+                if (const std::size_t n = runAwaits()) {
+                    ran += n;
+                    continue;
+                }
             MicroJob job = jobs.front();
             jobs.pop_front();
             // The job runs in the context it was queued in; then the one around `runJobs` is current again. One call

@@ -878,7 +878,7 @@ VM::MemoryFigures VM::memoryFigures() const noexcept
     f.valueStackBytes = std::uint64_t(std::max(stackInit, stackPeak_) - stackBase) * sizeof(JSValue);
     f.tableBytes = (std::size_t(zctCap_ - zctBase_) + zctOld_.capacity() + pending_.capacity() + deferredFree_.capacity() +
                     transient_.capacity()) * sizeof(CellPtr) +
-                   shadowCap_ * sizeof(JSValue) + jobs.items.capacity() * sizeof(MicroJob) +
+                   shadowCap_ * sizeof(JSValue) + jobs.capacity() * sizeof(MicroJob) +
                    jobContexts.items.capacity() * sizeof(JSValue);
     return f;
 }

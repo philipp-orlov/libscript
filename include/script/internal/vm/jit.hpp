@@ -250,6 +250,16 @@ CodeBlock* selfInline(VM& vm, CodeBlock* code);
 /// One step of the generator whose code is `code` as an ordinary function, made once; null when it is not one for it. See
 /// gen_step.cpp.
 CodeBlock* stepBlock(VM& vm, CodeBlock* code);
+/// The block that a call of `code`, a generator's or an async function's, runs as an ordinary function (`GenPlan::start`),
+/// compiled; null when it cannot be made.
+CodeBlock* startBlock(VM& vm, CodeBlock* code);
+/// The constant of `GenNew` and `AsyncStop`: the uid of a block and one of its first 4096 instructions.
+inline JSValue startKey(std::uint64_t uid, std::uint32_t pc) noexcept { return JSValue::boxNumber(double(uid * 4096 + pc)); }
+/// `GenNew` and `AsyncStop`: `window` has the `n` registers from their a, `code` and `pc` are of their constant. Owned.
+JSValue generatorStarted(VM& vm, const JSValue* window, std::uint32_t n, CodeBlock* code, std::uint32_t pc);
+JSValue asyncStopped(VM& vm, const JSValue* window, std::uint32_t n, CodeBlock* code, std::uint32_t pc);
+/// `AsyncEnter`, where the frame below is the job's.
+void jitAsyncEnter(VM* vm) noexcept;
 /// The registers of `c` some path from the entry reads before writing, past `this` and the parameters; `reached` gets which
 /// instructions a path from the entry reaches.
 std::vector<bool> readBeforeWritten(const CodeBlock& c, std::vector<bool>& reached);
@@ -269,6 +279,8 @@ CodeBlock* mergeInline(VM& vm, CodeBlock* code, std::uint32_t loop = ~0u);
 CodeBlock* tierUpBlock(VM& vm, struct JSFunction* f, CodeBlock* code);
 /// Run the top frame, which belongs to a compiled function, from the instruction at `index`. Returns what `run` would.
 JSValue enterTier1(VM& vm, Tier1Code* code, std::uint32_t index);
+/// The same from the start, for one that entered other code from the same place just before.
+JSValue enterTier1Again(VM& vm, Tier1Code* code);
 
 /// The interpreter, restricted to one instruction of the top frame: used by compiled code for every instruction it does
 /// not translate itself. Returns the raw bits of `kStepFall` (went on to the next instruction), `kStepJump` (the frame's
@@ -370,6 +382,12 @@ int jitIsPairs(VM* vm, JSValue iterator, JSValue next) noexcept;
 /// Whether arrays iterate as made, which moves `VM::arrayIterationEpoch` on.
 int jitArraysIterate(VM* vm) noexcept;
 int jitIterPair(VM& vm, std::uint32_t index);
+int jitAsyncEnd(VM& vm, std::uint32_t index);
+int jitStartStopped(VM& vm, std::uint32_t index);
+/// The test of `JNotAwaited` on what is awaited, where no job is between (`awaitedTest`).
+int jitAwaited(VM* vm, JSValue v) noexcept;
+/// Where in the cell of a promise its outcome is.
+std::int32_t promiseResultOffset() noexcept;
 /// A spread call's arguments, from the array in its window's first register, over the window from there (`CallSpread`):
 /// their count, or -1 with nothing done when the window would not fit or the callee is not a function.
 /// A call is over and the caller's registers end at `end`: what a spread call's arguments left past them is let go of

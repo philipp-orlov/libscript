@@ -304,8 +304,22 @@ and ends at the next `yield`, whose slots it writes back. Each loop with a `yiel
 every loop keeps one head. `next()`, `for...of` and `yield*` call the step from compiled code (`genStep`), and `mergeInline`
 runs it in place behind a guard (`JNotGen`) in a loop that steps one generator. A handler around the copy ends the generator
 when the step throws. The generator's own code does what a step does not: the first run up to `GenStart`, `throw(e)`,
-`return(v)`, and all that follows a `return(v)` whose `finally` block yields (`GenState::Returning`). Async functions and
-async generators have no steps.
+`return(v)`, and all that follows a `return(v)` whose `finally` block yields (`GenState::Returning`).
+
+Async functions and async generators have steps too: an `await` is a stop. Before the stop, `JNotAwaited` asks whether the
+frame may go on at once: it is the job's frame, no other job waits, and the value awaited is there. Then `AwaitVal` reads the
+value and the step goes on. `VM::runAwaits` runs the jobs that resume an async function: it calls the step from the host level
+with one frame, and a step that awaits a plain value puts its own next job in the queue.
+
+**Starts of generators and async functions.** The call of a generator or an async function that is hot runs an ordinary
+function that `startBlock` (gen_step.cpp) makes, and its function objects have that block (`GenPlan::start`; `kindFlags` tells
+what kind of function it is). For a generator it runs the parameters and makes the generator (`GenNew`). For an async function
+it runs the body in the frame of the call. At the first `await` that does not go on at once, `AsyncStop` makes the generator
+that waits, from the registers that are live there, and gives the promise; from there the steps go on. `AsyncRet` gives the
+promise of a result, or the result itself where the caller awaits it next. A handler around the body makes a rejected promise
+(`AsyncFail`). `mergeInline` runs a start in place as any other function: an async function that never waits, called and
+awaited in a loop, costs no promise, no generator and no job. `AsyncEnter` and `AsyncLeave` make the frame of a call the job's
+frame when the job's frame awaits its result.
 
 `SCRIPT_VM_SSA` sets the mode: 0 off (tier 2 only), 1 every instruction through the baseline templates, 2 (the
 default) with its own fast paths. On x86-64, whose code is not patched (`Asm::kPatches`), what arm64 writes over with a

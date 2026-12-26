@@ -2162,6 +2162,10 @@ constexpr std::int32_t kTierCtor = std::int32_t(offsetof(Tier1Code, ctorEntry));
 constexpr std::int32_t kFrameArgc = std::int32_t(offsetof(Frame, argc));
 constexpr std::int32_t kFrameConstruct = std::int32_t(offsetof(Frame, construct));
 static_assert(offsetof(Frame, entry) == offsetof(Frame, construct) + 1, "a frame push writes both flags in one store");
+constexpr std::int32_t kVmJobsAt = std::int32_t(offsetof(VM, jobs) + offsetof(JobQueue, at));
+constexpr std::int32_t kVmJobsPast = std::int32_t(offsetof(VM, jobs) + offsetof(JobQueue, past));
+constexpr std::int32_t kVmAsyncContextUsed = std::int32_t(offsetof(VM, asyncContextUsed));
+constexpr std::int32_t kVmJobFrame = std::int32_t(offsetof(VM, jobFrame));
 constexpr std::int32_t kVmTicks = std::int32_t(offsetof(VM, ticks));
 constexpr std::int32_t kVmEntryBlame = std::int32_t(offsetof(VM, entryBlame));
 constexpr std::int32_t kVmInterruptSet = std::int32_t(offsetof(VM, interruptSet));
@@ -5005,6 +5009,10 @@ private:
     void ssaGenOp(std::uint32_t i, const ssa::Bits& liveAfter);
     static Mem genField(Reg obj, std::int32_t field);
     void yieldInLine(std::uint32_t i, const Ins& in);
+    void awaitedValue(Reg v);
+    void asyncEntered(Label& on);
+    void asyncLeft();
+    void awaitedTest(Reg v, Label& no, Label& yes);
     void call(std::uint32_t i, const Ins& in);
     void getGlobal(std::uint32_t i, const Ins& in);
     void putGlobal(std::uint32_t i, const Ins& in);
@@ -5451,6 +5459,7 @@ private:
     void ssaTableIter(Reg iterator, Reg next, std::uint8_t how, Label& other);
     void ssaTableStep(Reg state, Label& cold);
     void ssaIterPair(std::uint32_t i);
+    void ssaAsyncRet(std::uint32_t i);
     void ssaColdCall(std::uint32_t i, HelperFn helper, const ssa::Bits& liveAfter, Label& entry, Label& join);
     void emitColdPaths();
     void ssaGeneric(std::uint32_t i, const ssa::Bits& liveAfter);
@@ -5999,6 +6008,25 @@ void Baseline::emit(std::uint32_t i)
         a_.bind(fall);
         return;
     }
+    case Op::AwaitVal:
+        a_.mov(RAX, R(in.b));
+        awaitedValue(RAX);
+        deliver(i, in.a);
+        return;
+    case Op::AsyncRet: case Op::AsyncFail: helperOrStep(i, &helperThunk<jitAsyncEnd>); return;
+    case Op::GenNew: case Op::AsyncStop: helperOrStep(i, &helperThunk<jitStartStopped>); return;
+    case Op::AsyncEnter: {
+        Label on;
+        asyncEntered(on);
+        savePool(i);
+        a_.mov(RDI, R12);
+        a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&jitAsyncEnter));
+        a_.callC(RAX);
+        restorePool(i);
+        a_.bind(on);
+        return;
+    }
+    case Op::AsyncLeave: asyncLeft(); return;
     case Op::IterPair: helperOrStep(i, &helperThunk<jitIterPair>); return;
     case Op::IterNext: {
         // Along an array (its state is an index): in line.
@@ -6243,7 +6271,7 @@ void Baseline::emit(std::uint32_t i)
         compare(i, in);
         return;
     case Op::Jmp: case Op::JTrue: case Op::JFalse: case Op::JNullish: case Op::JNotNullish: case Op::JUndefined:
-    case Op::JNotUndefined: case Op::JHole: case Op::JNotCallee: case Op::JNotCode: case Op::JNotArrayIter: case Op::JNotScriptFn: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter: case Op::JNotGen: case Op::JNotPairs:
+    case Op::JNotUndefined: case Op::JHole: case Op::JNotCallee: case Op::JNotCode: case Op::JNotArrayIter: case Op::JNotScriptFn: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter: case Op::JNotGen: case Op::JNotPairs: case Op::JNotAwaited:
     case Op::JLt: case Op::JLe: case Op::JGt: case Op::JGe: case Op::JNotLt: case Op::JNotLe: case Op::JNotGt:
     case Op::JNotGe: case Op::JStrictNe: case Op::JStrictEq: case Op::JEq: case Op::JNe:
     case Op::JLtI: case Op::JLeI: case Op::JGtI: case Op::JGeI: case Op::JNotLtI: case Op::JNotLeI: case Op::JNotGtI:
@@ -7509,6 +7537,22 @@ void Baseline::jumps(std::uint32_t i, const Ins& in)
         a_.bind(no);
         note(kOthersSeen);
         go(i, i + 1 + std::uint32_t(in.jump()));
+        a_.bind(yes);
+        return;
+    }
+    case Op::JNotAwaited: {
+        Label no, yes;
+        a_.mov(RSI, R(in.a));
+        awaitedTest(RSI, no, yes);
+        savePool(i);
+        a_.mov(RDI, R12);
+        a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&jitAwaited));
+        a_.callC(RAX);
+        restorePool(i);
+        a_.test32(RAX, RAX);
+        a_.jcc(CNE, yes);
+        a_.bind(no);
+        go(i, i + 1 + std::uint32_t(std::int32_t(in.jump16())));
         a_.bind(yes);
         return;
     }
@@ -9889,6 +9933,49 @@ void Baseline::yieldInLine(std::uint32_t i, const Ins& in)
     a_.bind(other);
 }
 
+/// `JNotAwaited` of `v`, as far as it goes without a call: to `no`, to `yes`, or on for an object (`jitAwaited`).
+void Baseline::awaitedTest(Reg v, Label& no, Label& yes)
+{
+    a_.cmp(R13, mem(R12, kVmJobFrame));
+    a_.jcc(CNE, no);
+    a_.mov(RAX, mem(R12, kVmJobsAt));
+    a_.cmp(RAX, mem(R12, kVmJobsPast));
+    a_.jcc(CNE, no);
+    a_.cmpI8(mem(R12, kVmAsyncContextUsed), 0);
+    a_.jcc(CNE, no);
+    needObject(v, yes);
+}
+
+/// `AsyncEnter`: to `on` unless the frame below is the job's (`jitAsyncEnter`). Clobbers rax.
+void Baseline::asyncEntered(Label& on)
+{
+    a_.lea(RAX, mem(R13, -std::int32_t(sizeof(Frame))));
+    a_.cmp(RAX, mem(R12, kVmJobFrame));
+    a_.jcc(CNE, on);
+}
+
+/// `AsyncLeave`. Clobbers rax.
+void Baseline::asyncLeft()
+{
+    Label on;
+    a_.cmp(R13, mem(R12, kVmJobFrame));
+    a_.jcc(CNE, on);
+    a_.lea(RAX, mem(R13, -std::int32_t(sizeof(Frame))));
+    a_.mov(mem(R12, kVmJobFrame), RAX);
+    a_.bind(on);
+}
+
+/// `AwaitVal`: the value in `v` becomes the outcome of the promise that it is; another value stays.
+void Baseline::awaitedValue(Reg v)
+{
+    Label done;
+    needObject(v, done);
+    a_.cmpI8(mem(v, kHdrCls), std::uint8_t(ObjClass::Promise));
+    a_.jcc(CNE, done);
+    a_.mov(v, mem(v, promiseResultOffset()));
+    a_.bind(done);
+}
+
 /// The block in rcx, which instruction `i` is about to run, to its profile (`callProf`, `callTargets`). Clobbers rsi, rdi, rdx, r9.
 void Baseline::noteCalled(std::uint32_t i)
 {
@@ -10832,6 +10919,22 @@ void releaseTier1(Tier1Code* code, VM* vm) noexcept
 /// `stubs()` once made: each entry reads it with no guard of a static to test.
 std::atomic<const Stubs*> stubsMade{nullptr};
 
+namespace {
+/// What `Stubs::run` gave, for C++.
+inline JSValue leftTier1(VM& vm, std::uint64_t bits)
+{
+    if (bits == 0 && pendingException) [[unlikely]] {
+        std::exception_ptr e = std::move(pendingException);
+        pendingException = nullptr;
+        std::rethrow_exception(e);
+    }
+    // Compiled code of a deferred frame returns what it does not own: C++ gets a count of its own.
+    if (vm.deferred && bits)
+        retain(JSValue::raw(bits));
+    return JSValue::raw(bits);
+}
+}  // namespace
+
 JSValue enterTier1(VM& vm, Tier1Code* code, std::uint32_t index)
 {
     Frame* fr = vm.frameTop - 1;
@@ -10849,17 +10952,15 @@ JSValue enterTier1(VM& vm, Tier1Code* code, std::uint32_t index)
     }
     const Stubs& st = *made;
     // `new` runs the baseline code: optimized code is made for calls only.
-    const std::uint64_t bits = index == 0 ? st.run(&vm, fr, nullptr, fr->construct ? code->ctorEntry : code->entry)
-                                          : st.run(&vm, fr, code->startFor(index), st.osrEnter);
-    if (bits == 0 && pendingException) [[unlikely]] {
-        std::exception_ptr e = std::move(pendingException);
-        pendingException = nullptr;
-        std::rethrow_exception(e);
-    }
-    // Compiled code of a deferred frame returns what it does not own: C++ gets a count of its own.
-    if (vm.deferred && bits)
-        retain(JSValue::raw(bits));
-    return JSValue::raw(bits);
+    return leftTier1(vm, index == 0 ? st.run(&vm, fr, nullptr, fr->construct ? code->ctorEntry : code->entry)
+                                    : st.run(&vm, fr, code->startFor(index), st.osrEnter));
+}
+
+JSValue enterTier1Again(VM& vm, Tier1Code* code)
+{
+    Frame* fr = vm.frameTop - 1;
+    fr->code->codeAge = 0;
+    return leftTier1(vm, stubsMade.load(std::memory_order_acquire)->run(&vm, fr, nullptr, code->entry));
 }
 
 #else
@@ -10876,6 +10977,7 @@ void VM::releaseRetiredCodeOffStack() noexcept {}
 void VM::ageCode() noexcept {}
 void VM::dropColdCode() noexcept { codeDropDue_ = false; }
 JSValue enterTier1(VM&, Tier1Code*, std::uint32_t) { return JSValue::exception(); }
+JSValue enterTier1Again(VM&, Tier1Code*) { return JSValue::exception(); }
 
 #endif
 

@@ -1249,6 +1249,7 @@ bool Baseline::ssaLoopKeepsShapes(std::uint32_t h, bool stores) const
         case Op::JNotGetter:  // (a test; the getter's body run in place is looked at as the loop's own code)
         case Op::JNotArgs:    // (likewise the list test of a call run in place)
         case Op::JNotPairs:
+        case Op::JNotAwaited: case Op::AwaitVal:
             break;
         case Op::PutProp:
             // A store into a property the object has (`ssaPutFast`): its shape stays, and no other object's changes.
@@ -2004,7 +2005,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                 }
                 break;
             case Op::GetUpval: case Op::GetBox: case Op::PutUpval: case Op::PutBox: case Op::FnBox: case Op::ToNumeric: case Op::Not:
-            case Op::ProxyPart: case Op::TrapResult:
+            case Op::ProxyPart: case Op::TrapResult: case Op::AwaitVal:
                 if ((op == Op::GetUpval || op == Op::GetBox) && sval_[g.defBase[i]].isConst) {
                     ssaEpochCheck(i);
                     name_[in.a] = g.defBase[i];
@@ -2032,6 +2033,32 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                 epochSeen_ = false;
                 break;
             }
+            case Op::AsyncRet:
+                if (native_[i])
+                    ssaAsyncRet(i);
+                else
+                    ssaGeneric(i, liveAfter[b][k]);
+                break;
+            case Op::AsyncEnter: {
+                Label& ask = coldLabels_.emplace_back();
+                Label& on = coldLabels_.emplace_back();
+                a_.lea(RAX, mem(R13, -std::int32_t(sizeof(Frame))));
+                a_.cmp(RAX, mem(R12, kVmJobFrame));
+                a_.jcc(CE, ask);
+                a_.bind(on);
+                const std::vector<int> keep = ssaLiveRegs();
+                ssaStubs_.push_back([this, keep, &ask, &on] {
+                    a_.bind(ask);
+                    ssaSaveRegs(keep);
+                    a_.mov(RDI, R12);
+                    a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&jitAsyncEnter));
+                    a_.callC(RAX);
+                    ssaRestoreRegs(keep);
+                    a_.jmp(on);
+                });
+                break;
+            }
+            case Op::AsyncLeave: asyncLeft(); break;
             case Op::IterPair:
                 ssaIterPair(i);
                 break;
@@ -3633,6 +3660,36 @@ bool Baseline::ssaBranch(std::uint32_t b, std::uint32_t i)
         loadValue(name_[in.a], RAX);
         a_.cmp(RAX, mem(R13, kFrameFn));
         ssaCondEdges(b, CNE);
+        return true;
+    }
+    case Op::JNotAwaited: {
+        // Most often no job resumed the frame with none under it, or another job waits; the rest is asked out of line.
+        Label no;
+        Label& ask = coldLabels_.emplace_back();
+        Label& on = coldLabels_.emplace_back();
+        Label& other = coldLabels_.emplace_back();
+        loadValue(name_[in.a], RSI);
+        awaitedTest(RSI, no, on);
+        a_.jmp(ask);
+        const std::vector<int> keep = ssaLiveRegs();
+        ssaStubs_.push_back([this, keep, &ask, &on, &other] {
+            a_.bind(ask);
+            ssaSaveRegs(keep);
+            a_.mov(RDI, R12);
+            a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&jitAwaited));
+            a_.callC(RAX);
+            ssaRestoreRegs(keep);
+            a_.test32(RAX, RAX);
+            a_.jcc(CNE, on);
+            a_.jmp(other);
+        });
+        const std::vector<std::uint32_t> st = frame_;
+        a_.bind(on);
+        ssaEdge(b, bl.succs[0], false);
+        a_.bind(no);
+        a_.bind(other);
+        frame_ = st;
+        ssaEdge(b, bl.succs[1], true);
         return true;
     }
     case Op::JNotPairs: {
@@ -9160,8 +9217,10 @@ bool Baseline::ssaNative(std::uint32_t i)
         return true;
     case Op::ForInHas:
         return !failed;
-    case Op::JNotGen: case Op::JNotPairs: case Op::IterPair:
+    case Op::JNotGen: case Op::JNotPairs: case Op::IterPair: case Op::JNotAwaited: case Op::AwaitVal: case Op::AsyncEnter: case Op::AsyncLeave:
         return true;
+    case Op::AsyncRet:
+        return code_->code[i].c == 1;
     case Op::GenAt: case Op::GenGet: case Op::GenPut: case Op::GenRun: case Op::GenStop: case Op::GenRaw: case Op::GenEnd: case Op::GenFn:
         return true;
     case Op::GenStart: case Op::Yield: case Op::Await: case Op::YieldDelegate:
@@ -12204,6 +12263,35 @@ void Baseline::ssaIterPair(std::uint32_t i)
     frame_ = frameAfter;
 }
 
+/// `AsyncRet` right before the `await`: a value that is no object as it is, an object through the helper, out of line.
+void Baseline::ssaAsyncRet(std::uint32_t i)
+{
+    const Ins& in = code_->code[i];
+    const std::uint32_t def = ssa_->defBase[i];
+    if (sval_[def].rep != kRepTagged) {
+        a_.jmp(ssaExit(i));
+        return;
+    }
+    Label& cold = coldLabels_.emplace_back();
+    Label& join = coldLabels_.emplace_back();
+    Label plain;
+    const std::vector<std::uint32_t> frameBefore = frame_;
+    ssaColdCall(i, &helperThunk<jitAsyncEnd>, curLiveAfter_, cold, join);
+    if (ssaFailed_)
+        return;
+    const std::vector<std::uint32_t> frameAfter = frame_;
+    frame_ = frameBefore;
+    loadValue(name_[in.b], RAX);
+    needObject(RAX, plain);
+    a_.jmp(cold);
+    a_.bind(plain);
+    vDef_[def] = vKnown_[def] = 0;
+    name_[in.a] = def;
+    storeTagged(def, RAX);
+    a_.bind(join);
+    frame_ = frameAfter;
+}
+
 /// `IterInit`, `IterNext`, `IterClose` along a plain array (its state an index) in place, as the baseline code does them;
 /// another iterator through the helper, out of line (`IterClose` of one leaves).
 void Baseline::ssaIter(std::uint32_t i)
@@ -13271,6 +13359,11 @@ bool Baseline::ssaSmall(std::uint32_t i, const ssa::Bits& liveAfter)
     case Op::FnBox:
         loadValue(name_[in.b], RAX);
         a_.mov(RAX, mem(RAX, kFnUpvals + std::int32_t(8 * in.c)));
+        ssaDef(i, 0);
+        return true;
+    case Op::AwaitVal:
+        loadValue(name_[in.b], RAX);
+        awaitedValue(RAX);
         ssaDef(i, 0);
         return true;
     case Op::ProxyPart: case Op::TrapResult: {

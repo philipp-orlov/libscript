@@ -141,7 +141,7 @@ OP(KeysOf, "RRR")
 OP(IterInit, "RR-")
 OP(IterNext, "RRN")
 OP(Yield, "RR-")
-OP(Await, "RR-")
+OP(Await, "RRN")  // c: what b holds is used by nothing else
 // AsyncIterInit a b c: b's async iterator into a and its `next` into a+1, or its sync one wrapped to look async; what
 // `b[Symbol.asyncIterator]` gave is in c already when c is not 0.
 OP(AsyncIterInit, "RRR")
@@ -298,6 +298,23 @@ OP(GenFn, "RR-")
 // GenStep a b c: a step of `yield*` along the iterator in b (its `next` in b + 1) with c sent. Into a what it gives, and into
 // c + 1 what that is: 0 a value, 1 the last value, 2 the iterator's own result object, which is not done.
 OP(GenStep, "RRR")
+// Where a step comes to an `await`. JNotAwaited a b ->stop: jumps unless what a holds is awaited at once, with no other job
+// between (`awaitInPlace`); b as `Await`'s c. AwaitVal a b: a <- what the `await` of b gives, for which JNotAwaited did
+// not jump.
+OP(JNotAwaited, "RNJ")
+OP(AwaitVal, "RR-")
+// What an async function or a generator is until it first stops (`startBlock`). GenNew a b c, AsyncStop a b c: a <- the new
+// generator, or the promise of the async function that comes to an `await`, made from the b registers from a on: the function,
+// what it awaits, then what its generator keeps; the constant c has the uid of its block and the instruction it goes on at
+// (`startKey`). AsyncRet a b c: a <- the promise of its result b, or b itself where an `await` of a comes next that b serves as
+// well (`fulfillsAsItIs`): c is 1 there, 0 where not, 2 to ask the caller's frame. AsyncFail a b: a <- a promise that b rejects.
+// AsyncEnter: called from the job's frame, which awaits its result, the frame is the job's (`VM::jobFrame`) until AsyncLeave.
+OP(GenNew, "RNK")
+OP(AsyncStop, "RNK")
+OP(AsyncRet, "RRN")
+OP(AsyncFail, "RR-")
+OP(AsyncEnter, "---")
+OP(AsyncLeave, "---")
 // JNotGen a b ->slow: jumps unless register a holds a generator that can go on, of the code whose uid is the constant b, with
 // its state in its cell, and register a + 1 the language's own `next`: its step runs in place (`mergeInline`).
 OP(JNotGen, "RKJ")

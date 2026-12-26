@@ -90,6 +90,24 @@ bool needsSelf(Op op)
     return op == Op::GetUpval || op == Op::PutUpval || op == Op::LoadCallee;
 }
 
+/// What a step (`stepBlock`) or a start (`startBlock`) has besides what `mergeOp` lets through.
+bool stepOp(Op op)
+{
+    switch (op) {
+    case Op::GenAt: case Op::GenGet: case Op::GenPut: case Op::GenRun: case Op::GenStop: case Op::GenRaw: case Op::GenEnd:
+    case Op::GenFn: case Op::GenStep: case Op::JNotAwaited: case Op::AwaitVal: case Op::JNotGen: case Op::JHole: case Op::IterInit:
+    case Op::IterNext: case Op::JNotPairs: case Op::IterPair: case Op::IterClose: case Op::JNotScriptFn: case Op::CheckObject:
+    case Op::GetIteratorObj: case Op::CallSpread: case Op::CopyBox: case Op::GenNew: case Op::AsyncStop: case Op::AsyncRet:
+    case Op::AsyncFail: case Op::AsyncEnter: case Op::AsyncLeave: case Op::AsyncIterInit:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/// Whether `C` is what a call of a generator or an async function runs (`startBlock`).
+bool startsOther(const CodeBlock* C) { return C->gen && C->gen->starts; }
+
 /// Whether `C`, the step of a generator (`stepBlock`), may run in place where a `for...of` or a `yield*` steps it: as `mergeOp`, with
 /// what a step has and with its handlers, which the copy keeps.
 bool stepMergeable(const CodeBlock* C)
@@ -106,14 +124,8 @@ bool stepMergeable(const CodeBlock* C)
                         return false;
             continue;
         }
-        switch (op) {
-        case Op::GenAt: case Op::GenGet: case Op::GenPut: case Op::GenRun: case Op::GenStop: case Op::GenRaw: case Op::GenEnd:
-        case Op::GenFn: case Op::GenStep: case Op::JNotGen: case Op::JHole: case Op::IterInit: case Op::IterNext: case Op::JNotPairs: case Op::IterPair:
-        case Op::IterClose: case Op::JNotScriptFn: case Op::CheckObject: case Op::GetIteratorObj: case Op::CallSpread: case Op::CopyBox:
-            continue;
-        default:
+        if (!stepOp(op))
             return false;
-        }
     }
     return true;
 }
@@ -318,7 +330,7 @@ bool mergeable(VM& vm, const CodeBlock* C, unsigned argc, bool extraArgs = false
         return false;
     const bool rest = restArray(C) || argumentsObject(C);
     extraArgs = extraArgs || rest;
-    if (!n || (n > kMergeMaxCallee && runSize(C) > kMergeMaxCallee) || !C->handlers.empty() || !C->evalScopes.empty() || C->lines.size() != n ||
+    if (!n || (n > kMergeMaxCallee && runSize(C) > kMergeMaxCallee) || (!C->handlers.empty() && !startsOther(C)) || !C->evalScopes.empty() || C->lines.size() != n ||
         (C->prof.empty() && !(C->flags & CodeBlock::kBuiltin)) || (argc > C->nparams && !extraArgs) || C->uid > 0x7fffffffu ||
         C->inlinedFrom || JSFunction::outOfLine(C->upvals.size()))
         return false;
@@ -349,7 +361,7 @@ bool mergeable(VM& vm, const CodeBlock* C, unsigned argc, bool extraArgs = false
             // (Through the caller's boxes.)
         } else if (upvals == 2 && op == Op::LoadCallee) {
             // (The function is in the call's register.)
-        } else if (needsSelf(op) || (forNew && op == Op::FieldInit) ? C->made != 1 || !C->only || C->only->code != C : !mergeOp(op)) {
+        } else if (needsSelf(op) || (forNew && op == Op::FieldInit) ? C->made != 1 || !C->only || C->only->code != C : !mergeOp(op) && !(startsOther(C) && stepOp(op))) {
             return false;
         }
         if (!opt::effectsOf(*C, j).ok)
@@ -545,6 +557,8 @@ std::vector<CodeBlock*> calleesAt(VM& vm, const CodeBlock& c, std::uint32_t at)
     auto add = [&](std::uint64_t uid) {
         CodeBlock* C = uid ? vm.codeByUid(uid) : nullptr;
         // The one function of a block that runs another by now, or a generator's step.
+        if (C && C->gen && C->gen->start)
+            C = C->gen->start;
         while (C && C->mergedInto && C->made == 1)
             C = vm.codeByUid(C->mergedInto);
         if (C && C->gen && C->gen->of)
@@ -1756,6 +1770,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                         for (unsigned q = 0; q < restCount; ++q)
                             put(Ins::make(Op::LoadUndef, std::uint16_t(saveAt + q)), C->lines[m], *C, m);
                 };
+                const bool awaited = in.opcode() == Op::Call && k + len < n && awaitsResult(&c->code[k + len], in.a);
                 const auto restReg = std::uint16_t(1u + C->nparams);
                 bool lengthRead = false;
                 for (std::uint32_t m = 0; m < cn; ++m) {
@@ -1893,6 +1908,18 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper)
                         }
                         continue;
                     }
+                    if (startsOther(C) && (op == Op::AsyncEnter || op == Op::AsyncLeave)) {
+                        // (Its frame is the caller's: the job's when the caller's is.)
+                        put(Ins::make(Op::Nop), C->lines[m], *C, m);
+                        continue;
+                    }
+                    if (startsOther(C) && op == Op::JNotAwaited && !awaited) {
+                        // The caller goes on after the call: no `await` in it goes on at once.
+                        calleeJumps.emplace_back(put(Ins::make(Op::Jmp), C->lines[m], *C, m), std::uint32_t(opt::jumpTarget(*C, m)));
+                        continue;
+                    }
+                    if (op == Op::AsyncRet && ci.c == 2)
+                        ci.c = awaited;
                     if (op == Op::FieldInit) {
                         // Fixed when the class was made: the one function of this code has it, or none.
                         const Rare* rr = C->only->rare();
@@ -2167,9 +2194,12 @@ CodeBlock* mergeInline(VM& vm, CodeBlock* c, std::uint32_t loop)
     }
     if (d) {
         d->mergedFrom = c;
-        if (c->gen && c->gen->of) {
+        if (c->gen && (c->gen->of || c->gen->starts)) {
             d->gen = new GenPlan;
             d->gen->of = c->gen->of;
+            d->gen->starts = c->gen->starts;
+            if (d->gen->starts)
+                ++d->gen->starts->refs;
         }
     }
     return d;

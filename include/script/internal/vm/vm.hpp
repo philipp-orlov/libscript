@@ -357,6 +357,73 @@ struct MicroJob
     JSValue a, b, c;
 };
 
+/// The queue of the jobs: those that wait lie from `at` to `past`, in room that has twice their number or more once it had to
+/// grow, so that a queue which fills and drains moves few of them. Compiled code reads `at` and `past`.
+struct JobQueue
+{
+    MicroJob* at = nullptr;
+    MicroJob* past = nullptr;
+
+    JobQueue() = default;
+    JobQueue(const JobQueue&) = delete;
+    JobQueue& operator=(const JobQueue&) = delete;
+    ~JobQueue() { giveBack(); }
+    bool empty() const noexcept { return at == past; }
+    std::size_t size() const noexcept { return std::size_t(past - at); }
+    std::size_t capacity() const noexcept { return std::size_t(limit_ - room_); }
+    MicroJob& front() noexcept { return *at; }
+    void push_back(const MicroJob& job)
+    {
+        if (past == limit_) [[unlikely]]
+            makeRoom(size() * 2 <= capacity() ? capacity() : capacity() * 2);
+        *past++ = job;
+    }
+    void pop_front() noexcept
+    {
+        if (++at == past)
+            at = past = room_;
+    }
+    void clear() noexcept { at = past = room_; }
+    MicroJob* begin() noexcept { return at; }
+    MicroJob* end() noexcept { return past; }
+    /// After a burst: a queue that holds under a quarter of its room goes back to twice what it holds (`floor` at least).
+    void shrinkIfIdle(std::size_t floor) noexcept
+    {
+        if (capacity() <= floor || size() * 4 > capacity())
+            return;
+        try {
+            makeRoom(std::max(floor, size() * 2));
+        } catch (...) {
+        }
+    }
+
+private:
+    MicroJob* room_ = nullptr;
+    MicroJob* limit_ = nullptr;
+
+    void giveBack() noexcept
+    {
+        if (room_)
+            PoolAlloc<MicroJob>().deallocate(room_, capacity());
+    }
+    [[gnu::noinline]] void makeRoom(std::size_t wanted)
+    {
+        const std::size_t n = size();
+        if (wanted != capacity() || !wanted) {
+            wanted = std::max<std::size_t>(wanted, 64);
+            MicroJob* fresh = PoolAlloc<MicroJob>().allocate(wanted);
+            std::copy(at, past, fresh);
+            giveBack();
+            room_ = fresh;
+            limit_ = fresh + wanted;
+        } else {
+            std::copy(at, past, room_);
+        }
+        at = room_;
+        past = room_ + n;
+    }
+};
+
 /// The byte offset in `code->source` of instruction `at`'s position (its line and column), or npos when either is not
 /// known. For error messages that quote the source, read only when an error is made.
 std::size_t sourceOffsetAt(const CodeBlock* code, std::size_t at);
@@ -968,6 +1035,12 @@ struct VM : EngineRuntime, RealmState
         if (upTo > stackFillLimit) [[unlikely]]
             commitStack(upTo);
         const std::uint64_t undefined = JSValue::undefined().bits;
+#if defined(__GNUC__)
+        // (Four at a time: the registers of a frame that a job makes are filled anew for each job, `scanAtHost`.)
+        typedef std::uint64_t Four __attribute__((vector_size(32), aligned(8), may_alias));
+        for (const Four four = {undefined, undefined, undefined, undefined}; upTo - p >= 4; p += 4)
+            *reinterpret_cast<volatile Four*>(p) = four;
+#endif
         for (; p < upTo; ++p)
             const_cast<volatile std::uint64_t&>(p->bits) = undefined;
         stackInit = upTo;
@@ -1429,7 +1502,7 @@ struct VM : EngineRuntime, RealmState
     /// Room for the boxes a closure with many captures gathers; the interpreter cannot hold a vector across its jumps.
     Vec<Box*> boxScratch;
     // ---- promises (builtins_promise.cpp) ----
-    Fifo<MicroJob> jobs;
+    JobQueue jobs;
     /// Counts the jobs: the target of a WeakRef made or read in the job that runs is held until the job ends.
     std::uint64_t keptEpoch = 1;
     /// Which value a way into a loop of the optimized code did not take: its register plus one, written by that code
@@ -1447,6 +1520,9 @@ struct VM : EngineRuntime, RealmState
     /// `resumeGenerator` without the result object: `*out` is the value (owned), `*done` whether it returned.
     /// `rawResult`, when given, receives the iterator result a `yield*` passes on as it is (owned), and `*out` is then unset.
     JSValue startAsync(JSFunction* f, JSValue thisValue, const JSValue* args, std::uint32_t argc, bool awaited = false);
+    /// Runs the jobs at the front of the queue that are fulfilled `await`s (their kind is 4) of functions that have a step,
+    /// with no frame left; how many. Another job, or one that needs more than its function's step, stays for `runJobs`.
+    std::size_t runAwaits();
     bool resumeRaw(JSValue generator, int mode, JSValue sent, JSValue* out, bool* done, JSValue* rawResult = nullptr);
     /// The `next` that stands for one that cannot be called (`keptNext`): a cell that is no function. Owned.
     JSValue noNext = JSValue::undefined();

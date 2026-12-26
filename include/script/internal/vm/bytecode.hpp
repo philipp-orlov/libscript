@@ -375,6 +375,11 @@ struct GenPlan
     CodeBlock* step = nullptr;
     CodeBlock* of = nullptr;
     bool stepTried = false;
+    /// What a call of the generator or async function runs, an ordinary function (`startBlock`), while it lives. That block's
+    /// own plan names in `starts` the block it was made from, and holds a count of it.
+    CodeBlock* start = nullptr;
+    CodeBlock* starts = nullptr;
+    bool startTried = false;
     const std::uint16_t* liveAt(std::uint32_t pc) const noexcept { return regs.data() + at[pc]; }
 };
 
@@ -468,6 +473,13 @@ struct CodeBlock : CodeHead
     CodeBlock(const CodeBlock&) = delete;
     CodeBlock& operator=(const CodeBlock&) = delete;
 };
+
+/// The flags of the function that `c` is the code of, which say what kind it is: a generator's or an async function's own
+/// block has them, not the one that starts it (`GenPlan::start`).
+inline std::uint32_t kindFlags(const CodeBlock* c) noexcept
+{
+    return !(c->flags & CodeBlock::kSmall) && c->gen && c->gen->starts ? static_cast<const CodeBlock*>(c->gen->starts)->flags : c->flags;
+}
 
 /// The instructions of a block, one per line, with its constants and children after them.
 std::string dump(const CodeBlock& block);

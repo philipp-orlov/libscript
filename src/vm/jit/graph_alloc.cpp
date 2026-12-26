@@ -13,12 +13,96 @@
 
 #include <algorithm>
 #include <map>
+#include <mutex>
 #include <queue>
+
+#include "sys/vm.hpp"
 
 namespace script {
 namespace internal {
 namespace vm {
 namespace graph {
+
+/// Pieces that no job has, for all threads. They come from blocks of one huge page each: a compile writes to a megabyte or
+/// two that it has only just taken, and the faults of that many small pages cost as much as a pass does.
+struct Arena::Pool
+{
+    static constexpr std::size_t kBlock = std::size_t(2) << 20;
+    static constexpr std::size_t kKept = 4;  ///< blocks that stay when nothing is compiled
+    std::mutex lock;
+    Piece* free = nullptr;
+    std::size_t idle = 0;
+    std::vector<char*> blocks;
+
+    void add(char* block) noexcept
+    {
+        for (std::size_t at = kBlock; at; at -= kPiece)
+            free = ::new (block + at - kPiece) Piece{free};
+        idle += kBlock / kPiece;
+    }
+    Piece* take()
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        if (!free) {
+            blocks.reserve(blocks.size() + 1);
+            char* const block = static_cast<char*>(sys::vmMapAligned(kBlock, kBlock).base);
+            sys::vmAdviseHuge(block, kBlock);
+            blocks.push_back(block);
+            add(block);
+        }
+        --idle;
+        return std::exchange(free, free->next);
+    }
+    void give(Piece* list) noexcept
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        while (list) {
+            Piece* const p = std::exchange(list, list->next);
+            p->next = std::exchange(free, p);
+            ++idle;
+        }
+        if (blocks.size() <= kKept || idle != blocks.size() * (kBlock / kPiece))
+            return;
+        for (; blocks.size() > kKept; blocks.pop_back())
+            sys::vmUnmap(blocks.back(), kBlock);
+        free = nullptr;
+        idle = 0;
+        for (char* const block : blocks)
+            add(block);
+    }
+};
+
+Arena::Pool& Arena::pool()
+{
+    static Pool* const p = new Pool;  // never destroyed: a helper may still be at a job
+    return *p;
+}
+
+Arena::~Arena()
+{
+    if (taken_)
+        pool().give(taken_);
+}
+
+void Arena::more(std::size_t bytes)
+{
+#if defined(__SANITIZE_ADDRESS__)
+    constexpr bool own = true;  // (for the sanitizer to watch)
+#else
+    const bool own = bytes > kPiece - sizeof(Piece);
+#endif
+    if (own) {
+        const std::size_t size = std::max(bytes, kPiece);
+        large_.emplace_back(new char[size]);
+        at_ = large_.back().get();
+        end_ = at_ + size;
+        return;
+    }
+    Piece* const p = pool().take();
+    p->next = std::exchange(taken_, p);
+    at_ = reinterpret_cast<char*>(p + 1);
+    end_ = reinterpret_cast<char*>(p) + kPiece;
+}
 
 namespace {
 

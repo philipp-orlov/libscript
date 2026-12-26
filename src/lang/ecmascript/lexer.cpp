@@ -541,6 +541,7 @@ void Lexer::skipTemplateText()
 
 void Lexer::readTemplate(Token& t)
 {
+    t.isTemplate = true;
     t.type = Tok::Template;
     t.line = line_;
     ++pos_;  // opening backtick
@@ -842,8 +843,73 @@ std::uint32_t Lexer::columnAt(std::size_t at)
     return std::uint32_t(at - lineStart_ + 1);
 }
 
+bool Lexer::nextPlain(Token& out)
+{
+    enum : std::uint8_t { kDigit = 1, kLetter = 2, kOther = 4 };  // (a digit is in a name but does not start it)
+    struct Table
+    {
+        std::uint8_t kind[256] = {};
+        Tok mark[256] = {};
+        std::uint16_t keywords[256] = {};  ///< by first letter: a bit for each length that a keyword has
+        Table()
+        {
+            for (int c = 0; c < 256; ++c)
+                kind[c] = c >= 0x80 || c == '\\' ? kOther : isIdStart(static_cast<unsigned char>(c)) ? kLetter : isDigit(char(c)) ? kDigit : 0;
+            constexpr std::pair<char, Tok> kMarks[] = {{'{', Tok::LBrace}, {'}', Tok::RBrace}, {'(', Tok::LParen}, {')', Tok::RParen},
+                {'[', Tok::LBracket}, {']', Tok::RBracket}, {';', Tok::Semicolon}, {',', Tok::Comma}, {':', Tok::Colon}, {'~', Tok::Tilde}};
+            for (const auto& [c, tok] : kMarks)
+                mark[std::size_t(c)] = tok;
+            for (const auto& [text, tok] : keywordTable())
+                keywords[std::size_t(text[0])] |= std::uint16_t(1u << text.size());
+        }
+    };
+    static const Table table;
+    constexpr std::size_t kLongest = 48;
+    const auto* const src = reinterpret_cast<const unsigned char*>(src_.data());
+    const std::size_t size = src_.size();
+    std::size_t at = pos_;
+    std::uint32_t lines = 0;
+    for (; at < size && (src[at] == ' ' || src[at] == '\n'); ++at)
+        lines += src[at] == '\n';
+    if (at == size)
+        return false;
+    const unsigned char c = src[at];
+    std::size_t end = at + 1;
+    Tok type = table.mark[c];
+    Char text[kLongest];
+    if (table.kind[c] == kLetter) {
+        text[0] = c;
+        for (; end < size && (table.kind[src[end]] & (kLetter | kDigit)); ++end) {
+            if (end - at == kLongest)
+                return false;
+            text[end - at] = src[end];
+        }
+        if (end < size && table.kind[src[end]] == kOther)
+            return false;
+    } else if (type == Tok::Eof) {
+        return false;
+    }
+    line_ += lines;
+    out.reset();
+    out.line = line_;
+    out.col = columnAt(at);
+    if (type == Tok::Eof) {
+        const std::size_t n = end - at;
+        out.text.assign(text, n);
+        type = n < 16 && (table.keywords[c] >> n & 1) ? keywordOf(StringView(text, n)) : Tok::Identifier;
+    }
+    out.type = type;
+    out.newlineBefore = lines != 0;
+    out.start = std::uint32_t(at);
+    out.end = std::uint32_t(end);
+    pos_ = end;
+    return true;
+}
+
 void Lexer::next(Token& out, bool regexAllowed)
 {
+    if (anyToken_ && !pureNext_ && nextPlain(out))
+        return;
     const bool newlineBefore = skipSpace();
     anyToken_ = true;
     out.reset();

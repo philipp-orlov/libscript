@@ -40,7 +40,7 @@ std::uint16_t readsOf(const Node& n) noexcept
 {
     switch (n.op) {
     case NOp::CkShape: case NOp::CkShapes: case NOp::IsShape: case NOp::IsCls: case NOp::CkCls: case NOp::CkFlags: case NOp::LdOut: return mm::Shape;
-    case NOp::CkFn: case NOp::IsFn: case NOp::InstOf: case NOp::LdPoly: return mm::Shape | mm::Slot | mm::Glob;
+    case NOp::CkFn: case NOp::IsFn: case NOp::LdFnId: case NOp::InstOf: case NOp::LdPoly: return mm::Shape | mm::Slot | mm::Glob;
     case NOp::CkPair: case NOp::CkMem: return mm::Slot | mm::Glob;
     case NOp::StPoly: return mm::Shape | mm::Glob;
     case NOp::IsTest: return mm::Shape | mm::Slot | mm::Glob | mm::Len | mm::Epoch;
@@ -71,7 +71,7 @@ std::uint16_t writesOf(const Node& n) noexcept
     case NOp::StPoly: return n.cond ? mm::Slot | mm::Shape : mm::Slot;  // (`cond`: one of them gains the property)
     case NOp::StAdd: return mm::Slot | mm::Shape;
     case NOp::StBox: return mm::Box | mm::Epoch;  // (a variable taken for a constant is one no more)
-    case NOp::StTyped: case NOp::StView: return mm::Typed;
+    case NOp::StTyped: case NOp::StTypedAny: case NOp::StView: return mm::Typed;
     case NOp::StElemI: case NOp::StElemF: case NOp::StElemN: return mm::Elem;
     case NOp::PutElem: return mm::Elem | mm::Len | (n.aux ? mm::Shape : 0) | (n.aux & 2 ? mm::Typed : 0);
     case NOp::StLit: return mm::Elem | mm::Len;
@@ -3599,9 +3599,43 @@ struct Pass
         c = {t.in[0], k.imm, true, true, 0};
         return k.op == NOp::KTag && isString(JSValue::raw(k.imm)) && asString(JSValue::raw(k.imm))->interned;
     }
+    /// Blocks that only ask which function one value is, one after another: its number is read once and compared.
+    void functionTests()
+    {
+        const auto asks = [&](std::uint32_t b) {
+            const Node& t = g.nodes[g.blocks[b].code.back()];
+            return !g.blocks[b].gone && t.op == NOp::BrFn && t.imm < 0x80000000u;
+        };
+        for (std::uint32_t b = 0; b < g.blocks.size(); ++b) {
+            if (g.blocks[b].gone || !asks(b))
+                continue;
+            const Id x = g.nodes[g.blocks[b].code.back()].in[0];
+            Id id = kNo;
+            for (std::uint32_t at = b;;) {
+                const std::uint32_t miss = g.blocks[at].succs[1];
+                const GBlock& m = g.blocks[miss];
+                const bool more = m.preds.size() == 1 && !m.header && asks(miss) && g.nodes[m.code.back()].in[0] == x &&
+                                  std::all_of(m.code.begin(), m.code.end() - 1, [&](Id v) { return isConst(g.nodes[v].op); });
+                if (id == kNo) {
+                    if (!more)
+                        break;
+                    id = newNode(NOp::LdFnId, b, g.nodes[g.blocks[b].code.back()].bc);
+                    g.nodes[id].type = ty::Int;
+                    g.nodes[id].in[0] = x;
+                    g.blocks[b].code.insert(g.blocks[b].code.end() - 1, id);
+                }
+                Node& t = g.nodes[g.blocks[at].code.back()];
+                t.op = NOp::BrI, t.in[0] = id, t.cond = EQ, t.flag |= kFImm;
+                if (!more)
+                    break;
+                at = miss;
+            }
+        }
+    }
     /// Blocks that only compare one value with one constant after another become one that looks the value up.
     void switches()
     {
+        functionTests();
         bool any = false;
         std::vector<std::uint32_t> chain;
         for (std::uint32_t b = 0; b < g.blocks.size(); ++b) {
@@ -3977,6 +4011,56 @@ static void floats(Graph& g)
         b.code.erase(std::remove_if(b.code.begin(), b.code.end(), [&](Id v) { return v < to.size() && to[v] != kNo; }), b.code.end());
 }
 
+/// `text.match(/re/g)` of which the code only asks whether there is a match and how many: the call gives the number, and no
+/// list is made. (`imm` of the call: the entry that counts.)
+static void matchCounts(Graph& g)
+{
+    List<Id> calls;
+    for (const GBlock& b : g.blocks)
+        for (Id v : b.code)
+            if (!b.gone && g.nodes[v].op == NOp::CallC && g.nodes[v].imm)
+                calls.push_back(v);
+    for (Id v : calls) {
+        List<Id> users;
+        bool only = true;
+        const auto isLength = [&](const Node& n) { return n.op == NOp::LdLenAny && n.in[0] == v && g.nodes[n.in[1]].op == NOp::Proof; };
+        for (const GBlock& b : g.blocks) {
+            if (b.gone)
+                continue;
+            if (b.state != kNo)
+                for (std::uint32_t k = g.states[b.state].first, e = k + g.states[b.state].count; k < e; ++k)
+                    only = only && g.regs[k].second != v;
+            for (Id x : b.code) {
+                const Node& n = g.nodes[x];
+                bool used = false, held = false;
+                g.eachIn(n, [&](Id i) { used = used || i == v; });
+                g.eachState(n, [&](std::uint16_t, Id i) { held = held || i == v; });
+                if (used && (n.op == NOp::Truth || isLength(n)))
+                    users.push_back(x);
+                else
+                    only = only && !used && (!held || x == v);
+            }
+        }
+        if (!only)
+            continue;
+        Node& call = g.nodes[v];
+        const CCallee counts{call.imm, g.callees[call.aux].args};
+        call.aux = std::uint32_t(g.callees.size());
+        g.callees.push_back(counts);
+        call.type = ty::Int;
+        for (Id x : users) {
+            Node& n = g.nodes[x];
+            if (n.op == NOp::Truth) {
+                n.aux = ty::Int;
+            } else {
+                n.op = NOp::UntagI32;
+                n.in[1] = kNo;
+                n.state = kNo;
+            }
+        }
+    }
+}
+
 void optimize(Graph& g, const std::vector<std::uint8_t>& notes)
 {
     Pass p{g, notes, {}};
@@ -3999,12 +4083,13 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes)
     p.phis();
     p.dead();
     checked("build");
-    for (int round = 0; round < 3; ++round) {
+    // (A third round finds next to nothing, nor do the kinds in the second: a tenth of what a compile takes.)
+    for (int round = 0; round < 2; ++round) {
         p.types();
         if (on('v'))
             p.values();
         checked("values");
-        const bool more = on('k') && p.kinds();
+        const bool more = on('k') && round == 0 && p.kinds();
         checked("shapes known");
         if ((!on('m') || !p.memory()) && !more)
             break;
@@ -4043,6 +4128,8 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes)
             p.values();
         checked("memory after hoist");
     }
+    matchCounts(g);
+    checked("counts of matches");
     p.dead();
     if (on('f'))
         p.frame();

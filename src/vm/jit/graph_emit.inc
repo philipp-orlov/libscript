@@ -77,6 +77,23 @@ void noteFractions(VM& vm, const CodeBlock& code, const JSValue* R, std::uint32_
     }
 }
 
+/// New optimized code for `code`, whose frame `fr` has just left the code in use, which stays in use until then. False when there will be none.
+bool replaceTier2(VM& vm, CodeBlock* code, const Frame* fr)
+{
+    const auto& heads = code->tier1->graphHeads;
+    // (The first was made when little had run: the baseline code runs a while and learns before the next.)
+    if (!code->tier1->graphJob && code->tier2Matured < 2)
+        return false;
+    // (A loop that turns hot in the baseline code takes in its calls first: `mergeAgain`.)
+    if (!code->tier1->graphJob && !heads.empty() && vm.mergeInlining && code->mergeTried && !code->mergedCopy && code->remerged < kMergeAgain)
+        return false;
+    bool later = false;
+    const bool done = installTier2(&vm, code, {nullptr, heads.empty() ? ~0u : heads.back(), fr->argc, false}, &later);
+    if (done && code->mergedCopy)
+        code->tier1->entry = code->tier1->ctorEntry = code->tier1->argsEntry = code->tier1->rx;  // (`scriptVmJitTier2`)
+    return done || later;
+}
+
 extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table, std::uint32_t at, std::uint64_t* saved)
 {
     GraphExit& x = table->exits[at];
@@ -183,12 +200,21 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
         const std::uint32_t pay = std::uint32_t(code->code.size() / (note & graph::note::Ran ? 64 : 8));
         table->news += news;
         const bool enough = news ? table->news >= std::max<std::uint32_t>(fresh ? 2 : 1, pay) : x.taken >= std::max<std::uint32_t>(8, pay);
-        if (current && (x.kind == 2 || enough || table->total > 40 + 4 * pay)) {
+        if (current && x.kind != 2 && code->tier1->graphJob) {
+            // What replaces it is being made, or ready.
+            if (!graphJobDone(code->tier1->graphJob))
+                code->tier2Counter = std::min(code->tier2Counter, 300);
+            else if (!replaceTier2(*vm, code, fr))
+                retireTier2(*vm, code);
+        } else if (current && (x.kind == 2 || enough || table->total > 40 + 4 * pay)) {
             // A site that goes on failing after it has been heard: its caches have nothing more to say.
             // (A test for a callee hears of it in no other way, `guardExits`.)
             if ((!news || code->code[x.bc].opcode() == Op::JNotCode) && note && x.teach < code->prof.size())
                 code->prof[x.teach] |= opt::kProfFailed;
-            retireTier2(*vm, code);
+            if (x.kind != 2 && code->tier2Tries < 15 && replaceTier2(*vm, code, fr))
+                ++code->tier2Tries;
+            else
+                retireTier2(*vm, code);
             if ((news || x.kind == 2) && code->tier2Tries)
                 --code->tier2Tries;
             code->tier2Counter = std::min(code->tier2Counter, 300);
@@ -444,7 +470,7 @@ struct GraphEmit
         case NOp::PutElem: w.early = bit(1) | bit(2) | bit(3); break;
         case NOp::StPoly: w.early = bit(1); break;
         case NOp::LdElemAny: case NOp::LdPoly: case NOp::LdChar: case NOp::MinF: case NOp::MaxF: case NOp::RoundF:
-        case NOp::LdLenAny: w.outEarly = true; break;
+        case NOp::LdLenAny: case NOp::LdFnId: w.outEarly = true; break;
         case NOp::Ret: w.regIn = 0; break;
         default: break;
         }
@@ -611,6 +637,7 @@ struct GraphEmit
             return op == Op::GetElem || op == Op::PutElem ? note::NotInt | note::Other : note::NotInt;  // (a fraction is no index)
         }
         case NOp::UnboxNum: case NOp::TruncTag: return note::NotNum;
+        case NOp::CkInt: return n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::Call ? note::NotInt : note::Shape;
         case NOp::WholeTag: case NOp::WholeL: return note::Miss;
         case NOp::AddIO: case NOp::SubIO: case NOp::MulIO: case NOp::DivIO: case NOp::ModIO: case NOp::NonNeg: case NOp::AbsIO: return note::Overflow;
         case NOp::CkBound: case NOp::CkNotBits: case NOp::CkHoleF: case NOp::LdChar: case NOp::CharStr: return note::Miss;
@@ -619,6 +646,7 @@ struct GraphEmit
         case NOp::PutElem: return n.aux & 2 ? note::Shape | note::Miss : note::Shape;
         case NOp::LdPoly: return n.flag & kFMega ? note::Shape | note::Miss : note::Shape;
         case NOp::LdElemAny: return note::Miss | note::Overflow;
+        case NOp::StTypedAny: return note::Miss;
         case NOp::CkShapes: return note::Shape | (n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::PutProp ? note::Other : note::Miss);
         case NOp::CkI: return n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::Neg ? note::Overflow : note::Shape;
         case NOp::CkEpoch: case NOp::Jump: case NOp::CallJs: case NOp::NewObj: case NOp::NewBox: case NOp::NewClos: return 0;
@@ -1508,6 +1536,26 @@ struct GraphEmit
         case NOp::NotB: a.raw(0x52000000u | unsigned(gpr(n.in[0], kT0)) << 5 | unsigned(outG(v))); break;  // eor w, w, 1
         case NOp::Nullish: case NOp::Truth: case NOp::IsType: case NOp::StrictEq: case NOp::LooseEq: case NOp::IsTypeOf: case NOp::IsTest:
         case NOp::IsFn: case NOp::InstOf: case NOp::IsShape: case NOp::IsGen: testValue(v); break;
+        case NOp::LdFnId: {
+            // (`checkFn`; 0 for what is no function of a script, and for a number that does not fit.)
+            const int x = gpr(n.in[0], kT0), d = outG(v);
+            const std::uint16_t t = nd(n.in[0]).type;
+            Label& end = labels.emplace_back();
+            a.rawImm(d, 0);
+            if (t != ty::Obj)
+                checkType(x, ty::Obj, t && !(t & ~ty::Cell), end);
+            ld(At::LdrB, kT3, x, kHdrCls);
+            cmpWI(kT3, int(ObjClass::Function));
+            cond(NE, end);
+            ld(At::LdrX, kT1, x, kFnCode);
+            a.rawZero(false, true, kT1, end);
+            ld(At::LdrX, kT1, kT1, kCbRootUid);
+            a.raw(0xD35FFC00u | unsigned(kT1) << 5 | unsigned(kT3));  // lsr x17, x15, #31
+            cmpXI(kT3, 0);
+            a.raw(0x1A800000u | unsigned(kZ) << 16 | unsigned(kT1) << 5 | unsigned(d));  // csel w, w15, wzr, eq
+            a.bind(end);
+            break;
+        }
         case NOp::TypeOf: typeOfValue(v); break;
         case NOp::CkType: {
             const std::uint16_t t = nd(n.in[0]).type;
@@ -1766,6 +1814,20 @@ struct GraphEmit
             elem(w, x, n);
             return;
         }
+        case NOp::StTypedAny: {
+            const int o = gpr(n.in[0], kT0), i = gpr(n.in[1], kT1);
+            Label other, end;
+            ld(At::LdrB, kT3, o, kHdrCls);
+            typedPlace(o, i, int(ElemKind::Uint8), other);
+            a.rawMemAt(At::StrB, gpr(n.in[2], kT3), kT2, i);
+            a.rawBranch(end);
+            a.bind(other);
+            ld(At::LdrB, kT3, o, kHdrCls);
+            typedPlace(o, i, int(ElemKind::Int32), out(v));
+            a.rawMemAt(At::StrW, gpr(n.in[2], kT3), kT2, i);
+            a.bind(end);
+            return;
+        }
         case NOp::StElemI:
             a.raw(0x8B204000u | unsigned(gpr(n.in[2], kT1)) << 16 | unsigned(kTag) << 5 | unsigned(kT1));
             elem(At::StrX, kT1, n);
@@ -1795,6 +1857,15 @@ struct GraphEmit
             return;
         }
         case NOp::LdStrLen: ld(At::LdrW, outG(v), gpr(n.in[0], kT0), kStrLength); break;
+        case NOp::BigSign: {  // -1, 0 or 1
+            const int x = gpr(n.in[0], kT0), d = outG(v);
+            ld(At::LdrB, kT2, x, std::int32_t(offsetof(ecmascript::BigIntCell, negative)));
+            ld(At::LdrW, kT3, x, kBigCount);
+            cmpWI(kT3, 0);
+            a.raw(0x1A9F07E0u | unsigned(kT3));  // cset kT3, ne
+            a.raw(0x4B000400u | unsigned(kT2) << 16 | unsigned(kT3) << 5 | unsigned(d));  // sub d, kT3, kT2, lsl #1
+            break;
+        }
         case NOp::LdChar: loadChar(v); break;
         case NOp::CharStr: {
             const int c = gpr(n.in[0], kT0);

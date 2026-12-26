@@ -32,6 +32,7 @@
 #include "script/typecheck.hpp"
 #endif
 #include "sys/file.hpp"
+#include "sys/vm.hpp"
 #if SCRIPT_ENGINE_TYPED
 #include "script/internal/typed/bytecode.hpp"
 #include "script/internal/typed/metadata.hpp"
@@ -1261,8 +1262,26 @@ int runTool(int argc, char** argv)
     }
 }
 
+/// The heap of `malloc` grows by huge pages, and keeps them: a program that starts takes some megabytes page by page, and
+/// each of these faults costs as much as a thousand instructions.
+void roomyHeap()
+{
+#if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__)
+    constexpr std::size_t kRoom = std::size_t(32) << 20, kHuge = std::size_t(2) << 20;
+    mallopt(M_TOP_PAD, int(kRoom));
+    mallopt(M_TRIM_THRESHOLD, int(kRoom) * 8);
+    mallopt(M_MMAP_THRESHOLD, int(kRoom));  // (large blocks come from there too, not each from a mapping of its own)
+    // What is left of the first huge page's place is passed over: a block nobody uses, never written to.
+    const std::uintptr_t at = reinterpret_cast<std::uintptr_t>(std::malloc(64)), from = (at + kHuge - 1) & ~(kHuge - 1);
+    static void* volatile passed = nullptr;  // (volatile: a compiler leaves out a block that nobody sees)
+    passed = std::malloc(from - at);
+    sys::vmAdviseHuge(reinterpret_cast<void*>(from), kRoom - kHuge);
+#endif
+}
+
 int main(int argc, char** argv)
 {
+    roomyHeap();
     const int code = runTool(argc, argv);
     if (gAgents.started) {
         // An agent's thread may still run, or wait for good: the process ends without it.

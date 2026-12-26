@@ -1479,7 +1479,7 @@ void* enterCopiedLoop(VM* vm, Frame* fr, CodeBlock* code, std::uint32_t header, 
 /// and each time is worth more of them.
 std::int32_t lookAgain(const VM& vm, const CodeBlock& code) noexcept
 {
-    return std::min(std::max(1, vm.tier2Threshold / 8), std::max(25, 8000 / std::int32_t(code.code.size() + 1)));
+    return std::min(std::max(1, vm.tier2Threshold / 8), std::max(3, 8000 / std::int32_t(code.code.size() + 1)));
 }
 
 /// The baseline code's counter ran out at the function's entry (`header` is ~0u) or a loop's back edge: compile the
@@ -1556,7 +1556,7 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
             return nullptr;
         }
 #endif
-        const bool active = code->tier2 && !code->tier2->retired && !wanted && (copied || code->tier1->entry == code->tier2->entry);
+        const bool active = code->tier2 && !code->tier2->retired && !wanted && !code->tier1->graphJob && (copied || code->tier1->entry == code->tier2->entry);
         code->constructed = code->constructed || fr->construct;
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
         if (!active && std::getenv("T2MAX") && tier2Compiles >= std::atoi(std::getenv("T2MAX"))) {
@@ -3105,6 +3105,27 @@ private:
                    ? reinterpret_cast<Box*>(code_->consts[in[-1].kIndex()].asCell())
                    : nullptr;
     }
+    /// The nearest instruction before `i` that writes register `reg`, `~0u` if none does. (What a call may be is asked in
+    /// several ways, each of which starts here: the last answers are kept.)
+    std::uint32_t writerBefore(std::uint32_t i, unsigned reg) const
+    {
+        Writer& w = writers_[(i ^ reg) % std::size(writers_)];
+        if (w.before != i || w.reg != reg) {
+            w = {i, reg, ~0u};
+            for (std::uint32_t j = i; j-- > 0;) {
+                if (code_->code[j].opcode() == Op::Cache)
+                    continue;
+                const opt::Effects e = opt::effectsOf(*code_, j);
+                if (std::find(e.wr.begin(), e.wr.end(), std::uint16_t(reg)) != e.wr.end()) {
+                    w.at = j;
+                    break;
+                }
+            }
+        }
+        return w.at;
+    }
+    struct Writer { std::uint32_t before = ~0u, reg = 0, at = ~0u; };
+    mutable Writer writers_[8];
     /// What register `reg` likely holds as instruction `i` begins: the global the nearest instruction before it that writes
     /// the register read, as it is now. Calls and joins between are passed over: only for code that checks the guess.
     JSValue guessBefore(std::uint32_t i, unsigned reg) const
@@ -3123,15 +3144,7 @@ private:
     mutable JSValue guess_;
     JSValue guessedBefore(std::uint32_t i, unsigned reg) const
     {
-        for (std::uint32_t j = i; j-- > 0;) {
-            if (code_->code[j].opcode() == Op::Cache)
-                continue;
-            const opt::Effects e = opt::effectsOf(*code_, j);
-            bool writes = false;
-            for (std::uint16_t w : e.wr)
-                writes = writes || w == reg;
-            if (!writes)
-                continue;
+        if (const std::uint32_t j = writerBefore(i, reg); j != ~0u) {
             const Ins& in = code_->code[j];
             if (in.opcode() == Op::GetGlobal && in.a == reg &&
                 !(j < skipDef_.size() && skipDef_[j] && !newWinDefs_.count(j))) {  // a `new`'s, read by the `new`

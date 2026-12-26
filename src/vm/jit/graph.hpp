@@ -61,6 +61,7 @@ class Arena
 {
 public:
     Arena() = default;
+    ~Arena();
     Arena(const Arena&) = delete;
     Arena& operator=(const Arena&) = delete;
     template <class T>
@@ -122,16 +123,14 @@ private:
             return unsigned(bytes ? (bytes - 1) / 16 : 0);
         return bytes <= 2048 ? kSmall : kSmall + 64 - unsigned(__builtin_clzll(bytes - 1)) - kLeastLog;
     }
-    void more(std::size_t bytes)
-    {
-        const std::size_t size = std::max(bytes, kPiece);
-        pieces_.emplace_back(new char[size]);
-        at_ = pieces_.back().get();
-        end_ = at_ + size;
-    }
+    void more(std::size_t bytes);
     Free* free_[kSmall + 40] = {};
-    static constexpr std::size_t kPiece = 60 * 1024;
-    std::vector<std::unique_ptr<char[]>> pieces_;
+    static constexpr std::size_t kPiece = std::size_t(64) << 10;
+    struct Piece { Piece* next; };
+    struct Pool;
+    static Pool& pool();
+    Piece* taken_ = nullptr;                      ///< pieces of the pool
+    std::vector<std::unique_ptr<char[]>> large_;  ///< buffers no piece has room for (with a sanitizer, all)
     char* at_ = nullptr;
     char* end_ = nullptr;
 };
@@ -486,10 +485,12 @@ enum : std::uint16_t {
     X(LdLenAny, I32, nf::Load | nf::Guard)                        \
     X(LdElemAny, Tag, nf::Load | nf::Guard | nf::CCall)           \
     X(IsFn, I32, nf::Load)                                        \
+    X(LdFnId, I32, nf::Load)                                      \
     X(IsShape, I32, nf::Load)                                     \
     X(IsCls, I32, nf::Load)                                       \
     X(IsTest, I32, nf::Load)                                      \
     X(LdStrLen, I32, nf::Pure)                                    \
+    X(BigSign, I32, nf::Pure)                                     \
     X(LdChar, I32, nf::Pure | nf::Guard)                          \
     X(CharStr, Tag, nf::Pure | nf::Guard)                         \
     X(Join, Tag, nf::Pure | nf::Guard | nf::Cold)                 \
@@ -508,6 +509,7 @@ enum : std::uint16_t {
     X(StAdd, None, nf::Effect)                                    \
     X(StBox, None, nf::Effect | nf::Cold)                         \
     X(StTyped, None, nf::Effect)                                  \
+    X(StTypedAny, None, nf::Effect | nf::Guard)                   \
     X(StView, None, nf::Effect)                                   \
     X(StElemI, None, nf::Effect)                                  \
     X(StElemF, None, nf::Effect)                                  \

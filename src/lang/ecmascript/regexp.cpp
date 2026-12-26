@@ -230,8 +230,10 @@ struct BadPattern
 class PatternParser
 {
 public:
-    PatternParser(std::u16string_view source, unsigned flags, std::vector<NamedGroup>& names)
-        : s_(source), flags_(flags), names_(names), unicode_(flags & (kUnicode | kUnicodeSets)), sets_(flags & kUnicodeSets)
+    /// `onlyChecks`: the tree is not used, and its sets are left without the other case.
+    PatternParser(std::u16string_view source, unsigned flags, std::vector<NamedGroup>& names, bool onlyChecks = false)
+        : s_(source), flags_(flags), names_(names), unicode_(flags & (kUnicode | kUnicodeSets)), sets_(flags & kUnicodeSets),
+          onlyChecks_(onlyChecks && !sets_)
     {
     }
 
@@ -962,7 +964,7 @@ private:
 
     void finishSet(Node& n)
     {
-        if (flags_ & kIgnoreCase)
+        if ((flags_ & kIgnoreCase) && !onlyChecks_)
             closeOverCase(n.set, foldMode());
         normalize(n.set);
     }
@@ -1002,7 +1004,7 @@ private:
                 addMember(set, a, aSet);
             }
         }
-        if (flags_ & kIgnoreCase)
+        if ((flags_ & kIgnoreCase) && !onlyChecks_)
             closeOverCase(set, foldMode());
         normalize(set);
         Node* n = node(Kind::Set);
@@ -1282,6 +1284,7 @@ private:
     std::vector<NamedGroup>& names_;
     bool unicode_;
     bool sets_;
+    bool onlyChecks_;
     bool hasNames_ = false;
     std::vector<std::u32string> escapeStrings_;  ///< of the property of strings that classEscape() read last
     int depth_ = 0;
@@ -2600,7 +2603,7 @@ bool literalError(std::u16string_view pattern, std::u16string_view flags, std::s
     // (Whatever is wrong with a pattern, its parser finds.)
     try {
         Program scratch;
-        PatternParser(pattern, bits, scratch.names).parse();
+        PatternParser(pattern, bits, scratch.names, true).parse();
     } catch (const BadPattern& failure) {
         error = failure.message;
         return true;

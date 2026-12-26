@@ -6979,8 +6979,8 @@ int jitBinaryImm(VM& vm, std::uint32_t index)
 }
 
 /// `o[k]` from compiled code where the megamorphic table missed: a plain object of many names (a dictionary) and an atom
-/// or a symbol for a key, read from the dictionary itself without the interpreter's way in. 0 when it is not that case or
-/// the object has no data property of the name (the general read then runs).
+/// or a symbol for a key, read from the dictionary itself without the interpreter's way in, or from the plain objects it
+/// inherits from. 0 when it is not that case or the property is no data property (the general read then runs).
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitDictRead(VM* vm, std::uint64_t objectBits, std::uint64_t keyBits) noexcept
 {
     const JSValue base = JSValue::raw(objectBits), k = JSValue::raw(keyBits);
@@ -6991,10 +6991,18 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitDictRead(VM* vm, std::uint64_
         return 0;
     // (A dictionary has its rare part, so it is never a young cell: its slots are where `slotAt` says.)
     const Dictionary& d = *o->rare()->dict;
-    const std::int32_t i = d.find(k.asCell());
-    if (i < 0 || (d.entries[std::uint32_t(i)].attrs & attr::kAccessor))
+    if (const std::int32_t i = d.find(k.asCell()); i >= 0)
+        return (d.entries[std::uint32_t(i)].attrs & attr::kAccessor) ? 0 : o->slotAt(std::uint32_t(i))->bits;
+    if (isSymbol(k) && static_cast<ecmascript::SymbolCell*>(k.asCell())->isPrivate)
         return 0;
-    return o->slotAt(std::uint32_t(i))->bits;
+    while ((o = o->proto(*vm))) {
+        std::uint8_t attrs = 0;
+        if (o->cls() != ObjClass::Plain || answersForKeys(o))
+            return 0;
+        if (const JSValue* slot = o->findOwn(*vm, k.asCell(), &attrs))
+            return (attrs & attr::kAccessor) ? 0 : slot->bits;
+    }
+    return JSValue::undefined().bits;
 }
 
 /// A key that is the text of an index, of something that has elements (`for (i in a) a[i]`): the index as an int32, which

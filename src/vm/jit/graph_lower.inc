@@ -36,11 +36,8 @@ static std::uint64_t graphReadNamed(VM* vm, std::uint64_t cell, std::uint64_t na
     const JSValue k = JSValue::raw(name);
     if (!(isString(k) ? asString(k)->interned : isSymbol(k) && !static_cast<ecmascript::SymbolCell*>(k.asCell())->isPrivate))
         return 0;
-    if (JSObject* const o = isObject(JSValue::raw(cell)) ? asObject(JSValue::raw(cell)) : nullptr; o && o->cls() == ObjClass::Plain && o->isDictionary(*vm)) {
-        std::uint8_t attrs = 0;
-        if (const JSValue* slot = o->findOwn(*vm, k.asCell(), &attrs); slot && !(attrs & attr::kAccessor))
-            return slot->bits;
-    }
+    if (const std::uint64_t found = scriptVmJitDictRead(vm, cell, name))
+        return found;
     return graphReadAny(vm, cell, k.asCell());
 }
 
@@ -911,6 +908,20 @@ struct GraphLower
         def(konst(f));
         return true;
     }
+    /// What `o` reads by the megamorphic table: under `name`, or (0) under the key `k`.
+    Id readTable(Id o, Id k, Id tok, std::uint64_t name)
+    {
+        using namespace graph;
+        const Id v = make(NOp::LdPoly, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), o, k, tok);
+        const std::vector<Baseline::ReadEntry> none;
+        const auto same = std::find(polys.begin(), polys.end(), none);
+        at(v).aux = std::uint32_t(same - polys.begin());
+        if (same == polys.end())
+            polys.push_back(none);
+        at(v).flag |= kFTable;
+        at(v).imm = name;
+        return v;
+    }
     bool getProp()
     {
         using namespace graph;
@@ -1007,6 +1018,12 @@ struct GraphLower
         }
         if (watched)
             ckEpoch();
+        const std::uint16_t id = code.code[i_ + 1].opcode() == Op::Cache ? code.code[i_ + 1].a : kNoCache;
+        if (!one && id != kNoCache && (code.caches[id].flags & InlineCache::kMegaSite) && B.megaTable()) {
+            // More shapes than its cache holds: the table at once.
+            def(readTable(o, kNo, ckType(o, ty::Cell), reinterpret_cast<std::uint64_t>(code.atoms[in.c])));
+            return true;
+        }
         const Id v = make(NOp::LdPoly, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), o, ckType(o, ty::Cell));
         const auto same = std::find(polys.begin(), polys.end(), es);
         at(v).aux = std::uint32_t(same - polys.begin());
@@ -1318,11 +1335,10 @@ struct GraphLower
         if (ep == elemprof::kNamed) {
             if (noted(i_, note::Miss) || !(think(in.c) & (ty::Str | ty::Sym)))
                 return false;
-            ckObj(o);
+            const Id tok = ckObj(o);
             const Id k = asTag(reg(in.c));
             ckType(k, ty::Cell);
-            const Id v = callC(ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), reinterpret_cast<std::uint64_t>(&graphReadNamed), {CCallee::kVm, 0, 1}, o, k);
-            def(v);
+            def(readTable(o, k, tok, 0));
             return true;
         }
         const std::uint16_t numbers = elemprof::kFloat64 | elemprof::kInt32 | elemprof::kUint8 | elemprof::kOtherTyped;

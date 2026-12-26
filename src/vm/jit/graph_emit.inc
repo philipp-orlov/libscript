@@ -196,6 +196,163 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
 
 struct GraphJob;
 
+/// The megamorphic tables for the graph tier's code (`VM::megaRead`, `VM::megaStores`; the VM is in x21): called with the
+/// object in x14 and the key in x15, whose cells they may be asked about whatever they are. Both registers stay.
+struct GraphStubs
+{
+    void* read = nullptr;   ///< x17: what `x14[x15]` reads, or 0 when the table does not say. Uses x16.
+    void* store = nullptr;  ///< `x14[x15] = x16`. x17: 1 when it is done, else 0 and nothing is. Uses x1.
+};
+
+const GraphStubs& graphStubs()
+{
+    static const GraphStubs result = [] {
+        static_assert(offsetof(VM, megaRead) < 32760 && offsetof(VM, megaStores) < 32760, "one load finds a table");
+        GraphStubs st;
+        A64 a;
+        using At = A64::At;
+        constexpr int kObj = 14, kKey = 15, kVal = 16, kOut = 17, kVm = 21, kStack = 28;
+        constexpr int EQ = 0, NE = 1, HS = 2;
+        const auto rrr = [&a](std::uint32_t op, int d, int n, int m) { a.raw(op | unsigned(m) << 16 | unsigned(n) << 5 | unsigned(d)); };
+        const auto cmpW = [&](int n, int m) { rrr(0x6B000000u, 31, n, m); };
+        const auto enter = [&a] {
+            a.raw(0xD10043FFu);  // sub sp, sp, #16
+            a.raw(0xA93F378Cu);  // stp x12, x13, [x28, #-16]
+        };
+        const auto leave = [&a] {
+            a.raw(0xA97F378Cu);  // ldp x12, x13, [x28, #-16]
+            a.raw(0x910043FFu);  // add sp, sp, #16
+            a.ret();
+        };
+        // The entry for the shape in `shape`, in x12; `t` is free too.
+        const auto entry = [&](int shape, int t, std::int32_t table, int log2, Label& miss) {
+            a.rawImm(12, 0x9E3779B1u);
+            rrr(0x1B007C00u, 12, shape, 12);  // mul w12, shape, w12
+            a.rawImm(t, 0x85EBCA6Bu);
+            a.raw(0xD344FC00u | unsigned(kKey) << 5 | 13);  // lsr x13, x15, #4
+            rrr(0x1B007C00u, 13, 13, t);
+            rrr(0x4A000000u, 12, 12, 13);  // eor
+            a.raw(0x53007C00u | unsigned(32 - VM::kMegaBits) << 16 | 12u << 5 | 12);  // lsr w12, w12, #n
+            a.rawMem(At::LdrX, t, kVm, table);
+            a.rawZero(false, true, t, miss);
+            a.raw(0x8B000000u | 12u << 16 | unsigned(log2) << 10 | unsigned(t) << 5 | 12);  // add x12, t, x12, lsl #log2
+        };
+        {
+            Label miss, own, held, slots, out, absent;
+            enter();
+            a.rawMem(At::LdrW, kVal, kObj, 0);
+            entry(kVal, kOut, std::int32_t(offsetof(VM, megaRead)), 6, miss);
+            a.rawMem(At::LdrW, 13, 12, kMegaShape);
+            cmpW(13, kVal);
+            a.rawCond(NE, miss);
+            a.rawMem(At::LdrX, 13, 12, kMegaKey);
+            rrr(0xEB000000u, 31, 13, kKey);
+            a.rawCond(NE, miss);
+            a.rawMem(At::LdrW, 13, 12, kMegaIndex);
+            a.rawMem(At::LdrX, kOut, 12, kMegaHolder);
+            a.rawZero(false, true, kOut, own);
+            a.rawMem(At::LdrX, kVal, 12, kMegaValid);
+            a.rawMem(At::LdrW, kVal, kVal, kValidityValid);
+            a.rawZero(false, false, kVal, miss);
+            a.rawMem(At::LdrX, kVal, 12, kMegaNoKey);
+            a.rawZero(false, true, kVal, held);
+            a.rawMem(At::LdrW, kVal, kVal, kValidityValid);
+            a.rawZero(false, false, kVal, miss);
+            a.bind(held);
+            a.raw(0x3100041Fu | 13u << 5);  // cmn w13, #1
+            a.rawCond(EQ, absent);
+            a.rawBranch(slots);
+            a.bind(own);
+            rrr(0xAA0003E0u, kOut, 0, kObj);  // mov
+            a.bind(slots);
+            a.rawMem(At::LdrB, kVal, kOut, kHdrAux);
+            rrr(0x6B000000u, kVal, 13, kVal);  // subs
+            a.rawCond(HS, out);
+            a.rawAdd(kOut, kOut, kObjInline);
+            a.rawMemAt(At::LdrX, kOut, kOut, 13);
+            leave();
+            a.bind(out);
+            a.rawMem(At::LdrX, kOut, kOut, kObjSlots);
+            a.rawMemAt(At::LdrX, kOut, kOut, kVal);
+            leave();
+            a.bind(absent);
+            a.rawImm(kOut, kUndefined);
+            leave();
+            a.bind(miss);
+            a.rawImm(kOut, 0);
+            leave();
+        }
+        a.align(16);
+        const std::int32_t storeAt = a.here();
+        {
+            Label miss, write, chain, out, done;
+            enter();
+            a.rawMem(At::LdrW, 1, kObj, 0);
+            entry(1, kOut, std::int32_t(offsetof(VM, megaStores)), 5, miss);
+            a.rawMem(At::LdrW, 13, 12, std::int32_t(offsetof(MegaStore, shape)));
+            cmpW(13, 1);
+            a.rawCond(NE, miss);
+            a.rawMem(At::LdrX, 13, 12, std::int32_t(offsetof(MegaStore, key)));
+            rrr(0xEB000000u, 31, 13, kKey);
+            a.rawCond(NE, miss);
+            // (A store to a prototype may be watched, and one that may not grow gains nothing.)
+            a.rawMem(At::LdrB, 1, kObj, kHdrFlags);
+            a.rawImm(13, cellflags::kIsProto | cellflags::kNotExtensible);
+            rrr(0x6A000000u, 31, 1, 13);
+            a.rawMem(At::LdrW, 13, 12, std::int32_t(offsetof(MegaStore, index)));
+            a.rawMem(At::LdrW, kOut, 12, std::int32_t(offsetof(MegaStore, next)));
+            a.rawCond(NE, miss);
+            a.rawZero(false, false, kOut, write);
+            a.rawMem(At::LdrX, 1, 12, std::int32_t(offsetof(MegaStore, validity)));
+            a.rawZero(false, true, 1, chain);
+            a.rawMem(At::LdrW, 1, 1, kValidityValid);
+            a.rawZero(false, false, 1, miss);
+            a.bind(chain);
+            a.rawMem(At::LdrB, 1, kObj, kHdrAux);
+            rrr(0x6B000000u, 1, 13, 1);
+            a.rawAdd(12, kObj, kObjInline);
+            a.rawCond(HS, out);
+            a.rawMemAt(At::StrX, kVal, 12, 13);
+            a.bind(done);
+            a.rawMem(At::StrW, kOut, kObj, 0);
+            a.rawImm(kOut, 1);
+            leave();
+            a.bind(out);
+            a.rawMem(At::LdrX, 12, kObj, kObjSlots);
+            a.rawZero(false, true, 12, miss);
+            a.rawMem(At::LdrW, 13, 12, -8);  // (`SlotsHeader::capacity`)
+            cmpW(1, 13);
+            a.rawCond(HS, miss);
+            a.rawMemAt(At::StrX, kVal, 12, 1);
+            a.rawBranch(done);
+            a.bind(write);
+            a.rawMem(At::LdrB, 1, kObj, kHdrAux);
+            rrr(0x6B000000u, 1, 13, 1);
+            a.rawAdd(12, kObj, kObjInline);
+            a.rawImm(kOut, 1);
+            Label far;
+            a.rawCond(HS, far);
+            a.rawMemAt(At::StrX, kVal, 12, 13);
+            leave();
+            a.bind(far);
+            a.rawMem(At::LdrX, 12, kObj, kObjSlots);
+            a.rawMemAt(At::StrX, kVal, 12, 1);
+            leave();
+            a.bind(miss);
+            a.rawImm(kOut, 0);
+            leave();
+        }
+        const CodeSpan span = allocateCode(a.buf.size());
+        if (!span)
+            return st;
+        commitCode(span, a.buf.data(), a.buf.size());
+        st.read = span.rx;
+        st.store = span.rx + storeAt;
+        return st;
+    }();
+    return result;
+}
+
 struct GraphEmit
 {
     using Id = graph::Id;
@@ -1488,13 +1645,18 @@ struct GraphEmit
                 place_ = place;
                 const int from = value(in1, kT2);  // (before anything moves)
                 place_ = was;
+                Label slow;
+                movX(kT2, from);
                 movX(kT0, o);
-                movX(kT1, from);
+                a.rawImm(kT1, key);
+                tableCall(graphStubs().store, slow);
+                a.rawBranch(end);
+                a.bind(slow);
                 const std::int32_t room = save(r);
                 movX(0, kVm);
                 movX(1, kT0);
-                a.rawImm(2, key);
-                movX(3, kT1);
+                movX(2, kT1);
+                movX(3, kT2);
                 cCall(reinterpret_cast<std::uint64_t>(&graphPutAny));
                 cAnswer(r, room);
                 a.rawZero(false, false, kT3, leave);
@@ -2107,6 +2269,20 @@ struct GraphEmit
         const bool table = n.flag & kFTable;
         Label& bad = table ? labels.emplace_back() : out(v);
         Label& end = labels.emplace_back();
+        if (table && es.empty()) {
+            // The table alone, by a name (`imm`) or a key that is one of the program's names or symbols, or is in no table.
+            Label& slow = labels.emplace_back();
+            if (n.imm)
+                a.rawImm(kT1, n.imm);
+            else
+                movX(kT1, gpr(n.in[1], kT1));
+            movX(kT0, o);
+            tableCall(graphStubs().read, slow);
+            movX(d, kT3);
+            a.bind(end);
+            askTable(v, d, slow, end);
+            return;
+        }
         ld(At::LdrW, kT1, o, 0);
         for (std::size_t k = 0; k < es.size(); ++k) {
             const Baseline::ReadEntry& e = es[k];
@@ -2150,22 +2326,46 @@ struct GraphEmit
             a.rawImm(d, kUndefined);
         if (!table)
             return;
-        const std::vector<int> r = kept(keptFor(v));
-        Label& leave = out(v);
-        const std::uint64_t key = n.imm;
-        later.push_back([this, o, d, r, key, &bad, &end, &leave] {
+        later.push_back([this, v, o, d, key = n.imm, &bad, &end, &slow = labels.emplace_back()] {
             a.bind(bad);
             movX(kT0, o);
+            a.rawImm(kT1, key);
+            tableCall(graphStubs().read, slow);
+            movX(d, kT3);
+            a.rawBranch(end);
+        });
+        askTable(v, d, labels.back(), end);
+    }
+    /// A read the table did not answer (the object in x14, the key in x15): the runtime's, which puts it there.
+    void askTable(Id v, int d, Label& slow, Label& end)
+    {
+        const std::vector<int> r = kept(keptFor(v));
+        Label& leave = out(v);
+        later.push_back([this, d, r, named = nd(v).imm == 0, &slow, &end, &leave] {
+            a.bind(slow);
             const std::int32_t room = save(r);
             movX(0, kVm);
             movX(1, kT0);
-            a.rawImm(2, key);
-            cCall(reinterpret_cast<std::uint64_t>(&graphReadAny));
+            movX(2, kT1);
+            cCall(reinterpret_cast<std::uint64_t>(named ? &graphReadNamed : reinterpret_cast<decltype(&graphReadNamed)>(&graphReadAny)));
             cAnswer(r, room);
             a.rawZero(false, true, kT3, leave);
             movX(d, kT3);
             a.rawBranch(end);
         });
+    }
+    /// A routine of `graphStubs`, which answers in x17: `no` when that is 0.
+    void tableCall(void* stub, Label& no)
+    {
+        if (!stub) {
+            a.rawBranch(no);
+            return;
+        }
+        a.rawImm(kT3, reinterpret_cast<std::uint64_t>(stub));
+        a.raw(0xAA1E03FBu);  // mov x27, x30
+        a.raw(0xD63F0000u | unsigned(kT3) << 5);  // blr
+        a.raw(0xAA1B03FEu);  // mov x30, x27
+        a.rawZero(false, true, kT3, no);
     }
     /// `cell.key = v` where that is a plain store: 0 with nothing done when it is not.
     static std::uint64_t graphPutAny(VM* vm, std::uint64_t cell, Key key, std::uint64_t v) noexcept

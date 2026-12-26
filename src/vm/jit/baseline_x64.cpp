@@ -3571,30 +3571,15 @@ private:
     /// heap's current blocks have room and no collection is due; else the runtime's way for the whole instruction.
     void promiseNew(std::uint32_t i, const Ins& in)
     {
-        const std::size_t promiseBytes = JSObject::bytesFor(JSObject::kPromiseSlots) + JSObject::kPromiseStateBytes;
-        if (promiseBytes > TraceHeap::kMaxSmall) {
-            helperOp(i, &helperThunk<jitPromiseNew>);
-            return;
-        }
         Label& bad = slow(i, &helperThunk<jitPromiseNew>);
-        std::uint64_t words[bi::kPromiseStateWords];
         CellHeader h{};
-        h.shape = bi::promiseCellImage(vm_, words);
+        h.shape = bi::promiseCellShape(vm_);
         h.cls = std::uint8_t(ObjClass::Promise);
-        h.aux = JSObject::kPromiseSlots;
         h.kind = std::uint8_t(0x80 | std::uint8_t(Kind::Object));
-        allocCellHere(promiseBytes, h, bad, false);
+        allocCellHere(sizeof(JSPromise), h, bad, false);
         a_.mov(mem(RAX, kObjSlots), 0);
-        const std::int32_t state = std::int32_t(JSObject::bytesFor(JSObject::kPromiseSlots));
-        for (unsigned k = 0; k < bi::kPromiseStateWords; ++k) {
-            const std::int64_t w = std::int64_t(words[k]);
-            if (w >= INT32_MIN && w <= INT32_MAX) {
-                a_.mov(mem(RAX, state + std::int32_t(8 * k)), std::int32_t(w));
-            } else {
-                a_.movImm(RCX, words[k]);
-                a_.mov(mem(RAX, state + std::int32_t(8 * k)), RCX);
-            }
-        }
+        for (const std::size_t at : {offsetof(JSPromise, first), offsetof(JSPromise, onFulfilled), offsetof(JSPromise, onRejected)})
+            a_.mov(mem(RAX, std::int32_t(at)), std::int32_t(kUndefined));
         write(in.a, RAX);
         for (int which = 0; which < 2; ++which) {
             if (!(in.b & (1u << which))) {
@@ -6579,8 +6564,6 @@ void Baseline::emit(std::uint32_t i)
             return;
         }
         Label& bad = slow(i, &helperThunk<jitPromiseSettle>);
-        const bi::PromiseLayout l = bi::promiseLayout();
-        const std::int32_t base = std::int32_t(JSObject::bytesFor(JSObject::kPromiseSlots));
         Label plain, done;
         a_.mov(RAX, R(in.a));
         a_.mov(RCX, R(in.b));
@@ -6589,15 +6572,16 @@ void Baseline::emit(std::uint32_t i)
         a_.cmpI8(mem(RCX, kHdrKind), kObjectKind);
         a_.jcc(CE, bad);
         a_.bind(plain);
-        a_.cmpI32(mem(RAX, base + l.pairsUsed), 0);
-        a_.jcc(CNE, done);
-        a_.cmpI8(mem(RAX, base + l.firstSet), 0);
+        static_assert(offsetof(CellHeader, own16) == offsetof(CellHeader, gc) + 2 && offsetof(CellHeader, own8) == offsetof(CellHeader, gc) + 1, "one word");
+        const std::int32_t word = std::int32_t(offsetof(CellHeader, gc));
+        a_.mov32(RDX, mem(RAX, word));
+        a_.aluI32(7, RDX, 0x10000);
+        a_.jcc(CAE, done);
+        a_.testI8(mem(RAX, std::int32_t(offsetof(CellHeader, own8))), JSPromise::kReaction);
         a_.jcc(CNE, bad);
-        a_.movImm(RDX, 1);
-        a_.mov32(mem(RAX, base + l.pairsUsed), RDX);
-        retain(RCX);
-        a_.mov(mem(RAX, base + l.result), RCX);
-        a_.mov8(mem(RAX, base + l.state), RDX);  // fulfilled
+        a_.aluI32(1, RDX, 0x10000 | std::int32_t(JSPromise::Fulfilled) << 8);
+        a_.mov(mem(RAX, std::int32_t(offsetof(JSPromise, first))), RCX);
+        a_.mov32(mem(RAX, word), RDX);
         a_.bind(done);
         return;
     }
@@ -11449,7 +11433,7 @@ void Baseline::awaitedValue(Reg v)
     needObject(v, done);
     a_.cmpI8(mem(v, kHdrCls), std::uint8_t(ObjClass::Promise));
     a_.jcc(CNE, done);
-    a_.mov(v, mem(v, promiseResultOffset()));
+    a_.mov(v, mem(v, std::int32_t(offsetof(JSPromise, first))));
     a_.bind(done);
 }
 

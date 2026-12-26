@@ -499,7 +499,6 @@ int jitStartStopped(VM& vm, std::uint32_t index);
 /// The test of `JNotAwaited` on what is awaited, where no job is between (`awaitedTest`).
 int jitAwaited(VM* vm, JSValue v) noexcept;
 /// Where in the cell of a promise its outcome is.
-std::int32_t promiseResultOffset() noexcept;
 /// A spread call's arguments, from the array in its window's first register, over the window from there (`CallSpread`):
 /// their count, or -1 with nothing done when the window would not fit or the callee is not a function.
 /// A call is over and the caller's registers end at `end`: what a spread call's arguments left past them is let go of

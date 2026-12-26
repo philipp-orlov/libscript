@@ -112,7 +112,7 @@ the whole function (no `var`, no function declaration, no direct `eval`, no `"us
 
 `Promise.withResolvers()` is compiled the same way (`withResolversInPlace`): `JNotBuiltin` tests the method, and the
 object is made as the literal `{promise, resolve, reject}` is. The baseline code makes the promise and its functions
-in line (`promiseNew`: the heap's current block, the state's words written as constants) and fulfills a promise that
+in line (`promiseNew`, from the heap's current block) and fulfills a promise that
 nothing waits on with a value that is not an object in line. On arm64 (Cortex-X925): `new Promise` 60 to
 17 ns, with `r(i)` in the body 89 to 15 ns, `withResolvers` 58 to 31 ns (JSC 13, 13, 11 ns). A stack trace of an error
 thrown in such a body has no frame for the executor and the constructor. A loop's fresh binding of a captured variable
@@ -370,6 +370,10 @@ with one frame, and a step that awaits a plain value puts its own next job in th
 result goes into the promise. Both loops prefetch the cells of a job a few turns away: when many functions wait at once,
 those cells have left the caches. In optimized code `p.then(f, r)`, `p.catch(r)` and `Promise.resolve(v)` are one
 C call (`ssaPromiseCall`), which answers only while nothing the program changed could be seen (`promisePristine`).
+
+A promise is a cell of 48 bytes (`JSPromise`): its state is in the header, and its result, once it is settled, is where its
+first reaction was. More reactions are on the side (`PromiseMore`). Once a host sets an async context, a reaction keeps it in
+a pair with the promise that `then` made.
 
 **Starts of generators and async functions.** The call of a generator or an async function that is hot runs an ordinary
 function that `startBlock` (gen_step.cpp) makes, and its function objects have that block (`GenPlan::start`; `kindFlags` tells

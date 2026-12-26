@@ -127,7 +127,7 @@ std::size_t cellBytesOf(const detail::GCObject* cell) noexcept
                 case ObjClass::SparseArray: return TraceHeap::slotBytesAt(cell);
                 case ObjClass::TypedArray: return sizeof(JSTypedArray);
                 case ObjClass::Function: return JSFunction::bytesFor(static_cast<const JSFunction*>(o)->nUpvals);
-                case ObjClass::Promise: return JSObject::bytesFor(o->h.aux) + JSObject::kPromiseStateBytes;
+                case ObjClass::Promise: return sizeof(JSPromise);
                 case ObjClass::RegExpCell: return JSObject::bytesFor(o->h.aux) + JSObject::kRegExpStateBytes;
                 case ObjClass::Generator: case ObjClass::AsyncGenerator: case ObjClass::Iterator: case ObjClass::Map: case ObjClass::Set:
                 case ObjClass::Date: {

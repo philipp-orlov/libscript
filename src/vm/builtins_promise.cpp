@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Promise, the job queue the host drains with `Context::runJobs`, and async functions (generators that a promise drives).
+#include "script/internal/stack_guard.hpp"
 #include "builtins_util.hpp"
 #include "script/internal/vm/jit.hpp"
 
@@ -1805,6 +1806,28 @@ void promiseSettleFirst(VM& vm, JSValue promise, JSValue value, bool reject)
         resolvePromise(vm, promise, value);
 }
 
+JSValue promiseCallQuick(VM& vm, FastNative f, JSValue self, JSValue a, JSValue b)
+{
+    if (f == promiseResolveStatic) {
+        if (self.bits != vm.promiseCtor.bits)
+            return JSValue::hole();
+        if (fulfillsAsItIs(vm, a)) {
+            const JSValue made = newPromiseObject(vm);
+            retain(a);
+            dataOf(made)->result = a;
+            dataOf(made)->state = PromiseData::Fulfilled;
+            return made;
+        }
+        if (!promisePristine(vm, a))
+            return JSValue::hole();
+        retain(a);
+        return a;
+    }
+    if (!promisePristine(vm, self))
+        return JSValue::hole();
+    return f == promiseCatch ? promiseThenInPlace(vm, self, JSValue::undefined(), a) : promiseThenInPlace(vm, self, a, b);
+}
+
 JSValue promiseThenInPlace(VM& vm, JSValue promise, JSValue onFulfilled, JSValue onRejected)
 {
     JSValue derived = newPromiseObject(vm);
@@ -1921,6 +1944,94 @@ std::int32_t promiseResultOffset() noexcept
     return offset;
 }
 
+namespace bi {
+namespace {
+
+/// `settle` of a promise that is fulfilled with `value`, whose count goes along.
+void fulfillOwned(VM& vm, JSValue promise, JSValue value)
+{
+    PromiseData* d = dataOf(promise);
+    if (d->state != PromiseData::Pending || d->more || vm.asyncContextUsed) [[unlikely]] {
+        settle(vm, promise, PromiseData::Fulfilled, value);
+        release(value);
+        return;
+    }
+    d->result = value;
+    d->state = PromiseData::Fulfilled;
+    if (!d->first.set)
+        return;
+    retain(value);
+    d->first.set = false;
+    vm.enqueueOwned(JSValue::undefined(), d->first.job, d->first.onFulfilled.take(), d->first.derived.take(), value);
+    if (!d->first.onRejected.get().isUndefined())
+        release(d->first.onRejected.take());
+}
+
+}  // namespace
+}  // namespace bi
+
+std::size_t VM::runThens()
+{
+    std::size_t ran = 0;
+    if (frameTop != frameBase || !deferred || nativeStackLow())
+        return 0;
+    JSValue* const R = stackTop;
+    while (!jobs.empty() && !asyncContextUsed && realms_.empty()) {
+        const MicroJob job = jobs.front();
+        if (job.kind == 2) {
+            // A promise follows another: a reaction with no handlers, which takes the count of the one that follows.
+            if (job.c.bits != promiseThen.bits || !bi::promisePristine(*this, job.b))
+                break;
+            jobs.pop_front();
+            bi::performThen(*this, job.b, JSValue::undefined(), JSValue::undefined(), job.a);
+            release(job.a);
+        } else if (job.kind == 0 && bi::dataOf(job.b)) {
+            JSValue result = job.c;
+            if (job.a.isUndefined()) {
+                jobs.pop_front();
+                retain(result);
+            } else {
+                // A compiled ordinary function (`callLight`, which says what goes into its frame).
+                auto* f = static_cast<JSFunction*>(asObject(job.a));
+                CodeBlock* c = f->code;
+                if ((f->flags & JSFunction::kNative) || !c || !c->tier1 || !(c->flags & (CodeBlock::kArrow | CodeBlock::kStrict | CodeBlock::kNoThis)) ||
+                    (c->flags & (CodeBlock::kClassConstructor | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs)) ||
+                    R + c->nregs + 8 > stackEnd)
+                    break;
+                jobs.pop_front();
+                fillStack(R + c->nregs + 1);
+                R[0] = JSValue::undefined();
+                if (c->nparams)
+                    R[1] = job.c;
+                for (std::uint32_t i = 2; i <= c->nparams; ++i)
+                    R[i] = JSValue::undefined();
+                *frameTop++ = Frame{c, f, nullptr, R, 0, 0, 1, false, true, 0, JSValue::undefined()};
+                result = ran ? enterTier1Again(*this, c->tier1) : enterTier1(*this, c->tier1, 0);
+                stackTop = R;
+                atHost();
+            }
+            if (result.isException()) [[unlikely]] {
+                const JSValue e = bi::takeException(*this);
+                bi::rejectPromise(*this, job.b, e);
+                release(e);
+            } else if (bi::fulfillsAsItIs(*this, result)) {
+                bi::fulfillOwned(*this, job.b, result);
+            } else {
+                bi::resolvePromise(*this, job.b, result);
+                release(result);
+            }
+            release(job.a);
+        } else {
+            break;
+        }
+        release(job.b);
+        release(job.c);
+        ++ran;
+        ++keptEpoch;
+    }
+    return ran;
+}
+
 std::size_t VM::runJobs()
 {
     std::size_t ran = 0;
@@ -1953,11 +2064,11 @@ std::size_t VM::runJobs()
         ++keptEpoch;  // the host's own job is over: what a WeakRef showed in it is the collector's again
     for (;;) {
         while (!jobs.empty()) {
-            if (jobs.front().kind == 4)
-                if (const std::size_t n = runAwaits()) {
-                    ran += n;
-                    continue;
-                }
+            const int kind = jobs.front().kind;
+            if (const std::size_t n = kind == 4 ? runAwaits() : kind <= 2 ? runThens() : 0) {
+                ran += n;
+                continue;
+            }
             MicroJob job = jobs.front();
             jobs.pop_front();
             // The job runs in the context it was queued in; then the one around `runJobs` is current again. One call
@@ -2013,6 +2124,10 @@ std::size_t VM::runJobs()
         atHost();
     return ran;
 }
+
+FastNative promiseThenNative() noexcept { return bi::promiseThen; }
+FastNative promiseCatchNative() noexcept { return bi::promiseCatch; }
+FastNative promiseResolveNative() noexcept { return bi::promiseResolveStatic; }
 
 }  // namespace vm
 }  // namespace internal

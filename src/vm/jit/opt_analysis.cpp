@@ -322,9 +322,8 @@ Effects suspendEffects(const CodeBlock& code, std::uint32_t i)
         e.wr = {in.a};
         break;
     case Op::DelegateCall: case Op::DelegateCallAsync:
-        // (The mode in `c + 1` is read, and may be written: it stays live.)
         e.rd = {in.b, std::uint16_t(in.b + 1u), in.c, std::uint16_t(in.c + 1u)};
-        e.wr = {in.a};
+        e.wr = {in.a, std::uint16_t(in.c + 1u)};
         break;
     default:
         e.ok = false;
@@ -378,6 +377,8 @@ void planSuspends(CodeBlock& code)
                 bitClear(b, in.a);
                 bitClear(b, in.a + 1u);
                 bitSet(b, in.b);
+                if (in.c == 0)
+                    bitSet(b, in.a + 1u);  // what it gives out
             } else if (op != Op::GenStart) {
                 const Effects& e = effects[i];
                 if (e.ok) {

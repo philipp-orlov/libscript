@@ -2134,6 +2134,18 @@ extern "C" SCRIPT_JIT_ABI JSObject* scriptVmSsaNewNative(VM* vm, JSFunction* f, 
     }
 }
 
+/// `self.then(a, b)`, `self.catch(a)` or `Promise.resolve(a)`, by the native of `f`, for the SSA tier (`bi::promiseCallQuick`):
+/// the promise, or 0 with nothing done.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaPromiseCall(VM* vm, JSFunction* f, std::uint64_t self, std::uint64_t a, std::uint64_t b)
+{
+    try {
+        const JSValue made = bi::promiseCallQuick(*vm, f->rare()->native, JSValue::raw(self), JSValue::raw(a), JSValue::raw(b));
+        return made.isHole() ? 0 : handOver(*vm, made.bits);
+    } catch (...) {
+        return 0;
+    }
+}
+
 /// `date.getTime()` for the SSA tier: a number, or 0 when `self` is no Date.
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaDateTime(std::uint64_t self) noexcept
 {
@@ -3048,13 +3060,13 @@ private:
         a_.mov(mem(RAX, kObjSlots), 0);
         return true;
     }
-    /// `IterInit` of a generator that iterates as generators do, one of those found so (`generatorPristine`): to `done`.
+    /// `IterInit` or `GetIteratorObj` of a generator that iterates as generators do, one of those found so (`generatorPristine`): to `done`.
     void generatorIterates(const Ins& in, Label& done)
     {
         auto at = [&](const void* field) {
             return mem(R12, std::int32_t(reinterpret_cast<const char*>(field) - reinterpret_cast<const char*>(&vm_)));
         };
-        Label other, found;
+        Label other;
         a_.mov(RAX, R(in.b));
         needObject(RAX, other);
         a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Generator));
@@ -3063,18 +3075,18 @@ private:
         a_.alu32(7, RCX, at(&vm_.globalEpoch));
         a_.jcc(CNE, other);
         a_.mov32(RCX, mem(RAX, 0));
-        for (const auto& e : vm_.pristineGenerators) {
-            Label next;
-            a_.alu32(7, RCX, at(&e.shape));
-            a_.jcc(CNE, next);
-            a_.mov(RDX, at(&e.proto));
-            a_.mov32(RDX, mem(RDX, 0));
-            a_.alu32(7, RDX, at(&e.protoShape));
-            a_.jcc(CE, found);
-            a_.bind(next);
-        }
-        a_.jmp(other);
-        a_.bind(found);
+        using Entry = std::remove_reference_t<decltype(vm_.pristineGenerators[0])>;
+        static_assert(sizeof(Entry) == 16);
+        a_.mov(RDX, RCX);
+        a_.aluI32(4, RDX, std::int32_t(std::size(vm_.pristineGenerators) - 1));
+        a_.shiftI(4, RDX, 4);
+        a_.lea(RDX, mem(R12, RDX, 1, at(&vm_.pristineGenerators).disp));
+        a_.alu32(7, RCX, mem(RDX, std::int32_t(offsetof(Entry, shape))));
+        a_.jcc(CNE, other);
+        a_.mov(RSI, mem(RDX, std::int32_t(offsetof(Entry, proto))));
+        a_.mov32(RSI, mem(RSI, 0));
+        a_.alu32(7, RSI, mem(RDX, std::int32_t(offsetof(Entry, protoShape))));
+        a_.jcc(CNE, other);
         write(in.a, RAX);
         a_.mov(RCX, at(&vm_.origGeneratorNext));
         write(in.a + 1u, RCX);
@@ -5886,6 +5898,8 @@ private:
     void ssaTableCall(std::uint32_t i, JSFunction* f);
     bool ssaTablePut(std::uint32_t i) const;
     void ssaTablePutCall(std::uint32_t i, JSFunction* f);
+    bool ssaPromiseSite(std::uint32_t i) const;
+    void ssaPromiseCall(std::uint32_t i, JSFunction* f, const ssa::Bits& liveAfter);
     void ssaHasOwnCall(std::uint32_t i, JSFunction* f);
     JSFunction* ssaArrayCallee(std::uint32_t i);
     void ssaArrayCall(std::uint32_t i, JSFunction* f, const ssa::Bits& liveAfter);
@@ -6452,10 +6466,30 @@ void Baseline::emit(std::uint32_t i)
         a_.bind(done);
         return;
     }
-    case Op::DelegateCall: helperOrStep(i, &helperThunk<jitDelegateCall>); return;
+    case Op::DelegateCall: {
+        Label other, done;
+        if (def_) {
+            a_.mov(RAX, R(in.c + 1u));
+            a_.movImm(RCX, JSValue::int32(0).bits);
+            a_.cmp(RAX, RCX);
+            a_.jcc(CNE, other);
+            genStep(i, in, other, done);
+        }
+        a_.bind(other);
+        helperOrStep(i, &helperThunk<jitDelegateCall>);
+        a_.bind(done);
+        return;
+    }
     case Op::DelegateCallAsync: helperOrStep(i, &helperThunk<jitDelegateCall>); return;
     case Op::DelegateDone: helperOrStep(i, &helperThunk<jitDelegateDone>); return;
-    case Op::GetIteratorObj: helperOrStep(i, &helperThunk<jitGetIteratorObj>); return;
+    case Op::GetIteratorObj: {
+        Label done;
+        if (def_)
+            generatorIterates(in, done);
+        helperOrStep(i, &helperThunk<jitGetIteratorObj>);
+        a_.bind(done);
+        return;
+    }
     case Op::IterInit: {
         // Of a plain array that iterates as arrays do.
         std::uint8_t attrs = 0;
@@ -10268,7 +10302,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
 
 /// `yield` of a deferred frame, a generator's whose state is in its cell and keeps as many registers as the yield does:
 /// what `suspendFrame` does, here, and the frame left with the value it yields. The same for a `yield*` that gives out a
-/// value (`GenState::unboxed`) and not an inner result object. Anything else goes on to what follows.
+/// value (`DelegateCall`) and not an inner result object. Anything else goes on to what follows.
 void Baseline::yieldInLine(std::uint32_t i, const Ins& in)
 {
     if (!def_ || optimizing() || ssa_ || !code_->gen || code_->suspendMax > 24)
@@ -10293,8 +10327,10 @@ void Baseline::yieldInLine(std::uint32_t i, const Ins& in)
     a_.jcc(CNE, other);
     const bool delegating = in.opcode() == Op::YieldDelegate;
     if (delegating && in.c == 0) {
-        a_.cmpI8(mem(RSI, L.unboxed), 0);
-        a_.jcc(CE, other);
+        a_.mov(RAX, R(in.a + 1u));
+        a_.movImm(RCX, JSValue::int32(0).bits);
+        a_.cmp(RAX, RCX);
+        a_.jcc(CNE, other);
     }
     for (std::uint32_t k = 0; k < n; ++k) {
         // A kept register takes its count when it changes (`GenState::suspend`).
@@ -10315,7 +10351,6 @@ void Baseline::yieldInLine(std::uint32_t i, const Ins& in)
     }
     a_.movImm(RCX, 0);
     a_.mov8(mem(RSI, L.raw), RCX);
-    a_.mov8(mem(RSI, L.unboxed), RCX);
     a_.mov8(mem(R12, vmOffset(&vm_.suspendedOnAwait)), RCX);
     a_.movImm(RCX, genStopWord(i + 1, in.a, delegating));
     a_.mov(mem(RSI, L.pcIndex), RCX);
@@ -10380,7 +10415,7 @@ void Baseline::noteCalled(std::uint32_t i)
         code_->callTargetAt.assign(code_->code.size(), 0);
         std::uint32_t calls = 0;
         for (std::uint32_t j = 0; j < n_; j += length(j))
-            if (const Op op = code_->code[j].opcode(); op == Op::Call || op == Op::IterNext || op == Op::GenStep)
+            if (const Op op = code_->code[j].opcode(); op == Op::Call || op == Op::IterNext || op == Op::GenStep || op == Op::DelegateCall)
                 code_->callTargetAt[j] = ++calls;
         code_->callTargets.resize(calls);
     }
@@ -10497,13 +10532,13 @@ void Baseline::genOp(std::uint32_t i, const Ins& in)
     }
 }
 
-/// `IterNext` or `GenStep` along a generator with its own `next`: its step (`GenPlan::step`) is called from here, and `done`
+/// `IterNext`, `GenStep` or the `next` of a `DelegateCall` along a generator with its own `next`: its step (`GenPlan::step`) is called from here, and `done`
 /// reached with the result written. Another iterator, and a generator that has no compiled step, go to `other`, with nothing
 /// done.
 void Baseline::genStep(std::uint32_t i, const Ins& in, Label& other, Label& done)
 {
     const GenLayout& L = genLayout();
-    const bool delegate = in.opcode() == Op::GenStep;
+    const bool delegate = in.opcode() != Op::IterNext;
     Label no, leave;
     savePool(i);
     a_.mov(RSI, R(in.b));

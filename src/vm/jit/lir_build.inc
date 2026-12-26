@@ -131,7 +131,7 @@ void Baseline::lirBuild(const ssa::Graph& g, lir::Func& f)
             n.def = def;
             // In place it runs no other code and takes no element away, but for a new `length`. (An allocation and an
             // iterator step are taken as the load elimination takes them.)
-            const bool quiet = native_[i] && !(op == Op::Call && ssaTablePut(i)) && op != Op::GetElem && op != Op::PutElem && op != Op::New && op != Op::IterInit &&
+            const bool quiet = native_[i] && !(op == Op::Call && (ssaTablePut(i) || ssaPromiseSite(i))) && op != Op::GetElem && op != Op::PutElem && op != Op::New && op != Op::IterInit &&
                                op != Op::IterNext && op != Op::IterPair && op != Op::IterClose &&
                                !((op == Op::PutProp || op == Op::InitProp) && code_->atoms[in.b] == vm_.atoms.length) &&
                                !ssaColdRead(i);

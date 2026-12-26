@@ -144,12 +144,11 @@ private:
         return op == Op::Jmp || op == Op::Ret || op == Op::Throw || op == Op::ThrowError || (isStop(i) && op != Op::Await);
     }
 
-    /// Where the jump at `i` goes, or -1. A step never finds its inner iterator without a `return`: that jump is none.
-    std::int64_t jumpOf(std::uint32_t i) const
-    {
-        const bool none = i > 0 && c_->code[i].opcode() == Op::JHole && std::binary_search(delegates_.begin(), delegates_.end(), i - 1);
-        return none ? -1 : opt::jumpTarget(*c_, i);
-    }
+    /// Whether `i` is the jump of a `yield*` that ends in a `return`: a step takes a `next` only.
+    bool neverJumps(std::uint32_t i) const { return i > 1 && std::binary_search(delegates_.begin(), delegates_.end(), i - 2); }
+
+    /// Where the jump at `i` goes, or -1.
+    std::int64_t jumpOf(std::uint32_t i) const { return neverJumps(i) ? -1 : opt::jumpTarget(*c_, i); }
 
     bool findStops()
     {
@@ -167,20 +166,14 @@ private:
                     return false;
                 stops_.push_back(Stop{i + 1, in.a, false, op == Op::YieldDelegate});
             } else if (op == Op::DelegateCall) {
-                // `yield*` as the compiler writes it: the call, its two tests, the way out that reads the value.
-                if (i + 5 >= n_ || c_->code[i + 1].opcode() != Op::JHole || c_->code[i + 1].a != in.a ||
-                    c_->code[i + 2].opcode() != Op::DelegateDone || c_->code[i + 2].b != in.a || c_->code[i + 3].opcode() != Op::JTrue ||
-                    c_->code[i + 3].a != c_->code[i + 2].a || c_->code[i + 4].opcode() != Op::YieldDelegate || c_->code[i + 4].a != in.c ||
-                    c_->code[i + 4].b != in.a)
-                    return false;
-                const std::int64_t done = opt::jumpTarget(*c_, i + 3);
-                if (done < 0 || done >= std::int64_t(n_))
-                    return false;
-                const Ins& value = c_->code[std::size_t(done)];
-                if (value.opcode() != Op::GetProp || value.b != in.a || c_->atoms[value.c] != vm_.atoms.value)
+                // `yield*` as the compiler writes it: the call, the tests for the last value and for a `return`'s.
+                auto tests = [&](std::uint32_t at, std::uint16_t what) {
+                    const Ins& t = c_->code[at];
+                    return t.opcode() == Op::JStrictEqI && t.a == in.c + 1 && t.b == what;
+                };
+                if (i + 4 >= n_ || !tests(i + 1, 1) || !tests(i + 2, 3) || c_->code[i + 3].opcode() != Op::YieldDelegate)
                     return false;
                 delegates_.push_back(i);
-                values_.push_back(std::uint32_t(done));
             }
         }
         // (An async function has no `GenStart`: a step goes on after an `await` only.)
@@ -528,25 +521,11 @@ private:
             return;
         }
         if (op == Op::DelegateCall) {
-            // (What comes: the value, and in c + 1 whether that is a step's, the last, or an inner result as it is.)
             emit(Ins::make(Op::GenStep, std::uint16_t(in.a + kOwn), std::uint16_t(in.b + kOwn), std::uint16_t(in.c + kOwn)), line);
             return;
         }
-        if (i > 0 && op == Op::JHole && std::binary_search(delegates_.begin(), delegates_.end(), i - 1)) {
+        if (neverJumps(i)) {
             emit(Ins::make(Op::Nop), line);
-            return;
-        }
-        if (op == Op::DelegateDone) {
-            emit(Ins::make(Op::Nop), line);
-            return;
-        }
-        if (i > 2 && op == Op::JTrue && std::binary_search(delegates_.begin(), delegates_.end(), i - 3)) {
-            const std::uint16_t how = std::uint16_t(c_->code[i - 3].c + 1 + kOwn);
-            jump(emit(Ins::make(Op::JStrictEqI, how, 1), line), target(it.copy, std::uint32_t(opt::jumpTarget(*c_, i))));
-            return;
-        }
-        if (op == Op::GetProp && std::find(values_.begin(), values_.end(), i) != values_.end()) {
-            emit(Ins::make(Op::Mov, std::uint16_t(in.a + kOwn), std::uint16_t(in.b + kOwn)), line);
             return;
         }
         const char* kinds = opKinds(op);
@@ -579,7 +558,7 @@ private:
     std::vector<Stop> stops_;
     std::uint32_t first_ = 0;  ///< where its body begins
     std::vector<Loop> loops_;
-    std::vector<std::uint32_t> delegates_, values_;  ///< the calls of `yield*`, and the reads of the value they end in
+    std::vector<std::uint32_t> delegates_;  ///< the calls of `yield*`
     std::vector<std::vector<std::uint8_t>> in_;      ///< for each copy, the instructions it has
     std::vector<std::uint32_t> order_;               ///< the copies, as they are laid out
     std::vector<Item> items_;

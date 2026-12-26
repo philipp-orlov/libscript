@@ -2119,7 +2119,10 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                 } else if (JSFunction* f = mathOf_[i]) {
                     ssaMathCall(i, f);
                 } else if (JSFunction* view = viewOf_[i]) {
-                    ssaViewCall(i, view);
+                    if (ssaPromiseSite(i))
+                        ssaPromiseCall(i, view, liveAfter[b][k]);
+                    else
+                        ssaViewCall(i, view);
                 } else if (JSFunction* pp = pushOf_[i]) {
                     ssaArrayCall(i, pp, liveAfter[b][k]);
                 } else if (i < subEqOf_.size() && subEqOf_[i]) {
@@ -2978,7 +2981,7 @@ bool Baseline::ssaLoadElim(ssa::Graph& g)
             const bool quiet = native_[i] && !((op == Op::GetElem || op == Op::PutElem) && !(op == Op::GetElem && ssaPrivateSite(i)) &&
                                                ssaElemPlan(i, op == Op::PutElem, &kind) == 1 && !(op == Op::GetElem && ssaElemQuiet(i)) &&
                                                !(op == Op::PutElem && lirGone_[i])) &&
-                               !(op == Op::GetProp && ssaColdRead(i)) && !(op == Op::Call && (pushOf_[i] || ssaTablePut(i)));
+                               !(op == Op::GetProp && ssaColdRead(i)) && !(op == Op::Call && (pushOf_[i] || ssaTablePut(i) || ssaPromiseSite(i)));
             // A value kept past the register it was read into has no owner of its own: an allocation may scan the frames, and a
             // store of a counted frame may free what held it.
             if (op == Op::Closure || op == Op::NewBox) {
@@ -6961,8 +6964,12 @@ JSFunction* Baseline::ssaViewCallee(std::uint32_t i)
         auto* f = static_cast<JSFunction*>(asObject(fv));
         if (!(f->flags & JSFunction::kNative) || otherRealm(vm_, f) || !f->rare())
             return nullptr;
+        if (def_ && f->rare()->native == promiseResolveNative())
+            return in.c == 1 ? f : nullptr;  // `Promise.resolve(v)`: `ssaPromiseCall`
         if (own)  // only `ssaHasOwnCall` checks the callee it is given against the one read
             return f->rare()->native == objectHasOwnNative() && in.c == 2 ? f : nullptr;
+        if (def_ && (f->rare()->native == promiseThenNative() || f->rare()->native == promiseCatchNative()))
+            return in.c <= (f->rare()->native == promiseThenNative() ? 2 : 1) ? f : nullptr;
         if (f->rare()->native == typedArraySetNative())
             return in.c <= 2 ? f : nullptr;  // `to.set(from)`, `to.set(from, at)`: `ssaTypedSetCall`
         if (f->rare()->native == tableGetNative() || f->rare()->native == tableHasNative()) {
@@ -7185,6 +7192,66 @@ void Baseline::ssaTableCall(std::uint32_t i, JSFunction* f)
     a_.bind(done);
     // (A value the table holds, borrowed as a read of a property is.)
     ssaDef(i, has ? std::uint8_t(kVBool | kVNotCell) : std::uint8_t(0));
+}
+
+/// Whether call `i` is one of `ssaPromiseCall`'s.
+bool Baseline::ssaPromiseSite(std::uint32_t i) const
+{
+    JSFunction* f = viewOf_[i];
+    return f && (f->rare()->native == promiseThenNative() || f->rare()->native == promiseCatchNative() || f->rare()->native == promiseResolveNative());
+}
+
+/// `p.then(f, r)`, `p.catch(r)`, `Promise.resolve(v)`: the callee checked, then a plain call that makes the promise
+/// (`scriptVmSsaPromiseCall`). Where the program could see more than that: out, before anything has happened.
+void Baseline::ssaPromiseCall(std::uint32_t i, JSFunction* f, const ssa::Bits& liveAfter)
+{
+    const Ins& in = code_->code[i];
+    holdValue(toJSValue(f));
+    Label& bad = ssaExit(i);
+    const std::uint32_t vf = name_[in.b];
+    if (!(sval_[vf].isConst && sval_[vf].bits == toJSValue(f).bits)) {
+        loadValue(vf, RAX);
+        a_.movImm(RCX, toJSValue(f).bits);
+        a_.cmp(RAX, RCX);
+        a_.jcc(CNE, bad);
+    }
+    // The runtime may collect: every live value gets an owner first, the arguments too.
+    {
+        std::vector<std::uint8_t> clobber(code_->nregs, 0);
+        clobber[in.a] = 1;
+        ssa::Bits keep = liveAfter;
+        ssa::bitClear(keep, in.a);
+        std::vector<unsigned> args;
+        for (unsigned k = 1; k <= in.c + 1u; ++k)
+            args.push_back(in.b + k);
+        ssaSync(args, keep, clobber);
+        if (ssaFailed_)
+            return;
+    }
+    exitAt_ = -1;
+    Label& failed = ssaExit(i);
+    exitAt_ = -1;
+    loadValue(name_[in.b + 1u], RDX);
+    if (in.c >= 1)
+        loadValue(name_[in.b + 2u], RCX);
+    else
+        a_.movImm(RCX, kUndefined);
+    const std::vector<int> keepRegs = ssaLiveRegs();
+    ssaSaveRegs(keepRegs);
+    if (in.c >= 2)  // (r8 may hold a live value: only now)
+        loadValue(name_[in.b + 3u], R8);
+    else
+        a_.movImm(R8, kUndefined);
+    a_.mov(RDI, R12);
+    a_.movImm(RSI, reinterpret_cast<std::uint64_t>(f));
+    a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmSsaPromiseCall));
+    a_.callC(RAX);
+    ssaRestoreRegs(keepRegs);
+    a_.test(RAX, RAX);
+    a_.jcc(CE, failed);
+    a_.mov(R(in.a), RAX);
+    ssaDef(i, kVObj);
+    frame_[in.a] = ssa_->defBase[i];
 }
 
 /// Whether call `i` is one of `ssaTablePutCall`'s.
@@ -9578,8 +9645,8 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
                 const std::uint8_t p = code_->prof[sv.at] & 11;
                 cls[v] = p == 1 ? 1 : 2;  // what the load has made: int32s only, or numbers
             }
-            if (JSFunction* f = viewOf_[sv.at]; f && (f->rare()->native == typedArraySetNative() || ssaTablePut(sv.at))) {
-                cls[v] = 3;  // undefined, or the table, or whether it had the key
+            if (JSFunction* f = viewOf_[sv.at]; f && (f->rare()->native == typedArraySetNative() || ssaTablePut(sv.at) || ssaPromiseSite(sv.at))) {
+                cls[v] = 3;  // undefined, or the table, or whether it had the key, or a promise
             } else if (f) {
                 const auto bits = reinterpret_cast<std::intptr_t>(f->rare()->nativeData);
                 const ElemKind k = ElemKind(bits & 255);

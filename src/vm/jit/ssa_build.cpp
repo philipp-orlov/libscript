@@ -137,8 +137,11 @@ opt::Effects effects(const CodeBlock& code, std::uint32_t i)
         if (op != Op::GenStart) {
             e.rd.push_back(in.b);
             e.wr.push_back(in.a);
-            if (op == Op::YieldDelegate)
+            if (op == Op::YieldDelegate) {
                 e.wr.push_back(std::uint16_t(in.a + 1u));  // how it was resumed
+                if (in.c == 0)
+                    e.rd.push_back(std::uint16_t(in.a + 1u));  // what it gives out
+            }
         }
         const std::uint16_t* live = code.gen->liveAt(i + 1);
         for (std::uint32_t k = 0; k < code.suspendMax; ++k)
@@ -164,12 +167,10 @@ opt::Effects effects(const CodeBlock& code, std::uint32_t i)
     case Op::ObjRest: e.rd = {in.b, in.c}; e.wr = {in.a}; break;
     case Op::IterRest: e.rd = {in.b, std::uint16_t(in.b + 1u)}; e.wr = {in.a, std::uint16_t(in.b + 1u)}; break;
     case Op::GetIteratorObj: e.rd = {in.b}; e.wr = {in.a, std::uint16_t(in.a + 1u)}; break;
-    // A step of `yield*` (of an async generator: it may write how the generator was resumed).
+    // A step of `yield*`.
     case Op::DelegateCall: case Op::DelegateCallAsync:
         e.rd = {in.b, std::uint16_t(in.b + 1u), in.c, std::uint16_t(in.c + 1u)};
-        e.wr = {in.a};
-        if (op == Op::DelegateCallAsync)
-            e.wr.push_back(std::uint16_t(in.c + 1u));
+        e.wr = {in.a, std::uint16_t(in.c + 1u)};
         break;
     case Op::DelegateDone: e.rd = {in.b}; e.wr = {in.a}; break;
     // A class made in a function that runs often (a factory, a module's body run again): the constructor with its captured

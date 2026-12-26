@@ -2082,7 +2082,6 @@ struct GenState : NativeState
     bool delegating = false;  ///< suspended at a `yield*`: a resumption is handed to the inner iterator
     bool prologue = false;  ///< running the parameters and declarations, up to `GenStart`
     bool raw = false;         ///< what it yielded is an inner iterator result, to be given out as it is
-    bool unboxed = false;     ///< what a `yield*` got is an inner generator's value, with no result object made for it
     std::uint32_t room = 0;   ///< registers there is room for, where the state is in the generator's cell
     std::size_t cellBytes() const override { return sizeof(GenState) + 8u * std::size_t(room); }
 
@@ -2121,7 +2120,7 @@ const GenLayout& genLayout() noexcept
         GenState g;
         auto at = [&](const void* field) { return std::int32_t(static_cast<const char*>(field) - reinterpret_cast<const char*>(&g)); };
         return GenLayout{at(&g.count), std::int32_t(sizeof(GenState)), at(&g.pcIndex), at(&g.resumeDst), at(&g.state),
-                         at(&g.delegating), at(&g.raw), at(&g.unboxed), at(&g.callee), at(&g.resumeCode), at(&g.room), std::uint8_t(GenState::Start), std::uint8_t(GenState::Suspended),
+                         at(&g.delegating), at(&g.raw), at(&g.callee), at(&g.resumeCode), at(&g.room), std::uint8_t(GenState::Start), std::uint8_t(GenState::Suspended),
                          std::uint8_t(GenState::Running), std::uint8_t(GenState::Done)};
     }();
     return layout;
@@ -2275,8 +2274,8 @@ JSValue suspendFrame(VM& vm, Frame* fr, const Ins* ins)
         fr->gen = vm.becameGenerator = newGenerator(vm, fr->fn, fr->code, vm.protos.generator);
     GenState* g = genStateOf(asObject(fr->gen));
     g->delegating = ins->opcode() == Op::YieldDelegate;
-    g->raw = g->delegating && ins->c == 0 && !g->unboxed;  // an async generator's `yield*` yields the value, not the inner result
-    g->unboxed = false;
+    // (`DelegateCall` said what it got; an async generator's `yield*` yields the value, not the inner result.)
+    g->raw = g->delegating && ins->c == 0 && fr->R[ins->a + 1].bits == JSValue::int32(2).bits;
     const JSValue out = fr->R[ins->b];
     retain(out);
     g->resumeDst = ins->a;
@@ -2290,10 +2289,9 @@ JSValue suspendFrame(VM& vm, Frame* fr, const Ins* ins)
 bool generatorPristine(VM& vm, JSObject* o)
 {
     JSObject* gp = vm.protos.generator;
-    if (o->cls() == ObjClass::Generator && vm.generatorEpoch == vm.globalEpoch)
-        for (const auto& e : vm.pristineGenerators)
-            if (e.shape == o->h.shape && e.proto->h.shape == e.protoShape)
-                return true;
+    auto& e = vm.pristineGenerators[o->h.shape % std::size(vm.pristineGenerators)];
+    if (o->cls() == ObjClass::Generator && vm.generatorEpoch == vm.globalEpoch && e.shape == o->h.shape && e.proto->h.shape == e.protoShape)
+        return true;
     auto bare = [&](JSObject* x) {
         const Shape* shape = x->shapeOf(vm);
         return !shape->isDictionary() && shape->count == 0;
@@ -2304,7 +2302,7 @@ bool generatorPristine(VM& vm, JSObject* o)
     if (p != gp && (!p || !bare(p) || p->cls() != ObjClass::Plain || proxyOf(p) || p->proto(vm) != gp))
         return false;
     auto found = [&] {
-        vm.pristineGenerators[vm.pristineNext++ % 4] = {o->h.shape, p->h.shape, p};
+        e = {o->h.shape, p->h.shape, p};
         return true;
     };
     if (vm.generatorEpoch == vm.globalEpoch)
@@ -2319,8 +2317,8 @@ bool generatorPristine(VM& vm, JSObject* o)
         return false;
     if (vm.watchMethod(gp, gp) && vm.watchMethod(ip, ip)) {
         vm.generatorEpoch = vm.globalEpoch;
-        for (auto& e : vm.pristineGenerators)
-            e = {};
+        for (auto& old : vm.pristineGenerators)
+            old = {};
         return found();
     }
     return true;
@@ -2483,7 +2481,25 @@ void genOp(VM& vm, JSValue* R, const Ins& in)
     }
 }
 
-/// `GenStep`: false for an exception. (What `delegateCall` and `delegateDone` do for a `next`, and the read of the last value.)
+/// What a `yield*` got from an inner iterator, `res` (owned): 2 and that object as it is, or 1 and its value when it says it is
+/// done. -1 for an exception.
+int delegated(VM& vm, JSValue res, JSValue* out)
+{
+    Handle result = Handle::adopt(res);
+    if (!isObject(res)) {
+        vm.throwError(ErrorCode::TypeError, "Iterator result " + describe(vm, res) + " is not an object");
+        return -1;
+    }
+    const JSValue done = getProperty(vm, res, vm.atoms.done);
+    if (done.isException())
+        return -1;
+    const bool last = toBoolean(done);
+    release(done);
+    *out = last ? getProperty(vm, res, vm.atoms.value) : result.take();
+    return out->isException() ? -1 : last ? 1 : 2;
+}
+
+/// `GenStep`, and `DelegateCall` for a `next`: false for an exception.
 bool genStepOp(VM& vm, JSValue* R, const Ins& in)
 {
     const JSValue iterator = R[in.b], nextFn = R[in.b + 1];
@@ -2498,33 +2514,15 @@ bool genStepOp(VM& vm, JSValue* R, const Ins& in)
         bool done = false;
         if (!vm.resumeRaw(iterator, 0, sent, &out, &done, &raw))
             return false;
-        what = isObject(raw) ? 2 : done ? 1 : 0;
-        if (what == 2)
-            out = raw;
+        what = isObject(raw) ? delegated(vm, raw, &out) : done ? 1 : 0;
     } else {
-        out = vm.call(nextFn, iterator, &sent, 1);
-        if (out.isException())
+        const JSValue res = vm.call(nextFn, iterator, &sent, 1);
+        if (res.isException())
             return false;
-        if (!isObject(out)) {
-            const std::string text = describe(vm, out);
-            release(out);
-            vm.throwError(ErrorCode::TypeError, "Iterator result " + text + " is not an object");
-            return false;
-        }
-        Handle result = Handle::adopt(out);
-        const JSValue done = getProperty(vm, out, vm.atoms.done);
-        if (done.isException())
-            return false;
-        what = toBoolean(done) ? 1 : 2;
-        release(done);
-        if (what == 1) {
-            out = getProperty(vm, out, vm.atoms.value);
-            if (out.isException())
-                return false;
-        } else {
-            (void)result.take();
-        }
+        what = delegated(vm, res, &out);
     }
+    if (what < 0)
+        return false;
     setReg(vm, R[in.a], out);
     R[in.c + 1] = JSValue::int32(what);
     return true;
@@ -2541,24 +2539,13 @@ int delegateCall(VM& vm, Frame* fr, const Ins* ins)
     JSValue sent = R[ins->c];
     JSValue res;
     if (mode == 0) {
+        if (!asyncDelegate)
+            return genStepOp(vm, R, *ins);
         if (!isFunction(nextFn)) {
             vm.throwError(ErrorCode::TypeError, describe(vm, nextFn) + " is not a function");
             return 0;
         }
-        if (!asyncDelegate && nextFn.bits == vm.origGeneratorNext.bits && isObject(iterator) &&
-            asObject(iterator)->cls() == ObjClass::Generator && !fr->gen.isUndefined()) {
-            // A generator's own `next`: its value as it is, with no result object that the `yield` would give out to be read.
-            JSValue value, raw = JSValue::undefined();
-            bool done = false;
-            if (!vm.resumeRaw(iterator, 0, sent, &value, &done, &raw))
-                return 0;
-            if (!isObject(raw) && !done) {
-                genStateOf(asObject(fr->gen))->unboxed = true;
-                setReg(vm, R[ins->a], value);
-                return 1;
-            }
-            res = isObject(raw) ? raw : bi::iterResult(vm, value, true);
-        } else if (asyncDelegate && nextFn.bits == vm.origAsyncGenNext.bits && bi::asyncGenIdle(iterator)) {
+        if (nextFn.bits == vm.origAsyncGenNext.bits && bi::asyncGenIdle(iterator)) {
             res = bi::asyncGenNextAwaited(vm, iterator, sent);
         } else {
             res = vm.call(nextFn, iterator, &sent, 1);
@@ -2573,7 +2560,13 @@ int delegateCall(VM& vm, Frame* fr, const Ins* ins)
             release(m);
             if (mode == 2) {
                 // No `return` there: the generator returns what it was given.
-                setReg(vm, R[ins->a], JSValue::hole());
+                if (asyncDelegate) {
+                    setReg(vm, R[ins->a], JSValue::hole());
+                } else {
+                    retain(sent);
+                    setReg(vm, R[ins->a], sent);
+                    R[ins->c + 1] = JSValue::int32(3);
+                }
                 return 1;
             }
             // No `throw`: the iterator is closed, and that is a TypeError.
@@ -2608,24 +2601,20 @@ int delegateCall(VM& vm, Frame* fr, const Ins* ins)
     }
     if (res.isException())
         return 0;
-    if (!asyncDelegate && !isObject(res)) {
-        const std::string text = describe(vm, res);
-        release(res);
-        vm.throwError(ErrorCode::TypeError, "Iterator result " + text + " is not an object");
-        return 0;
+    if (!asyncDelegate) {
+        const int what = delegated(vm, res, &res);
+        if (what < 0)
+            return 0;
+        R[ins->c + 1] = JSValue::int32(what == 1 && mode == 2 ? 3 : what);
     }
     setReg(vm, R[ins->a], res);
     return 1;
 }
 
-/// Whether the result a `yield*` got says it is done.
+/// Whether the result a `yield*` of an async generator got says it is done.
 int delegateDone(VM& vm, Frame* fr, const Ins* ins)
 {
     JSValue* R = fr->R;
-    if (!fr->gen.isUndefined() && genStateOf(asObject(fr->gen))->unboxed) {
-        setReg(vm, R[ins->a], JSValue::boolean(false));
-        return 1;
-    }
     if (!isObject(R[ins->b])) {
         vm.throwError(ErrorCode::TypeError, "Iterator result " + describe(vm, R[ins->b]) + " is not an object");
         return 0;
@@ -6903,12 +6892,23 @@ int jitGenLeave(VM& vm, std::uint32_t index, std::uint64_t bits)
         g->state = GenState::Done;
         g->clear(vm);
     }
-    if (ins->opcode() == Op::GenStep) {
+    if (ins->opcode() != Op::IterNext) {
         if (!bits)
             return 0;
-        R[ins->a] = JSValue::raw(bits);
-        R[ins->c + 1] = JSValue::int32(finished ? 1 : g->raw ? 2 : 0);
+        const bool raw = g->raw && !finished;
         g->raw = false;
+        JSValue out = JSValue::raw(bits);
+        int what = finished ? 1 : 0;
+        if (raw) {
+            retain(out);
+            what = delegated(vm, out, &out);
+            if (what < 0)
+                return 0;
+            setReg(vm, R[ins->a], out);
+        } else {
+            R[ins->a] = out;
+        }
+        R[ins->c + 1] = JSValue::int32(what);
         return 1;
     }
     if (!bits) {
@@ -7960,7 +7960,7 @@ bool VM::resumeRaw(JSValue generator, int mode, JSValue sent, JSValue* out, bool
         return resumeRaw(generator, mode, sent, out, done, rawResult);
     }
     CodeBlock* c = g->resumeCode;
-    if (mode == 0 && g->pcIndex && g->state == GenState::Suspended)
+    if (mode == 0 && g->pcIndex && g->state <= GenState::Suspended)
         if (CodeBlock* step = stepOf(*this, c))
             return stepGenerator(*this, generator, g, step, sent, out, done, rawResult);
     JSValue* R = stackTop;

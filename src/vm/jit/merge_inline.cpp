@@ -1868,10 +1868,27 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                             put(Ins::make(in.c ? Op::LoadUndef : Op::LoadHole, in.a), cl, *C, cn);
                             leave(true);
                         };
+                        const auto t = std::uint16_t(inner + 2);
+                        auto read = [&](std::uint16_t to, std::string_view name) {
+                            put(Ins::make(Op::GetProp, to, from, nameFor(name)), cl, *C, cn);
+                            d->caches.emplace_back();
+                            put(Ins::make(Op::Cache, std::uint16_t(d->caches.size() - 1)), cl, *C, cn);
+                        };
                         if (in.opcode() == Op::GenStep) {
+                            const auto what = std::uint16_t(in.c + 1u);
+                            put(raw ? Ins::make(Op::Mov, what, rawReg) : Ins::make(Op::LoadInt, what, last ? 1 : 0), cl, *C, cn);
+                            if (raw) {
+                                // The inner iterator's result object says to each `yield*` whether it is done.
+                                const std::uint32_t test = put(Ins::make(Op::JStrictNeI, what, 2), cl, *C, cn);
+                                read(t, "done");
+                                const std::uint32_t more = put(Ins::make(Op::JFalse, t), cl, *C, cn);
+                                read(in.a, "value");
+                                put(Ins::make(Op::LoadInt, what, 1), cl, *C, cn);
+                                leave(true);
+                                jumpTo(test, std::uint32_t(d->code.size()));
+                                jumpTo(more, std::uint32_t(d->code.size()));
+                            }
                             put(Ins::make(Op::Mov, in.a, from), cl, *C, cn);
-                            put(raw ? Ins::make(Op::Mov, std::uint16_t(in.c + 1u), rawReg)
-                                    : Ins::make(Op::LoadInt, std::uint16_t(in.c + 1u), last ? 1 : 0), cl, *C, cn);
                             leave(last);
                         } else if (last) {
                             end();
@@ -1879,12 +1896,6 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                             if (raw) {
                                 // The result object's `done` and `value`, as the loop reads them of any iterator's.
                                 const std::uint32_t test = put(Ins::make(Op::JStrictNeI, rawReg, 2), cl, *C, cn);
-                                const auto t = std::uint16_t(inner + 2);
-                                auto read = [&](std::uint16_t to, std::string_view name) {
-                                    put(Ins::make(Op::GetProp, to, from, nameFor(name)), cl, *C, cn);
-                                    d->caches.emplace_back();
-                                    put(Ins::make(Op::Cache, std::uint16_t(d->caches.size() - 1)), cl, *C, cn);
-                                };
                                 read(t, "done");
                                 const std::uint32_t more = put(Ins::make(Op::JFalse, t), cl, *C, cn);
                                 end();

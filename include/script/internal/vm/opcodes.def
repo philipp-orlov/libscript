@@ -114,6 +114,9 @@ OP(NewTarget, "R--")
 OP(SetNewTarget, "R--")
 OP(GenStart, "---")
 OP(GetIteratorObj, "RR-")
+// DelegateCall a b c: a step of `yield*` along the iterator in b (its `next` in b + 1) with c sent as c + 1 says: 0 `next`,
+// 1 `throw`, 2 `return`. Into a what comes, and into c + 1 what that is: 0 an inner generator's value, 1 the last value,
+// 2 the iterator's own result object, which is not done, 3 what the generator returns.
 OP(DelegateCall, "RRR")
 OP(DelegateCallAsync, "RRR")
 OP(DelegateDone, "RR-")
@@ -295,8 +298,7 @@ OP(GenStop, "RNN")
 OP(GenRaw, "RR-")
 OP(GenEnd, "RN-")
 OP(GenFn, "RR-")
-// GenStep a b c: a step of `yield*` along the iterator in b (its `next` in b + 1) with c sent. Into a what it gives, and into
-// c + 1 what that is: 0 a value, 1 the last value, 2 the iterator's own result object, which is not done.
+// GenStep a b c: `DelegateCall` for a `next`.
 OP(GenStep, "RRR")
 // Where a step comes to an `await`. JNotAwaited a b ->stop: jumps unless what a holds is awaited at once, with no other job
 // between (`awaitInPlace`); b as `Await`'s c. AwaitVal a b: a <- what the `await` of b gives, for which JNotAwaited did

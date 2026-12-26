@@ -144,6 +144,10 @@ FastNative typedArraySetNative() noexcept;
 /// `Map.prototype.get` and the `has` of Map and Set (and of the weak ones: data says which class, `tableClassOf`), which
 /// optimized code calls straight through `scriptVmSsaTableFind`.
 FastNative tableGetNative() noexcept;
+/// `then` and `catch` of promises, and `Promise.resolve`, which optimized code calls through `scriptVmSsaPromiseCall`.
+FastNative promiseThenNative() noexcept;
+FastNative promiseCatchNative() noexcept;
+FastNative promiseResolveNative() noexcept;
 FastNative tableHasNative() noexcept;
 /// `set` or `add`, and `delete`, of all four, which optimized code calls through `scriptVmSsaTablePut`.
 FastNative tableSetNative() noexcept;
@@ -310,7 +314,7 @@ JSValue jitSuspend(VM& vm, std::uint32_t index);
 /// the state, `regs` that of the kept registers, and the value of `state` for a suspended one.
 struct GenLayout
 {
-    std::int32_t count, regs, pcIndex, resumeDst, state, delegating, raw, unboxed, callee, resumeCode, room;
+    std::int32_t count, regs, pcIndex, resumeDst, state, delegating, raw, callee, resumeCode, room;
     std::uint8_t start, suspended, running, done;
 };
 const GenLayout& genLayout() noexcept;

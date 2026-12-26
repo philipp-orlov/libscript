@@ -378,6 +378,9 @@ void hostWatchPromise(VM& vm, JSValue promise, JSValue onFulfilled, JSValue onRe
 /// PerformPromiseThen on `promise`, a promise of the engine's own class: the promise of %Promise% that the reactions
 /// settle. Owned.
 JSValue promiseThenInPlace(VM& vm, JSValue promise, JSValue onFulfilled, JSValue onRejected);
+/// `self.then(a, b)`, `self.catch(a)` or `Promise.resolve(a)` (`self` is `Promise`), by the native `f`, when nothing the
+/// program has changed could be seen: the promise, owned. Else a hole, with nothing done.
+JSValue promiseCallQuick(VM& vm, FastNative f, JSValue self, JSValue a, JSValue b);
 /// `new Promise` whose executor runs in place (`Op::PromiseNew`): a pending promise of %Promise% in `out[0]`, and its
 /// resolve and reject functions in `out[1]` and `out[2]` where `mask` asks for them (bit 0, bit 1), else undefined. Owned.
 void promiseNewInPlace(VM& vm, JSValue out[3], unsigned mask);

@@ -311,6 +311,10 @@ frame may go on at once: it is the job's frame, no other job waits, and the valu
 value and the step goes on. `VM::runAwaits` runs the jobs that resume an async function: it calls the step from the host level
 with one frame, and a step that awaits a plain value puts its own next job in the queue.
 
+`VM::runThens` is the same loop for the reactions of `then`: a compiled handler is called with no layer between, and its
+result goes into the promise with its count. In optimized code `p.then(f, r)`, `p.catch(r)` and `Promise.resolve(v)` are one
+C call (`ssaPromiseCall`), which answers only while nothing the program changed could be seen (`promisePristine`).
+
 **Starts of generators and async functions.** The call of a generator or an async function that is hot runs an ordinary
 function that `startBlock` (gen_step.cpp) makes, and its function objects have that block (`GenPlan::start`; `kindFlags` tells
 what kind of function it is). For a generator it runs the parameters and makes the generator (`GenNew`). For an async function

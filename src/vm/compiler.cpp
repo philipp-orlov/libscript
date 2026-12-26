@@ -2373,32 +2373,22 @@ std::uint16_t Compiler::expr(const Node& n, int dst)
                 const std::uint16_t it = temps(2);
                 const std::uint16_t recv = temps(2);
                 const std::uint16_t res = temp();
-                const std::uint16_t flag = temp();
-                const std::uint16_t v = temp();
-                Label top, finished, noReturn, end;
+                Label top, finished, returned;
                 emit(Op::GetIteratorObj, it, src);
                 emit(Op::LoadUndef, recv);
                 loadNumber(std::uint16_t(recv + 1), 0);
                 bind(top);
+                // (What came is in `recv + 1`: opcodes.def. `GenStepper` knows these four instructions.)
                 emit(Op::DelegateCall, res, it, recv);
-                emitJump(Op::JHole, res, noReturn);
-                emit(Op::DelegateDone, flag, res);
-                emitJump(Op::JTrue, flag, finished);
+                emitFusedJump(Op::JStrictEqI, std::uint16_t(recv + 1), 1, finished);
+                emitFusedJump(Op::JStrictEqI, std::uint16_t(recv + 1), 3, returned);
                 emit(Op::YieldDelegate, recv, res);
                 jump(top);
+                bind(returned);
+                emitFinallyFor(0);
+                emitReturn(res);
                 bind(finished);
-                emitCached(Op::GetProp, v, res, atom(String(u"value")));
-                loadNumber(flag, 2);
-                emit(Op::StrictEq, flag, std::uint16_t(recv + 1), flag);
-                emitJump(Op::JFalse, flag, end);
-                emitFinallyFor(0);
-                emitReturn(v);
-                bind(noReturn);
-                emit(Op::Mov, v, recv);
-                emitFinallyFor(0);
-                emitReturn(v);
-                bind(end);
-                emit(Op::Mov, d, v);
+                emit(Op::Mov, d, res);
             } else {
                 std::uint16_t v;
                 if (n.a) {

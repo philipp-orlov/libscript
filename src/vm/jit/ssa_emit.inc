@@ -2947,8 +2947,9 @@ bool Baseline::ssaLoadElim(ssa::Graph& g)
                     }
                 }
             } else if (!quiet || op == Op::New || op == Op::IterInit || op == Op::IterNext || op == Op::IterClose ||
+                (op == Op::Call && leafOf_[i] && !host::numberEntry(leafOf_[i]) && leafOf_[i]->rare()->native == regexpTestNative()) ||
                 (!def_ && (op == Op::PutProp || op == Op::PutUpval || op == Op::PutBox || op == Op::PutElem)))
-                k.clear();
+                k.clear();  // (a RegExp's `test` writes its `lastIndex`)
             // An element: of a plain array (`kElem`), of a typed array of a kind (`kElem` less one, less the kind). A store
             // into a typed array, or through a view, may change an element of any typed array (they share buffers); a new
             // `length` takes elements away.

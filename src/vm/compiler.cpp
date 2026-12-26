@@ -64,6 +64,134 @@ enum class BKind : std::uint8_t
     FnName,
 };
 
+using ecmascript::Name;
+using ecmascript::NameRef;
+using ecmascript::Names;
+
+/// The name of a variable: the one `Name` of its text in the table of the tree that is compiled.
+class Id
+{
+public:
+    Id() = default;
+    Id(Name* name) noexcept : name_(name) {}
+    Id(const NameRef& name) : name_(name.name() && !name.name()->only ? tree().name(name) : name.name()) {}
+    Id(const String& text) : name_(text.empty() ? nullptr : tree().name(text)) {}
+    Id(const Char* text) : name_(tree().name(text)) {}
+
+    Name* name() const noexcept { return name_; }
+    const String& str() const noexcept { return NameRef(name_).str(); }
+    operator const String&() const noexcept { return str(); }
+    operator StringView() const noexcept { return str(); }
+    Char operator[](std::size_t i) const noexcept { return str()[i]; }
+    bool empty() const noexcept { return !name_ || name_->text.empty(); }
+    friend bool operator==(Id a, Id b) noexcept { return a.name_ == b.name_; }
+    friend bool operator!=(Id a, Id b) noexcept { return a.name_ != b.name_; }
+    friend bool operator==(const NameRef& a, Id b) noexcept { return a == NameRef(b.name_); }
+    template <std::size_t N>
+    friend bool operator==(Id a, const Char (&b)[N]) noexcept
+    {
+        return NameRef(a.name_) == b;
+    }
+
+private:
+    static ecmascript::NameTable& tree() { return ecmascript::TreeMemory::current().names(); }
+    Name* name_ = nullptr;
+};
+using Ids = std::vector<Id>;
+
+/// What is known of some names, in the order they came in.
+template <class T>
+class IdMap
+{
+public:
+    T* find(Id name) noexcept
+    {
+        if (slots_.empty()) {
+            for (auto& item : items_)
+                if (item.first == name)
+                    return &item.second;
+            return nullptr;
+        }
+        const std::uint32_t at = slots_[slot(name)];
+        return at ? &items_[at - 1].second : nullptr;
+    }
+    /// Adds `name`, unless it is there; whether it was not.
+    bool put(Id name, T value)
+    {
+        if (find(name))
+            return false;
+        items_.emplace_back(name, value);
+        if (items_.size() * 2 > slots_.size() && items_.size() > kScan) {
+            slots_.assign(items_.size() * 4, 0);
+            std::size_t n = 1;
+            while (n < slots_.size())
+                n *= 2;
+            slots_.assign(n, 0);
+            for (std::size_t i = 0; i < items_.size(); ++i)
+                slots_[slot(items_[i].first)] = std::uint32_t(i + 1);
+        } else if (!slots_.empty()) {
+            slots_[slot(name)] = std::uint32_t(items_.size());
+        }
+        return true;
+    }
+    const std::vector<std::pair<Id, T>>& items() const noexcept { return items_; }
+
+private:
+    static constexpr std::size_t kScan = 8;
+    /// Where `name` is in `slots_`, or would be.
+    std::size_t slot(Id name) const noexcept
+    {
+        std::size_t i = name.name() ? name.name()->hash : 0;
+        for (;; ++i) {
+            i &= slots_.size() - 1;
+            if (!slots_[i] || items_[slots_[i] - 1].first == name)
+                return i;
+        }
+    }
+
+    std::vector<std::pair<Id, T>> items_;
+    std::vector<std::uint32_t> slots_;  ///< with more than a few names: a table of their places in `items_`, from 1 on
+};
+
+class IdSet
+{
+public:
+    bool count(Id name) const noexcept
+    {
+        const char* in = const_cast<IdMap<char>&>(map_).find(name);
+        return in && *in;
+    }
+    /// Whether it was not there.
+    bool insert(Id name)
+    {
+        char* in = map_.find(name);
+        return in ? !std::exchange(*in, 1) : map_.put(name, 1);
+    }
+    void insert(const Ids& names)
+    {
+        for (const Id name : names)
+            insert(name);
+    }
+    void erase(Id name) noexcept
+    {
+        if (char* in = map_.find(name))
+            *in = 0;
+    }
+    /// The names by their text: the order in which a program can see them made.
+    Ids sorted() const
+    {
+        Ids out;
+        for (const auto& [name, in] : map_.items())
+            if (in)
+                out.push_back(name);
+        std::sort(out.begin(), out.end(), [](Id a, Id b) { return a.str() < b.str(); });
+        return out;
+    }
+
+private:
+    IdMap<char> map_;
+};
+
 /// The words strict code may not use as names; a test on the length first, since this runs for every name in strict code.
 inline bool isStrictReserved(const String& s) noexcept
 {
@@ -80,7 +208,7 @@ inline bool isStrictReserved(const String& s) noexcept
 
 struct Binding
 {
-    String name;
+    Id name;
     std::uint16_t reg = 0;
     bool boxed = false;
     BKind kind = BKind::Var;
@@ -88,18 +216,13 @@ struct Binding
     bool initialized = false;  ///< the declaration has run, on the path being compiled
     /// A binding a module imports (a parameter of the module's function, `Node::importBinding`): the variable holds the
     /// namespace object of the module it comes from, and a read of the name is a read of this property of it.
-    String importName;
+    Id importName;
     /// A parameter of a sloppy function whose arguments object maps it (`Op::ArgMap`): its index; reads and stores go
     /// through the object, which `Fn::margsName` holds.
     std::int16_t mapIndex = -1;
-    const String* margs = nullptr;  ///< in the scopes around eval code: that variable (null: `Fn::margsName`)
+    Id margs;                 ///< in the scopes around eval code: that variable (none: `Fn::margsName`)
     bool passedOn = false;    ///< a rest parameter that is only passed on (`CodeBlock::kRestRegs`): the register is where its array would be
     bool catchParam = false;  ///< the name of `catch (e)`: a function of a block inside is still a `var` outside it
-};
-
-struct NameHash
-{
-    std::size_t operator()(const String& s) const noexcept { return std::hash<std::u16string_view>()(s); }
 };
 
 struct Scope
@@ -107,11 +230,11 @@ struct Scope
     std::vector<Binding> bindings;
     std::uint16_t baseTop = 0;
     /// The scope of a `with` statement's body: the hidden variable that holds its object.
-    String withName;
+    Id withName;
 
     /// The first binding of this name. A scope of many names (a bundle's module function) is looked up through an index
     /// that takes in the bindings added since the last lookup; bindings are only ever appended.
-    Binding* find(const String& name)
+    Binding* find(Id name)
     {
         if (bindings.size() <= kScan) {
             for (Binding& b : bindings)
@@ -119,19 +242,15 @@ struct Scope
                     return &b;
             return nullptr;
         }
-        if (!index)
-            index = std::make_unique<std::unordered_map<String, std::uint32_t, NameHash>>();
         for (; indexed < bindings.size(); ++indexed)
-            index->emplace(bindings[indexed].name, std::uint32_t(indexed));
-        const auto it = index->find(name);
-        return it == index->end() ? nullptr : &bindings[it->second];
+            index.put(bindings[indexed].name, std::uint32_t(indexed));
+        const std::uint32_t* at = index.find(name);
+        return at ? &bindings[*at] : nullptr;
     }
 
 private:
     static constexpr std::size_t kScan = 16;
-    // Behind a pointer: a map's move may throw with some standard libraries (Microsoft's), and then a vector of scopes
-    // copies its scopes when it grows, which frees the bindings that `Ref::binding` points into.
-    std::unique_ptr<std::unordered_map<String, std::uint32_t, NameHash>> index;
+    IdMap<std::uint32_t> index;
     std::size_t indexed = 0;
 };
 // `scopes_` grows while a `Binding*` of one of its scopes is held: the move keeps the bindings where they are.
@@ -162,7 +281,7 @@ struct TryCtx
 
 struct JumpCtx
 {
-    std::vector<String> labels;
+    Ids labels;
     bool isLoop = false;
     bool isSwitch = false;
     Label* breakTo = nullptr;
@@ -175,18 +294,19 @@ struct Fn
 {
     Fn* parent = nullptr;
     CodeBlock* block = nullptr;
-    std::set<String> captured;
-    std::set<String> appended;  ///< the variables that build a string piece by piece (`appendedNames`)
+    IdSet captured;
+    IdSet appended;  ///< the variables that build a string piece by piece (`appendedNames`)
+    std::uint32_t serial = 0;   ///< its number in `Name::atomOf`, once it has an atom
     std::uint32_t bound = ~0u;  ///< the last place a label was bound at
     std::vector<Scope> scopes;
     std::uint16_t top = 1;
     bool isArrow = false;
-    std::set<String> annexB;   ///< the functions of blocks that are `var`s of this function too (`annexBNames`)
+    IdSet annexB;   ///< the functions of blocks that are `var`s of this function too (`annexBNames`)
     bool argsPassedOn = false;  ///< `arguments` is only passed on (`appliesArguments`), and there is no object of it
     bool isProgram = false;
     bool isEval = false;       ///< the text of a direct `eval`: arrow-like, with a completion value
-    String margsName;  ///< a function whose arguments object maps its parameters: the hidden variable that holds the object
-    String evalEnvName;        ///< a sloppy function with a direct `eval` in it: the hidden variable that holds its eval object
+    Id margsName;      ///< a function whose arguments object maps its parameters: the hidden variable that holds the object
+    Id evalEnvName;            ///< a sloppy function with a direct `eval` in it: the hidden variable that holds its eval object
     bool isMethodFn = false;   ///< a method, accessor, class constructor or field initialiser: `super.x` is allowed in it
     bool evalOuter = false;    ///< the stand-in for the variables around a direct `eval`
     bool dynamicVars = false;  ///< sloppy eval code: its `var`s and functions go to the caller's eval object or the global
@@ -201,7 +321,7 @@ struct Fn
     /// The executors of `new Promise` being compiled in place in this function, innermost last: where a `return` of
     /// one goes, and how many `tries` it leaves alone (`Compiler::promiseInPlace`).
     std::vector<std::pair<Label*, std::size_t>> executorReturns;
-    std::map<String, std::uint16_t> upvalIndex;
+    IdMap<std::uint16_t> upvalIndex;
     std::unordered_map<Key, std::uint16_t> atomIndex;
     std::unordered_map<std::uint64_t, std::uint32_t> constIndex;
 };
@@ -224,20 +344,17 @@ bool isFunctionNode(const Node& n) noexcept
 ///
 /// Every function's compile asks this of its body, so what a nested function contributes is kept (`CaptureCache`, by node,
 /// as names of one table) and a function nested d deep is walked a few times, not d times.
-using ecmascript::Name;
-using ecmascript::Names;
-
 struct CaptureCache
 {
     explicit CaptureCache(ecmascript::NameTable& table) : names(table) {}
     Name* name(std::u16string_view text) { return names.name(text); }
     Name* name(const ecmascript::NameRef& text) { return text.name() && text.name()->only ? text.name() : names.name(text); }
 
-    void unique(Names& list, const std::vector<String>& gone, std::size_t from = 0)
+    void unique(Names& list, const Ids& gone, std::size_t from = 0)
     {
         Names out;
-        for (const String& g : gone)
-            out.push_back(names.name(g));
+        for (const Id g : gone)
+            out.push_back(g.name());
         names.unique(list, out, from);
     }
 
@@ -248,14 +365,14 @@ struct CaptureCache
 struct FunctionNames;
 void capturedWalk(const Node& n, Names& out, bool nested, bool arrowChain, CaptureCache& cache, bool self, FunctionNames* stores = nullptr);
 
-void collectPatternNames(const Node& n, std::vector<String>& out);
-void collectVars(const Node& n, std::vector<String>& out);
+void collectPatternNames(const Node& n, Ids& out);
+void collectVars(const Node& n, Ids& out);
 
 /// The names function `n` declares in its own function-level scope, which every reference inside it (a nested function's
 /// too) finds there and never in the code around: its simple parameters, its own name when it is a function expression, and
 /// the `var`s, function declarations, classes and top-level `let`/`const` of its body. False when a parameter is a pattern
 /// or has a default, whose expressions run before the body's names exist.
-bool declaredByFunction(const Node& n, std::vector<String>& out)
+bool declaredByFunction(const Node& n, Ids& out)
 {
     for (const ecmascript::NodePtr& p : n.list)
         if (p->kind != NK::Identifier)
@@ -295,7 +412,7 @@ const Names& capturedBelow(const Node& n, bool arrowChain, CaptureCache& cache)
     }
     capturedWalk(n, names, true, arrowChain, cache, true);
     // What the function declares for itself is not captured from outside, whichever scope of its body mentions it.
-    std::vector<String> own;
+    Ids own;
     if (isFunctionNode(n) && !declaredByFunction(n, own))
         own.clear();
     cache.unique(names, own);
@@ -308,10 +425,10 @@ struct FunctionNames
 {
     Names stored;
     bool any = false;  ///< that may be any name
-    std::vector<String> bound;
+    Ids bound;
 };
 
-bool storesHere(const Node& n, std::vector<String>& bound);
+bool storesHere(const Node& n, Ids& bound);
 
 void capturedWalk(const Node& n, Names& out, bool nested, bool arrowChain, CaptureCache& cache, bool self, FunctionNames* stores)
 {
@@ -326,8 +443,8 @@ void capturedWalk(const Node& n, Names& out, bool nested, bool arrowChain, Captu
             return;
         }
         stores->any |= storesHere(n, stores->bound);
-        for (const String& name : stores->bound)
-            stores->stored.push_back(cache.name(name));
+        for (const Id name : stores->bound)
+            stores->stored.push_back(name.name());
         stores->bound.clear();
     }
     const bool boundary = isFunctionNode(n) || n.kind == NK::FieldDef || n.kind == NK::StaticBlock;
@@ -338,7 +455,7 @@ void capturedWalk(const Node& n, Names& out, bool nested, bool arrowChain, Captu
     if (boundary && !self && stores) {
         const std::size_t from = out.size();
         capturedWalk(n, out, true, arrowChain, cache, true, stores);
-        std::vector<String> own;
+        Ids own;
         if (isFunctionNode(n) && !declaredByFunction(n, own))
             own.clear();
         cache.unique(out, own, from);
@@ -384,7 +501,7 @@ void capturedWalk(const Node& n, Names& out, bool nested, bool arrowChain, Captu
         capturedWalk(*child, out, childNested, childArrow, cache, false, stores);
 }
 
-void collectCaptured(const Node& n, std::set<String>& out, CaptureCache& cache)
+void collectCaptured(const Node& n, IdSet& out, CaptureCache& cache)
 {
     Names names;
     capturedWalk(n, names, false, true, cache, false);
@@ -394,9 +511,9 @@ void collectCaptured(const Node& n, std::set<String>& out, CaptureCache& cache)
 }
 
 /// The names `var` declares in a statement list, looking through blocks but not into functions.
-void collectVars(const Node& n, std::vector<String>& out);
+void collectVars(const Node& n, Ids& out);
 
-void collectPatternNames(const Node& n, std::vector<String>& out)
+void collectPatternNames(const Node& n, Ids& out)
 {
     checkNativeStack();
     switch (n.kind) {
@@ -420,7 +537,7 @@ void collectPatternNames(const Node& n, std::vector<String>& out)
     }
 }
 
-void collectVars(const Node& n, std::vector<String>& out)
+void collectVars(const Node& n, Ids& out)
 {
     checkNativeStack();
     switch (n.kind) {
@@ -492,17 +609,17 @@ bool containsArguments(const Node& n)
 
 // Annex B.3.3: a function declared in a block of sloppy code is also a `var` of the function around it, unless a `let`,
 // `const` or class of an enclosing block (or the top of the function) would clash with that `var`.
-void annexBScan(const Node& s, const std::set<String>& lexical, std::set<String>& out);
+void annexBScan(const Node& s, const IdSet& lexical, IdSet& out);
 
-void annexBList(const ecmascript::NodeList& list, const std::set<String>& outer, std::set<String>& out, bool top)
+void annexBList(const ecmascript::NodeList& list, const IdSet& outer, IdSet& out, bool top)
 {
-    std::set<String> inner = outer;
+    IdSet inner = outer;
     for (const ecmascript::NodePtr& s : list) {
         if ((s->kind == NK::VarDecl && s->varKind != VarKind::Var)) {
-            std::vector<String> names;
+            Ids names;
             for (const ecmascript::NodePtr& d : s->list)
                 collectPatternNames(*d->a, names);
-            inner.insert(names.begin(), names.end());
+            inner.insert(names);
         } else if (s->kind == NK::ClassDecl || (!top && s->kind == NK::FunctionDecl)) {
             inner.insert(s->text);
         }
@@ -515,7 +632,7 @@ void annexBList(const ecmascript::NodeList& list, const std::set<String>& outer,
         annexBScan(*s, inner, out);
 }
 
-void annexBSub(const ecmascript::NodePtr& body, const std::set<String>& lexical, std::set<String>& out)
+void annexBSub(const ecmascript::NodePtr& body, const IdSet& lexical, IdSet& out)
 {
     if (!body)
         return;
@@ -528,7 +645,7 @@ void annexBSub(const ecmascript::NodePtr& body, const std::set<String>& lexical,
     annexBScan(*body, lexical, out);
 }
 
-void annexBScan(const Node& s, const std::set<String>& lexical, std::set<String>& out)
+void annexBScan(const Node& s, const IdSet& lexical, IdSet& out)
 {
     checkNativeStack();
     switch (s.kind) {
@@ -540,14 +657,14 @@ void annexBScan(const Node& s, const std::set<String>& lexical, std::set<String>
         case NK::For:
         case NK::ForIn:
         case NK::ForOf: {
-            std::set<String> inner = lexical;
-            std::vector<String> names;
+            IdSet inner = lexical;
+            Ids names;
             if (s.kind == NK::For && s.a && s.a->kind == NK::VarDecl && s.a->varKind != VarKind::Var)
                 for (const ecmascript::NodePtr& d : s.a->list)
                     collectPatternNames(*d->a, names);
             if (s.kind != NK::For && s.a && s.varKind != VarKind::None && s.varKind != VarKind::Var)
                 collectPatternNames(*s.a, names);
-            inner.insert(names.begin(), names.end());
+            inner.insert(names);
             annexBSub(s.d, inner, out);
             break;
         }
@@ -558,25 +675,25 @@ void annexBScan(const Node& s, const std::set<String>& lexical, std::set<String>
         case NK::Try: {
             annexBSub(s.a, lexical, out);
             // (The name of `catch (e)` is no obstacle; the names of a pattern are.)
-            std::set<String> inner = lexical;
+            IdSet inner = lexical;
             if (s.b && s.b->kind != NK::Identifier) {
-                std::vector<String> names;
+                Ids names;
                 collectPatternNames(*s.b, names);
-                inner.insert(names.begin(), names.end());
+                inner.insert(names);
             }
             annexBSub(s.c, inner, out);
             annexBSub(s.d, lexical, out);
             break;
         }
         case NK::Switch: {
-            std::set<String> inner = lexical;
+            IdSet inner = lexical;
             for (const ecmascript::NodePtr& c : s.list)
                 for (const ecmascript::NodePtr& st : c->list) {
                     if (st->kind == NK::VarDecl && st->varKind != VarKind::Var) {
-                        std::vector<String> names;
+                        Ids names;
                         for (const ecmascript::NodePtr& d : st->list)
                             collectPatternNames(*d->a, names);
-                        inner.insert(names.begin(), names.end());
+                        inner.insert(names);
                     } else if (st->kind == NK::ClassDecl || st->kind == NK::FunctionDecl) {
                         inner.insert(st->text);
                     }
@@ -594,13 +711,13 @@ void annexBScan(const Node& s, const std::set<String>& lexical, std::set<String>
 }
 
 /// The names of the functions in blocks of `body` that are `var`s too, for sloppy code.
-void annexBNames(const ecmascript::NodeList& body, std::set<String>& out)
+void annexBNames(const ecmascript::NodeList& body, IdSet& out)
 {
-    std::set<String> top;
+    IdSet top;
     annexBList(body, top, out, true);
 }
 
-bool mentions(const Node& n, const String& name)
+bool mentions(const Node& n, Id name)
 {
     checkNativeStack();
     if (n.kind == NK::Identifier && n.text == name)
@@ -634,7 +751,7 @@ bool patternEvaluates(const Node& n)
 
 /// Whether the rest parameter `name` is only passed on in `n`, each time as the last argument of a call and the only spread
 /// one: `calls` counts them. (Not looked for inside functions: `Fn::captured` tells of those.)
-bool onlyPassedOn(const Node& n, const String& name, unsigned& calls)
+bool onlyPassedOn(const Node& n, Id name, unsigned& calls)
 {
     checkNativeStack();
     if (n.kind == NK::Identifier || n.kind == NK::FunctionDecl || n.kind == NK::ClassDecl) {
@@ -695,51 +812,6 @@ bool onlyApplies(const Node& n, unsigned& calls)
     return true;
 }
 
-/// Marks the names of `declAt` that statement `at` of a list mentions where they can be read before they are initialised.
-/// A nested function is looked at through the names it mentions (`capturedBelow`), which are kept for each one.
-void markEarlyReads(const Node& n, std::size_t at, bool hoisted,
-                    const std::unordered_map<std::u16string_view, std::size_t>& declAt,
-                    std::unordered_set<std::u16string_view>& early, CaptureCache& cache)
-{
-    checkNativeStack();
-    const auto mark = [&](std::u16string_view name) {
-        const auto it = declAt.find(name);
-        if (it != declAt.end() && (at <= it->second || hoisted))
-            early.insert(it->first);
-    };
-    if (isFunctionNode(n) || n.kind == NK::FieldDef || n.kind == NK::StaticBlock) {
-        for (const Name* name : capturedBelow(n, true, cache))
-            mark(name->text);
-        return;
-    }
-    if (n.kind == NK::Identifier)
-        mark(n.text);
-    for (const ecmascript::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
-        if (*child)
-            markEarlyReads(**child, at, hoisted, declAt, early, cache);
-    for (const ecmascript::NodePtr& child : n.list)
-        if (child)
-            markEarlyReads(*child, at, hoisted, declAt, early, cache);
-}
-
-/// The `let` and `const` names of a statement list that need a hole at scope entry because something can read them before
-/// they are initialised: text before the declaration, its own initialiser, or a function declaration, which is made at scope
-/// entry. One walk over the list, however many names it declares.
-std::unordered_set<std::u16string_view> earlyReadNames(const ecmascript::NodeList& statements,
-                                                       const std::vector<std::pair<String, std::size_t>>& names,
-                                                       CaptureCache& cache)
-{
-    std::unordered_set<std::u16string_view> early;
-    if (names.empty())
-        return early;
-    std::unordered_map<std::u16string_view, std::size_t> declAt;
-    for (const auto& [name, at] : names)
-        declAt.emplace(std::u16string_view(name), at);
-    for (std::size_t i = 0; i < statements.size(); ++i)
-        markEarlyReads(*statements[i], i, statements[i]->kind == NK::FunctionDecl, declAt, early, cache);
-    return early;
-}
-
 /// Whether evaluating a node can assign to a variable of this function.
 bool hasAssignment(const Node& n)
 {
@@ -759,7 +831,7 @@ bool hasAssignment(const Node& n)
 
 /// Whether evaluating a node can assign to the variable `name` of this function by an assignment or update in the node
 /// itself (an assignment to a member, or to another name, cannot).
-bool assignsName(const Node& n, const String& name)
+bool assignsName(const Node& n, Id name)
 {
     checkNativeStack();
     if (n.kind == NK::Assign || n.kind == NK::Update) {
@@ -796,7 +868,7 @@ bool makesString(const Node& n)
 }
 
 /// The names this function's own code adds to (`s += x`, `s = s + x`), and those it gives a string.
-void appendedNames(const Node& n, std::set<String>& added, std::set<String>& strings)
+void appendedNames(const Node& n, IdSet& added, IdSet& strings)
 {
     checkNativeStack();
     if (n.kind == NK::Assign && n.a->kind == NK::Identifier) {
@@ -858,7 +930,7 @@ bool usesArguments(const Node& n)
 }
 
 /// The names a target binds: of an assignment, a declaration or the head of a `for`-`in`/`of`. A member expression binds none.
-void targetNames(const Node& n, std::vector<String>& out)
+void targetNames(const Node& n, Ids& out)
 {
     checkNativeStack();
     switch (n.kind) {
@@ -886,7 +958,7 @@ void targetNames(const Node& n, std::vector<String>& out)
 }
 
 /// The names that node `n` itself stores to. True for one that may store to any: a direct `eval`, a `with`.
-bool storesHere(const Node& n, std::vector<String>& bound)
+bool storesHere(const Node& n, Ids& bound)
 {
     switch (n.kind) {
     case NK::Assign: case NK::Update: case NK::ForIn: case NK::ForOf:
@@ -920,10 +992,10 @@ bool storesToAny(const Node& n, const Hit& hit)
     checkNativeStack();
     if (const ecmascript::FunctionSummary* known = n.extra().known)
         return std::any_of(known->stored.begin(), known->stored.end(), [&](const Name* name) { return hit(name->text); });
-    std::vector<String> bound;
+    Ids bound;
     if (storesHere(n, bound))
         return true;
-    for (const String& b : bound)
+    for (const Id b : bound)
         if (hit(b))
             return true;
     for (const ecmascript::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
@@ -936,9 +1008,9 @@ bool storesToAny(const Node& n, const Hit& hit)
 }
 
 /// The same for a variable of one of `names` (a parameter).
-bool storesTo(const Node& n, const std::vector<String>& names)
+bool storesTo(const Node& n, const Ids& names)
 {
-    return storesToAny(n, [&](const String& b) { return std::find(names.begin(), names.end(), b) != names.end(); });
+    return storesToAny(n, [&](Id b) { return std::find(names.begin(), names.end(), b) != names.end(); });
 }
 
 bool isArgumentsName(const Node& n)
@@ -1140,7 +1212,7 @@ bool executorFits(const Node& n)
 /// How `name`, a parameter of an executor, is used in `n`: bit 0 as the callee of a plain call in the executor itself
 /// (`name(x)`, no spread, not optional), bit 1 read in any other way, bit 2 assigned, declared again, or bound by a
 /// pattern (a binding is a write).
-void executorUses(const Node& n, const String& name, unsigned& out, bool nested, bool binding)
+void executorUses(const Node& n, Id name, unsigned& out, bool nested, bool binding)
 {
     checkNativeStack();
     if (n.kind == NK::Identifier) {
@@ -1259,8 +1331,8 @@ public:
     void resume(const Node& n, CodeBlock* stub);
 
     CodeBlock* program(const Node& program);
-    CodeBlock* evalProgram(const Node& program, const std::vector<String>& names, bool strict, std::uint8_t home,
-                           const std::vector<std::uint16_t>& depths, const std::vector<String>& params,
+    CodeBlock* evalProgram(const Node& program, const Ids& names, bool strict, std::uint8_t home,
+                           const std::vector<std::uint16_t>& depths, const Ids& params,
                            const std::vector<std::uint8_t>& flags, const std::vector<EvalMapped>& mapped)
     {
         evalMapped_ = &mapped;
@@ -1419,6 +1491,20 @@ private:
         return known;
     }
     std::uint16_t atom(const String& name) { return atom(vm_.internKey(name)); }
+    std::uint16_t atom(const NameRef& name) { return atom(Id(name)); }
+    std::uint16_t atom(Id name)
+    {
+        Name* const n = name.name();
+        if (!n)
+            return atom(String());
+        if (!fn_->serial)
+            fn_->serial = captures_.names.newMark();
+        if (n->atomOf != fn_->serial) {
+            n->atom = atom(n->text);
+            n->atomOf = fn_->serial;
+        }
+        return n->atom;
+    }
     /// The same of a name or a symbol whose count the block takes.
     std::uint16_t atom(Key key)
     {
@@ -1532,7 +1618,7 @@ private:
     }
 
     // ---------------------------------------------------------------- scopes ---
-    Binding* findInScopes(Fn& fn, const String& name)
+    Binding* findInScopes(Fn& fn, Id name)
     {
         for (std::size_t i = fn.scopes.size(); i-- > 0;)
             if (Binding* b = fn.scopes[i].find(name))
@@ -1551,12 +1637,12 @@ private:
         fn_->scopes.pop_back();
     }
 
-    bool isCaptured(const String& name) const
+    bool isCaptured(Id name) const
     {
-        return fn_->captured.count(name) != 0 || fn_->captured.count(String(u"%all")) != 0;
+        return fn_->captured.count(name) || fn_->captured.count(captures_.names.all);
     }
 
-    Binding& declare(const String& name, BKind kind)
+    Binding& declare(Id name, BKind kind)
     {
         Scope& scope = fn_->scopes.back();
         if (Binding* b = scope.find(name))
@@ -1579,17 +1665,17 @@ private:
         bool checked = false;  ///< a read needs the hole check
         bool isConst = false;
         bool isFnName = false;  ///< a named function expression's own name: stores are ignored (an error in strict code)
-        const String* importName = nullptr;  ///< an imported binding: what to read of the namespace object it holds
+        Id importName;                       ///< an imported binding: what to read of the namespace object it holds
         std::int16_t mapIndex = -1;          ///< a mapped parameter (`Binding::mapIndex`)
-        const String* margs = nullptr;       ///< and the hidden variable that holds its arguments object
+        Id margs;                            ///< and the hidden variable that holds its arguments object
     };
 
-    Ref resolve(const String& name)
+    Ref resolve(Id name)
     {
         return resolveIn(*fn_, name);
     }
 
-    Ref resolveIn(Fn& fn, const String& name)
+    Ref resolveIn(Fn& fn, Id name)
     {
         Ref r;
         if (Binding* b = findInScopes(fn, name)) {
@@ -1598,11 +1684,10 @@ private:
             r.isConst = b->kind == BKind::Const;
             r.isFnName = b->kind == BKind::FnName;
             r.checked = b->tdz && !b->initialized;
-            if (!b->importName.empty())
-                r.importName = &b->importName;
+            r.importName = b->importName;
             if (b->mapIndex >= 0) {
                 r.mapIndex = b->mapIndex;
-                r.margs = b->margs ? b->margs : &fn.margsName;
+                r.margs = b->margs.empty() ? fn.margsName : b->margs;
             }
             return r;
         }
@@ -1612,10 +1697,9 @@ private:
         Ref outer = resolveIn(*fn.parent, name);
         if (outer.kind == Ref::Global)
             return r;
-        auto it = fn.upvalIndex.find(name);
         std::uint16_t index;
-        if (it != fn.upvalIndex.end()) {
-            index = it->second;
+        if (const std::uint16_t* known = fn.upvalIndex.find(name)) {
+            index = *known;
         } else {
             UpvalDesc d;
             if (outer.kind == Ref::Local) {
@@ -1629,7 +1713,7 @@ private:
             }
             index = std::uint16_t(fn.block->upvals.size());
             fn.block->upvals.push_back(d);
-            fn.upvalIndex[name] = index;
+            fn.upvalIndex.put(name, index);
         }
         r.kind = Ref::Upval;
         r.upval = index;
@@ -1658,7 +1742,7 @@ private:
     }
     std::uint16_t margsReg(const Ref& r)
     {
-        const Ref m = resolve(*r.margs);
+        const Ref m = resolve(r.margs);
         if (m.kind == Ref::Local && !m.binding->boxed)
             return m.binding->reg;
         const std::uint16_t t = temp();
@@ -1671,19 +1755,19 @@ private:
     /// this code that has a direct `eval` in it, and the ones of the code a direct `eval` runs in.
     /// With `declared`, a name that a function around this code declares: only the eval objects of the functions inside
     /// that one, where a `var` of eval code can hide the name.
-    std::vector<Ref> evalEnvRefs(const String* declared = nullptr)
+    std::vector<Ref> evalEnvRefs(Id declared = {})
     {
         std::vector<Ref> refs;
-        if (heldLookup_ || (declared && (declared->empty() || (*declared)[0] == u'%' || *declared == u"this")))
+        if (heldLookup_ || (!declared.empty() && (declared[0] == u'%' || declared == u"this")))
             return refs;
         for (Fn* f = fn_; f; f = f->parent) {
-            if (declared && !f->evalOuter && findInScopes(*f, *declared))
+            if (!declared.empty() && !f->evalOuter && findInScopes(*f, declared))
                 break;
             if (!f->evalEnvName.empty())
                 refs.push_back(resolve(f->evalEnvName));
             if (f->evalOuter)
                 for (std::size_t i = f->scopes.size(); i-- > 0;) {  // the caller's scopes, made again: innermost first
-                    if (declared && f->scopes[i].find(*declared))
+                    if (!declared.empty() && f->scopes[i].find(declared))
                         return refs;
                     for (const Binding& b : f->scopes[i].bindings)
                         if (isEvalEnvName(b.name))
@@ -1693,7 +1777,7 @@ private:
         return refs;
     }
     /// The read of `name` from the first of the eval objects `envs` that has it, into `d`; then a jump to `done`.
-    void envLoads(const std::vector<Ref>& envs, const String& name, std::uint16_t d, Label& done)
+    void envLoads(const std::vector<Ref>& envs, Id name, std::uint16_t d, Label& done)
     {
         const std::uint16_t mark = fn_->top;
         for (const Ref& e : envs) {
@@ -1710,8 +1794,8 @@ private:
     bool tail_ = false;                ///< the next expression is in tail position (`expr`)
     const Node* tailNode_ = nullptr;   ///< the conditional, logical or comma expression whose last operand is
     bool heldLookup_ = false;       ///< the objects that could bind the name were looked in already (`withHolder`)
-    std::set<String> evalOuters_;  ///< eval code: the names of the functions around the one that called `eval`
-    std::set<String> evalCatch_;   ///< eval code: the parameters of the catch clauses around the call
+    IdSet evalOuters_;  ///< eval code: the names of the functions around the one that called `eval`
+    IdSet evalCatch_;   ///< eval code: the parameters of the catch clauses around the call
     const std::vector<EvalMapped>* evalMapped_ = nullptr;  ///< and which of them are mapped parameters
     const std::vector<std::uint8_t>* evalFlags_ = nullptr;  ///< eval code: EvalVar::flags of each of the caller's names
     /// The eval object of `e` in a register of its own.
@@ -1726,7 +1810,7 @@ private:
     /// For the object of each `with` statement around a use of `name`, innermost first: the test whether it binds the
     /// name, `found(register of the object)` when it does, and a jump to `done`. What follows runs when none binds it.
     template <class Found>
-    void withLookup(const std::vector<Ref>& withs, const String& name, Label& done, Found&& found)
+    void withLookup(const std::vector<Ref>& withs, Id name, Label& done, Found&& found)
     {
         const std::uint16_t mark = fn_->top;
         for (const Ref& w : withs) {
@@ -1743,7 +1827,7 @@ private:
 
     /// A read or a store of `name` on the `with` object `obj`, which was found to bind it: the object is asked once more
     /// whether it has the property. Strict code throws when it has not; sloppy code reads undefined, or stores.
-    void withStill(std::uint16_t obj, const String& name)
+    void withStill(std::uint16_t obj, Id name)
     {
         const std::uint16_t mark = fn_->top;
         const std::uint16_t still = temp();
@@ -1751,14 +1835,14 @@ private:
         if (fn_->strict) {
             Label there;
             emitJump(Op::JTrue, still, there);
-            emit(Op::ThrowError, std::uint32_t(ErrorCode::ReferenceError), constant(fromValue(vm_, ctx_.str(name + u" is not defined"))));
+            emit(Op::ThrowError, std::uint32_t(ErrorCode::ReferenceError), constant(fromValue(vm_, ctx_.str(name.str() + u" is not defined"))));
             bind(there);
         }
         fn_->top = mark;
     }
 
     /// Read `name` into `dst` (or a register of its own, when `dst` is negative and the variable lives in one).
-    std::uint16_t loadVar(const String& name, int dst, const Node& at, bool forTypeof = false)
+    std::uint16_t loadVar(Id name, int dst, const Node& at, bool forTypeof = false)
     {
         if (fn_->strict && isStrictReserved(name))
             syntaxError(at, "Unexpected strict mode reserved word");
@@ -1794,9 +1878,9 @@ private:
         }
         Ref r = resolve(name);
         const bool looked = std::exchange(looked_, false);
-        if (r.importName) {
+        if (!r.importName.empty()) {
             // The property of the namespace object the binding holds: a live binding of the exporting module.
-            const String exported = *r.importName;
+            const Id exported = r.importName;
             const std::uint16_t d = dst >= 0 ? std::uint16_t(dst) : temp();
             std::uint16_t ns = d;
             if (r.kind == Ref::Local && !r.binding->boxed)
@@ -1831,7 +1915,7 @@ private:
                 argLoad(r, d);
         } else if (r.kind == Ref::Upval) {
             // A `var` of eval code in a function between here and the variable hides it.
-            const std::vector<Ref> envs = evalEnvRefs(&name);
+            const std::vector<Ref> envs = evalEnvRefs(name);
             Label done;
             envLoads(envs, name, d, done);
             emit(Op::GetUpval, d, r.upval);
@@ -1866,7 +1950,7 @@ private:
     }
 
     /// Store `src` in the variable `name`; `init` for the statement that declares it.
-    void storeVar(const String& name, std::uint16_t src, bool init, const Node& at)
+    void storeVar(Id name, std::uint16_t src, bool init, const Node& at)
     {
         if (!init && fn_->strict && (name == u"eval" || name == u"arguments"))
             syntaxError(at, "Unexpected eval or arguments in strict mode");
@@ -1929,7 +2013,7 @@ private:
             Label done;
             if (!init) {
                 const std::uint16_t mark = fn_->top;
-                for (const Ref& e : evalEnvRefs(&name)) {
+                for (const Ref& e : evalEnvRefs(name)) {
                     const std::uint16_t env = loadEnv(e), flag = temp();
                     emit(Op::EnvHas, flag, env, atom(name));
                     Label next;
@@ -2068,11 +2152,11 @@ private:
     {
         return isFunctionNode(n) && n.text.empty() && !n.isMethod;
     }
-    std::uint16_t exprNamed(const Node& n, int dst, const String& binding)
+    std::uint16_t exprNamed(const Node& n, int dst, Id binding)
     {
         // (`export default` of an expression is held in `%default`: the name it gives is "default".)
         static const String kDefault = u"default";
-        const String& name = binding == u"%default" ? kDefault : binding;
+        const String& name = binding == u"%default" ? kDefault : binding.str();
         if (isAnonymousFunction(n))
             return function(n, name, dst);
         if (n.kind == NK::ClassExpr && n.text.empty())
@@ -2085,7 +2169,7 @@ private:
     void statements(const ecmascript::NodeList& list);
     void blockScoped(const ecmascript::NodeList& list, bool newScope);
     void declareLexical(const ecmascript::NodeList& list);
-    void declareHead(const std::vector<String>& names, BKind kind, bool early);
+    void declareHead(const Ids& names, BKind kind, bool early);
     void hoistFunctions(const ecmascript::NodeList& list);
     void annexBCopy(const Node& n);
     void branch(const Node& n);
@@ -2106,19 +2190,19 @@ private:
     void withStatement(const Node& n);
     /// The `with` objects a name is looked up on before its own binding, innermost first: those of the `with`
     /// statements around this code that are nearer than any scope binding the name.
-    std::vector<Ref> withRefs(const String& name);
+    std::vector<Ref> withRefs(Id name);
     /// Whether a `with` object may take this name: then the fast paths that write a local's register directly do not
     /// apply.
-    bool viaWith(const String& name) { return openWiths_ && !inWithLookup_ && !withRefs(name).empty(); }
+    bool viaWith(Id name) { return openWiths_ && !inWithLookup_ && !withRefs(name).empty(); }
     /// For a name that is read and then stored (or stored after the value is evaluated), with a `with` around it: a
     /// register with the object that binds the name, or undefined when none does, so that the lookup is made once.
     /// Negative when no `with` is around the name.
-    int withHolder(const String& name)
+    int withHolder(Id name)
     {
         const std::vector<Ref> withs = openWiths_ && !inWithLookup_ ? withRefs(name) : std::vector<Ref>();
         // (The same for the eval objects: a `var` that eval code of the right side declares does not move the target.)
         const Ref r = resolve(name);
-        const std::vector<Ref> envs = r.kind == Ref::Local ? std::vector<Ref>() : evalEnvRefs(r.kind == Ref::Upval ? &name : nullptr);
+        const std::vector<Ref> envs = r.kind == Ref::Local ? std::vector<Ref>() : evalEnvRefs(r.kind == Ref::Upval ? name : Id());
         if (withs.empty() && envs.empty())
             return -1;
         const std::uint16_t holder = temp();
@@ -2140,7 +2224,7 @@ private:
         bind(done);
         return holder;
     }
-    void loadHeld(int holder, const String& name, std::uint16_t dst, const Node& at)
+    void loadHeld(int holder, Id name, std::uint16_t dst, const Node& at)
     {
         if (holder < 0) {
             loadVar(name, dst, at);
@@ -2159,7 +2243,7 @@ private:
         emitCached(Op::GetProp, dst, std::uint16_t(holder), atom(name));
         bind(end);
     }
-    void storeHeld(int holder, const String& name, std::uint16_t src, const Node& at)
+    void storeHeld(int holder, Id name, std::uint16_t src, const Node& at)
     {
         if (holder < 0) {
             storeVar(name, src, false, at);
@@ -2181,7 +2265,7 @@ private:
     }
     std::uint32_t openWiths_ = 0;  ///< `with` bodies being compiled (in this function or one around it)
     bool inWithLookup_ = false;
-    void loopBody(const Node& body, Label& breakL, Label& continueL, std::vector<String> labels);
+    void loopBody(const Node& body, Label& breakL, Label& continueL, Ids labels);
     void emitFinallyFor(std::size_t fromDepth);
     /// A list of statements with `using` declarations of its own: 0 for none, 2 when one is an `await using`, else 1.
     static int usingsIn(const ecmascript::NodeList& list)
@@ -2223,7 +2307,7 @@ private:
     /// Whether statements leave their value in `resultReg`: a program's and an eval's do.
     bool valued() const { return (fn_->isProgram || fn_->completion) && fn_->executorReturns.empty(); }
 
-    std::vector<String> pendingLabels_;
+    Ids pendingLabels_;
     bool evalHome_ = false;  ///< compiling eval code that was called from inside a method
     bool evalDerived_ = false;  ///< ... from inside a derived constructor, or an arrow function of one
     /// The `const` names of the program's top level: properties of the global object here (writable, so that a later
@@ -2238,14 +2322,14 @@ private:
     };
     static constexpr std::size_t kManyPrivates = 256;
     std::vector<ManyPrivates> manyPrivates_;
-    const ManyPrivates* manyPrivate(const String& name) const
+    const ManyPrivates* manyPrivate(Id name) const
     {
         for (std::size_t i = manyPrivates_.size(); i-- > 0;)
             if (manyPrivates_[i].index.count(name))
                 return &manyPrivates_[i];
         return nullptr;
     }
-    static bool has(const std::shared_ptr<const std::unordered_set<String>>& names, const String& name) { return names && names->count(name); }
+    static bool has(const std::shared_ptr<const std::unordered_set<String>>& names, Id name) { return names && names->count(name); }
     std::shared_ptr<const std::unordered_set<String>> globalConsts_;  ///< shared with lazy stubs; null when there are none
     std::unordered_set<String> globalLexicals_;  ///< the `let`, `const` and `class` names of the program's top level
     /// Every name the program's top level declares (`var`, function, `let`, `const`, `class`): a binding of the global
@@ -2308,7 +2392,7 @@ private:
     }
     /// A hidden variable of the class's scope that the functions of the class read; the caller sets its register, then
     /// makes the box.
-    std::uint16_t hiddenBox(const String& name)
+    std::uint16_t hiddenBox(Id name)
     {
         fn_->captured.insert(name);
         Binding& b = declare(name, BKind::Const);
@@ -2323,7 +2407,7 @@ private:
     void makeAccessor(const Node& m, Decorated& dec);
     void decoratedElement(const Node& m, Decorated& dec, std::uint16_t f, std::uint16_t proto);
     std::uint16_t decorate(const char16_t* kind, const Node& m, Decorated& dec, int value, int target);
-    void decoratedApply(Decorated& dec, const String& name, std::uint16_t f, std::uint16_t proto, std::vector<const Node*>& staticItems);
+    void decoratedApply(Decorated& dec, Id name, std::uint16_t f, std::uint16_t proto, std::vector<const Node*>& staticItems);
     void runInitializers(std::uint16_t receiver, int initializers, int value, int extra);
     bool decoratedInit(const Node& item, bool isStatic);
     void storeThis(std::uint16_t src);
@@ -2341,7 +2425,7 @@ private:
     /// where `super()` writes it, goes through the box.
     bool thisInRegister()
     {
-        return !fn_->isArrow && (!thisBindsLate() || !findInScopes(*fn_, String(u"this")));
+        return !fn_->isArrow && (!thisBindsLate() || !findInScopes(*fn_, Id(u"this")));
     }
     /// A register holding `this`: register 0, or a copy of the captured one inside an arrow.
     std::uint16_t thisRegister()
@@ -2350,7 +2434,7 @@ private:
         if (thisInRegister())
             return 0;
         const std::uint16_t t = temp();
-        loadVar(String(u"this"), t, Node(NK::ThisExpr));
+        loadVar(Id(u"this"), t, Node(NK::ThisExpr));
         return t;
     }
     /// In a derived constructor, and the arrows inside it, `this` is not there until `super()` has returned.
@@ -2368,7 +2452,7 @@ private:
         if (!thisBindsLate())
             return;
         const std::uint16_t mark = fn_->top;
-        const std::uint16_t flag = loadVar(String(u"%bound"), -1, at);
+        const std::uint16_t flag = loadVar(Id(u"%bound"), -1, at);
         emit(Op::CheckBound, flag);
         fn_->top = mark;
     }
@@ -2377,28 +2461,28 @@ private:
     {
         if (!fn_->isArrow && (fn_->block->flags & CodeBlock::kDerived)) {
             const std::uint16_t mark = fn_->top;
-            const std::uint16_t flag = loadVar(String(u"%bound"), -1, Node(NK::ThisExpr));
+            const std::uint16_t flag = loadVar(Id(u"%bound"), -1, Node(NK::ThisExpr));
             emit(Op::CheckDerivedRet, r, flag);
             fn_->top = mark;
             // An arrow function may have made `this`, which lives in its box.
-            if (Binding* b = findInScopes(*fn_, String(u"this")))
+            if (Binding* b = findInScopes(*fn_, Id(u"this")))
                 emit(Op::GetBox, 0, b->reg);
         }
         emit(Op::Ret, r);
     }
     // ---------------------------------------------------------- early errors ---
-    void checkDeclarations(const ecmascript::NodeList& statements, bool functionTop, const std::vector<String>* params = nullptr);
-    void checkDeclarations(const std::vector<const Node*>& statements, bool functionTop, const std::vector<String>* params = nullptr);
-    void checkBindingName(const String& name, const Node& at);
+    void checkDeclarations(const ecmascript::NodeList& statements, bool functionTop, const Ids* params = nullptr);
+    void checkDeclarations(const std::vector<const Node*>& statements, bool functionTop, const Ids* params = nullptr);
+    void checkBindingName(Id name, const Node& at);
     void checkPatternNames(const Node& target);  ///< checkBindingName for every name a declaration's target binds
     /// The early errors of the names `let`, `const`, `using` or a catch parameter declare: none is `let`, none is
     /// declared twice, and none is a `var` of `body` (a loop's or a catch clause's), when one is given.
-    void checkLexicalNames(const std::vector<String>& names, const Node& at, const Node* body);
-    void checkParams(const Node& fn, std::vector<String>& names);
+    void checkLexicalNames(const Ids& names, const Node& at, const Node* body);
+    void checkParams(const Node& fn, Ids& names);
     void checkClassMembers(const Node& cls);
     CodeBlock* programOnce(const Node& program);
-    CodeBlock* evalOnce(const Node& program, const std::vector<String>& names, bool strict, const std::vector<std::uint16_t>& depths,
-                        const std::vector<String>& params);
+    CodeBlock* evalOnce(const Node& program, const Ids& names, bool strict, const std::vector<std::uint16_t>& depths,
+                        const Ids& params);
     void emitEvalScope();
     void functionBody(const Node& n, CodeBlock* block);
 };
@@ -2497,15 +2581,15 @@ std::uint16_t Compiler::expr(const Node& n, int dst)
                 if (isStrictReserved(n.text))
                     syntaxError(n, "Unexpected strict mode reserved word");
             // A field initialiser has no `arguments`, and eval code in one may not name it.
-            if (n.text == u"arguments" && inEvalThroughArrows() && resolve(n.text).kind == Ref::Global && resolve(String(u"%noargs")).kind != Ref::Global)
+            if (n.text == u"arguments" && inEvalThroughArrows() && resolve(n.text).kind == Ref::Global && resolve(Id(u"%noargs")).kind != Ref::Global)
                 syntaxError(n, "'arguments' is not allowed in class field initializer or static initialization block");
             return loadVar(n.text, dst, n);
         case NK::ThisExpr: {
             checkThisBound(n);
-            if (inEvalThroughArrows() && resolve(String(u"this")).kind == Ref::Global)
-                return loadVar(String(u"globalThis"), dst, n);
+            if (inEvalThroughArrows() && resolve(Id(u"this")).kind == Ref::Global)
+                return loadVar(Id(u"globalThis"), dst, n);
             if (!thisInRegister())
-                return loadVar(String(u"this"), dst, n);
+                return loadVar(Id(u"this"), dst, n);
             if (dst >= 0 && dst != 0) {
                 emit(Op::Mov, std::uint16_t(dst), 0);
                 return std::uint16_t(dst);
@@ -2530,7 +2614,7 @@ std::uint16_t Compiler::expr(const Node& n, int dst)
             // `arguments` is no other's, and the function's own name gives way to it. Looked up in this function's scopes
             // only: `resolve` would capture an outer one.)
             if ((fn_->block->flags & CodeBlock::kArgCount) && isArgumentsLength(n)) {
-                const Binding* own = findInScopes(*fn_, String(u"arguments"));
+                const Binding* own = findInScopes(*fn_, Id(u"arguments"));
                 if (!own || own->kind == BKind::FnName) {
                     const std::uint16_t d = dest(dst);
                     emit(Op::ArgCount, d);
@@ -2553,7 +2637,7 @@ std::uint16_t Compiler::expr(const Node& n, int dst)
             checkThisBound(n);
             const std::uint16_t d = dest(dst);
             if (!thisInRegister())
-                loadVar(String(u"this"), d, n);
+                loadVar(Id(u"this"), d, n);
             else
                 emit(Op::Mov, d, 0);
             return d;
@@ -2681,9 +2765,9 @@ std::uint16_t Compiler::expr(const Node& n, int dst)
             if (fn_->isProgram)
                 syntaxError(n, "new.target expression is not allowed here");
             if (fn_->isArrow) {
-                if (resolve(String(u"%newtarget")).kind == Ref::Global)
+                if (resolve(Id(u"%newtarget")).kind == Ref::Global)
                     syntaxError(n, "new.target expression is not allowed here");
-                return loadVar(String(u"%newtarget"), dst, n);
+                return loadVar(Id(u"%newtarget"), dst, n);
             }
             const std::uint16_t d = dest(dst);
             emit(Op::NewTarget, d);
@@ -2922,12 +3006,12 @@ std::uint16_t Compiler::function(const Node& n, const String& inferredName, int 
 void Compiler::storeThis(std::uint16_t src)
 {
     if (fn_->isArrow) {
-        storeVar(String(u"this"), src, true, Node(NK::ThisExpr));
+        storeVar(Id(u"this"), src, true, Node(NK::ThisExpr));
         return;
     }
     if (src != 0)
         emit(Op::Mov, 0, src);
-    if (Binding* b = findInScopes(*fn_, String(u"this"))) {
+    if (Binding* b = findInScopes(*fn_, Id(u"this"))) {
         if (b->boxed)
             emit(Op::PutBox, b->reg, 0);
         else
@@ -2966,7 +3050,7 @@ void Compiler::checkClassMembers(const Node& n)
     for (const ecmascript::NodePtr& m : n.list) {
         if ((m->kind != NK::MethodDef && m->kind != NK::FieldDef) || !m->isPrivate)
             continue;
-        const String& pn = m->a->text;
+        Id pn = m->a->text;
         if (pn == u"#constructor")
             syntaxError(*m, "Classes may not have a private field named '#constructor'");
         const int kind = m->kind == NK::MethodDef && m->propKind == PropKind::Getter ? 1
@@ -3010,9 +3094,9 @@ std::uint16_t Compiler::classExpr(const Node& cls, int dst, const String& inferr
     const bool scoped = innerBinding && !cls.text.empty();
     // The class's private names, each a binding of the scope the class's functions see; the fields and the methods
     // that use them are other functions, so each is captured.
-    std::vector<String> privateNames;
+    Ids privateNames;
     for (const ecmascript::NodePtr& m : cls.list)
-        if (m->isPrivate && !m->declared && m->a && std::find(privateNames.begin(), privateNames.end(), m->a->text) == privateNames.end())
+        if (m->isPrivate && !m->declared && m->a && std::find(privateNames.begin(), privateNames.end(), Id(m->a->text)) == privateNames.end())
             privateNames.push_back(m->a->text);
     for (const auto& slot : decorated.storage)
         privateNames.push_back(slot.second);
@@ -3062,7 +3146,7 @@ std::uint16_t Compiler::classExpr(const Node& cls, int dst, const String& inferr
         const std::uint16_t all = b.reg;
         emit(Op::NewArray, all, 0);
         const std::uint16_t one = temp();
-        for (const String& pn : privateNames) {
+        for (const Id pn : privateNames) {
             many.index.emplace(pn, std::uint32_t(many.index.size()));
             emit(Op::NewPrivateName, one, atom(pn));
             emit(Op::ArrayPush, all, one);
@@ -3074,7 +3158,7 @@ std::uint16_t Compiler::classExpr(const Node& cls, int dst, const String& inferr
         popManyPrivates.list = &manyPrivates_;
         privateNames.clear();
     }
-    for (const String& pn : privateNames) {
+    for (const Id pn : privateNames) {
         fn_->captured.insert(pn);
         Binding& b = declare(pn, BKind::Const);
         b.initialized = true;
@@ -3171,7 +3255,7 @@ std::uint16_t Compiler::classExpr(const Node& cls, int dst, const String& inferr
         if (m->isPrivate) {
             // Made once here; each instance (or the class, if static) gets it where its fields are set up.
             const String& pn = m->a->text;
-            const String holder = pn + (m->propKind == PropKind::Getter ? u" get" : m->propKind == PropKind::Setter ? u" set" : u" method");
+            const Id holder = pn + (m->propKind == PropKind::Getter ? u" get" : m->propKind == PropKind::Setter ? u" set" : u" method");
             fn_->captured.insert(holder);
             Binding& hb = declare(holder, BKind::Const);
             hb.initialized = true;
@@ -3285,27 +3369,27 @@ CodeBlock* Compiler::compileInitOnce(const std::vector<const Node*>& items, bool
     const std::uint32_t savedLine = line_;
     Label* savedChain = chain_;
     chain_ = nullptr;
-    std::vector<String> savedLabels;
+    Ids savedLabels;
     savedLabels.swap(pendingLabels_);
     fn_ = &child;
     try {
         fn_->top = 1;
         block->nregs = 1;
         pushScope();
-        if (isCaptured(String(u"this"))) {
-            Binding& b = declare(String(u"this"), BKind::Var);
+        if (isCaptured(Id(u"this"))) {
+            Binding& b = declare(Id(u"this"), BKind::Var);
             emit(Op::Mov, b.reg, 0);
             if (b.boxed)
                 emit(Op::NewBox, b.reg);
         }
-        if (isCaptured(String(u"%newtarget"))) {
-            Binding& b = declare(String(u"%newtarget"), BKind::Var);
+        if (isCaptured(Id(u"%newtarget"))) {
+            Binding& b = declare(Id(u"%newtarget"), BKind::Var);
             emit(Op::LoadUndef, b.reg);
             if (b.boxed)
                 emit(Op::NewBox, b.reg);
         }
-        if (isCaptured(String(u"%all"))) {
-            Binding& b = declare(String(u"%noargs"), BKind::Var);
+        if (isCaptured(Id(u"%all"))) {
+            Binding& b = declare(Id(u"%noargs"), BKind::Var);
             emit(Op::LoadUndef, b.reg);
             if (b.boxed)
                 emit(Op::NewBox, b.reg);
@@ -3323,7 +3407,7 @@ CodeBlock* Compiler::compileInitOnce(const std::vector<const Node*>& items, bool
             const std::uint16_t mark = fn_->top;
             if (item->kind == NK::MethodDef) {
                 const String& pn = item->a->text;
-                const String holder = pn + (item->propKind == PropKind::Getter ? u" get" : item->propKind == PropKind::Setter ? u" set" : u" method");
+                const Id holder = pn + (item->propKind == PropKind::Getter ? u" get" : item->propKind == PropKind::Setter ? u" set" : u" method");
                 const std::uint16_t sym = temp();
                 loadVar(pn, sym, *item);
                 const std::uint16_t fnReg = temp();
@@ -3335,9 +3419,9 @@ CodeBlock* Compiler::compileInitOnce(const std::vector<const Node*>& items, bool
                 pushScope();
                 const std::size_t outerVars = fn_->varScope;
                 fn_->varScope = fn_->scopes.size() - 1;
-                std::vector<String> vars;
+                Ids vars;
                 collectVars(*item->d, vars);
-                for (const String& v : vars) {
+                for (const Id v : vars) {
                     Binding& b = declare(v, BKind::Var);
                     emit(Op::LoadUndef, b.reg);
                     if (b.boxed)
@@ -3730,7 +3814,7 @@ std::uint16_t Compiler::decorate(const char16_t* kind, const Node& m, Decorated&
 }
 
 /// After the body of the class: the decorators are applied. The class in `f` is then the one its decorators gave.
-void Compiler::decoratedApply(Decorated& dec, const String& name, std::uint16_t f, std::uint16_t proto, std::vector<const Node*>& staticItems)
+void Compiler::decoratedApply(Decorated& dec, Id name, std::uint16_t f, std::uint16_t proto, std::vector<const Node*>& staticItems)
 {
     const std::uint16_t mark = fn_->top;
     for (const Node* m : dec.elements)
@@ -3943,7 +4027,7 @@ std::uint16_t Compiler::unary(const Node& n, int dst)
             }
             // A name that the object of a `with` around it has is deleted from that object.
             const std::vector<Ref> withs = target.kind == NK::Identifier && openWiths_ ? withRefs(target.text) : std::vector<Ref>();
-            const std::vector<Ref> hiders = target.kind == NK::Identifier && resolve(target.text).kind == Ref::Upval ? evalEnvRefs(&target.text.str()) : std::vector<Ref>();
+            const std::vector<Ref> hiders = target.kind == NK::Identifier && resolve(target.text).kind == Ref::Upval ? evalEnvRefs(target.text) : std::vector<Ref>();
             if (target.kind == NK::Identifier && (!withs.empty() || !hiders.empty() || resolve(target.text).kind == Ref::Global)) {
                 // An eval-declared variable can be deleted; so can a configurable property of the global object.
                 const bool global = resolve(target.text).kind == Ref::Global;
@@ -4786,7 +4870,7 @@ bool Compiler::promiseInPlaceFits(const Node& n)
         return false;
     if (!fn_->strict && (hasUseStrict(*f.d) || classDepth_ > 0))
         return false;
-    return resolve(String(u"Promise")).kind == Ref::Global && executorFits(*f.d);
+    return resolve(Id(u"Promise")).kind == Ref::Global && executorFits(*f.d);
 }
 
 const Compiler::Settler* Compiler::settlerFor(const Node& n)
@@ -4813,7 +4897,7 @@ bool Compiler::executorMayThrow(const Node& body)
             return true;
         case NK::Identifier: {
             const Ref r = resolve(a.text);
-            return r.kind == Ref::Local ? !r.checked && !r.importName : r.kind == Ref::Global && a.text == u"undefined";
+            return r.kind == Ref::Local ? !r.checked && r.importName.empty() : r.kind == Ref::Global && a.text == u"undefined";
         }
         default:
             return false;
@@ -4854,7 +4938,7 @@ std::uint16_t Compiler::promiseInPlace(const Node& n, int dst)
     // promise where it is called.
     unsigned mask = 0;
     bool settles[2] = {false, false};
-    std::vector<String> params;
+    Ids params;
     for (std::size_t k = 0; k < f.list.size(); ++k) {
         unsigned uses = 0;
         executorUses(*f.d, f.list[k]->text, uses, false, false);
@@ -4867,12 +4951,12 @@ std::uint16_t Compiler::promiseInPlace(const Node& n, int dst)
     emit(Op::PromiseNew, promise, mask);
 
     // The names closures inside the executor take from its own scope live in boxes too.
-    std::vector<String> added;
+    Ids added;
     {
-        std::set<String> inner;
+        IdSet inner;
         collectCaptured(*f.d, inner, captures_);
-        for (const String& name : inner)
-            if (fn_->captured.insert(name).second)
+        for (const Id name : inner.sorted())
+            if (fn_->captured.insert(name))
                 added.push_back(name);
     }
     pushScope();
@@ -4893,7 +4977,7 @@ std::uint16_t Compiler::promiseInPlace(const Node& n, int dst)
     // throws rejects the promise, unless it was settled before.
     std::vector<JumpCtx> savedJumps;
     savedJumps.swap(fn_->jumps);
-    std::vector<String> savedLabels;
+    Ids savedLabels;
     savedLabels.swap(pendingLabels_);
     Label* savedChain = std::exchange(chain_, nullptr);
     const bool savedDiscard = std::exchange(discard_, false);
@@ -4933,7 +5017,7 @@ std::uint16_t Compiler::promiseInPlace(const Node& n, int dst)
     fn_->jumps.swap(savedJumps);
     settlers_.resize(settlersBefore);
     popScope();
-    for (const String& name : added)
+    for (const Id name : added)
         fn_->captured.erase(name);
     emit(Op::Mov, d, promise);
     jump(done);
@@ -5036,7 +5120,7 @@ std::uint16_t Compiler::call(const Node& n, int dst, bool isNew)
         return promiseInPlace(n, dst);
     if (!isNew && !n.optional && n.list.empty() && n.a && n.a->kind == NK::Member && !n.a->computed && !n.a->optional &&
         n.a->text == u"withResolvers" && n.a->a && n.a->a->kind == NK::Identifier && n.a->a->text == u"Promise" &&
-        !openWiths_ && resolve(String(u"Promise")).kind == Ref::Global)
+        !openWiths_ && resolve(Id(u"Promise")).kind == Ref::Global)
         return withResolversInPlace(n, dst);
     if (!isNew) {
         if (const Settler* s = settlerFor(n)) {
@@ -5079,7 +5163,7 @@ std::uint16_t Compiler::call(const Node& n, int dst, bool isNew)
         callee.a->extra().strs[0].find(u'y') == String::npos)
         sharedLiteral_ = callee.a.get();
     const bool superCall = callee.kind == NK::SuperExpr;
-    if (superCall && (isNew || (fn_->isArrow ? resolve(String(u"%callee")).kind == Ref::Global
+    if (superCall && (isNew || (fn_->isArrow ? resolve(Id(u"%callee")).kind == Ref::Global
                                               : !((fn_->block->flags & CodeBlock::kClassConstructor) && (fn_->block->flags & CodeBlock::kDerived)))))
         syntaxError(n, "'super' keyword unexpected here");
     if (superCall && fn_->isArrow && !thisBindsLate())
@@ -5097,11 +5181,11 @@ std::uint16_t Compiler::call(const Node& n, int dst, bool isNew)
         fn_->top = at;
     } else if (superCall && fn_->isArrow) {
         const std::uint16_t at = fn_->top;
-        const std::uint16_t calleeFn = loadVar(String(u"%callee"), -1, n);
+        const std::uint16_t calleeFn = loadVar(Id(u"%callee"), -1, n);
         emit(Op::GetSuperCtorOf, base, calleeFn);
         fn_->top = at;
-        loadVar(String(u"this"), base + 1, n);
-        const std::uint16_t target = loadVar(String(u"%newtarget"), -1, n);
+        loadVar(Id(u"this"), base + 1, n);
+        const std::uint16_t target = loadVar(Id(u"%newtarget"), -1, n);
         emit(Op::SetNewTarget, target);
         fn_->top = at;
     } else if (superCall) {
@@ -5220,7 +5304,7 @@ std::uint16_t Compiler::call(const Node& n, int dst, bool isNew)
         emitEvalScope();
     if (superCall && thisBindsLate()) {
         const std::uint16_t at = fn_->top;
-        const std::uint16_t flag = loadVar(String(u"%bound"), -1, n);
+        const std::uint16_t flag = loadVar(Id(u"%bound"), -1, n);
         emit(Op::FreshThisIfBound, std::uint16_t(base + 1), flag);
         fn_->top = at;
     }
@@ -5246,7 +5330,7 @@ std::uint16_t Compiler::call(const Node& n, int dst, bool isNew)
     if (superCall && thisBindsLate()) {
         // A second `super()` runs the parent constructor again and is an error once it has returned.
         const std::uint16_t at = fn_->top;
-        const std::uint16_t flag = loadVar(String(u"%bound"), -1, n);
+        const std::uint16_t flag = loadVar(Id(u"%bound"), -1, n);
         emit(Op::CheckUnbound, flag);
         fn_->top = at;
     }
@@ -5257,12 +5341,12 @@ std::uint16_t Compiler::call(const Node& n, int dst, bool isNew)
         if (thisBindsLate()) {
             const std::uint16_t t = temp();
             emit(Op::LoadTrue, t);
-            storeVar(String(u"%bound"), t, true, n);
+            storeVar(Id(u"%bound"), t, true, n);
             fn_->top = at;
         }
         if (fn_->isArrow) {
-            const std::uint16_t calleeFn = loadVar(String(u"%callee"), -1, n);
-            const std::uint16_t self = loadVar(String(u"this"), -1, n);
+            const std::uint16_t calleeFn = loadVar(Id(u"%callee"), -1, n);
+            const std::uint16_t self = loadVar(Id(u"this"), -1, n);
             emit(Op::InitFieldsOf, calleeFn, self);
             fn_->top = at;
         } else {
@@ -5290,16 +5374,6 @@ void Compiler::statements(const ecmascript::NodeList& list)
 /// scope entry: a hole where a read can precede the declaration, and a fresh box where a closure captures it.
 void Compiler::declareLexical(const ecmascript::NodeList& list)
 {
-    std::vector<std::pair<String, std::size_t>> lexical;
-    for (std::size_t i = 0; i < list.size(); ++i)
-        if (list[i]->kind == NK::VarDecl && list[i]->varKind != VarKind::Var) {
-            std::vector<String> names;
-            for (const ecmascript::NodePtr& d : list[i]->list)
-                collectPatternNames(*d->a, names);
-            for (String& name : names)
-                lexical.emplace_back(std::move(name), i);
-        }
-    const std::unordered_set<std::u16string_view> early = earlyReadNames(list, lexical, captures_);
     for (std::size_t i = 0; i < list.size(); ++i) {
         const Node& s = *list[i];
         if (s.kind == NK::ClassDecl) {
@@ -5313,15 +5387,14 @@ void Compiler::declareLexical(const ecmascript::NodeList& list)
         }
         if (s.kind != NK::VarDecl || s.varKind == VarKind::Var)
             continue;
-        std::vector<String> names;
+        Ids names;
         for (const ecmascript::NodePtr& d : s.list)
             collectPatternNames(*d->a, names);
-        for (const String& name : names) {
+        for (const Id name : names) {
             Binding& b = declare(name, bindingKind(s.varKind));
-            b.tdz = early.count(std::u16string_view(name)) != 0;
+            b.tdz = true;
             b.initialized = false;
-            if (b.tdz)
-                emit(Op::LoadUninit, b.reg);
+            emit(Op::LoadUninit, b.reg);
             if (b.boxed)
                 emit(Op::NewBox, b.reg);
         }
@@ -5329,9 +5402,9 @@ void Compiler::declareLexical(const ecmascript::NodeList& list)
 }
 
 /// Declare the names a loop's head or a `catch` gives its values to next. `early`: what runs before may read them.
-void Compiler::declareHead(const std::vector<String>& names, BKind kind, bool early)
+void Compiler::declareHead(const Ids& names, BKind kind, bool early)
 {
-    for (const String& name : names) {
+    for (const Id name : names) {
         Binding& b = declare(name, kind);
         b.tdz = early;
         if (early) {
@@ -5373,7 +5446,7 @@ void Compiler::hoistFunctions(const ecmascript::NodeList& list)
 /// A name declared twice in one scope, or both lexically and by a `var` that passes through it. At the top of a function or
 /// program a function declaration counts as a `var`; in a block it is lexical, and only plain ones may repeat in code that
 /// is not strict.
-void Compiler::checkDeclarations(const ecmascript::NodeList& statements, bool functionTop, const std::vector<String>* params)
+void Compiler::checkDeclarations(const ecmascript::NodeList& statements, bool functionTop, const Ids* params)
 {
     std::vector<const Node*> plain;
     plain.reserve(statements.size());
@@ -5382,22 +5455,22 @@ void Compiler::checkDeclarations(const ecmascript::NodeList& statements, bool fu
     checkDeclarations(plain, functionTop, params);
 }
 
-void Compiler::checkDeclarations(const std::vector<const Node*>& statements, bool functionTop, const std::vector<String>* params)
+void Compiler::checkDeclarations(const std::vector<const Node*>& statements, bool functionTop, const Ids* params)
 {
     if (statements.empty())
         return;
-    std::set<String> lexical, plainFunctions, vars;
-    const auto declareName = [&](const String& name, const Node& at) {
-        if (!lexical.insert(name).second)
+    IdSet lexical, plainFunctions, vars;
+    const auto declareName = [&](Id name, const Node& at) {
+        if (!lexical.insert(name))
             syntaxError(at, "Identifier '" + toUtf8(name) + "' has already been declared");
     };
     for (const Node* s : statements) {
-        std::vector<String> names;
+        Ids names;
         if (s->kind == NK::VarDecl && s->varKind != VarKind::Var) {
             for (const ecmascript::NodePtr& d : s->list)
                 if (d->a)
                     collectPatternNames(*d->a, names);
-            for (const String& name : names) {
+            for (const Id name : names) {
                 if (name == u"let")
                     syntaxError(*s, "let is disallowed as a lexically bound name");
                 declareName(name, *s);
@@ -5408,7 +5481,7 @@ void Compiler::checkDeclarations(const std::vector<const Node*>& statements, boo
             if (functionTop) {
                 vars.insert(s->text);
             } else if (!fn_->strict && s->a && !s->a->isGenerator && !s->a->isAsync) {
-                if (!plainFunctions.insert(s->text).second)
+                if (!plainFunctions.insert(s->text))
                     continue;
                 if (lexical.count(s->text))
                     syntaxError(*s, "Identifier '" + toUtf8(s->text) + "' has already been declared");
@@ -5418,19 +5491,19 @@ void Compiler::checkDeclarations(const std::vector<const Node*>& statements, boo
             }
         } else {
             collectVars(*s, names);
-            vars.insert(names.begin(), names.end());
+            vars.insert(names);
         }
     }
-    for (const String& name : vars)
+    for (const Id name : vars.sorted())
         if (lexical.count(name))
             syntaxError(*statements.front(), "Identifier '" + toUtf8(name) + "' has already been declared");
     if (params)
-        for (const String& name : *params)
+        for (const Id name : *params)
             if (lexical.count(name))
                 syntaxError(*statements.front(), "Identifier '" + toUtf8(name) + "' has already been declared");
 }
 
-void Compiler::checkBindingName(const String& name, const Node& at)
+void Compiler::checkBindingName(Id name, const Node& at)
 {
     if (!fn_->strict)
         return;
@@ -5440,9 +5513,9 @@ void Compiler::checkBindingName(const String& name, const Node& at)
         syntaxError(at, "Unexpected strict mode reserved word");
 }
 
-void Compiler::checkLexicalNames(const std::vector<String>& names, const Node& at, const Node* body)
+void Compiler::checkLexicalNames(const Ids& names, const Node& at, const Node* body)
 {
-    std::vector<String> vars;
+    Ids vars;
     if (body)
         collectVars(*body, vars);
     for (std::size_t i = 0; i < names.size(); ++i) {
@@ -5462,14 +5535,14 @@ void Compiler::checkPatternNames(const Node& target)
         checkBindingName(target.text, target);
         return;
     }
-    std::vector<String> names;
+    Ids names;
     collectPatternNames(target, names);
-    for (const String& name : names)
+    for (const Id name : names)
         checkBindingName(name, target);
 }
 
 /// The names the parameters bind; a duplicate is an error in strict code, with a non-simple list, in an arrow and in a method.
-void Compiler::checkParams(const Node& fn, std::vector<String>& names)
+void Compiler::checkParams(const Node& fn, Ids& names)
 {
     bool simple = true;
     for (const ecmascript::NodePtr& p : fn.list) {
@@ -5478,10 +5551,10 @@ void Compiler::checkParams(const Node& fn, std::vector<String>& names)
     }
     if (!simple && fn.d && hasUseStrict(*fn.d))
         syntaxError(fn, "Illegal 'use strict' directive in function with non-simple parameter list");
-    std::set<String> seen;
-    for (const String& name : names) {
+    IdSet seen;
+    for (const Id name : names) {
         checkBindingName(name, fn);
-        if (!seen.insert(name).second && (fn_->strict || !simple || fn_->isArrow || fn.isMethod))
+        if (!seen.insert(name) && (fn_->strict || !simple || fn_->isArrow || fn.isMethod))
             syntaxError(fn, "Duplicate parameter name not allowed in this context");
     }
     if (!fn.text.empty() && fn.kind == NK::FunctionExpr && !fn.isMethod)
@@ -5493,7 +5566,7 @@ void Compiler::annexBCopy(const Node& n)
 {
     if (fn_->strict || !n.a || n.a->isGenerator || n.a->isAsync || fn_->scopes.size() <= fn_->varScope + 1)
         return;
-    const String& name = n.text;
+    Id name = n.text;
     Binding* own = nullptr;
     for (Binding& b : fn_->scopes.back().bindings)
         if (b.name == name && b.kind == BKind::Function)
@@ -5948,7 +6021,7 @@ void Compiler::ifStatement(const Node& n)
     }
 }
 
-void Compiler::loopBody(const Node& body, Label& breakL, Label& continueL, std::vector<String> labels)
+void Compiler::loopBody(const Node& body, Label& breakL, Label& continueL, Ids labels)
 {
     JumpCtx ctx;
     ctx.labels = std::move(labels);
@@ -5965,7 +6038,7 @@ void Compiler::loopBody(const Node& body, Label& breakL, Label& continueL, std::
 
 void Compiler::whileStatement(const Node& n)
 {
-    std::vector<String> labels;
+    Ids labels;
     labels.swap(pendingLabels_);
     // The test is made once before the loop and once at the bottom of each pass, so a pass has one jump, not two.
     Label body, cont, end;
@@ -5979,7 +6052,7 @@ void Compiler::whileStatement(const Node& n)
 
 void Compiler::doWhile(const Node& n)
 {
-    std::vector<String> labels;
+    Ids labels;
     labels.swap(pendingLabels_);
     Label top, cont, end;
     bind(top);
@@ -5991,7 +6064,7 @@ void Compiler::doWhile(const Node& n)
 
 void Compiler::forStatement(const Node& n)
 {
-    std::vector<String> labels;
+    Ids labels;
     labels.swap(pendingLabels_);
     pushScope();
     std::vector<Binding*> perIteration;
@@ -6002,13 +6075,13 @@ void Compiler::forStatement(const Node& n)
         openDisposal(n.a->varKind == VarKind::AwaitUsing);
     if (lexical) {
         ecmascript::NodeList holder;  // declareLexical wants a statement list; this is one statement
-        std::vector<String> names;
+        Ids names;
         for (const ecmascript::NodePtr& d : n.a->list)
             collectPatternNames(*d->a, names);
         checkLexicalNames(names, *n.a, n.d.get());
         const bool early = std::any_of(n.a->list.begin(), n.a->list.end(), [&](const ecmascript::NodePtr& d) {
             return patternEvaluates(*d->a) ||
-                   (d->b && std::any_of(names.begin(), names.end(), [&](const String& name) { return mentions(*d->b, name); }));
+                   (d->b && std::any_of(names.begin(), names.end(), [&](Id name) { return mentions(*d->b, name); }));
         });
         declareHead(names, bindingKind(n.a->varKind), early);
     }
@@ -6138,7 +6211,7 @@ void Compiler::forInOf(const Node& n, bool isOf)
     checkNativeStack();
     if (n.isAsync && !(fn_->block->flags & CodeBlock::kAsync))
         unsupported(n, "for await here");
-    std::vector<String> labels;
+    Ids labels;
     labels.swap(pendingLabels_);
     const std::uint16_t mark = fn_->top;
     // `for (const x of given(iterator, next))` in a built-in function: an iteration begun already.
@@ -6147,13 +6220,13 @@ void Compiler::forInOf(const Node& n, bool isOf)
     if (!given) {
         // A name the head declares is declared, and not yet readable, where the collection is evaluated:
         // `for (let x of [x])` is a ReferenceError and reads no `x` from around the loop.
-        std::vector<String> names;
+        Ids names;
         if (n.varKind != VarKind::None && n.varKind != VarKind::Var)
             collectPatternNames(*n.a, names);
-        names.erase(std::remove_if(names.begin(), names.end(), [&](const String& name) { return !mentions(*n.b, name); }), names.end());
+        names.erase(std::remove_if(names.begin(), names.end(), [&](Id name) { return !mentions(*n.b, name); }), names.end());
         if (!names.empty())
             pushScope();
-        for (const String& name : names) {
+        for (const Id name : names) {
             Binding& b = declare(name, BKind::Let);
             b.tdz = true;
             b.initialized = false;
@@ -6278,7 +6351,7 @@ void Compiler::forInOf(const Node& n, bool isOf)
         // The parser keeps the declaration's kind on the loop and the target as its head.
         const bool lexical = n.varKind != VarKind::Var;
         if (lexical) {
-            std::vector<String> names;
+            Ids names;
             collectPatternNames(left, names);
             checkLexicalNames(names, left, n.d.get());
             declareHead(names, bindingKind(n.varKind), patternEvaluates(left));
@@ -6474,7 +6547,7 @@ void Compiler::breakContinue(const Node& n, bool isBreak)
     for (std::size_t i = fn_->jumps.size(); i-- > 0;) {
         JumpCtx& c = fn_->jumps[i];
         if (!n.text.empty()) {
-            if (std::find(c.labels.begin(), c.labels.end(), n.text) != c.labels.end() && (isBreak || c.isLoop)) {
+            if (std::find(c.labels.begin(), c.labels.end(), Id(n.text)) != c.labels.end() && (isBreak || c.isLoop)) {
                 target = &c;
                 break;
             }
@@ -6518,7 +6591,7 @@ void Compiler::withStatement(const Node& n)
     fn_->top = mark;
 }
 
-std::vector<Compiler::Ref> Compiler::withRefs(const String& name)
+std::vector<Compiler::Ref> Compiler::withRefs(Id name)
 {
     std::vector<Ref> out;
     // `this` (a variable only in eval code and arrows) and the engine's hidden names are never an object's property.
@@ -6568,7 +6641,7 @@ void Compiler::labeled(const Node& n)
 
 void Compiler::switchStatement(const Node& n)
 {
-    std::vector<String> labels;
+    Ids labels;
     labels.swap(pendingLabels_);
     const std::uint16_t mark = fn_->top;
     const std::uint16_t disc = exprTemp(*n.a);
@@ -6590,10 +6663,10 @@ void Compiler::switchStatement(const Node& n)
                 emit(Op::NewBox, b.reg);
         }
         if (s->kind == NK::VarDecl && s->varKind != VarKind::Var) {
-            std::vector<String> names;
+            Ids names;
             for (const ecmascript::NodePtr& d : s->list)
                 collectPatternNames(*d->a, names);
-            for (const String& name : names) {
+            for (const Id name : names) {
                 Binding& b = declare(name, bindingKind(s->varKind));
                 b.tdz = true;
                 emit(Op::LoadUninit, b.reg);
@@ -6728,7 +6801,7 @@ void Compiler::tryStatement(const Node& n)
             emit(Op::LoadUndef, fn_->resultReg);  // (the value is that of the catch clause, not what the block had so far)
         if (n.b && n.c) {
             // A name of the parameter cannot be declared again by a let, const, class or function of the block.
-            std::vector<String> params, declared;
+            Ids params, declared;
             collectPatternNames(*n.b, params);
             for (const ecmascript::NodePtr& s : n.c->list) {
                 if (s->kind == NK::VarDecl && s->varKind != VarKind::Var)
@@ -6737,7 +6810,7 @@ void Compiler::tryStatement(const Node& n)
                 else if (s->kind == NK::ClassDecl || s->kind == NK::FunctionDecl)
                     declared.push_back(s->text);
             }
-            for (const String& name : params)
+            for (const Id name : params)
                 if (std::find(declared.begin(), declared.end(), name) != declared.end())
                     syntaxError(*n.b, "Identifier '" + toUtf8(name) + "' has already been declared");
         }
@@ -6755,7 +6828,7 @@ void Compiler::tryStatement(const Node& n)
                     emit(Op::Mov, b.reg, catchReg);
                 }
             } else {
-                std::vector<String> names;
+                Ids names;
                 collectPatternNames(*n.b, names);
                 checkLexicalNames(names, *n.b, n.c.get());
                 declareHead(names, BKind::Let, patternEvaluates(*n.b));
@@ -6869,7 +6942,7 @@ void Compiler::functionCode(const Node& n, CodeBlock* block, std::uint32_t extra
     if (resuming) {
         // The closures of this function exist: their upvalues are in this order.
         for (std::size_t i = 0; i < resuming->upvalNames.size(); ++i)
-            child.upvalIndex[String(resuming->upvalNames[i].data(), resuming->upvalNames[i].size())] = std::uint16_t(i);
+            child.upvalIndex.put(String(resuming->upvalNames[i].data(), resuming->upvalNames[i].size()), std::uint16_t(i));
     }
     if (!n.noFunctions) {
         collectCaptured(*n.d, child.captured, captures_);
@@ -6881,7 +6954,7 @@ void Compiler::functionCode(const Node& n, CodeBlock* block, std::uint32_t extra
     const std::uint32_t savedLine = line_;
     Label* savedChain = chain_;
     chain_ = nullptr;
-    std::vector<String> savedLabels;
+    Ids savedLabels;
     savedLabels.swap(pendingLabels_);
     fn_ = &child;
     try {
@@ -6928,23 +7001,19 @@ CodeBlock* Compiler::lazyStub(const Node& n, const String& name)
         return nullptr;
     std::vector<UpvalDesc> descs;
     auto info = std::make_unique<LazyInfo>();
-    const String* margs = nullptr;  // the arguments object of the mapped parameters it captures, if any
-    std::vector<std::u16string_view> all;
-    for (const Name* m : names)
-        all.push_back(m->text);
+    Id margs;  // the arguments object of the mapped parameters it captures, if any
+    Names all = names;
     for (std::size_t k = 0; k < all.size(); ++k) {
-        const std::u16string_view view = all[k];
-        const String key(view.data(), view.size());
-        const Ref r = resolve(key);
+        const Ref r = resolve(all[k]);
         if (r.kind == Ref::Global)
             continue;
         if (r.mapIndex >= 0) {
             // The function reads and stores the parameter through the object: it captures the object's variable too.
-            if (margs && *margs != *r.margs)
+            if (!margs.empty() && margs != r.margs)
                 return nullptr;  // two functions' mapped parameters: compiled at once
-            if (!margs) {
+            if (margs.empty()) {
                 margs = r.margs;
-                all.emplace_back(margs->data(), margs->size());
+                all.push_back(margs.name());
             }
             info->upvalMapIndex.resize(info->upvalNames.size() + 1, -1);
             info->upvalMapIndex.back() = r.mapIndex;
@@ -6960,18 +7029,18 @@ CodeBlock* Compiler::lazyStub(const Node& n, const String& name)
             d.fromParentLocal = false;
         }
         descs.push_back(d);
-        info->upvalNames.emplace_back(view);
+        info->upvalNames.emplace_back(all[k]->text.data(), all[k]->text.size());
         info->upvalBits.push_back(std::uint8_t((r.isConst ? 1 : 0) | (r.isFnName ? 2 : 0) | (r.checked ? 4 : 0)));
-        if (r.importName) {
+        if (!r.importName.empty()) {
             info->upvalImports.resize(info->upvalNames.size());
-            info->upvalImports.back() = std::u16string(r.importName->data(), r.importName->size());
+            info->upvalImports.back() = std::u16string(r.importName.str().data(), r.importName.str().size());
         }
     }
     if (!info->upvalImports.empty())
         info->upvalImports.resize(info->upvalNames.size());
-    if (margs) {
+    if (!margs.empty()) {
         info->upvalMapIndex.resize(info->upvalNames.size(), -1);
-        info->margsName.assign(margs->data(), margs->size());
+        info->margsName.assign(margs.str().data(), margs.str().size());
     }
     info->line = n.line;
     info->isDeclaration = !n.namedExpr && !n.text.empty();
@@ -7099,10 +7168,11 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
     const std::size_t nparams = n.list.size();
     const std::size_t fixed = block->nparams;
     if (!n.noAppends) {
-        std::set<String> strings;
-        appendedNames(*n.d, fn_->appended, strings);
-        for (auto it = fn_->appended.begin(); it != fn_->appended.end();)
-            it = strings.count(*it) ? std::next(it) : fn_->appended.erase(it);
+        IdSet added, strings;
+        appendedNames(*n.d, added, strings);
+        for (const Id name : added.sorted())
+            if (strings.count(name))
+                fn_->appended.insert(name);
     }
     const bool hasRest = fixed < nparams;
     // Only `arguments.length`, in a function that a call starts (no generator) and no direct `eval` reaches: the frame's
@@ -7115,27 +7185,27 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
     bool argsLengthOnly = argsUsed && onlyArgumentsLength(*n.d, false);
     for (const ecmascript::NodePtr& p : n.list)
         argsLengthOnly = argsLengthOnly && (!p || onlyArgumentsLength(*p, false));
-    const bool countOnly = !hasRest && !arrow && !fn_->captured.count(String(u"%all")) &&
+    const bool countOnly = !hasRest && !arrow && !fn_->captured.count(Id(u"%all")) &&
                            !(block->flags & (CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen)) &&
                            argsUsed && argsLengthOnly;
     if (countOnly)
         block->flags |= CodeBlock::kArgCount;
-    bool needsArgs = hasRest || (!arrow && !countOnly && (argsUsed || fn_->captured.count(String(u"%all"))));
+    bool needsArgs = hasRest || (!arrow && !countOnly && (argsUsed || fn_->captured.count(Id(u"%all"))));
     // A rest parameter and no `arguments`: the call makes the rest array itself, in the register after the parameters.
-    const bool restOnly = hasRest && !(!arrow && (argsUsed || fn_->captured.count(String(u"%all"))));
+    const bool restOnly = hasRest && !(!arrow && (argsUsed || fn_->captured.count(Id(u"%all"))));
     // No array at all where the parameter is only passed on: its arguments have registers of their own (`kRestRegs`).
     bool passedOn = restOnly && n.list[fixed]->a->kind == NK::Identifier && !n.evalInside && !fn_->captured.count(n.list[fixed]->a->text) &&
                     !(block->flags & (CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen));
     if (passedOn) {
-        const String& name = n.list[fixed]->a->text;
+        Id name = n.list[fixed]->a->text;
         unsigned calls = 0;
         for (std::size_t i = 0; i < fixed && passedOn; ++i)
             passedOn = onlyPassedOn(*n.list[i], name, calls);
         passedOn = passedOn && !calls && onlyPassedOn(*n.d, name, calls) && calls;
     }
     // The same for the arguments of a function with no parameter.
-    if (needsArgs && !hasRest && n.list.empty() && argsUsed && !n.evalInside && !fn_->captured.count(String(u"%all")) &&
-        !fn_->captured.count(String(u"arguments")) && !(block->flags & (CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen))) {
+    if (needsArgs && !hasRest && n.list.empty() && argsUsed && !n.evalInside && !fn_->captured.count(Id(u"%all")) &&
+        !fn_->captured.count(Id(u"arguments")) && !(block->flags & (CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen))) {
         unsigned calls = 0;
         fn_->argsPassedOn = onlyApplies(*n.d, calls) && calls;
     }
@@ -7174,18 +7244,18 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
     // that can be seen at all: a parameter is stored to, or the object may be written or reach other code.
     bool mapped = false;
     if (needsArgs && !arrow && !hasRest && !restOnly && !fn_->strict && fixed > 0 && fixed <= 31) {
-        std::vector<String> names;
+        Ids names;
         bool simpleParams = true;
         for (std::size_t i = 0; i < fixed; ++i) {
             simpleParams = simpleParams && n.list[i]->kind == NK::Identifier && !n.list[i]->importBinding;
             if (simpleParams)
                 names.push_back(n.list[i]->text);
         }
-        mapped = simpleParams && (fn_->captured.count(String(u"%all")) || storesTo(*n.d, names) || argumentsEscape(*n.d));
+        mapped = simpleParams && (fn_->captured.count(Id(u"%all")) || storesTo(*n.d, names) || argumentsEscape(*n.d));
         if (mapped) {
             fn_->margsName = u"%margs#" + fromUtf8(std::to_string(++vm_.evalEnvSerial));
-            bool reached = fn_->captured.count(String(u"%all")) != 0;
-            for (const String& name : names)
+            bool reached = fn_->captured.count(Id(u"%all")) != 0;
+            for (const Id name : names)
                 reached = reached || fn_->captured.count(name);
             if (reached)
                 fn_->captured.insert(fn_->margsName);  // a function inside reads or stores a parameter
@@ -7200,7 +7270,7 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
         // `arguments` is the array the call made, in the register after the parameters.
         Scope& scope = fn_->scopes.back();
         Binding b;
-        b.name = String(u"arguments");
+        b.name = Id(u"arguments");
         b.kind = BKind::Var;
         b.reg = std::uint16_t(1 + fixed);
         b.boxed = isCaptured(b.name);
@@ -7209,20 +7279,20 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
             emit(Op::NewBox, b.reg);
     }
     // `this` for the arrows inside.
-    if (!arrow && isCaptured(String(u"this"))) {
-        Binding& b = declare(String(u"this"), BKind::Var);
+    if (!arrow && isCaptured(Id(u"this"))) {
+        Binding& b = declare(Id(u"this"), BKind::Var);
         emit(Op::Mov, b.reg, 0);
         if (b.boxed)
             emit(Op::NewBox, b.reg);
     }
-    if (!arrow && fn_->captured.count(String(u"%newtarget"))) {
-        Binding& b = declare(String(u"%newtarget"), BKind::Var);
+    if (!arrow && fn_->captured.count(Id(u"%newtarget"))) {
+        Binding& b = declare(Id(u"%newtarget"), BKind::Var);
         emit(Op::NewTarget, b.reg);
         if (b.boxed)
             emit(Op::NewBox, b.reg);
     }
-    if (!arrow && fn_->captured.count(String(u"%callee"))) {
-        Binding& b = declare(String(u"%callee"), BKind::Var);
+    if (!arrow && fn_->captured.count(Id(u"%callee"))) {
+        Binding& b = declare(Id(u"%callee"), BKind::Var);
         emit(Op::LoadCallee, b.reg);
         if (b.boxed)
             emit(Op::NewBox, b.reg);
@@ -7243,7 +7313,7 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
     }
     if (block->flags & CodeBlock::kDerived) {
         // Whether `super()` has returned.
-        Binding& b = declare(String(u"%bound"), BKind::Var);
+        Binding& b = declare(Id(u"%bound"), BKind::Var);
         emit(Op::LoadUndef, b.reg);
         if (b.boxed)
             emit(Op::NewBox, b.reg);
@@ -7293,9 +7363,9 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
     if (nonSimple) {
         paramTdz_.fn = fn_;
         for (std::size_t i = 0; i < fixed; ++i) {
-            std::vector<String> names;
+            Ids names;
             collectPatternNames(n.list[i]->kind == NK::AssignPattern ? *n.list[i]->a : *n.list[i], names);
-            for (const String& name : names)
+            for (const Id name : names)
                 paramTdz_.index.emplace(name, i);
         }
     }
@@ -7343,9 +7413,9 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
             if (b && b->reg == reg && b->boxed && !earlyBox[i])
                 emit(Op::NewBox, reg);
         } else {
-            std::vector<String> names;
+            Ids names;
             collectPatternNames(*target, names);
-            for (const String& name : names) {
+            for (const Id name : names) {
                 Binding& b = declare(name, BKind::Let);
                 b.initialized = true;
                 if (b.boxed)
@@ -7367,9 +7437,9 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
     } else if (hasRest) {
         const Node& rest = *n.list[fixed];
         const Node& target = *rest.a;
-        std::vector<String> names;
+        Ids names;
         collectPatternNames(target, names);
-        for (const String& name : names) {
+        for (const Id name : names) {
             Binding& b = declare(name, BKind::Let);
             b.initialized = true;
             if (b.boxed)
@@ -7381,7 +7451,7 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
             emit(Op::Mov, v, std::uint16_t(1 + fixed));
         } else {
             // (The register holds the box of `arguments` when a function inside, or eval code, can reach it.)
-            const Binding* args = arrow ? nullptr : findInScopes(*fn_, String(u"arguments"));
+            const Binding* args = arrow ? nullptr : findInScopes(*fn_, Id(u"arguments"));
             const bool boxed = args && args->reg == std::uint16_t(1 + fixed) && args->boxed;
             if (boxed)
                 emit(Op::GetBox, v, std::uint16_t(1 + fixed));
@@ -7392,30 +7462,31 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
     }
 
     {
-        std::vector<String> paramNames;
+        Ids paramNames;
         checkParams(n, paramNames);
         checkDeclarations(n.d->list, true, &paramNames);
     }
     // `var` names and function declarations of the whole body, then the block's own `let`s.
-    std::vector<String> vars;
+    Ids vars;
     collectVars(*n.d, vars);
     fn_->varScope = fn_->scopes.size() - 1;
     if (!fn_->strict) {
-        std::set<String> blockFunctions;
+        IdSet blockFunctions;
         annexBNames(n.d->list, blockFunctions);
         // (Not one with the name of a parameter.)
-        std::vector<String> params;
+        Ids params;
         for (const ecmascript::NodePtr& p : n.list)
             if (p)
                 collectPatternNames(p->kind == NK::AssignPattern ? *p->a : *p, params);
-        for (const String& name : params)
+        for (const Id name : params)
             blockFunctions.erase(name);
         if (!arrow)
-            blockFunctions.erase(String(u"arguments"));  // (nor one named as the arguments object)
-        vars.insert(vars.end(), blockFunctions.begin(), blockFunctions.end());
+            blockFunctions.erase(Id(u"arguments"));  // (nor one named as the arguments object)
+        const Ids more = blockFunctions.sorted();
+            vars.insert(vars.end(), more.begin(), more.end());
         fn_->annexB = std::move(blockFunctions);
     }
-    for (const String& v : vars) {
+    for (const Id v : vars) {
         const bool known = findInScopes(*fn_, v) && fn_->scopes.back().bindings.end() !=
                                                        std::find_if(fn_->scopes.back().bindings.begin(), fn_->scopes.back().bindings.end(),
                                                                     [&](const Binding& b) { return b.name == v; });
@@ -7463,7 +7534,7 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
 /// Tell a direct `eval` call about the variables around it: what `SetEvalScope` names is a table in the code block.
 void Compiler::emitEvalScope()
 {
-    std::vector<String> names;
+    Ids names;
     for (Fn* f = fn_; f; f = f->parent)
         for (const Scope& scope : f->scopes)
             for (const Binding& b : scope.bindings)
@@ -7473,7 +7544,7 @@ void Compiler::emitEvalScope()
     std::vector<Fn*> chain;
     for (Fn* f = fn_; f; f = f->parent)
         chain.insert(chain.begin(), f);
-    auto depthOf = [&](const String& name) -> std::uint16_t {
+    auto depthOf = [&](Id name) -> std::uint16_t {
         std::size_t base = 0;
         std::vector<std::size_t> bases;
         for (Fn* f : chain) {
@@ -7487,7 +7558,7 @@ void Compiler::emitEvalScope()
         return 0;
     };
     Vec<EvalVar> vars;
-    for (const String& name : names) {
+    for (const Id name : names) {
         const Ref r = resolve(name);
         if (r.kind == Ref::Global || (r.kind == Ref::Local && !r.binding->boxed))
             continue;
@@ -7498,7 +7569,7 @@ void Compiler::emitEvalScope()
         v.depth = depthOf(name);
         if (r.mapIndex >= 0) {
             v.mapIndex = r.mapIndex;
-            v.margs = atom(*r.margs);
+            v.margs = atom(r.margs);
         }
         // (In sloppy eval code, the variables of the function that called it are as its own.)
         if (r.kind != Ref::Local &&
@@ -7527,8 +7598,8 @@ void Compiler::emitEvalScope()
     emit(Op::SetEvalScope, std::uint16_t(fn_->block->evalScopes.size() - 1));
 }
 
-CodeBlock* Compiler::evalOnce(const Node& program, const std::vector<String>& names, bool strict, const std::vector<std::uint16_t>& depths,
-                              const std::vector<String>& params)
+CodeBlock* Compiler::evalOnce(const Node& program, const Ids& names, bool strict, const std::vector<std::uint16_t>& depths,
+                              const Ids& params)
 {
     CodeBlock* block = vm_.newCodeBlock(nullptr, 0, false);
     block->file = file_;
@@ -7556,10 +7627,10 @@ CodeBlock* Compiler::evalOnce(const Node& program, const std::vector<String>& na
             }
             if (evalMapped_ && i < evalMapped_->size() && (*evalMapped_)[i].index >= 0) {
                 b.mapIndex = (*evalMapped_)[i].index;
-                b.margs = &(*evalMapped_)[i].margs;
+                b.margs = (*evalMapped_)[i].margs;
             }
             Scope& scope = outer.scopes[i < depths.size() ? depths[i] : 0];
-            if (names[i].rfind(u"%with#", 0) == 0) {
+            if (names[i].str().rfind(u"%with#", 0) == 0) {
                 scope.withName = names[i];
                 ++openWiths_;  // the eval code is inside those `with` bodies: its names are looked up on their objects
             }
@@ -7587,13 +7658,14 @@ CodeBlock* Compiler::evalOnce(const Node& program, const std::vector<String>& na
         pushScope();
         top.resultReg = temp();
         emit(Op::LoadUndef, top.resultReg);
-        std::vector<String> vars;
+        Ids vars;
         collectVars(program, vars);
         top.varScope = fn_->scopes.size() - 1;
         if (!top.strict) {
-            std::set<String> blockFunctions;
+            IdSet blockFunctions;
             annexBNames(program.list, blockFunctions);
-            vars.insert(vars.end(), blockFunctions.begin(), blockFunctions.end());
+            const Ids more = blockFunctions.sorted();
+            vars.insert(vars.end(), more.begin(), more.end());
             fn_->annexB = std::move(blockFunctions);
         }
         // Sloppy eval code declares its `var`s and functions where its caller does: on the eval object of the function that
@@ -7601,20 +7673,20 @@ CodeBlock* Compiler::evalOnce(const Node& program, const std::vector<String>& na
         top.dynamicVars = !top.strict;
         // Called from a parameter's default value: a `var` cannot have the name of a parameter of that function.
         if (!top.strict)
-            for (const String& v : vars)
+            for (const Id v : vars)
                 if (std::find(params.begin(), params.end(), v) != params.end())
                     throw Error(ErrorCode::SyntaxError, "eval cannot declare '" + toUtf8(v) + "', which the calling function's parameters or lexical declarations have");
         const std::vector<Ref> callerEnvs = top.dynamicVars ? evalEnvRefs() : std::vector<Ref>();
         if (top.dynamicVars && callerEnvs.empty()) {
             // Sloppy eval code of the global scope: every name is checked before one is declared, as for a script.
-            for (const String& v : vars)
+            for (const Id v : vars)
                 if (std::find(names.begin(), names.end(), v) == names.end() && !fn_->annexB.count(v))
                     emit(Op::CheckGlobal, atom(v), 1);
             for (const ecmascript::NodePtr& s : program.list)
-                if (s->kind == NK::FunctionDecl && std::find(names.begin(), names.end(), s->text) == names.end())
+                if (s->kind == NK::FunctionDecl && std::find(names.begin(), names.end(), Id(s->text)) == names.end())
                     emit(Op::CheckGlobal, atom(s->text), 2);
         }
-        for (const String& v : vars) {
+        for (const Id v : vars) {
             // `var x` of a name the caller has is that variable (strict eval code has variables of its own).
             if ((top.dynamicVars && std::find(names.begin(), names.end(), v) != names.end() && !evalOuters_.count(v) && !evalCatch_.count(v)) ||
                 (findInScopes(*fn_, v) && fn_->scopes.back().bindings.end() != std::find_if(fn_->scopes.back().bindings.begin(), fn_->scopes.back().bindings.end(), [&](const Binding& b) { return b.name == v; })))
@@ -7684,8 +7756,8 @@ CodeBlock* Compiler::programOnce(const Node& program)
         top.resultReg = temp();
         emit(Op::LoadUndef, top.resultReg);
         // `this` for arrows at the top of a program.
-        if (isCaptured(String(u"this"))) {
-            Binding& b = declare(String(u"this"), BKind::Var);
+        if (isCaptured(Id(u"this"))) {
+            Binding& b = declare(Id(u"this"), BKind::Var);
             emit(Op::Mov, b.reg, 0);
             if (b.boxed)
                 emit(Op::NewBox, b.reg);
@@ -7694,7 +7766,7 @@ CodeBlock* Compiler::programOnce(const Node& program)
         std::unordered_set<String> consts;
         for (const ecmascript::NodePtr& s : program.list)
             if (s->kind == NK::VarDecl && s->varKind == VarKind::Const) {
-                std::vector<String> names;
+                Ids names;
                 for (const ecmascript::NodePtr& d : s->list)
                     collectPatternNames(*d->a, names);
                 consts.insert(names.begin(), names.end());
@@ -7702,17 +7774,18 @@ CodeBlock* Compiler::programOnce(const Node& program)
         if (!consts.empty())
             globalConsts_ = std::make_shared<const std::unordered_set<String>>(std::move(consts));
         // Declarations of the top level are properties of the global object.
-        std::vector<String> vars;
+        Ids vars;
         collectVars(program, vars);
         top.varScope = fn_->scopes.size() - 1;
         if (!top.strict) {
-            std::set<String> blockFunctions;
+            IdSet blockFunctions;
             annexBNames(program.list, blockFunctions);
-            vars.insert(vars.end(), blockFunctions.begin(), blockFunctions.end());
+            const Ids more = blockFunctions.sorted();
+            vars.insert(vars.end(), more.begin(), more.end());
             fn_->annexB = std::move(blockFunctions);
         }
         // The lexical declarations of the top level are bindings of the global scope, no properties (`VM::lexicalKeys`).
-        std::vector<String> lexical;
+        Ids lexical;
         for (const ecmascript::NodePtr& s : program.list) {
             if (s->kind == NK::ClassDecl)
                 lexical.push_back(s->text);
@@ -7729,17 +7802,17 @@ CodeBlock* Compiler::programOnce(const Node& program)
         if (!declared.empty())
             globalDeclared_ = std::make_shared<const std::unordered_set<String>>(std::move(declared));
         // Every name is checked before one is declared: a script that cannot declare all of its names declares none.
-        for (const String& v : lexical)
+        for (const Id v : lexical)
             emit(Op::CheckGlobal, atom(v), 0);
-        for (const String& v : vars)
+        for (const Id v : vars)
             emit(Op::CheckGlobal, atom(v), 1);
         for (const ecmascript::NodePtr& s : program.list) {
             if (s->kind == NK::FunctionDecl)
                 emit(Op::CheckGlobal, atom(s->text), 2);
         }
-        for (const String& v : lexical)
+        for (const Id v : lexical)
             emit(Op::DeclLexical, atom(v));
-        for (const String& v : vars)
+        for (const Id v : vars)
             emit(Op::DeclGlobal, atom(v));
         for (const ecmascript::NodePtr& s : program.list) {
             if (s->kind == NK::FunctionDecl)
@@ -7766,7 +7839,7 @@ CodeBlock* compileEval(VM& vm, const ecmascript::Node& program, std::string_view
                        const std::vector<EvalMapped>& mapped, std::shared_ptr<ecmascript::ProgramFunctions> functions)
 {
     Compiler compiler(vm, file, std::move(source), lazy, false, false, std::move(functions));
-    return compiler.evalProgram(program, names, strict, home, depths, params, flags, mapped);
+    return compiler.evalProgram(program, Ids(names.begin(), names.end()), strict, home, depths, Ids(params.begin(), params.end()), flags, mapped);
 }
 
 CodeBlock* compileProgram(VM& vm, const ecmascript::Node& program, std::string_view file, std::shared_ptr<const std::string_view> source, bool lazy,
@@ -7800,7 +7873,7 @@ const ecmascript::FunctionSummary* FunctionNotes::functionRead(const Node& n)
     Names names;
     FunctionNames stores;
     capturedWalk(n, names, true, arrow, cache, true, &stores);
-    std::vector<String> own;
+    Ids own;
     if (!declaredByFunction(n, own))
         own.clear();
     cache.unique(names, own);

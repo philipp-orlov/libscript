@@ -8,6 +8,7 @@
 #include "base/utf16.hpp"
 
 #include "script/internal/ecmascript/object.hpp"
+#include "script/internal/vm/jit.hpp"
 #include "script/internal/vm/object.hpp"
 #include "builtins_util.hpp"
 

@@ -171,6 +171,7 @@ struct Token
     /// first. Only a tagged template may have one (the chunk is undefined to the tag); empty when there is none.
     std::vector<std::uint8_t> badParts;
     std::string badEscape;
+    bool isTemplate = false;  ///< there may be something in the five above
     /// An escape spelled this word, which was then no keyword.
     bool escapedKeyword = false;
     /// A name written with an escape: it is not one of the words that mean something only in their place (`from`, `target`).
@@ -192,11 +193,14 @@ struct Token
         newlineBefore = false;
         text.clear();
         number = 0;
-        parts.clear();
-        badParts.clear();
-        badEscape.clear();
-        exprs.clear();
-        raws.clear();
+        if (isTemplate) {
+            parts.clear();
+            badParts.clear();
+            badEscape.clear();
+            exprs.clear();
+            raws.clear();
+            isTemplate = false;
+        }
         escapedKeyword = false;
         escaped = false;
         legacyOctal = false;
@@ -264,6 +268,8 @@ private:
     {
         return pos_ + ahead < src_.size() ? src_[pos_ + ahead] : '\0';
     }
+    /// The next token when it is a word in ASCII or a mark that starts no longer one, after nothing but spaces and line feeds.
+    bool nextPlain(Token& out);
     bool skipSpace();  ///< returns true when a line terminator was crossed
     void readToken(Token& t, bool regexAllowed);
     void readNumber(Token& t);

@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <string>
+#include <unordered_set>
 
 #include "script/internal/vm/vm.hpp"
 
@@ -251,10 +252,13 @@ struct LazyInfo
     /// is then the hidden variable with its arguments object, one of `upvalNames` too.
     std::vector<std::int16_t> upvalMapIndex;
     std::u16string margsName;
-    /// The `const` names of the program's top level (`Compiler::globalConsts_`), one list for every stub of the program.
-    std::shared_ptr<const std::vector<std::u16string>> globalConsts;
+    /// The `const` names of the program's top level (`Compiler::globalConsts_`), one set for every stub of the program.
+    std::shared_ptr<const std::unordered_set<String>> globalConsts;
     /// The names the program's top level declares (`Compiler::globalDeclared_`), in the same way.
-    std::shared_ptr<const std::vector<std::u16string>> globalDeclared;
+    std::shared_ptr<const std::unordered_set<String>> globalDeclared;
+    /// The functions of the program that are left to compile, one table for all of them: the parser steps over them when it
+    /// reads the text of this one again. Null: not known.
+    std::shared_ptr<ecmascript::ProgramFunctions> functions;
     std::uint32_t line = 0;
     bool isDeclaration = false;
     bool isArrow = false;

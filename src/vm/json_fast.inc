@@ -784,7 +784,7 @@ struct JsonFastWriter
             return other(p, d);
         *p = '-';
         p += d < 0;
-        int exponent;
+        int exponent = 0;
         const std::uint64_t n = decimal::shortest(a, &exponent);
         // (A fraction of this size has digits after its point, 21 at most, and fewer than 17 before it.)
         const int count = decimal::length(n), point = count + exponent;

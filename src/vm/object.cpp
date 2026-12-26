@@ -1104,7 +1104,10 @@ bool JSObject::setAttrs(VM& vm, Key key, std::uint8_t attrs)
         const std::int32_t i = rare()->dict->find(key);
         if (i < 0)
             return false;
-        if (rare()->dict->entries[i].attrs != attrs)
+        // (A binding of a program that gets its value was an accessor with nothing in it, which no cache holds: the shape
+        // stays, or a program of many `const` and `class` would soon have its globals read uncached for good.)
+        const std::uint8_t was = rare()->dict->entries[i].attrs;
+        if (was != attrs && !(vm.isGlobal(this) && was == (attr::kAccessor | attr::kConfigurable) && slotAt(std::uint32_t(i))->isUndefined()))
             dictionaryChanging(vm);
         rare()->dict->entries[i].attrs = attrs;
     } else {

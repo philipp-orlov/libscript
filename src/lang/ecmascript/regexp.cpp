@@ -13,6 +13,7 @@
 #include <cstring>
 #include <deque>
 #include <type_traits>
+#include <unordered_set>
 
 #include "base/utf16.hpp"
 #include "script/config.hpp"
@@ -2555,7 +2556,31 @@ bool literalError(std::u16string_view pattern, std::u16string_view flags, std::s
         error = "invalid flags";
         return true;
     }
-    return compile(pattern, bits, error) == nullptr;
+    // A program that is compiled again, or a function of it, brings its literals again: the ones found good are kept.
+    constexpr std::size_t kMost = 1024, kLongest = 1024;
+    thread_local std::unordered_set<std::u16string> good;
+    std::u16string key;
+    if (pattern.size() <= kLongest) {
+        key.reserve(pattern.size() + 1);
+        key.push_back(char16_t(bits));
+        key.append(pattern);
+        if (good.count(key))
+            return false;
+    }
+    // (Whatever is wrong with a pattern, its parser finds.)
+    try {
+        Program scratch;
+        PatternParser(pattern, bits, scratch.names).parse();
+    } catch (const BadPattern& failure) {
+        error = failure.message;
+        return true;
+    }
+    if (!key.empty()) {
+        if (good.size() >= kMost)
+            good.clear();
+        good.insert(std::move(key));
+    }
+    return false;
 }
 
 bool exec(const Program& program, std::u16string_view input, std::size_t start, Matcher& matcher)

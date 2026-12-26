@@ -157,7 +157,7 @@ enum class Visibility : std::uint8_t
 };
 
 struct Node;
-struct FunctionText;
+struct FunctionSummary;
 using NodePtr = std::unique_ptr<Node>;
 
 /// What few nodes have: the chunks of a template literal, and TypeScript's type parameters. Kept apart so that the many
@@ -168,8 +168,8 @@ struct NodeExtra
     std::vector<String> raws;  ///< the same as written, for a tag
     std::vector<std::uint8_t> noCooked;  ///< 1 for a chunk of a tagged template that has no cooked form (`Token::badParts`)
     std::vector<NodePtr> typeParams;
-    /// FunctionExpr: the parser stepped over it, for its text is known: the node has no parameters and no body.
-    const FunctionText* known = nullptr;
+    /// FunctionExpr, ArrowExpr: the parser stepped over it, for it is known: the node has no parameters and no body.
+    const FunctionSummary* known = nullptr;
 };
 
 struct Node final
@@ -185,7 +185,7 @@ struct Node final
     /// The column (1-based, in bytes) of the token the parser was at when it made the node; a call's is where its
     /// callee is named (a method's name), as JavaScriptCore reports it. 0: not known.
     std::uint32_t col = 0;
-    std::uint32_t nameCol = 0;  ///< a member read: the column of the property's name, for a call of it. A FunctionExpr: the line breaks in it
+    std::uint32_t nameCol = 0;  ///< a member read: the column of the property's name, for a call of it. A FunctionExpr, an ArrowExpr: the line breaks in it
     Visibility visibility = Visibility::Public;
     bool computed : 1;     ///< (StringLit: written with an escape or a line continuation, so it is no directive)
     /// `__proto__: value` in an object literal, which sets the prototype rather than making a property.
@@ -282,6 +282,16 @@ public:
     /// While on, this thread's nodes come from blocks of megabytes, which the system backs with huge pages: for the
     /// tree of a large source. Turn it off when the tree is made.
     static void largeTree(bool on) noexcept;
+
+    /// Where this thread makes its next node, and how many it has. When all nodes made since are gone, `rewind` makes the
+    /// next ones in their place: the parser drops the tree of one function after another, in memory that stays in the cache.
+    struct Mark
+    {
+        const void* block;
+        std::size_t used, alive;
+    };
+    static Mark mark() noexcept;
+    static void rewind(const Mark& mark) noexcept;
 };
 
 /// The column the parser is at, which each node it makes takes (0 outside parsing).

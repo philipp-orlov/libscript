@@ -870,6 +870,7 @@ NodePtr Parser::exportDeclaration()
         const String hidden = ascii("%default");
         NodePtr decl;
         if (at(Tok::Function) || (at(Tok::Async) && asyncFunctionAhead())) {
+            keepAt_ = cur_.start;
             NodePtr fn = functionExpression(false);
             fn->namedExpr = false;
             decl = makeNode(NK::FunctionDecl, line);
@@ -1126,6 +1127,7 @@ NodePtr Parser::parseFunctionAt(std::uint32_t start, std::uint32_t line, bool is
     lexNext(false);
     seekLineStart_ = lexer_.knownLineStart(line);
     part_ = true;
+    partStart_ = start;
     return functionExpression(isDeclaration);
 }
 
@@ -1136,6 +1138,7 @@ NodePtr Parser::parseArrowAt(std::uint32_t start, std::uint32_t line, std::size_
     lexNext(false);
     seekLineStart_ = lexer_.knownLineStart(line);
     part_ = true;
+    partStart_ = start;
     NodePtr n = assignment();
     if (n->kind != NK::ArrowExpr)
         fail("an arrow function was expected");
@@ -1192,8 +1195,7 @@ NodePtr Parser::statement()
             return varStatement(VarKind::Let);
         }
         case Tok::Const: {
-            Lexer probe = lexer_;
-            if (typescript_ && probe.next(false).type == Tok::Enum) {
+            if (typescript_ && Lexer(lexer_).next(false).type == Tok::Enum) {
                 advance();
                 return enumDeclaration(true);
             }
@@ -1318,7 +1320,7 @@ NodePtr Parser::statement()
     }
 
     // A labelled statement is an identifier followed by ':'.
-    if (identifierLike(cur_.type)) {
+    if (identifierLike(cur_.type) && lexer_.mayStart(':')) {
         Lexer probe = lexer_;
         const Token after = probe.next(false);
         if (after.type == Tok::Colon) {
@@ -1367,14 +1369,14 @@ VarKind Parser::usingAhead(bool forHead)
 {
     if (!at(Tok::Identifier) && !(at(Tok::Await) && inAsync_))
         return VarKind::None;
-    Lexer probe = lexer_;
     const bool awaited = at(Tok::Await);
+    if (!awaited && (cur_.text != u"using" || cur_.escapedKeyword))
+        return VarKind::None;
+    Lexer probe = lexer_;
     if (awaited) {
         const Token word = probe.next(false);
         if (word.newlineBefore || word.type != Tok::Identifier || word.text != u"using" || word.escapedKeyword)
             return VarKind::None;
-    } else if (cur_.text != u"using" || cur_.escapedKeyword) {
-        return VarKind::None;
     }
     const Token name = probe.next(false);
     if (name.newlineBefore || !identifierLike(name.type))
@@ -2514,6 +2516,10 @@ NodePtr Parser::assignment()
         }
         return n;
     }
+    if (known_ && (at(Tok::LParen) || identifierLike(cur_.type)))
+        if (const FunctionSummary* known = knownInner(true))
+            return stepOver(*known, NK::ArrowExpr);
+    const BeforeFunction before = beforeFunction();
     if (at(Tok::Async) && asyncArrowAhead()) {
         const std::uint32_t line = cur_.line;
         advance();
@@ -2534,11 +2540,11 @@ NodePtr Parser::assignment()
             fail("'=>' cannot start a line");
         expect(Tok::Arrow, "'=>'");
         arrowIsAsync_ = true;
-        return withSource(arrowFromParams(std::move(params), std::move(returnType), line, evalBefore), exprStart);
+        return functionDone(withSource(arrowFromParams(std::move(params), std::move(returnType), line, evalBefore), exprStart), before);
     }
 
     // `x => ...` and `(a, b) => ...`
-    if (identifierLike(cur_.type)) {
+    if (identifierLike(cur_.type) && lexer_.mayStart('=')) {
         Lexer probe = lexer_;
         if (const Token arrow = probe.next(false); arrow.type == Tok::Arrow) {
             if (arrow.newlineBefore)
@@ -2551,7 +2557,7 @@ NodePtr Parser::assignment()
             advance();
             std::vector<NodePtr> params;
             params.push_back(std::move(param));
-            return withSource(arrowFromParams(std::move(params), nullptr, line, evalBefore), exprStart);
+            return functionDone(withSource(arrowFromParams(std::move(params), nullptr, line, evalBefore), exprStart), before);
         }
     }
     if ((at(Tok::LParen) && looksLikeArrow()) || (at(Tok::Lt) && looksLikeGenericArrow())) {
@@ -2566,7 +2572,7 @@ NodePtr Parser::assignment()
         expect(Tok::Arrow, "'=>'");
         NodePtr arrow = withSource(arrowFromParams(std::move(params), std::move(returnType), line, evalBefore), exprStart);
         arrow->setTypeParams(std::move(generics));
-        return arrow;
+        return functionDone(std::move(arrow), before);
     }
 
     NodePtr left = conditional();
@@ -2849,11 +2855,13 @@ NodePtr Parser::callOrMember(NodePtr base, bool allowCall)
     }
 }
 
-std::vector<NodePtr> Parser::argumentList()
+std::vector<NodePtr> Parser::argumentList(bool executor)
 {
     std::vector<NodePtr> args;
     FlagReset allowIn(noIn_);
     expect(Tok::LParen, "'('");
+    if (executor)
+        keepAt_ = cur_.start;
     while (!at(Tok::RParen)) {
         if (eat(Tok::Ellipsis)) {
             NodePtr s = makeNode(NK::Spread, cur_.line);
@@ -2971,6 +2979,7 @@ NodePtr Parser::arrowFromParams(std::vector<NodePtr> params, NodePtr returnType,
     const FunctionKind kind(*this, false, n->isAsync, true);
     if (at(Tok::LBrace)) {
         n->d = block();
+        n->nameCol = blockEndLine_ - line;
     } else {
         n->arrowExprBody = true;
         NodePtr body = makeNode(NK::Block, cur_.line);
@@ -3056,26 +3065,74 @@ std::vector<NodePtr> Parser::parameterList(bool allowModifiers)
     return params;
 }
 
+const FunctionSummary* Parser::knownInner(bool isArrow) const
+{
+    if (!known_ || (part_ && cur_.start == partStart_))
+        return nullptr;
+    const auto it = known_->functions.find(cur_.start);
+    return it != known_->functions.end() && it->second.isArrow == isArrow ? &it->second : nullptr;
+}
+
+/// The node that stands for a function whose tree nobody has.
+static NodePtr nodeFor(const FunctionSummary& known, NK kind, std::uint32_t line)
+{
+    NodePtr n = makeNode(kind, line);
+    n->isAsync = known.isAsync;
+    n->isGenerator = known.isGenerator;
+    n->text = known.name;
+    n->namedExpr = known.namedExpr;
+    n->evalInside = 0;
+    n->nameCol = known.lines;
+    n->writeExtra().known = &known;
+    return n;
+}
+
+NodePtr Parser::functionDone(NodePtr n, const BeforeFunction& before)
+{
+    if (!sink_ || inClass_ || typescript_ || noSourceRanges_ || n->srcStart == keepAt_ || (part_ && n->srcStart == partStart_))
+        return n;
+    // A function called where it stands is compiled with what is around it: `function () {}()`, `(function () {})()`, and
+    // the same with `.call`.
+    if (at(Tok::LParen) || at(Tok::Dot) || (at(Tok::RParen) && (lexer_.mayStart('(') || lexer_.mayStart('.'))))
+        return n;
+    const FunctionSummary* known = sink_->functionRead(*n);
+    if (!known)
+        return n;
+    if (patternOnly_.size() > before.patterns)  // (nothing outside makes a pattern of a literal inside)
+        checkPatternOnly();
+    const NK kind = n->kind;
+    const std::uint32_t line = n->line, col = n->col, start = n->srcStart, end = n->srcEnd;
+    n.reset();
+    Node::rewind(before.nodes);
+    n = nodeFor(*known, kind, line);
+    n->col = col;
+    n->srcStart = start;
+    n->srcEnd = end;
+    return n;
+}
+
+NodePtr Parser::stepOver(const FunctionSummary& known, NK kind)
+{
+    const std::uint32_t start = cur_.start;
+    NodePtr n = nodeFor(known, kind, cur_.line);
+    ++functions_;
+    lexer_.seek(start + known.size, n->line + known.lines);
+    prevEnd_ = start + known.size;
+    lexNext(false);
+    return withSource(std::move(n), start);
+}
+
 NodePtr Parser::functionExpression(bool isDeclaration)
 {
     const std::uint32_t start = cur_.start;
+    if (texts_ && !noSourceRanges_ && !typescript_ && !module_ && !jsx_.enabled)
+        if (const FunctionText* known = texts_->find(source_.substr(start), isDeclaration))
+            return stepOver(*known, NK::FunctionExpr);
+    if (const FunctionSummary* known = knownInner(false))
+        return stepOver(*known, NK::FunctionExpr);
+    const BeforeFunction before = beforeFunction();
     const std::uint32_t evalBefore = evalCalls_;
     NodePtr n = makeNode(NK::FunctionExpr, cur_.line);
-    if (texts_ && !noSourceRanges_ && !typescript_ && !module_ && !jsx_.enabled)
-        if (const FunctionText* known = texts_->find(source_.substr(start), isDeclaration)) {
-            n->isAsync = known->isAsync;
-            n->isGenerator = known->isGenerator;
-            n->text = known->name;
-            n->namedExpr = known->namedExpr;
-            n->evalInside = 0;
-            n->nameCol = known->lines;
-            n->writeExtra().known = known;
-            ++functions_;
-            lexer_.seek(start + known->size, n->line + known->lines);
-            prevEnd_ = start + known->size;
-            lexNext(false);
-            return withSource(std::move(n), start);
-        }
     n->isAsync = eat(Tok::Async);
     expect(Tok::Function, "'function'");
     n->isGenerator = eat(Tok::Star);
@@ -3112,7 +3169,7 @@ NodePtr Parser::functionExpression(bool isDeclaration)
         n->noFunctions = functions_ == functions && !n->evalInside;
         n->noAppends = appends_ == appends;
     }
-    return withSource(std::move(n), start);
+    return functionDone(withSource(std::move(n), start), before);
 }
 
 /// `@a.b`, `@a.b(arguments)` and `@(expression)`, one after another: the decorators of a class or of a class element.
@@ -3161,6 +3218,12 @@ NodePtr Parser::decoratorList()
 
 NodePtr Parser::classExpression(bool isDeclaration, bool isAbstract)
 {
+    ++inClass_;
+    struct Leave
+    {
+        std::uint32_t& depth;
+        ~Leave() { --depth; }
+    } leave{inClass_};
     const std::uint32_t start = cur_.start;
     const std::uint32_t evalBefore = evalCalls_;
     NodePtr decorators = std::move(decorators_);
@@ -3675,7 +3738,7 @@ NodePtr Parser::primary()
             if (at(Tok::Lt) && looksLikeTypeArguments())
                 n->setTypeParams(typeArguments());
             if (at(Tok::LParen))
-                n->list = argumentList();
+                n->list = argumentList(n->a->kind == NK::Identifier && n->a->text == u"Promise");
             return n;
         }
         case Tok::LParen: {

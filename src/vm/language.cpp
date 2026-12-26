@@ -5,6 +5,7 @@
 // result in the global scope.
 #include <cstdio>
 #include <cstdlib>
+#include <optional>
 
 #include "script/internal/ecmascript/parser.hpp"
 #include "script/internal/ecmascript/function_texts.hpp"
@@ -84,6 +85,7 @@ std::shared_ptr<CompiledUnit> compileJavaScript(ContextImpl& ctx, std::string_vi
 {
     VM& vm = ctx.vm();
     ecmascript::Parser parser(source, std::string(name), /*typescript=*/false);
+    const FunctionNotes notes(parser, source);
     ecmascript::NodePtr tree = (LargeTree(source), parser.parseProgram());
     auto unit = std::make_shared<Program>();
     unit->language = Language::JavaScript;
@@ -91,7 +93,7 @@ std::shared_ptr<CompiledUnit> compileJavaScript(ContextImpl& ctx, std::string_vi
     unit->context = &ctx;
     unit->alive = ctx.alive;
     unit->vm = &vm;
-    unit->code = compileProgram(vm, *tree, name, ownSource(source), /*lazy=*/true);
+    unit->code = compileProgram(vm, *tree, name, ownSource(source), /*lazy=*/true, false, false, notes.functions());
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     throughImage(vm, unit->code, name);
     if (std::getenv("SCRIPT_VM_DUMP"))
@@ -116,6 +118,10 @@ std::shared_ptr<CompiledUnit> compileModuleIn(ContextImpl& ctx, std::string_view
         parser.twoStepModule();
     if (info.jsx)
         parser.readJsx();
+    // (`replaceInTree` and an image of the whole text want the whole tree.)
+    std::optional<FunctionNotes> notes;
+    if (lazy && !typescript && !info.replace)
+        notes.emplace(parser, source);
     ecmascript::NodePtr tree = (LargeTree(source), parser.parseModule(syntax, params));
 #if SCRIPT_LANG_TYPESCRIPT
     if (typescript)
@@ -141,7 +147,8 @@ std::shared_ptr<CompiledUnit> compileModuleIn(ContextImpl& ctx, std::string_view
     unit->context = &ctx;
     unit->alive = ctx.alive;
     unit->vm = &vm;
-    unit->code = compileProgram(vm, *tree, name, ownSource(source), lazy, typescript, info.hostScope);
+    unit->code = compileProgram(vm, *tree, name, ownSource(source), lazy, typescript, info.hostScope,
+                                notes ? notes->functions() : nullptr);
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     throughImage(vm, unit->code, name);
 #endif
@@ -304,8 +311,9 @@ JSValue VM::evalSource(std::string_view source, std::string_view name)
         const ScriptTexts known(*this, source);
         ecmascript::Parser parser(source, std::string(name), /*typescript=*/false);
         parser.useTexts(known.texts);
+        const FunctionNotes notes(parser, source);
         ecmascript::NodePtr tree = parser.parseProgram();
-        code = compileProgram(*this, *tree, name, ownSource(source), /*lazy=*/true);
+        code = compileProgram(*this, *tree, name, ownSource(source), /*lazy=*/true, false, false, notes.functions());
     } catch (const Error& e) {
         return throwError(e.code() == ErrorCode::CompileError ? ErrorCode::SyntaxError : e.code(), e.what());
     } catch (const std::bad_alloc&) {
@@ -362,8 +370,9 @@ JSValue VM::evalIndirect(std::string_view source, bool* compiled)
         const ScriptTexts known(*this, source);
         ecmascript::Parser parser(source, "<eval>", /*typescript=*/false);
         parser.useTexts(known.texts);
+        const FunctionNotes notes(parser, source);
         ecmascript::NodePtr tree = parser.parseProgram();
-        code = compileEval(*this, *tree, "<eval>", ownSource(source), {}, false, 0, {}, {}, {}, /*lazy=*/true);
+        code = compileEval(*this, *tree, "<eval>", ownSource(source), {}, false, 0, {}, {}, {}, /*lazy=*/true, {}, notes.functions());
     } catch (const Error& e) {
         return throwError(e.code() == ErrorCode::CompileError ? ErrorCode::SyntaxError : e.code(), e.what());
     } catch (const std::bad_alloc&) {

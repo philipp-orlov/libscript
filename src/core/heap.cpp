@@ -340,10 +340,29 @@ StringCell* StringTable::find(StringView text, std::size_t hash) const noexcept
     }
 }
 
+template <class Dead>
+void StringTable::rebuild(std::size_t liveCells, Dead dead)
+{
+    Vec<std::uintptr_t> next(tableSizeFor(liveCells * 2, 64), 0);
+    const std::size_t mask = next.size() - 1;
+    std::size_t count = 0;
+    for (const std::uintptr_t slot : slots_) {
+        if (!slot || dead(cellOf(slot)))
+            continue;
+        std::size_t i = cellOf(slot)->hash_ & mask;
+        while (next[i])
+            i = (i + 1) & mask;
+        next[i] = slot;
+        ++count;
+    }
+    slots_.swap(next);
+    count_ = count;
+}
+
 void StringTable::insert(StringCell* cell)
 {
     if ((count_ + 1) * 2 > slots_.size())
-        rebuild((count_ + 1) * 2);
+        rebuild((count_ + 1) * 2, [](StringCell*) { return false; });
     const std::size_t mask = slots_.size() - 1;
     std::size_t i = cell->hash_ & mask;
     while (slots_[i])
@@ -378,24 +397,6 @@ void StringTable::erase(StringCell* cell) noexcept
     slots_[i] = 0;
     --count_;
     bigIndexNames_ -= bigIndexName(cell);
-}
-
-void StringTable::rebuild(std::size_t liveCells)
-{
-    Vec<std::uintptr_t> next(tableSizeFor(liveCells * 2, 64), 0);
-    const std::size_t mask = next.size() - 1;
-    std::size_t count = 0;
-    for (const std::uintptr_t slot : slots_) {
-        if (!slot)
-            continue;
-        std::size_t i = cellOf(slot)->hash_ & mask;
-        while (next[i])
-            i = (i + 1) & mask;
-        next[i] = slot;
-        ++count;
-    }
-    slots_.swap(next);
-    count_ = count;
 }
 
 void Box::children(GcList& out) const
@@ -783,7 +784,8 @@ void ContextImpl::sweepTraced() noexcept
     std::fill(std::begin(recentAtoms_), std::end(recentAtoms_), nullptr);
     const bool all = tearingDown;
     if (!all)
-        stringTable.sweep([](StringCell* text) { return text->traced && !markedCell(text); },
+        // (The mark first: it is not in the cell, which the look at a live string then leaves alone.)
+        stringTable.sweep([](StringCell* text) { return !markedCell(text) && text->traced; },
                           [](StringCell* text) { text->interned = false; });
     std::size_t kept = 0;
     for (GCObject* cell : owners) {

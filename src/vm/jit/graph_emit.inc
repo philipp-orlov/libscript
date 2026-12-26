@@ -3447,11 +3447,44 @@ struct GraphEmit
     }
     /// A store into a plain array of the class checked: over an element, into a hole or behind the last one here; the
     /// rest is the runtime's.
+    /// Room for one more element in the array, full, that `v` stores behind the last of: then `v` from its start (`again`), or
+    /// `cold`.
+    static std::uint64_t graphMoreRoom(VM* vm, JSArray* to) noexcept
+    {
+        try {
+            to->reserve(*vm, to->length + 1);
+            return 1;
+        } catch (...) {
+            return 0;  // (the long way says so)
+        }
+    }
+    void moreRoom(Id v, Label& again, Label& cold)
+    {
+        const Node& n = nd(v);
+        const int inputs = n.op == graph::NOp::PutElem ? 3 : 2;  // (then the token)
+        std::uint64_t live = keptFor(v);
+        for (int k = 0; k < inputs; ++k)
+            if (const Loc l = A.in(n.in[k], place_); l >= 0)  // (a constant's too)
+                live |= 1ull << l;
+        const int o = gpr(n.in[0], kT0);
+        const graph::List<int> r = kept(live);
+        const std::int32_t room = save(r);
+        movX(1, o);
+        movX(0, kVm);
+        cCall(reinterpret_cast<std::uint64_t>(&graphMoreRoom));
+        cAnswer(r, room);
+        a.rawZero(true, true, kT3, again);
+        for (int k = 0; k < inputs; ++k)
+            (void)gpr(n.in[k], k == 0 ? kT0 : k == 1 ? kT1 : 1);  // (what was in no register of its own, as `putElem` has it)
+        a.rawBranch(cold);
+    }
     void putElem(Id v)
     {
         using namespace graph;
         const Node& n = nd(v);
         const ObjClass cls = ObjClass(n.cond);
+        Label& again = labels.emplace_back();
+        a.bind(again);
         const int o = gpr(n.in[0], kT0), i = gpr(n.in[1], kT1), x = gpr(n.in[2], 1);
         const std::uint16_t type = nd(n.in[2]).type;
         const bool values = cls == ObjClass::Array, dbl = cls == ObjClass::NumArray;
@@ -3561,7 +3594,8 @@ struct GraphEmit
         a.bind(done);
         const std::uint64_t live = A.across[place_];
         const std::uint32_t place = place_, bc = n.bc;
-        later.push_back([this, v, o, i, x, values, dbl, type, live, place, bc, &bad, &cold, &hole, &append, &done] {
+        later.push_back([this, v, o, i, x, values, dbl, type, live, place, bc, &again, &bad, &cold, &hole, &append, &done] {
+            Label full;
             a.bind(hole);
             holes(o, bc, bad);
             if (values) {
@@ -3577,7 +3611,7 @@ struct GraphEmit
             cond(NE, cold);
             ld(At::LdrW, 3, o, kArrayCapacity);
             cmpW(i, 3);
-            cond(HS, cold);
+            cond(HS, full);
             holes(o, bc, bad);
             if (values) {
                 packed(o, i, x, type);
@@ -3588,13 +3622,15 @@ struct GraphEmit
             a.raw(0x11000400u | unsigned(kT3) << 5 | kT3);
             ld(At::StrW, kT3, o, kArrayLength);
             a.rawBranch(done);
+            const std::uint32_t was = place_;
+            place_ = place;
+            a.bind(full);
+            moreRoom(v, again, cold);
             // The runtime's: nothing it does there runs script, with the prototypes as they are.
             a.bind(cold);
             cmpWI(i, 0);
             cond(LT, bad);
             holes(o, bc, bad);
-            const std::uint32_t was = place_;
-            place_ = place;
             frameOf(v, true);
             place_ = was;
             const graph::List<int> r = kept(live);
@@ -4045,6 +4081,8 @@ struct GraphEmit
         using namespace graph;
         const Node& n = nd(v);
         const bool push = n.aux != 0;
+        Label& again = labels.emplace_back();
+        a.bind(again);
         const int o = gpr(n.in[0], kT0), x = push ? gpr(n.in[1], kT1) : 0, d = outG(v);
         const Loc ol = A.out(v);
         Label& cold = labels.emplace_back();
@@ -4057,10 +4095,27 @@ struct GraphEmit
         a.bind(back);
         const std::uint64_t live = A.across[place_] & ~(ol >= 0 ? 1ull << ol : 0);
         const std::uint32_t place = place_, bc = n.bc;
-        later.push_back([this, v, live, place, bc, d, &cold, &back] {
+        later.push_back([this, v, push, live, place, bc, d, &again, &cold, &back] {
             a.bind(cold);
             const std::uint32_t was = place_;
             place_ = place;
+            if (push) {
+                // A plain array that is full: more room, and the same again.
+                Label no;
+                const int full = gpr(nd(v).in[0], kT0);
+                std::uint32_t f = 0;
+                ld(At::LdrB, kT3, full, kHdrCls);
+                A64::rawLogical(0x3F, false, &f);
+                a.raw(0x12000000u | f | unsigned(kT3) << 5 | kT3);
+                cmpWI(kT3, int(ObjClass::Array));
+                cond(graph::NE, no);
+                ld(At::LdrW, kT3, full, kArrayLength);
+                ld(At::LdrW, kT2, full, kArrayCapacity);
+                cmpW(kT3, kT2);
+                cond(graph::NE, no);
+                moreRoom(v, again, no);
+                a.bind(no);
+            }
             frameOf(v, true);
             place_ = was;
             // (The instruction's register may be the place of a value that lives on: as it was after.)

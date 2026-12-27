@@ -3500,7 +3500,7 @@ struct Pass
         }
         case NOp::ClzI: return {0, 32};
         case NOp::LdLen: case NOp::LdPacked: case NOp::LdTyLen: case NOp::LdViewLen: case NOp::LdLenAny: case NOp::LdStrLen: case NOp::LdArgc: return {0, kMost};
-        case NOp::LdChar: return {0, 0xFFFF};
+        case NOp::LdChar: return {0, n.aux ? 0x10FFFF : 0xFFFF};  // (`codePointAt`: a pair of halves)
         case NOp::LdTyped: case NOp::LdView:
             switch (ElemKind(n.op == NOp::LdTyped ? n.aux : 99)) {
             case ElemKind::Int8: return {-128, 127};

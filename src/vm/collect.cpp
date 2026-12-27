@@ -485,7 +485,7 @@ struct VM::Tracer
             vm.clearTrapSet(s);
         vm.forgetAccessors();
         vm.forgetSupers();
-        std::fill(vm.regexpTexts.begin(), vm.regexpTexts.end(), nullptr);
+        vm.forgetRegexpTexts();
         std::fill(std::begin(vm.ownNames), std::end(vm.ownNames), VM::OwnName{});
         std::fill(std::begin(vm.pristineGenerators), std::end(vm.pristineGenerators), PristineGenerator{});
         const char* const views = reinterpret_cast<const char*>(vm.freshViews);

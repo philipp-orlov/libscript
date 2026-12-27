@@ -257,8 +257,8 @@ RegExpText* textFor(VM& vm, StringView pattern, StringView flagText)
         return nullptr;
     }
     // The same pattern again: what the last RegExp of it has.
-    std::shared_ptr<void>* const kept = pattern.size() <= Recent::kLongest ? &vm.regexpTexts[recentAt(pattern, bits)] : nullptr;
-    if (auto* same = kept ? static_cast<RegExpText*>(kept->get()) : nullptr; same && same->flags == bits && StringView(same->source) == pattern) {
+    void** const kept = pattern.size() <= Recent::kLongest ? &vm.regexpTexts[recentAt(pattern, bits)] : nullptr;
+    if (auto* same = kept ? static_cast<RegExpText*>(*kept) : nullptr; same && same->flags == bits && StringView(same->source) == pattern) {
         ++same->refs;
         return same;
     }
@@ -284,7 +284,8 @@ RegExpText* textFor(VM& vm, StringView pattern, StringView flagText)
         text->setProgram(std::move(program));
     if (kept) {
         ++text->refs;
-        *kept = std::shared_ptr<void>(text, [](void* t) { static_cast<RegExpText*>(t)->release(); });
+        if (void* const old = std::exchange(*kept, text))
+            static_cast<RegExpText*>(old)->release();
     }
     return text;
 }
@@ -3092,6 +3093,13 @@ bool regexpKnown(JSValue re, RegExpKnown* out) noexcept
     out->starts = d->text->plain->oneStart ? d->text->plain->starts : nullptr;
     out->moves = d->text->moves;
     return true;
+}
+
+void VM::forgetRegexpTexts() noexcept
+{
+    for (void*& text : regexpTexts)
+        if (void* const old = std::exchange(text, nullptr))
+            static_cast<bi::RegExpText*>(old)->release();
 }
 
 WholeCall matchCountOf(JSValue re) noexcept

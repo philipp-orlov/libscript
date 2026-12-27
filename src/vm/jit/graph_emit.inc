@@ -4,7 +4,7 @@
 // The graph tier's machine code (part of baseline_x64.cpp; arm64 only). Registers are named by arm64's numbers here. An int32
 // in a register says nothing of the register's high half; whoever boxes or widens it takes the low half.
 //
-// x14-x17 and v31 are free within a node. x25 and x26 keep their value over calls. The rest of what the allocator hands
+// x14-x17 and v31 are free within a node. x25, x26 and x29 keep their value over calls. The rest of what the allocator hands
 // out is x0-x13, x18 and v0-v30.
 
 /// Where a register's value is when the code is left (`GraphExit`).
@@ -808,8 +808,8 @@ struct GraphEmit
     static constexpr int kT0 = 14, kT1 = 15, kT2 = 16, kT3 = 17, kRegs = 19, kOff = 20, kVm = 21, kFr = 22, kTag = 23, kNotCell = 24, kSp = 28, kZ = 31;
     static constexpr int kVT = 31;
     static constexpr int kMod = 28;  ///< the first of three registers `ModF` works in
-    static constexpr std::uint64_t kFree = 0x7FFFFFFF00000000ull | 0x3FFFu | (1u << 18) | (1u << 25) | (1u << 26);
-    static constexpr std::uint64_t kKept = (1u << 25) | (1u << 26);
+    static constexpr std::uint64_t kFree = 0x7FFFFFFF00000000ull | 0x3FFFu | (1u << 18) | (1u << 25) | (1u << 26) | (1u << 29);
+    static constexpr std::uint64_t kKept = (1u << 25) | (1u << 26) | (1u << 29);
 
     Baseline& B;
     A64& a;
@@ -1253,7 +1253,7 @@ struct GraphEmit
     {
         graph::List<int> r;
         for (int k = 0; k < 63; ++k)
-            if ((mask >> k & 1) && !(k == 25 || k == 26))
+            if (mask >> k & 1 & ~(kKept >> k))
                 r.push_back(k);
         return r;
     }
@@ -6467,15 +6467,16 @@ void GraphEmit::write(GraphJob& job)
     A64& a = B.a_;
     if (B.n_ <= Baseline::kPoolCode)
         a.usePool();
-    B.usesKept_ = (used & GraphEmit::kKept) != 0;
+    B.usesKept_ = (used & GraphEmit::kKept & ~(1u << 29)) != 0;
+    B.usesX29_ = (used >> 29 & 1) != 0;
     B.keptSlot_ = std::int32_t(slots);
     std::int32_t stackMark = 0;
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     static const bool check = std::getenv("GRAPH_CHECK") != nullptr;
     if (check)
-        stackMark = std::int32_t(8 + 8 * (slots + 2));
+        stackMark = std::int32_t(8 + 8 * (slots + 3));
 #endif
-    B.spill_ = std::int32_t((8 * (slots + 2 + (stackMark ? 1 : 0)) + 15) & ~15u);
+    B.spill_ = std::int32_t((8 * (slots + 3 + (stackMark ? 1 : 0)) + 15) & ~15u);
     for (auto& p : job.pieces) {
         GraphEmit& e = *p->emit;
         e.stackMark = stackMark;
@@ -6609,7 +6610,7 @@ Tier2Code* GraphEmit::finish(VM& vm, GraphJobPtr job, const char** why)
     if (!job->outs.empty()) {
         a.bind(job->exit);
         a.reserveStack(kGraphSave);
-        for (int r : {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 18, 25, 26})
+        for (int r : {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 18, 25, 26, 29})
             a.rawMem(A64::At::StrX, r, GraphEmit::kSp, 8 * r);
         for (int r = 0; r < 31; ++r)
             a.rawMem(A64::At::StrD, r, GraphEmit::kSp, 8 * (32 + r));

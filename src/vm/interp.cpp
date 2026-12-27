@@ -6667,6 +6667,13 @@ int jitPutProp(VM& vm, std::uint32_t index)
             const Handle hold = Handle::retained(base);
             return proxySet(vm, o, key, R[ins->c], base, c.code->strictAt(index)) || vm.exception.isUndefined();
         }
+        // (The length of an array: no cache has it.)
+        if (o->cls() == ObjClass::Array && key == vm.atoms.length)
+            return setProperty(vm, base, key, R[ins->c], c.code->strictAt(index)) || vm.exception.isUndefined();
+        // (A function that has none of its own properties yet gets them first, as before any other: what follows then goes from a
+        // shape to the next.)
+        if (o->cls() == ObjClass::Function && !cacheable(vm, o) && cacheableKey(vm, o, key))
+            o->materialize(vm);
         if (o->h.shape == ic.shape) {
             if (ic.next == 0) {
                 storeSlot(o, o->slotAt(ic.index), R[ins->c]);

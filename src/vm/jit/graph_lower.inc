@@ -74,6 +74,12 @@ static std::uint64_t graphReadNamed(VM* vm, std::uint64_t cell, std::uint64_t na
 }
 
 /// The same of an array too, whose elements and length it reads: for a step that is not moved.
+/// `Op::GetSuperCtorOf`: the class that the class `cell` extends; 0 when it is none.
+static std::uint64_t graphParentOf(VM* vm, std::uint64_t cell) noexcept
+{
+    JSObject* const up = asObject(JSValue::raw(cell))->proto(*vm);
+    return up && up->cls() == ObjClass::Function && constructorFunction(static_cast<JSFunction*>(up)) ? toJSValue(up).bits : 0;
+}
 static std::uint64_t graphReadKeyed(VM* vm, std::uint64_t cell, std::uint64_t name) noexcept
 {
     const JSValue base = JSValue::raw(cell), k = JSValue::raw(name);
@@ -3776,8 +3782,13 @@ struct GraphLower
             const Id v = asTag(reg(in.b));
             const JSValue f = at(v).op == NOp::KTag ? JSValue::raw(at(v).imm) : B.guessBefore(i_, in.b);
             JSObject* const up = isFunction(f) && !noted(i_, note::Shape) && !asObject(f)->isDictionary(B.vm_) ? asObject(f)->proto(B.vm_) : nullptr;
-            if (!up || up->cls() != ObjClass::Function || !constructorFunction(static_cast<JSFunction*>(up)))
-                return generic();
+            if (!up || up->cls() != ObjClass::Function || !constructorFunction(static_cast<JSFunction*>(up))) {
+                if (noted(i_, note::Shape | note::Miss))
+                    return generic();
+                ckObj(v);
+                def(callC(ty::Obj, reinterpret_cast<std::uint64_t>(&graphParentOf), {CCallee::kVm, 0}, v));
+                return;
+            }
             B.holdValue(f);
             B.holdValue(toJSValue(up));
             ckBits(v, f.bits);

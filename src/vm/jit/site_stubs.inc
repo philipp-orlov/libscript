@@ -45,9 +45,11 @@ void* const* siteTable(VM& vm, CodeBlock* code)
     return table.data();
 }
 
-/// The comparison `i` has met `a` and `b`, not both of them numbers: what an exit there would have noted.
-void noteOrder(CodeBlock& code, std::size_t i, JSValue a, JSValue b) noexcept
+/// What an exit at instruction `i` would note, before there is one.
+void noteAhead(CodeBlock& code, std::size_t i, std::uint8_t note) noexcept
 {
+    if (!code.tier1)
+        return;
     auto& notes = code.tier1->graphNotes;
     try {
         if (notes.empty())
@@ -55,7 +57,13 @@ void noteOrder(CodeBlock& code, std::size_t i, JSValue a, JSValue b) noexcept
     } catch (...) {
         return;  // (no memory: the exit will say it)
     }
-    notes[i] |= graph::note::NotNum;
+    notes[i] |= note;
+}
+
+/// The comparison `i` has met `a` and `b`, not both of them numbers.
+void noteOrder(CodeBlock& code, std::size_t i, JSValue a, JSValue b) noexcept
+{
+    noteAhead(code, i, graph::note::NotNum);
     if (i < code.prof.size())
         for (JSValue v : {a, b})
             if (isBigInt(v))

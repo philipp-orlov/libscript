@@ -12817,6 +12817,7 @@ void VM::releaseRetiredCodeOffStack() noexcept
 }
 
 void noteHot(VM& vm, CodeBlock* code, std::uint32_t index, std::uint64_t uid) { noteHotCallee(vm, code, index, uid); }
+void noteObject(CodeBlock& code, std::size_t i) noexcept { noteAhead(code, i, graph::note::Shape); }
 
 void VM::ageCode() noexcept
 {
@@ -13240,6 +13241,7 @@ void compileTier1(VM&, CodeBlock* code) { code->tier1Failed = true; }
 void releaseTier1(Tier1Code*, VM*) noexcept {}
 void dropGraphJobOf(Tier1Code*, VM*) noexcept {}
 void releaseTier2(Tier2Code*, VM*) noexcept {}
+void noteObject(CodeBlock&, std::size_t) noexcept {}
 // (No optimized code is made without the baseline compiler: nothing is ever retired.)
 void VM::noteRetiredCode(CodeBlock*) noexcept {}
 std::size_t VM::retiredCodeBytes() const noexcept { return 0; }

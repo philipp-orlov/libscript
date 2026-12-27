@@ -1073,6 +1073,20 @@ bool functionRealm(VM& vm, JSValue fn)
     return true;
 }
 
+void noteTrapOf(VM& vm, CodeBlock* code, std::uint32_t index, JSValue base, TrapSet::Which which)
+{
+    if (!isObject(base) || asObject(base)->cls() != ObjClass::Proxy)
+        return;
+    const ProxyState* const ps = proxyOf(asObject(base));
+    JSValue trap;
+    if (!isObject(ps->handler) || !quickTrap(ps, which, &trap) || !isFunction(trap) || otherRealm(vm, static_cast<JSFunction*>(asObject(trap))))
+        return;
+    noteTrap(vm, code, index, trap);
+    const TrapSet::Slot& s = ps->traps->slot[which];
+    if (CodeBlock* const c = static_cast<JSFunction*>(asObject(trap))->code; c && !s.holder && s.index < 0xFFFF)
+        vm.trapPlaces[c->uid % std::size(vm.trapPlaces)] = {c->uid, ps->traps->shape, std::uint16_t(s.index), asObject(ps->handler)->h.aux};
+}
+
 JSValue proxyGet(VM& vm, JSObject* proxy, Key key, JSValue receiver, CodeBlock* site, std::uint32_t index)
 {
     ProxyState* ps = proxyOf(proxy);
@@ -1080,7 +1094,7 @@ JSValue proxyGet(VM& vm, JSObject* proxy, Key key, JSValue receiver, CodeBlock* 
     if (trap.isException())
         return trap;
     if (site)
-        noteTrap(site, index, trap);
+        noteTrapOf(vm, site, index, toJSValue(proxy), TrapSet::kGet);
     Handle trapKeep = Handle::adopt(trap);
     if (trap.isUndefined())
         return getPropertyFrom(vm, targetOf(ps), receiver, key);

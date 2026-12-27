@@ -99,8 +99,8 @@ struct JSObject
     /// The native state an object keeps in its own cell, after its slots in place (a RegExp's), or null.
     [[gnu::always_inline]] NativeState* embeddedState() noexcept
     {
-        if (cls() == ObjClass::Generator || cls() == ObjClass::AsyncGenerator || cls() == ObjClass::Iterator || cls() == ObjClass::Map || cls() == ObjClass::Set ||
-            cls() == ObjClass::Date) {
+        if (cls() == ObjClass::Generator || cls() == ObjClass::AsyncGenerator || cls() == ObjClass::Iterator || cls() == ObjClass::Date ||
+            (cls() >= ObjClass::Map && cls() <= ObjClass::WeakSet)) {
             // (A generator with too many registers for a cell, an iterator helper, a Map or Set made by its constructor
             // and a Date of a subclass have their state on the side.)
             Rare* r = rare();
@@ -195,9 +195,10 @@ struct JSObject
     void reserveSlot(VM& vm, std::uint32_t index);
     /// Function objects make `length`, `name` and `prototype` the first time a property is asked about.
     void materialize(VM& vm);
+    /// `key`, which is no property of its own yet, becomes one. A count of `value` is taken over.
+    void addProperty(VM& vm, Key key, JSValue value, std::uint8_t attrs);
 
 private:
-    void addProperty(VM& vm, Key key, JSValue value, std::uint8_t attrs);
     void growSlots(VM& vm, std::uint32_t capacity);
     void compactDictionary(VM& vm);
 };
@@ -389,7 +390,9 @@ inline ProxyState* proxyOf(JSObject* o) noexcept;
 JSValue proxyGet(VM& vm, JSObject* proxy, Key key, JSValue receiver, CodeBlock* site = nullptr, std::uint32_t index = 0);
 /// The `get` trap a read of a proxy at `index` runs, for the merging inliner (`callProf`, as a call's callee): the one script
 /// function's code it has met, or ~0 once there were several.
-void noteTrap(CodeBlock* code, std::uint32_t index, JSValue trap);
+void noteTrap(VM& vm, CodeBlock* code, std::uint32_t index, JSValue trap);
+/// The same for the trap `which` (a `TrapSet::Which`) that instruction `index` has just run on `base`, if that is a proxy.
+void noteTrapOf(VM& vm, CodeBlock* code, std::uint32_t index, JSValue base, TrapSet::Which which);
 bool proxySet(VM& vm, JSObject* proxy, Key key, JSValue value, JSValue receiver, bool strict);
 /// The proxy of `new Proxy(target, handler)`; the exception marker where one of them is no object.
 JSValue makeProxy(VM& vm, JSValue target, JSValue handler);
@@ -766,6 +769,14 @@ bool megaByGetter(const VM& vm, const JSObject* o, Key key) noexcept;
 /// The accessor (a `GetterSetter`) that `key` is on `o`, its own or a prototype's, as far as a cache can say
 /// (`VM::accessors`); null otherwise.
 GetterSetter* accessorOf(VM& vm, JSObject* o, Key key) noexcept;
+/// The same as far as `VM::accessors` has it.
+inline GetterSetter* knownAccessor(VM& vm, JSObject* o, Key key) noexcept
+{
+    const AccessorEntry& e = vm.accessors[VM::megaSlot(o->h.shape, key) % std::size(vm.accessors)];
+    return e.shape == o->h.shape && e.key == key && (!e.validity || e.validity->valid)
+               ? reinterpret_cast<GetterSetter*>((e.holder ? e.holder : o)->slotAt(e.index)->asCell())
+               : nullptr;
+}
 /// Calls the getter or setter `fn`, held while it runs: it may delete or replace the property that holds it.
 JSValue callAccessor(VM& vm, JSValue fn, JSValue self, const JSValue* args, std::uint32_t argc);
 /// Whether the accessor `pair` has a getter the table can answer for: `get x() { return this.name; }` (`name`), or one constant (`value`).
@@ -774,6 +785,7 @@ bool plainGetter(VM& vm, JSValue pair, Key* name, JSValue* value) noexcept;
 /// under `key`. `v` is the value of the first; the caller stores the others next. False with nothing done when an add is no plain one.
 bool megaPutRun(VM& vm, JSObject* o, Key key, const Key* names, std::uint32_t n, std::uint32_t first, JSValue v) noexcept;
 void megaLearnRead(VM& vm, JSObject* o, Key key) noexcept;
+void megaLearnAgain(VM& vm, JSObject* o, Key key) noexcept;
 /// The message of a read of a property of null or undefined, naming the property as V8 does: "Cannot read properties of
 /// undefined (reading 'x')". `key` is a property key or the value an element read was given.
 std::string nullishReadMessage(JSValue base, JSValue key);

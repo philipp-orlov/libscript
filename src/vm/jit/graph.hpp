@@ -610,6 +610,9 @@ enum : std::uint16_t {
 };
 }
 
+/// The `cond` of a `CallJs` that is `f.call(that, ...)`: its window begins one register after the instruction's.
+constexpr std::uint8_t kShifted = 2;
+
 /// Conditions, by arm64's numbers.
 /// The registers a function may have that a call of an unknown one runs (`GraphEmit::callAny`): the entry has seen to their room.
 inline constexpr std::uint32_t kAnyCalleeRegs = 256;
@@ -619,7 +622,7 @@ struct Node
 {
     NOp op = NOp::Dead;
     Rep rep = Rep::None;
-    std::uint8_t cond = 0;      ///< a comparison's `Cc`; other small things
+    std::uint8_t cond = 0;      ///< a comparison's `Cc`; of a `CallJs` 1 for `new`, `kShifted`; other small things
     std::uint8_t flag = 0;      ///< `kF...`
     std::uint16_t type = 0;     ///< `ty`: what the value can be
     std::uint16_t uses = 0;     ///< counted when wanted (`countUses`), at most 0xFFFF

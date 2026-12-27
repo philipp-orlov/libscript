@@ -475,6 +475,16 @@ constexpr std::size_t kOfProxy = 12, kFromIterable = 20, kSort = 22;
 JSValue scriptCallback(VM& vm, std::size_t index);
 bool worthScript(VM& vm, double length);
 
+/// `v[key]`, owned: of an object by the table of reads first.
+JSValue readKnown(VM& vm, JSValue v, Key key)
+{
+    JSValue found;
+    if (!isObject(v) || !megaReadPlain(vm, asObject(v), key, &found))
+        return getProperty(vm, v, key);
+    retain(found);
+    return found;
+}
+
 NATIVE(arrayFrom)
 {
     UNUSED();
@@ -527,17 +537,15 @@ NATIVE(arrayFrom)
         return out.take();
     }
     if (mapFn.isUndefined() && !viaCtor && isObject(items) &&
-        (asObject(items)->cls() == ObjClass::Set || asObject(items)->cls() == ObjClass::Map || asObject(items)->cls() == ObjClass::Iterator)) {
-        out = Handle::adopt(toJSValue(vm.newArray(vm.protos.array)));
-        if (appendTable(vm, static_cast<JSArray*>(asObject(out.get())), items))
-            return out.take();
-    }
+        (asObject(items)->cls() == ObjClass::Set || asObject(items)->cls() == ObjClass::Map || asObject(items)->cls() == ObjClass::Iterator))
+        if (JSArray* const made = arrayOfTable(vm, items))
+            return toJSValue(made);
     const bool plain = !viaCtor && thisArg.isUndefined() && worthScript(vm, 8);
     if (JSValue state; plain && !mapFn.isUndefined() && (arrayIterationIntact(vm, items) || tableWalk(vm, items, &state))) {
         const JSValue given[2] = {items, mapFn};
         return vm.call(scriptCallback(vm, kFromIterable), JSValue::undefined(), given, 2);
     }
-    Handle method = Handle::adopt(getProperty(vm, items, vm.atoms.symIterator));
+    Handle method = Handle::adopt(readKnown(vm, items, vm.atoms.symIterator));
     if (method.get().isException())
         return method.get();
     if (!method.get().isNullish()) {
@@ -549,7 +557,7 @@ NATIVE(arrayFrom)
                 return given[0];
             if (!isObject(given[0]))
                 return typeError(vm, "Result of the Symbol.iterator method is not an object");
-            given[1] = getProperty(vm, given[0], vm.atoms.next);
+            given[1] = readKnown(vm, given[0], vm.atoms.next);
             if (given[1].isException())
                 return given[1];
             if (!isFunction(given[1]))

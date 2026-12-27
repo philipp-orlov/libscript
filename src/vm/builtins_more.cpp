@@ -834,6 +834,15 @@ NATIVE(reflectOp)
     return result;
 }
 
+/// `arrayIndexOf`, with the names of one digit done here.
+[[gnu::always_inline]] static inline bool indexNameOf(const StringCell* name, std::uint32_t* at) noexcept
+{
+    if (name->length != 1 || (name->bits & StringCell::kLatin1))
+        return arrayIndexOf(const_cast<StringCell*>(name), at);
+    *at = std::uint32_t(name->text()[0]) - u'0';
+    return *at < 10;
+}
+
 /// What `Reflect.get` (`how` 0, whoever the receiver is), `Reflect.has` (2) and `Reflect.getPrototypeOf` (16) answer of a data
 /// property, borrowed; 0 where code of the program would run, or an error is thrown.
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmReflect(VM* vm, std::uint64_t target, std::uint64_t key, std::uint32_t how) noexcept
@@ -848,14 +857,16 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmReflect(VM* vm, std::uint64_t ta
     }
     if (hasElems(o)) {
         const auto* const a = static_cast<const JSArray*>(o);
-        std::uint32_t at = k.isInt32() ? std::uint32_t(k.asInt32()) : ~0u;
-        if (k.isInt32() || (isString(k) && asString(k)->interned && arrayIndexOf(k.asCell(), &at)))
-            return at >= a->length || a->holeAt(at) ? 0 : how ? JSValue::boolean(true).bits : a->get(at).bits;
         if (o->cls() == ObjClass::Array && k.bits == JSValue::cell(vm->atoms.length).bits)
             return how ? JSValue::boolean(true).bits : JSValue::boxNumber(double(a->length)).bits;
+        std::uint32_t at = k.isInt32() ? std::uint32_t(k.asInt32()) : ~0u;
+        if (k.isInt32() || (isString(k) && asString(k)->interned && indexNameOf(asString(k), &at)))
+            return at >= a->length || a->holeAt(at) ? 0 : how ? JSValue::boolean(true).bits : a->get(at).bits;
     }
     if (!isSymbol(k) && !(isString(k) && asString(k)->interned))
         return 0;
+    if (knownAccessor(*vm, o, k.asCell()))
+        return how ? JSValue::boolean(true).bits : 0;
     try {
         JSValue found;
         if (!megaGet(*vm, o, k.asCell(), &found)) {

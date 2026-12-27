@@ -12,6 +12,9 @@ struct TextStubs
     void* append = nullptr;  ///< the same for a register that builds a string (`Op::Append`): its own string may grow in place
     void* order = nullptr;   ///< 1, 2 or 3 as `x14` comes before, is or comes behind `x15`
     void* locale = nullptr;  ///< the same by `localeCompare` with ICU (`compareLetters`)
+    /// `[n]`: the text of the `n` strings at x1, none empty and `x5` units in all, in one string, as `ropeStubs` answers: in x8, or 0.
+    /// Uses x0, x2, x3 and x14-x17.
+    void* flat[kMostRope + 1] = {};
 };
 
 /// What `TextStubs::order` says of two strings, one of which is not in one piece of units.
@@ -175,11 +178,56 @@ const TextStubs& textStubs(VM& vm)
             a.rawMem(At::StrX, 31, kOut, 40);
         };
         constexpr std::int32_t kBits = std::int32_t(offsetof(StringCell, bits)), kNamed = std::int32_t(offsetof(StringCell, interned));
+        // The entry of the pair kX, kY in `VM::joinsSeen`, in kT: on at `make` unless both are names, and once the pair is noted as a new one.
+        const auto pairSeen = [&](Label& make) {
+            Label other, same;
+            a.rawMem(At::LdrB, kT, kX, kNamed);
+            a.rawMem(At::LdrB, kOut, kY, kNamed);
+            rrr(0x0A000000u, kT, kT, kOut);
+            a.rawZero(false, false, kT, make);
+            static_assert(VM::kJoinsSeen == 1024 && sizeof(VM::JoinSeen) == 24);
+            a.raw(0xD344FC00u | unsigned(kX) << 5 | unsigned(kT));  // lsr kT, kX, #4
+            a.rawImm(kOut, 31);
+            rrr(0x9B007C00u, kT, kT, kOut);
+            a.raw(0x8B401000u | unsigned(kY) << 16 | unsigned(kT) << 5 | unsigned(kT));  // add kT, kT, kY, lsr #4
+            a.raw(0x92402400u | unsigned(kT) << 5 | unsigned(kT));                       // and kT, kT, #1023
+            a.raw(0x8B000400u | unsigned(kT) << 16 | unsigned(kT) << 5 | unsigned(kT));  // add kT, kT, kT, lsl #1
+            a.rawImm(kOut, offsetof(VM, joinsSeen));
+            rrr(0x8B000000u, kOut, kOut, kVm);
+            a.raw(0x8B000C00u | unsigned(kT) << 16 | unsigned(kOut) << 5 | unsigned(kT));  // add kT, kOut, kT, lsl #3
+            a.rawMem(At::LdrX, kOut, kT, 0);
+            cmpX(kOut, kX);
+            a.rawCond(NE, other);
+            a.rawMem(At::LdrX, kOut, kT, 8);
+            cmpX(kOut, kY);
+            a.rawCond(EQ, same);
+            a.bind(other);  // noted, and joined as any two
+            a.rawMem(At::StrX, kX, kT, 0);
+            a.rawMem(At::StrX, kY, kT, 8);
+            a.rawMem(At::StrX, 31, kT, 16);
+            a.rawBranch(make);
+            a.bind(same);
+        };
+        // The room of the size class for a string of `length` units gives a cell, to x17. The bytes of the class are in x3 then.
+        const auto roomFor = [&](int length, Label& slow) {
+            a.rawImm(kT, sizeof(StringCell) - 1);
+            wordX2(kT, kT, length);
+            a.raw(0xD344FC00u | unsigned(kT) << 5 | unsigned(kT));  // the class of its size
+            a.rawAdd(3, kT, 1);
+            a.raw(0xD37CEC00u | 3u << 5 | 3u);  // lsl x3, x3, #4
+            a.rawImm(2, std::uint64_t(stride));
+            rrr(0x9B007C00u, 2, kT, 2);
+            a.rawMem(At::LdrX, kT, kVm, std::int32_t(offsetof(VM, siteHeap)));
+            rrr(0x8B000000u, kT, kT, 2);
+            a.rawImm(2, std::uint64_t(at(Leaves, 16)));
+            rrr(0x8B000000u, kT, kT, 2);
+            take(kT, 2, slow, [&] { rrr(0x8B000000u, 2, kOut, 3); });
+        };
         std::int32_t starts[2];
         for (const bool append : {false, true}) {
             a.align(16);
             starts[append] = a.here();
-            Label slow, first, second, plain, make, other, shared;
+            Label slow, first, second, plain, make, shared;
             a.rawMem(At::LdrW, 0, kX, 36);
             a.rawMem(At::LdrW, 1, kY, 36);
             a.rawZero(false, false, 0, second);
@@ -219,47 +267,12 @@ const TextStubs& textStubs(VM& vm)
             a.rawCond(HS, shared);
             cmpWI(8, ContextImpl::kInternedLength);
             a.rawCond(HI, make);
-            a.rawMem(At::LdrB, kT, kX, kNamed);
-            a.rawMem(At::LdrB, kOut, kY, kNamed);
-            rrr(0x0A000000u, kT, kT, kOut);
-            a.rawZero(false, false, kT, make);
-            // Two names: `VM::joinsSeen`.
-            static_assert(VM::kJoinsSeen == 1024 && sizeof(VM::JoinSeen) == 24);
-            a.raw(0xD344FC00u | unsigned(kX) << 5 | unsigned(kT));  // lsr kT, kX, #4
-            a.rawImm(kOut, 31);
-            rrr(0x9B007C00u, kT, kT, kOut);
-            a.raw(0x8B401000u | unsigned(kY) << 16 | unsigned(kT) << 5 | unsigned(kT));  // add kT, kT, kY, lsr #4
-            a.raw(0x92402400u | unsigned(kT) << 5 | unsigned(kT));                       // and kT, kT, #1023
-            a.raw(0x8B000400u | unsigned(kT) << 16 | unsigned(kT) << 5 | unsigned(kT));  // add kT, kT, kT, lsl #1
-            a.rawImm(kOut, offsetof(VM, joinsSeen));
-            rrr(0x8B000000u, kOut, kOut, kVm);
-            a.raw(0x8B000C00u | unsigned(kT) << 16 | unsigned(kOut) << 5 | unsigned(kT));  // add kT, kOut, kT, lsl #3
-            a.rawMem(At::LdrX, kOut, kT, 0);
-            cmpX(kOut, kX);
-            a.rawCond(NE, other);
-            a.rawMem(At::LdrX, kOut, kT, 8);
-            cmpX(kOut, kY);
-            a.rawCond(NE, other);
+            pairSeen(make);
             a.rawMem(At::LdrX, kOut, kT, 16);  // (none while the pair was met once)
             a.ret();
-            a.bind(other);  // noted, and joined as any two
-            a.rawMem(At::StrX, kX, kT, 0);
-            a.rawMem(At::StrX, kY, kT, 8);
-            a.rawMem(At::StrX, 31, kT, 16);
 
             a.bind(make);
-            a.rawImm(kT, sizeof(StringCell) - 1);
-            wordX2(kT, kT, 8);
-            a.raw(0xD344FC00u | unsigned(kT) << 5 | unsigned(kT));  // the class of its size
-            a.rawAdd(3, kT, 1);
-            a.raw(0xD37CEC00u | 3u << 5 | 3u);  // lsl x3, x3, #4
-            a.rawImm(2, std::uint64_t(stride));
-            rrr(0x9B007C00u, 2, kT, 2);
-            a.rawMem(At::LdrX, kT, kVm, std::int32_t(offsetof(VM, siteHeap)));
-            rrr(0x8B000000u, kT, kT, 2);
-            a.rawImm(2, std::uint64_t(at(Leaves, 16)));
-            rrr(0x8B000000u, kT, kT, 2);
-            take(kT, 2, slow, [&] { rrr(0x8B000000u, 2, kOut, 3); });
+            roomFor(8, slow);
             if (append) {
                 // The register's own from here on: the next pieces go where its size leaves room.
                 head(StringCell::kSole, 3, 8, 2);
@@ -324,6 +337,44 @@ const TextStubs& textStubs(VM& vm)
             a.ret();
             a.bind(second);
             a.raw(0xAA0003E0u | unsigned(kY) << 16 | unsigned(kOut));
+            a.ret();
+        }
+        std::int32_t flats[kMostRope + 2];
+        for (std::uint32_t n = 2; n <= kMostRope; ++n) {
+            a.align(16);
+            flats[n] = a.here();
+            Label slow, make;
+            a.rawImm(0, 0);
+            for (std::uint32_t k = 0; k < n; ++k) {
+                a.rawMem(At::LdrX, k ? kY : kX, 1, std::int32_t(8 * k));
+                a.rawMem(At::LdrB, 2, k ? kY : kX, kBits);
+                rrr(0x2A000000u, 0, 0, 2);
+            }
+            notFlat(0, slow);
+            if (n == 2) {
+                cmpWI(5, ContextImpl::kInternedLength);
+                a.rawCond(HI, make);
+                pairSeen(make);
+                a.rawMem(At::LdrX, 8, kT, 16);
+                a.ret();
+            }
+            a.bind(make);
+            roomFor(5, slow);
+            a.rawImm(kT, sizeof(StringCell));
+            wordX2(kT, kT, 5);
+            head(0, kT, 5, 2);
+            a.rawAdd(3, kOut, sizeof(StringCell));
+            for (std::uint32_t k = 0; k < n; ++k) {
+                a.rawMem(At::LdrX, kX, 1, std::int32_t(8 * k));
+                a.rawMem(At::LdrB, 2, kX, kBits);
+                units(kT, kX, 2);
+                a.rawMem(At::LdrW, 0, kX, 36);
+                copy(3, kT, 0, 2);
+            }
+            a.rawAdd(8, kOut, 0);
+            a.ret();
+            a.bind(slow);
+            a.rawImm(8, 0);
             a.ret();
         }
         std::int32_t orders[2];
@@ -417,8 +468,12 @@ const TextStubs& textStubs(VM& vm)
         st.locale = span.rx + orders[1];
         st.join = span.rx + starts[0];
         st.append = span.rx + starts[1];
+        for (std::uint32_t n = 2; n <= kMostRope; ++n)
+            st.flat[n] = span.rx + flats[n];
         perfMapStub(span.rx, a.buf.size(), "text");
         return st;
     }();
     return result;
 }
+
+void* flatStub(VM& vm, std::uint32_t n) { return textStubs(vm).flat[n]; }

@@ -365,6 +365,9 @@ struct Pieces
 
 JSValue concatAll(VM& vm, const JSValue* v, std::uint32_t n, CodeBlock* code, std::uint32_t index)
 {
+    // (Two names are perhaps one: `VM::joinsSeen`.)
+    if (n == 2 && isString(v[0]) && isString(v[1]) && asString(v[0])->interned && asString(v[1])->interned)
+        return concatStrings(vm, v[0], v[1]);
     // Up to `kFlat` units in one new string; more, and the pieces are joined in pairs as `+` joins them.
     Pieces pieces;
     if (pieces.look(v, n) && pieces.total > 0) {

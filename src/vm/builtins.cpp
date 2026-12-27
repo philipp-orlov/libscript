@@ -1278,7 +1278,7 @@ NATIVE(functionCall)
     return vm.call(self, arg(args, argc, 0), argc > 1 ? args + 1 : nullptr, argc > 1 ? argc - 1 : 0);
 }
 
-/// `f.apply(that, list)` of the script function `self` made by the `Call` the frame on top stopped at: the function it ran,
+/// `f.apply(that, list)` or `f.apply(that)` of the script function `self` made by the `Call` the frame on top stopped at: the function it ran,
 /// in that call's profile (`CodeBlock::CallTargets::viaApply`), for the merging inliner to run in place.
 void noteApplied(VM& vm, JSValue self) noexcept
 {
@@ -1290,7 +1290,7 @@ void noteApplied(VM& vm, JSValue self) noexcept
         return;
     const std::uint32_t index = std::uint32_t(fr.pc - code->code.data()) - 1;
     const Ins& in = code->code[index];
-    if (in.opcode() != Op::Call || in.c < 2 || index >= code->callTargetAt.size() || !code->callTargetAt[index])
+    if (in.opcode() != Op::Call || in.c < 1 || index >= code->callTargetAt.size() || !code->callTargetAt[index])
         return;
     // (Its callee `apply` itself, on this function: not one a native made from further in.)
     const JSValue callee = fr.R[in.b];
@@ -1309,6 +1309,10 @@ NATIVE(functionApply)
 {
     UNUSED();
     JSValue list = arg(args, argc, 1);
+    if (argc == 1 && isFunction(self) && !(static_cast<JSFunction*>(asObject(self))->flags & JSFunction::kNative)) {
+        noteApplied(vm, self);
+        return vm.call(self, args[0], nullptr, 0);
+    }
     if (hasElems(list) && isFunction(self) && !(static_cast<JSFunction*>(asObject(self))->flags & JSFunction::kNative)) {
         // A script function takes its arguments into a frame of its own before it runs anything: the elements are passed
         // where they are (the list is held by the caller's window), when there is no hole to read as undefined.
@@ -1380,7 +1384,12 @@ NATIVE(functionToString)
         const auto inIdentifier = [](char c) { return (c & 0x80) || c == '$' || c == '_' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); };
         if (start < name.size() && name[start] != '[' && !std::all_of(name.begin() + std::ptrdiff_t(start), name.end(), inIdentifier))
             name = name.substr(0, start) + "[\"" + name.substr(start) + "\"]";
-        return str(vm, "function " + name + "() { [native code] }");
+        const JSValue text = str(vm, "function " + name + "() { [native code] }");
+        if (vm.deferred && !text.isException()) {
+            vm.functionText = text;
+            vm.textFunction = f;
+        }
+        return text;
     }
     if (!(f->code->flags & CodeBlock::kBuiltin) && f->code->source && f->code->srcEnd > f->code->srcStart &&
         f->code->srcEnd <= f->code->source->size()) {
@@ -1470,6 +1479,10 @@ NATIVE(functionBind)
         if (!native)
             readImageName(vm, target->code);
         given = r && r->fnName ? r->fnName : native ? nullptr : target->code->name;
+        if (!given && !native) {
+            given = vm.internKey(StringView());
+            detail::decRef(given);
+        }
         if (given && given->kind != detail::CellKind::String)
             given = nullptr;
         const std::uint32_t own = native ? (r ? r->fnLength : 0) : target->code->length;
@@ -1478,7 +1491,9 @@ NATIVE(functionBind)
     VM::BoundName* const known = given ? &vm.boundNames[(reinterpret_cast<std::uintptr_t>(given) >> 4) % std::size(vm.boundNames)] : nullptr;
     // The bound function has the prototype of its target, which a proxy is asked for first.
     Handle proto;
-    if (objGetPrototypeOf(vm, target, &proto) < 0)
+    if (given)
+        proto = target->proto(vm) ? Handle::retained(toJSValue(target->proto(vm))) : Handle();
+    else if (objGetPrototypeOf(vm, target, &proto) < 0)
         return JSValue::exception();
     Key nameKey;
     if (known && known->of == given) {
@@ -2654,6 +2669,8 @@ NATIVE(stringCtor)
         return text;
     // `new String(v)`: the object `new` made becomes the wrapper.
     wrapPrimitive(vm, asObject(self), ObjClass::String, text);
+    if (asObject(self)->proto(vm) != vm.protos.string && !asObject(self)->isDictionary(vm))
+        asObject(self)->toDictionary(vm);  // (no plain object under the same prototype has its shape: `megaFindRead`)
     release(text);
     retain(self);
     return self;
@@ -6291,9 +6308,10 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaHasOwn(VM* vm, std::uint64_t 
             if (e->holder || (e->index < VM::kMegaValue && !e->getter))
                 return JSValue::boolean(!e->holder).bits;
         } else {
-            megaLearnRead(*vm, obj, k.asCell());
+            megaLearnAgain(*vm, obj, k.asCell());
         }
-    } else if (obj->cls() == ObjClass::Plain) {
+    }
+    if (obj->cls() == ObjClass::Plain) {
         VM::OwnName& known = vm->ownNames[VM::megaReadSlot(obj->h.shape, k.asCell()) % std::size(vm->ownNames)];
         if (known.key != k.asCell() || known.shape != obj->h.shape) {
             if (obj->isDictionary(*vm))

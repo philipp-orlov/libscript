@@ -419,6 +419,7 @@ JSObject* VM::protoInRealmOf(JSValue target, JSObject* own) noexcept
 
 void VM::forgetAccessors() noexcept
 {
+    textFunction = nullptr;
     for (AccessorEntry& e : accessors) {
         if (e.validity)
             releaseValidity(e.validity);

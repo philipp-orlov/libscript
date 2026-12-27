@@ -238,6 +238,8 @@ that instruction (an "exit"), and the next compile does not guess there. What it
   (`trapStub`). It finds the trap in the `TrapSet` and pushes the frame, as a call of a getter does. The runtime checks the
   answer (`trapAnswered`) unless the target is known to limit none (`VM::openTargets`).
   Optimized code does both checks in place: the trap it knows (`Op::PxPart`) and the target of the answer (`Op::PxOpen`).
+  A place in the graph tier that has run one trap only (`noteTrap`) calls that trap itself (`Baseline::trapDirect`). `VM::trapPlaces`
+  says where a handler had a trap last. Another handler or trap goes to the routine.
 - The array methods that call back have loops in JavaScript for a proxy too (`kArrayCallbacks` from `kOfProxy`): `k in this`
   and `this[k]` in the order of the language, so that `trapStub` calls the traps.
 - The natives these loops call (is it an array, an array for the results, cut to length) run no script (`arrayHelperOf`).
@@ -848,6 +850,16 @@ The graph tier splits a lookup in two nodes. `TabFind` gives the end of the entr
 comparison of the first with 0, so `has(k)` and a `get(k)` after it search once, as long as nothing between them can change a
 table (`mm::Glob` in `readsOf` and `writesOf`). An int32 or an object is looked for in place. Other keys go to a shared routine
 (`GraphStubs::find`), which also compares the texts of strings that are no atoms. What that leaves goes to `scriptVmTableEntry`.
+The first key of a table makes one block for 2 entries and 8 places of the index (`TableState::takeFirst`). The table keeps this
+block as long as it lives. A table that stays empty has no block, so a walk over many such tables reads less memory. `new Map` and `new Set` without a value to copy from are one C call (`scriptVmGraphNewTable`).
+
+**Calls in the graph tier.** `callJs` calls a function in JavaScript straight. These forms are special:
+
+- `f.call(that, ...)` is the call of `f`, with a window that starts one register later (`shiftedCall`, `kShifted`). So is
+  `f.apply(that)` without a list.
+- A place with more functions than the profile keeps, or with none that is likely, calls whichever it finds (`callAny`).
+- A native with a direct form (`Rare::direct`) is a C call (`directCall`). The direct form runs no script and throws nothing. It
+  answers 0 when the case is not its own. It must have changed nothing then, because the call is made again outside.
 
 **Iteration in the graph tier.** `IterInit` of a Map or a Set (`TabWalk`) and of a generator that iterates as made (`CkGenIter`),
 and each step along a Map or a Set (`TabStep`, with the number of the entry from `TabSeq`), use shared routines of `GraphStubs`.
@@ -1100,7 +1112,11 @@ Stores one after another that give an object new names are one step (`megaPutRun
 the code where a getter answers. Where a function is copied for calls in place, `mergeInline` puts `ReflectRead` before such a call:
 it gives a hole where a getter answers, and the call follows only then. A name read on numbers, strings and truth values goes
 to the table with the object they inherit from (`kAnyValue`).
-The table learns no index names and no `length`. For these, `hasOwnProperty` of a plain object asks `VM::ownNames`, by shape and name.
+Of index names and `length`, the table learns only that a plain object with slots in place lacks them. An object that has elements
+has no slots in place. A String object that does not inherit from `String.prototype` directly is a dictionary, so that no plain
+object has its shape. For names that the table does not hold, `hasOwnProperty` of a plain object asks `VM::ownNames`, by shape
+and name. `Reflect.get`, `Reflect.has` and `a[name]` of an array by one digit or `length` use a shared routine
+(`GraphStubs::named`).
 Every other `LdPoly` never answers for elements or the length of an array, because it does not say that it reads them. Sites that see
 arrays and other objects under names call `graphReadKeyed`, which the optimizer does not move. When the names there are symbols,
 they ask the table first (`kArrays`).

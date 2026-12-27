@@ -627,6 +627,8 @@ bool deleteProperty(VM& vm, JSValue base, Key key, bool strict)
         return true;
     }
     JSObject* o = asObject(base);
+    if (o->cls() == ObjClass::Plain)
+        return o->deleteOwn(vm, key) || refuse(vm, strict, "Cannot delete a non-configurable property");
     if (proxyOf(o))
         return proxyDelete(vm, o, key, strict) > 0;
     if (o->cls() == ObjClass::TypedArray) {

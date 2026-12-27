@@ -8390,11 +8390,14 @@ CodeBlock* Baseline::ssaDirectCallee(std::uint32_t i) const
         (code_->flags & CodeBlock::kBuiltin))
         return nullptr;
     CodeBlock* C = vm_.codeByUid(code_->callProf[i]);
-    if (!C || (!def_ && in.c > C->nparams) ||
-        (C->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs | CodeBlock::kArgCount |
-                     CodeBlock::kClassConstructor | CodeBlock::kProgram)) || capturesArgs(C, in.c))
-        return nullptr;
-    return C;
+    return C && (def_ || in.c <= C->nparams) && callsPlainly(C, in.c) ? C : nullptr;
+}
+
+/// Whether a call of `C` with `argc` arguments asks for a frame only.
+bool Baseline::callsPlainly(const CodeBlock* C, std::uint32_t argc)
+{
+    return !(C->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs | CodeBlock::kArgCount |
+                         CodeBlock::kClassConstructor | CodeBlock::kProgram)) && !capturesArgs(C, argc);
 }
 
 /// An element of an array literal: stored behind the last while the array of values has room (it was made with room for

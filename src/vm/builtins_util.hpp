@@ -334,6 +334,8 @@ JSValue tableWalkItem(VM& vm, JSValue src, JSValue* state);
 /// All that a Map, a Set or an iterator of one still gives, at the end of `to`; false, and nothing done, where a program could
 /// see it being iterated.
 bool appendTable(VM& vm, JSArray* to, JSValue src);
+/// The same in a new array, owned; null where it is false.
+JSArray* arrayOfTable(VM& vm, JSValue src);
 /// The text of an array is being made (`join`, `toString`, `toLocaleString`): inside it, the array's own text is empty (`inner`).
 struct JoinOf
 {

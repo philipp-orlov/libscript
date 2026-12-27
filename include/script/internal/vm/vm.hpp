@@ -907,6 +907,23 @@ struct VM : EngineRuntime, RealmState
     /// Times worn-out shape indexes were made new again (`recycleShapeIds`).
     std::uint32_t shapeRecycles = 0;
     std::uint32_t cutShapes = 0;  ///< shapes made because a property went from the middle of an object (`JSObject::deleteOwn`)
+    /// What a plain object of shape `from` that lost its property `key`, the one at `at`, has become.
+    struct Cut
+    {
+        std::uint32_t from = 0, to = 0, at = 0;
+        Key key = nullptr;
+    };
+    Cut cuts[16];
+    /// Where the function of code `uid` was last found as a proxy's trap (`noteTrapOf`): slot `slot`, of `inside` slots in place, of a
+    /// handler of shape `shape`.
+    struct TrapPlace
+    {
+        std::uint64_t uid = 0;
+        std::uint32_t shape = 0;
+        std::uint16_t slot = 0;
+        std::uint8_t inside = 0;
+    };
+    TrapPlace trapPlaces[64];
     /// Dictionary shapes inline caches were let hold: their ids are reused only after every cache forgets them, so there is a budget.
     std::uint32_t cachedDictionaries = 0;
     std::uint32_t shapesAlive() const noexcept
@@ -1473,6 +1490,9 @@ struct VM : EngineRuntime, RealmState
     TextPlan textPlans[32];
     std::uint32_t textMissed = 0;  ///< the shape that had no plan the last time
     void forgetAccessors() noexcept;
+    /// The native function whose text was asked for last (`functionToString`), and the text: not counted, forgotten as the accessors.
+    JSObject* textFunction = nullptr;
+    JSValue functionText = JSValue::undefined();
     /// The classes whose `super()` was found to do nothing (`doesNothing`), by the place of the call (`superSlot`): not counted,
     /// forgotten when a function gets another prototype or a class its fields, and at each collection.
     JSObject* emptySupers[64] = {};

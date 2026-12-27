@@ -61,6 +61,9 @@ void setFunctionName(VM& vm, JSValue fnv, Key key, const char* prefix)
     if (key == vm.namingSymbol && !*prefix) {
         name = vm.symbolsName;
         detail::incRef(name);
+    } else if (key->kind == detail::CellKind::String && static_cast<StringCell*>(key)->interned && !*prefix) {
+        name = key;
+        detail::incRef(name);
     } else {
         String text;
         if (key->kind == detail::CellKind::Symbol) {
@@ -6096,11 +6099,13 @@ int jitGetSuperProp(VM& vm, std::uint32_t index)
 /// where only the answer now is asked for (`!lasting`).
 static bool megaFindRead(VM& vm, JSObject* o, Key key, bool lasting, MegaEntry* out) noexcept
 {
-    if (!vm.megaRead || key == vm.atoms.length || o->cls() == ObjClass::Arguments)
+    if (!vm.megaRead || o->cls() == ObjClass::Arguments)
         return false;
-    // (A name that is an index, or a typed array's, is answered by elements on objects of the same shape.)
+    // A name that is an index, or a typed array's, and `length` may be answered by elements: only that a plain object has none is
+    // kept. What has elements has no slots in place, or it is a String, whose shape no plain object has (`setProto`, `stringCtor`).
     double numeric;
-    if (key->kind == detail::CellKind::String && canonicalNumericIndex(key, &numeric))
+    const bool element = key == vm.atoms.length || (key->kind == detail::CellKind::String && canonicalNumericIndex(key, &numeric));
+    if (element && (o->cls() != ObjClass::Plain || !o->h.aux || o->isDictionary(vm)))
         return false;
     // A dictionary only once a site's cache took it (the table does not count its reads: a dictionary marked cached gives
     // up its shape for a new one on every delete).
@@ -6111,6 +6116,8 @@ static bool megaFindRead(VM& vm, JSObject* o, Key key, bool lasting, MegaEntry* 
     JSObject* holder = nullptr;
     ValidityCell* cell = nullptr;
     ValidityCell* absent = nullptr;
+    if (element && index >= 0)
+        return false;
     if (index < 0) {
         // A dictionary receiver (one a site's cache took) that lacks the key: while it gains none, the prototypes answer.
         const bool dict = o->isDictionary(vm);
@@ -6136,6 +6143,8 @@ static bool megaFindRead(VM& vm, JSObject* o, Key key, bool lasting, MegaEntry* 
                 break;
             }
         }
+        if (element && holder)
+            return false;
         if (!holder) {
             // Nowhere: undefined, as long as the prototypes stay as they are.
             for (JSObject* p = o; p; p = p->proto(vm))
@@ -6270,7 +6279,7 @@ static bool megaMissedAgain(VM& vm, const JSObject* o, Key key) noexcept
 
 /// `megaLearnRead` once the read has come twice; not again when the table cannot hold it (a getter that does more than read a
 /// field), until another read has missed there.
-static void megaLearnAgain(VM& vm, JSObject* o, Key key) noexcept
+void megaLearnAgain(VM& vm, JSObject* o, Key key) noexcept
 {
     if (!vm.megaRead)
         return;
@@ -6346,9 +6355,9 @@ bool megaGet(VM& vm, JSObject* o, Key key, JSValue* out) noexcept
 
 GetterSetter* accessorOf(VM& vm, JSObject* o, Key key) noexcept
 {
+    if (GetterSetter* const known = knownAccessor(vm, o, key))
+        return known;
     AccessorEntry& e = vm.accessors[VM::megaSlot(o->h.shape, key) % std::size(vm.accessors)];
-    if (e.shape == o->h.shape && e.key == key && (!e.validity || e.validity->valid))
-        return reinterpret_cast<GetterSetter*>((e.holder ? e.holder : o)->slotAt(e.index)->asCell());
     JSObject* holder = nullptr;
     std::uint8_t attrs = 0;
     std::int32_t index = -1;
@@ -6565,7 +6574,7 @@ JSValue getPropertyMega(VM& vm, JSValue base, Key key)
     return true;
 }
 
-void noteTrap(CodeBlock* code, std::uint32_t index, JSValue trap)
+void noteTrap(VM& vm, CodeBlock* code, std::uint32_t index, JSValue trap)
 {
     if (!isFunction(trap) || (static_cast<JSFunction*>(asObject(trap))->flags & JSFunction::kNative))
         return;
@@ -6575,7 +6584,11 @@ void noteTrap(CodeBlock* code, std::uint32_t index, JSValue trap)
     if (code->callProf.empty())
         code->callProf.assign(code->code.size(), 0);  // (compiled code holds its address only once it is made)
     std::uint64_t& seen = code->callProf[index];
-    seen = !seen || seen == c->uid ? c->uid : ~std::uint64_t(0);
+    if (seen == c->uid)
+        return;
+    // (A function has another block once calls run in place in it.)
+    const CodeBlock* const had = seen ? vm.codeByUid(seen) : c;
+    seen = had && had->rootUid == c->rootUid ? c->uid : ~std::uint64_t(0);
 }
 
 int jitGetProp(VM& vm, std::uint32_t index)
@@ -6645,7 +6658,7 @@ int jitGetProp(VM& vm, std::uint32_t index)
         }
         const GetterSetter* const pair = ic.flags & InlineCache::kMegaSite ? accessorOf(vm, o, key) : nullptr;
         if (pair)
-            noteTrap(c.code, index, pair->getter);
+            noteTrap(vm, c.code, index, pair->getter);
         const JSValue v = pair ? (isFunction(pair->getter) ? callAccessor(vm, pair->getter, base, nullptr, 0) : JSValue::undefined())
                                : getProperty(vm, base, key);
         if (v.isException())
@@ -6665,7 +6678,7 @@ int jitGetProp(VM& vm, std::uint32_t index)
         // (A site of strings and objects, or a name that no string has: the table answers compiled code from now on.)
         if (double numeric; vm.megaTable() && !canonicalNumericIndex(key, &numeric))
             megaLearnRead(vm, vm.protos.string, key);
-    } else if (JSValue found; base.isNumber() && megaGet(vm, vm.protos.number, key, &found)) {
+    } else if (JSValue found; (base.isNumber() || base.isBool()) && megaGet(vm, base.isNumber() ? vm.protos.number : vm.protos.boolean, key, &found)) {
         copyReg(vm, R[ins->a], found);
         return 1;
     } else if (base.isNumber() && c.cacheId != kNoCache) {
@@ -6681,8 +6694,8 @@ int jitGetProp(VM& vm, std::uint32_t index)
     if (v.isException())
         return 0;
     setReg(vm, R[ins->a], v);
-    if (base.isNumber() && vm.megaTable())  // (`v.isColor` of a number: found, or not, by the table from now on)
-        megaLearnRead(vm, vm.protos.number, key);
+    if ((base.isNumber() || base.isBool()) && vm.megaTable())  // (`v.isColor` of a number: found, or not, by the table from now on)
+        megaLearnRead(vm, base.isNumber() ? vm.protos.number : vm.protos.boolean, key);
     return 1;
 }
 
@@ -6701,6 +6714,7 @@ int jitPutProp(VM& vm, std::uint32_t index)
         JSObject* o = asObject(base);
         if (o->cls() == ObjClass::Proxy) {
             const Handle hold = Handle::retained(base);
+            noteTrapOf(vm, c.code, index, base, TrapSet::kSet);
             return proxySet(vm, o, key, R[ins->c], base, c.code->strictAt(index)) || vm.exception.isUndefined();
         }
         // (The length of an array: no cache has it.)
@@ -6995,6 +7009,7 @@ int jitIn(VM& vm, std::uint32_t index)
     if (vm.ticks <= 1 && !refillTicks(vm)) [[unlikely]]
         return 0;
     const JSValue key = c.R[c.ins->b], o = c.R[c.ins->c];
+    noteTrapOf(vm, c.code, index, o, TrapSet::kHas);
     if (const std::uint64_t has = isSymbol(key) && static_cast<ecmascript::SymbolCell*>(key.asCell())->isPrivate ? 0 : scriptVmReflect(&vm, o.bits, key.bits, 2)) {
         setReg(vm, c.R[c.ins->a], JSValue::raw(has));
         return 1;
@@ -8128,6 +8143,7 @@ int jitGetElem(VM& vm, std::uint32_t index)
     JSValue* R = c.R;
     const JSValue base = R[ins->b];
     JSValue k = R[ins->c];
+    noteTrapOf(vm, c.code, index, base, TrapSet::kGet);
     if (k.isInt32() && k.asInt32() >= 0 && isObject(base) && asObject(base)->cls() == ObjClass::Plain) {
         bool known;
         if (const JSValue* const slot = asObject(base)->intSlot(std::uint32_t(k.asInt32()), &known)) {
@@ -8335,6 +8351,8 @@ int jitDelete(VM& vm, std::uint32_t index)
     bool ok;
     if (c.ins->opcode() == Op::DelProp) {
         ok = deleteProperty(vm, base, c.atoms[c.ins->c], c.code->strictAt(index));
+    } else if (const JSValue k = c.R[c.ins->c]; isString(k) && asString(k)->interned) {
+        ok = deleteProperty(vm, base, k.asCell(), c.code->strictAt(index));
     } else {
         const JSValue prim = toPrimitive(vm, c.R[c.ins->c], true);
         if (prim.isException())
@@ -8361,6 +8379,7 @@ int jitPutElem(VM& vm, std::uint32_t index)
     JSValue* R = c.R;
     const JSValue base = R[ins->a];
     JSValue k = indexOfElems(base, R[ins->b]);
+    noteTrapOf(vm, c.code, index, base, TrapSet::kSet);
     if (k.isInt32() && k.asInt32() >= 0 && isObject(base) && asObject(base)->cls() == ObjClass::Plain && !asObject(base)->isProto()) {
         bool known;
         if (JSValue* const slot = asObject(base)->intSlot(std::uint32_t(k.asInt32()), &known)) {

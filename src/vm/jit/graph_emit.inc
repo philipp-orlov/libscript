@@ -1029,7 +1029,7 @@ struct GraphEmit
         case NOp::StPoly: w.early = bit(1); break;
         case NOp::LdDict: case NOp::LdInt: case NOp::LdNth: w.outEarly = true; break;
         case NOp::StInt: w.early = bit(1) | bit(2); break;
-        case NOp::LdElemAny: case NOp::LdPoly: case NOp::LdChar: case NOp::MinF: case NOp::MaxF: case NOp::RoundF:
+        case NOp::LdElemAny: case NOp::LdPoly: case NOp::LdChar: case NOp::NextChar: case NOp::MinF: case NOp::MaxF: case NOp::RoundF:
         case NOp::LdLenAny: case NOp::LdFnId: w.outEarly = true; break;
         case NOp::Ret: w.regIn = 0; break;
         default: break;
@@ -1216,7 +1216,7 @@ struct GraphEmit
         case NOp::LdElemAny: return note::Miss | note::Overflow;
         case NOp::StTypedAny: return note::Miss;
         case NOp::CkShapes: return note::Shape | (n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::PutProp ? note::Other : note::Miss);
-        case NOp::CkListed: return note::Other;
+        case NOp::CkListed: case NOp::NextChar: return note::Other;
         case NOp::CkI: return n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::Neg ? note::Overflow : note::Shape;
         case NOp::CkEpoch: case NOp::Jump: case NOp::CallJs: case NOp::NewObj: case NOp::NewBox: case NOp::NewClos: return 0;
         case NOp::LdLenAny: return n.cond ? note::Miss : note::Shape;
@@ -2600,6 +2600,7 @@ struct GraphEmit
             break;
         }
         case NOp::LdChar: loadChar(v); break;
+        case NOp::NextChar: nextChar(v); break;
         case NOp::HasText: hasText(v); break;
         case NOp::CharStr: {
             const int c = gpr(n.in[0], kT0);
@@ -2666,9 +2667,9 @@ struct GraphEmit
             }
             ld(At::LdrX, outG(v), gpr(n.in[0], kT0), kBoxValue);
             break;
-        case NOp::LdGen: {  // (`cond`: a number of 32 bits, made a value)
+        case NOp::LdGen: {  // (`cond`: a number of 32 bits, 2: of 8, made a value)
             const std::int32_t field = std::int32_t(JSObject::kHeaderBytes) + std::int32_t(n.aux);
-            ld(n.cond ? At::LdrW : At::LdrX, outG(v), gpr(n.in[0], kT0), field);
+            ld(n.cond == 2 ? At::LdrB : n.cond ? At::LdrW : At::LdrX, outG(v), gpr(n.in[0], kT0), field);
             if (n.cond)
                 rrr(0xAA000000u, outG(v), outG(v), kTag);
             break;
@@ -3518,6 +3519,68 @@ struct GraphEmit
     {
         a.rawImm(kT3, f);
         a.callRuntimeAt(kT3);
+    }
+    /// `NextChar`: what `graphNextChar` says, which is called where the character is not among `smallStrings`.
+    void nextChar(Id v)
+    {
+        using namespace graph;
+        const Node& n = nd(v);
+        const graph::List<int> r = kept(keptFor(v));
+        const int s = gpr(n.in[0], kT0), i = gpr(n.in[1], kT1), d = outG(v);
+        Label& bad = out(v);
+        Label& ended = labels.emplace_back();
+        Label& outside = labels.emplace_back();
+        Label& have = labels.emplace_back();
+        Label& slow = labels.emplace_back();
+        Label& done = labels.emplace_back();
+        ld(At::LdrW, kT3, s, kStrLength);
+        cmpW(i, kT3);
+        cond(HS, ended);
+        ld(At::LdrB, kT3, s, kStrBits);
+        a.rawImm(kT2, StringCell::kOutOfLine);
+        rrr(0x6A000000u, kZ, kT3, kT2);
+        cond(NE, outside);
+        a.rawAdd(kT2, s, kStrChars);
+        a.rawMemAt(At::LdrH, kT3, kT2, i);
+        a.bind(have);
+        cmpWI(kT3, 255);
+        cond(HI, slow);
+        a.rawImm(kT2, reinterpret_cast<std::uint64_t>(&B.vm_.smallStrings[0]));
+        a.rawMemAt(At::LdrX, d, kT2, kT3);
+        a.raw(0xF1000000u | unsigned(kUndefined) << 10 | unsigned(d) << 5 | kZ);
+        cond(EQ, slow);
+        a.bind(done);
+        later.push_back([this, r, s, i, d, &bad, &ended, &outside, &have, &slow, &done] {
+            Label narrow;
+            a.bind(ended);
+            a.rawImm(d, kHole);
+            a.rawBranch(done);
+            a.bind(outside);
+            a.rawImm(kT2, StringCell::kRope);
+            rrr(0x6A000000u, kZ, kT3, kT2);
+            cond(NE, slow);
+            a.rawImm(kT2, StringCell::kLatin1);
+            rrr(0x6A000000u, kZ, kT3, kT2);
+            ld(At::LdrX, kT2, s, kStrChars);
+            cond(NE, narrow);
+            a.rawMemAt(At::LdrH, kT3, kT2, i);
+            a.rawBranch(have);
+            a.bind(narrow);
+            a.rawMemAt(At::LdrB, kT3, kT2, i);
+            a.rawBranch(have);
+            a.bind(slow);
+            movX(kT0, s);
+            movX(kT1, i);
+            const std::int32_t room = save(r);
+            movX(0, kVm);
+            movX(1, kT0);
+            movX(2, kT1);
+            cCall(reinterpret_cast<std::uint64_t>(&graphNextChar));
+            cAnswer(r, room);
+            a.rawZero(false, true, kT3, bad);
+            movX(d, kT3);
+            a.rawBranch(done);
+        });
     }
     void loadChar(Id v)
     {
@@ -5507,7 +5570,7 @@ struct GraphEmit
         rrr(0x8B000C00u, kT3, d, kT2);  // add x17, d, x16, lsl #3
         ld(At::LdrX, d, kT3, -8);
         a.bind(end);
-        later.push_back([this, r, o, i, d, bare = n.aux, &leave, &other, &call, &end] {
+        later.push_back([this, r, o, i, d, bare = n.aux & 1, has = n.aux & 2, &leave, &other, &call, &end] {
             Label none;
             a.bind(other);
             cond(EQ, none);
@@ -5516,7 +5579,7 @@ struct GraphEmit
             a.rawBranch(end);
             a.bind(none);
             if (bare) {
-                a.rawImm(d, kUndefined);
+                a.rawImm(d, has ? kHole : kUndefined);
                 a.rawBranch(end);
             }
             a.bind(call);
@@ -5526,7 +5589,7 @@ struct GraphEmit
             movX(0, kVm);
             movX(1, kT0);
             movX(2, kT1);
-            cCall(reinterpret_cast<std::uint64_t>(&graphReadInt));
+            cCall(reinterpret_cast<std::uint64_t>(has ? &graphHasInt : &graphReadInt));
             cAnswer(r, room);
             a.rawZero(false, true, kT3, leave);
             movX(d, kT3);
@@ -5574,6 +5637,14 @@ struct GraphEmit
             a.rawZero(false, false, kT3, leave);
             a.rawBranch(end);
         });
+    }
+    /// Whether the plain object `cell` or its prototype has the name `n`: a hole if not (0: unknown), as `loadInt` with 2 in `aux`.
+    static std::uint64_t graphHasInt(VM* vm, std::uint64_t cell, std::int32_t n) noexcept
+    {
+        if (const std::uint64_t v = scriptVmJitKeyedRead(vm, cell, JSValue::int32(n).bits); v && v != kUndefined)
+            return v;
+        const std::uint64_t has = scriptVmReflect(vm, cell, JSValue::int32(n).bits, 2);
+        return has == kFalse ? std::uint64_t(kHole) : has;
     }
     static std::uint64_t graphReadInt(VM* vm, std::uint64_t cell, std::int32_t n) noexcept
     {

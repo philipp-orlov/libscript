@@ -3609,6 +3609,18 @@ NATIVE(numberToString)
     self = unwrapped(self, ObjClass::Number);
     if (!self.isNumber())
         return typeError(vm, "Number.prototype.toString requires that 'this' be a Number");
+    if (self.isInt32() && argc && args[0].isInt32() && args[0].asInt32() != 10 && args[0].asInt32() >= 2 && args[0].asInt32() <= 36) {
+        const std::uint32_t base = std::uint32_t(args[0].asInt32());
+        Char text[33];
+        Char *const end = text + 33, *at = end;
+        std::uint32_t left = self.asInt32() < 0 ? 0u - std::uint32_t(self.asInt32()) : std::uint32_t(self.asInt32());
+        do {
+            *--at = Char("0123456789abcdefghijklmnopqrstuvwxyz"[left % base]);
+        } while (left /= base);
+        if (self.asInt32() < 0)
+            *--at = u'-';
+        return makeString(vm, StringView(at, std::size_t(end - at)));
+    }
     // ToIntegerOrInfinity: NaN is 0, a fraction is cut (a NaN would pass the range test and be no radix at all).
     bool ok;
     const double radix = toIntegerOr(vm, arg(args, argc, 0), 10, &ok);

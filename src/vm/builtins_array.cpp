@@ -2326,7 +2326,13 @@ NATIVE(arrayReduce)
 int mergeInScript(VM& vm, Vec<JSValue>& items, JSValue compare)
 {
     const std::uint32_t n = std::uint32_t(items.size());
-    if (n <= kScriptSort || n > 1u << 26 || !worthScript(vm, 8.0 * n))
+    const auto* const f = static_cast<const JSFunction*>(asObject(compare));
+    if (n <= kScriptSort || n > 1u << 26 || (f->flags & JSFunction::kNative) || !worthScript(vm, 8.0 * n))
+        return 0;
+    // (Of the first comparison only, which then runs in place, `mergeOnce`: a call is no faster than the one from C++.)
+    if (!vm.mergedCompare)
+        vm.mergedCompare = f->code->rootUid;
+    if (vm.mergedCompare != f->code->rootUid)
         return 0;
     JSArray* const list = vm.newArray(vm.protos.array, 0, n);
     const Handle keep = Handle::adopt(toJSValue(list));

@@ -445,6 +445,10 @@ An array literal goes the same way (`Pass::literals`): `[a, b] = [b, a]`, a pair
 states name. The way out makes it once, for all registers that name it (`graphLiteral`). A read past the end, a hole, a phi, a
 call or a store of the array leaves it as it was. Where a loop with several copies is left, a `Lit` of the joined elements
 stands for the `Lit` of each copy (`afterLoop`).
+A loop along such an array (`for (const x of rest)`, `for (i = 0; i < rest.length; i++)`) has a known number of rounds: `endOf`
+finds it, and `unrollOne` makes up to 8 rounds one after the other. Each then reads at a place that is known, and there is no array.
+A handler reads registers from the frame. A `StFrame` before each call writes those (`Facts::held`), and it counts as a use
+of an object like any other, so these passes also take functions with handlers.
 
 **What a way out teaches.** `scriptVmGraphExit` writes a note for the instruction (`Tier1Code::graphNotes`): not an int32, not a
 number, another shape, never ran, overflow, or miss. The next compile does not make that guess again. A note at one read of a
@@ -507,7 +511,8 @@ They run in this order. A letter in `GRAPH_OFF` turns a pass off in a build with
 
 ### Calls
 
-- **In place.** `mergeInline` puts callees of up to 80 instructions in place, in three levels. Later rounds (`mergeAgain`) take
+- **In place.** `mergeInline` puts callees of up to 80 instructions in place, in three levels. A callee may have loops,
+  `for...of`, array patterns and handlers: the copy has its handlers before those of the caller. Later rounds (`mergeAgain`) take
   calls that turned hot after the first compile. A generator's step may have 200 instructions.
 - **Callees of 81 to 130 instructions stay calls.** In place, they made the worst four iterations of
   stanford-crypto-pbkdf2 18% slower, and those of UniPoker and Box2D 11%. The mean did not change.
@@ -1266,9 +1271,10 @@ A literal `InitProp` (`{a: 1, b: 2}`) in baseline code whose cache was empty at 
   own makes the sort call it.
 - When a comparison must be called for more than `kScriptSort` elements, and the program has sorted enough before
   (`worthScript`), `mergeInScript` runs the same merge sort in JavaScript. It asks for the same comparisons in the same
-  order, so an array sorts the same way before and after. While only one
-  comparison has been met, it runs in place (`mergeOnce`): 1,000 strings by `localeCompare` take 17 ns an element, not 30.
-  With several comparisons the time is that of the sort in C++.
+  order, so an array sorts the same way before and after. The first
+  comparison of the program that comes there keeps this sort (`VM::mergedCompare`), as it then runs in place (`mergeOnce`):
+  1,000 strings by `localeCompare` take 17 ns an element, not 30. The others are called by the sort in C++: with a call for
+  each comparison, the sort in JavaScript was 6% to 11% slower.
 
 ## BigInts
 

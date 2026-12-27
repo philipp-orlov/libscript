@@ -1251,6 +1251,7 @@ void installTypedArrayMethods(VM& vm, JSObject* taProto, JSObject* taCtor)
     JSFunction* values = method(vm, taProto, "values", typedIterator, 0, reinterpret_cast<void*>(1));
     retain(toJSValue(values));
     taProto->putOwn(vm, vm.atoms.symIterator, toJSValue(values), attr::kWritable | attr::kConfigurable);
+    vm.origTypedValues = toJSValue(values);
     // `toString` is the arrays'.
     Key k = vm.internKey(std::string_view("toString"));
     if (JSValue* f = vm.protos.array->findOwn(vm, k)) {

@@ -757,14 +757,29 @@ CodeBlock* blockNow(VM& vm, std::uint64_t uid)
     return C;
 }
 
+/// Adds `C` to the blocks a call has met. Of two blocks of one function it is the one that functions made from now on run: a copy
+/// takes the place of its block for those only, and one that was given up (`VM::dropCopies`) for none.
+void addMet(std::vector<CodeBlock*>& met, CodeBlock* C)
+{
+    const auto same = std::find_if(met.begin(), met.end(), [&](const CodeBlock* o) { return o->rootUid == C->rootUid; });
+    if (same == met.end()) {
+        met.push_back(C);
+    } else if (*same != C) {
+        while (C->mergedFrom)
+            C = C->mergedFrom;
+        while (C->mergedCopy)
+            C = C->mergedCopy;
+        *same = C;
+    }
+}
+
 /// The functions the call at `at` has called, as far as that is few: as their blocks are now.
 std::vector<CodeBlock*> calleesAt(VM& vm, const CodeBlock& c, std::uint32_t at)
 {
     std::vector<CodeBlock*> out;
     auto add = [&](std::uint64_t uid) {
-        CodeBlock* C = blockNow(vm, uid);
-        if (C && std::none_of(out.begin(), out.end(), [&](const CodeBlock* o) { return o->rootUid == C->rootUid; }))
-            out.push_back(C);
+        if (CodeBlock* C = blockNow(vm, uid))
+            addMet(out, C);
     };
     if (ssaTierMode() >= 2 && at < c.callTargetAt.size() && c.callTargetAt[at]) {
         const CodeBlock::CallTargets& t = c.callTargets[c.callTargetAt[at] - 1];
@@ -817,8 +832,8 @@ std::vector<CodeBlock*> viaCallee(VM& vm, const CodeBlock& c, std::uint32_t at)
         CodeBlock* C = uid ? vm.codeByUid(uid) : nullptr;
         while (C && copyOf(*C) && C->made == 1)
             C = copyOf(*C);
-        if (C && std::none_of(out.begin(), out.end(), [&](const CodeBlock* o) { return o->rootUid == C->rootUid; }))
-            out.push_back(C);
+        if (C)
+            addMet(out, C);
     }
     return out;
 }

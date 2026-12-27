@@ -139,6 +139,7 @@ const Stubs& stubs()
         a.align(16);
         const std::int32_t osr = a.here();
         emitPrologue(a);
+        a.mov(mem(RSP, 0), 0);  // (no word of the frame is left as it was: a loop may run long, and an old pointer keeps objects alive)
         a.jmp(RDX);
         a.align(16);
         const std::int32_t note = a.here();
@@ -1464,6 +1465,8 @@ void useCopy(VM& vm, Frame* fr, CodeBlock* code, CodeBlock** owner, CodeBlock* d
     if (fr->fn && owner == &fr->fn->code) {
         if (code->only == fr->fn)
             code->only = nullptr;
+        // (Where each run of the code around it makes a function anew, this one is not the only one for long either.)
+        d->made = code->made == 2 ? 2 : d->made;
         vm.functionMade(d, fr->fn);
     }
     code->mergedCopy = d;
@@ -7092,7 +7095,7 @@ void Baseline::emit(std::uint32_t i)
     case Op::ToNumber: helperOp(i, &helperThunk<jitToNumber>); return;
     case Op::Exp: {
         Label& bad = slow(i, &helperThunk<jitArith>);
-        Label general, done;
+        Label general, power, done;
         if (bigCall(i, in, bad, done))
             return;
         a_.mov(RAX, R(in.b));
@@ -7104,15 +7107,16 @@ void Baseline::emit(std::uint32_t i)
         a_.cmp(RCX, RDX);
         a_.jcc(CNE, general);
         a_.mulsd(0, 0);
-        a_.jmp(done);
+        a_.jmp(power);
         a_.bind(general);
         loadNumber(1, RCX, RDX);
         savePool(i);
         a_.callAbs(reinterpret_cast<const void*>(&scriptVmJitPower));
         restorePool(i);
-        a_.bind(done);
+        a_.bind(power);
         boxNumber0();
         write(in.a, RAX, in.a == in.b || in.a == in.c);
+        a_.bind(done);
         return;
     }
     case Op::CopyBox: {

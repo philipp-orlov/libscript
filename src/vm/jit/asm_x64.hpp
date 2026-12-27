@@ -741,7 +741,7 @@ public:
         push(R12);
         push(R14);
         push(R15);
-        aluI(5, RSP, 8);
+        push(R15);  // (for the alignment: what was there would keep objects alive)
     }
     void hostCall(Reg r) { callReg(r); }
     void hostLeave()

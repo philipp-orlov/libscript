@@ -3021,6 +3021,10 @@ Value Context::newHtmlDDA() { SCRIPT_VM_ONLY("newHtmlDDA", vm::host::newHtmlDDA(
 
 bool Context::cloneData(const Value& value, Value& copy) { SCRIPT_VM_ONLY("cloneData", vm::host::cloneData(*impl_, value, copy)) }
 
+bool Context::packData(const Value& value, std::string& bytes) { SCRIPT_VM_ONLY("packData", vm::host::packData(*impl_, value, bytes)) }
+
+Value Context::unpackData(std::string_view bytes) { SCRIPT_VM_ONLY("unpackData", vm::host::unpackData(*impl_, bytes)) }
+
 Value Context::newUint8Array(const Value& buffer, std::size_t offset, std::size_t length)
 {
     SCRIPT_VM_ONLY("newUint8Array", vm::host::newUint8Array(*impl_, buffer, offset, length))

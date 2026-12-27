@@ -594,6 +594,12 @@ public:
     /// reached twice is copied once. False, with nothing copied, for anything else: the host copies that its own way
     /// (`structuredClone`).
     bool cloneData(const Value& value, Value& copy);
+    /// The same in two halves, for a copy into a context of another thread: `packData` appends to `bytes` a value that is
+    /// plain objects and arrays as `cloneData` has them, strings, numbers, booleans, null and undefined all the way down,
+    /// and `unpackData` makes the copy. False, with `bytes` as it was, for anything else. The form of the bytes is this
+    /// library's own: they are for a context of the same process, not for a file.
+    bool packData(const Value& value, std::string& bytes);
+    Value unpackData(std::string_view bytes);
     /// A `Uint8Array` over `length` bytes of `buffer` from `offset`.
     Value newUint8Array(const Value& buffer, std::size_t offset, std::size_t length);
     /// A `Uint8Array` over a new zero-filled buffer of `length` bytes: the common case.

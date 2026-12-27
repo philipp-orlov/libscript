@@ -1741,14 +1741,18 @@ struct Cloned
     }
     JSObject* find(const JSObject* from) noexcept
     {
-        if (!index.empty()) {
-            const std::uint32_t at = slot(from);
-            return at ? pairs[at - 1].to : nullptr;
-        }
-        for (const Pair& p : pairs)
-            if (p.from == from)
-                return p.to;
-        return nullptr;
+        const std::uint32_t at = placeOf(from);
+        return at ? pairs[at - 1].to : nullptr;
+    }
+    /// Which of the pairs is that of `from`, counted from 1; 0: none.
+    std::uint32_t placeOf(const JSObject* from) noexcept
+    {
+        if (!index.empty())
+            return slot(from);
+        for (std::size_t i = 0; i < pairs.size(); ++i)
+            if (pairs[i].from == from)
+                return std::uint32_t(i + 1);
+        return 0;
     }
     void add(JSObject* from, JSObject* to)
     {
@@ -1872,6 +1876,211 @@ bool cloneData(ContextImpl& ctx, const Value& value, Value& copy)
         return false;
     copy = adopt(vm, made);
     return true;
+}
+
+namespace {
+
+/// The bytes of `packData`: a tag, then what it says. Every object has a number, in the order they begin.
+enum class Pack : std::uint8_t
+{
+    Plain,      ///< 8 bytes: a value that is no cell
+    Text8,      ///< a count, then the units as bytes
+    Text16,     ///< a count, then the units
+    Array,      ///< a count, then the elements
+    Object,     ///< a count, then a name (a text) and a value for each property
+    Again,      ///< the number of an object that began before
+};
+constexpr std::uint32_t kPackDepth = 1000;  ///< the thread that reads may have less stack than the one that writes
+constexpr std::uint32_t kPackProperties = 64;
+
+struct Packer
+{
+    VM& vm;
+    std::string& out;
+    Cloned seen;
+
+    void head(Pack tag, std::uint32_t n)
+    {
+        char b[5] = {char(tag)};
+        std::memcpy(b + 1, &n, 4);
+        out.append(b, 5);
+    }
+    void text(StringCell* s)
+    {
+        if (const std::uint8_t* bytes = s->latin1()) {
+            head(Pack::Text8, s->length);
+            out.append(reinterpret_cast<const char*>(bytes), s->length);
+            return;
+        }
+        const StringView units = s->text();
+        Char all = 0;
+        for (const Char c : units)
+            all |= c;
+        head(all < 256 ? Pack::Text8 : Pack::Text16, std::uint32_t(units.size()));
+        if (all >= 256) {
+            out.append(reinterpret_cast<const char*>(units.data()), units.size() * sizeof(Char));
+            return;
+        }
+        const std::size_t at = out.size();
+        out.resize(at + units.size());
+        char* const to = &out[at];
+        for (std::size_t i = 0; i < units.size(); ++i)
+            to[i] = char(units[i]);
+    }
+    /// False for what is no plain data. (No code of the program runs here: a getter and a proxy are refused.)
+    bool value(JSValue v, std::uint32_t depth)
+    {
+        if (!v.isCell()) {
+            char b[9] = {char(Pack::Plain)};
+            std::memcpy(b + 1, &v, 8);
+            out.append(b, 9);
+            return true;
+        }
+        if (isString(v))
+            return text(asString(v)), true;
+        if (!isObject(v) || depth == kPackDepth || nativeStackLow())
+            return false;
+        JSObject* o = asObject(v);
+        if (const std::uint32_t at = seen.placeOf(o))
+            return head(Pack::Again, at - 1), true;
+        const Shape* shape = o->shapeOf(vm);
+        if (shape->isDictionary())
+            return false;
+        if (o->cls() == ObjClass::Array) {
+            auto* a = static_cast<JSArray*>(o);
+            if (shape->count != 0 || shape->proto != vm.protos.array)
+                return false;
+            seen.add(o, nullptr);
+            head(Pack::Array, a->length);
+            for (std::uint32_t i = 0; i < a->length; ++i) {
+                const JSValue element = a->get(i);
+                if (element.isHole() || !value(element, depth + 1))
+                    return false;
+            }
+            return true;
+        }
+        const std::uint32_t count = shape->count;
+        if (o->cls() != ObjClass::Plain || shape->proto != vm.protos.object || (shape->flags & Shape::kIndexNames) || count > kPackProperties)
+            return false;
+        const Shape* steps[kPackProperties];
+        const Shape* s = shape;
+        for (std::uint32_t k = count; k > 0; --k, s = s->parent) {
+            if (s->attrs != attr::kDefault || s->key->kind != detail::CellKind::String)
+                return false;
+            steps[k - 1] = s;
+        }
+        if (s->flags & Shape::kOwnRoot)
+            return false;
+        seen.add(o, nullptr);
+        head(Pack::Object, count);
+        for (std::uint32_t i = 0; i < count; ++i) {
+            text(static_cast<StringCell*>(steps[i]->key));
+            if (!value(*o->slotAt(i), depth + 1))
+                return false;
+        }
+        return true;
+    }
+};
+
+struct Unpacker
+{
+    VM& vm;
+    const char* at;
+    std::vector<JSObject*> made;  ///< (each is in one that this stack has)
+
+    std::uint32_t count() noexcept
+    {
+        std::uint32_t n;
+        std::memcpy(&n, at, 4);
+        at += 4;
+        return n;
+    }
+    /// A name, which the caller counts as the holder of.
+    Key name()
+    {
+        const Pack tag = Pack(*at++);
+        const std::uint32_t n = count();
+        const char* const from = at;
+        at += tag == Pack::Text8 ? n : std::size_t(n) * sizeof(Char);
+        if (tag == Pack::Text8)
+            return vm.internKey(std::string_view(from, n));
+        std::u16string units(n, u'\0');
+        std::memcpy(units.data(), from, std::size_t(n) * sizeof(Char));
+        return vm.internKey(StringView(units));
+    }
+    JSValue value()
+    {
+        const Pack tag = Pack(*at++);
+        if (tag == Pack::Plain) {
+            JSValue v;
+            std::memcpy(&v, at, 8);
+            at += 8;
+            return v;
+        }
+        const std::uint32_t n = count();
+        switch (tag) {
+            case Pack::Text8: {
+                StringCell* s;
+                if (n >= ContextImpl::kLatin1Length) {
+                    s = vm.ctx.newStringLatin1(n);
+                    std::memcpy(const_cast<std::uint8_t*>(s->latin1()), at, n);
+                } else {
+                    s = vm.ctx.newStringUnset(n);
+                    for (std::uint32_t i = 0; i < n; ++i)
+                        s->mutableChars()[i] = static_cast<unsigned char>(at[i]);
+                }
+                at += n;
+                return JSValue::cell(s);
+            }
+            case Pack::Text16: {
+                StringCell* s = vm.ctx.newStringUnset(n);
+                std::memcpy(s->mutableChars(), at, std::size_t(n) * sizeof(Char));
+                at += std::size_t(n) * sizeof(Char);
+                return JSValue::cell(s);
+            }
+            case Pack::Array: {
+                JSArray* a = vm.newArray(vm.protos.array, 0, n);
+                Handle keep = Handle::adopt(toJSValue(a));
+                made.push_back(a);
+                for (std::uint32_t i = 0; i < n; ++i)
+                    a->append(vm, value());
+                return keep.take();
+            }
+            case Pack::Object: {
+                JSObject* o = vm.newObject(vm.protos.object, std::uint8_t(std::min(n | 1, 31u)));
+                Handle keep = Handle::adopt(toJSValue(o));
+                made.push_back(o);
+                for (std::uint32_t i = 0; i < n; ++i) {
+                    const Key key = name();
+                    o->addProperty(vm, key, value(), attr::kDefault);
+                    detail::decRef(key);
+                }
+                return keep.take();
+            }
+            default: return toJSValue(made[n]);
+        }
+    }
+};
+
+}  // namespace
+
+bool packData(ContextImpl& ctx, const Value& value, std::string& bytes)
+{
+    VM& vm = ctx.vm();
+    Locked lock(ctx);
+    const std::size_t before = bytes.size();
+    Handle v = Handle::adopt(fromValue(vm, value));
+    if (Packer{vm, bytes, {}}.value(v.get(), 0))
+        return true;
+    bytes.resize(before);
+    return false;
+}
+
+Value unpackData(ContextImpl& ctx, std::string_view bytes)
+{
+    VM& vm = ctx.vm();
+    Locked lock(ctx);
+    return adopt(vm, Unpacker{vm, bytes.data(), {}}.value());
 }
 
 // ---------------------------------------------------------------- promises ---

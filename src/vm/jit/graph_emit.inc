@@ -33,6 +33,9 @@ struct GraphExit
 };
 /// What `GraphSlot::rep` says of one that holds an object the exit makes: `bits` is its number there.
 constexpr std::uint8_t kGraphMade = 0xFF;
+/// Of one that holds a sum of int32s the exit makes: `bits` and what the slots after it hold, `loc & 0xFF` of them, each taken away
+/// for which `loc >> 8` has a bit. `truth & 1`: it wraps, and is then shifted to the right by `truth >> 1`.
+constexpr std::uint8_t kGraphSum = 0xFE;
 struct GraphExits
 {
     CodeBlock* code = nullptr;
@@ -187,11 +190,22 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
         } else if (v.isInt32() && v.asInt32() < 0 && code->code[x.teach].opcode() != Op::GetElem)
             note |= graph::note::Overflow;  // (a negative index: a name, which no write of an element adds)
     }
+    std::vector<JSValue> sums;
+    for (std::uint32_t k = x.first; k < x.first + x.count; ++k)
+        if (const GraphSlot& s = table->slots[k]; s.rep == kGraphSum) {
+            std::int64_t all = std::int64_t(s.bits);
+            for (std::int32_t j = 0; j < (s.loc & 0xFF); ++j) {
+                const std::int64_t part = valueOf(table->slots[k + 1 + std::uint32_t(j)]).asInt32();
+                all += s.loc >> 8 >> j & 1 ? -part : part;
+            }
+            sums.push_back(s.truth & 1 ? JSValue::int32(std::int32_t(all) >> (s.truth >> 1)) : JSValue::boxNumber(double(all)));
+        }
     // (Those that are in another register's place first.)
+    std::size_t sum = 0;
     for (int round = 0; round < 2; ++round)
         for (std::uint32_t k = x.first; k < x.first + x.count; ++k)
-            if (table->slots[k].reg != graph::kSlotReg && (table->slots[k].loc <= kGraphFrame) == (round == 0))
-                fr->R[table->slots[k].reg] = table->slots[k].rep == kGraphMade ? made[table->slots[k].bits] : valueOf(table->slots[k]);
+            if (const GraphSlot& s = table->slots[k]; s.reg != graph::kSlotReg && (s.loc <= kGraphFrame) == (round == 0))
+                fr->R[s.reg] = s.rep == kGraphMade ? made[s.bits] : s.rep == kGraphSum ? sums[sum++] : valueOf(s);
     fr->pc = code->code.data() + x.bc;
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     static const bool trace = std::getenv("GRAPH_EXITS") != nullptr;
@@ -1113,7 +1127,8 @@ struct GraphEmit
         case NOp::UnboxNum: case NOp::TruncTag: return note::NotNum;
         case NOp::CkInt: return n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::Call ? note::NotInt : note::Shape;
         case NOp::WholeTag: case NOp::WholeL: return note::Miss;
-        case NOp::AddIO: case NOp::SubIO: case NOp::MulIO: case NOp::DivIO: case NOp::ModIO: case NOp::NonNeg: case NOp::AbsIO: return note::Overflow;
+        case NOp::AddIO: case NOp::SubIO: return n.flag & kFOrdered ? note::Other : note::Overflow;
+        case NOp::MulIO: case NOp::DivIO: case NOp::ModIO: case NOp::NonNeg: case NOp::AbsIO: return note::Overflow;
         case NOp::CkHoleF: return n.flag & kFFirst ? note::Ran : note::Miss;
         case NOp::CkBound: case NOp::CkNotBits: case NOp::CkFill: case NOp::LdChar: case NOp::CharStr: return note::Miss;
         case NOp::StPoly: return n.flag & kFRun ? note::Other : note::Miss;
@@ -1150,6 +1165,10 @@ struct GraphEmit
         if (n.flag & graph::kFHoisted) {
             e.note = graph::note::NoHoist;
             e.teach = s.bc;
+            if (n.op == NOp::CkBound && n.aux) {
+                e.note = graph::note::Ran;
+                e.teach = n.bc;
+            }
         }
         e.first = std::uint32_t(X.slots.size());
         const bool late = w.stateLate;
@@ -1195,10 +1214,18 @@ struct GraphEmit
         for (std::uint32_t k = 0; k < s.count; ++k) {
             at[k] = std::uint32_t(X.slots.size());
             const auto [r, x] = G.regs[s.first + k];
-            if (graph::unmade(x))
+            if (graph::unmade(x)) {
                 X.slots.push_back(GraphSlot{r, kGraphMade, 0, 0, x - graph::kUnmade});
-            else
+            } else if (const Node& m = nd(x); m.op == NOp::Sum) {
+                const graph::List<Id>& parts = G.lists[m.ext];
+                X.slots.push_back(GraphSlot{r, kGraphSum, std::uint8_t(m.cond | m.flag << 1), std::int32_t(std::uint32_t(parts.size()) | m.aux << 8), m.imm});
+                for (Id part : parts) {
+                    f(graph::kSlotReg, part);
+                    X.slots.back().truth = 0;
+                }
+            } else {
                 f(r, x);
+            }
         }
         at[s.count] = std::uint32_t(X.slots.size());
         for (std::uint32_t k = 0; k < s.makes; ++k) {
@@ -2213,6 +2240,11 @@ struct GraphEmit
             elem(At::LdrX, outG(v), n);
             break;
         case NOp::LdElemF: elem(At::LdrD, outF(v), n); break;
+        case NOp::Address: {
+            const int data = gpr(n.in[0], kT0), i = gpr(n.in[1], kT1);
+            a.raw(0x8B20C000u | unsigned(i) << 16 | n.aux << 10 | unsigned(data) << 5 | unsigned(outG(v)));  // add x, x, w, sxtw #
+            break;
+        }
         case NOp::LdTyLen: ld(At::LdrW, outG(v), gpr(n.in[0], kT0), kTypedLength); break;
         case NOp::LdTyData: ld(At::LdrX, outG(v), gpr(n.in[0], kT0), kTypedData); break;
         case NOp::LdTyped:
@@ -2703,11 +2735,11 @@ struct GraphEmit
     void elem(At w, int t, const Node& n)
     {
         const int base = gpr(n.in[0], kT0);
-        const Node& x = nd(n.in[1]);
         if (n.flag & graph::kFImm) {
             a.rawMem(w, t, base, std::int32_t(std::uint32_t(n.imm)) << A64::sizeOf(w));
             return;
         }
+        const Node& x = nd(n.in[1]);
         if (x.op == NOp::KI32 && std::uint32_t(x.imm) < 4096) {
             a.rawMem(w, t, base, std::int32_t(std::uint32_t(x.imm)) << A64::sizeOf(w));
             return;
@@ -5460,11 +5492,41 @@ struct GraphEmit
         const Loc ol = A.out(v);
         Label& cold = labels.emplace_back();
         Label& back = labels.emplace_back();
-        movX(1, o);
-        if (push)
-            movX(0, x);
-        B.arrayPushPop(n.bc, push, cold);
-        movX(d, 8);
+        const auto any = [this, o, x, d, push, bc = n.bc, &cold] {
+            movX(1, o);
+            if (push)
+                movX(0, x);
+            B.arrayPushPop(bc, push, cold);
+            movX(d, 8);
+        };
+        if (n.flag & kFRest) {
+            // A plain array with room; the others after the code.
+            Label& other = labels.emplace_back();
+            holes(o, n.bc, other, true);
+            static_assert(kHdrCls == kHdrFlags + 1);
+            ld(At::LdrH, kT3, o, kHdrFlags);
+            a.rawImm(kT2, 0xFF00u | cellflags::kFrozen | cellflags::kNotExtensible);
+            rrr(0x0A000000u, kT3, kT3, kT2);
+            cmpWI(kT3, std::int32_t(ObjClass::Array) << 8);
+            cond(NE, other);
+            ld(At::LdrW, 1, o, kArrayLength);
+            ld(At::LdrW, kT3, o, kArrayCapacity);
+            cmpW(1, kT3);
+            cond(HS, cold);
+            packed(o, 1, x, nd(n.in[1]).type);
+            ld(At::LdrX, 2, o, kArrayElems);
+            a.rawMemAt(At::StrX, x, 2, 1);
+            a.raw(0x11000400u | 1u << 5 | 3u);  // add w3, w1, 1
+            ld(At::StrW, 3, o, kArrayLength);
+            rrr(0xAA000000u, d, 3, kTag);
+            later.push_back([this, any, &other, &back] {
+                a.bind(other);
+                any();
+                a.rawBranch(back);
+            });
+        } else {
+            any();
+        }
         a.bind(back);
         const std::uint64_t live = A.across[place_] & ~(ol >= 0 ? 1ull << ol : 0);
         const std::uint32_t place = place_, bc = n.bc;

@@ -914,8 +914,11 @@ struct GraphLower
                 def(v);
                 return;
             }
-            if ((op == Op::Add || op == Op::Sub) && !(wants & want::Exact))
-                return def(make(op == Op::Add ? NOp::AddI : NOp::SubI, ty::Int, a, b));
+            if ((op == Op::Add || op == Op::Sub) && !(wants & want::Exact)) {
+                const Id v = make(op == Op::Add ? NOp::AddI : NOp::SubI, ty::Int, a, b);
+                at(v).flag |= kFLow;
+                return def(v);
+            }
             def(make(op == Op::Add ? NOp::AddIO : op == Op::Sub ? NOp::SubIO : op == Op::Div ? NOp::DivIO : NOp::ModIO, ty::Int, a, b));
             return;
         }
@@ -2823,8 +2826,11 @@ struct GraphLower
             callee(f);
             const Id o = arg(0);
             const Id tok = ckObj(o);
+            // (What is no number goes into a plain array: that is looked at first.)
+            const std::uint8_t rest = in.c && (think(in.b + 2u) & ~ty::Num) ? restHoles() & graph::kFRest : 0;
             const Id v = make(NOp::ArrCall, in.c ? std::uint16_t(ty::Num) : std::uint16_t(ty::Any & ~(ty::Hole | ty::Uninit | ty::Box)), o, in.c ? arg(1) : kNo, tok);
             at(v).aux = in.c;
+            at(v).flag |= rest;
             at(v).state = here();
             def(v);
             return true;
@@ -3557,11 +3563,18 @@ struct GraphLower
         const JSValue want = *f->slotAt(2);
         B.holdValue(g);
         B.holdValue(want);
+        // As for a `new` (`newGuards`): a class keeps its `prototype`, another function's is watched. A check of the shape would
+        // fail for good once a `new` compiled later has the function watched, which gives it a shape of its own.
+        const Entry proto = f->shapeOf(vm)->entryAt(2);
+        const bool fixed = proto.key == vm.atoms.prototype && !(proto.attrs & (attr::kWritable | attr::kConfigurable));
+        const bool watched = !fixed && !f->rareOf(vm).watchBroken && vm.watchMethod(f, f);
         ckEpoch();
         ckBits(fv, g.bits);
-        const Id k = konst(g);
-        const Id tok = ckShape(k, f->h.shape);
-        ckBits(ldSlot(k, f->h.shape, 2, f->h.aux, tok), want.bits);
+        if (!fixed && !watched) {
+            const Id k = konst(g);
+            const Id tok = ckShape(k, f->h.shape);
+            ckBits(ldSlot(k, f->h.shape, 2, f->h.aux, tok), want.bits);
+        }
         const Id v = make1(NOp::InstOf, ty::Bool, asTag(reg(in.b)), reinterpret_cast<std::uint64_t>(asObject(want)));
         // A shape of its objects that the code meets, the next one if it can be: compared first.
         for (std::size_t k = 0, n = code.code.size(); k < n && !at(v).aux; ++k) {

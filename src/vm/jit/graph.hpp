@@ -401,6 +401,7 @@ enum : std::uint16_t {
     X(TruncL, I32, nf::Pure)                                      \
     X(AddL, I64, nf::Pure)                                        \
     X(SubL, I64, nf::Pure)                                        \
+    X(MulL, I64, nf::Pure)                                        \
     X(AddI, I32, nf::Pure)                                        \
     X(MAddI, I32, nf::Pure)                                       \
     X(MSubI, I32, nf::Pure)                                       \

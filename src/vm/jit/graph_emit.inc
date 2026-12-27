@@ -1672,6 +1672,7 @@ struct GraphEmit
         case NOp::TruncL: movX(outG(v), gpr(n.in[0], kT0)); break;
         case NOp::AddL: rrr(0x8B000000u, outG(v), gpr(n.in[0], kT0), gpr(n.in[1], kT1)); break;
         case NOp::SubL: rrr(0xCB000000u, outG(v), gpr(n.in[0], kT0), gpr(n.in[1], kT1)); break;
+        case NOp::MulL: rrr(0x9B007C00u, outG(v), gpr(n.in[0], kT0), gpr(n.in[1], kT1)); break;
         case NOp::WholeTag: case NOp::WholeL: {
             // The low bits of a number that is whole and below 2^47.
             const int x = gpr(n.in[0], kT0), d = outG(v);

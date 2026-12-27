@@ -525,6 +525,10 @@ enum : std::uint16_t {
     X(ArrCall, Tag, nf::Effect | nf::Cold)                        \
     X(TabFind, Ptr, nf::Load | nf::Guard | nf::CCall)             \
     X(TabVal, Tag, nf::Load)                                      \
+    X(TabWalk, I32, nf::Load | nf::Guard | nf::CCall)             \
+    X(TabStep, Ptr, nf::Load | nf::Guard | nf::CCall)             \
+    X(TabSeq, I32, nf::Load)                                      \
+    X(CkGenIter, None, nf::Load | nf::Guard)                      \
     X(PxPart, Tag, nf::Load | nf::CCall)                          \
     X(PxOpen, None, nf::Load | nf::Guard | nf::CCall)             \
     X(IsGen, I32, nf::Effect)                                     \

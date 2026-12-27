@@ -1206,6 +1206,8 @@ StringCell* ContextImpl::atomize(StringCell* s)
 {
     if (s->interned)
         return s;
+    if (s->length <= kInternedLength)
+        joinedKeys = kJoinedKeyRun;
     const StringView text = s->text();
     const std::size_t hash = s->hash();
     if (StringCell* existing = stringTable.find(text, hash))
@@ -1289,7 +1291,10 @@ Value ContextImpl::concat(StringView head, StringView tail)
         std::memcpy(joined, head.data(), head.size() * sizeof(Char));
     if (!tail.empty())
         std::memcpy(joined + head.size(), tail.data(), tail.size() * sizeof(Char));
-    return fresh(StringView(joined, total));
+    if (!joinedKeys)
+        return fresh(StringView(joined, total));
+    --joinedKeys;
+    return str(StringView(joined, total));
 }
 
 Box* ContextImpl::newBox(Value v)

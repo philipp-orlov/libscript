@@ -391,6 +391,10 @@ struct ContextImpl
     }
     /// Strings up to this long are interned by `str`.
     static constexpr std::size_t kInternedLength = 32;
+    /// How many more short results of `concat` are interned as they are made. A string that was not and is used as a key sets it:
+    /// a program that joins its keys does so again, and an interned one is found by its address.
+    static constexpr std::uint32_t kJoinedKeyRun = 64;
+    std::uint32_t joinedKeys = 0;
     static constexpr std::size_t kRopeLength = 64;
     /// The most units a string made by joining two may have (V8's limit): a RangeError past it.
     static constexpr std::size_t kMaxStringLength = (std::size_t(1) << 29) - 24;

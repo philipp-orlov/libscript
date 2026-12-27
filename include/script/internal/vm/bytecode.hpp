@@ -100,9 +100,14 @@ inline constexpr std::uint16_t kString = 256;   ///< a string (a character read)
 inline constexpr std::uint16_t kArguments = 512;  ///< an `arguments` object: in the second byte
 inline constexpr std::uint16_t kNamed = 1024;  ///< an object without elements read by a name (`o[k]` of a string k)
 /// Of an `IterNext`, which reads no element: the iterator was one of a Map's or a Set's keys or values, or another. Of an
-/// `IterInit`: a Map or a Set began to be walked (`bi::tableWalk`), or something else that is no array.
-inline constexpr std::uint8_t kTableIter = 1, kOtherIter = 2;
+/// `IterInit`: a Map or a Set began to be walked (`bi::tableWalk`), or something else that is no array. Of an `IterInit` or a
+/// `GetIteratorObj`: a generator that iterates as made.
+inline constexpr std::uint8_t kTableIter = 1, kOtherIter = 2, kGenIter = 4;
 }  // namespace elemprof
+
+/// The index of an array's or a string's iteration whose end a pattern has met (`IterNext` with a c): no element is there, also
+/// after the array has grown.
+inline constexpr std::int32_t kIterEnded = 0x7FFFFFFF;
 
 /// `CodeBlock::thisSlots`, counted on first use from the properties the code stores into `this`.
 inline std::uint8_t thisSlotsOf(CodeBlock* c) noexcept;

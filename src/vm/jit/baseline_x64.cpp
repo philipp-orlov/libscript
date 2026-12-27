@@ -86,6 +86,8 @@ namespace vm {
 
 namespace {
 
+void perfMapStub(const void* rx, std::size_t bytes, const char* name);
+
 using namespace jit;
 
 /// run(vm, frame, label, entry): set the registers compiled code keeps fixed and call `entry` with the frame in rsi and
@@ -187,6 +189,7 @@ const Stubs& stubs()
         st.run = reinterpret_cast<Stub>(span.rx);
         st.osrEnter = span.rx + osr;
         st.noteCallee = span.rx + note;
+        perfMapStub(span.rx, a.buf.size(), "run");
         return st;
     }();
     return result;
@@ -1453,6 +1456,10 @@ bool runCopy(VM& vm, Frame* fr, CodeBlock* code, CodeBlock** owner, CodeBlock* d
     vm.releaseCode(d);  // (no count of its own: `code` keeps it, and the functions that run it)
     if (!d->tier1)
         return false;
+    if (vm.copyNotes.of == d->uid) {
+        d->tier1->graphNotes = std::move(vm.copyNotes.notes);
+        vm.copyNotes = {};
+    }
     if (fr->fn && owner == &fr->fn->code) {
         if (code->only == fr->fn)
             code->only = nullptr;
@@ -3098,6 +3105,7 @@ const KindStubs& kindStubs()
         st.put = span.rx + put;
         st.push = span.rx + push;
         st.pop = span.rx + pop;
+        perfMapStub(span.rx, a.buf.size(), "element");
         return st;
     }();
     return result;
@@ -7061,6 +7069,10 @@ void Baseline::emit(std::uint32_t i)
         write(in.a, RAX);
         a_.jmp(done);
         a_.bind(end);
+        if (in.c) {
+            a_.movImm(RAX, JSValue::int32(kIterEnded).bits);
+            a_.mov(R(in.b + 1u), RAX);
+        }
         a_.movImm(RAX, in.c ? kUndefined : kHole);
         write(in.a, RAX);
         if (viaGen) {
@@ -7077,7 +7089,8 @@ void Baseline::emit(std::uint32_t i)
             a_.bind(ended);
             a_.movImm(RAX, kUndefined);
             a_.mov(R(in.b + 1u), RAX);
-            a_.jmp(end);
+            a_.movImm(RAX, in.c ? kUndefined : kHole);
+            write(in.a, RAX);
             a_.jmp(done);
             a_.bind(gen);
             Label notGen, notNative;
@@ -7140,10 +7153,15 @@ void Baseline::emit(std::uint32_t i)
     case Op::DelegateDone: helperOrStep(i, &helperThunk<jitDelegateDone>); return;
     case Op::IterBegin: helperOrStep(i, &helperThunk<jitIterBegin>); return;
     case Op::GetIteratorObj: {
-        Label done;
+        Label done, gen;
         if (def_)
-            generatorIterates(in, done);
+            generatorIterates(in, gen);
         helperOrStep(i, &helperThunk<jitGetIteratorObj>);
+        if (def_) {
+            a_.jmp(done);
+            a_.bind(gen);
+            noteElem(i, elemprof::kGenIter, RAX);
+        }
         a_.bind(done);
         return;
     }
@@ -9901,6 +9919,7 @@ void* makeTrapStub(TrapSet::Which which, bool any)
     if (!span)
         return nullptr;
     commitCode(span, a.buf.data(), a.buf.size());
+    perfMapStub(span.rx, a.buf.size(), "trap");
     return span.rx;
 }
 void* trapStub(TrapSet::Which which, bool any)

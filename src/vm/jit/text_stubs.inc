@@ -408,6 +408,7 @@ const TextStubs& textStubs(VM& vm)
         st.locale = span.rx + orders[1];
         st.join = span.rx + starts[0];
         st.append = span.rx + starts[1];
+        perfMapStub(span.rx, a.buf.size(), "text");
         return st;
     }();
     return result;

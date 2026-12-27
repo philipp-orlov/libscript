@@ -39,7 +39,7 @@ const OpInfo kOps[std::size_t(NOp::Count)] = {
 std::uint16_t readsOf(const Node& n) noexcept
 {
     switch (n.op) {
-    case NOp::CkShape: case NOp::CkShapes: case NOp::IsShape: case NOp::IsCls: case NOp::CkCls: case NOp::CkFlags: case NOp::LdOut: return mm::Shape;
+    case NOp::CkShape: case NOp::CkShapes: case NOp::IsShape: case NOp::IsCls: case NOp::IsArr: case NOp::CkCls: case NOp::CkFlags: case NOp::LdOut: return mm::Shape;
     case NOp::CkFn: case NOp::IsFn: case NOp::InstOf: case NOp::LdPoly: return mm::Shape | mm::Slot | mm::Glob;
     case NOp::CkPair: case NOp::CkMem: return mm::Slot | mm::Glob;
     case NOp::StPoly: return mm::Shape | mm::Glob;

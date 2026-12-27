@@ -2630,6 +2630,20 @@ struct GraphLower
             }
         if (in.c > 3)
             return false;
+        if (JSFunction* f = in.c == 1 || in.c == 2 ? nativeGuess() : nullptr; f && f->rare())
+            if (const ArrayHelper* const h = arrayHelperOf(f->rare()->native); h && h->args == in.c) {
+                callee(f);
+                if (h->asks) {
+                    const Id o = arg(1);
+                    def(make1(NOp::IsCls, ty::Bool, o, 0, 256 | std::uint32_t(ObjClass::Array), ckObj(o)));
+                    return true;
+                }
+                const Id v = callC(ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), reinterpret_cast<std::uint64_t>(h->fn), {kVm, 0, 1}, arg(1),
+                                   in.c == 2 ? arg(2) : konst(JSValue::undefined()));
+                at(v).cond = h->writes ? 2 : 0;
+                def(v);
+                return true;
+            }
         if (JSFunction* f = B.ssaArrayCallee(i_)) {
             callee(f);
             const Id o = arg(0);
@@ -2776,7 +2790,7 @@ struct GraphLower
         }
         if (nat == arrayIsArrayNative()) {
             callee(f);
-            def(callC(ty::Bool, reinterpret_cast<std::uint64_t>(&graphIsArray), {0}, arg(1)));
+            def(make(NOp::IsArr, ty::Bool, arg(1)));
             return true;
         }
         if (nat == objectIsNative() && in.c == 2) {
@@ -2925,17 +2939,6 @@ struct GraphLower
             return JSValue::boxNumber(double(tableSizeOf(o))).bits;
         (void)vm;
         return 0;
-    }
-    static std::uint64_t graphIsArray(std::uint64_t x) noexcept
-    {
-        JSValue v = JSValue::raw(x);
-        while (isObject(v) && proxyOf(asObject(v))) {
-            const ProxyState* const ps = proxyOf(asObject(v));
-            if (!isObject(ps->handler))
-                return 0;
-            v = ps->target;
-        }
-        return JSValue::boolean(isArrayExotic(v)).bits;
     }
     static std::uint64_t graphObjectIs(std::uint64_t a, std::uint64_t b) noexcept
     {

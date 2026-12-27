@@ -860,7 +860,7 @@ struct GraphEmit
         case NOp::NewBox: case NOp::NewArr: case NOp::NewClos: w.early = bit(8) | bit(3) | bit(2) | bit(1); w.outEarly = true; w.regIn = n.op == NOp::NewArr ? 1 : 0; break;
         case NOp::PutElem: w.early = bit(1) | bit(2) | bit(3); break;
         case NOp::StPoly: w.early = bit(1); break;
-        case NOp::LdDict: case NOp::LdInt: case NOp::LdNth: w.outEarly = true; break;
+        case NOp::LdDict: case NOp::LdInt: case NOp::LdNth: case NOp::IsArr: w.outEarly = true; break;
         case NOp::StInt: w.early = bit(1) | bit(2); break;
         case NOp::LdElemAny: case NOp::LdPoly: case NOp::LdChar: case NOp::MinF: case NOp::MaxF: case NOp::RoundF:
         case NOp::LdLenAny: case NOp::LdFnId: w.outEarly = true; break;
@@ -1942,7 +1942,11 @@ struct GraphEmit
         }
         case NOp::IsCls:
             ld(At::LdrB, kT3, gpr(n.in[0], kT0), kHdrCls);
-            cmpWI(kT3, std::int32_t(n.aux));
+            if (n.aux & 256) {
+                static_assert(kClassMask == 0x1F, "");
+                a.raw(0x12001000u | unsigned(kT3) << 5 | unsigned(kT3));  // and w17, w17, #0x1f
+            }
+            cmpWI(kT3, std::int32_t(n.aux & 255));
             cset(outG(v), EQ);
             break;
         case NOp::NotB: a.raw(0x52000000u | unsigned(gpr(n.in[0], kT0)) << 5 | unsigned(outG(v))); break;  // eor w, w, 1
@@ -2522,6 +2526,7 @@ struct GraphEmit
             break;
         }
         case NOp::HasOwn: hasOwn(v); break;
+        case NOp::IsArr: isArrayOf(v); break;
         case NOp::CkGenIter:
             movX(kT0, gpr(n.in[0], kT0));
             stub(graphStubs().gen);
@@ -4706,6 +4711,56 @@ struct GraphEmit
     static std::uint64_t graphPutInt(VM* vm, std::uint64_t cell, std::int32_t n, std::uint64_t v) noexcept
     {
         return scriptVmJitKeyedPut(vm, cell, JSValue::int32(n).bits, v);
+    }
+    /// `Array.isArray` of a value: 1 for no, 2 for yes, 0 when it throws.
+    static std::uint64_t graphIsArray(std::uint64_t x) noexcept
+    {
+        JSValue v = JSValue::raw(x);
+        while (isObject(v) && proxyOf(asObject(v))) {
+            const ProxyState* const ps = proxyOf(asObject(v));
+            if (!isObject(ps->handler))
+                return 0;
+            v = ps->target;
+        }
+        return isArrayExotic(v) ? 2 : 1;
+    }
+    void isArrayOf(Id v)
+    {
+        using namespace graph;
+        const graph::List<int> r = kept(keptFor(v));
+        const int x = gpr(nd(v).in[0], kT0), d = outG(v);
+        Label& leave = out(v);
+        Label& call = labels.emplace_back();
+        Label& end = labels.emplace_back();
+        a.rawImm(d, 0);
+        if (nd(nd(v).in[0]).type & ~ty::Cell) {
+            tstX(x, kNotCell);
+            cond(NE, end);
+        }
+        ld(At::LdrB, kT3, x, kHdrKind);
+        cmpWI(kT3, kObjectKind);
+        cond(NE, end);
+        ld(At::LdrB, kT3, x, kHdrCls);
+        a.raw(0x12001000u | unsigned(kT3) << 5 | unsigned(kT3));  // and w17, w17, #0x1f
+        cmpWI(kT3, std::int32_t(ObjClass::Array));
+        cset(d, EQ);
+        cond(EQ, end);
+        cmpWI(kT3, std::int32_t(ObjClass::Proxy));
+        cond(EQ, call);
+        cmpWI(kT3, std::int32_t(ObjClass::SparseArray));
+        cond(EQ, call);
+        a.bind(end);
+        later.push_back([this, r, x, d, &leave, &call, &end] {
+            a.bind(call);
+            movX(kT0, x);
+            const std::int32_t room = save(r);
+            movX(0, kT0);
+            cCall(reinterpret_cast<std::uint64_t>(&graphIsArray));
+            cAnswer(r, room);
+            a.rawZero(false, true, kT3, leave);
+            a.raw(0x51000400u | unsigned(kT3) << 5 | unsigned(d));  // sub w, w17, #1
+            a.rawBranch(end);
+        });
     }
     /// `HasOwn`: by the megamorphic table, or by the runtime.
     void hasOwn(Id v)

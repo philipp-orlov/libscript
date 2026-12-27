@@ -233,6 +233,8 @@ that instruction (an "exit"), and the next compile does not guess there. What it
   Optimized code does both checks in place: the trap it knows (`Op::PxPart`) and the target of the answer (`Op::PxOpen`).
 - The array methods that call back have loops in JavaScript for a proxy too (`kArrayCallbacks` from `kOfProxy`): `k in this`
   and `this[k]` in the order of the language, so that `trapStub` calls the traps.
+- The natives these loops call (is it an array, an array for the results, cut to length) run no script (`arrayHelperOf`).
+  Optimized code tests the class in place and calls the others as C functions. `Array.isArray` is a test in place too (`IsArr`).
 - A method of strings or numbers that runs no script for values that are no objects (`JSFunction::kTame`: `toLowerCase`, `slice`,
   `trim`, `toFixed`) reads nothing a program can change. Optimized code calls it from a node with no effect (`Op::PureC`): two
   calls with the same values are one, and a call whose values a loop does not change goes before the loop.

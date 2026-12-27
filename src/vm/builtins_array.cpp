@@ -1417,9 +1417,7 @@ NATIVE(scriptOwnElements)
 
 JSValue zeros(VM& vm, std::uint32_t n)
 {
-    if (!n)
-        return toJSValue(vm.newArray(vm.protos.array));
-    JSArray* out = vm.newArray(vm.protos.array, 0, n);
+    JSArray* out = n <= JSArray::kMostSmall ? smallArray(vm, n) : vm.newArray(vm.protos.array, 0, n);
     std::fill_n(out->store, n, JSValue::int32(0));
     out->length = n;
     out->packed = n;
@@ -1493,7 +1491,15 @@ const ArrayHelper* arrayHelperOf(FastNative native) noexcept
     using W = std::uint64_t;
     static constexpr ArrayHelper own = {[](VM*, W a, W) noexcept -> W { return JSValue::boolean(isArray(JSValue::raw(a))).bits; }, 1, true, false};
     static constexpr ArrayHelper filled = {[](VM* vm, W a, W) noexcept -> W {
-        const JSValue all[2] = {JSValue::undefined(), JSValue::raw(a)};
+        const JSValue v = JSValue::raw(a);
+        try {
+            // (The usual array first, with nothing to call.)
+            if (isObject(v) && vm->arraySpeciesEpoch == vm->globalEpoch && asObject(v)->h.shape == vm->arraySpeciesShape && asObject(v)->cls() == ObjClass::Array) [[likely]]
+                return zeros(*vm, static_cast<JSArray*>(asObject(v))->length).bits;
+        } catch (...) {
+            return 0;
+        }
+        const JSValue all[2] = {JSValue::undefined(), v};
         return directFilledLike(vm, all, 1);
     }, 1, false, false};
     static constexpr ArrayHelper cut = {[](VM* vm, W a, W n) noexcept -> W {

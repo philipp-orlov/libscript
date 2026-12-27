@@ -394,6 +394,23 @@ struct JSArray : JSObject
     void reserve(VM& vm, std::uint32_t wanted);
 };
 
+/// An array of `n` elements, at most `JSArray::kMostSmall`, that the caller stores (`store`, and `packed` after it).
+BASE_ALWAYS_INLINE JSArray* smallArray(VM& vm, std::uint32_t n)
+{
+    if (!vm.arrayRootShape) [[unlikely]]
+        vm.arrayRootShape = vm.rootShapeFor(vm.protos.array, 0)->id;
+    const std::uint32_t inCell = n > JSArray::kSmall ? n : JSArray::kSmall;
+    auto* const a = static_cast<JSArray*>(vm.allocCell(JSArray::bytesFor(inCell), Kind::Object, ObjClass::Array, 0));
+    a->h.shape = vm.arrayRootShape;
+    a->slots = nullptr;
+    a->store = a->small;
+    a->length = n;
+    a->packed = 0;
+    a->site = 0;
+    a->capacity = inCell;
+    return a;
+}
+
 static_assert(sizeof(JSArray) == 96, "an array's cell stays in its size class");
 
 /// The element types of typed arrays and what a DataView reads.

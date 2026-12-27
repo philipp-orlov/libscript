@@ -7230,7 +7230,15 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSpreadNew(VM* vm, std::uint64_t 
     if (!isArray(v))
         return 0;
     try {
-        JSArray* const to = vm->newArray(vm->protos.array, 0, static_cast<JSArray*>(asObject(v))->length + std::uint32_t(more));
+        const JSArray* const list = static_cast<JSArray*>(asObject(v));
+        const std::uint32_t n = list->length;
+        if (n + more <= JSArray::kMostSmall && !list->nums() && arrayIterationIntact(*vm, v)) {
+            JSArray* const to = smallArray(*vm, n + std::uint32_t(more));
+            to->length = n;
+            to->packed = list->boxed() ? list->packed : n;
+            return copyElements(to->store, list->store, n) ? 0 : toJSValue(to).bits;
+        }
+        JSArray* const to = vm->newArray(vm->protos.array, 0, n + std::uint32_t(more));
         if (spreadArray(*vm, to, v))
             return toJSValue(to).bits;
         release(toJSValue(to));

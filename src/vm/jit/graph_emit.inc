@@ -198,7 +198,7 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     static const bool trace = std::getenv("GRAPH_EXITS") != nullptr;
     if (trace)
-        std::fprintf(stderr, "graph exit %s:%u #%u @%u %s kind %d note %d teach @%u %s\n",
+        std::fprintf(stderr, "%.2f graph exit %s:%u #%u @%u %s kind %d note %d teach @%u %s\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(),
                      code->name ? toUtf8(static_cast<StringCell*>(code->name)->text()).c_str() : "anon",
                      code->lines.empty() ? 0u : unsigned(positionLine(code->lines[0])), at, x.bc, opName(code->code[x.bc].opcode()), int(x.kind),
                      int(note), x.teach, x.teach < code->code.size() ? opName(code->code[x.teach].opcode()) : "entry");
@@ -230,7 +230,7 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
         const bool news = kind || (note & ~(x.teach < table->notes.size() ? table->notes[x.teach] : 0)) != 0;
         // A compile costs as much as many ways out, by the size of the code: those a large function takes are heard together.
         // (A way that had not run is taken from now on, and all that follows it is in the baseline code.)
-        const std::uint32_t pay = std::uint32_t(code->code.size() / (note & graph::note::Ran ? 64 : 8));
+        const std::uint32_t pay = std::uint32_t(code->code.size() / (note & graph::note::Ran ? 16 : 8));
         table->news += news;
         const bool enough = news ? table->news >= std::max<std::uint32_t>(fresh ? 2 : 1, pay) : x.taken >= std::max<std::uint32_t>(8, pay);
         if (current && code->tier2->early) {

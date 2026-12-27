@@ -1833,8 +1833,16 @@ void JSArray::cutTo(VM& vm, std::uint32_t newLength)
 
 void JSArray::closeGap(VM& vm, std::uint32_t from, std::uint32_t count) noexcept
 {
-    if (from || !ownsElems()) {
+    const bool owned = ownsElems();
+    if (from || (!owned && length - count < kSmall)) {
         std::memmove(store + from, store + from + count, 8u * (length - from - count));
+        length -= count;
+        return;
+    }
+    if (!owned) {
+        // From the front of many in the cell: `store` moves on there too. (Some are left, so it stays inside the cell.)
+        store += count;
+        capacity -= count;
         length -= count;
         return;
     }

@@ -495,6 +495,8 @@ int jitIn(VM& vm, std::uint32_t index);
 int jitTrapRefused(VM& vm, std::uint32_t index);  ///< throws what a store in strict code does when a `set` trap refused it
 int jitToString(VM& vm, std::uint32_t index);
 int jitToConcat(VM& vm, std::uint32_t index);
+/// Instruction `i`, whose operand optimized code takes for no object, has met one: noted as an exit there would.
+void noteObject(CodeBlock& code, std::size_t i) noexcept;
 int jitAppendAll(VM& vm, std::uint32_t index);
 int jitAppend(VM& vm, std::uint32_t index);
 int jitStrCat(VM& vm, std::uint32_t index);

@@ -8,6 +8,7 @@
 
 #include "script/context.hpp"
 #include "script/internal/context.hpp"
+#include "script/internal/helpers.hpp"
 #include "script/internal/vm/compiler.hpp"
 #include "script/internal/vm/convert.hpp"
 #include "script/internal/vm/image.hpp"
@@ -67,6 +68,14 @@ JSValue intlExports(VM& vm)
         vm.intl = JSValue::null();
         return vm.intl;
     }
+    // The first formatter of dates or relative times makes ICU build its tables of likely subtags, some 2 ms: a helper has
+    // them made while this thread runs what comes before that.
+    if (vm.ctx.options.helperThreads)
+        giveHelper([](void*) {
+            char out[16];
+            icu::UErrorCode status = 0;
+            icu::api().uloc_minimizeSubtags("en_US", out, sizeof out, &status);
+        }, nullptr);
     Handle natives;
     try {
         const Value n = intlNatives(*vm.ctx.owner);

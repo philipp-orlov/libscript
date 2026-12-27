@@ -1017,6 +1017,21 @@ struct GraphLower
         return shapeLessons_ != 0;
     }
     int shapeLessons_ = -1;
+    /// Whether the code has had to leave, with the note `what`, at another read of the variable that the read at `i_` reads: the
+    /// same objects come here, and each place would teach it again, with a compile for each.
+    bool failedBeside(std::uint8_t what)
+    {
+        if (!failedReads_) {
+            failedReads_.emplace();
+            for (std::uint32_t i = 0; i < code.code.size() && i < notes.size(); i = opt::nextOf(code, i))
+                if ((notes[i] & (graph::note::Shape | graph::note::Miss)) && code.code[i].opcode() == Op::GetProp)
+                    failedReads_->push_back(i);
+        }
+        return std::any_of(failedReads_->begin(), failedReads_->end(), [&](std::uint32_t i) {
+            return i != i_ && code.code[i].b == code.code[i_].b && (notes[i] & what);
+        });
+    }
+    std::optional<std::vector<std::uint32_t>> failedReads_;
     /// Whether `v`, which `holder` has under the name `atom` and which is no function, is likely to stay. (The watch gives the
     /// holder a shape of its own: not an object of a class, which others of the class are read together with.)
     bool constantValue(const JSObject* holder, JSValue v, std::uint32_t atom)
@@ -1197,7 +1212,7 @@ struct GraphLower
             return true;
         }
         // Where checks of shapes go on failing, a read of one shape that failed takes others too.
-        if (es.size() == 1 && !mega && !(noted(i_, note::Shape) && shapeLessons() && !es[0].view && !es[0].absent && !es[0].watched && !B.ssaMethodConst(i_, &bits))) {
+        if (es.size() == 1 && !mega && !(((noted(i_, note::Shape) && shapeLessons()) || failedBeside(note::Shape)) && !es[0].view && !es[0].absent && !es[0].watched && !B.ssaMethodConst(i_, &bits))) {
             const Baseline::ReadEntry& e = es[0];
             const std::uint32_t aux = B.liveShape(e.shape)->aux;
             if (e.view) {
@@ -1293,16 +1308,17 @@ struct GraphLower
             if (std::none_of(gets.begin(), gets.end(), [&](const GetEntry& x) { return x.shape == t.shape; }))
                 gets.push_back(t);
         }
+        const bool others = noted(i_, note::Miss) || cacheFull(i_) || failedBeside(note::Miss);
         // Objects of one class, some of which have gained more: one place for all.
         const GetEntry& a = gets[0];
-        if (gets.size() > 1 && !noted(i_, note::Miss) && !cacheFull(i_) && std::all_of(gets.begin(), gets.end(), [&](const GetEntry& e) {
+        if (gets.size() > 1 && !others && std::all_of(gets.begin(), gets.end(), [&](const GetEntry& e) {
                 return !e.constant && !e.holder && !e.valid && e.index == a.index && (e.index < e.aux ? a.index < a.aux : e.aux == a.aux);
             })) {
             def(ldSlot(o, 0, a.index, a.aux, ckShapes(o, gets)));
             return true;
         }
         // Objects made before their class had grown are taken to be gone.
-        if (graph::List<GetEntry> now = gets; !noted(i_, note::Miss) && !cacheFull(i_) && dropOutgrown(now)) {
+        if (graph::List<GetEntry> now = gets; !others && dropOutgrown(now)) {
             const Id tok = ckShapes(o, now);
             if (const GetEntry& e = now[0]; now.size() == 1 && !e.valid && !e.holder) {
                 def(e.constant ? konst(JSValue::raw(e.constant)) : ldSlot(o, e.shape, e.index, e.aux, tok));
@@ -1383,7 +1399,7 @@ struct GraphLower
             if (const auto it = propKinds_.find(code.code[at(o).bc].c); it != propKinds_.end())
                 met = it->second;
         const std::uint8_t plain = elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray;
-        if (noted(i_, note::Shape) || (met & ~plain & ~elemprof::kOther)) {
+        if (noted(i_, note::Shape) || failedBeside(note::Shape) || (met & ~plain & ~elemprof::kOther)) {
             // Typed arrays too, those whose prototype has the `length` made.
             VM& vm = B.vm_;
             std::uint32_t shapes[2] = {0, 0};
@@ -1408,7 +1424,9 @@ struct GraphLower
             def(make(NOp::LdStrLen, ty::Int, o, s));
             return true;
         }
-        const std::uint8_t kinds = met;
+        // (Where a string comes one way and a list the other, what element sites say of the lists is half of it.)
+        const std::uint16_t both = ty::Str | ty::Obj;
+        const std::uint8_t kinds = think(in.b) == both ? 0 : met;
         ObjClass cls = ObjClass::Array;
         if (kinds == elemprof::kArray || kinds == elemprof::kIntArray || kinds == elemprof::kNumArray) {
             cls = kinds == elemprof::kArray ? ObjClass::Array : kinds == elemprof::kIntArray ? ObjClass::IntArray : ObjClass::NumArray;
@@ -2822,7 +2840,7 @@ struct GraphLower
                 return true;
             }
             if (f->rare() && f->rare()->native == parseIntNative() && !otherRealm(B.vm_, f) && !noted(i_, note::NotInt | note::NotNum) &&
-                (think(in.b + 2u) & ty::Int) && (in.c == 1 || (constant(reg(in.b + 3u)) && constant(reg(in.b + 3u))->bits == JSValue::int32(10).bits))) {
+                (think(in.b + 2u) & (ty::Int | ty::Str)) == ty::Int && (in.c == 1 || (constant(reg(in.b + 3u)) && constant(reg(in.b + 3u))->bits == JSValue::int32(10).bits))) {
                 // Of a whole number: that number.
                 const Id v = reg(in.b + 2u);
                 if (at(v).rep == Rep::I32 ? at(v).type != ty::Bool : at(v).rep == Rep::Tag) {
@@ -2948,7 +2966,7 @@ struct GraphLower
         if (nat == parseIntNative()) {
             callee(f);
             const Id s = arg(1);
-            ckType(s, ty::Str);
+            ckType(s, ty::Prim);  // (numbers are answered too)
             def(pureC(ty::Num, reinterpret_cast<std::uint64_t>(&scriptVmSsaParseInt), {kVm, 0, 1}, s, in.c > 1 ? asTag(asI32(reg(in.b + 3u))) : konst(JSValue::undefined())));
             return true;
         }

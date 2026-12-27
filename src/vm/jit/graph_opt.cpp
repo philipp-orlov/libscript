@@ -157,9 +157,7 @@ struct Pass
 
     bool dominates(std::uint32_t a, std::uint32_t b) const
     {
-        while (b != kNo && b > a)
-            b = g.blocks[b].idom;
-        return a == b;
+        return a != kNo && b != kNo && g.blocks[b].domAt - g.blocks[a].domAt < g.blocks[a].domSize;
     }
     bool inLoop(std::uint32_t b, std::uint32_t head) const
     {
@@ -186,19 +184,33 @@ struct Pass
     /// Every input names the node that stands for it.
     void settle()
     {
-        for (Node& n : g.nodes)
-            for (Id& v : n.in) {
-                v = g.real(v);
-                // (A check that is always so needs no node to say it.)
-                if (v != kNo && g.nodes[v].op == NOp::Dead && g.nodes[v].rep == Rep::None)
-                    v = kNo;
-            }
-        for (auto& l : g.lists)
-            for (Id& v : l)
-                v = g.real(v);
-        for (auto& r : g.regs)
-            if (!unmade(r.second))
-                r.second = g.real(r.second);
+        // (By a table: the states name some thousand nodes, each a line of the cache.)
+        List<Id> to(g.nodes.size(), kNo);
+        bool any = false, checks = false;
+        for (Id v = 0; v < g.nodes.size(); ++v) {
+            const Node& n = g.nodes[v];
+            to[v] = n.alias == kNo ? v : g.real(n.alias);
+            any = any || n.alias != kNo;
+            checks = checks || (n.op == NOp::Dead && n.rep == Rep::None);
+        }
+        if (any || checks)
+            for (Node& n : g.nodes)
+                for (Id& v : n.in)
+                    if (v != kNo) {
+                        v = to[v];
+                        // (A check that is always so needs no node to say it.)
+                        if (checks && g.nodes[v].op == NOp::Dead && g.nodes[v].rep == Rep::None)
+                            v = kNo;
+                    }
+        if (any) {
+            for (auto& l : g.lists)
+                for (Id& v : l)
+                    if (v != kNo)
+                        v = to[v];
+            for (auto& r : g.regs)
+                if (r.second != kNo && !unmade(r.second))
+                    r.second = to[r.second];
+        }
         for (GBlock& b : g.blocks)
             b.code.erase(std::remove_if(b.code.begin(), b.code.end(), [&](Id v) { return g.nodes[v].op == NOp::Dead; }), b.code.end());
     }
@@ -1018,6 +1030,21 @@ struct Pass
                 }
             }
             bl.idom = d;
+        }
+        // Each block's number in a walk of the tree of these, and how many it has below it (`dominates`).
+        for (GBlock& b : g.blocks)
+            b.domSize = 1;
+        for (std::uint32_t b = nb; b-- > 1;)
+            if (const std::uint32_t d = g.blocks[b].idom; d != kNo)
+                g.blocks[d].domSize += g.blocks[b].domSize;
+        List<std::uint32_t> next(nb, 0);
+        std::uint32_t roots = 0;
+        for (std::uint32_t b = 0; b < nb; ++b) {
+            GBlock& bl = g.blocks[b];
+            std::uint32_t& at = bl.idom != kNo ? next[bl.idom] : roots;
+            bl.domAt = at;
+            at += bl.domSize;
+            next[b] = bl.domAt + 1;
         }
         for (std::uint32_t h = 0; h < nb; ++h) {
             List<std::uint32_t> work;

@@ -5380,10 +5380,14 @@ struct GraphEmit
         cond(graph::HI, loop);
         a.rawBranch(filled);
     }
-    /// The template of the call `i`, whose result is in `dst`.
+    /// The call `i` in the shared code of all its kinds (else its template, whose result is in `dst`).
     void longWay(std::uint32_t i, Label& slow, Label& end, unsigned dst)
     {
         a.bind(slow);
+        if (code.code[i].opcode() == Op::Call && B.callSite(i, B.exception(i))) {
+            a.jmp(end);
+            return;
+        }
         countRun(i, "slow ");
         Label& back = labels.emplace_back();
         B.back_ = &back;

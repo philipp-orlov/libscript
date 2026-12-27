@@ -5907,6 +5907,7 @@ private:
     }
     bool takes(std::uint32_t i, unsigned r) const;
     bool spreadSite(std::uint32_t i, Label& exc);
+    bool callSite(std::uint32_t i, Label& exc);
     bool shortGet(std::uint32_t i, const Ins& in);
     bool shortPut(std::uint32_t i, const Ins& in);
     bool shortElem(std::uint32_t i, const Ins& in);

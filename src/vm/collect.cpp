@@ -501,6 +501,7 @@ struct VM::Tracer
             vm.clearTrapSet(s);
         vm.forgetAccessors();
         vm.forgetSupers();
+        std::fill(std::begin(vm.ownNames), std::end(vm.ownNames), VM::OwnName{});
         std::fill(std::begin(vm.pristineGenerators), std::end(vm.pristineGenerators), PristineGenerator{});
         const char* const views = reinterpret_cast<const char*>(vm.freshViews);
         m.words(&vm, std::size_t(views - reinterpret_cast<const char*>(&vm)));

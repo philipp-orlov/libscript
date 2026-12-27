@@ -1262,6 +1262,7 @@ struct GraphSeen
     JSObject* arrayProto = nullptr;
     JSObject* global = nullptr;
     std::uint64_t generatorNext = 0;
+    std::array<std::uint64_t, 3> protos{};  ///< of numbers, truth values and strings
     const Site* at(std::uint32_t bc) const noexcept
     {
         const auto s = std::lower_bound(sites.begin(), sites.end(), bc, [](const Site& x, std::uint32_t i) { return x.bc < i; });
@@ -7616,6 +7617,11 @@ void Baseline::emit(std::uint32_t i)
     }
     case Op::NewThis: helperOp(i, &helperThunk<jitNewThis>); return;
     case Op::ProxyPart: helperOp(i, &helperThunk<jitProxyPart>); return;
+    case Op::DelProp: case Op::DelElem: helperOp(i, &helperThunk<jitDelete>); return;
+    case Op::ReflectRead:
+        a_.movImm(RAX, kHole);
+        write(in.a, RAX);
+        return;
     case Op::TrapResult: helperOp(i, &helperThunk<jitTrapResult>); return;
     case Op::CheckDerivedRet: {
         // An object result, or none with `super()` called: all that is looked at in line.
@@ -9867,6 +9873,15 @@ void* makeTrapStub(TrapSet::Which which, bool any)
         a.mov(R8, mem(RSP, k == argc ? 32 : 16));  // (the receiver last; before it the value)
         a.mov(mem(R9, std::int32_t(8 * k)), R8);
     }
+    // (Those there is no argument for are undefined.)
+    Label more;
+    a.movImm(R8, kUndefined);
+    a.bind(more);
+    a.aluI32(7, RDI, std::int32_t(argc));
+    a.jcc(CBE, args);
+    a.mov(mem(R9, RDI, 8, 0), R8);
+    a.aluI32(5, RDI, 1);
+    a.jmp(more);
     a.bind(args);
     a.dec32(mem(R12, kVmTicks));
     a.lea(RDI, mem(R11, std::int32_t(sizeof(Frame))));

@@ -66,8 +66,8 @@ static std::uint64_t graphReadNamed(VM* vm, std::uint64_t cell, std::uint64_t na
     if (isString(k) ? asString(k)->interned : isSymbol(k) && !static_cast<ecmascript::SymbolCell*>(k.asCell())->isPrivate) {
         if (const std::uint64_t found = scriptVmJitDictRead(vm, cell, name))
             return found;
-        // (The table learns no name that is an index.)
-        if (const std::uint64_t found = isString(k) && startsAsIndex(k.asCell()) ? 0 : graphReadAny(vm, cell, k.asCell()))
+        // (The table learns no name that is an index, and not `length`.)
+        if (const std::uint64_t found = k.asCell() == vm->atoms.length || (isString(k) && startsAsIndex(k.asCell())) ? 0 : graphReadAny(vm, cell, k.asCell()))
             return found;
     }
     return scriptVmJitKeyedRead(vm, cell, name);
@@ -1173,8 +1173,9 @@ struct GraphLower
         if (id != kNoCache && (code.caches[id].flags & InlineCache::kPrimitive) && !noted(i_, note::Miss) && B.megaTable() &&
             (noted(i_, note::Shape) || std::find(primitives_.begin(), primitives_.end(), reg(in.b)) != primitives_.end())) {
             primitives_.push_back(reg(in.b));
-            def(callC(ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), reinterpret_cast<std::uint64_t>(&graphReadValue),
-                      {CCallee::kVm, 0, CCallee::kImm + std::int64_t(reinterpret_cast<std::uint64_t>(code.atoms[in.c]))}, asTag(reg(in.b))));
+            const Id v = readTable(asTag(reg(in.b)), kNo, kNo, reinterpret_cast<std::uint64_t>(code.atoms[in.c]));
+            at(v).cond = kAnyValue;
+            def(v);
             return true;
         }
         const Id o = asTag(reg(in.b));
@@ -1207,6 +1208,10 @@ struct GraphLower
                     const Id len = make(NOp::LdViewLen, ty::Int, o, make(NOp::CkView, 0, o, tok));
                     at(len).aux = 1;
                     def(len);
+                    return true;
+                }
+                if ((e.view == 5 || e.view == 6) && tableLayout().ok && !noted(i_, note::Miss)) {
+                    def(make1(NOp::TabSize, ty::Int, o, 0, std::uint32_t(e.view == 5 ? ObjClass::Map : ObjClass::Set), tok));
                     return true;
                 }
                 std::uint64_t fn = 0;
@@ -2016,6 +2021,12 @@ struct GraphLower
             return true;
         }
         if ((ep & named) && (ep & plain) && !(ep & ~(named | plain)) && (think(in.c) & (ty::Str | ty::Sym)) && !noted(i_, note::Miss)) {
+            if (think(in.c) == ty::Sym && B.megaTable() && !noted(i_, note::Shape)) {
+                const Id v = readTable(o, asTag(reg(in.c)), ckObj(o), 0);
+                at(v).cond = kArrays;
+                def(v);
+                return true;
+            }
             // Arrays and other objects by their names (`for (k in o) o[k]`).
             def(callC(ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), reinterpret_cast<std::uint64_t>(&graphReadKeyed), {CCallee::kVm, 0, 1}, o, asTag(reg(in.c))));
             return true;
@@ -2772,6 +2783,13 @@ struct GraphLower
             return false;
         const FastNative nat = f->rare()->native;
         const auto data = reinterpret_cast<std::uintptr_t>(f->rare()->nativeData);
+        if (nat == reflectOpNative() && !data && in.c > 1 && B.megaTable() && !opt::afterReflectRead(code, i_)) {
+            callee(f);
+            const Id o = arg(1), v = readTable(o, arg(2), ckObj(o), 0);
+            at(v).cond = kReflects;
+            def(v);
+            return true;
+        }
         if (!in.c && nat != dateGetTimeNative() && nat != dateGetterNative())
             return false;  // (what is below looks at the first argument)
         if (nat == reflectOpNative() || nat == reflectProtoNative()) {
@@ -2784,7 +2802,7 @@ struct GraphLower
         }
         if (nat == arrayIsArrayNative()) {
             callee(f);
-            def(callC(ty::Bool, reinterpret_cast<std::uint64_t>(&graphIsArray), {0}, arg(1)));
+            def(make(NOp::IsArray, ty::Bool, arg(1)));
             return true;
         }
         if (nat == objectIsNative() && in.c == 2) {
@@ -3719,6 +3737,14 @@ struct GraphLower
             def(v);
             return;
         }
+        case Op::CopyBox: {
+            if (!inPlace())
+                return quiet(ty::Box);
+            const Id v = make(NOp::NewBox, ty::Box, make(NOp::LdBox, ty::Any & ~ty::Box, asTag(reg(in.a))));
+            at(v).state = here();
+            def(v);
+            return;
+        }
         case Op::Closure: {
             const CodeBlock* child = code.children[in.b];
             const std::uint32_t n = std::uint32_t(child->upvals.size());
@@ -3891,6 +3917,16 @@ struct GraphLower
         case Op::ProxyPart:
             def(make1(NOp::PxPart, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), asTag(reg(in.b)), 0, in.c));
             return;
+        case Op::ReflectRead: {
+            const Id o = asTag(reg(in.b));
+            if (noted(i_, note::Shape | note::Miss) || !B.megaTable())
+                return def(konst(JSValue::raw(kHole)));
+            const Id v = readTable(o, asTag(reg(in.c)), ckObj(o), 0);
+            at(v).cond = kReflectsOr;
+            at(v).type = ty::Any & ~(ty::Uninit | ty::Box);
+            def(v);
+            return;
+        }
         case Op::TrapResult:
             // (In the block where the trap was found to be known: only there is this a proxy.)
             if (noted(i_, note::Miss))
@@ -3916,7 +3952,7 @@ struct GraphLower
             generatorState();
             return;
         case Op::LoadCallee: def(make(NOp::LdFn, ty::Obj)); return;
-        case Op::GetGlobal:
+        case Op::GetGlobal: case Op::GetGlobalOrUndef:
             if (!getGlobal())
                 generic();
             return;

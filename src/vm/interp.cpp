@@ -57,17 +57,25 @@ void setFunctionName(VM& vm, JSValue fnv, Key key, const char* prefix)
     const bool hasName = f->code->name && !static_cast<StringCell*>(f->code->name)->text().empty();
     if (hasName)
         return;
-    String text;
-    if (key->kind == detail::CellKind::Symbol) {
-        const auto* sym = static_cast<const ecmascript::SymbolCell*>(key);
-        if (sym->hasDescription)
-            text = u"[" + sym->description + u"]";
+    Key name;
+    if (key == vm.namingSymbol && !*prefix) {
+        name = vm.symbolsName;
+        detail::incRef(name);
     } else {
-        text = String(static_cast<StringCell*>(key)->text());
+        String text;
+        if (key->kind == detail::CellKind::Symbol) {
+            const auto* sym = static_cast<const ecmascript::SymbolCell*>(key);
+            if (sym->hasDescription)
+                text = u"[" + sym->description + u"]";
+        } else {
+            text = String(static_cast<StringCell*>(key)->text());
+        }
+        if (*prefix)
+            text = fromUtf8(prefix) + text;
+        name = vm.internKey(StringView(text));
+        if (key->kind == detail::CellKind::Symbol && !*prefix)
+            vm.namingSymbol = key, vm.symbolsName = name;
     }
-    if (*prefix)
-        text = fromUtf8(prefix) + text;
-    Key name = vm.internKey(StringView(text));
     if (f->flags & JSFunction::kLazyProps) {
         Rare& r = f->leafRareOf(vm);
         if (r.fnName)
@@ -2039,7 +2047,7 @@ bool restList(VM& vm, Frame* fr, const Ins* ins)
     JSValue* R = fr->R;
     const std::uint32_t fixed = restFrom(fr->code), lead = ins->c;
     JSValue& own = R[ins->a];
-    if (!(fr->code->flags & CodeBlock::kRestOnly)) {
+    if (!(fr->code->flags & CodeBlock::kRestOnly) || ins->c == CodeBlock::kRestItself) {
         if (fr->argc < fr->code->nparams) {
             setReg(vm, own, toJSValue(captureArgumentsFor(vm, fr->code, R + 1, fr->argc, toJSValue(fr->fn))));
             fr->argc = fr->code->nparams;
@@ -3554,6 +3562,9 @@ L_FnBox:
     NEXT();
 L_ProxyPart:
     COPY(ins->a, proxyPart(vm, R[ins->b], ins->c));
+    NEXT();
+L_ReflectRead:
+    SET(ins->a, JSValue::hole());
     NEXT();
 L_TrapResult:
     if (!trapAnswersFreely(vm, R[ins->b], code->atoms[ins->c])) {
@@ -6667,6 +6678,13 @@ int jitPutProp(VM& vm, std::uint32_t index)
             const Handle hold = Handle::retained(base);
             return proxySet(vm, o, key, R[ins->c], base, c.code->strictAt(index)) || vm.exception.isUndefined();
         }
+        // (The length of an array: no cache has it.)
+        if (o->cls() == ObjClass::Array && key == vm.atoms.length)
+            return setProperty(vm, base, key, R[ins->c], c.code->strictAt(index)) || vm.exception.isUndefined();
+        // (A function that has none of its own properties yet gets them first, as before any other: what follows then goes from a
+        // shape to the next.)
+        if (o->cls() == ObjClass::Function && !cacheable(vm, o) && cacheableKey(vm, o, key))
+            o->materialize(vm);
         if (o->h.shape == ic.shape) {
             if (ic.next == 0) {
                 storeSlot(o, o->slotAt(ic.index), R[ins->c]);
@@ -7988,7 +8006,8 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitKeyedRead(VM* vm, std::uint64
         if (plain && readAbsentIndex(*vm, asObject(base), std::uint32_t(k.asInt32()), &none))
             return none.bits;
     }
-    const Key key = nameOf(*vm, k);
+    const bool name = isString(k) && asString(k)->interned;
+    const Key key = name ? k.asCell() : nameOf(*vm, k);
     if (!key)
         return 0;
     std::uint64_t found = JSValue::undefined().bits;
@@ -8003,7 +8022,8 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitKeyedRead(VM* vm, std::uint64
             break;
         }
     }
-    detail::decRef(key);
+    if (!name)
+        detail::decRef(key);
     return found;
 }
 
@@ -8279,6 +8299,30 @@ int jitGetElem(VM& vm, std::uint32_t index)
     }
     release(JSValue::cell(key));
     return !v.isException();
+}
+
+int jitDelete(VM& vm, std::uint32_t index)
+{
+    JitCtx c = jitCtx(vm, index, false);
+    const JSValue base = c.R[c.ins->b];
+    bool ok;
+    if (c.ins->opcode() == Op::DelProp) {
+        ok = deleteProperty(vm, base, c.atoms[c.ins->c], c.code->strictAt(index));
+    } else {
+        const JSValue prim = toPrimitive(vm, c.R[c.ins->c], true);
+        if (prim.isException())
+            return 0;
+        const Key key = toPropertyKey(vm, prim);
+        release(prim);
+        if (!key)
+            return 0;
+        ok = deleteProperty(vm, base, key, c.code->strictAt(index));
+        release(JSValue::cell(key));
+    }
+    if (!vm.exception.isUndefined())
+        return 0;
+    setReg(vm, c.R[c.ins->a], JSValue::boolean(ok));
+    return 1;
 }
 
 int jitPutElem(VM& vm, std::uint32_t index)

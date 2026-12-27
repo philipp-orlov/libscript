@@ -643,6 +643,16 @@ public:
     /// look: at an object of a class, a getter, a hole, a symbol, or without `strict` (`Object.is`) at two primitives of
     /// different types. No code of the program runs in it.
     Value sameDataFunction();
+    /// An object of functions of the engine for short text and bytes, for a host's `Buffer`, `TextEncoder` and the like. Each
+    /// does the usual case and gives undefined, with nothing done, for any other: text that is not ASCII or longer than 256
+    /// characters, a value of another type, a place out of range. Places and lengths are whole numbers.
+    ///  - `make(length, prototype)`: a `Uint8Array` of zeros with that prototype object, to 64 KB;
+    ///  - `view(bytes, start, length, prototype)`: that part of a `Uint8Array`, over the same buffer;
+    ///  - `encode(text, prototype)`: its bytes; `size(text)`: the count of them, of text with no surrogates;
+    ///  - `write(text, bytes, at, room)`: the text put at `at`, `room` bytes at most; its length;
+    ///  - `text(bytes, start, end)`: the text of bytes;
+    ///  - `find(bytes, text, from)`: where `text` begins in up to 1 KB of bytes, or -1.
+    Value bytesFunctions();
 
     // --------------------------------------------------------- bindings ---
 

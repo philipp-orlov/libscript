@@ -1461,7 +1461,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                 bool within = hot, again = same(c);
                 for (const InlineSite& s : c->inlineSites) {
                     // The long way of one run in place (after the literal it makes for itself, when it does).
-                    again = again || (s.end == j && (!hot || !s.callee || same(s.callee))) || (s.end + 1 == j && c->code[s.end].opcode() == Op::NewRegExp);
+                    again = again || (s.end == j && (!s.callee || same(s.callee))) || (s.end + 1 == j && c->code[s.end].opcode() == Op::NewRegExp);
                     if (j >= s.start && j < s.end) {
                         within = true;
                         again = again || (s.callee && same(s.callee));

@@ -537,6 +537,8 @@ struct RealmState
     /// array is iterated by index. Not counted (the prototypes hold them).
     JSValue origArrayValues = JSValue::undefined();
     JSValue origIteratorNext = JSValue::undefined();  ///< the `next` of array iterators, as made
+    /// `String.prototype[Symbol.iterator]` as made, counted (`stringIterationIntact`).
+    JSValue origStringIterator = JSValue::undefined();
     /// The `next` of generator objects as installed, which iteration may skip the result object for.
     JSValue origGeneratorNext = JSValue::undefined();
     JSValue origGeneratorReturn = JSValue::undefined();
@@ -557,6 +559,7 @@ struct RealmState
     /// Where `globalEpoch` was when `Array.prototype[Symbol.iterator]` and `%ArrayIteratorPrototype%.next` were found as
     /// made (`arrayIterationIntact`), both watched.
     std::uint32_t arrayIterationEpoch = ~0u;
+    std::uint32_t stringIterationEpoch = ~0u;  ///< the same for strings
     /// Where `globalEpoch` was when `Object.prototype` was found with no `then`, and plain objects' shapes over it found
     /// with none of their own since (`bi::noThen`): such an object is no thenable while it stands.
     std::uint32_t noThenEpoch = ~0u;

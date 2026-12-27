@@ -53,6 +53,7 @@ TraceHeap::~TraceHeap()
     for (char* segment : segmentList_) {
         const std::uint64_t at = reinterpret_cast<std::uintptr_t>(segment) / kSegmentBytes;
         __atomic_fetch_and(&segmentBits[at >> 3], std::uint8_t(~(1u << (at & 7))), __ATOMIC_RELAXED);
+        delete[] atomsOf(reinterpret_cast<std::uintptr_t>(segment));
         unpoison(segment, kSegmentBytes);
         sys::vmUnmap(segment, kSegmentBytes);
     }
@@ -309,6 +310,7 @@ void TraceHeap::endMark(bool trim, bool again) noexcept
         if (unused && backed <= spare) {
             const std::uint64_t at = reinterpret_cast<std::uintptr_t>(segment) / kSegmentBytes;
             __atomic_fetch_and(&segmentBits[at >> 3], std::uint8_t(~(1u << (at & 7))), __ATOMIC_RELAXED);
+            delete[] atomsOf(reinterpret_cast<std::uintptr_t>(segment));
             unpoison(segment, kSegmentBytes);
             sys::vmUnmap(segment, kSegmentBytes);
             backed_ -= backed;

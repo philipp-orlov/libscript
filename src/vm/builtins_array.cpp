@@ -571,7 +571,8 @@ NATIVE(arrayFrom)
     double len = 0;
     if (!lengthOf(vm, arrayLike.get(), &len))
         return JSValue::exception();
-    if (!viaCtor && thisArg.isUndefined() && !mapFn.isUndefined() && isObject(items) && len <= 1 << 20 && worthScript(vm, len)) {
+    if (!viaCtor && thisArg.isUndefined() && !mapFn.isUndefined() && isObject(items) && len <= 1 << 20 &&
+        worthScript(vm, len > 1 ? std::max(len, 8.0) : 0)) {
         const JSValue given[3] = {items, mapFn, JSValue::int32(std::int32_t(len))};
         return vm.call(scriptCallback(vm, 11), JSValue::undefined(), given, 3);
     }
@@ -2097,16 +2098,17 @@ bool arraySearchQuick(VM& vm, JSValue self, JSValue needle, JSValue from, bool i
     std::int64_t at = given < 0 ? std::max<std::int64_t>(n + given, 0) : given;
     if (at < n && needle.isCell() && !isObject(needle)) {
         // A string, a BigInt or a symbol: compared by what it holds.
-        const bool text = isString(needle), atom = text && asString(needle)->interned;
+        const StringCell* const s = isString(needle) ? asString(needle) : nullptr;
+        const StringView text = s ? s->text() : StringView();
         for (; at < n; ++at) {
             const JSValue v = a->get(std::uint32_t(at));
             if (v.isHole())
                 return false;
             if (v == needle)
                 break;
-            if (!v.isCell() || (text && (!isString(v) || asString(v)->length != asString(needle)->length || (atom && asString(v)->interned))))
-                continue;
-            if (strictEquals(v, needle))
+            if (!s ? strictEquals(v, needle)
+                   : isString(v) && asString(v)->length == s->length && !(s->interned && asString(v)->interned) &&
+                         sameChars(asString(v)->text().data(), text.data(), text.size()))
                 break;
         }
     } else if (at < n) {

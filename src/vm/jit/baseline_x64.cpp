@@ -6933,6 +6933,7 @@ void Baseline::emit(std::uint32_t i)
     case Op::RestSlice: helperOp(i, &helperThunk<jitRestSlice>); return;
     case Op::SpreadObj: helperOp(i, &helperThunk<jitSpreadObj>); return;
     case Op::SpreadArr: helperOp(i, &helperThunk<jitSpreadArr>); return;
+    case Op::IterRest: helperOrStep(i, &helperThunk<jitIterRest>); return;
     case Op::InitElem: helperOp(i, &helperThunk<jitInitElem>); return;
     case Op::ToKey: helperOp(i, &helperThunk<jitToKey>); return;
     case Op::SetFnName: helperOp(i, &helperThunk<jitSetFnName>); return;

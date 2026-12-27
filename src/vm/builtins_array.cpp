@@ -2024,10 +2024,11 @@ const struct
     }
     return write(this, a);
 })JS"},
-    // (`mergeSort` with `mergeRuns`, comparison for comparison as well, over an array nobody else has: `mergeInScript`.)
+    // (`mergeSort` with `mergeRuns`, comparison for comparison as well, over an array nobody else has: `mergeInScript`. What the
+    // functions share they are given: optimized code knows the arguments of a call, but not what a captured variable holds.)
     {"sort", 0, R"JS(function (a, compare) {
     const n = a.length, starts = [], sizes = [], powers = [], scratch = [];
-    function front(t, lo, hi, v, below) {
+    function front(compare, t, lo, hi, v, below) {
         for (let step = 1; lo < hi; step *= 2) {
             const at = lo + (step < hi - lo ? step : hi - lo) - 1;
             if (below ? !(+compare(t[at], v) < 0) : +compare(v, t[at]) < 0) {
@@ -2045,7 +2046,7 @@ const struct
         }
         return lo;
     }
-    function back(t, lo, hi, v, above) {
+    function back(compare, t, lo, hi, v, above) {
         for (let step = 1; lo < hi; step *= 2) {
             const at = hi - (step < hi - lo ? step : hi - lo);
             if (above ? !(+compare(v, t[at]) < 0) : +compare(t[at], v) < 0) {
@@ -2063,11 +2064,11 @@ const struct
         }
         return lo;
     }
-    function merge(first, mid, last) {
-        first = front(a, first, mid, a[mid], false);
+    function merge(compare, a, scratch, first, mid, last) {
+        first = front(compare, a, first, mid, a[mid], false);
         if (first === mid)
             return;
-        last = back(a, mid, last, a[mid - 1], false);
+        last = back(compare, a, mid, last, a[mid - 1], false);
         const left = mid - first, right = last - mid;
         let many = 0, was = false;
         if (left <= right) {
@@ -2083,11 +2084,11 @@ const struct
                     continue;
                 many = 0;
                 if (second && k < last) {
-                    const end = front(a, k, last, scratch[i], true);
+                    const end = front(compare, a, k, last, scratch[i], true);
                     while (k < end)
                         a[to++] = a[k++];
                 } else if (!second && i < left) {
-                    const end = front(scratch, i, left, a[k], false);
+                    const end = front(compare, scratch, i, left, a[k], false);
                     while (i < end)
                         a[to++] = scratch[i++];
                 }
@@ -2107,11 +2108,11 @@ const struct
                     continue;
                 many = 0;
                 if (before && i > first) {
-                    const from = back(a, first, i, scratch[k - 1], true);
+                    const from = back(compare, a, first, i, scratch[k - 1], true);
                     while (i > from)
                         a[--to] = a[--i];
                 } else if (!before && k > 0) {
-                    const from = back(scratch, 0, k, a[i - 1], false);
+                    const from = back(compare, scratch, 0, k, a[i - 1], false);
                     while (k > from)
                         a[--to] = scratch[--k];
                 }
@@ -2120,10 +2121,10 @@ const struct
                 a[--to] = scratch[--k];
         }
     }
-    function mergeLast() {
+    function mergeLast(compare, a, scratch, starts, sizes, powers) {
         const start = starts.pop(), size = sizes.pop(), under = starts.length - 1;
         powers.pop();
-        merge(starts[under], start, start + size);
+        merge(compare, a, scratch, starts[under], start, start + size);
         sizes[under] += size;
     }
     for (let at = 0; at < n;) {
@@ -2170,7 +2171,7 @@ const struct
                 y *= 2;
             }
             while (last > 0 && powers[last - 1] > power) {
-                mergeLast();
+                mergeLast(compare, a, scratch, starts, sizes, powers);
                 last--;
             }
             powers[last] = power;
@@ -2181,7 +2182,7 @@ const struct
         at = end;
     }
     while (starts.length > 1)
-        mergeLast();
+        mergeLast(compare, a, scratch, starts, sizes, powers);
 })JS"},
 };
 static_assert(std::size(kArrayCallbacks) == std::extent_v<decltype(VM::scriptCallbacks)>);

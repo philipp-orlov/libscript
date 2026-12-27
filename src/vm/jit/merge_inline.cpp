@@ -1212,8 +1212,10 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
     if (!n || c->callProf.size() != n || c->prof.empty() || c->lines.size() != n || !c->evalScopes.empty() ||
         c->inlinedFrom || (!hot && !more && (c->mergedFrom || c->inlineSites.empty() == deeper)))
         return nullptr;
-    // (A method of the engine written in JavaScript calls what every program gives it: no one callee to take in.)
-    if (c->flags & CodeBlock::kBuiltin)
+    // (A method of the engine written in JavaScript calls what every program gives it: no one callee to take in, unless each
+    // call has met one only.)
+    if ((c->flags & CodeBlock::kBuiltin) &&
+        (c->callTargets.empty() || std::any_of(c->callTargets.begin(), c->callTargets.end(), [](const CodeBlock::CallTargets& t) { return t.uid[1] || t.more; })))
         return nullptr;
     // (A program is merged as a function is: it runs as the function `runProgram` makes for it, which takes the copy, and
     // its loop moves there as it runs, `enterCopiedLoop`. Its global declarations are kept as they are.)

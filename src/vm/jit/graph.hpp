@@ -673,6 +673,7 @@ struct GBlock
     List<Id> code;                     ///< phis first, the terminator last
     List<std::uint32_t> preds, succs;  ///< succs[0]: taken when the condition holds
     std::uint32_t idom = kNo, loop = kNo, depth = 0;
+    std::uint32_t domAt = 0, domSize = 0;  ///< its number in a walk of the tree of `idom`s, and the blocks from it down
     std::uint32_t bc = 0;
     bool header = false;
     bool gone = false;

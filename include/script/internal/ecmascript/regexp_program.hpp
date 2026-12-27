@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cstdint>
 #include <iterator>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -133,7 +134,7 @@ struct SetScan
     const CodeSet* set = nullptr;
 };
 
-struct Program
+struct Program : std::enable_shared_from_this<Program>
 {
     std::vector<std::uint32_t> code;
     std::vector<CodeSet> sets;
@@ -158,6 +159,7 @@ struct Program
 
     /// The native matcher, once the program has run hot (vm/jit/regexp_jit.cpp): made once, by whichever thread gets there.
     mutable std::atomic<NativeMatcher*> native{nullptr};
+    mutable std::atomic<NativeMatcher*> made{nullptr};  ///< the same from a helper thread, for `native` to take over
     mutable std::atomic<std::uint32_t> heat{0};  ///< matches tried; past `kNoNative` there is none to be had
 
     /// Whether a look at the first unit says there is no match at `at`, no more than the length, or after it.

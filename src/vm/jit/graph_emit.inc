@@ -198,7 +198,7 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     static const bool trace = std::getenv("GRAPH_EXITS") != nullptr;
     if (trace)
-        std::fprintf(stderr, "graph exit %s:%u #%u @%u %s kind %d note %d teach @%u %s\n",
+        std::fprintf(stderr, "%.2f graph exit %s:%u #%u @%u %s kind %d note %d teach @%u %s\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(),
                      code->name ? toUtf8(static_cast<StringCell*>(code->name)->text()).c_str() : "anon",
                      code->lines.empty() ? 0u : unsigned(positionLine(code->lines[0])), at, x.bc, opName(code->code[x.bc].opcode()), int(x.kind),
                      int(note), x.teach, x.teach < code->code.size() ? opName(code->code[x.teach].opcode()) : "entry");

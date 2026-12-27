@@ -500,6 +500,10 @@ bool onlyFrameOnTop(const VM& vm, const CodeBlock* code) noexcept
 void retireTier2(VM& vm, CodeBlock* code) noexcept
 {
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
+    if (std::getenv("GRAPH_EXITS"))
+        std::fprintf(stderr, "%.2f retired line %u\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(), code->lines.empty() ? 0u : unsigned(positionLine(code->lines[0])));
+#endif
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
     if (std::getenv("SCRIPT_VM_COMPILETIME"))
         std::fprintf(stderr, "retire block %llu, budget %d exits %u\n", static_cast<unsigned long long>(code->uid), code->tier2Budget, code->optExits);
 #endif
@@ -1557,7 +1561,7 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
 #endif
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
         if (std::getenv("T2TRIG"))
-            std::fprintf(stderr, "tier2 trigger %s line %u n=%zu tries %d header %d\n",
+            std::fprintf(stderr, "%.2f tier2 trigger %s line %u n=%zu tries %d header %d\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(),
                          code->name ? toUtf8(static_cast<StringCell*>(code->name)->text()).c_str() : "anon",
                          code->lines.empty() ? 0u : unsigned(positionLine(code->lines[0])), code->code.size(), int(code->tier2Tries), int(header));
 #endif

@@ -8,7 +8,8 @@ The execution core for JavaScript, TypeScript, Python and Lua (`src/vm`). This p
 |---|---|---|---|
 | Interpreter | `interp.cpp` | always | computed-goto dispatch over register bytecode; writes the profiles (inline caches, `elemProf`, `callProf`, arithmetic) |
 | Baseline (tier 1) | `baseline_x64.cpp` | after 200 calls, or about 1,000 loop rounds | one template per instruction, on the interpreter's frame; generators and async functions too |
-| SSA tier | `ssa_build.cpp`, `ssa_emit.inc` | after 2,000 more calls or loop rounds | the default optimizing tier; a value graph with representations and a linear-scan allocator |
+| Graph tier | `graph_*.cpp`, `graph_*.inc` | arm64, after 2,000 more calls or loop rounds | the top tier: typed nodes, guards with ways out, compiled on helper threads |
+| SSA tier | `ssa_build.cpp`, `ssa_emit.inc` | what the graph tier refuses | a value graph with representations and a linear-scan allocator |
 | Tier 2 | `opt_analysis.cpp`, `opt_emit.inc` | what the SSA tier refuses or leaves (`ssa::preferTier2`) | templates over int32 and double "webs" in registers |
 | Regexp compiler | `regexp_jit.cpp` | arm64 and x86-64 | native matchers for regular expressions |
 
@@ -47,7 +48,7 @@ and Lua its own prelude (`src/vm/lua.cpp`).
 | `operators.hpp`, `convert.hpp`, `host.hpp` | the language's operators; `Value` conversion; what the public `Value` API does with a new-core object |
 | `src/vm/compiler.cpp` | AST to bytecode |
 | `src/vm/interp.cpp` | the interpreter: computed-goto dispatch, calls without C++ recursion, inline caches |
-| `src/vm/jit/`, `include/script/internal/vm/jit.hpp` | the compilers (x86-64 and arm64, Linux): `asm_x64.hpp` and `asm_a64.hpp` (two macro assemblers with one interface), `code_region.cpp` (dual-mapped code memory), `baseline_x64.cpp` (templates, calls, entry stubs, written once for both), `ssa.hpp`, `ssa_build.cpp`, `ssa_emit.inc` (the SSA tier), `opt_*` (tier 2), `merge_inline.cpp`, `self_inline.cpp` (the inliners), `regexp_jit.cpp` (regular expressions) |
+| `src/vm/jit/`, `include/script/internal/vm/jit.hpp` | the compilers (x86-64 and arm64, Linux): `asm_x64.hpp` and `asm_a64.hpp` (two macro assemblers with one interface), `code_region.cpp` (dual-mapped code memory), `baseline_x64.cpp` (templates, calls, entry stubs, written once for both), `graph.hpp`, `graph_front.cpp`, `graph_lower.inc`, `graph_opt.cpp`, `graph_alloc.cpp`, `graph_emit.inc` (the graph tier), `ssa.hpp`, `ssa_build.cpp`, `ssa_emit.inc` (the SSA tier), `opt_*` (tier 2), `merge_inline.cpp`, `self_inline.cpp` (the inliners), `regexp_jit.cpp` (regular expressions) |
 | `src/vm/builtins.cpp`, `builtins_*.cpp` | the built-in objects: Object/Function/Array/String/Number/Math/Error/JSON (`builtins.cpp`), Symbol, iterator families and generator prototypes (`_symbol`), the rest of Object, Reflect, Array/String/Number/Math and BigInt (`_more`), the Array methods that call back (`_array`), Map/Set/Weak\*/WeakRef/FinalizationRegistry (`_collections`), RegExp (`_regexp`: the spec's `exec`/species paths, a fast path for an untouched RegExp, the legacy `RegExp.$1` statics, `RegExp.escape`), Promise with capabilities and the combinators, async functions and generators (`_promise`), Date (`_date`), ArrayBuffer (resizable, shared), typed arrays and DataView (`_typed`, `_typedarray`), Atomics, iterator helpers, Proxy (`_proxy`: callable proxies) |
 | `src/vm/bigint_fast.cpp`, `limbs.hpp` | what compiled code calls for the operators on BigInts, and the arithmetic on runs of 64-bit limbs |
 | `src/vm/json_fast.inc` | the short way of `JSON.parse` and `JSON.stringify` |
@@ -361,10 +362,116 @@ library when they are of usual size (`decimal.hpp`); a cycle collection that fin
 waits until the cells have grown fourfold; `String.fromCharCode`, `Array.prototype.map`/`filter`/`forEach` and short
 decimals in `Number.prototype.toString` have fast paths; `MulI` wraps when its result only reaches `ToInt32`.
 
+## The graph tier
+
+On arm64 the graph tier compiles a hot function first. The SSA tier compiles what it refuses. x86-64 does not have it.
+Set `SCRIPT_VM_GRAPH=0` to turn it off in a build with `SCRIPT_JIT_ENV_OVERRIDE`.
+
+| Step | Where | What it does | Thread |
+|---|---|---|---|
+| Merge | `merge_inline.cpp` | makes a copy of the bytecode with calls in place | main |
+| Front | `graph_front.cpp` | SSA names over the bytecode, from one root: the entry, or the head of one loop | main |
+| Lowering | `graph_lower.inc` | typed nodes, with what the profile says as guards | main |
+| Passes | `graph_opt.cpp` | see below | helper |
+| Registers | `graph_alloc.cpp` | a linear scan that splits intervals | helper |
+| Code | `graph_emit.inc`, `GraphEmit::write` | machine code | helper |
+| End | `GraphEmit::finish` | the pieces that look at the VM, and the installation | main |
+
+**Nodes.** `Node` has an operation (`NOp`), a form (`Rep`), and a set of types (`ty`). The forms are a boxed value, an int32, a
+double, an address, a whole number in a double, and `Rep::Raw`. `Raw` is a value less the offset of doubles, in a register of
+doubles. A load of a number goes to the double registers directly in this form.
+
+**Ways out.** A guard has a `State`: the instruction at which the baseline code continues, and the value of each live register.
+Nothing is in the frame unless a node puts it there. An object that no code reads is not made (`Pass::objects`): the way out
+makes it. When a loop leaves the code, the baseline code comes back to it after 60 rounds (`kBackAfter`).
+
+**What a way out teaches.** `scriptVmGraphExit` writes a note for the instruction (`Tier1Code::graphNotes`): not an int32, not a
+number, another shape, never ran, overflow, or miss. The next compile does not make that guess again. A note at one read of a
+variable counts for its other reads. A copy of the bytecode takes the notes with it. A new compile starts after `n / 8` ways out
+with news, for a function of `n` instructions, or after `n / 16` where a path had never run.
+Less made the first iteration 4% to 5% slower, because each compile then learned too little.
+
+### Passes
+
+They run in this order. A letter in `GRAPH_OFF` turns a pass off in a build with `SCRIPT_JIT_ENV_OVERRIDE`.
+
+| Letter | Pass | What it does |
+|---|---|---|
+| | `builders` | `s += c` on a variable in a box adds to the string in place |
+| v | `values` | value numbering, constant folding, and types from the checks and branches passed |
+| k | `kinds` | shapes known by the way taken; one test in place of many |
+| m | `memory` | loads and checks that are known already; a store takes away only the places it can change |
+| w | `wholeSums` | sums of doubles of which only 32 bits are wanted become sums of int32s |
+| r | `narrow` | ranges of int32s: no overflow checks and no bound checks where the range proves them |
+| h | `hoist` | guards and loads before the loop |
+| u | `unswitch` | one loop for each answer to a question that does not change in the loop |
+| n | `unroll` | two or more rounds for each way back, in small loops without calls |
+| f | `frame` | stores to the frame only where a call or a scan reads them |
+| o | `objects`, `closures` | objects and closures that only a way out wants are made there |
+| d | `doublesAround` | whole numbers that a loop only uses as doubles stay doubles |
+| i | `combine` | two operations that are one instruction |
+| c | `recurrences` | a double that a loop makes from the last one stays in its register |
+| s | `switches` | many tests of one value become one table |
+| l | `floats` | doubles go between memory and the double registers without the others |
+
+- `Pass::dominates` compares two numbers of each block (`GBlock::domAt`, `domSize`). `shape()` sets them.
+- `Pass::settle` finds the node that stands for each replaced node through a table. The states name thousands of nodes.
+- `Pass::compact` numbers the nodes again after the first round. No pass may keep a node number over it.
+
+### Calls
+
+- **In place.** `mergeInline` puts callees of up to 80 instructions in place, in three levels. Later rounds (`mergeAgain`) take
+  calls that turned hot after the first compile. A generator's step may have 200 instructions.
+- **Callees of 81 to 130 instructions stay calls.** In place, they made the worst four iterations of
+  stanford-crypto-pbkdf2 18% slower, and those of UniPoker and Box2D 11%. The mean did not change.
+- **Direct.** A call of a known function goes to its code. The stack pointer, `x25`, `x26` and `x29` keep their values over it.
+- **One call in 4,096 goes the long way** (`VM::ticks`), so that `noteHotCallee` can find a callee that turned hot. A new way to
+  call must keep this.
+- **The code of a function is known by `CodeBlock::rootUid`**, which a merged copy keeps. `JSFunction::root` holds it too, so a test
+  of the callee reads one field.
+- **`Math.pow`, `Math.atan2` and `Math.hypot`** of two numbers are C functions of two doubles. They run no script.
+
+### Registers
+
+- The scan evicts the value whose next use is furthest. A use in a loop counts as near for all of the loop.
+- A value that a loop makes for its next round counts as wanted at the end of the round. Thus a value that the loop only reads
+  loses its register first. This made mandreel 2.5% faster.
+- A phi and its inputs ask for the same register, so that the way back needs no move.
+
+### Compiles on helper threads
+
+1. The main thread runs the front and the lowering. It puts what the code needs of the VM into `GraphSeen` (`GraphEmit::look`).
+2. A helper runs `GraphJob::run`. It reads no cell, no cache, and no field of the VM.
+3. The helper sets the counter of the block to 1 (`GraphJob::callFor`). The next entry or loop round of the baseline code then
+   comes for the code.
+4. The main thread runs `GraphEmit::finish`.
+
+- If no helper begins within 500 microseconds and 1 microsecond for each instruction, the main thread takes the job back
+  (`graphJobHere`). If a helper is at other given work, it waits 12 times as long.
+- The code that a compile rests on names what it assumed (`VM::restOn`). `VM::epochMoved` stops only that code.
+- A context that ends waits for its jobs.
+- All memory of a compile is in an `Arena` of large pages. Nothing in it is destroyed. `graph::List` and `graph::Map` use it.
+
+### Debugging
+
+These variables work in a build with `SCRIPT_JIT_ENV_OVERRIDE`:
+
+| Variable | Effect |
+|---|---|
+| `GRAPH_SYNC=1` | compiles on the main thread, at once |
+| `GRAPH_DUMP=1` | prints each graph before the passes, and again when it is ready |
+| `GRAPH_CHECK=1` | checks each graph after each pass, and stops at a fault |
+| `GRAPH_ONLY=f` | compiles only the function `f` |
+| `GRAPH_EXITS=1` | prints each way out and each end of optimized code, with the time |
+| `GRAPH_TIMES=1` | prints the times of each job |
+| `GRAPH_COUNT=1` | counts the nodes that call the general templates |
+| `GRAPH_REFUSED=1` | prints what the tier refuses, and why |
+| `T2INL=1` | prints what merges put in place |
+
 ## The SSA tier
 
-On arm64 the SSA tier (`ssa.hpp`, `ssa_build.cpp`, `ssa_emit.inc`) compiles a hot function first. Tier 2 compiles the functions
-it refuses (`with` scopes).
+On arm64 the SSA tier (`ssa.hpp`, `ssa_build.cpp`, `ssa_emit.inc`) compiles the hot functions that the graph tier refuses. Tier 2
+compiles the functions that the SSA tier refuses (`with` scopes).
 
 **Generators and async functions.** A `yield` or an `await` writes the frame and goes on in the baseline code at that
 instruction (exit kind 3), which makes the stop. The instruction after a stop starts a block of its own (`Block::resume`)
@@ -806,6 +913,9 @@ reads the frame. The rules:
   `vm::Vec`: its allocator (`LocalAlloc`) puts the storage on a list for the collector. Code that cannot do so takes a
   `VM::NoCollect` scope.
 - A heap cell that a cell of C++ (a native state) holds is found through `NativeState::values`.
+- The part of the machine stack below the frames in use is not looked at, but C++ code leaves old addresses there, and a later
+  frame can cover them without a write. When a call of the API that allocated more than 1 MB ends, `ContextImpl::clearDeadStack`
+  writes zeros over the part that it used. One old word had kept a list of 180 MB.
 - Code keeps the cells it names as constants through `CodeBlock` and its tiers. Compiled code that embeds the address of a
   cell must have the cell in one of these lists, or in a cache that a collection clears.
 
@@ -1312,8 +1422,8 @@ What this means for the design:
 
 ## Known limits
 
-- Tier 1 (the baseline compiler) compiles a function after 200 calls; the optimizing tier (the SSA tier on arm64, tier 2 for what
-  it refuses and on x86-64) takes over after 2,000 more calls or loop iterations (`SCRIPT_VM_TIER1`, `SCRIPT_VM_TIER2` override in
+- Tier 1 (the baseline compiler) compiles a function after 200 calls; the optimizing tier (the graph tier on arm64, the SSA tier
+  and tier 2 for what it refuses, and on x86-64) takes over after 2,000 more calls or loop iterations (`SCRIPT_VM_TIER1`, `SCRIPT_VM_TIER2` override in
   builds with `SCRIPT_JIT_ENV_OVERRIDE`; 0 turns a tier off). Tier 1 and tier 2 run on x86-64 and on arm64 (Linux).
 - Speed: see "Speed against JavaScriptCore" above.
 - x86-64 runs every tier arm64 does. Its code is not patched: the SSA tier checks the epoch where

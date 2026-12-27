@@ -455,6 +455,8 @@ constexpr std::uint64_t kCollectShare = 32;
 constexpr std::uint64_t kManualShare = 4;
 /// Collections that take more than one part in this of the time are dear: the heap may grow further between them (`paceBudget`).
 constexpr std::uint64_t kDearShare = 20;
+/// Collections before a larger budget that brought nothing is tried again.
+constexpr unsigned kPaceRest = 256;
 /// At most this far, or by twice `Options::gcThreshold`.
 constexpr std::uint64_t kMostBudget = 32u << 20;
 /// With this budget and more the heap may double, whatever is in it (`armBudgets`).
@@ -711,12 +713,26 @@ void ContextImpl::collectIfDue()
 }
 
 /// A program that makes a lot and keeps little spends its time collecting a small heap again and again: twice the budget
-/// halves that. It goes back once collections are rare or cheap.
+/// halves that. It goes back once collections are rare or cheap, and when the program made less in the same time with it:
+/// what it makes then no longer fits in the caches, which can cost more than the collections (a loop that makes promises and
+/// keeps none: 6.6 ns each with 8 MiB, 12 with 32).
 void ContextImpl::paceBudget(std::uint64_t took, std::uint64_t ran) noexcept
 {
-    if (took * kDearShare > ran && !mostBudget())
+    const std::uint64_t made = totalAllocated - std::exchange(madeAtCollect_, totalAllocated);
+    const std::uint64_t rate = made * 1024 / std::max<std::uint64_t>(took + ran, 1);
+    if (paceRest_)
+        --paceRest_;
+    // (The first time with the new budget takes new memory from the system: the second one counts.)
+    if (paceTrial_ && --paceTrial_ == 0 && rate < rateBefore_ - rateBefore_ / 8 && budgetShare_ > 1) {
+        budgetShare_ /= 2;
+        paceRest_ = kPaceRest;
+        return;
+    }
+    if (took * kDearShare > ran && !mostBudget() && !paceTrial_ && !paceRest_) {
         budgetShare_ *= 2;
-    else if (took * kDearShare * 4 < ran && budgetShare_ > 1)
+        paceTrial_ = 2;
+        rateBefore_ = rate;
+    } else if (took * kDearShare * 4 < ran && budgetShare_ > 1)
         budgetShare_ /= 2;
 }
 

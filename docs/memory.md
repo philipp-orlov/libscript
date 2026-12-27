@@ -73,7 +73,10 @@ A collection runs in an allocation, when one of these is true:
   collection, and it doubled if it was larger than that. If collections take more
   than a twentieth of the time, the first is twice as much: 32 MiB at most, or
   twice the option if that is more. At that limit the heap grows to three times
-  its size. Both go back when collections take less than an eightieth. A large
+  its size. Both go back when collections take less than an eightieth. The first
+  also goes back when the program made an eighth less in the same time with it:
+  what it makes no longer fits in the caches. It is tried again after 256
+  collections. A large
   buffer that crosses the limit makes the next cell ask for the collection
   (`TraceHeap::cutRuns`).
 - A smaller `gcThreshold` (pechka: 4 MiB) keeps a small program small: its budget

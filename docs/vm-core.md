@@ -180,6 +180,13 @@ Two ways to compile on more threads were simulated:
   5% less, later ones 1.6% less and the whole run 4% less. The compilers read caches, shapes, prototypes and profiles
   as they emit, and take counts that are not atomic, so this needs a copy of all they read. The graph tier works this way.
 
+One more was written and taken out (2026-12-27):
+
+- **Copies of small loops (`unroll`) in a second compile, after many rounds.** Without the copies a helper compiles a quarter
+  less, and the first iteration of navier-stokes took 16% less time. But the worst four took up to 7% more, because the copies
+  came late, and gaussian-blur lost 6% of its first iteration to the second compile. The score of the eight programs with the
+  most such loops rose by less than 1%.
+
 **A helper thread writes the baseline code before it is due** (`BaseJob`, `base_job.inc`):
 
 1. At an eighth of the calls or loop rounds after which a block is due (`CodeBlock::callsNear`), the main thread reads what the
@@ -273,9 +280,17 @@ that instruction (an "exit"), and the next compile does not guess there. What it
   and `this[k]` in the order of the language, so that `trapStub` calls the traps.
 - The natives these loops call (is it an array, an array for the results, cut to length) run no script (`arrayHelperOf`).
   Optimized code tests the class in place and calls the others as C functions. `Array.isArray` is a test in place too (`IsArray`).
+  The rounds of such a loop count for its caller too (`countRounds`): the caller's optimized code runs the loop in place.
+  The test `v !== undefined || k in this` after a read of `this[k]` looks at the element again (`GraphLower::inObject`), so it
+  adds nothing. The array that `filled` makes is a new one (`CCallee::made`): a store into it leaves what is known of the source.
 - A method of strings or numbers that runs no script for values that are no objects (`JSFunction::kTame`: `toLowerCase`, `slice`,
   `trim`, `toFixed`) reads nothing a program can change. Optimized code calls it from a node with no effect (`Op::PureC`): two
   calls with the same values are one, and a call whose values a loop does not change goes before the loop.
+- `slice`, `substring` and `substr` with whole numbers go to one C function (`bi::sliceOf`). `s.slice(i, j) === "text"` compares
+  the units where they are (`GraphLower::partIs`) and makes no string.
+- `Object.keys(o).length` of a plain object, where nothing else reads the array, is a call that gives the number (`graphKeyCount`).
+- `x ** k` for a constant whole `k` from 3 to 16 is products in line (`smallPower`). They are what `power` answers while the
+  result is below 2^53: exact for a whole `x`, and products there too for others. Else the code calls `power`.
 - A function run in place keeps its own mode, strict or not: `CodeBlock::strictAt` asks the innermost `InlineSite`.
 - Code of the host and code of the program do not run in one copy when the callee reads a global: the two may mean
   different things by one name (`CodeBlock::kHostScope`, `sameGlobals`).

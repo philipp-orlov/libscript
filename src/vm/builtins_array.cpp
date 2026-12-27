@@ -2075,6 +2075,16 @@ bool takesProxy(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc)
     return argc && isObject(self) && asObject(self)->cls() == ObjClass::Proxy && isFunction(args[0]) && worthScript(vm, 8);
 }
 
+/// The rounds of a loop that stands for a method count for its caller too, whose optimized code runs the loop in place.
+void countRounds(VM& vm, JSValue self) noexcept
+{
+    if (vm.frameTop == vm.frameBase)
+        return;
+    CodeBlock* const caller = vm.frameTop[-1].code;
+    if (caller->tier1 && !caller->tier2)
+        caller->tier2Counter -= std::min<std::int32_t>(std::max(caller->tier2Counter - 1, 0), std::int32_t(static_cast<JSArray*>(asObject(self))->length));
+}
+
 /// forEach, map, filter, some, every, find, findIndex, findLast, findLastIndex: the kind is in `data`.
 NATIVE(arrayIterate)
 {
@@ -2087,8 +2097,10 @@ NATIVE(arrayIterate)
                                  JSValue::undefined(), JSValue::int32(-1),   JSValue::undefined(), JSValue::int32(-1)};
         return kind == 1 || kind == 2 ? zeros(vm, 0) : none[kind];
     }
-    if ((argc < 2 || args[1].isUndefined()) && takesScript(vm, self, args, argc, kind == 1 || kind == 2))
+    if ((argc < 2 || args[1].isUndefined()) && takesScript(vm, self, args, argc, kind == 1 || kind == 2)) {
+        countRounds(vm, self);
         return vm.call(scriptCallback(vm, std::size_t(kind)), self, args, 1);
+    }
     return arrayIterateLoop(vm, self, args, argc, data);
 }
 
@@ -2097,8 +2109,10 @@ NATIVE(arrayReduce)
 {
     if (!data && argc >= 2 && takesProxy(vm, self, args, argc))
         return vm.call(scriptCallback(vm, kOfProxy + 7), self, args, 2);
-    if (!data && takesScript(vm, self, args, argc, false))
+    if (!data && takesScript(vm, self, args, argc, false)) {
+        countRounds(vm, self);
         return argc >= 2 ? vm.call(scriptCallback(vm, 9), self, args, 2) : vm.call(scriptCallback(vm, 10), self, args, 1);
+    }
     return arrayReduceLoop(vm, self, args, argc, data);
 }
 
@@ -2143,6 +2157,11 @@ void installArrayCallbacks(VM& vm)
 }
 
 }  // namespace bi
+
+FastNative arrayFilledNative() noexcept
+{
+    return bi::scriptFilledLike;
+}
 
 FastNative arrayIndexOfNative() noexcept { return bi::arrayIndexOfGeneric; }
 

@@ -7095,7 +7095,7 @@ void Baseline::emit(std::uint32_t i)
     case Op::ToNumber: helperOp(i, &helperThunk<jitToNumber>); return;
     case Op::Exp: {
         Label& bad = slow(i, &helperThunk<jitArith>);
-        Label general, done;
+        Label general, power, done;
         if (bigCall(i, in, bad, done))
             return;
         a_.mov(RAX, R(in.b));
@@ -7107,15 +7107,16 @@ void Baseline::emit(std::uint32_t i)
         a_.cmp(RCX, RDX);
         a_.jcc(CNE, general);
         a_.mulsd(0, 0);
-        a_.jmp(done);
+        a_.jmp(power);
         a_.bind(general);
         loadNumber(1, RCX, RDX);
         savePool(i);
         a_.callAbs(reinterpret_cast<const void*>(&scriptVmJitPower));
         restorePool(i);
-        a_.bind(done);
+        a_.bind(power);
         boxNumber0();
         write(in.a, RAX, in.a == in.b || in.a == in.c);
+        a_.bind(done);
         return;
     }
     case Op::CopyBox: {

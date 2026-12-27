@@ -180,11 +180,26 @@ Two ways to compile on more threads were simulated:
   5% less, later ones 1.6% less and the whole run 4% less. The compilers read caches, shapes, prototypes and profiles
   as they emit, and take counts that are not atomic, so this needs a copy of all they read. The graph tier works this way.
 
-**Baseline compiles on a helper were built, measured and left out** (2026-12-26). The main thread copied what the templates
-read, gave the job, and installed the code at a later call. For functions of 100 instructions or more, first iterations
-took up to 5% longer. For those of 600 or more, the mean over 9 programs did not change: delta-blue took 5% less time,
-pdfjs up to 6% more. The helper starts 10 to 120 microseconds after it is woken, or later when a graph job has the core. The
-compile takes 20 to 100. All that time the function stays in the interpreter.
+**A helper thread writes the baseline code before it is due** (`BaseJob`, `base_job.inc`):
+
+1. At an eighth of the calls or loop rounds after which a block is due (`CodeBlock::callsNear`), the main thread reads what the
+   templates take of the running program: profiles, the shapes and places of property sites, shapes of new objects
+   (`Baseline::lookAt`, `CodeLook`). It gives the job to a helper.
+2. The helper writes the code (`Baseline::write`). It reads the bytecode, `CodeLook`, and addresses that do not change. It reads
+   no cell and no cache.
+3. Each later call of the block looks for the code, and takes it as soon as it is there (`BaseJob::settles`).
+4. If no helper has begun when the block is due, the main thread takes the job back and compiles the block itself.
+
+A template that reads the program must ask `propAt` or `wordsAt`, which have the answers on both threads. An instruction that
+is not in the list of `lookAt` keeps its block on the main thread. So do blocks of less than 24 instructions, generators, and
+blocks with private names, with a rest parameter in registers or with BigInts. `dropBaseJobs` ends the jobs of a block that goes,
+of a VM that goes, and all of them before shape ids are given again.
+
+The early start is what makes this pay (2026-12-27). A helper wakes in 10 to 120 microseconds and compiles for 20 to 100. When it was
+given the block at the due call, the function stayed in the interpreter for all that time: first iterations took up to 7% longer.
+Now the baseline compiler takes 1.7% of the main thread's time where it took 4.5%. Over 48 programs, first iterations take 1.4% less
+time: crypto 17%, Box2D 8%, mandreel 6%. Slower: cdjs 7%, because calls in one more function are then run in place, and
+stanford-crypto-pbkdf2 5%.
 
 ## arm64
 

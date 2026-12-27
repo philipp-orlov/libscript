@@ -85,7 +85,7 @@ bool mergeOp(Op op)
     case Op::GetProp: case Op::PutProp: case Op::GetElem: case Op::PutElem: case Op::NewObject: case Op::NewArray:
     case Op::ArrayPush: case Op::InitProp: case Op::InitElem: case Op::Call: case Op::New: case Op::Ret: case Op::Throw:
     case Op::NewBox: case Op::GetBox: case Op::PutBox: case Op::Closure: case Op::FnBox:
-    case Op::ProxyPart: case Op::TrapResult: case Op::ReflectRead: case Op::JHole:
+    case Op::ProxyPart: case Op::TrapResult: case Op::ReflectRead: case Op::JHole: case Op::ArgCount:
     // (What a derived class's constructor leaves in a copy that runs it in place.)
     case Op::GetSuperCtorOf: case Op::SetNewTarget: case Op::SuperCall: case Op::FreshThisIfBound: case Op::CheckBound:
     case Op::CheckUnbound: case Op::CheckDerivedRet:
@@ -461,7 +461,7 @@ bool mergeable(VM& vm, const CodeBlock* C, unsigned argc, bool extraArgs = false
         C->inlinedFrom || JSFunction::outOfLine(C->upvals.size()))
         return false;
     if (C->flags & (CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | (rest ? 0u : std::uint32_t(CodeBlock::kNeedsArgs)) |
-                    CodeBlock::kArgCount | (forNew ? 0u : std::uint32_t(CodeBlock::kClassConstructor)) | CodeBlock::kProgram |
+                    (forNew ? 0u : std::uint32_t(CodeBlock::kClassConstructor)) | CodeBlock::kProgram |
                     (forNew ? 0u : std::uint32_t(CodeBlock::kDerived)) | CodeBlock::kLazy))
         return false;
     if (restRegs(C)) {
@@ -1143,7 +1143,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
     // its loop moves there as it runs, `enterCopiedLoop`. Its global declarations are kept as they are.)
     // A generator (an async function too) goes on after a stop in the block it stopped in (`GenState::resumeCode`): one that
     // has started keeps the block it has.
-    if (c->flags & (CodeBlock::kNeedsArgs | CodeBlock::kArgCount | CodeBlock::kClassConstructor | CodeBlock::kDerived |
+    if (c->flags & (CodeBlock::kNeedsArgs | CodeBlock::kClassConstructor | CodeBlock::kDerived |
                     CodeBlock::kLazy))
         return nullptr;
 
@@ -2132,6 +2132,10 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                     }
                     if (regs && op == Op::JNotRest)
                         continue;
+                    if (op == Op::ArgCount) {
+                        put(Ins::make(Op::LoadInt, std::uint16_t(ci.a + inner), std::uint16_t(argc)), C->lines[m], *C, m);
+                        continue;
+                    }
                     if (regs && op == Op::Mov && ci.b > params && ci.b < restReg) {
                         // (Not needed where the call itself takes the arguments from where they are.)
                         const unsigned q = ci.b - params - 1u;
@@ -2173,7 +2177,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                                 tooFar = true;
                         }
                         jumpTo(made, std::uint32_t(d->code.size()));
-                        if (args) {
+                        if (args || ci.c == CodeBlock::kRestItself) {
                             put(Ins::make(Op::Mov, to, own), C->lines[m], *C, ~0u);
                             continue;
                         }

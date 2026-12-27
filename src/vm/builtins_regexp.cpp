@@ -146,11 +146,12 @@ struct Recent
     std::shared_ptr<const regex::Program> program;
     bool is(StringView s, unsigned f) const noexcept { return program && flags == f && StringView(source) == s; }
 };
+constexpr std::size_t kRecent = 64;
+std::size_t recentAt(StringView source, unsigned flags) { return (std::hash<StringView>()(source) ^ flags * 0x9E3779B1u) & (kRecent - 1); }
 Recent& recentFor(StringView source, unsigned flags)
 {
-    static constexpr std::size_t kRecent = 64;
     thread_local Recent recent[kRecent];
-    return recent[(std::hash<StringView>()(source) ^ flags * 0x9E3779B1u) & (kRecent - 1)];
+    return recent[recentAt(source, flags)];
 }
 
 /// The compiled program for a pattern: a literal in a loop makes a RegExp every time round, so a small direct-mapped cache of
@@ -255,6 +256,12 @@ RegExpText* textFor(VM& vm, StringView pattern, StringView flagText)
         vm.throwError(ErrorCode::SyntaxError, "Invalid regular expression flags");
         return nullptr;
     }
+    // The same pattern again: what the last RegExp of it has.
+    std::shared_ptr<void>* const kept = pattern.size() <= Recent::kLongest ? &vm.regexpTexts[recentAt(pattern, bits)] : nullptr;
+    if (auto* same = kept ? static_cast<RegExpText*>(kept->get()) : nullptr; same && same->flags == bits && StringView(same->source) == pattern) {
+        ++same->refs;
+        return same;
+    }
     // A pattern is only checked here, unless its program is there: many are made that nothing is matched with.
     std::string error;
     std::shared_ptr<const regex::Program> program;
@@ -275,6 +282,10 @@ RegExpText* textFor(VM& vm, StringView pattern, StringView flagText)
     text->flags = bits;
     if (program)
         text->setProgram(std::move(program));
+    if (kept) {
+        ++text->refs;
+        *kept = std::shared_ptr<void>(text, [](void* t) { static_cast<RegExpText*>(t)->release(); });
+    }
     return text;
 }
 

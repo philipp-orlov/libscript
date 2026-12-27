@@ -2019,7 +2019,7 @@ bool restList(VM& vm, Frame* fr, const Ins* ins)
     JSValue* R = fr->R;
     const std::uint32_t fixed = restFrom(fr->code), lead = ins->c;
     JSValue& own = R[ins->a];
-    if (!(fr->code->flags & CodeBlock::kRestOnly)) {
+    if (!(fr->code->flags & CodeBlock::kRestOnly) || ins->c == CodeBlock::kRestItself) {
         if (fr->argc < fr->code->nparams) {
             setReg(vm, own, toJSValue(captureArgumentsFor(vm, fr->code, R + 1, fr->argc, toJSValue(fr->fn))));
             fr->argc = fr->code->nparams;
@@ -8198,6 +8198,30 @@ int jitGetElem(VM& vm, std::uint32_t index)
     }
     release(JSValue::cell(key));
     return !v.isException();
+}
+
+int jitDelete(VM& vm, std::uint32_t index)
+{
+    JitCtx c = jitCtx(vm, index, false);
+    const JSValue base = c.R[c.ins->b];
+    bool ok;
+    if (c.ins->opcode() == Op::DelProp) {
+        ok = deleteProperty(vm, base, c.atoms[c.ins->c], c.code->strictAt(index));
+    } else {
+        const JSValue prim = toPrimitive(vm, c.R[c.ins->c], true);
+        if (prim.isException())
+            return 0;
+        const Key key = toPropertyKey(vm, prim);
+        release(prim);
+        if (!key)
+            return 0;
+        ok = deleteProperty(vm, base, key, c.code->strictAt(index));
+        release(JSValue::cell(key));
+    }
+    if (!vm.exception.isUndefined())
+        return 0;
+    setReg(vm, c.R[c.ins->a], JSValue::boolean(ok));
+    return 1;
 }
 
 int jitPutElem(VM& vm, std::uint32_t index)

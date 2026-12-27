@@ -334,7 +334,7 @@ struct CodeHead
         kLazy = 8192,     ///< a stub: the header and the upvalues are made, `code` is empty until `ensureCompiled` compiles it
         kInferredName = 65536,  ///< a class without a name of its own: `name` is what it was assigned to, and the error of a call without `new` leaves it out
         kSmall = 131072,  ///< the memory is a `CodeHead` only (a stub that has had one function at most)
-        kArgCount = 32768,  ///< reads `arguments.length` and nothing else of `arguments`: the frame's count (`Op::ArgCount`)
+        kArgCount = 32768,  ///< reads `arguments.length` (the frame's count, `Op::ArgCount`) and `arguments[1]` (its register) only
         /// Part of the engine, written in JavaScript (the loop of an array method that calls back): a stack shows no
         /// frame for it, and the optimizing tiers take no one callee for its calls.
         kBuiltin = 262144,
@@ -354,10 +354,12 @@ struct CodeHead
         /// parameters. The next `kRestRoom` registers take them as parameters do, and `nparams` counts those and one more,
         /// where the array is of a call with more (`capturesArgs`). With `kRestOnly`; without it, a function with no parameter
         /// that only passes its `arguments` on (`f.apply(that, arguments)`), and the array is the arguments object.
+        /// Also a rest parameter that is only read in branches: the first of them that runs makes the array (`kRestItself`).
         kRestRegs = 8388608,
         kOrphan = 4194304,  ///< nothing counts it: in `VM::orphanCode_` until a collection finds no function of it
     };
     static constexpr std::uint32_t kRestRoom = 4;
+    static constexpr std::uint16_t kRestItself = 0xFFFF;  ///< `Op::RestList`'s c: the array of the rest parameter as it is, into b
 
     std::uint32_t refs = 1;  ///< holders of the block; its functions are not counted (a collection marks their blocks)
     std::uint16_t length = 0;  ///< the `length` property: parameters before the first default

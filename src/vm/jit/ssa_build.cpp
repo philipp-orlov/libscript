@@ -165,7 +165,7 @@ opt::Effects effects(const CodeBlock& code, std::uint32_t i)
     case Op::RestList:  // (the rest parameter's registers, those of the arguments before it, and the array of it)
         for (std::uint32_t r = in.a - CodeBlock::kRestRoom; r <= in.a; ++r)
             e.rd.push_back(std::uint16_t(r));
-        for (std::uint32_t r = in.b; r < std::uint32_t(in.b) + in.c; ++r)
+        for (std::uint32_t r = in.b; in.c != CodeBlock::kRestItself && r < std::uint32_t(in.b) + in.c; ++r)
             e.rd.push_back(std::uint16_t(r));
         e.wr = {in.a, in.b};
         break;

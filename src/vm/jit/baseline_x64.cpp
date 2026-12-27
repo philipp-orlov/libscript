@@ -7597,6 +7597,7 @@ void Baseline::emit(std::uint32_t i)
     }
     case Op::NewThis: helperOp(i, &helperThunk<jitNewThis>); return;
     case Op::ProxyPart: helperOp(i, &helperThunk<jitProxyPart>); return;
+    case Op::DelProp: case Op::DelElem: helperOp(i, &helperThunk<jitDelete>); return;
     case Op::ReflectRead:
         a_.movImm(RAX, kHole);
         write(in.a, RAX);

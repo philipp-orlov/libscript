@@ -293,7 +293,7 @@ OP(JNotArrayIter, "NJ")
 // ->slow jumps unless the call gave exactly a arguments past the fixed parameters; the call of f that follows has that count
 // (`learnRest` writes both). RestList a b c, there: the array of the c registers from b on and what the rest parameter iterates,
 // into b; the array of the rest parameter itself, once there has to be one, is in a. Without `kRestOnly` it is the arguments
-// object, for `f.apply(that, arguments)` (c 0): into b as it is.
+// object, for `f.apply(that, arguments)` (c 0): into b as it is. So is the rest parameter's array with c `kRestItself`.
 OP(JNotRest, "NJ")
 OP(RestList, "RRN")
 // JNotScriptFn a ->slow: jumps unless the register holds a function in JavaScript of this realm. `for...of` calls the `next`

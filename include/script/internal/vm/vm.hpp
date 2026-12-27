@@ -1428,6 +1428,9 @@ struct VM : EngineRuntime, RealmState
         bool own;
     };
     OwnName ownNames[256] = {};
+    /// What the RegExps share (`RegExpLiteral::text`) that `new RegExp` made lately, by pattern and flags (`textFor`).
+    /// Forgotten at each collection.
+    std::vector<std::shared_ptr<void>> regexpTexts = std::vector<std::shared_ptr<void>>(64);
     void forgetSupers() noexcept { std::fill(std::begin(emptySupers), std::end(emptySupers), nullptr); }
     /// By the low bits of its shape, the first eight bytes of the header (shape, class, flags) of an object that limits no answer
     /// of a `get` or `set` trap as the target of a proxy: what compiled code that called one looks at (`trapStub`).

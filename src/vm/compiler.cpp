@@ -230,6 +230,7 @@ struct Binding
     std::int16_t mapIndex = -1;
     Id margs;                 ///< in the scopes around eval code: that variable (none: `Fn::margsName`)
     bool passedOn = false;    ///< a rest parameter that is only passed on (`CodeBlock::kRestRegs`): the register is where its array would be
+    bool madeLate = false;    ///< a rest parameter that is only read in branches: so is this one's, and a read makes the array
     bool catchParam = false;  ///< the name of `catch (e)`: a function of a block inside is still a `var` outside it
 };
 
@@ -1089,31 +1090,45 @@ bool isArgumentsLength(const Node& n)
            n.a->text == u"arguments" && n.text == u"length";
 }
 
-/// Whether every `arguments` a function's body names (outside the functions inside it) is a read of `arguments.length`:
-/// none in an arrow or a pattern (`nested`), none written, deleted or counted up.
-bool onlyArgumentsLength(const Node& n, bool nested)
+/// The k of `arguments[k]`, a number below 16 as it is written; -1 for anything else.
+int argumentAt(const Node& n)
+{
+    if (n.kind != NK::Member || !n.computed || n.optional || !n.a || n.a->kind != NK::Identifier || n.a->text != u"arguments" || !n.b ||
+        n.b->kind != NK::NumberLit || !(n.b->number >= 0 && n.b->number < 16) || n.b->number != int(n.b->number))
+        return -1;
+    return int(n.b->number);
+}
+
+/// Whether every `arguments` a function's body names (outside the functions inside it) is a read of `arguments.length` or of
+/// `arguments[k]` (`argumentAt`; bit k of `at` is set): none in an arrow or a pattern (`nested`), none written, deleted,
+/// counted up or called.
+bool onlyArgumentsRead(const Node& n, bool nested, std::uint32_t& at)
 {
     checkNativeStack();
     if (n.kind == NK::FunctionExpr)
         return true;
     if (n.kind == NK::Identifier)
         return n.text != u"arguments";
-    if (isArgumentsLength(n))
+    const auto inPlace = [](const Node& m) { return isArgumentsLength(m) || argumentAt(m) >= 0; };
+    if (inPlace(n)) {
+        if (const int k = argumentAt(n); k >= 0)
+            at |= 1u << k;
         return !nested;
+    }
     // Called (`arguments.length()`, a tagged template): the call compiles its receiver, the bare `arguments`.
-    if (n.kind == NK::Call && n.a && isArgumentsLength(*n.a))
+    if (n.kind == NK::Call && n.a && inPlace(*n.a))
         return false;
     if ((n.kind == NK::Assign || n.kind == NK::Update || n.kind == NK::ForIn || n.kind == NK::ForOf ||
          (n.kind == NK::Unary && n.op == Tok::Delete)) &&
-        n.a && isArgumentsLength(*n.a))
+        n.a && inPlace(*n.a))
         return false;
     const bool inner = nested || n.kind == NK::ArrowExpr || n.kind == NK::ArrayPattern || n.kind == NK::ObjectPattern ||
                        n.kind == NK::AssignPattern || n.kind == NK::RestElement;
     for (const ecmascript::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
-        if (*child && !onlyArgumentsLength(**child, inner))
+        if (*child && !onlyArgumentsRead(**child, inner, at))
             return false;
     for (const ecmascript::NodePtr& child : n.list)
-        if (child && !onlyArgumentsLength(*child, inner))
+        if (child && !onlyArgumentsRead(*child, inner, at))
             return false;
     return true;
 }
@@ -1270,6 +1285,30 @@ void executorUses(const Node& n, Id name, unsigned& out, bool nested, bool bindi
             if (child)
                 executorUses(*child, name, out, inner,
                              binding && (n.kind == NK::ArrayPattern || n.kind == NK::ObjectPattern));
+}
+
+/// Whether every use of `name` in `n` (not looked for inside functions) is in a branch, and in no loop.
+bool onlyInBranches(const Node& n, Id name, bool branch = false)
+{
+    checkNativeStack();
+    if (n.kind == NK::Identifier && n.text == name)
+        return branch;
+    if (isFunctionNode(n))
+        return true;
+    const bool loop = n.kind == NK::For || n.kind == NK::ForIn || n.kind == NK::ForOf || n.kind == NK::While || n.kind == NK::DoWhile;
+    const bool splits = n.kind == NK::If || n.kind == NK::Conditional || n.kind == NK::Logical;
+    if (loop) {
+        unsigned uses = 0;
+        executorUses(n, name, uses, false, false);
+        return !uses;
+    }
+    for (const ecmascript::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
+        if (*child && !onlyInBranches(**child, name, branch || (splits && child != &n.a)))
+            return false;
+    for (const ecmascript::NodePtr& child : n.list)
+        if (child && !onlyInBranches(*child, name, branch))
+            return false;
+    return true;
 }
 
 /// The bytes of a program that leaves functions to compile.
@@ -1938,6 +1977,11 @@ private:
             else
                 emit(r.kind == Ref::Local ? Op::GetBox : Op::GetUpval, d, r.kind == Ref::Local ? r.binding->reg : r.upval);
             emitCached(Op::GetProp, d, ns, atom(exported));
+            return d;
+        }
+        if (r.kind == Ref::Local && r.binding->madeLate) {
+            const std::uint16_t d = dst >= 0 ? std::uint16_t(dst) : temp();
+            emit(Op::RestList, r.binding->reg, d, CodeBlock::kRestItself);
             return d;
         }
         if (r.kind == Ref::Local && !r.binding->boxed) {
@@ -2663,8 +2707,26 @@ std::uint16_t Compiler::expr(const Node& n, int dst)
             // (Its own `arguments`, unless a variable or parameter of this function has the name; an outer function's
             // `arguments` is no other's, and the function's own name gives way to it. Looked up in this function's scopes
             // only: `resolve` would capture an outer one.)
-            if ((fn_->block->flags & CodeBlock::kArgCount) && isArgumentsLength(n)) {
+            if (const int k = argumentAt(n); (fn_->block->flags & CodeBlock::kArgCount) && (k >= 0 || isArgumentsLength(n))) {
                 const Binding* own = findInScopes(*fn_, Id(u"arguments"));
+                if (k >= 0 && (!own || own->kind == BKind::FnName)) {
+                    // Its register, unless the call gave none: then what an arguments object inherits under that name.
+                    const std::uint16_t d = dest(dst), from = std::uint16_t(1 + k), mark = fn_->top;
+                    Label given, done;
+                    emitJump(Op::JNotUndefined, from, given);
+                    const std::uint16_t t = temps(2);
+                    emit(Op::ArgCount, t);
+                    emitFusedJump(Op::JGtI, t, std::uint16_t(k), given);
+                    emit(Op::NewArray, t, 0, 2);
+                    loadNumber(std::uint16_t(t + 1), k);
+                    emit(Op::GetElem, d, t, std::uint16_t(t + 1));
+                    jump(done);
+                    bind(given);
+                    emit(Op::Mov, d, from);
+                    bind(done);
+                    fn_->top = mark;
+                    return d;
+                }
                 if (!own || own->kind == BKind::FnName) {
                     const std::uint16_t d = dest(dst);
                     emit(Op::ArgCount, d);
@@ -7238,26 +7300,53 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
     for (const ecmascript::NodePtr& p : n.list)
         argsUsed = argsUsed || (!n.noArguments && p && usesArguments(*p));
     // (Only asked when it is named: most functions do not.)
-    bool argsLengthOnly = argsUsed && onlyArgumentsLength(*n.d, false);
+    std::uint32_t argsAt = 0;
+    bool argsReadOnly = argsUsed && onlyArgumentsRead(*n.d, false, argsAt);
     for (const ecmascript::NodePtr& p : n.list)
-        argsLengthOnly = argsLengthOnly && (!p || onlyArgumentsLength(*p, false));
+        argsReadOnly = argsReadOnly && (!p || onlyArgumentsRead(*p, false, argsAt));
+    // (Of a parameter: one that keeps its argument, in its register.)
+    for (std::size_t i = 0; i < fixed && argsReadOnly && argsAt >> i; ++i) {
+        if (!(argsAt >> i & 1u))
+            continue;
+        unsigned uses = 0;
+        if (n.list[i]->kind == NK::Identifier && !fn_->captured.count(n.list[i]->text))
+            executorUses(*n.d, n.list[i]->text, uses, false, false);
+        else
+            uses = 4u;
+        for (const ecmascript::NodePtr& p : n.list)
+            if (p && p->kind != NK::Identifier)
+                executorUses(*p, n.list[i]->text, uses, false, true);
+        argsReadOnly = !(uses & 4u);
+    }
     const bool countOnly = !hasRest && !arrow && !fn_->captured.count(Id(u"%all")) &&
                            !(block->flags & (CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen)) &&
-                           argsUsed && argsLengthOnly;
-    if (countOnly)
+                           argsUsed && argsReadOnly && !(argsAt && n.evalInside);
+    if (countOnly) {
         block->flags |= CodeBlock::kArgCount;
+        // (Those past the parameters have registers as parameters do.)
+        while (argsAt >> block->nparams)
+            ++block->nparams;
+    }
     bool needsArgs = hasRest || (!arrow && !countOnly && (argsUsed || fn_->captured.count(Id(u"%all"))));
     // A rest parameter and no `arguments`: the call makes the rest array itself, in the register after the parameters.
     const bool restOnly = hasRest && !(!arrow && (argsUsed || fn_->captured.count(Id(u"%all"))));
     // No array at all where the parameter is only passed on: its arguments have registers of their own (`kRestRegs`).
     bool passedOn = restOnly && n.list[fixed]->a->kind == NK::Identifier && !n.evalInside && !fn_->captured.count(n.list[fixed]->a->text) &&
                     !(block->flags & (CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen));
+    bool inBranches = false;
     if (passedOn) {
         Id name = n.list[fixed]->a->text;
         unsigned calls = 0;
         for (std::size_t i = 0; i < fixed && passedOn; ++i)
             passedOn = onlyPassedOn(*n.list[i], name, calls);
-        passedOn = passedOn && !calls && onlyPassedOn(*n.d, name, calls) && calls;
+        const bool inDefaults = !passedOn || calls;
+        passedOn = !inDefaults && onlyPassedOn(*n.d, name, calls) && calls;
+        // Nor where it is only read, in branches that a call may not take: the array is made there (`kRestItself`).
+        if (!passedOn && !inDefaults) {
+            unsigned uses = 0;
+            executorUses(*n.d, name, uses, false, false);
+            passedOn = inBranches = uses == 2u && onlyInBranches(*n.d, name);
+        }
     }
     // The same for the arguments of a function with no parameter.
     if (needsArgs && !hasRest && n.list.empty() && argsUsed && !n.evalInside && !fn_->captured.count(Id(u"%all")) &&
@@ -7272,7 +7361,7 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
         fn_->top = std::uint16_t(1 + block->nparams);
     } else
     // `this`, the fixed parameters, then (if any) the arguments array.
-    fn_->top = std::uint16_t(1 + fixed + (needsArgs ? 1 : 0));
+    fn_->top = std::uint16_t(1 + block->nparams + (needsArgs ? 1 : 0));
     block->nregs = fn_->top;
     if (needsArgs) {
         block->flags |= CodeBlock::kNeedsArgs;
@@ -7488,7 +7577,7 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
         b.kind = BKind::Let;
         b.reg = std::uint16_t(fixed + CodeBlock::kRestRoom + 1);
         b.initialized = true;
-        b.passedOn = true;
+        (inBranches ? b.madeLate : b.passedOn) = true;
         fn_->scopes.back().bindings.push_back(b);
     } else if (hasRest) {
         const Node& rest = *n.list[fixed];

@@ -263,6 +263,7 @@ void VM::releaseRealmRoots(RealmState& s) noexcept
 
 void VM::releaseRoots() noexcept
 {
+    regexpTexts.clear();
     tearingDown = true;
     // (A helper that compiles looks at cells.)
     codeByUid_.forEach([&](std::uint64_t, CodeBlock* code) {

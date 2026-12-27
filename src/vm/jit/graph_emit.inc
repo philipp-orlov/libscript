@@ -5963,6 +5963,41 @@ struct GraphEmit
         return std::string(graph::kOps[std::size_t(n.op)].name) + (n.op == NOp::Generic || n.op == NOp::BrGen ? std::string(":") + opName(code.code[n.bc].opcode()) : std::string());
     }
 #endif
+    /// The registers that hold nothing here become undefined, in code with a loop. The graph's code keeps values in registers of the
+    /// machine, and writes the frame's before a call or an exit that wants them. What other code left in the others, a collection would find each
+    /// time: one old node of a list that grows keeps all that came after it. (`first`: the first that is no argument.) What the first
+    /// block writes at once is left out. A register that only an exit or a cold block writes is not: these seldom run.
+    void forgetDead(const graph::Front& F, unsigned first)
+    {
+        using namespace graph;
+        if (root == 0 && std::none_of(F.blocks.begin(), F.blocks.end(), [](const FBlock& b) { return b.header; }))
+            return;
+        List<std::uint8_t> keep(code.nregs, 0);
+        for (unsigned r = 0; r < code.nregs; ++r)
+            keep[r] = r < first || F.blocks[0].nameIn[r] != kNo;
+        for (const Node& n : G.nodes)
+            if (n.op == NOp::Param)
+                keep[n.aux] = 1;
+        for (Id v : G.blocks[0].code) {
+            if (nd(v).op == NOp::StFrame)
+                keep[nd(v).aux] = 1;
+            else if (G.flags(v) & nf::Effect)
+                break;
+        }
+        bool made = false;
+        for (unsigned r = 0; r < code.nregs; ++r) {
+            if (keep[r])
+                continue;
+            if (!std::exchange(made, true))
+                a.rawImm(kT3, kUndefined);
+            if (r < 64 && r + 1 < code.nregs && !keep[r + 1]) {
+                a.raw(0xA9000000u | r << 15 | unsigned(kT3) << 10 | unsigned(kRegs) << 5 | unsigned(kT3));  // stp x17, x17, [regs, #8 * r]
+                ++r;
+            } else {
+                ld(At::StrX, kT3, kRegs, std::int32_t(8 * r));
+            }
+        }
+    }
     void blocks()
     {
         using namespace graph;
@@ -6571,6 +6606,7 @@ void GraphEmit::write(GraphJob& job)
             if (B.limitNeed_)
                 B.ssaEntryLimits(RBX, R13, 0, p->toBase);
         }
+        e.forgetDead(p->front, B.firstLocal());
         e.blocks();
         while (!job.later.empty() && !e.why) {
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)

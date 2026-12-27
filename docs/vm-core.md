@@ -804,6 +804,10 @@ reads the frame. The rules:
 2. A stale register can keep a dead cell until something writes the register. It never names a cell that is gone: a
    collection writes undefined in the registers above `liveTop()`, up to `stackInit`. So nothing is cleared between two jobs
    (`VM::afterJob`): the next job sits on what the last one left.
+   Optimized code keeps values in registers of the machine, so it may never write a register that older code wrote. Each call
+   has its frame at the same address: one old node there keeps all nodes linked after it. So the graph tier's code of a block
+   with a loop makes the registers undefined that hold nothing at its entry, or at its way in from a loop
+   (`GraphEmit::forgetDead`). Code without a loop does not, and a dead local of the interpreter's C++ frame can do the same.
 3. Code that hands registers above the frame to C++ covers them with `stackTop` first.
 4. Compiled code does not write `Frame::newTarget` and `Frame::gen` for a function that reads neither. They may be of a frame
    that is gone, so the collector takes them for words, not for values.

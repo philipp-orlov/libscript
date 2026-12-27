@@ -4469,6 +4469,110 @@ struct Pass
         default: return NOp::Dead;
         }
     }
+    /// A new object goes down to where something can first see it, behind the checks on the way there: it begins with the shape and
+    /// the slots it has by then, each stored once. A way out before that makes it again (its own state is from before it).
+    void births()
+    {
+        joins();
+        findOwn(true);
+        Map<Id, Id> proofs;  // a store that added a slot said what shape the object has: that is what the object says now
+        for (GBlock& b : g.blocks)
+            for (std::size_t k = b.code.size(); k-- > 0;)
+                if (const Node& n = g.nodes[b.code[k]]; n.op == NOp::NewObj && !own[b.code[k]] && (n.aux & 0xFF) <= 24 && n.state != kNo && !g.states[n.state].kind)
+                    birth(b.code, k, proofs);
+        if (!proofs.empty())
+            for (const GBlock& b : g.blocks)
+                for (Id v : b.code)
+                    for (Id& x : g.nodes[v].in)
+                        if (const auto it = proofs.find(x); it != proofs.end())
+                            x = it->second;
+    }
+    /// A block that only one jump goes to is the end of the one with the jump. (Not after the first block: what `floats` puts at
+    /// its end comes before all that uses it.)
+    void joins()
+    {
+        bool any = false;
+        for (std::uint32_t b = 1; b < g.blocks.size(); ++b) {
+            GBlock& to = g.blocks[b];
+            while (!to.gone && to.succs.size() == 1 && g.nodes[to.code.back()].op == NOp::Jump) {
+                const std::uint32_t s = to.succs[0];
+                GBlock& from = g.blocks[s];
+                if (s == b || from.header || from.preds.size() != 1 || g.nodes[from.code[0]].op == NOp::Phi || g.nodes[from.code[0]].op == NOp::Proof)
+                    break;
+                g.nodes[to.code.back()] = Node{};
+                to.code.pop_back();
+                for (Id v : from.code)
+                    g.nodes[v].block = b;
+                to.code.insert(to.code.end(), from.code.begin(), from.code.end());
+                to.succs = from.succs;
+                to.state = from.state;
+                for (std::uint32_t t : to.succs)
+                    std::replace(g.blocks[t].preds.begin(), g.blocks[t].preds.end(), s, b);
+                from.code.clear();
+                from.succs.clear();
+                from.preds.clear();
+                from.gone = true;
+                any = true;
+            }
+        }
+        if (any)
+            shape();
+    }
+    void birth(List<Id>& code, std::size_t at, Map<Id, Id>& proofs)
+    {
+        const Id o = code[at];
+        const std::uint32_t cap = g.nodes[o].aux & 0xFF, first = g.nodes[o].state;
+        std::uint32_t shape = std::uint32_t(shapeOf(o)), stored = g.nodes[o].aux >> 8;
+        List<Id> puts, rest;
+        std::size_t end = at + 1;
+        for (; end < code.size(); ++end) {
+            const Node& n = g.nodes[code[end]];
+            if ((n.op == NOp::StSlot || n.op == NOp::StAdd) && n.in[0] == o) {
+                const std::uint32_t slot = n.op == NOp::StAdd ? std::uint32_t(n.imm & 0xFFFF) : slotIndex(n);
+                if (slot >= cap)
+                    break;
+                shape = n.op == NOp::StAdd ? n.aux : shape;
+                stored |= 1u << slot;
+                // (Of two stores to a slot the first stays, with the last value: only it can have added the slot.)
+                const auto was = std::find_if(puts.begin(), puts.end(), [&](Id p) { return (g.nodes[p].op == NOp::StAdd ? std::uint32_t(g.nodes[p].imm & 0xFFFF) : slotIndex(g.nodes[p])) == slot; });
+                if (was == puts.end())
+                    puts.push_back(code[end]);
+                else
+                    g.nodes[*was].in[1] = n.in[1], g.nodes[code[end]] = Node{};
+                continue;
+            }
+            bool names = false;
+            g.eachIn(n, [&](Id x) { names = names || x == o; });
+            if (names || (g.flags(code[end]) & ~(nf::Pure | nf::Guard | nf::Load)))
+                break;
+            rest.push_back(code[end]);
+        }
+        if (puts.empty())
+            return;
+        for (Id v : rest) {
+            bool names = false;
+            g.eachState(g.nodes[v], [&](std::uint16_t, Id x) { names = names || x == o; });
+            if (names)
+                g.nodes[v].state = first;
+        }
+        g.nodes[o].imm = shape;
+        g.nodes[o].aux = cap | stored << 8;
+        for (Id p : puts) {
+            Node& n = g.nodes[p];
+            if (n.op == NOp::StAdd)
+                proofs[p] = o;
+            n.imm = std::uint64_t(shape) << 32 | (n.op == NOp::StAdd ? std::uint32_t(n.imm & 0xFFFF) : slotIndex(n));
+            n.op = NOp::StSlot;
+            n.in[2] = kNo;
+            n.aux = cap;
+            n.flag = kFNum;  // (nothing to let go of)
+        }
+        rest.push_back(o);
+        rest.insert(rest.end(), puts.begin(), puts.end());
+        rest.insert(rest.end(), code.begin() + std::ptrdiff_t(end), code.end());
+        code.resize(at);
+        code.insert(code.end(), rest.begin(), rest.end());
+    }
     /// A store to a slot that the next one in the block writes again, with nothing between that could see it.
     void stores()
     {
@@ -5491,6 +5595,10 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes, bool early)
     matchCounts(g);
     checked("counts of matches");
     p.dead();
+    if (on('e')) {
+        p.births();
+        checked("births");
+    }
     if (on('f'))
         p.frame();
     checked("frame");

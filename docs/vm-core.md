@@ -418,6 +418,7 @@ They run in this order. A letter in `GRAPH_OFF` turns a pass off in a build with
 | y | `carry` | a variable in a box or a slot that a loop reads and writes is read once before it, and `memory` hands it from round to round |
 | u | `unswitch` | one loop for each answer to a question that does not change in the loop |
 | n | `unroll` | two or more rounds for each way back, in small loops without calls |
+| e | `births` | a new object is made where it is first seen, with the shape and the slots it has there |
 | f | `frame` | stores to the frame only where a call or a scan reads them |
 | o | `objects`, `closures` | objects and closures that only a way out wants are made there |
 | a | `holes` | one check for the holes among the doubles that a value is made from; what leaves the code between goes back to the first read |

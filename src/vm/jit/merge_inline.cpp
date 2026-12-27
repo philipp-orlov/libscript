@@ -61,6 +61,14 @@ opt::Effects effectsIn(const CodeBlock& c, std::uint32_t j)
     opt::Effects e = opt::effectsOf(c, j);
     return e.ok ? e : ssa::effects(c, j);
 }
+/// Whether instruction `j` writes register `reg`.
+bool writesIn(const CodeBlock& c, std::uint32_t j, unsigned reg)
+{
+    if (!(opt::opRegsOf(c, j) & opt::kListed))
+        return opt::writesReg(c, j, reg);
+    const opt::Effects e = effectsIn(c, j);
+    return std::find(e.wr.begin(), e.wr.end(), std::uint16_t(reg)) != e.wr.end();
+}
 
 /// The instructions a callee run in place may hold: none looks at the frame beyond its registers (the closures and the home
 /// object are the callee's own, which the copy has no way to name; `needsSelf` has those that take the function itself).
@@ -155,8 +163,8 @@ std::uint32_t runSize(const CodeBlock* C)
         return n;
     std::uint32_t makers = 0, ran = 0;
     for (std::uint32_t q = 0; q < n; q = opt::nextOf(*C, q)) {
-        const opt::Effects e = effectsIn(*C, q);
-        if (e.wr.empty())
+        const std::uint16_t regs = opt::opRegsOf(*C, q);
+        if (regs & opt::kListed ? effectsIn(*C, q).wr.empty() : !(regs & opt::kWrites))
             continue;
         ++makers;
         ran += (C->prof[q] & 0x0B) ? 1u : 0u;
@@ -355,8 +363,7 @@ bool derivedResultIsThis(const CodeBlock& C, std::uint32_t j, const std::vector<
     if (r == 0)
         return true;
     for (std::uint32_t k = 0; k < C.code.size(); k = opt::nextOf(C, k)) {
-        const opt::Effects e = effectsIn(C, k);
-        if (std::find(e.wr.begin(), e.wr.end(), r) == e.wr.end())
+        if (!writesIn(C, k, r))
             continue;
         const Ins& in = C.code[k];
         if (in.opcode() != Op::LoadUndef &&
@@ -509,7 +516,7 @@ bool mergeable(VM& vm, const CodeBlock* C, unsigned argc, bool extraArgs = false
         } else if (needsSelf(op) || (forNew && op == Op::FieldInit) ? !self : !mergeOp(op) && !(startsOther(C) && stepOp(op))) {
             return false;
         }
-        if (op != Op::RestList && op != Op::CallSpread && !effectsIn(*C, j).ok)
+        if (op != Op::RestList && op != Op::CallSpread && (opt::opRegsOf(*C, j) & opt::kListed) && !effectsIn(*C, j).ok)
             return false;
         // A function made in the callee: of its variables only (`Closure`'s base names them in the copy's registers),
         // none of the callee's own, which the copy has no function to take from.
@@ -583,16 +590,20 @@ Writers writersOf(const CodeBlock& c)
     Writers w;
     std::vector<std::pair<std::uint16_t, std::uint32_t>> all;
     for (std::uint32_t j = 0; j < c.code.size(); j = opt::nextOf(c, j)) {
+        const auto wr = [&](std::uint16_t r) { all.emplace_back(r, j); };
+        if (const std::uint16_t regs = opt::opRegsOf(c, j); !(regs & opt::kListed)) {
+            opt::eachReg(c.code[j], regs & opt::kWrites, wr, wr);
+            continue;
+        }
         const opt::Effects e = effectsIn(c, j);
         if (!e.ok)
             return w;
-        for (std::uint16_t r : e.wr) {
-            if (r >= c.nregs)
-                return w;
-            all.emplace_back(r, j);
-        }
+        for (std::uint16_t r : e.wr)
+            wr(r);
     }
     std::sort(all.begin(), all.end());
+    if (!all.empty() && all.back().first >= c.nregs)
+        return w;
     w.first.assign(std::size_t(c.nregs) + 1, 0);
     w.at.reserve(all.size());
     for (const auto& [r, j] : all) {
@@ -855,8 +866,7 @@ std::int64_t writerBefore(const CodeBlock& c, std::uint32_t at, unsigned reg)
     for (std::uint32_t q = at; q-- > 0;) {
         if (c.code[q].opcode() == Op::Cache)
             continue;
-        const opt::Effects e = effectsIn(c, q);
-        if (std::find(e.wr.begin(), e.wr.end(), std::uint16_t(reg)) != e.wr.end())
+        if (writesIn(c, q, reg))
             return q;
     }
     return -1;

@@ -31,19 +31,11 @@ Effects effectsOf(const CodeBlock& code, std::uint32_t i)
     Effects e;
     auto rd = [&](unsigned r) { e.rd.push_back(std::uint16_t(r)); };
     auto wr = [&](unsigned r) { e.wr.push_back(std::uint16_t(r)); };
+    if (const std::uint16_t regs = opRegsOf(code, i); !(regs & kListed)) {
+        eachReg(in, regs, rd, wr);
+        return e;
+    }
     switch (in.opcode()) {
-    case Op::Nop: case Op::Jmp: case Op::ThrowError:
-    case Op::DeclGlobal:  // (a program's `var` and function names made on the global object: no register)
-    case Op::CheckGlobal: case Op::DeclLexical:
-        break;
-    case Op::Mov:
-        rd(in.b); wr(in.a);
-        break;
-    case Op::LoadK: case Op::LoadInt: case Op::LoadUndef: case Op::LoadNull: case Op::LoadTrue: case Op::LoadFalse:
-    case Op::LoadHole: case Op::LoadUninit: case Op::GetGlobal: case Op::GetGlobalOrUndef: case Op::GetUpval:
-    case Op::LoadCallee: case Op::NewObject: case Op::NewArray: case Op::SharedRegExp: case Op::FieldInit: case Op::ArgCount:
-        wr(in.a);
-        break;
     case Op::NewRegExp:
         // The first argument of the call that follows: it looks at the callee and at `this` (`regExpArgument`).
         if (i + 1 < code.code.size() && regExpArgument(&in)) {
@@ -52,75 +44,10 @@ Effects effectsOf(const CodeBlock& code, std::uint32_t i)
         }
         wr(in.a);
         break;
-    case Op::CheckInit: case Op::Unshare:
-        rd(in.a);
-        break;
-    case Op::Append:
-        rd(in.a); rd(in.b); wr(in.a);
-        break;
-    case Op::PutGlobal: case Op::DefGlobal: case Op::InitLexical:
-        rd(in.b);
-        break;
-    case Op::NewBox: case Op::CopyBox:
-        rd(in.a); wr(in.a);
-        break;
-    case Op::GetBox: case Op::NewThis: case Op::FnBox: case Op::ProxyPart: case Op::AwaitVal: case Op::AsyncRet: case Op::AsyncFail:
-        rd(in.b); wr(in.a);
-        break;
-    case Op::JNotAwaited:
-        rd(in.a);
-        break;
-    case Op::JNotGen: case Op::JNotPairs:
-        rd(in.a); rd(in.a + 1u);
-        break;
-    case Op::AsyncEnter: case Op::AsyncLeave:
-        break;
     case Op::GenNew: case Op::AsyncStop:
         for (unsigned r = in.a; r < in.a + unsigned(in.b); ++r)
             rd(r);
         wr(in.a);
-        break;
-    case Op::TrapResult: case Op::GenRaw:
-        rd(in.a); rd(in.b);
-        break;
-    case Op::GenAt: case Op::GenGet: case Op::GenFn:
-        rd(in.b); wr(in.a);
-        break;
-    case Op::GenPut:
-        rd(in.a); rd(in.c);
-        break;
-    case Op::GenRun: case Op::GenStop: case Op::GenEnd:
-        rd(in.a);
-        break;
-    case Op::AsyncGenNext:
-        rd(in.b); rd(in.b + 1u); wr(in.a); wr(in.c);
-        break;
-    case Op::GenStep:
-        rd(in.b); rd(in.b + 1u); rd(in.c); wr(in.a); wr(in.c + 1u);
-        break;
-    case Op::PutBox:
-        rd(in.a); rd(in.b);
-        break;
-    case Op::PutUpval:
-        rd(in.b);
-        break;
-    case Op::Add: case Op::Sub: case Op::Mul: case Op::Div: case Op::Mod: case Op::Exp: case Op::BitAnd: case Op::BitOr:
-    case Op::BitXor: case Op::Shl: case Op::Shr: case Op::UShr: case Op::Lt: case Op::Le: case Op::Gt: case Op::Ge:
-    case Op::Eq: case Op::Ne: case Op::StrictEq: case Op::StrictNe: case Op::In: case Op::InstanceOf: case Op::GetElem:
-    case Op::DelElem: case Op::ReflectRead:
-        rd(in.b); rd(in.c); wr(in.a);
-        break;
-    case Op::AddI: case Op::SubI: case Op::MulI: case Op::ModI: case Op::BitAndI: case Op::BitOrI: case Op::BitXorI:
-    case Op::ShlI: case Op::ShrI: case Op::UShrI: case Op::Neg: case Op::ToNumber: case Op::ToNumeric: case Op::ToString:
-    case Op::Not: case Op::BitNot: case Op::TypeOf: case Op::Inc: case Op::Dec: case Op::GetProp: case Op::DelProp:
-    case Op::ToKey: case Op::ToConcat: case Op::ToObject: case Op::WithHas: case Op::WithStill:
-        rd(in.b); wr(in.a);
-        break;
-    case Op::KeysOf:
-        rd(in.b); wr(in.a); wr(in.c); wr(in.c + 1u);
-        break;
-    case Op::ForInHas:
-        rd(in.a); rd(in.b); rd(in.b + 1u);
         break;
     case Op::StrCat:
         for (unsigned r = in.b; r < unsigned(in.b) + in.c; ++r)
@@ -132,49 +59,6 @@ Effects effectsOf(const CodeBlock& code, std::uint32_t i)
         for (unsigned r = in.b; r < unsigned(in.b) + in.c; ++r)
             rd(r);
         wr(in.a);
-        break;
-    case Op::GetSuperProp:
-        rd(in.c); wr(in.a);
-        break;
-    case Op::ArgMap:
-        rd(in.a);
-        break;
-    case Op::ArgLoad:
-        // A parameter read through its arguments object (`Op::ArgMap`): the parameter's own value or an element.
-        rd(in.a); rd(in.b); wr(in.a);
-        break;
-    case Op::ArgStore:
-        rd(in.a); rd(in.c);
-        break;
-    case Op::EnvHas: case Op::EnvGet:
-        // A name of a direct eval's scope: a look at an ordinary object's own properties.
-        rd(in.b); wr(in.a);
-        break;
-    case Op::JTrue: case Op::JFalse: case Op::JNullish: case Op::JNotNullish: case Op::JUndefined: case Op::JNotUndefined:
-    case Op::JHole: case Op::JNotCallee: case Op::JNotCode: case Op::JNotScriptFn: case Op::JNotPlainIter: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter: case Op::JNotSetter: case Op::JLtI: case Op::JLeI: case Op::JGtI: case Op::JGeI: case Op::JNotLtI: case Op::JNotLeI:
-    case Op::JNotGtI: case Op::JNotGeI: case Op::JStrictNeI: case Op::JStrictEqI: case Op::Ret: case Op::Throw:
-        rd(in.a);
-        break;
-    case Op::JNotArrayIter: case Op::JNotRest:
-        break;
-    case Op::PromiseNew:
-        wr(in.a); wr(in.a + 1u); wr(in.a + 2u);
-        break;
-    case Op::PromiseSettle:
-        rd(in.a); rd(in.b);
-        break;
-    case Op::JLt: case Op::JLe: case Op::JGt: case Op::JGe: case Op::JNotLt: case Op::JNotLe: case Op::JNotGt: case Op::JNotGe:
-    case Op::JStrictNe: case Op::JStrictEq: case Op::JEq: case Op::JNe:
-        rd(in.a); rd(in.b);
-        break;
-    case Op::PutProp: case Op::InitProp: case Op::InitGetter: case Op::InitSetter: case Op::DefMethod:
-        rd(in.a); rd(in.c);
-        break;
-    case Op::PutElem: case Op::InitElem: case Op::InitGetterElem: case Op::InitSetterElem: case Op::DefPrivate:
-        rd(in.a); rd(in.b); rd(in.c);
-        break;
-    case Op::ArrayPush: case Op::SetProto:
-        rd(in.a); rd(in.b);
         break;
     case Op::Closure: {
         wr(in.a);
@@ -191,22 +75,10 @@ Effects effectsOf(const CodeBlock& code, std::uint32_t i)
         if (in.opcode() == Op::New)
             wr(in.b + 1u);
         break;
-    case Op::IterInit:
-        rd(in.b); wr(in.a); wr(in.a + 1u);
-        break;
     case Op::AsyncIterInit:
         rd(in.b); wr(in.a); wr(in.a + 1u);
         if (in.c)
             rd(in.c);
-        break;
-    case Op::IterNext:
-        rd(in.b); rd(in.b + 1u); wr(in.a); wr(in.b + 1u);
-        break;
-    case Op::IterPair:
-        rd(in.b); rd(in.b + 1u); wr(in.a); wr(in.a + 1u); wr(in.b + 1u);
-        break;
-    case Op::IterClose:
-        rd(in.a); rd(in.a + 1u); wr(in.a + 1u);
         break;
     default:
         e.ok = false;
@@ -247,15 +119,25 @@ bool liveBefore(const CodeBlock& c, Effects (*effects)(const CodeBlock&, std::ui
     std::vector<std::uint32_t> at;
     for (std::uint32_t j = 0; j < n; j = nextOf(c, j)) {
         at.push_back(j);
+        const auto rd = [&](std::uint16_t r) {
+            if (r < c.nregs)
+                use[words * j + r / 64] |= std::uint64_t(1) << (r % 64);
+        };
+        const auto wr = [&](std::uint16_t r) {
+            if (r < c.nregs)
+                keep[words * j + r / 64] &= ~(std::uint64_t(1) << (r % 64));
+        };
+        if (const std::uint16_t regs = opRegsOf(c, j); !(regs & (kListed | kGuards))) {
+            eachReg(c.code[j], regs, rd, wr);
+            continue;
+        }
         const Effects e = effects(c, j);
         if (!e.ok)
             return false;
         for (std::uint16_t r : e.rd)
-            if (r < c.nregs)
-                use[words * j + r / 64] |= std::uint64_t(1) << (r % 64);
+            rd(r);
         for (std::uint16_t r : e.wr)
-            if (r < c.nregs)
-                keep[words * j + r / 64] &= ~(std::uint64_t(1) << (r % 64));
+            wr(r);
     }
     for (bool changed = true; changed;) {
         changed = false;

@@ -95,6 +95,8 @@ bool constructs(const CodeBlock& code)
 opt::Effects effects(const CodeBlock& code, std::uint32_t i)
 {
     opt::Effects e = opt::effectsOf(code, i);
+    if (!(opt::opRegsOf(code, i) & (opt::kListed | opt::kGuards)))
+        return e;
     const Ins& in = code.code[i];
     const Op op = in.opcode();
     if (op == Op::JNotGen && guardExits(code, i))

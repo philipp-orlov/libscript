@@ -1099,8 +1099,7 @@ static bool blameWriters(CodeBlock& code, std::uint32_t h, unsigned r, std::uint
             last = i;
     }
     auto writes = [&](std::uint32_t i, unsigned reg) {
-        const opt::Effects e = opt::effectsOf(code, i);
-        return std::find(e.wr.begin(), e.wr.end(), reg) != e.wr.end();
+        return opt::writesReg(code, i, reg);
     };
     bool changed = false;
     auto note = [&](std::size_t k) {
@@ -3427,8 +3426,7 @@ private:
             for (std::uint32_t j = i; j-- > 0;) {
                 if (code_->code[j].opcode() == Op::Cache)
                     continue;
-                const opt::Effects e = opt::effectsOf(*code_, j);
-                if (std::find(e.wr.begin(), e.wr.end(), std::uint16_t(reg)) != e.wr.end()) {
+                if (opt::writesReg(*code_, j, reg)) {
                     w.at = j;
                     break;
                 }
@@ -11121,8 +11119,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
                 if (code_->code[j].opcode() == Op::Cache)
                     continue;
                 ++seen;
-                const opt::Effects e = opt::effectsOf(*code_, j);
-                if (std::find(e.wr.begin(), e.wr.end(), std::uint16_t(reg)) != e.wr.end())
+                if (opt::writesReg(*code_, j, reg))
                     return j;
             }
             return -1;
@@ -11298,8 +11295,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             for (std::uint32_t j = before; j-- > 0;) {
                 if (code_->code[j].opcode() == Op::Cache)
                     continue;
-                const opt::Effects e = opt::effectsOf(*code_, j);
-                if (std::find(e.wr.begin(), e.wr.end(), std::uint16_t(reg)) != e.wr.end())
+                if (opt::writesReg(*code_, j, reg))
                     return j;
             }
             return -1;

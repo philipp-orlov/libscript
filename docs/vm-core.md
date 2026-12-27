@@ -1338,7 +1338,9 @@ keeps what makes the next remainders quick:
 - With `SCRIPT_JIT_ENV_OVERRIDE`, `SCRIPT_VM_REGEXDUMP=<dir>` writes the code of each matcher to a file.
 - Start search: the first unit by a SIMD scan; without one, a unit that every match has at a fixed distance from its
   start is looked for first.
-- Each regular-expression literal site keeps its compiled program in a table of 512 entries (`VM::regexpLiterals`). A literal
+- Each regular-expression literal site keeps its compiled program in a table of 512 entries (`VM::regexpLiterals`), in its own place
+  or in one of the seven next to it. With one place for each, which two of regexp-octane's literals shared one went by their
+  addresses: in half of the runs, later iterations took 12% longer, because `VM::replaceHits` goes by the literal. A literal
   `RegExp` that the program did not change reads its `lastIndex` by its shape (`VM::regexpLiteralShape`).
 - A literal without `g` and `y` that is only the receiver of `test` or `exec` (`/^b/.test(s)`) is one object for its site
   (`Op::SharedRegExp`, `sharedRegExpLiteral`), while `RegExp.prototype` has its original methods. Such a call neither changes

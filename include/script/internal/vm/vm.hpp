@@ -688,10 +688,21 @@ struct RealmState
     /// 512 entries: a program with many literals (a lexer, an assembler's parser) keeps them all. Out of the VM, whose
     /// other fields keep their places.
     std::vector<RegExpLiteral> regexpLiterals = std::vector<RegExpLiteral>(512);
-    /// The one entry a literal can have. All bits of the addresses count: large texts lie at multiples of their size.
+    /// The entry of a literal, or the one it would take: its own place, the first free one of the seven next to that, or its
+    /// own again. (Two literals of one place would each make what they share anew in every round, and what is known of a
+    /// pattern goes by that: `RegExpText::id`.) All bits of the addresses count: large texts lie at multiples of their size.
     RegExpLiteral& regexpLiteral(JSValue pattern, JSValue flags) noexcept
     {
-        return regexpLiterals[((pattern.bits ^ (flags.bits << 9)) * 0x9E3779B97F4A7C15u) >> 55];
+        const std::size_t own = ((pattern.bits ^ (flags.bits << 9)) * 0x9E3779B97F4A7C15u) >> 55;
+        RegExpLiteral* free = nullptr;
+        for (std::size_t k = 0; k < 8; ++k) {
+            RegExpLiteral& l = regexpLiterals[(own & ~std::size_t(7)) | ((own + k) & 7)];
+            if (l.pattern.bits == pattern.bits && l.flags.bits == flags.bits)
+                return l;
+            if (!l.pattern.bits && !free)
+                free = &l;
+        }
+        return free ? *free : regexpLiterals[own];
     }
     std::uint32_t arrayRootShape = 0;
     std::uint32_t arrayTextEpoch = ~0u;  ///< where `globalEpoch` was when `bi::arrayTextPristine` found its methods as made

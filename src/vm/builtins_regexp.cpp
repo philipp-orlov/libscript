@@ -1865,7 +1865,10 @@ std::uint64_t replaceMade(VM& vm, JSValue re, JSValue input, JSValue with, bool 
     const regex::Program* const program = d->text->program.get();
     if (program && scratchNow && !(flags & regex::kSticky)) [[likely]] {
         const StringView s = asString(input)->text(), w = asString(with)->text();
-        const int found = jit::regexRun(*program, s, 0, *scratchNow);
+        int found = jit::regexRun(*program, s, 0, *scratchNow);
+        // (A match before this one needed more stack, and the frame is to be made again: what is found is still to be kept.)
+        if (found < 0 && program->native.load(std::memory_order_acquire))
+            found = execProgram(vm, *program, s, 0, *scratchNow);
         if (found == 0 || (found > 0 && w.find(u'$') == StringView::npos)) {
             if (flags & regex::kGlobal)
                 *o->slotAt(0) = JSValue::int32(0);

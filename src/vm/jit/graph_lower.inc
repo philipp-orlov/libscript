@@ -2979,6 +2979,14 @@ struct GraphLower
         if (mathCall() || nativeCall() || tameCall() || viaCall())
             return true;
         const Ins& in = code.code[i_];
+        if (i_ < code.callTargetAt.size() && code.callTargetAt[i_] && in.opcode() == Op::Call && !(code.flags & CodeBlock::kBuiltin)) {
+            // More functions than are kept: whichever it is.
+            const CodeBlock::CallTargets& t = code.callTargets[code.callTargetAt[i_] - 1];
+            if (t.more && !t.viaCall && !t.viaApply && !t.viaBound) {
+                def(callJs(nullptr, asTag(reg(in.b)), asTag(reg(in.b + 1u)), ty::Any & ~(ty::Hole | ty::Uninit | ty::Box)));
+                return true;
+            }
+        }
         CodeBlock* C = B.ssaDirectCallee(i_);
         if (!C) {
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
@@ -3124,7 +3132,7 @@ struct GraphLower
         def(v);
         return true;
     }
-    /// The direct call of code `C` with the window of the instruction in hand: `f` on `t`.
+    /// The direct call of code `C` (null: of any that needs nothing special) with the window of the instruction in hand: `f` on `t`.
     Id callJs(const CodeBlock* C, Id f, Id t, std::uint16_t type)
     {
         using namespace graph;
@@ -3136,9 +3144,9 @@ struct GraphLower
         const Id v = make(NOp::CallJs, type, f, t, x);
         at(v).in[3] = y;
         at(v).aux = c;
-        at(v).imm = C->uid;
+        at(v).imm = C ? C->uid : 0;
         at(v).state = here();
-        need = std::max(need, in.b + 1u + C->nregs + 1u);
+        need = std::max(need, in.b + 1u + (C ? C->nregs : kAnyCalleeRegs) + 1u);
         return v;
     }
     /// `aux`: the slots in the object, and from bit 8 on a bit for each that is stored just after.

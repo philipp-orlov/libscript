@@ -11077,9 +11077,11 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             a_.mov(RCX, mem(RAX, kFnCode));
             // Optimized code at a site that has called more than one function already: what it calls next changes nothing
             // (a stub call on each change of callee, every call at a site that alternates).
-            if (note && optimizing() && i < code_->callTargetAt.size() && code_->callTargetAt[i] &&
-                code_->callTargets[code_->callTargetAt[i] - 1].uid[1] != 0)
-                note = false;
+            // (The newer compilers go on until there is no room for another: merging takes in up to four.)
+            if (note && (optimizing() || ssa_ || graph_) && i < code_->callTargetAt.size() && code_->callTargetAt[i]) {
+                const CodeBlock::CallTargets& t = code_->callTargets[code_->callTargetAt[i] - 1];
+                note = optimizing() ? t.uid[1] == 0 : !t.more;
+            }
             if (note) {
                 noteCalled(i);
             }

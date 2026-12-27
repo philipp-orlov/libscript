@@ -229,7 +229,7 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
         const bool news = kind || (note & ~(x.teach < table->notes.size() ? table->notes[x.teach] : 0)) != 0;
         // A compile costs as much as many ways out, by the size of the code: those a large function takes are heard together.
         // (A way that had not run is taken from now on, and all that follows it is in the baseline code.)
-        const std::uint32_t pay = std::uint32_t(code->code.size() / (note & graph::note::Ran ? 64 : 8));
+        const std::uint32_t pay = std::uint32_t(code->code.size() / (note & graph::note::Ran ? 16 : 8));
         table->news += news;
         const bool enough = news ? table->news >= std::max<std::uint32_t>(fresh ? 2 : 1, pay) : x.taken >= std::max<std::uint32_t>(8, pay);
         if (current && code->tier2->early) {

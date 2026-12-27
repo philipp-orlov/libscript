@@ -85,7 +85,7 @@ bool mergeOp(Op op)
     case Op::GetProp: case Op::PutProp: case Op::GetElem: case Op::PutElem: case Op::NewObject: case Op::NewArray:
     case Op::ArrayPush: case Op::InitProp: case Op::InitElem: case Op::Call: case Op::New: case Op::Ret: case Op::Throw:
     case Op::NewBox: case Op::GetBox: case Op::PutBox: case Op::Closure: case Op::FnBox:
-    case Op::ProxyPart: case Op::TrapResult: case Op::OwnAccessor: case Op::ReflectRead: case Op::JHole:
+    case Op::ProxyPart: case Op::TrapResult: case Op::ReflectRead: case Op::JHole:
     // (What a derived class's constructor leaves in a copy that runs it in place.)
     case Op::GetSuperCtorOf: case Op::SetNewTarget: case Op::SuperCall: case Op::FreshThisIfBound: case Op::CheckBound:
     case Op::CheckUnbound: case Op::CheckDerivedRet:
@@ -756,22 +756,6 @@ std::vector<CodeBlock*> viaCallee(VM& vm, const CodeBlock& c, std::uint32_t at)
     return out;
 }
 
-/// The code of the accessors that `o.name` at `at` has found on objects themselves, when it is one (`Op::OwnAccessor`).
-CodeBlock* ownAccessorAt(VM& vm, const CodeBlock& c, std::uint32_t at)
-{
-    const std::uint16_t id = c.code[at + 1].a;
-    if (id == kNoCache || id >= c.caches.size() || (c.caches[id].flags & InlineCache::kMegaSite))
-        return nullptr;
-    const InlineCache& ic = c.caches[id];
-    if (ic.shape || !ic.pad || ic.pad > c.poly.size())
-        return nullptr;
-    const PolyCache& pc = c.poly[ic.pad - 1];
-    for (std::uint8_t k = 0; k < pc.n; ++k)
-        if (pc.e[k].kind != PolyEntry::OwnAccessor || !pc.e[k].next || pc.e[k].next != pc.e[0].next)
-            return nullptr;
-    return pc.n ? blockNow(vm, pc.e[0].next) : nullptr;
-}
-
 /// The script function a read at `at` (a `GetProp` and its cache word) calls: the one getter its cache has found, on a
 /// prototype while the chain to it is as it was (`getterIs` tests the same), or on the object itself when its code has made
 /// one function only, into `fn`; with the block it runs. `set`: the
@@ -1180,9 +1164,6 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
         /// `this` is the receiver.
         bool getter = false;
         bool setter = false;  ///< (with `getter`) `o.name = v` of a setter: `v` its argument, its result let go
-        /// `o.name` or `o.name = v` (`setter`) of an accessor on `o` itself, one of several functions of the callee: called as
-        /// `accessor.call(o, v)` would be in a window past the caller's registers, with the accessor from `OwnAccessor`.
-        bool own = false;
         /// `p.name` of a proxy: its `get` trap, called as `trap.call(handler, target, "name", p)` would be in a window past the
         /// caller's registers (`ProxyPart` fills it), its answer checked (`TrapResult`).
         bool trap = false;
@@ -1275,19 +1256,6 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                     sites.back().setter = set;
                     sites.back().getterFn = fn;
                 }
-            }
-            if (CodeBlock* const A = C ? nullptr : ownAccessorAt(vm, *c, j)) {
-                const bool viaFn = takesSelf(A);
-                const std::uint32_t size = copySize(A) + A->nregs + 8;
-                if (A != c && sameGlobals(*c, *A) && mergeable(vm, A, set ? 1u : 0u, false, false, viaFn ? 2 : 0) && normal < kMergeMaxSites && added + size <= kMergeMaxAdded) {
-                    added += size;
-                    ++normal;
-                    sites.push_back(Site{j, A});
-                    sites.back().own = true;
-                    sites.back().setter = set;
-                    sites.back().viaFn = viaFn;
-                }
-                continue;
             }
             if (!C && !set && c->callProf[j] && !(c->code[j + 1].a < c->caches.size() && (c->caches[c->code[j + 1].a].flags & InlineCache::kMegaSite))) {
                 const std::vector<CodeBlock*> traps = calleesAt(vm, *c, j);
@@ -1867,9 +1835,6 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
             const std::uint16_t proxy = in.b, trapName = in.c;
             if (site->trap)  // (the one site here: the call it stands for)
                 in = Ins::make(Op::Call, in.a, std::uint16_t(c->nregs + 1), 3);
-            const Ins access = in;
-            if (site->own)
-                in = Ins::make(Op::Call, in.a, std::uint16_t(c->nregs + 1), site->setter ? 1 : 0);
             for (; site != sites.end() && site->at == k; ++site) {
                 CodeBlock* C = site->callee;
                 const unsigned via = site->viaCall || site->list == 2 ? 1u : 0u;
@@ -1916,13 +1881,6 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                 if (site->trap) {
                     put(Ins::make(Op::ProxyPart, in.b, proxy, 0), line, *c, n);
                     put(Ins::make(Op::ProxyPart, std::uint16_t(given), proxy, 1), line, *c, n);
-                }
-                if (site->own) {
-                    put(Ins::make(Op::OwnAccessor, in.b, site->setter ? access.a : access.b, site->setter ? 1 : 0), line, *c, n);
-                    put(Ins::make(Op::Cache, putCache(*c, c->code[k + 1].a)), line, *c, n);
-                    put(Ins::make(Op::Mov, std::uint16_t(given), site->setter ? access.a : access.b), line, *c, n);
-                    if (site->setter)
-                        put(Ins::make(Op::Mov, std::uint16_t(given + 1), access.c), line, *c, n);
                 }
                 std::uint32_t guard;
                 if (site->step) {
@@ -2385,7 +2343,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                         for (unsigned r = 0; r < used; ++r)
                             put(Ins::make(Op::LoadUndef, std::uint16_t(inner + r)), C->lines[m], *C, m);
                         releaseSaved(m);
-                        if (site->trap || site->own)
+                        if (site->trap)
                             put(Ins::make(Op::LoadUndef, in.b), C->lines[m], *C, m);
                         if (!tested) {
                             outs.push_back(put(Ins::make(Op::Jmp), C->lines[m], *C, m));

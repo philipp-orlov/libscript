@@ -64,7 +64,7 @@ Effects effectsOf(const CodeBlock& code, std::uint32_t i)
     case Op::NewBox: case Op::CopyBox:
         rd(in.a); wr(in.a);
         break;
-    case Op::GetBox: case Op::NewThis: case Op::FnBox: case Op::ProxyPart: case Op::OwnAccessor: case Op::AwaitVal: case Op::AsyncRet: case Op::AsyncFail:
+    case Op::GetBox: case Op::NewThis: case Op::FnBox: case Op::ProxyPart: case Op::AwaitVal: case Op::AsyncRet: case Op::AsyncFail:
         rd(in.b); wr(in.a);
         break;
     case Op::JNotAwaited:

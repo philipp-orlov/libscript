@@ -1638,7 +1638,7 @@ struct Pass
             return true;
         const Node &x = g.nodes[a], &y = g.nodes[b];
         if (x.op == NOp::KTag && y.op == NOp::KTag)
-            return true;
+            return x.imm != y.imm;  // (one constant has a node in each of two branches)
         auto older = [&](const Node& o, const Node& made) {  // o was there before `made` was
             return o.op == NOp::KTag || o.op == NOp::Param || (o.op != NOp::Phi && o.op != NOp::LdSlot && o.op != NOp::LdElem && o.op != NOp::LdBox && o.op != NOp::LdPoly &&
                                                              o.op != NOp::LdFrame && o.op != NOp::CallJs && dominates(o.block, made.block) && o.block != made.block);

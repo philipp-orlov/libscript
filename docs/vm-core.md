@@ -195,15 +195,26 @@ One more was written and taken out (2026-12-27):
 2. The helper writes the code (`Baseline::write`). It reads the bytecode, `CodeLook`, and addresses that do not change. It reads
    no cell and no cache.
 3. Each later call of the block looks for the code, and takes it as soon as it is there (`BaseJob::settles`).
-4. If no helper has begun when the block is due, the main thread takes the job back and compiles the block itself.
+4. Before it takes the code, the main thread reads again what `wordsOf` and `realmOf` gave the helper (`Baseline::stillSo`). When
+   something has changed, for example `Array.prototype[Symbol.iterator]`, it drops the code and compiles the block itself. Shapes and
+   places of property sites are not read again: the code compares them each time it runs.
+5. If no helper has begun when the block is due, the main thread takes the job back and compiles the block itself.
 
 In the first two milliseconds of a program no thread is started for this (`helperTakes`, `programBegins`). A program that prints one
 line ends by then, and three helpers cost it 0.4 ms of 2.3 and 0.6 MB.
 
 A template that reads the program must ask `propAt` or `wordsAt`, which have the answers on both threads. An instruction that
-is not in the list of `lookAt` keeps its block on the main thread. So do blocks of less than 24 instructions, generators, and
-blocks with private names, with a rest parameter in registers or with BigInts. `dropBaseJobs` ends the jobs of a block that goes,
-of a VM that goes, and all of them before shape ids are given again.
+is not in the list of `lookAt` keeps its block on the main thread. So does a block of less than 24 instructions. `dropBaseJobs`
+ends the jobs of a block that goes, of a VM that goes, and all of them before shape ids are given again. While a helper has a block
+with a rest parameter in registers, `learnRest` does not change its instructions.
+
+Helpers also write the blocks that are made for generators and async functions (`stepOf`, `startBlock`). Such a block runs in the
+interpreter until its code is there, for at most an eighth of the calls after which a block is due.
+
+Helpers first wrote no getters, regular expressions, iterators, private names, generators, rest parameters or BigInts. Since they do
+(2026-12-27), first iterations on two processors take 1.0% less time over 49 programs: raytrace-private-class-fields 15%,
+OfflineAssembler 10%, regexp-octane 9%. Slower: pdfjs 4%. There the one helper has work all the time, and the graph tier's code comes
+later.
 
 A helper also writes the baseline code of a copy that `mergeInline` or `mergeAgain` made (`copyLater`). The block goes on in its own
 code and looks every 40 calls or rounds whether the copy is ready. After eight looks the main thread makes the code itself. The inliner takes the copy for the

@@ -10,14 +10,23 @@ CodeLook::Prop Baseline::propOf(VM& vm, CodeBlock* code, std::uint32_t i)
     Prop p;
     p.at = i;
     const Ins& in = code->code[i];
-    const std::uint16_t cacheId = code->code[i + 1].a;
-    if (cacheId == kNoCache)
-        return p;
-    const InlineCache& ic = code->caches[cacheId];
     const auto auxOf = [&](std::uint32_t shape) {
         const Shape* const s = vm.shapeById(shape);
         return s && s->id == shape ? std::int32_t(s->aux) : -1;
     };
+    const auto wayOf = [&](const PolyEntry& e, bool own) {
+        return CodeLook::Way{e.shape, e.index, own ? auxOf(e.shape) : std::int32_t(e.holder->h.aux), own ? nullptr : e.holder, e.validity};
+    };
+    if (in.opcode() == Op::JNotGetter || in.opcode() == Op::JNotSetter) {
+        for (std::uint32_t k = 0; k < std::size(PolyCache{}.e); ++k)
+            if (const PolyEntry* const e = getterEntry(vm, code, i, k))
+                p.ways[p.n++] = wayOf(*e, e->kind == PolyEntry::OwnAccessor);
+        return p;
+    }
+    const std::uint16_t cacheId = code->code[i + 1].a;
+    if (cacheId == kNoCache)
+        return p;
+    const InlineCache& ic = code->caches[cacheId];
     if (in.opcode() == Op::InitProp) {
         p.kind = ic.shape == 0 || ic.next == 0 ? Prop::Shared : Prop::Add;
         p.next = ic.next;
@@ -25,10 +34,19 @@ CodeLook::Prop Baseline::propOf(VM& vm, CodeBlock* code, std::uint32_t i)
         return p;
     }
     const PolyCache* const pc = ic.pad && ic.pad <= code->poly.size() ? &code->poly[ic.pad - 1] : nullptr;
-    if (ic.shape == 0 && pc && pc->n && (pc->e[0].kind == PolyEntry::OwnAccessor || pc->e[0].kind == PolyEntry::ProtoAccessor))
-        return p;  // getters and setters are called from the general templates
     p.kind = Prop::Shared;
     const bool mega = ic.flags & InlineCache::kMegaSite;
+    if (ic.shape == 0 && pc && (in.opcode() == Op::PutProp || code->atoms[in.c] != vm.atoms.length) &&
+        std::all_of(pc->e, pc->e + pc->n, [](const PolyEntry& e) { return e.kind == PolyEntry::OwnAccessor || e.kind == PolyEntry::ProtoAccessor; })) {
+        for (unsigned k = 0; k < pc->n; ++k)
+            if (const PolyEntry& e = pc->e[k]; e.kind == PolyEntry::OwnAccessor || (e.holder && e.validity && e.validity->valid))
+                p.ways[p.n++] = wayOf(e, e.kind == PolyEntry::OwnAccessor);
+        if (p.n) {
+            p.kind = Prop::Accessor;
+            p.mega = mega;
+            return p;
+        }
+    }
     if (in.opcode() == Op::PutProp) {
         if (ic.shape == 0 || ic.holder || mega)
             return p;
@@ -117,15 +135,99 @@ void Baseline::wordsOf(VM& vm, CodeBlock* code, std::uint32_t i, std::vector<std
         return;
     }
     case Op::JNotPromise: to.push_back(vm.promiseCtor.bits); return;
+    case Op::NewRegExp: {
+        // Where the site's literal is kept (0: the runtime makes one each time), and the function that takes it.
+        const JSValue pattern = code->consts[in.b], flags = code->consts[in.c];
+        if (!vm.shareMatchLiterals || !regExpArgument(&in) || asString(flags)->text().find(u'y') != StringView::npos) {
+            to.insert(to.end(), {0, 0});
+            return;
+        }
+        // (Which of them it is goes by the name it was read by, a little before; the callee is compared.)
+        JSValue taker = vm.regexpTakers[0];
+        for (std::uint32_t j = i; j-- > 0 && i - j < 16;)
+            if (const Ins& read = code->code[j]; read.opcode() == Op::GetProp && read.a == in.a - 2u) {
+                const JSValue* const named = vm.protos.string->findOwn(vm, code->atoms[read.c]);
+                for (const JSValue v : vm.regexpTakers)
+                    if (named && v == *named)
+                        taker = v;
+                break;
+            }
+        to.insert(to.end(), {reinterpret_cast<std::uint64_t>(&vm.regexpLiteral(pattern, flags)), taker.bits});
+        return;
+    }
+    case Op::SharedRegExp:
+        to.insert(to.end(), {reinterpret_cast<std::uint64_t>(&vm.regexpLiteral(code->consts[in.b], code->consts[in.c])), 0});
+        return;
+    case Op::IterInit: {
+        // The root shape of arrays (0: arrays do not iterate as made); then of `Array.prototype` and of its iterators'
+        // prototype the validity, where the method is, and the method.
+        std::uint8_t attrs = 0;
+        JSObject* const arrays = vm.protos.array;
+        JSObject* const iterators = vm.protos.iteratorFamilies[bi::kArrayIterator];
+        const JSValue* const iter = arrays->findOwn(vm, vm.atoms.symIterator, &attrs);
+        const JSValue* const next = iterators->findOwn(vm, vm.atoms.next, &attrs);
+        ValidityCell* const ofArray = vm.validityOf(arrays);
+        ValidityCell* const ofNext = vm.validityOf(iterators);
+        if (!iter || !next || *iter != vm.origArrayValues || *next != vm.origIteratorNext || !ofArray->valid || !ofNext->valid) {
+            to.push_back(0);
+            return;
+        }
+        to.insert(to.end(), {realmOf(vm).arrayRoot, reinterpret_cast<std::uint64_t>(ofArray), reinterpret_cast<std::uint64_t>(iter),
+                             vm.origArrayValues.bits, reinterpret_cast<std::uint64_t>(ofNext), reinterpret_cast<std::uint64_t>(next),
+                             vm.origIteratorNext.bits});
+        return;
+    }
+    case Op::GenNew: {
+        // The size of the generator's cell (0: made by the runtime), where its function keeps the shape, its class, and the
+        // words of its state.
+        const auto key = std::uint64_t(code->consts[in.c].asNumber());
+        CodeBlock* const of = vm.codeByUid(key / 4096);
+        if (!of || !generatorInCell(of) || in.b != 2u + of->suspendMax) {
+            to.push_back(0);
+            return;
+        }
+        std::uint64_t words[kGenStateWords];
+        generatorImage(of, of->suspendMax, std::uint32_t(key % 4096), words);
+        to.insert(to.end(), {generatorCellBytes(of), reinterpret_cast<std::uint64_t>(&of->generatorShape),
+                             std::uint64_t((of->flags & CodeBlock::kAsyncGen) ? ObjClass::AsyncGenerator : ObjClass::Generator)});
+        to.insert(to.end(), words, words + kGenStateWords);
+        return;
+    }
     default: to.push_back(vm.builtinFor(in.b).bits); return;  // JNotBuiltin
     }
+}
+
+CodeLook::Realm Baseline::realmOf(VM& vm)
+{
+    if (!vm.arrayRootShape)
+        vm.arrayRootShape = vm.rootShapeFor(vm.protos.array, 0)->id;
+    if (!vm.argumentsRootShape)
+        vm.argumentsRootShape = vm.rootShapeFor(vm.protos.arguments, 0)->id;
+    return {vm.realmBits, vm.arrayRootShape, vm.argumentsRootShape, vm.origGeneratorNext.bits, vm.origAsyncGenNext.bits};
+}
+
+bool Baseline::stillSo(VM& vm, CodeBlock* code, const CodeLook& look)
+{
+    if (!(look.realm == realmOf(vm)))
+        return false;
+    std::vector<std::uint64_t> now;
+    for (std::size_t at = 0; at < look.words.size(); at += 2 + look.words[at + 1]) {
+        const std::uint32_t i = std::uint32_t(look.words[at]);
+        if (const Op op = code->code[i].opcode(); op == Op::GetGlobal || op == Op::GetGlobalOrUndef)
+            continue;  // (the code compares the record, which has often learned meanwhile)
+        now.clear();
+        wordsOf(vm, code, i, now);
+        if (!std::equal(now.begin(), now.end(), look.words.begin() + std::ptrdiff_t(at) + 2, look.words.begin() + std::ptrdiff_t(at + 2 + look.words[at + 1])))
+            return false;
+    }
+    return true;
 }
 
 bool Baseline::lookAt(VM& vm, CodeBlock* code, std::uint32_t i, CodeLook& look)
 {
     const Ins& in = code->code[i];
     switch (in.opcode()) {
-    case Op::GetProp: case Op::PutProp: case Op::InitProp: {
+    case Op::GetProp: case Op::PutProp: case Op::InitProp: case Op::JNotGetter: case Op::JNotSetter: {
         look.props.push_back(propOf(vm, code, i));
         const CodeLook::Prop& p = look.props.back();
         for (const CodeLook::Way& w : p.ways)
@@ -133,15 +235,21 @@ bool Baseline::lookAt(VM& vm, CodeBlock* code, std::uint32_t i, CodeLook& look)
                 look.cells.push_back(w.validity);
                 vm.retainValidity(w.validity);
             }
-        return p.kind != CodeLook::Prop::General || in.opcode() == Op::InitProp;
+        return p.kind != CodeLook::Prop::General || (in.opcode() != Op::GetProp && in.opcode() != Op::PutProp);
     }
     case Op::GetGlobal: case Op::GetGlobalOrUndef: case Op::PutGlobal: case Op::StrCat: case Op::NewObject: case Op::NewArray:
-    case Op::Closure: case Op::JNotCode: case Op::JNotPromise: case Op::JNotBuiltin: {
+    case Op::Closure: case Op::JNotCode: case Op::JNotPromise: case Op::JNotBuiltin: case Op::NewRegExp: case Op::SharedRegExp:
+    case Op::IterInit: case Op::GenNew: {
         const std::size_t at = look.words.size();
         look.words.push_back(i);
         look.words.push_back(0);
         wordsOf(vm, code, i, look.words);
         look.words[at + 1] = look.words.size() - at - 2;
+        if (in.opcode() == Op::IterInit && look.words[at + 2])
+            for (const std::size_t cell : {at + 3, at + 6}) {
+                look.cells.push_back(reinterpret_cast<ValidityCell*>(look.words[cell]));
+                vm.retainValidity(look.cells.back());
+            }
         return true;
     }
     case Op::ModI: return std::int16_t(in.c) > 0;
@@ -159,7 +267,14 @@ bool Baseline::lookAt(VM& vm, CodeBlock* code, std::uint32_t i, CodeLook& look)
     case Op::GetUpval: case Op::PutUpval: case Op::GetBox: case Op::PutBox: case Op::NewBox: case Op::CheckInit: case Op::FnBox:
     case Op::NewThis: case Op::LoadCallee: case Op::Throw: case Op::In: case Op::Append: case Op::ArrayPush: case Op::Unshare:
     case Op::JNullish: case Op::JNotNullish: case Op::JUndefined: case Op::JNotUndefined: case Op::JHole: case Op::JNotCallee:
-    case Op::IterNext: case Op::IterClose:
+    case Op::IterNext: case Op::IterClose: case Op::CopyBox: case Op::ToNumber: case Op::FieldInit: case Op::ArgCount:
+    case Op::KeysOf: case Op::ForInHas: case Op::CheckObject: case Op::IterBegin: case Op::SpreadArr: case Op::JNotScriptFn:
+    case Op::JNotPlainIter: case Op::JNotArgs: case Op::JNotGen: case Op::GenAt: case Op::GenGet: case Op::GenPut: case Op::GenRun:
+    case Op::GenStop: case Op::GenEnd: case Op::ReflectRead: case Op::JNotAwaited: case Op::AwaitVal: case Op::AsyncEnter:
+    case Op::AsyncLeave: case Op::AsyncStop: case Op::AsyncRet: case Op::AsyncFail: case Op::AsyncIterInit: case Op::AsyncGenNext:
+    case Op::GenStart: case Op::Yield: case Op::YieldDelegate: case Op::Await: case Op::GenStep: case Op::GenRaw: case Op::GenFn:
+    case Op::GetIteratorObj: case Op::DelegateCall: case Op::DelegateDone: case Op::JNotPairs: case Op::IterPair:
+    case Op::JNotArrayIter: case Op::JNotRest: case Op::RestList: case Op::DefPrivate:
         return true;
     default:
         return false;
@@ -204,8 +319,11 @@ struct BaseJob
     static void give(VM& vm, CodeBlock* code)
     {
         const std::size_t n = code->code.size();
-        code->tries.noHelper = !vm.ctx.options.helperThreads || n < kLeast ||
-                         (code->flags & (CodeBlock::kGenerator | CodeBlock::kPrivate | CodeBlock::kRestRegs));
+        const bool stops = code->flags & CodeBlock::kGenerator;
+        if (stops && !code->suspendMax)
+            opt::planSuspends(*code);
+        // (A generator that keeps nothing where it stops is planned again each time.)
+        code->tries.noHelper = !vm.ctx.options.helperThreads || n < kLeast || (stops && !code->suspendMax);
         if (code->tries.noHelper || !helperTakes())
             return;
         // (Asked last: the first time they write the code that all blocks and sites share, which a short program does without.)
@@ -227,15 +345,18 @@ struct BaseJob
             code->globalRecs.assign(n, CodeBlock::GlobalRec{});
         if (code->callProf.empty())
             code->callProf.assign(n, 0);
+        if ((code->flags & CodeBlock::kPrivate) && code->privCaches.empty())
+            code->privCaches.assign(n, PrivateCache{});
         iterStubs();
         ropeStubs(vm);
         auto job = std::make_unique<BaseJob>(vm, code);
         CodeLook& look = job->look;
         for (std::uint32_t i = 0; i < n; i += i + 1 < n && code->code[i + 1].opcode() == Op::Cache ? 2 : 1)
-            if (!Baseline::lookAt(vm, code, i, look) || ((code->prof[i] & kProfBig) && code->code[i].opcode() != Op::PutElem)) {
+            if (!Baseline::lookAt(vm, code, i, look)) {
                 code->tries.noHelper = true;
                 return;
             }
+        look.realm = Baseline::realmOf(vm);
         look.prof.assign(code->prof.begin(), code->prof.end());
         look.elemProf.assign(code->elemProf.begin(), code->elemProf.end());
         look.elemKinds.assign(code->elemKinds.begin(), code->elemKinds.end());
@@ -274,6 +395,10 @@ struct BaseJob
 #endif
         vm.baseJobs.erase(at);
         const std::unique_ptr<BaseJob> mine(j);
+        if (j->wrote && !Baseline::stillSo(vm, code, j->look)) {
+            releaseCode(j->written.span);
+            j->wrote = false;
+        }
         if (!j->wrote) {
             j->keepNotes();
             return false;
@@ -299,6 +424,11 @@ struct BaseJob
     }
 };
 
+bool helperWrites(const VM& vm, const CodeBlock* code) noexcept
+{
+    return std::any_of(vm.baseJobs.begin(), vm.baseJobs.end(), [&](const BaseJob* j) { return j->code == code; });
+}
+
 bool writeCopy(VM& vm, CodeBlock* d)
 {
     const std::size_t before = vm.baseJobs.size();
@@ -316,8 +446,7 @@ bool writeCopy(VM& vm, CodeBlock* d)
 
 bool copyWritten(VM& vm, CodeBlock* d, bool now)
 {
-    const bool given = std::any_of(vm.baseJobs.begin(), vm.baseJobs.end(), [&](const BaseJob* j) { return j->code == d; });
-    if (given && !now) {
+    if (!now && helperWrites(vm, d)) {
         const VM::CodeWork busy(vm);
         if (BaseJob::settles(vm, d, When::Near))
             return d->tier1 != nullptr;

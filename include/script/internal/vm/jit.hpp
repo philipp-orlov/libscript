@@ -395,6 +395,8 @@ void dropBaseJobs(VM& vm, CodeBlock* code) noexcept;
 /// null) it will not be made; `now`: it is wanted, whoever makes it.
 bool writeCopy(VM& vm, CodeBlock* d);
 bool copyWritten(VM& vm, CodeBlock* d, bool now);
+/// Whether a helper has `code` to write its baseline code: its instructions stay as they are.
+bool helperWrites(const VM& vm, const CodeBlock* code) noexcept;
 void releaseTier1(Tier1Code* code, VM* vm) noexcept;
 /// A copy of `code` that runs the function's calls of itself in place one level deep, made once and kept while a function
 /// holds it (null when the function is not one for it); it comes with no count of its own. See self_inline.cpp.
@@ -403,7 +405,7 @@ CodeBlock* selfInline(VM& vm, CodeBlock* code);
 /// gen_step.cpp.
 CodeBlock* stepBlock(VM& vm, CodeBlock* code);
 /// The block that a call of `code`, a generator's or an async function's, runs as an ordinary function (`GenPlan::start`),
-/// compiled; null when it cannot be made.
+/// compiled or with a helper that does it; null when it cannot be made.
 CodeBlock* startBlock(VM& vm, CodeBlock* code);
 /// The constant of `GenNew` and `AsyncStop`: the uid of a block and one of its first 4096 instructions.
 inline JSValue startKey(std::uint64_t uid, std::uint32_t pc) noexcept { return JSValue::boxNumber(double(uid * 4096 + pc)); }
@@ -518,7 +520,7 @@ void jitUnwrapBound(VM& vm, JSValue* R, std::uint32_t base, std::uint32_t* argc)
 bool jitUnwrapCall(VM& vm, JSValue* R, std::uint32_t* base, std::uint32_t* argc) noexcept;
 /// The call's arguments in an array, for `arguments` and rest parameters.
 JSArray* jitCaptureArguments(VM& vm, const CodeBlock* c, const JSValue* args, std::uint32_t argc);
-void learnRest(CodeBlock* c, std::uint32_t argc) noexcept;
+void learnRest(const VM& vm, CodeBlock* c, std::uint32_t argc) noexcept;
 int jitIn(VM& vm, std::uint32_t index);
 int jitTrapRefused(VM& vm, std::uint32_t index);  ///< throws what a store in strict code does when a `set` trap refused it
 int jitToString(VM& vm, std::uint32_t index);

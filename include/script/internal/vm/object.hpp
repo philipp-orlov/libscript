@@ -146,6 +146,16 @@ struct JSObject
     void toDictionary(VM& vm);
     /// A dictionary about to move, drop or change a key: a shape an inline cache holds is given up for a new one.
     void dictionaryChanging(VM& vm);
+    /// Where the property named by the whole number `n` is in a dictionary that has `Dictionary::ints` up to there: null when there is
+    /// none, or (`known` false) when nothing is known of it.
+    JSValue* intSlot(std::uint32_t n, bool* known) noexcept
+    {
+        Rare* const r = rare();
+        const Dictionary* const d = r ? r->dict : nullptr;
+        *known = d && n < d->intCount;
+        const std::uint32_t at = *known ? d->ints[n] : 0;
+        return !at ? nullptr : std::int32_t(at) < 0 ? slotAt(~at) : slotAt(at - 1 + d->intInside);
+    }
     /// Whether an inline cache may hold this dictionary's shape for a read of its own property: one read often enough.
     bool cacheDictionary(VM& vm) noexcept;
     /// Every own property in the order they were added.

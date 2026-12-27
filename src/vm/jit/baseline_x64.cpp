@@ -2823,7 +2823,7 @@ constexpr std::int32_t kBufferShared = std::int32_t(offsetof(BufferState, shared
 constexpr std::int32_t kShapeId = std::int32_t(offsetof(Shape, id));
 constexpr std::int32_t kShapeAuxIds = std::int32_t(offsetof(Shape, auxIds));
 constexpr std::int32_t kShapeSlotHint = std::int32_t(offsetof(Shape, slotHint));
-constexpr std::int32_t kShapePinned = std::int32_t(offsetof(Shape, pinned));
+constexpr std::int32_t kShapeMarks = std::int32_t(offsetof(Shape, marks));
 constexpr std::int32_t kShapeFlags = std::int32_t(offsetof(Shape, flags));
 constexpr std::int32_t kShapeCount = std::int32_t(offsetof(Shape, count));
 constexpr std::int32_t kShapeProto = std::int32_t(offsetof(Shape, proto));
@@ -12897,6 +12897,8 @@ bool VM::forgetShapeIds() noexcept
         s.withResolversShape = 0;
         s.iterResultShape = 0;
         s.descriptorShapes[0] = s.descriptorShapes[1] = 0;
+        for (VM::DescriptorSlots& d : s.descriptorSlots)
+            d.shape = 0;
     };
     forgetIn(*this);
     for (RealmSlot& r : realms_)

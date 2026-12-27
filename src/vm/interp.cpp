@@ -692,6 +692,14 @@ JSValue forInKeysSlow(VM& vm, JSValue value, VM::ForInNames& entry, bool hit, bo
     if (keys.isException())
         return keys;
     entry.own = *own;
+    if (*own) {
+        Shape* const s = asObject(value)->shapeOf(vm);
+        bool all = s->count == static_cast<JSArray*>(asObject(keys))->length;
+        for (const Shape* sh = s; sh && sh->count && all; sh = sh->parent)
+            all = !(sh->attrs & attr::kAccessor);
+        if (all)
+            s->marks |= Shape::kListed;
+    }
     for (Key k : entry.names)
         release(JSValue::cell(k));
     entry.names.clear();
@@ -7216,6 +7224,20 @@ int jitKeysOf(VM& vm, std::uint32_t index)
     return 1;
 }
 
+/// `KeysOf` for optimized code: the names when all are the object's own, else 0 (and nothing has happened).
+std::uint64_t graphOwnNames(VM* vm, std::uint64_t cell) noexcept
+{
+    const JSValue value = JSValue::raw(cell);
+    for (JSObject* o = asObject(value); o; o = o->proto(*vm))
+        if (o->cls() != ObjClass::Plain || proxyOf(o))
+            return 0;
+    bool own;
+    const JSValue keys = forInKeys(*vm, value, &own);
+    if (keys.isException())
+        vm->clearException();
+    return own && !keys.isException() ? keys.bits : 0;
+}
+
 /// `ForInHas` past the test of the shape compiled code makes: 1 to go on with the key, 2 to skip it, 0 on an exception.
 int jitForInHas(VM& vm, std::uint32_t index)
 {
@@ -7899,12 +7921,36 @@ static Key nameOf(VM& vm, JSValue k) noexcept
     }
 }
 
+/// `o` is read or written by a whole number that `Dictionary::ints` does not say anything of: a dictionary that has met this a few
+/// times gets one. Not a prototype or the global object, whose writes the runtime watches, and nothing that inherits from
+/// more than `Object.prototype`: code takes a number that is not there for undefined.
+[[gnu::noinline]] static void askInts(VM& vm, JSObject* o) noexcept
+{
+    constexpr std::uint8_t kAsks = 8;
+    if (o->cls() != ObjClass::Plain || !o->isDictionary(vm) || o->isProto() || vm.isGlobal(o))
+        return;
+    Dictionary& d = *o->rare()->dict;
+    if (d.ints || d.live / 2 < d.intTried || ++d.intAsks < kAsks)
+        return;
+    d.intAsks = 0;
+    d.intTried = d.live;
+    if (JSObject* const p = o->proto(vm); p && p != vm.protos.object)
+        return;
+    d.intInside = o->h.aux;
+    d.indexInts();
+}
+
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitKeyedRead(VM* vm, std::uint64_t objectBits, std::uint64_t keyBits) noexcept
 {
     const JSValue base = JSValue::raw(objectBits), k = JSValue::raw(keyBits);
     if (!isObject(base) || asObject(base)->cls() != ObjClass::Plain)
         return 0;
     if (k.isInt32() && k.asInt32() >= 0) {
+        bool known;
+        if (const JSValue* const slot = asObject(base)->intSlot(std::uint32_t(k.asInt32()), &known))
+            return slot->bits;
+        if (!known)
+            askInts(*vm, asObject(base));
         // An index no object has by name: no name is made for it.
         bool plain = true;
         for (JSObject* o = asObject(base); o && plain; o = o->proto(*vm))
@@ -7939,6 +7985,15 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitKeyedPut(VM* vm, std::uint64_
     if (!isObject(base) || asObject(base)->cls() != ObjClass::Plain || asObject(base) == vm->global || asObject(base)->isProto())
         return 0;
     JSObject* const o = asObject(base);
+    if (const JSValue k = JSValue::raw(keyBits); k.isInt32() && k.asInt32() >= 0) {
+        bool known;
+        if (JSValue* const slot = o->intSlot(std::uint32_t(k.asInt32()), &known)) {
+            storeSlot(o, slot, JSValue::raw(v));
+            return 1;
+        }
+        if (!known)
+            askInts(*vm, o);
+    }
     const Key key = nameOf(*vm, JSValue::raw(keyBits));
     if (!key)
         return 0;
@@ -7997,6 +8052,16 @@ int jitGetElem(VM& vm, std::uint32_t index)
     JSValue* R = c.R;
     const JSValue base = R[ins->b];
     JSValue k = R[ins->c];
+    if (k.isInt32() && k.asInt32() >= 0 && isObject(base) && asObject(base)->cls() == ObjClass::Plain) {
+        bool known;
+        if (const JSValue* const slot = asObject(base)->intSlot(std::uint32_t(k.asInt32()), &known)) {
+            noteElem(c.code, index, base);
+            copyReg(vm, R[ins->a], *slot);
+            return 1;
+        }
+        if (!known)
+            askInts(vm, asObject(base));
+    }
     if (!k.isCell() && isObject(base))
         k = nameAtOnce(vm, asObject(base), k);
     if (isString(k) && isObject(base) && !hasElems(asObject(base)) && asObject(base)->cls() != ObjClass::TypedArray &&
@@ -8196,6 +8261,16 @@ int jitPutElem(VM& vm, std::uint32_t index)
     JSValue* R = c.R;
     const JSValue base = R[ins->a];
     JSValue k = indexOfElems(base, R[ins->b]);
+    if (k.isInt32() && k.asInt32() >= 0 && isObject(base) && asObject(base)->cls() == ObjClass::Plain && !asObject(base)->isProto()) {
+        bool known;
+        if (JSValue* const slot = asObject(base)->intSlot(std::uint32_t(k.asInt32()), &known)) {
+            noteElem(c.code, index, base);
+            storeSlot(asObject(base), slot, R[ins->c]);
+            return 1;
+        }
+        if (!known)
+            askInts(vm, asObject(base));
+    }
     if (!k.isCell() && isObject(base))
         k = nameAtOnce(vm, asObject(base), k);
     // A symbol or a name as the key: the site's cache, as a named store's.

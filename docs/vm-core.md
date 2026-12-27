@@ -704,6 +704,9 @@ table (`mm::Glob` in `readsOf` and `writesOf`). An int32 or an object is looked 
 and each step along a Map or a Set (`TabStep`, with the number of the entry from `TabSeq`), use shared routines of `GraphStubs`.
 A table with missing numbers goes to the runtime (`scriptVmTableWalk`, `scriptVmTableStep`). The profile says what an `IterInit`
 has met (`elemprof::kTableIter`, `kGenIter`). `JNotArrayIter` is a check of the epoch, which costs no instruction (`CkEpoch`).
+A `for...in` over a plain object whose names are all its own gets them from one call (`graphOwnNames`). `ForInHas` is then a
+comparison of the shape id (`LdShape`) with that of the start, which costs nothing in a loop that writes no shape. `o[k]` of the
+name the loop is at reads the slot with the number of the name (`LdNth`), where the shape is marked `Shape::kListed`.
 
 **Numbers.** `x ** 2`, `x ** 0.5` and `Math.clz32` are done in place.
 
@@ -900,6 +903,14 @@ the id of its code (`PolyEntry::next`), and the call is guarded by that code. Ot
 `delete` of a property gives a plain object of up to 16 properties the shape that has the others (`shapeWithout`), so its reads
 stay cached. A program that makes more than 512 new shapes in this way gets dictionaries (`VM::cutShapes`), as larger
 objects do.
+
+**Whole numbers as names.** A plain object of 16 properties that gains one more whole number for a name becomes a dictionary.
+A dictionary that is read or written by such numbers a few times gets `Dictionary::ints`: for each number, the slot that has
+the property, or 0. It has at most 64 places and 8 for each such name, and must reach at least half of the names. An
+object has it only while it inherits from `Object.prototype` or nothing, and all its properties so named are plain data.
+`Dictionary::add` and `erase` keep it, and a change of an attribute or of the prototype drops it. The runtime asks
+`JSObject::intSlot` first. The graph tier reads and writes the slot in place (`LdDict`, `LdInt`, `StInt`). Where
+`Object.prototype` has no number for a name (`VM::holeStoreCell`), it takes a number that is not there for undefined.
 
 A site that sees more shapes than that is marked megamorphic (`InlineCache::flags`) and reads through one table for the VM
 (4,096 entries, `VM::kMegaBits`), keyed by shape and name. An entry says where the value is: a slot of the object, a slot of

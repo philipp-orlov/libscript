@@ -746,6 +746,16 @@ struct HostInstance : HostState
     }
 };
 
+/// `v` as a `Value` at `to` that takes no count: the caller of a host function holds what it passes for the length of the call.
+/// Such a value is never destroyed.
+inline void lend(void* to, VM& vm, JSValue v)
+{
+    if (v.isCell())
+        detail::Access::lend(to, isVmCell(v.asCell()) ? Type::Object : typeOfCell(v.asCell()), v.asCell());
+    else
+        new (to) Value(toValue(vm, v));
+}
+
 /// What a host function does with an exception of its own.
 JSValue hostCall(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc, void* data)
 {
@@ -756,10 +766,21 @@ JSValue hostCall(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc, 
     // Each made at its place, over the undefined that is there (which holds nothing): adding them one by one waits
     // on the vector's end each time, and assigning looks at what was there first.
     values.resize(argc);
+    struct Lent
+    {
+        std::vector<Value>& values;
+        ~Lent()
+        {
+            for (Value& v : values)
+                new (static_cast<void*>(&v)) Value();
+        }
+    } const lent{values};
     Value* const to = values.data();
     for (std::uint32_t i = 0; i < argc; ++i)
-        new (static_cast<void*>(to + i)) Value(toValue(vm, args[i]));
-    const Value thisValue = toValue(vm, self);
+        lend(to + i, vm, args[i]);
+    alignas(Value) std::byte receiver[sizeof(Value)];
+    lend(receiver, vm, self);
+    const Value& thisValue = *std::launder(reinterpret_cast<const Value*>(receiver));
     const bool isNew = !vm.newTarget.isUndefined();
     CallInfo info = detail::Access::makeCallInfo(ctx.owner, &thisValue, &values, isNew);
     ContextImpl::ActiveEngine active(ctx, EngineKind::Vm);
@@ -2148,6 +2169,35 @@ void setAsyncContext(ContextImpl& ctx, const Value& v)
     VM& vm = ctx.vm();
     Locked lock(ctx);
     vm.setAsyncContext(fromValue(vm, v));  // owned
+}
+
+/// The value there was goes over to the caller.
+static JSValue swapAsyncContext(VM& vm, const JSValue* args, unsigned argc)
+{
+    const JSValue was = vm.asyncContext;
+    retain(was);
+    if (argc) {
+        retain(args[0]);
+        vm.setAsyncContext(args[0]);
+    }
+    return was;
+}
+
+static std::uint64_t SCRIPT_JIT_ABI swapAsyncContextDirect(VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
+{
+    if (!vm->deferred || (argc && !vm->asyncContextUsed))
+        return 0;
+    return swapAsyncContext(*vm, thisAndArgs + 1, argc).bits;
+}
+
+Value asyncContextFunction(ContextImpl& ctx)
+{
+    VM& vm = ctx.vm();
+    Locked lock(ctx);
+    const FastNative native = [](VM& v, JSValue, const JSValue* args, unsigned argc, void*) -> JSValue { return swapAsyncContext(v, args, argc); };
+    JSFunction* f = vm.newNativeFunction(vm.protos.function, native, nullptr, vm.internKey(std::string_view("asyncContext")), 0);
+    f->rare()->direct = swapAsyncContextDirect;
+    return adopt(vm, toJSValue(f));
 }
 
 bool hasPendingJobs(ContextImpl& ctx) noexcept

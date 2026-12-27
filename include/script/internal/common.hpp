@@ -521,6 +521,13 @@ struct Access
             incRef(o);
         return v;
     }
+    /// Wrap a cell with no reference, at `to`: for a value that is never destroyed, of a cell that somebody else keeps.
+    static void lend(void* to, Type t, GCObject* o) noexcept
+    {
+        Value* const v = new (to) Value();
+        v->tag_ = t;
+        v->obj_ = o;
+    }
     /// Wrap a cell, taking over the caller's reference.
     static Value adopt(Type t, GCObject* o) noexcept
     {

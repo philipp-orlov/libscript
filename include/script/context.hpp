@@ -634,6 +634,8 @@ public:
     /// callbacks it queues itself (timers, I/O) and sets it again when it calls them.
     Value asyncContext();
     void setAsyncContext(const Value& value);
+    /// Both as one function of the engine: `f()` gives the value; `f(value)` makes `value` current and gives the one before.
+    Value asyncContextFunction();
 
     // --------------------------------------------------------- bindings ---
 

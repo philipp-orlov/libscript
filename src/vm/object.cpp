@@ -1267,7 +1267,8 @@ void JSObject::putOwn(VM& vm, Key key, JSValue value, std::uint8_t attrs)
         }
         const JSValue previous = *slot;
         *slot = value;
-        vm.slotWritten(this, slot);
+        if (previous != value)
+            vm.slotWritten(this, slot);
         release(previous);
         return;
     }

@@ -200,6 +200,13 @@ TEST(aCompileInFlightIsRefusedWhenWhatItRestsOnMoves)
     CHECK(!vm.compileEnds(rests, since));
     since = vm.compileBegins();
     t.a->putOwn(vm, t.f.key("m"), num(2));
+    CHECK(vm.compileEnds(rests, since));  // data that nothing took for a constant
+    CHECK(vm.watchField(t.a, t.a->indexOfSlot(t.a->findOwn(vm, t.f.key("m")))));
+    since = vm.compileBegins();
+    t.a->putOwn(vm, t.f.key("m"), num(2));
+    CHECK(vm.compileEnds(rests, since));  // what it holds already
+    since = vm.compileBegins();
+    t.a->putOwn(vm, t.f.key("m"), num(3));
     CHECK(!vm.compileEnds(rests, since));
 
     // Two in flight: a change counts for those begun before it, and is forgotten with the last.

@@ -260,7 +260,23 @@ struct VM::Tracer
                     if (o->h.cls == std::uint8_t(ObjClass::Array))
                         a->repack(a->packed);
                     const JSValue* const store = a->store;
-                    for (std::uint32_t i = a->firstCell(), length = a->length; i < length; ++i)
+                    std::uint32_t i = a->firstCell();
+                    const std::uint32_t length = a->length;
+                    if (length - i >= 1024 && length > i) {
+                        // Often the same few cells again and again (texts): each is marked once.
+                        std::uint64_t seen[256] = {};
+                        for (; i < length; ++i) {
+                            const JSValue v = store[i];
+                            if (!v.isCell())
+                                continue;
+                            std::uint64_t& last = seen[(v.bits >> 4) % 256];
+                            if (last != v.bits) {
+                                last = v.bits;
+                                cell(v.asCell());
+                            }
+                        }
+                    }
+                    for (; i < length; ++i)
                         value(store[i]);
                     break;
                 }

@@ -641,7 +641,8 @@ inline constexpr std::uint16_t kSlotReg = 0xFFFF;
 /// An object the code does not make (`Pass::objects`): a way out where it is wanted does.
 struct Unmade
 {
-    std::uint32_t shape, aux;    ///< as `NewObj` has them
+    std::uint32_t shape, aux;    ///< as `NewObj` has them; or `kClosure` and the instruction that makes it, its slots the variables' boxes
+    static constexpr std::uint32_t kClosure = ~0u;
     std::uint32_t first, count;  ///< its slots, in `Graph::regs` (the others are undefined)
 };
 

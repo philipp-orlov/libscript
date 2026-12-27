@@ -51,6 +51,20 @@ static std::uint64_t graphAppend(VM* vm, std::uint64_t x, std::uint64_t y) noexc
     return graphJoin(vm, x, y);
 }
 
+/// The same of a character by its code.
+static std::uint64_t graphAppendUnit(VM* vm, std::uint64_t x, std::uint64_t unit) noexcept
+{
+    const Char c = Char(unit);
+    try {
+        const JSValue y = makeString(*vm, StringView(&c, 1));
+        const std::uint64_t r = graphAppend(vm, x, y.bits);
+        release(y);
+        return r;
+    } catch (...) {
+        return 0;
+    }
+}
+
 /// A large string that grew in its register, and is held by more now (`Op::Unshare`).
 static void graphTrim(VM* vm, std::uint64_t s) noexcept { vm->ctx.trimString(asString(JSValue::raw(s))); }
 
@@ -181,7 +195,7 @@ const TextStubs& textStubs(VM& vm)
                 a.rawImm(kOut, sizeof(StringCell));
                 wordX2(kOut, kOut, 8);
                 cmpX(kT, kOut);
-                a.rawCond(LO, slow);
+                a.rawCond(LO, plain);
                 units(kT, kY, 3);
                 a.rawAdd(2, kX, sizeof(StringCell));
                 wordX2(2, 2, 0);
@@ -237,9 +251,14 @@ const TextStubs& textStubs(VM& vm)
             a.rawImm(2, std::uint64_t(at(Leaves, 16)));
             rrr(0x8B000000u, kT, kT, 2);
             take(kT, 2, slow, [&] { rrr(0x8B000000u, 2, kOut, 3); });
-            a.rawImm(kT, sizeof(StringCell));
-            wordX2(kT, kT, 8);
-            head(0, kT, 8, 2);
+            if (append) {
+                // The register's own from here on: the next pieces go where its size leaves room.
+                head(StringCell::kSole, 3, 8, 2);
+            } else {
+                a.rawImm(kT, sizeof(StringCell));
+                wordX2(kT, kT, 8);
+                head(0, kT, 8, 2);
+            }
             a.rawAdd(3, kOut, sizeof(StringCell));
             a.rawMem(At::LdrB, 2, kX, kBits);
             units(kT, kX, 2);

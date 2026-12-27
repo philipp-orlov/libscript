@@ -527,6 +527,9 @@ struct Pass
             if (tx && !(tx & n.aux)) decided(n, false);
             else if (tx && !(tx & ~n.aux)) decided(n, true);
             break;
+        case NOp::LdFnBox:
+            if (x->op == NOp::NewClos) return g.lists[x->ext][n.imm];
+            break;
         case NOp::Truth:
             if (x->op == NOp::BoxBool) return x->in[0];
             if (tx == ty::Bool) { n.op = NOp::UntagBool; break; }
@@ -1245,6 +1248,140 @@ struct Pass
         settle();
         phis();
         dead();
+    }
+    /// State `s` with closure `v` made on the way out.
+    std::uint32_t without(std::uint32_t s, Id v)
+    {
+        State st = g.states[s];
+        const std::uint32_t from = st.first, first = std::uint32_t(g.regs.size()), made = std::uint32_t(g.unmade.size());
+        for (std::uint32_t k = 0; k < st.count; ++k) {
+            auto r = g.regs[from + k];
+            if (r.second == v)
+                r.second = kUnmade + st.makes;
+            g.regs.push_back(r);
+        }
+        for (std::uint32_t k = 0; k < st.makes; ++k) {
+            Unmade u = g.unmade[st.made + k];
+            u.first += first - from;
+            g.unmade.push_back(u);
+        }
+        const List<Id>& boxes = g.lists[g.nodes[v].ext];
+        g.unmade.push_back({Unmade::kClosure, g.nodes[v].bc, std::uint32_t(g.regs.size()), std::uint32_t(boxes.size())});
+        for (Id x : boxes)
+            g.regs.emplace_back(kSlotReg, x);
+        st.first = first;
+        st.count = std::uint32_t(g.regs.size()) - first;
+        st.made = made;
+        ++st.makes;
+        g.states.push_back(st);
+        return std::uint32_t(g.states.size() - 1);
+    }
+    /// A closure is made where all that wants it begins, when that is not on every way (`case` of a loop that names a helper
+    /// function in each round); the ways out before that make it themselves.
+    void closures()
+    {
+        if (!g.code->handlers.empty())
+            return;  // (a handler finds it in the frame)
+        const std::uint32_t nb = std::uint32_t(g.blocks.size());
+        List<Id> all;
+        for (const GBlock& b : g.blocks)
+            for (Id v : b.code)
+                if (g.nodes[v].op == NOp::NewClos)
+                    all.push_back(v);
+        for (Id v : all) {
+            const std::uint32_t from = g.nodes[v].block;
+            std::uint32_t to = kNo;
+            const auto wanted = [&](std::uint32_t b) {
+                if (to == kNo)
+                    to = b;
+                while (!dominates(to, b))
+                    to = g.blocks[to].idom;
+            };
+            for (std::uint32_t b = 0; b < nb; ++b)
+                for (Id w : g.blocks[b].code) {
+                    const Node& n = g.nodes[w];
+                    if (std::find(n.in, n.in + 4, v) != n.in + 4)
+                        wanted(b);
+                    if (n.ext != kNo)
+                        for (std::size_t k = 0; k < g.lists[n.ext].size(); ++k)
+                            if (g.lists[n.ext][k] == v)
+                                wanted(n.op == NOp::Phi ? g.blocks[b].preds[k] : b);
+                }
+            while (to != kNo && to != from && g.blocks[to].loop != kNo && !inLoop(from, g.blocks[to].loop))
+                to = g.blocks[to].idom;  // (not in a loop that it was not made in)
+            if (to == from)
+                continue;
+            const auto names = [&](std::uint32_t s) {
+                for (std::uint32_t k = g.states[s].first, e = k + g.states[s].count; k < e; ++k)
+                    if (g.regs[k].second == v)
+                        return true;
+                return false;
+            };
+            // Its place there: before the first use, at a node with a way out, up to which nothing happens.
+            std::size_t place = 0;
+            List<std::uint8_t> later(nb, 0);  // reached from there, without making it again
+            if (to != kNo) {
+                const List<Id>& code = g.blocks[to].code;
+                std::size_t use = 0;
+                while (use + 1 < code.size() && std::find(g.nodes[code[use]].in, g.nodes[code[use]].in + 4, v) == g.nodes[code[use]].in + 4 &&
+                       !(g.nodes[code[use]].op != NOp::Phi && g.nodes[code[use]].ext != kNo &&
+                         std::find(g.lists[g.nodes[code[use]].ext].begin(), g.lists[g.nodes[code[use]].ext].end(), v) != g.lists[g.nodes[code[use]].ext].end()))
+                    ++use;
+                std::uint32_t state = kNo;
+                for (std::size_t k = use + 1; k-- > 0 && state == kNo;)
+                    if (g.nodes[code[k]].state != kNo && g.nodes[code[k]].op != NOp::Phi)
+                        state = g.nodes[code[k]].state, place = k;
+                for (std::size_t k = use; k < code.size() && state == kNo; ++k) {
+                    if (g.nodes[code[k]].state != kNo)
+                        state = g.nodes[code[k]].state, place = use;
+                    if ((g.flags(code[k]) & nf::Effect) && g.nodes[code[k]].op != NOp::StFrame)
+                        break;
+                }
+                if (state == kNo || g.states[state].kind)
+                    continue;
+                g.nodes[v].state = names(state) ? without(state, v) : state;
+                List<std::uint32_t> work{to};
+                while (!work.empty()) {
+                    const std::uint32_t b = work.back();
+                    work.pop_back();
+                    for (std::uint32_t s : g.blocks[b].succs)
+                        if (s != from && !later[s])
+                            later[s] = 1, work.push_back(s);
+                }
+            }
+            // The ways out that name it: behind its new place as before, elsewhere they make it.
+            bool good = true;
+            Map<std::uint32_t, std::uint32_t> now;
+            List<Id> ways;
+            for (std::uint32_t b = 0; b < nb && good; ++b) {
+                const bool behind = to != kNo && dominates(to, b);
+                for (std::size_t k = 0; k < g.blocks[b].code.size() && good; ++k) {
+                    const Id w = g.blocks[b].code[k];
+                    const std::uint32_t s = g.nodes[w].state;
+                    if (w == v || s == kNo || (behind && (b != to || k >= place)) || !names(s))
+                        continue;
+                    good = !later[b] && g.states[s].makes < kMostUnmade;
+                    ways.push_back(w);
+                }
+            }
+            if (!good)
+                continue;
+            for (Id w : ways) {
+                std::uint32_t& s = now.emplace(g.nodes[w].state, kNo).first->second;
+                if (s == kNo)
+                    s = without(g.nodes[w].state, v);
+                g.nodes[w].state = s;
+            }
+            auto& was = g.blocks[from].code;
+            was.erase(std::find(was.begin(), was.end(), v));
+            if (to == kNo) {
+                g.nodes[v].op = NOp::Dead;
+                continue;
+            }
+            g.nodes[v].aux = 1;
+            g.nodes[v].block = to;
+            g.blocks[to].code.insert(g.blocks[to].code.begin() + std::ptrdiff_t(place), v);
+        }
     }
     static constexpr std::size_t kMostUnmade = 16;  ///< `scriptVmGraphExit` has room for so many
     /// Whether two values surely are different cells.
@@ -4518,7 +4655,7 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes, bool early)
         p.frame();
     checked("frame");
     if (on('o'))
-        p.objects();
+        p.objects(), p.closures();
     checked("objects");
     p.stores();
     p.dead();

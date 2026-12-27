@@ -1215,6 +1215,7 @@ StringCell* ContextImpl::atomize(StringCell* s)
         // finds it marked. The table's count is added to the holder's.
         s->hash_ = hash;
         s->interned = true;
+        s->bits &= std::uint8_t(~StringCell::kSole);
         if (!s->traced)
             detail::incRef(s);
         stringTable.insert(s);

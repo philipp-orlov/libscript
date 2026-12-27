@@ -664,6 +664,13 @@ before the way through the code parts, is not made. An exit that finds it alive 
 - A read of a name that a literal made here does not have is the constant undefined (`ssaAbsentConst`), while the
   prototype chain is as it was.
 
+The graph tier does so for objects (`Pass::objects`). A closure moves to the place where all its uses begin, when not every
+way goes there (`Pass::closures`); an exit before that place makes it.
+
+**Strings built piece by piece.** `Op::Append` writes into the cell that its register owns (`StringCell::kSole`), up to the
+end of the cell's size class. In the graph tier, a character that is appended by its code needs no string of its own
+(`GraphEmit::appendUnit`).
+
 **Patterns and iterators as plain instructions.** The compiler writes these in steps the optimizer knows:
 
 - `[a, b] = [x, y]` moves the values (`Compiler::bindLiteral`). `JNotArrayIter` before it jumps to the general way when a

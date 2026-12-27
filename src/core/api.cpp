@@ -23,6 +23,7 @@
 #include "base/utf16.hpp"
 #include "sys/file.hpp"
 #include "script/internal/context.hpp"
+#include "script/internal/helpers.hpp"
 #if SCRIPT_VM
 #include "script/internal/vm/host.hpp"
 #include "../vm/jit/code_region.hpp"
@@ -3374,6 +3375,8 @@ void Context::setRuntimeCode(bool on)
     Lock lock(*this);
     impl_->options.runtimeCode = on;
 }
+
+void Context::programBegins() noexcept { internal::programBegins(true); }
 
 bool Context::runtimeCode() const noexcept
 {

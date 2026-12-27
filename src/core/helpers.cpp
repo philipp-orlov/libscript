@@ -170,14 +170,15 @@ static unsigned mostGiven(bool soon) noexcept
 /// How many works may wait for `giveHelper`'s `soon`.
 static constexpr std::size_t kMostSoon = 16;
 
-/// When the first context of the process was made (0: not yet), and how long after that the first thread is worth it.
+/// When the program of the process began (`programBegins`; 0: not yet), and how long after that the first thread is worth it.
 static std::atomic<std::uint64_t> began{0};
 static constexpr std::uint64_t kStartNs = 2000000;
 
-void programBegins() noexcept
+void programBegins(bool again) noexcept
 {
     std::uint64_t none = 0;
-    began.compare_exchange_strong(none, sys::monotonicNs(), std::memory_order_relaxed);
+    if (!began.compare_exchange_strong(none, sys::monotonicNs(), std::memory_order_relaxed) && again)
+        began.store(sys::monotonicNs(), std::memory_order_relaxed);
 }
 
 bool helperTakes() noexcept

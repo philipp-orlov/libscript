@@ -1067,16 +1067,18 @@ struct GraphLower
         });
     }
     std::optional<std::vector<std::uint32_t>> failedReads_;
+    static constexpr std::int32_t kByGetter = -2;  ///< read by a getter that `constantOfGetter` follows
     /// Whether `v`, which `holder` has under the name `atom` and which is no function, is likely to stay. (The watch gives the
-    /// holder a shape of its own: not an object of a class, which others of the class are read together with.)
-    bool constantValue(const JSObject* holder, JSValue v, std::uint32_t atom)
+    /// holder a shape of its own: not an object of a class, which others of the class are read together with; but the module
+    /// of an export is asked alone.)
+    bool constantValue(const JSObject* holder, JSValue v, std::int32_t atom)
     {
         // (Null and undefined hold the place of what is to come.)
         if (v.isNullish() || (v.isCell() && !isObject(v) && !isString(v)))
             return false;
-        if (holder->cls() != ObjClass::Function && const_cast<JSObject*>(holder)->proto(B.vm_) != B.vm_.protos.object)
+        if (holder->cls() != ObjClass::Function && const_cast<JSObject*>(holder)->proto(B.vm_) != B.vm_.protos.object && !(atom == kByGetter && isObject(v)))
             return false;
-        return !stores(atom);
+        return atom < 0 || !stores(std::uint32_t(atom));
     }
     /// How often the code stores under the name `atom`: 0, 1, or 2 for more.
     unsigned stores(std::uint32_t atom)
@@ -1116,17 +1118,70 @@ struct GraphLower
         return make(NOp::LdTyLen, ty::Int, o, tok);
     }
     /// What a known object has under a name (a static method, `Math.floor`, `Color.RED`), taken for a constant and watched. A
-    /// write to any of the object ends the watch: one that holds more than functions gets no second one.
-    bool constantRead()
+    /// write to any of the object ends the watch: one that holds more than functions gets no second one. `atom`: the place of
+    /// `key` in the names of the code; -1 for none (`o[name]` of a name that is known), or `kByGetter`.
+    bool constantRead(std::uint32_t of, const Key key, std::int32_t atom)
     {
-        using namespace graph;
-        const Ins& in = code.code[i_];
-        const JSValue* const k = constant(asTag(reg(in.b)));
-        if (!k || !isObject(*k))
+        const JSValue* const k = constant(asTag(reg(of)));
+        JSValue v;
+        if (!k || !isObject(*k) || !constantOf(asObject(*k), key, atom, &v))
             return false;
+        if (v.isCell())
+            B.holdValue(v);
+        def(konst(v));
+        return true;
+    }
+    /// What the getter `f` gives when it only reads variables that stay and constants of objects in them (an export of a
+    /// module: `() => (m.ns || spaceOf(m))[name]`). `depth`: how many getters down.
+    bool constantOfGetter(JSFunction* f, JSValue* out, unsigned depth)
+    {
+        const CodeBlock* const c = (f->flags & JSFunction::kNative) ? nullptr : f->code;
+        JSValue regs[8] = {};
+        if (!c || c->code.empty() || c->code.size() > 24 || c->nregs > std::size(regs) || !c->handlers.empty() || (c->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync)))
+            return false;
+        for (std::uint32_t i = 0; i < c->code.size();) {
+            const Ins& in = c->code[i];
+            switch (in.opcode()) {
+            case Op::Cache: case Op::CheckInit: break;  // (a variable that is not made yet was refused where it was read)
+            case Op::JTrue: {
+                const std::int64_t to = opt::jumpTarget(*c, i);
+                if (!isObject(regs[in.a]) || to <= std::int64_t(i) || to >= std::int64_t(c->code.size()))
+                    return false;
+                i = std::uint32_t(to);
+                continue;
+            }
+            case Op::GetUpval: {
+                Box* const box = in.b < f->nUpvals() ? f->upvals()[in.b] : nullptr;
+                if (!box || (box->h.aux & Box::kNotConstant) || (box->h.aux & Box::kWrites) == Box::kWrites || box->value.isUndefined() || box->value.isHole() || box->value.isUninit())
+                    return false;
+                B.vm_.watchBox(box);
+                ckEpoch();
+                regs[in.a] = box->value;
+                break;
+            }
+            case Op::GetProp:
+                if (!isObject(regs[in.b]) || !constantOf(asObject(regs[in.b]), c->atoms[in.c], kByGetter, &regs[in.a], depth))
+                    return false;
+                break;
+            case Op::GetElem: {
+                const JSValue k = regs[in.c];
+                StringCell* const name = !isString(k) ? nullptr : asString(k)->interned ? asString(k) : B.vm_.ctx.findInterned(asString(k)->text());
+                std::uint32_t place;
+                if (!isObject(regs[in.b]) || !name || arrayIndexOf(name, &place) || !constantOf(asObject(regs[in.b]), name, kByGetter, &regs[in.a], depth))
+                    return false;
+                break;
+            }
+            case Op::Ret: *out = regs[in.a]; return out->bits != 0;  // (0: a parameter)
+            default: return false;
+            }
+            i = opt::nextOf(*c, i);
+        }
+        return false;
+    }
+    /// See `constantRead`: what `o` has under `key`, now watched.
+    bool constantOf(JSObject* const o, const Key key, std::int32_t atom, JSValue* out, unsigned depth = 0)
+    {
         VM& vm = B.vm_;
-        JSObject* const o = asObject(*k);
-        const Key key = code.atoms[in.c];
         JSObject* holder = o;
         JSValue f;
         for (; holder; holder = holder->proto(vm)) {
@@ -1137,13 +1192,17 @@ struct GraphLower
             std::uint8_t attrs = 0;
             if (const JSValue* slot = holder->findOwn(vm, key, &attrs)) {
                 if (holder == o && !(attrs & (attr::kAccessor | attr::kWritable | attr::kConfigurable))) {
-                    // (`Symbol.iterator`: it never changes.)
-                    if (slot->isCell())
-                        B.holdValue(*slot);
-                    def(konst(*slot));
+                    *out = *slot;  // (`Symbol.iterator`: it never changes.)
                     return true;
                 }
-                if ((attrs & attr::kAccessor) || (!isFunction(*slot) && !constantValue(holder, *slot, in.c)))
+                if ((attrs & attr::kAccessor) && depth < 4 && !(holder->rare() && holder->rare()->watchBroken)) {
+                    const JSValue getter = reinterpret_cast<const GetterSetter*>(slot->asCell())->getter;
+                    if (!isFunction(getter) || !constantOfGetter(static_cast<JSFunction*>(asObject(getter)), out, depth + 1) || !vm.watchMethod(o, holder))
+                        return false;
+                    ckEpoch();
+                    return true;
+                }
+                if ((attrs & attr::kAccessor) || (!isFunction(*slot) && !constantValue(holder, *slot, atom)))
                     return false;
                 f = *slot;
                 break;
@@ -1167,10 +1226,8 @@ struct GraphLower
         const std::uint32_t at = holder->indexOfSlot(holder->findOwn(vm, key));
         if (!vm.watchMethod(o, holder) || (!isFunction(f) && !vm.watchField(holder, at)))
             return false;
-        if (f.isCell())
-            B.holdValue(f);
         ckEpoch();
-        def(konst(f));
+        *out = f;
         return true;
     }
     /// What `o` reads by the megamorphic table: under `name`, or (0) under the key `k`.
@@ -1215,7 +1272,7 @@ struct GraphLower
         const Ins& in = code.code[i_];
         if (B.ssaLengthSite(i_))
             return length();
-        if (constantRead())
+        if (constantRead(in.b, code.atoms[in.c], std::int32_t(in.c)))
             return true;
         if (const Shape* const s = B.liveShape(shapeMade(in.b)); s && !s->isDictionary()) {
             std::uint8_t attrs = 0;
@@ -2078,6 +2135,11 @@ struct GraphLower
         const Ins& in = code.code[i_];
         if (symbolRead())
             return true;
+        if (const JSValue* const k = constant(asTag(reg(in.c))); k && isString(*k) && asString(*k)->interned) {
+            std::uint32_t place;  // (`module.exports[name]` in a getter of a constant object)
+            if (!arrayIndexOf(k->asCell(), &place) && constantRead(in.b, k->asCell(), -1))
+                return true;
+        }
         const std::uint16_t ep = elemKinds();
         const std::uint16_t plain = elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray;
         if (noted(i_, note::NotNum) && !noted(i_, note::Miss | note::Other) && ep && !(ep & ~plain) && (think(in.c) & ty::Str)) {

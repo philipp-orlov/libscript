@@ -21,6 +21,7 @@
 #include <cstring>
 #include <deque>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -40,6 +41,7 @@
 #include "base/utf16.hpp"
 #include "script/internal/common.hpp"
 #include "script/internal/ecmascript/regexp_program.hpp"
+#include "script/internal/helpers.hpp"
 #include "../builtins_util.hpp"
 
 // An interpreter-only build (SCRIPT_VM_TIERS=0) makes no native matchers either: `regexExec` runs the matcher.
@@ -74,8 +76,10 @@ constexpr std::uint32_t kIndexMask = 0x1fffffffu;
 /// Room every push may count on past the limit, in words.
 constexpr std::size_t kRoom = 16;
 /// Runs before a program gets machine code, with a run more for every two of its instructions: a long one takes long to
-/// compile, and most of a validator's patterns run some ten times on a few letters. `kFar` units ahead count as a run.
-constexpr std::uint32_t kHot = 12, kFar = 128, kNoNative = 0x40000000u;
+/// compile, and most of a validator's patterns run some ten times on a few letters. `kFar` units ahead count as a run,
+/// and so do `kSteps` of the matcher (`Matcher::steps`): a pattern may go back and forth for long on a short text.
+constexpr std::uint32_t kHot = 12, kFar = 128, kSteps = 32, kNoNative = 0x40000000u;
+constexpr std::uint32_t kGiven = 0x20000000u;  ///< a helper has it, or will
 /// The registers a matcher's frame has from the start, and the stack that is kept from one match to the next.
 constexpr std::size_t kRegisters = 64, kStackKept = std::size_t(1) << 18;
 
@@ -2224,42 +2228,100 @@ private:
     Label begin_, retry_, fail_, none_, leave_, noMemory_;
 };
 
-std::mutex compileLock;
+/// Makes the matcher of `program`, unless there is one, and puts it into `to`. Null when there is none to be had now.
+const Code* compileFor(const Program& program, std::atomic<NativeMatcher*>& to)
+{
+    static std::mutex locks[8];  // (a helper at one program does not hold up another)
+    std::lock_guard<std::mutex> hold(locks[(reinterpret_cast<std::uintptr_t>(&program) >> 6) % std::size(locks)]);
+    if (NativeMatcher* m = program.native.load(std::memory_order_acquire))
+        return static_cast<const Code*>(m);
+    if (NativeMatcher* m = program.made.load(std::memory_order_acquire))
+        return static_cast<const Code*>(m);
+    (void)codeRoomRefused();
+    noteLead(program);
+    Code* made = Compiler(program).compile();
+    if (!made)  // No room now (the code limit): tried again after as much work again; anything else is for good.
+        program.heat.store(codeRoomRefused() ? 0 : kNoNative, std::memory_order_relaxed);
+    else
+        to.store(made, std::memory_order_release);
+    return made;
+}
 
-const Code* nativeOf(const Program& program, std::size_t ahead)
+/// Work for a helper: the matcher of a program, which this keeps.
+struct Job
+{
+    std::shared_ptr<const Program> program;
+    std::size_t limit;
+
+    static void run(void* job)
+    {
+        const std::unique_ptr<Job> j(static_cast<Job*>(job));
+        const CodeLimit within(j->limit);
+        try {
+            compileFor(*j->program, j->program->made);
+        } catch (const std::bad_alloc&) {
+            j->program->heat.store(0, std::memory_order_relaxed);
+        }
+    }
+    static bool give(const Program& program)
+    {
+        std::shared_ptr<const Program> kept = program.weak_from_this().lock();
+        if (!kept || !helperTakes())
+            return false;
+        std::unique_ptr<Job> job(new Job{std::move(kept), codeLimit});
+        program.heat.store(kGiven, std::memory_order_relaxed);  // (before the helper writes there)
+        if (!giveHelper(&Job::run, job.get(), true))
+            return false;
+        job.release();
+        return true;
+    }
+};
+
+const Code* nativeOf(const Program& program, std::size_t ahead, bool helpers)
 {
     if (NativeMatcher* m = program.native.load(std::memory_order_acquire))
         return static_cast<const Code*>(m);
     std::uint32_t heat = program.heat.load(std::memory_order_relaxed);
     if (heat >= kNoNative)
         return nullptr;
-    const std::uint32_t hot = kHot + std::uint32_t(std::min<std::size_t>(program.code.size() / 2, kNoNative / 4));
-    heat += 1 + std::uint32_t(std::min<std::size_t>(ahead / kFar, hot));
-    program.heat.store(heat, std::memory_order_relaxed);
-    if (heat < hot)
-        return nullptr;
-    std::lock_guard<std::mutex> hold(compileLock);
-    if (NativeMatcher* m = program.native.load(std::memory_order_acquire))
-        return static_cast<const Code*>(m);
-    (void)codeRoomRefused();
-    noteLead(program);
-    Code* made = Compiler(program).compile();
-    if (!made) {
-        // No room now (the code limit): tried again after as much work again; anything else is for good.
-        program.heat.store(codeRoomRefused() ? 0 : kNoNative, std::memory_order_relaxed);
+    const std::uint32_t hot = kHot + std::uint32_t(std::min<std::size_t>(program.code.size() / 2, kGiven / 8));
+    const std::uint32_t runs = 1 + std::uint32_t(std::min<std::size_t>(ahead / kFar, hot));
+    if (heat != kGiven) {
+        heat += runs;
+        program.heat.store(heat, std::memory_order_relaxed);
+        if (heat < hot)
+            return nullptr;
+        // (Not for a long text, which would be gone through without it; and not when no helper took it for as long again.)
+        if (helpers && runs < hot && heat < 2 * hot) {
+            if (!Job::give(program))
+                program.heat.store(heat, std::memory_order_relaxed);
+            return nullptr;
+        }
+    } else if (runs < hot && !program.made.load(std::memory_order_acquire)) {
         return nullptr;
     }
-    program.native.store(made, std::memory_order_release);
+    const Code* const made = compileFor(program, program.native);
+    if (made && made == program.made.load(std::memory_order_relaxed)) {
+#if defined(__aarch64__)
+        __asm__ volatile("isb" : : : "memory");  // (nothing fetched before the code was there)
+#endif
+        program.native.store(program.made.load(std::memory_order_relaxed), std::memory_order_release);
+    }
     return made;
 }
 
 }  // namespace
 
-bool regexExec(const Program& program, std::u16string_view input, std::size_t start, Matcher& matcher)
+bool regexExec(const Program& program, std::u16string_view input, std::size_t start, Matcher& matcher, bool helpers)
 {
-    const Code* native = matcher.poll ? nullptr : nativeOf(program, input.size() - std::min(start, input.size()));
-    if (!native)
-        return exec(program, input, start, matcher);
+    const Code* native = matcher.poll ? nullptr : nativeOf(program, input.size() - std::min(start, input.size()), helpers);
+    if (!native) {
+        const bool found = exec(program, input, start, matcher);
+        const std::uint32_t heat = program.heat.load(std::memory_order_relaxed);
+        if (matcher.steps >= kSteps && heat < kGiven)
+            program.heat.store(std::uint32_t(std::min<std::uint64_t>(heat + matcher.steps / kSteps, kGiven - 1)), std::memory_order_relaxed);
+        return found;
+    }
     if (!matcher.room || matcher.room < program.registers) {
         if (matcher.stack.size() > kStackKept) {
             matcher.stack.resize(kStackKept);  // what one hard match needed is not kept for good
@@ -2278,7 +2340,7 @@ bool regexExec(const Program& program, std::u16string_view input, std::size_t st
 
 #else
 
-bool regexExec(const regex::Program& program, std::u16string_view input, std::size_t start, regex::Matcher& matcher)
+bool regexExec(const regex::Program& program, std::u16string_view input, std::size_t start, regex::Matcher& matcher, bool)
 {
     return regex::exec(program, input, start, matcher);
 }

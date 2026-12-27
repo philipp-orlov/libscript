@@ -89,8 +89,7 @@ class Gen:
 
 def run(tool, jit, path):
     e = dict(os.environ)
-    if not jit:
-        e['SCRIPT_VM_TIER1'] = '0'
+    e['SCRIPT_VM_TIER1'] = '1' if jit else '0'  # (1: no helper thread makes the matchers, so they are there at once)
     try:
         p = subprocess.run([tool, path], capture_output=True, text=True, errors='replace', timeout=20, env=e)
     except subprocess.TimeoutExpired:

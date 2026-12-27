@@ -75,6 +75,7 @@ struct Matcher
     /// How many registers a native matcher may count on in `frame`. 0: the frame is to be set up first (`exec` ran, or
     /// the stack has grown).
     std::uint32_t room = 0;
+    std::uint64_t steps = 0;  ///< how often the last `exec` failed somewhere or went round a loop: what it cost
 };
 
 /// Looks for a match at or after `start` (at it only, when sticky). The groups' bounds are then the first registers, two

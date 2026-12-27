@@ -14,8 +14,10 @@ namespace internal {
 namespace vm {
 namespace jit {
 
-/// `regex::exec`, by the program's native matcher once it has run hot and where this build can make one.
-bool regexExec(const ecmascript::regex::Program& program, std::u16string_view input, std::size_t start, ecmascript::regex::Matcher& matcher);
+/// `regex::exec`, by the program's native matcher once it has run hot and where this build can make one. `helpers`: a helper
+/// thread may make it, and matches go on without it for as long.
+bool regexExec(const ecmascript::regex::Program& program, std::u16string_view input, std::size_t start, ecmascript::regex::Matcher& matcher,
+               bool helpers);
 
 /// The same by the native matcher alone, for a caller with no `CodeLimit`: 1 a match, 0 none, -1 when there is no such
 /// matcher (yet) or no memory for its stack. `at` is no more than the length.

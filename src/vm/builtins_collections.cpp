@@ -962,7 +962,10 @@ static bool tablePristine(VM& vm, JSObject* o)
     JSObject* proto = map ? vm.protos.map : vm.protos.set;
     const int family = map ? kMapIterator : kSetIterator;
     JSObject* ip = vm.protos.iteratorFamilies[family];
-    if (!proto || !ip || !tableOf(o) || o->isDictionary(vm) || o->shapeOf(vm)->count != 0 || o->proto(vm) != proto)
+    if (!proto || !ip || !tableOf(o) || o->isDictionary(vm) || o->proto(vm) != proto)
+        return false;
+    // (Properties of its own change nothing, but for a `Symbol.iterator`.)
+    if (Shape* const s = o->shapeOf(vm); s->count != 0 && s->indexOf(vm.atoms.symIterator) >= 0)
         return false;
     std::uint32_t& epoch = vm.tableEpoch[map];
     if (epoch != vm.globalEpoch) {
@@ -1009,8 +1012,8 @@ bool tableWalk(VM& vm, JSValue src, JSValue* state)
     *state = JSValue::boxNumber(double(first - 1));
     const bool map = o->cls() == ObjClass::Map;
     std::uint32_t(&shapes)[2] = vm.tableShapes[map];
-    if (const Shape* s = o->shapeOf(vm); vm.tableEpoch[map] == vm.globalEpoch && (s->flags & Shape::kRoot) &&
-                                         !(s->flags & Shape::kOwnRoot) && s->id != shapes[0] && s->id != shapes[1])
+    if (const Shape* s = o->shapeOf(vm); vm.tableEpoch[map] == vm.globalEpoch && !(s->root->flags & Shape::kOwnRoot) &&
+                                         s->id != shapes[0] && s->id != shapes[1])
         shapes[shapes[0] ? 1 : 0] = s->id;
     return true;
 }

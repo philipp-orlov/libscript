@@ -503,6 +503,8 @@ int jitPromiseSettle(VM& vm, std::uint32_t index);
 int jitRestSlice(VM& vm, std::uint32_t index);
 int jitSpreadObj(VM& vm, std::uint32_t index);
 int jitSpreadArr(VM& vm, std::uint32_t index);
+/// `IterRest` along an array without holes; 2: a step of the interpreter does it.
+int jitIterRest(VM& vm, std::uint32_t index);
 int jitInitElem(VM& vm, std::uint32_t index);
 int jitToKey(VM& vm, std::uint32_t index);
 int jitSetFnName(VM& vm, std::uint32_t index);
@@ -567,6 +569,7 @@ int jitIterClose(VM& vm, std::uint32_t index);
 int jitGetElem(VM& vm, std::uint32_t index);
 int jitGetSuperProp(VM& vm, std::uint32_t index);
 int jitPutElem(VM& vm, std::uint32_t index);
+int jitDelete(VM& vm, std::uint32_t index);  ///< `delete o.name` and `delete o[k]`
 int jitClosure(VM& vm, std::uint32_t index);
 int jitNewClass(VM& vm, std::uint32_t index);
 int jitDefMember(VM& vm, std::uint32_t index);  ///< `DefMethod`, `DefGetter`, `DefSetter`

@@ -50,8 +50,9 @@ gives them back when it finds the owner dead.
 
 **A collection** marks from there. Then it finalizes the dead cells that own
 something outside the heap (a native state, a large buffer), and drops dead names
-from the string table. It does not touch the other dead cells: the marks say
-where the free runs are. So its cost follows what is alive, not what is dead.
+from the string table. It finds these names by a second bitmap beside the marks,
+64 cells at a time, not by a walk of the table (`TraceHeap::takeDeadAtoms`). It
+does not touch the other dead cells: the marks say where the free runs are. So its cost follows what is alive, not what is dead.
 
 **Weak holders.** `WeakRef`, `WeakMap`, `WeakSet` and `FinalizationRegistry` do
 not mark their targets. A value in a weak table is marked when its key is in use.

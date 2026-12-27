@@ -342,6 +342,12 @@ public:
         for (const std::uintptr_t slot : slots_)
             if (slot && dead(cellOf(slot)))
                 gone.push_back(cellOf(slot));
+        remove(gone, dead, release);
+    }
+    /// The same where the dead ones are known: `gone` holds each of them.
+    template <class Dead, class Release>
+    void remove(const Vec<StringCell*>& gone, Dead dead, Release release)
+    {
         if (gone.size() > count_ / 4) {
             for (StringCell* cell : gone)
                 bigIndexNames_ -= bigIndexName(cell);

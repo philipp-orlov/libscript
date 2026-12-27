@@ -86,7 +86,7 @@ bool mergeOp(Op op)
     case Op::GetProp: case Op::PutProp: case Op::GetElem: case Op::PutElem: case Op::NewObject: case Op::NewArray:
     case Op::ArrayPush: case Op::InitProp: case Op::InitElem: case Op::Call: case Op::New: case Op::Ret: case Op::Throw:
     case Op::NewBox: case Op::GetBox: case Op::PutBox: case Op::Closure: case Op::FnBox:
-    case Op::ProxyPart: case Op::TrapResult: case Op::JNotGetter: case Op::JNotSetter: case Op::NewThis:
+    case Op::ProxyPart: case Op::TrapResult: case Op::ReflectRead: case Op::JHole: case Op::ArgCount: case Op::JNotGetter: case Op::JNotSetter: case Op::NewThis:
     // (What a derived class's constructor leaves in a copy that runs it in place.)
     case Op::GetSuperCtorOf: case Op::SetNewTarget: case Op::SuperCall: case Op::FreshThisIfBound: case Op::CheckBound:
     case Op::CheckUnbound: case Op::CheckDerivedRet:
@@ -108,7 +108,7 @@ bool stepOp(Op op)
 {
     switch (op) {
     case Op::GenAt: case Op::GenGet: case Op::GenPut: case Op::GenRun: case Op::GenStop: case Op::GenRaw: case Op::GenEnd:
-    case Op::GenFn: case Op::GenStep: case Op::JNotAwaited: case Op::AwaitVal: case Op::JNotGen: case Op::JHole: case Op::IterInit:
+    case Op::GenFn: case Op::GenStep: case Op::JNotAwaited: case Op::AwaitVal: case Op::JNotGen: case Op::IterInit:
     case Op::IterNext: case Op::JNotPairs: case Op::IterPair: case Op::IterClose: case Op::JNotScriptFn: case Op::JNotPlainIter: case Op::CheckObject:
     case Op::IterBegin: case Op::GetIteratorObj: case Op::CallSpread: case Op::CopyBox: case Op::GenNew: case Op::AsyncStop: case Op::AsyncRet:
     case Op::AsyncFail: case Op::AsyncEnter: case Op::AsyncLeave: case Op::AsyncIterInit:
@@ -462,7 +462,7 @@ bool mergeable(VM& vm, const CodeBlock* C, unsigned argc, bool extraArgs = false
         C->inlinedFrom || JSFunction::outOfLine(C->upvals.size()))
         return false;
     if (C->flags & (CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | (rest ? 0u : std::uint32_t(CodeBlock::kNeedsArgs)) |
-                    CodeBlock::kArgCount | (forNew ? 0u : std::uint32_t(CodeBlock::kClassConstructor)) | CodeBlock::kProgram |
+                    (forNew ? 0u : std::uint32_t(CodeBlock::kClassConstructor)) | CodeBlock::kProgram |
                     (forNew ? 0u : std::uint32_t(CodeBlock::kDerived)) | CodeBlock::kLazy))
         return false;
     if (restRegs(C)) {
@@ -846,6 +846,29 @@ std::int64_t writerBefore(const CodeBlock& c, std::uint32_t at, unsigned reg)
     return -1;
 }
 
+/// `Reflect.get(o, k)` or `Reflect.get(o, k, receiver)` at `at`, the callee read right before: the native as made, else undefined.
+JSValue reflectGetAt(VM& vm, const CodeBlock& c, std::uint32_t at)
+{
+    const Ins& in = c.code[at];
+    if (in.opcode() != Op::Call || (in.c != 2 && in.c != 3) || opt::afterReflectRead(c, at))
+        return JSValue::undefined();
+    const std::int64_t w = writerBefore(c, at, in.b);
+    if (w < 0 || c.code[std::size_t(w)].opcode() != Op::GetProp)
+        return JSValue::undefined();
+    const std::int64_t g = writerBefore(c, std::uint32_t(w), c.code[std::size_t(w)].b);
+    if (g < 0 || c.code[std::size_t(g)].opcode() != Op::GetGlobal)
+        return JSValue::undefined();
+    std::uint8_t attrs = 0;
+    const JSValue* const object = vm.globalVar(c, c.atoms[c.code[std::size_t(g)].b], &attrs);
+    if (!object || (attrs & attr::kAccessor) || !isObject(*object))
+        return JSValue::undefined();
+    const JSValue* const f = asObject(*object)->findOwn(vm, c.atoms[c.code[std::size_t(w)].c], &attrs);
+    if (!f || (attrs & attr::kAccessor) || !isFunction(*f))
+        return JSValue::undefined();
+    const Rare* const r = static_cast<JSFunction*>(asObject(*f))->rare();
+    return r && r->native == reflectOpNative() && !r->nativeData ? *f : JSValue::undefined();
+}
+
 /// A call of an array method that calls back (`a.map(f)`), where the method's read has found the native method on
 /// `Array.prototype`: the loop written in JavaScript that stands for it (builtins_array.cpp), compiled, with the native
 /// function in `native`. Null when the call is not one. The guess is tested where the copy runs: the guard is on that
@@ -1151,7 +1174,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
     // its loop moves there as it runs, `enterCopiedLoop`. Its global declarations are kept as they are.)
     // A generator (an async function too) goes on after a stop in the block it stopped in (`GenState::resumeCode`): one that
     // has started keeps the block it has.
-    if (c->flags & (CodeBlock::kNeedsArgs | CodeBlock::kArgCount | CodeBlock::kClassConstructor | CodeBlock::kDerived |
+    if (c->flags & (CodeBlock::kNeedsArgs | CodeBlock::kClassConstructor | CodeBlock::kDerived |
                     CodeBlock::kLazy))
         return nullptr;
 
@@ -2167,6 +2190,10 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                     }
                     if (regs && op == Op::JNotRest)
                         continue;
+                    if (op == Op::ArgCount) {
+                        put(Ins::make(Op::LoadInt, std::uint16_t(ci.a + inner), std::uint16_t(argc)), C->lines[m], *C, m);
+                        continue;
+                    }
                     if (regs && op == Op::Mov && ci.b > params && ci.b < restReg) {
                         // (Not needed where the call itself takes the arguments from where they are.)
                         const unsigned q = ci.b - params - 1u;
@@ -2208,7 +2235,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                                 tooFar = true;
                         }
                         jumpTo(made, std::uint32_t(d->code.size()));
-                        if (args) {
+                        if (args || ci.c == CodeBlock::kRestItself) {
                             put(Ins::make(Op::Mov, to, own), C->lines[m], *C, ~0u);
                             continue;
                         }
@@ -2605,6 +2632,24 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
             k += len;
             continue;
         }
+        std::int64_t out = -1;
+        if (const JSValue reflectGet = ssaTier ? reflectGetAt(vm, *c, k) : JSValue::undefined(); !reflectGet.isUndefined()) {
+            // The read of a data property without the call, which is the long way for what a getter answers.
+            const auto got = std::uint16_t(c->nregs);
+            d->nregs = std::max<std::uint32_t>(d->nregs, c->nregs + 1u);
+            retain(reflectGet);
+            d->consts.push_back(reflectGet);
+            if (d->consts.size() > 0xFFFF)
+                tooFar = true;
+            const std::uint32_t line = c->lines[k];
+            const std::uint32_t guard = put(Ins::make(Op::JNotCode, in.b, std::uint16_t(d->consts.size() - 1), 0), line, *c, n);
+            put(Ins::make(Op::ReflectRead, got, std::uint16_t(in.b + 2), std::uint16_t(in.b + 3)), line, *c, n);
+            const std::uint32_t none = put(Ins::make(Op::JHole, got), line, *c, n);
+            put(Ins::make(Op::Mov, in.a, got), line, *c, n);
+            out = put(Ins::make(Op::Jmp), line, *c, n);
+            jumpTo(guard, std::uint32_t(d->code.size()));
+            jumpTo(none, std::uint32_t(d->code.size()));
+        }
         for (std::uint32_t m = 0; m < len; ++m) {
             Ins x = c->code[k + m];
             if (x.opcode() == Op::Cache)
@@ -2616,6 +2661,8 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
             if (t >= 0)
                 ownJumps.emplace_back(at, std::uint32_t(t));
         }
+        if (out >= 0)
+            jumpTo(std::uint32_t(out), std::uint32_t(d->code.size()));
         k += len;
     }
     moved[n] = std::uint32_t(d->code.size());

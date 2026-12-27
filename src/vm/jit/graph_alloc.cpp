@@ -443,6 +443,25 @@ struct Scan
                 fixed[std::size_t(r)].push_back(x);
             }
         }
+        // What a loop makes for its next round is wanted at the round's end. (Rather than it, something the loop only reads goes:
+        // that is stored once, and no round waits for the memory of the one before.)
+        for (std::uint32_t h : live) {
+            if (!g.blocks[h].header)
+                continue;
+            const std::uint32_t head = blockFrom[h], end = blockTo[loopEnd[h]];
+            for (Id p : g.blocks[h].code) {
+                if (g.nodes[p].op != NOp::Phi)
+                    break;
+                if (std::none_of(backUses[p].begin(), backUses[p].end(), [&](const Use& u) { return u.reg && u.pos < end; }))
+                    continue;
+                for (std::size_t k = 0; k < g.blocks[h].preds.size(); ++k) {
+                    const std::uint32_t from = g.blocks[h].preds[k];
+                    const Id x = g.lists[g.nodes[p].ext][k];
+                    if (blockFrom[from] >= head && x != p && !constant(x) && 4 * out.placeOf[x] >= head)
+                        backUses[x].push_back({blockTo[from] - 2, false, true});
+                }
+            }
+        }
         for (Id v = 0; v < nn; ++v) {
             if (back[v].empty())
                 continue;

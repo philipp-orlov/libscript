@@ -1262,6 +1262,7 @@ struct GraphSeen
     JSObject* arrayProto = nullptr;
     JSObject* global = nullptr;
     std::uint64_t generatorNext = 0;
+    std::array<std::uint64_t, 3> protos{};  ///< of numbers, truth values and strings
     const Site* at(std::uint32_t bc) const noexcept
     {
         const auto s = std::lower_bound(sites.begin(), sites.end(), bc, [](const Site& x, std::uint32_t i) { return x.bc < i; });
@@ -6095,12 +6096,17 @@ private:
     /// other code writes them, so a value there stays across calls, helpers and templates (`ssaPlan`).
     bool usesKept_ = false;
     std::int32_t keptSlot_ = 0;
+    bool usesX29_ = false;  ///< the same of x29, which only the graph tier's code has values in
     void ssaKeptSave()
     {
         if (usesKept_) {
             a_.mov(mem(RSP, 8 + 8 * keptSlot_), R21);
             a_.mov(mem(RSP, 16 + 8 * keptSlot_), R22);
         }
+#if defined(__aarch64__)
+        if (usesX29_)
+            a_.rawMem(A64::At::StrX, 29, 28, 24 + 8 * keptSlot_);
+#endif
     }
     void ssaKeptRestore()
     {
@@ -6108,6 +6114,10 @@ private:
             a_.mov(R21, mem(RSP, 8 + 8 * keptSlot_));
             a_.mov(R22, mem(RSP, 16 + 8 * keptSlot_));
         }
+#if defined(__aarch64__)
+        if (usesX29_)
+            a_.rawMem(A64::At::LdrX, 29, 28, 24 + 8 * keptSlot_);
+#endif
     }
     void ssaLoadLoopCache(std::uint32_t h, Label* bad = nullptr);
     /// Per loop header: checks on each way in from before the loop, whose facts hold in all of it (an SSA value's kind
@@ -6933,6 +6943,7 @@ void Baseline::emit(std::uint32_t i)
     case Op::RestSlice: helperOp(i, &helperThunk<jitRestSlice>); return;
     case Op::SpreadObj: helperOp(i, &helperThunk<jitSpreadObj>); return;
     case Op::SpreadArr: helperOp(i, &helperThunk<jitSpreadArr>); return;
+    case Op::IterRest: helperOrStep(i, &helperThunk<jitIterRest>); return;
     case Op::InitElem: helperOp(i, &helperThunk<jitInitElem>); return;
     case Op::ToKey: helperOp(i, &helperThunk<jitToKey>); return;
     case Op::SetFnName: helperOp(i, &helperThunk<jitSetFnName>); return;
@@ -7606,6 +7617,11 @@ void Baseline::emit(std::uint32_t i)
     }
     case Op::NewThis: helperOp(i, &helperThunk<jitNewThis>); return;
     case Op::ProxyPart: helperOp(i, &helperThunk<jitProxyPart>); return;
+    case Op::DelProp: case Op::DelElem: helperOp(i, &helperThunk<jitDelete>); return;
+    case Op::ReflectRead:
+        a_.movImm(RAX, kHole);
+        write(in.a, RAX);
+        return;
     case Op::TrapResult: helperOp(i, &helperThunk<jitTrapResult>); return;
     case Op::CheckDerivedRet: {
         // An object result, or none with `super()` called: all that is looked at in line.
@@ -9857,6 +9873,15 @@ void* makeTrapStub(TrapSet::Which which, bool any)
         a.mov(R8, mem(RSP, k == argc ? 32 : 16));  // (the receiver last; before it the value)
         a.mov(mem(R9, std::int32_t(8 * k)), R8);
     }
+    // (Those there is no argument for are undefined.)
+    Label more;
+    a.movImm(R8, kUndefined);
+    a.bind(more);
+    a.aluI32(7, RDI, std::int32_t(argc));
+    a.jcc(CBE, args);
+    a.mov(mem(R9, RDI, 8, 0), R8);
+    a.aluI32(5, RDI, 1);
+    a.jmp(more);
     a.bind(args);
     a.dec32(mem(R12, kVmTicks));
     a.lea(RDI, mem(R11, std::int32_t(sizeof(Frame))));

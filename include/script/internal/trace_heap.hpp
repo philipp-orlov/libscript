@@ -144,6 +144,35 @@ public:
         const std::uintptr_t at = reinterpret_cast<std::uintptr_t>(cell);
         return (markWord(at) >> (at / kGranule % 64)) & 1;
     }
+    // ---- atoms ----
+    /// The cell is in the context's table of strings, which does not keep it: a bit beside the marks, so that a collection
+    /// finds the ones that die without a walk of the table. Throws `std::bad_alloc`.
+    void noteAtom(const void* cell)
+    {
+        const std::uintptr_t at = reinterpret_cast<std::uintptr_t>(cell);
+        std::uint64_t*& bits = atomsOf(at);
+        if (!bits) [[unlikely]]
+            bits = new std::uint64_t[kMarkBytes / 8]();
+        bits[at % kSegmentBytes / kGranule / 64] |= std::uint64_t(1) << (at / kGranule % 64);
+    }
+    /// With the marks made, before `endMark`: calls `visit` with each cell noted that has no mark, and forgets it.
+    template <class F>
+    void takeDeadAtoms(F&& visit)
+    {
+        for (char* segment : segmentList_) {
+            std::uint64_t* const atoms = atomsOf(reinterpret_cast<std::uintptr_t>(segment));
+            if (!atoms)
+                continue;
+            const std::uint64_t* const marks = &markWord(reinterpret_cast<std::uintptr_t>(segment));
+            for (std::size_t i = 0; i < kMarkBytes / 8; ++i) {
+                std::uint64_t dead = atoms[i] & ~marks[i];
+                atoms[i] ^= dead;
+                for (; dead; dead &= dead - 1)
+                    visit(segment + (i * 64 + unsigned(base::countTrailingZeros(dead))) * kGranule);
+            }
+        }
+    }
+
     /// What is not marked is free from here on. `trim`: blocks nobody uses go back to the system. `again`: but not those
     /// that a program which goes on as before will use until the next collection.
     void endMark(bool trim, bool again) noexcept;
@@ -205,6 +234,12 @@ private:
     static BASE_ALWAYS_INLINE std::uint64_t& markWord(std::uintptr_t at) noexcept
     {
         return reinterpret_cast<std::uint64_t*>(marksAt(at))[at % kSegmentBytes / kGranule / 64];
+    }
+    /// Which cells of the segment are atoms, one bit for each 16 bytes, once there is one: in the record of the first block,
+    /// which has no other use.
+    static std::uint64_t*& atomsOf(std::uintptr_t at) noexcept
+    {
+        return *reinterpret_cast<std::uint64_t**>(marksAt(at) + kRecordsAt);
     }
     static char* firstSlot(const Block* b) noexcept { return b->base + kFirstSlot; }
     /// The marks of a block, and those of the last collection, while there is one.

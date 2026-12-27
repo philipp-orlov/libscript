@@ -646,6 +646,22 @@ bool arrayIterationProtosIntact(VM& vm)
     return true;
 }
 
+bool stringIterationIntact(VM& vm, JSValue v)
+{
+    if (!isString(v))
+        return false;
+    if (vm.stringIterationEpoch == vm.globalEpoch)
+        return true;
+    const JSValue* it = vm.protos.string->findOwn(vm, vm.atoms.symIterator);
+    JSObject* const family = vm.protos.iteratorFamilies[bi::kStringIterator];
+    const JSValue* next = family->findOwn(vm, vm.atoms.next);
+    if (!it || *it != vm.origStringIterator || !next || *next != vm.origNativeNext[bi::kStringIterator])
+        return false;
+    if (vm.watchMethod(vm.protos.string, vm.protos.string) && vm.watchMethod(family, family))
+        vm.stringIterationEpoch = vm.globalEpoch;
+    return true;
+}
+
 void wrapPrimitive(VM& vm, JSObject* o, ObjClass cls, JSValue v)
 {
     auto* box = new PrimitiveBox();
@@ -834,7 +850,9 @@ JSValue add(VM& vm, JSValue a, JSValue b)
     if ((isString(a) && b.isInt32()) || (a.isInt32() && isString(b))) {
         const bool numberLast = b.isInt32();
         StringCell* text = asString(numberLast ? a : b);
-        if (text->length && text->length <= ContextImpl::kInternedLength - 11) {
+        if (!text->length)
+            return toStringValue(vm, numberLast ? b : a);
+        if (text->length <= ContextImpl::kInternedLength - 11) {
             char16_t buffer[11];
             char16_t* end = buffer + 11;
             char16_t* p = end;

@@ -232,6 +232,9 @@ OP(JNotArgs, "RNJ")
 OP(JNotGetter, "RKJ")
 // JNotSetter: the same of a store site's cache and the accessor's setter.
 OP(JNotSetter, "RKJ")
+// ReflectRead a b c: what `Reflect.get(b, c)` reads where that is a data property which the table of reads knows (`VM::megaRead`), or a
+// hole: `mergeInline` puts it before the call. Only the graph tier reads; elsewhere it is always a hole, and the call follows.
+OP(ReflectRead, "RRR")
 // JNotPairs a ->slow: jumps unless registers a and a + 1 hold the walk of a Map (IterInit) or a native iterator of
 // `[key, value]` pairs (a Map's entries, an array's) with its own `next`, while arrays iterate as made (a pair would be iterated to take it apart). IterPair a b: the
 // next pair of that iterator in b (a walk's place in b + 1), its two elements in a and a + 1 with no pair made; done, a hole in a.
@@ -290,7 +293,7 @@ OP(JNotArrayIter, "NJ")
 // ->slow jumps unless the call gave exactly a arguments past the fixed parameters; the call of f that follows has that count
 // (`learnRest` writes both). RestList a b c, there: the array of the c registers from b on and what the rest parameter iterates,
 // into b; the array of the rest parameter itself, once there has to be one, is in a. Without `kRestOnly` it is the arguments
-// object, for `f.apply(that, arguments)` (c 0): into b as it is.
+// object, for `f.apply(that, arguments)` (c 0): into b as it is. So is the rest parameter's array with c `kRestItself`.
 OP(JNotRest, "NJ")
 OP(RestList, "RRN")
 // JNotScriptFn a ->slow: jumps unless the register holds a function in JavaScript of this realm. `for...of` calls the `next`

@@ -2034,7 +2034,8 @@ std::int32_t findLead(const char16_t* s, std::int32_t at, std::int32_t length, c
 {
 #if defined(__ARM_NEON)
     bool found = false;
-    switch (lead.units) {
+    switch (length - at < 16 ? 0 : lead.units) {
+        case 0: break;
         case 2: found = leadBlocks<2>(s, &at, length, lead); break;
         case 3: found = leadBlocks<3>(s, &at, length, lead); break;
         case 4: found = leadBlocks<4>(s, &at, length, lead); break;

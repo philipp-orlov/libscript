@@ -158,10 +158,12 @@ bool giveHelper(void (*work)(void* context), void* context) noexcept
     return true;
 }
 
-bool takeBack(void* context) noexcept
+bool takeBack(void* context, bool idle) noexcept
 {
     Pool& p = pool();
     std::lock_guard<std::mutex> lock(p.mutex);
+    if (idle && p.atGiven)
+        return false;
     for (auto it = p.given.begin(); it != p.given.end(); ++it)
         if (it->second == context) {
             p.given.erase(it);

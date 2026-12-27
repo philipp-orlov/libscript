@@ -39,8 +39,9 @@ const OpInfo kOps[std::size_t(NOp::Count)] = {
 std::uint16_t readsOf(const Node& n) noexcept
 {
     switch (n.op) {
-    case NOp::CkShape: case NOp::CkShapes: case NOp::IsShape: case NOp::IsCls: case NOp::IsArr: case NOp::CkCls: case NOp::CkFlags: case NOp::CkFill: case NOp::LdOut: return mm::Shape;
-    case NOp::CkFn: case NOp::IsFn: case NOp::InstOf: case NOp::LdPoly: return mm::Shape | mm::Slot | mm::Glob;
+    case NOp::CkShape: case NOp::CkShapes: case NOp::IsShape: case NOp::IsCls: case NOp::CkCls: case NOp::CkFlags: case NOp::CkFill: case NOp::LdOut: case NOp::IsArray: return mm::Shape;
+    case NOp::CkFn: case NOp::IsFn: case NOp::InstOf: return mm::Shape | mm::Slot | mm::Glob;
+    case NOp::LdPoly: return mm::Shape | mm::Slot | mm::Glob | (n.cond == kReflects || n.cond == kReflectsOr || n.cond == kArrays ? mm::Elem | mm::Len : 0);
     case NOp::CkPair: case NOp::CkMem: return mm::Slot | mm::Glob;
     case NOp::StPoly: return mm::Shape | mm::Glob;
     case NOp::IsTest: return mm::Shape | mm::Slot | mm::Glob | mm::Len | mm::Epoch;
@@ -48,7 +49,8 @@ std::uint16_t readsOf(const Node& n) noexcept
     case NOp::LdElemAny: return mm::Shape | mm::Len | mm::Elem | mm::Glob | (n.aux & ~0xC1u ? mm::Typed | mm::TyHdr : 0);
     case NOp::CkValid: return mm::Glob;
     case NOp::TabWalk: case NOp::CkGenIter: return mm::Shape | mm::Glob | mm::Epoch;
-    case NOp::TabFind: case NOp::TabVal: case NOp::TabStep: case NOp::TabSeq: return mm::Glob;  // (the entries of a Map or a Set change in calls only)
+    case NOp::TabFind: case NOp::TabVal: case NOp::TabStep: case NOp::TabSeq:
+    case NOp::TabSize: return mm::Glob;  // (the entries of a Map or a Set change in calls only)
     // (A proxy's state changes in calls only. What limits a trap's answer are the attributes of the target's properties.)
     case NOp::PxPart: return mm::Shape | mm::Slot | mm::Glob;
     case NOp::PxOpen: return mm::Shape | mm::Slot;
@@ -728,7 +730,8 @@ struct Pass
         case NOp::CkType: learn(n.in[0], v, n.block, std::uint16_t(n.aux)); break;
         case NOp::UnboxI32: learn(n.in[0], v, n.block, ty::Int); break;
         case NOp::UnboxNum: case NOp::WholeTag: case NOp::WholeL: learn(n.in[0], v, n.block, ty::Num); break;
-        case NOp::LdPoly: case NOp::CkShape: case NOp::CkShapes: case NOp::CkFn: case NOp::CkTyped: case NOp::CkView: learn(n.in[0], v, n.block, ty::Obj); break;
+        case NOp::LdPoly: if (n.cond != kAnyValue) learn(n.in[0], v, n.block, ty::Obj); break;
+        case NOp::CkShape: case NOp::CkShapes: case NOp::CkFn: case NOp::CkTyped: case NOp::CkView: learn(n.in[0], v, n.block, ty::Obj); break;
         case NOp::CkCls: if (n.aux) learn(n.in[0], v, n.block, ty::Obj); break;
         case NOp::CkBits: learn(n.in[0], v, n.block, typeOf(JSValue::raw(n.imm))); break;
         default: break;
@@ -4388,9 +4391,10 @@ struct Pass
                 if (!std::all_of(code.begin(), code.end() - 1, [&](Id v) { return isConst(g.nodes[v].op); }) || !caseOf(at, d) || d.x != x || d.cell != s.cells)
                     break;
             }
-            // (Whole numbers close together are found by a table of ways, others by their hash: a few are compared as they are.)
+            // (Whole numbers close together are found by a table of ways, others by their hash: a few are compared as they are. For
+            // strings the value is looked at once then, not at each of them.)
             const bool dense = !s.cells && std::int64_t(std::int32_t(most)) - std::int32_t(least) >= 0 && most - least < 4 * s.keys.size() + 8;
-            if (s.keys.size() < (dense ? 5u : 8u))
+            if (s.keys.size() < (dense ? 5u : s.strings ? 3u : 8u))
                 continue;
             for (std::uint64_t k : s.keys) {
                 const std::uint32_t n = s.strings && isString(JSValue::raw(k)) ? asString(JSValue::raw(k))->length : 64;

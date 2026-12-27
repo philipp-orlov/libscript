@@ -828,10 +828,21 @@ void ContextImpl::sweepTraced() noexcept
         return;
     std::fill(std::begin(recentAtoms_), std::end(recentAtoms_), nullptr);
     const bool all = tearingDown;
-    if (!all)
+    if (!all) {
+        Vec<StringCell*> gone;
+        traced->takeDeadAtoms([&](void* cell) { gone.push_back(static_cast<StringCell*>(cell)); });
+        std::size_t n = 0;
+        for (StringCell* text : largeAtoms_) {
+            if (markedCell(text))
+                largeAtoms_[n++] = text;
+            else
+                gone.push_back(text);
+        }
+        largeAtoms_.resize(n);
         // (The mark first: it is not in the cell, which the look at a live string then leaves alone.)
-        stringTable.sweep([](StringCell* text) { return !markedCell(text) && text->traced; },
-                          [](StringCell* text) { text->interned = false; });
+        stringTable.remove(gone, [](StringCell* text) { return !markedCell(text) && text->traced; },
+                           [](StringCell* text) { text->interned = false; });
+    }
     std::size_t kept = 0;
     for (GCObject* cell : owners) {
         if (!all && markedCell(cell)) {
@@ -1166,6 +1177,18 @@ void ContextImpl::trimString(StringCell* s) noexcept
 }
 
 
+void ContextImpl::enterAtom(StringCell* cell)
+{
+    if (cell->traced) {
+        if (TraceHeap::holds(cell))
+            traced->noteAtom(cell);
+        else
+            largeAtoms_.push_back(cell);
+    }
+    cell->interned = true;
+    stringTable.insert(cell);
+}
+
 StringCell* ContextImpl::intern(StringView text)
 {
     StringCell** recent = nullptr;
@@ -1179,8 +1202,7 @@ StringCell* ContextImpl::intern(StringView text)
     if (!cell) {
         cell = newString(text);
         cell->hash_ = hash;
-        cell->interned = true;
-        stringTable.insert(cell);
+        enterAtom(cell);
     }
     if (recent)
         *recent = cell;
@@ -1197,8 +1219,7 @@ StringCell* ContextImpl::intern(StringCell* s)
         return existing;
     StringCell* cell = newString(text);
     cell->hash_ = hash;
-    cell->interned = true;
-    stringTable.insert(cell);
+    enterAtom(cell);
     return cell;
 }
 
@@ -1216,17 +1237,15 @@ StringCell* ContextImpl::atomize(StringCell* s)
         // Its own text, not a part of another string's: the cell itself becomes the atom, so that using it as a name again
         // finds it marked. The table's count is added to the holder's.
         s->hash_ = hash;
-        s->interned = true;
+        enterAtom(s);
         s->bits &= std::uint8_t(~StringCell::kSole);
         if (!s->traced)
             detail::incRef(s);
-        stringTable.insert(s);
         return s;
     }
     StringCell* cell = newString(text);
     cell->hash_ = hash;
-    cell->interned = true;
-    stringTable.insert(cell);
+    enterAtom(cell);
     return cell;
 }
 

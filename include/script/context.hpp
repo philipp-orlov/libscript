@@ -488,6 +488,17 @@ public:
     /// is an object from the call above with `count` names, kept by the caller (one for all rows of a result). The
     /// names are not looked at again. Returns undefined when `like` is no such object: make the row the other way.
     Value objectLike(const Value& like, const Value* values, std::size_t count);
+    /// One value of a row. `Text`: UTF-8 data, as `text` takes it; `Held`: a value the caller made.
+    struct RowCell
+    {
+        enum Kind : std::uint8_t { Null, Number, Text, Held } kind = Null;
+        double number = 0;
+        std::string_view text;
+        const Value* held = nullptr;
+    };
+    /// `rows.push(objectLike(like, …))`, or with no `like` a push of an array of the cells, with no `Value` for the cells
+    /// and the row: for results of very many rows. Returns false, and pushes nothing, where `objectLike` gives undefined.
+    bool appendRow(const Value& rows, const Value* like, const RowCell* cells, std::size_t count);
     /// A JavaScript function that runs C++.
     Value function(std::string_view name, NativeFunction fn, int arity = 0);
     /// A JavaScript function of numbers that runs C++, for a function a program calls very often (an export of a
@@ -583,6 +594,12 @@ public:
     /// reached twice is copied once. False, with nothing copied, for anything else: the host copies that its own way
     /// (`structuredClone`).
     bool cloneData(const Value& value, Value& copy);
+    /// The same in two halves, for a copy into a context of another thread: `packData` appends to `bytes` a value that is
+    /// plain objects and arrays as `cloneData` has them, strings, numbers, booleans, null and undefined all the way down,
+    /// and `unpackData` makes the copy. False, with `bytes` as it was, for anything else. The form of the bytes is this
+    /// library's own: they are for a context of the same process, not for a file.
+    bool packData(const Value& value, std::string& bytes);
+    Value unpackData(std::string_view bytes);
     /// A `Uint8Array` over `length` bytes of `buffer` from `offset`.
     Value newUint8Array(const Value& buffer, std::size_t offset, std::size_t length);
     /// A `Uint8Array` over a new zero-filled buffer of `length` bytes: the common case.

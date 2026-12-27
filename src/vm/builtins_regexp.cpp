@@ -1877,12 +1877,15 @@ std::uint64_t replaceMade(VM& vm, JSValue re, JSValue input, JSValue with, bool 
     const unsigned flags = d->flags();
     if (hot && !vm.replaceHits)
         vm.replaceHits = std::make_unique<VM::ReplaceHit[]>(VM::kReplaceHits);
+    constexpr std::size_t kWays = VM::ReplaceHit::kWays;
     VM::ReplaceHit* hit = nullptr;
     if (vm.replaceHits) {
         const std::uint64_t key = (input.bits ^ d->text->id << 13 ^ with.bits << 27) * base::kGoldenRatio64;
         // (The many short texts do not push out the long ones, which are what costs.)
-        hit = &vm.replaceHits[asString(input)->text().size() < VM::ReplaceHit::kLong ? key >> 53 : VM::kReplaceHits / 2 + (key >> 53)];
-        if (hit->text == input.bits && hit->re == d->text->id && hit->with == with.bits) {
+        const bool longText = asString(input)->text().size() >= VM::ReplaceHit::kLong;
+        VM::ReplaceHit* const set = &vm.replaceHits[(longText ? VM::kReplaceHits / 2 : 0) + (key >> 55) * kWays];
+        hit = std::find_if(set, set + kWays, [&](const VM::ReplaceHit& h) { return h.text == input.bits && h.re == d->text->id && h.with == with.bits; });
+        if (hit != set + kWays) {
             if (flags & regex::kGlobal)
                 *o->slotAt(0) = JSValue::int32(0);
             if (hit->at != VM::ReplaceHit::kNoMatch)
@@ -1890,6 +1893,10 @@ std::uint64_t replaceMade(VM& vm, JSValue re, JSValue input, JSValue with, bool 
             hit->again = true;
             return directResult(vm, JSValue::raw(hit->result));
         }
+        // A free place, or one of them in turn.
+        hit = std::find_if(set, set + kWays, [](const VM::ReplaceHit& h) { return !h.text; });
+        if (hit == set + kWays)
+            hit = set + (vm.replaceTurn++ & (kWays - 1));
     }
     const regex::Program* const program = d->text->program.get();
     if (program && scratchNow && !(flags & regex::kSticky)) [[likely]] {

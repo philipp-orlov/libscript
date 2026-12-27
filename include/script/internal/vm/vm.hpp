@@ -868,9 +868,11 @@ struct VM : EngineRuntime, RealmState
         bool again = false;    ///< asked for since the last collection
         static constexpr std::uint32_t kNoMatch = ~0u;
         static constexpr std::size_t kLong = 256;  ///< texts of this many units have the second half of the table
+        static constexpr std::size_t kWays = 4;    ///< the places for one hash: a program's texts are often as many as those
     };
-    static constexpr std::size_t kReplaceHits = 4096;  // (the 53 of `replaceMade` is for half of them)
+    static constexpr std::size_t kReplaceHits = 4096;  // (the 55 of `replaceMade` is for half of them, by `kWays`)
     std::unique_ptr<ReplaceHit[]> replaceHits;
+    unsigned replaceTurn = 0;  ///< which of `ReplaceHit::kWays` is taken next, when none is free
     /// What the RegExps of the patterns that the constructor was given last have in common (`RegExpText`), with a count each:
     /// a pattern given again is not read, checked or copied again. Null, or `kMadeRegExps` places.
     static constexpr std::size_t kMadeRegExps = 64;

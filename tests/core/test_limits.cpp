@@ -9,10 +9,15 @@
 #include <windows.h>
 #else
 #include <pthread.h>
+#if defined(__GLIBC__)
+#include <ucontext.h>
+#endif
 #endif
 
 #include <chrono>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include "script/script.hpp"
 #include "tests/test_util.hpp"
@@ -203,6 +208,62 @@ TEST(smallThreadStackGivesAnErrorNotACrash)
     Job chain = runOnSmallStack("1" + repeat("+1", 1500), "long.js", stack);
     CHECK(chain.finished);
     CHECK(chain.code == ErrorCode::Ok || isRefusal(chain.code));
+}
+
+#if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
+namespace {
+ucontext_t threadContext, stackContext;
+std::string onHostStackSays;
+void onHostStack()
+{
+    Context::Options options;
+    options.stackLimit = 100000;
+    options.gcThreshold = 1;  // collections find what only this stack holds
+    Context context(options);
+    onHostStackSays = context.eval(R"js(
+        function deep(n) { try { return deep(n + 1); } catch (e) { return n; } }
+        function hold(n) { const o = { n }; return n ? hold(n - 1) + o.n : 0; }
+        let sum = 0;
+        for (let i = 0; i < 200; i++) { sum += hold(100); new Array(5000).fill({}); }
+        (deep(0) > 500) + ' ' + sum
+    )js", "stack.js", Language::JavaScript).toString();
+}
+}  // namespace
+
+TEST(aStackTheHostMadeIsLookedAtInsteadOfTheThreads)
+{
+    // The thread's own stack is much larger, and at another place.
+    std::thread([] {
+        std::vector<char> stack(std::size_t(1) << 20);
+        script::setThreadStack(stack.data(), stack.size());
+        getcontext(&stackContext);
+        stackContext.uc_stack.ss_sp = stack.data();
+        stackContext.uc_stack.ss_size = stack.size();
+        stackContext.uc_link = &threadContext;
+        makecontext(&stackContext, onHostStack, 0);
+        swapcontext(&threadContext, &stackContext);
+    }).join();
+    CHECK_EQ(onHostStackSays, std::string("true 1010000"));
+}
+#endif
+
+TEST(buffersOfAContextsStartGoOnAnyThread)
+{
+    // Past what a start takes from its regions, with strings and tables of many sizes, some that grow; then the whole
+    // context goes on another thread, and the next one starts where it was.
+    for (int round = 0; round < 3; ++round) {
+        auto context = std::make_unique<Context>();
+        CHECK_EQ(context->eval(R"js(
+            const keep = [], m = new Map();
+            for (let i = 0; i < 3000; i++) {
+                keep.push(new Uint8Array(i * 7), 'x'.repeat(i * 5) + i, { ['k' + i]: i });
+                m.set(i, 'v' + i);
+            }
+            keep.length + m.size + keep.reduce((a, v) => a + (v.length || 0), 0)
+        )js", "start.js", Language::JavaScript).toDouble(), 9000.0 + 3000 + 3000.0 * 2999 / 2 * 12 + 10890);
+        if (round & 1)
+            std::thread([&] { context.reset(); }).join();
+    }
 }
 #endif
 

@@ -724,6 +724,10 @@ private:
 /// Library version, e.g. "0.1.0".
 const char* version() noexcept;
 
+/// The calling thread runs on a stack of the host's from now on (`makecontext`), `bytes` from `low`: how deep it may go is
+/// told by that, not by the stack the system gave the thread. Before the thread's first use of a context.
+void setThreadStack(void* low, std::size_t bytes) noexcept;
+
 /// Give every context of the process the image `Context::builtinImage(name)` made, from now on. The bytes stay as
 /// they are for the rest of the process (static data). An image of another build of the library is not used: the
 /// engine compiles its text then, as it does with no image.

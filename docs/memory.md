@@ -23,8 +23,10 @@ heap. From then on its strings, BigInts and symbols are in the traced heap too.
 the mark bits and the records of the other 31. A block serves one
 size of slot and one kind of content: cells of the vm core, cells that refer to
 nothing (flat strings, BigInts), cells of the core that refer to others (ropes,
-slices, symbols), and buffers. A cell never moves. Segments after the first ask
-for huge pages.
+slices, symbols), and buffers. A cell never moves. Segments after the first two ask
+for huge pages. While there are no more than two, a new block is handed out by
+parts, 8 KiB first and then as much as before it, and the pages of a part are
+asked for in one call (`TraceHeap::firstPart`).
 
 **Allocation.** The free slots between two cells in use are a run. An allocation
 takes the start of the run: a load, a compare and a store, which compiled code
@@ -74,7 +76,7 @@ A collection runs in an allocation, when one of these is true:
   its size. Both go back when collections take less than an eightieth. A large
   buffer that crosses the limit makes the next cell ask for the collection
   (`TraceHeap::cutRuns`).
-- A smaller `gcThreshold` (pechka: 2 MiB) keeps a small program small: its budget
+- A smaller `gcThreshold` (pechka: 4 MiB) keeps a small program small: its budget
   is doubled up to the same 32 MiB when its collections are dear. While the budget
   is below 16 MiB, large buffers count for that part of "the heap doubled" only:
   no collection walks them, so a program that drops them has few of them left.
@@ -185,6 +187,11 @@ has them in its own cell, and gets a buffer when it grows past them.
 Containers that shrink well below their capacity hand it back. Buffers above
 128 KiB, and cells above 8 KiB, are mappings of their own whose idle pages go back
 to the OS; a collection ages them out.
+
+The first 1.5 MiB of small buffers of a context, up to 16 KiB each, come from
+regions of 1 MiB instead (`payload_cache::startArena`): in the pool each of forty
+sizes takes a slab of its own, with pages of its own. A region goes back to the
+system when its last buffer is freed.
 
 The bytes of an `ArrayBuffer` come from the same pool and count as heap bytes
 (`VM::newArrayBuffer`), so a program that drops large typed arrays reaches the

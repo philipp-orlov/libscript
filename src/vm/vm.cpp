@@ -21,12 +21,12 @@ namespace vm {
 
 void* RealmState::operator new(std::size_t bytes)
 {
-    void* const p = std::calloc(1, bytes);
+    void* const p = sys::tryVmMap(bytes).base;  // zero, and with pages for what is used of its tables only
     if (!p)
         throw std::bad_alloc();
     return p;
 }
-void RealmState::operator delete(void* p) noexcept { std::free(p); }
+void RealmState::operator delete(void* p) noexcept { sys::vmUnmap(p, sys::roundUpToPage(sizeof(RealmState))); }
 
 VM::VM(ContextImpl& context) : ctx(context)
 {
@@ -468,7 +468,8 @@ VM::~VM()
         sys::vmUnmap(stackRegionBase_, stackRegionBytes_);
     if (frameBase)
         freePayload(frameBase, sizeof(Frame) * frameCapacity);
-    std::free(megaRead);
+    if (megaRead)
+        sys::vmUnmap(megaRead, sys::roundUpToPage(sizeof(MegaTable)));
     std::free(megaStores);
     for (void* block : {resolverShared[0], resolverShared[1], proxyShared})
         if (block) {

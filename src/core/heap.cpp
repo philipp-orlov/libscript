@@ -1454,6 +1454,7 @@ vm::VM& ContextImpl::vm()
     if (!vm_) {
         useTracedHeap();
         const NoCollectScope building(*this);
+        payload_cache::startArena();
         vm_ = std::make_unique<vm::VM>(*this);
         runtimes_[runtimeCount_++] = vm_.get();
     }

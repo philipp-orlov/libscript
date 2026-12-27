@@ -26,12 +26,16 @@ namespace {
 constexpr std::size_t kNameLists = std::size_t(1) << 15;
 std::atomic<Atom> nameLists[kNameLists];
 
+/// The names of `InternalSymbolName` are made at the start of every process: their lists are next to each other, in one page.
+bool isInternalName(std::string_view s) noexcept { return s.size() >= 2 && s[0] == '\xFE' && s[1] != '@' && s[1] != '#'; }
+constexpr std::size_t kInternalLists = 256;
+
 }  // namespace
 
 Atom intern(std::string_view text)
 {
     const std::size_t hash = std::hash<std::string_view>()(text);
-    std::atomic<Atom>& list = nameLists[hash % kNameLists];
+    std::atomic<Atom>& list = nameLists[hash % (isInternalName(text) ? kInternalLists : kNameLists)];
     AtomText* made = nullptr;
     Atom first = list.load(std::memory_order_acquire), end = nullptr;
     for (;;) {
@@ -76,8 +80,7 @@ const Atom ModuleExports = intern("module.exports");
 bool isReservedMemberName(Atom name)
 {
     // "\xFE@..." is the name of a unique symbol's property and "\xFE#..." a private name: both are members like others.
-    const std::string_view s = str(name);
-    return s.size() >= 2 && s[0] == '\xFE' && s[1] != '@' && s[1] != '#';
+    return isInternalName(str(name));
 }
 
 // ------------------------------------------------------------------ memory ---

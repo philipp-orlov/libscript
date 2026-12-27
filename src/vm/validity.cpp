@@ -15,24 +15,19 @@ namespace vm {
 
 ValidityCell* VM::allocValidity()
 {
-    if (!validityFree_) {
+    ValidityCell* cell = validityFree_;
+    if (cell) {
+        validityFree_ = *reinterpret_cast<ValidityCell**>(cell);
+    } else if (validityNext_ != validityEnd_) {
+        cell = validityNext_++;
+    } else {
         validityChunks_.reserve(validityChunks_.size() + 1);
         void* chunk = allocPayload(kValidityChunkBytes);
         validityChunks_.push_back(chunk);
-        auto* cells = static_cast<ValidityCell*>(chunk);
-        const std::size_t n = kValidityChunkBytes / sizeof(ValidityCell);
-        for (std::size_t i = 0; i < n; ++i) {
-            // A free cell links to the next through its two words.
-            cells[i].refs = 0;
-            cells[i].valid = 0;
-        }
-        for (std::size_t i = n; i-- > 0;) {
-            *reinterpret_cast<ValidityCell**>(&cells[i]) = validityFree_;
-            validityFree_ = &cells[i];
-        }
+        cell = static_cast<ValidityCell*>(chunk);
+        validityNext_ = cell + 1;
+        validityEnd_ = cell + kValidityChunkBytes / sizeof(ValidityCell);
     }
-    ValidityCell* cell = validityFree_;
-    validityFree_ = *reinterpret_cast<ValidityCell**>(cell);
     cell->refs = 1;
     cell->valid = 1;
     cell->holes = 0;
@@ -42,7 +37,7 @@ ValidityCell* VM::allocValidity()
 
 void VM::freeValidity(ValidityCell* cell) noexcept
 {
-    *reinterpret_cast<ValidityCell**>(cell) = validityFree_;
+    *reinterpret_cast<ValidityCell**>(cell) = validityFree_;  // (through its first two words)
     validityFree_ = cell;
 }
 

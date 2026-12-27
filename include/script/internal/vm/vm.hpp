@@ -1014,7 +1014,7 @@ struct VM : EngineRuntime, RealmState
     MegaTable* megaTable() noexcept
     {
         if (!megaRead)
-            megaRead = static_cast<MegaTable*>(std::calloc(1, sizeof(MegaTable)));
+            megaRead = static_cast<MegaTable*>(sys::tryVmMap(sizeof(MegaTable)).base);  // (pages for the entries in use only)
         return megaRead;
     }
     /// The shape, and 32 bits of the key's address above it. The address has 47 bits, the low four of them 0: the other 11 go
@@ -1962,6 +1962,7 @@ public:
 private:
     Vec<void*> validityChunks_;
     ValidityCell* validityFree_ = nullptr;
+    ValidityCell *validityNext_ = nullptr, *validityEnd_ = nullptr;  ///< of the last chunk, those not used yet
     ValidityCell* allocValidity();
     void freeValidity(ValidityCell* cell) noexcept;
     void releaseShapeId(std::uint32_t id) noexcept;

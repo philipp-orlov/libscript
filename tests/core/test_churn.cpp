@@ -182,6 +182,12 @@ TEST(churnSymbols)
                      " s += Symbol.for('g' + r + '_' + i) === Symbol.for('g' + r + '_' + i) ? 1 : 0; } return s;");
 }
 
+TEST(churnSymbolsWithLongNames)
+{
+    churn("symbols with long names", "var s = 0; for (var i = 0; i < 5000; i++) { var y = Symbol('a name that is longer than what the cell holds ' + i);"
+                                     " s += y.description.length; } return s;");
+}
+
 TEST(churnSizes)
 {
     // A live set whose sizes drift from round to round: what the pools hold must not climb.

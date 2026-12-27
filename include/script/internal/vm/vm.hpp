@@ -497,7 +497,7 @@ struct RealmState
     /// Cleared memory, for this and the `VM`: the collector scans every word of both, and what lies between two fields would
     /// be what the memory held before, a dead cell perhaps.
     static void* operator new(std::size_t bytes);
-    static void operator delete(void* p) noexcept;
+    static void operator delete(void* p, std::size_t bytes) noexcept;
     RealmState() noexcept
     {
         for (JSValue& v : scriptCallbacks)

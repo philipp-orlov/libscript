@@ -26,7 +26,7 @@ void* RealmState::operator new(std::size_t bytes)
         throw std::bad_alloc();
     return p;
 }
-void RealmState::operator delete(void* p) noexcept { sys::vmUnmap(p, sys::roundUpToPage(sizeof(RealmState))); }
+void RealmState::operator delete(void* p, std::size_t bytes) noexcept { sys::vmUnmap(p, sys::roundUpToPage(bytes)); }
 
 VM::VM(ContextImpl& context) : ctx(context)
 {
@@ -711,6 +711,8 @@ std::size_t sourceOffsetAt(const CodeBlock* code, std::size_t at)
 JSValue VM::newSymbol(StringView description, bool hasDescription)
 {
     auto* sym = ctx.newCell<ecmascript::SymbolCell>();
+    if (ctx.traced)
+        ctx.owners.push_back(sym);  // (its text goes with it)
     sym->hasDescription = hasDescription;
     sym->description = String(description);
     return JSValue::cell(sym);

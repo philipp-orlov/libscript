@@ -294,7 +294,7 @@ if(SCRIPT_VM)
         list(APPEND SCRIPT_CORE_SOURCES src/vm/builtins_temporal.cpp ${SCRIPT_TEMPORAL_JS})
     endif()
     if(SCRIPT_VM_TIERS GREATER 0)
-        list(APPEND SCRIPT_CORE_SOURCES src/vm/jit/ssa_build.cpp src/vm/jit/graph_front.cpp src/vm/jit/graph_opt.cpp src/vm/jit/graph_alloc.cpp src/vm/jit/lir.cpp src/vm/jit/lir_opt.cpp
+        list(APPEND SCRIPT_CORE_SOURCES src/vm/jit/ssa_build.cpp src/vm/jit/graph_front.cpp src/vm/jit/graph_opt.cpp src/vm/jit/graph_sums.cpp src/vm/jit/graph_alloc.cpp src/vm/jit/lir.cpp src/vm/jit/lir_opt.cpp
             src/vm/jit/merge_inline.cpp src/vm/jit/gen_step.cpp)
     endif()
 else()

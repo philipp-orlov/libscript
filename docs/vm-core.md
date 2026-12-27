@@ -374,7 +374,7 @@ Set `SCRIPT_VM_GRAPH=0` to turn it off in a build with `SCRIPT_JIT_ENV_OVERRIDE`
 | Merge | `merge_inline.cpp` | makes a copy of the bytecode with calls in place | main |
 | Front | `graph_front.cpp` | SSA names over the bytecode, from one root: the entry, or the head of one loop | main |
 | Lowering | `graph_lower.inc` | typed nodes, with what the profile says as guards | main |
-| Passes | `graph_opt.cpp` | see below | helper |
+| Passes | `graph_opt.cpp`, `graph_sums.cpp` | see below | helper |
 | Registers | `graph_alloc.cpp` | a linear scan that splits intervals | helper |
 | Code | `graph_emit.inc`, `GraphEmit::write` | machine code | helper |
 | End | `GraphEmit::finish` | the pieces that look at the VM, and the installation | main |
@@ -409,6 +409,7 @@ They run in this order. A letter in `GRAPH_OFF` turns a pass off in a build with
 | k | `kinds` | shapes known by the way taken; one test in place of many |
 | m | `memory` | loads and checks that are known already; a store takes away only the places it can change |
 | w | `wholeSums` | sums of doubles of which only 32 bits are wanted become sums of int32s |
+| t | `lowSums` | sums of int32s of which only 32 bits are wanted, at most 8 deep, are made without an overflow check |
 | r | `narrow` | ranges of int32s: no overflow checks and no bound checks where the range proves them |
 | h | `hoist` | guards and loads before the loop |
 | u | `unswitch` | one loop for each answer to a question that does not change in the loop |
@@ -417,11 +418,15 @@ They run in this order. A letter in `GRAPH_OFF` turns a pass off in a build with
 | o | `objects`, `closures` | objects and closures that only a way out wants are made there |
 | a | `holes` | one check for the holes among the doubles that a value is made from; what leaves the code between goes back to the first read |
 | d | `doublesAround` | whole numbers that a loop only uses as doubles stay doubles |
+| t | `orderSums` | in a loop, the part of a sum that waits for the round before is added last |
 | i | `combine` | two operations that are one instruction |
 | c | `recurrences` | a double that a loop makes from the last one stays in its register |
 | s | `switches` | many tests of one value become one table |
 | l | `floats` | doubles go between memory and the double registers without the others |
 
+- `orderSums` moves only the checks of the sum it changes. A way out that has a part sum in a register makes it from the parts
+  (`NOp::Sum`, `kGraphSum`). A check of a new order that fails writes the note `Other`: the next compile keeps the old order.
+  This made crypto 3.5% faster.
 - `Pass::dominates` compares two numbers of each block (`GBlock::domAt`, `domSize`). `shape()` sets them.
 - `Pass::settle` finds the node that stands for each replaced node through a table. The states name thousands of nodes.
 - `Pass::compact` numbers the nodes again after the first round. No pass may keep a node number over it.

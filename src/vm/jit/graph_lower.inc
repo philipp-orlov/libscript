@@ -914,8 +914,11 @@ struct GraphLower
                 def(v);
                 return;
             }
-            if ((op == Op::Add || op == Op::Sub) && !(wants & want::Exact))
-                return def(make(op == Op::Add ? NOp::AddI : NOp::SubI, ty::Int, a, b));
+            if ((op == Op::Add || op == Op::Sub) && !(wants & want::Exact)) {
+                const Id v = make(op == Op::Add ? NOp::AddI : NOp::SubI, ty::Int, a, b);
+                at(v).flag |= kFLow;
+                return def(v);
+            }
             def(make(op == Op::Add ? NOp::AddIO : op == Op::Sub ? NOp::SubIO : op == Op::Div ? NOp::DivIO : NOp::ModIO, ty::Int, a, b));
             return;
         }

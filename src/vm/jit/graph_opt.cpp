@@ -3595,10 +3595,11 @@ struct Pass
     }
     /// Sums of doubles of which only the low 32 bits are wanted, of whole numbers: they are sums of int32s. What comes out of
     /// memory is taken for whole until the code finds otherwise (`WholeTag`; noted Miss at what wanted the bits). A phi of
-    /// such parts is one.
+    /// such parts is one, and so is the product of an int32 and a whole constant above zero (it is never minus zero). A product
+    /// of what comes out of memory is not: `x * 10 | 0` is seldom of a whole `x`.
     void wholeSums()
     {
-        const auto isSum = [](NOp op) { return op == NOp::AddF || op == NOp::SubF; };
+        const auto isSum = [](NOp op) { return op == NOp::AddF || op == NOp::SubF || op == NOp::MulF; };
         List<Id> sums, unboxed;  // (in an order in which the parts of a sum are before it)
         bool any = false;
         for (const GBlock& b : g.blocks)
@@ -3653,6 +3654,11 @@ struct Pass
                 } else {
                     const double a = part(g.nodes[v].in[0]), b = part(g.nodes[v].in[1]);
                     all = a > 0 && b > 0 ? a + b : -1;
+                    if (g.nodes[v].op == NOp::MulF) {
+                        const auto isInt = [&](int k) { const NOp op = g.nodes[g.nodes[v].in[k]].op; return op == NOp::I2F || op == NOp::U2F; };
+                        const auto above = [&](int k) { const Node& c = g.nodes[g.nodes[v].in[k]]; return c.op == NOp::KF64 && !(c.imm >> 63); };
+                        all = a > 0 && b > 0 && ((isInt(0) && above(1)) || (above(0) && isInt(1))) ? a * b : -1;
+                    }
                 }
                 all = all > 0 && all <= kLimit ? all : 0;
                 changed = changed || all != most[v];
@@ -3744,7 +3750,7 @@ struct Pass
                         g.nodes[v].in[k] = x;
                     }
                     Node& n = g.nodes[v];
-                    n.op = op == NOp::AddF ? wide[v] ? NOp::AddL : NOp::AddI : wide[v] ? NOp::SubL : NOp::SubI;
+                    n.op = op == NOp::AddF ? wide[v] ? NOp::AddL : NOp::AddI : op == NOp::SubF ? wide[v] ? NOp::SubL : NOp::SubI : wide[v] ? NOp::MulL : NOp::MulI;
                     n.rep = wide[v] ? Rep::I64 : Rep::I32, n.type = ty::Int, n.flag = 0;
                 } else if (op == NOp::Phi && v < most.size() && most[v] > 0) {
                     g.nodes[v].rep = wide[v] ? Rep::I64 : Rep::I32, g.nodes[v].type = ty::Int;

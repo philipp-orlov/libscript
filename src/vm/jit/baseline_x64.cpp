@@ -139,6 +139,7 @@ const Stubs& stubs()
         a.align(16);
         const std::int32_t osr = a.here();
         emitPrologue(a);
+        a.mov(mem(RSP, 0), 0);  // (no word of the frame is left as it was: a loop may run long, and an old pointer keeps objects alive)
         a.jmp(RDX);
         a.align(16);
         const std::int32_t note = a.here();
@@ -447,18 +448,6 @@ extern "C" SCRIPT_JIT_ABI int scriptVmJitFillStack(VM* vm, JSValue* upTo)
     return 1;
 }
 
-/// Code made early (`Tier2Code::early`): after how many entries and rounds of the baseline code; how many of those the baseline code has
-/// after it, before the block is hot; when it is made again; how soon it is asked for whether a helper is done; and for blocks of what size.
-#if defined(SCRIPT_JIT_ENV_OVERRIDE)
-std::int32_t earlyKnob(const char* name, std::int32_t v) { const char* const s = std::getenv(name); return s ? std::atoi(s) : v; }
-const std::int32_t kEarlyAt = earlyKnob("EARLY_AT", 100000), kEarlyRest = earlyKnob("EARLY_REST", 200), kEarlyAgain = earlyKnob("EARLY_AGAIN", 60),
-                   kEarlyLook = earlyKnob("EARLY_LOOK", 30), kEarlyMost = earlyKnob("EARLY_MOST", 3);
-const std::size_t kEarlyLeast = std::size_t(earlyKnob("EARLY_LEAST", 24)), kEarlyLargest = std::size_t(earlyKnob("EARLY_LARGEST", 3000));
-#else
-constexpr std::int32_t kEarlyAt = 100000, kEarlyRest = 200, kEarlyAgain = 60, kEarlyLook = 30, kEarlyMost = 3;
-constexpr std::size_t kEarlyLeast = 24, kEarlyLargest = 3000;
-#endif
-
 /// The entries and back edges to wait before the optimizing compiler is asked again: the threshold, doubled for each time
 /// optimized code has been taken out of use or could not be made, so that a function it cannot settle on is looked at ever
 /// more rarely, and never after the sixteenth.
@@ -528,24 +517,6 @@ void retireTier2(VM& vm, CodeBlock* code) noexcept
     if (code->tier2Tries < 255)
         ++code->tier2Tries;
     code->tier2Counter = tier2Backoff(vm, code);
-}
-
-/// Code made early (`Tier2Code::early`) goes out of use: it has had its time (`over`), or what it took for granted does not hold.
-/// Then another is made, a few times, for the time that is left.
-void endEarly(VM& vm, CodeBlock* code, bool over) noexcept
-{
-    const std::uint8_t tries = code->tier2Tries;
-    retireTier2(vm, code);
-    code->tier2Tries = tries;
-    code->optExits = 0;
-    if (!over && code->tries.earlyMade < kEarlyMost && code->tier2Budget > kEarlyRest) {
-        code->tries.early = CodeBlock::Early::Wanted;
-        code->tier2Counter = kEarlyAgain;
-    } else {
-        // (The baseline code sees for a while what runs now.)
-        code->tries.early = CodeBlock::Early::Done;
-        code->tier2Counter = std::max(code->tier2Budget, kEarlyRest);
-    }
 }
 
 /// How often optimized code of `code` may leave at one instruction before it makes way for a new compile. An exit costs a
@@ -1233,7 +1204,6 @@ struct WaitingFrame
     std::uint32_t at = ~0u;
     std::uint32_t args = 0;
     bool brief = false;  ///< the frame will not be in the loop long enough for a way in there to pay
-    bool early = false;  ///< `Tier2Code::early` is asked for
 };
 /// What code written by a helper needs of the VM, looked up before by the VM's own thread (graph_emit.inc).
 struct GraphSeen
@@ -1259,7 +1229,6 @@ struct GraphSeen
         std::uint32_t bc, shape;  ///< of a store that has met arrays of a class (`VM::noteHoleShape`)
         ValidityCell* cell;
     };
-    bool early = false;       ///< `Tier2Code::early`
     std::vector<Site> sites;  ///< by `bc`
     std::vector<Holes> holes;
     std::vector<Callee> callees;
@@ -1439,8 +1408,6 @@ bool installTier2(VM* vm, CodeBlock* code, const WaitingFrame& frame, bool* late
     // Optimized code may have been made before parts of the function had run: it makes way after those have run
     // a while, a few times, each given longer.
     // (A larger one longer: its compile costs more.)
-    if (t->early)
-        return true;
     code->tier2Budget = code->tier2Matured < 4 ? std::max(20000, 64 * std::int32_t(code->code.size())) << (2 * code->tier2Matured) : 0x7fffffff;
     if (code->tier2Matured < 4)
         ++code->tier2Matured;
@@ -1498,6 +1465,8 @@ void useCopy(VM& vm, Frame* fr, CodeBlock* code, CodeBlock** owner, CodeBlock* d
     if (fr->fn && owner == &fr->fn->code) {
         if (code->only == fr->fn)
             code->only = nullptr;
+        // (Where each run of the code around it makes a function anew, this one is not the only one for long either.)
+        d->made = code->made == 2 ? 2 : d->made;
         vm.functionMade(d, fr->fn);
     }
     code->mergedCopy = d;
@@ -1653,10 +1622,6 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
                 return nullptr;
             }
         }
-        if (code->tier2 && code->tier2->early && !code->tier2->retired && code->tier2Budget < 0) {
-            endEarly(*vm, code, true);
-            return nullptr;
-        }
         // (Code of the graph tier has a way in at the loops asked for: one more is made for a loop that turns out hot.)
         const bool wanted = code->tier2 && code->tier2->graph && header != 0xFFFFFFFFu && !code->tier2->osrAddress(header);
 #if defined(__aarch64__)
@@ -1725,36 +1690,10 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
             }
         }
 #endif
-        // For the time until the block is hot: what its calls run is taken in then, when more is known of them.
-        if (code->tries.early == CodeBlock::Early::Wanted || code->tries.early == CodeBlock::Early::Asked || (code->tries.early == CodeBlock::Early::Used && wanted)) {
-            if (code->tries.early == CodeBlock::Early::Wanted) {
-                if (!code->tries.earlyMade)
-                    code->tier2Budget = vm->tier2Threshold - kEarlyAt - kEarlyRest;
-                ++code->tries.earlyMade;
-            }
-            code->tries.early = CodeBlock::Early::Asked;
-            bool later = false;
-            if (installTier2(vm, code, {fr->R, header, fr->argc, brief, true}, &later)) {
-                code->tries.early = CodeBlock::Early::Used;
-                void* const to = header == 0xFFFFFFFFu || (fr->construct && !code->tier2->ctor) ? nullptr : code->tier2->osrAddress(header);
-                if (to)
-                    noteLoopEntered(*code->tier1, header);
-                code->tier2Counter = kBackAfter;
-                return to;
-            }
-            if (later) {
-                code->tier2Counter = std::min(lookAgain(*vm, *code), kEarlyLook);
-                code->tier2Budget -= code->tier2Counter;
-            } else {
-                code->tries.early = CodeBlock::Early::Done;
-                code->tier2Counter = std::max(code->tier2Budget, kEarlyRest);
-            }
-            return nullptr;
-        }
         // A function turning hot for the first time takes in the code of the functions its calls reached; its function runs
         // the new block from its next call on. Entered hot, this call finishes in the baseline code it is in; a loop that
         // turned hot is compiled below for this call as usual.
-        if (!active && vm->mergeInlining && !code->mergeTried && (!code->tier2 || code->tier2->early) && !fr->construct && owner &&
+        if (!active && vm->mergeInlining && !code->mergeTried && !code->tier2 && !fr->construct && owner &&
             *owner == code) {
             const bool atStop = header != 0xFFFFFFFFu && (code->flags & CodeBlock::kGenerator) && header > 0 &&
                                 ssa::stops(code->code[header - 1].opcode());
@@ -7156,7 +7095,7 @@ void Baseline::emit(std::uint32_t i)
     case Op::ToNumber: helperOp(i, &helperThunk<jitToNumber>); return;
     case Op::Exp: {
         Label& bad = slow(i, &helperThunk<jitArith>);
-        Label general, done;
+        Label general, power, done;
         if (bigCall(i, in, bad, done))
             return;
         a_.mov(RAX, R(in.b));
@@ -7168,15 +7107,16 @@ void Baseline::emit(std::uint32_t i)
         a_.cmp(RCX, RDX);
         a_.jcc(CNE, general);
         a_.mulsd(0, 0);
-        a_.jmp(done);
+        a_.jmp(power);
         a_.bind(general);
         loadNumber(1, RCX, RDX);
         savePool(i);
         a_.callAbs(reinterpret_cast<const void*>(&scriptVmJitPower));
         restorePool(i);
-        a_.bind(done);
+        a_.bind(power);
         boxNumber0();
         write(in.a, RAX, in.a == in.b || in.a == in.c);
+        a_.bind(done);
         return;
     }
     case Op::CopyBox: {
@@ -13078,8 +13018,6 @@ Tier2Code* compileOptimizedCode(VM& vm, CodeBlock* code, const WaitingFrame& fra
 #endif
     }
 #endif
-    if (frame.early)
-        return nullptr;
     // A read that has filled its cache will meet yet another shape: the runtime reads that one, and nothing leaves there.
     // (The graph tier has the table for those.)
     for (std::uint32_t j = 0, out[5]; j < code->code.size() && j < code->prof.size(); j = opt::nextOf(*code, j))
@@ -13573,13 +13511,6 @@ static void haveTier1(VM& vm, CodeBlock* code, Tier1Code* t)
     thisSlotsOf(code);
     code->tier1Failed = false;
     code->tier2Counter = vm.tier2Threshold > 0 ? vm.tier2Threshold : 0x40000000;
-#if defined(__aarch64__)
-    if (graphTierOn() && vm.tier2Threshold >= 4 * kEarlyAt && vm.deferred && vm.ctx.options.helperThreads && !*vm.interruptSet && !code->mergedFrom &&
-        !(code->flags & CodeBlock::kGenerator) && code->code.size() >= kEarlyLeast && code->code.size() <= kEarlyLargest) {
-        code->tries.early = CodeBlock::Early::Wanted;
-        code->tier2Counter = kEarlyAt;
-    }
-#endif
     SCRIPT_VM_CENSUS(Tier1Compiled);
     SCRIPT_VM_CENSUS_ADD(Tier1Bytes, t->bytes);
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)

@@ -1878,18 +1878,19 @@ bool spreadArray(VM& vm, JSArray* to, JSValue src)
         return bi::appendTable(vm, to, src);
     auto* list = static_cast<JSArray*>(asObject(src));
     const std::uint32_t n = list->length;
-    if (spreadHoles(list, n))
-        return false;
     // (Not `appendRange`: the literal stays an array of values, as compiled code pushes the elements that follow.)
     const std::uint32_t at = to->length;
     to->reserve(vm, at + n);
+    JSValue* const out = to->store + at;
+    const JSValue* const in = list->store;
     if (list->nums()) {
+        if (spreadHoles(list, n))
+            return false;
         for (std::uint32_t i = 0; i < n; ++i)
-            to->store[at + i] = list->get(i);
-    } else if (n) {
-        std::memcpy(to->store + at, list->store, 8u * std::size_t(n));
-        for (std::uint32_t i = list->firstCell(); i < n; ++i)
-            retain(to->store[at + i]);
+            out[i] = list->get(i);
+    } else {
+        if (copyElements(out, in, n))
+            return false;
     }
     to->length = at + n;
     if (to->packed == at)
@@ -7256,6 +7257,42 @@ int jitSpreadObj(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
     return copyOwnProperties(vm, asObject(c.R[c.ins->a]), c.R[c.ins->b], nullptr) ? 1 : 0;
+}
+
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSpreadNew(VM* vm, std::uint64_t src, std::uint64_t more) noexcept
+{
+    const JSValue v = JSValue::raw(src);
+    if (!isArray(v))
+        return 0;
+    try {
+        const JSArray* const list = static_cast<JSArray*>(asObject(v));
+        const std::uint32_t n = list->length;
+        if (n + more <= JSArray::kMostSmall && !list->nums() && arrayIterationIntact(*vm, v)) {
+            JSArray* const to = smallArray(*vm, n + std::uint32_t(more));
+            to->length = n;
+            to->packed = list->boxed() ? list->packed : n;
+            return copyElements(to->store, list->store, n) ? 0 : toJSValue(to).bits;
+        }
+        JSArray* const to = vm->newArray(vm->protos.array, 0, n + std::uint32_t(more));
+        if (spreadArray(*vm, to, v))
+            return toJSValue(to).bits;
+        release(toJSValue(to));
+    } catch (...) {
+    }
+    return 0;
+}
+
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSpreadArray(VM* vm, std::uint64_t to, std::uint64_t src) noexcept
+{
+    auto* const a = static_cast<JSArray*>(asObject(JSValue::raw(to)));
+    const std::uint32_t length = a->length;
+    try {
+        return (spreadArray(*vm, a, JSValue::raw(src)) ? JSValue::hole() : JSValue::undefined()).bits;
+    } catch (...) {
+        a->length = length;
+        a->packed = std::min(a->packed, length);
+        return 0;
+    }
 }
 
 int jitSpreadArr(VM& vm, std::uint32_t index)

@@ -23,6 +23,7 @@
 #include "base/utf16.hpp"
 #include "sys/file.hpp"
 #include "script/internal/context.hpp"
+#include "script/internal/helpers.hpp"
 #if SCRIPT_VM
 #include "script/internal/vm/host.hpp"
 #include "../vm/jit/code_region.hpp"
@@ -3098,6 +3099,7 @@ Value Context::rejectedPromise(const Value& reason)
 void Context::enqueueMicrotask(const Value& fn) { SCRIPT_VM_ONLY("enqueueMicrotask", vm::host::enqueueMicrotask(*impl_, fn)) }
 Value Context::asyncContextFunction() { SCRIPT_VM_ONLY("asyncContextFunction", vm::host::asyncContextFunction(*impl_)) }
 Value Context::cloneDataFunction() { SCRIPT_VM_ONLY("cloneDataFunction", vm::host::cloneDataFunction(*impl_)) }
+Value Context::bytesFunctions() { SCRIPT_VM_ONLY("bytesFunctions", vm::host::bytesFunctions(*impl_)) }
 Value Context::sameDataFunction() { SCRIPT_VM_ONLY("sameDataFunction", vm::host::sameDataFunction(*impl_)) }
 Value Context::asyncContext() { SCRIPT_VM_ONLY("asyncContext", vm::host::asyncContext(*impl_)) }
 void Context::setAsyncContext(const Value& value) { SCRIPT_VM_ONLY("setAsyncContext", vm::host::setAsyncContext(*impl_, value)) }
@@ -3373,6 +3375,8 @@ void Context::setRuntimeCode(bool on)
     Lock lock(*this);
     impl_->options.runtimeCode = on;
 }
+
+void Context::programBegins() noexcept { internal::programBegins(true); }
 
 bool Context::runtimeCode() const noexcept
 {

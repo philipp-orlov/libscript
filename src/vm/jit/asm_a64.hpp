@@ -1604,8 +1604,8 @@ public:
         ins(0x6D062FEAu);  // stp d10, d11, [sp, #96]
         ins(0x6D0737ECu);  // stp d12, d13, [sp, #112]
         ins(0x6D083FEEu);  // stp d14, d15, [sp, #128]
-        ins(0xD10023FCu);  // sub x28, sp, #8: as if a return address had been pushed
-        ins(0xD10023FFu);  // sub sp, sp, #8
+        ins(0xF81F8FFFu);  // str xzr, [sp, #-8]!: as if a return address had been pushed (what was there would keep objects alive)
+        ins(0x910003FCu);  // mov x28, sp
     }
     void hostCall(Reg r) { ins(0xD63F0000u | (std::uint32_t(X(r)) << 5)); }
     void hostLeave()

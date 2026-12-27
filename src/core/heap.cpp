@@ -789,7 +789,7 @@ void ContextImpl::useTracedHeap()
     for (GCObject* cell : all)
         if (cell->kind == CellKind::String || cell->kind == CellKind::BigInt || cell->kind == CellKind::Symbol)
             ++cell->rc;
-    tracedHeap = std::make_unique<TraceHeap>();
+    tracedHeap = std::make_unique<TraceHeap>(options.smallSegments);
     tracedHeap->context = this;
     traced = tracedHeap.get();
 }

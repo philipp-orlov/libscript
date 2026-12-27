@@ -163,6 +163,11 @@ FastNative arrayIndexOfNative() noexcept;
 FastNative mathRandomNative() noexcept;
 std::uint64_t* mathRandomState() noexcept;
 bool arraySearchQuick(VM& vm, JSValue self, JSValue needle, JSValue from, bool includes, JSValue* out);
+/// A new literal that begins with all of the array `src`, and has room for `more` elements: 0 when `src` has to be iterated.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSpreadNew(VM* vm, std::uint64_t src, std::uint64_t more) noexcept;
+/// `[...src]` (`Op::SpreadArr`) into the literal `to`: the mark of a hole when all of it was copied at once, undefined when it has to be
+/// iterated; 0, and nothing done, without memory for it.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSpreadArray(VM* vm, std::uint64_t to, std::uint64_t src) noexcept;
 /// The same for compiled code: 0 for the rest.
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmArraySearch(VM* vm, std::uint64_t self, std::uint64_t needle, std::uint64_t from, std::uint64_t includes) noexcept;
 int regexpTestQuick(VM& vm, JSValue self, JSValue str);
@@ -361,7 +366,6 @@ struct Tier2Code
     /// Calls whose callee it runs in place and whose guards leave before another instruction: (that one, the call).
     Vec<std::pair<std::uint32_t, std::uint32_t>> inlined;
     bool ctor = false;                                            ///< a frame `new` made may run it
-    bool early = false;                                           ///< made before the block was hot, for the time until then (`CodeBlock::early`)
     bool retired = false;                                         ///< taken out of use (`retireTier2`): made again when next asked for
     bool frameless = false;  ///< retired as the one frame of its block left it: none can be in it (none enters retired code)
     std::uint16_t leaving = 0;  ///< exits of it that run an instruction: the way out goes back through it (`scriptVmOptExit`)

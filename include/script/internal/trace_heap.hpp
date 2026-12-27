@@ -49,7 +49,8 @@ public:
         char* end = nullptr;
     };
 
-    TraceHeap();
+    /// `small`: `Options::smallSegments`.
+    explicit TraceHeap(std::size_t small = 1);
     ~TraceHeap();
     TraceHeap(const TraceHeap&) = delete;
     TraceHeap& operator=(const TraceHeap&) = delete;
@@ -83,6 +84,9 @@ public:
         if (p == r.end) [[unlikely]]
             return nullptr;
         r.bump = p + slotBytesOf(cls);
+        // (The cells to come are written, and new memory is seldom in a near cache: without this a small `slice` takes a quarter more time.
+        // Compiled code does not ask: whole programs gain nothing by it, and some lose.)
+        __builtin_prefetch(p + 640, 1, 3);
         return p;
     }
     /// Another run for this size: the bytes of it. Never collects. Throws `std::bad_alloc`.
@@ -277,6 +281,7 @@ private:
     Block* empty_ = nullptr;  ///< blocks nobody uses, by `next`
     Vec<char*> segmentList_;
     std::size_t segments_ = 0;
+    const std::size_t small_;  ///< the segments whose pages come as they are used
     std::size_t backed_ = 0;
     std::uint64_t takenBytes_ = 0;  ///< marked by the last collection, and every run taken since
     std::uint64_t freedBytes_ = 0;  ///< of buffers in `freed_`

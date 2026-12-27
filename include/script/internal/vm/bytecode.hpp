@@ -415,15 +415,11 @@ struct CodeHead
     std::uint32_t stubIndex = 0;
     /// Full collections since its compiled code was last entered (0 on each call into it): `VM::dropColdCode`.
     std::uint8_t codeAge = 0;
-    /// The optimized code made soon after the baseline code, with no calls run in place, which `tier2Budget` ends (`Tier2Code::early`):
-    enum class Early : std::uint8_t { Wanted, Asked, Used, Done };
     struct Tries
     {
-        Early early : 2;
-        std::uint8_t earlyMade : 4;  ///< how many of them there were
-        bool noHelper : 1;           ///< no helper thread writes its baseline code (`BaseJob::give`)
-        bool loopShapesVary : 1;     ///< a loop of its optimized code was refused an object for its shape
-    } tries{Early::Done, 0, false, false};
+        bool noHelper : 1;        ///< no helper thread writes its baseline code (`BaseJob::give`)
+        bool loopShapesVary : 1;  ///< a loop of its optimized code was refused an object for its shape
+    } tries{false, false};
     struct Merges
     {
         std::uint8_t again : 4;  ///< how often merging took in a callee found hot later (`noteHot`)

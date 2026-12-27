@@ -240,6 +240,25 @@ TEST(aLargeHeapIsCollectedAlikeWithAndWithoutHelpers)
     }
 }
 
+TEST(aHeapOfAnyNumberOfSmallSegmentsKeepsWhatLives)
+{
+    for (const unsigned small : {0u, 1u, 2u, 5u}) {
+        js::Context::Options options;
+        options.smallSegments = small;
+        options.gcThreshold = 1u << 20;
+        js::Context ctx(options);
+        // Some 12 MiB in cells of many sizes, two thirds of them garbage; then all of it goes, and it grows again.
+        ctx.eval("function cell(i) { const o = { i, list: new Array(i % 60).fill(i), name: 'n' + i }; for (let k = 0; k < i % 5; k++) o['k' + k] = o.list; return o; } "
+                 "function round() { const kept = []; for (let i = 0; i < 60000; i++) { const o = cell(i); if (i % 3 === 0) kept.push(o); } "
+                 "  return kept.every((o, k) => o.i === 3 * k && o.name === 'n' + o.i && o.list.length === o.i % 60 && o.list.every((x) => x === o.i)); }");
+        for (int r = 0; r < 3; ++r) {
+            CHECK(ctx.eval("round()").toBool());
+            ctx.collectGarbage();
+        }
+        CHECK(ctx.stats().gcRuns >= 6);
+    }
+}
+
 TEST(spreadArgumentsLiveUntilTheirCallIsOver)
 {
     // Their registers reach past the caller's, and the list they came from has lost its own: a native that runs other

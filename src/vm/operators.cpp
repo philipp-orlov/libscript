@@ -623,11 +623,11 @@ bool arrayIterationIntact(VM& vm, JSValue v)
     if (!isObject(v))
         return false;
     JSObject* a = asObject(v);
-    if (a->cls() != ObjClass::Array || a->proto(vm) != vm.protos.array)
+    if (a->cls() != ObjClass::Array)
         return false;
     if (!vm.arrayRootShape)
         vm.arrayRootShape = vm.rootShapeFor(vm.protos.array, 0)->id;
-    if (a->h.shape != vm.arrayRootShape && a->findOwn(vm, vm.atoms.symIterator))
+    if (a->h.shape != vm.arrayRootShape && (a->proto(vm) != vm.protos.array || a->findOwn(vm, vm.atoms.symIterator)))
         return false;
     return arrayIterationProtosIntact(vm);
 }

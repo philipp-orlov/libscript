@@ -859,8 +859,7 @@ std::uint16_t readsOf(const Node& n) noexcept;
 std::uint16_t writesOf(const Node& n) noexcept;
 
 /// The passes, in their order. `trace`: a name printed with each pass (debug builds).
-/// `early`: for code that is used a short time only (`Tier2Code::early`).
-void optimize(Graph& g, const std::vector<std::uint8_t>& notes, bool early);
+void optimize(Graph& g, const std::vector<std::uint8_t>& notes);
 /// Sums of int32s whose uses take the low 32 bits only are made without a check. Before ranges are looked for: such a sum has all.
 void lowSums(Graph& g);
 /// The parts of the sums in a loop in the order they are ready.

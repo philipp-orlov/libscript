@@ -3437,8 +3437,8 @@ struct Pass
         return most < 16;
     }
     // ---- stores over elements ----
-    /// A store into a plain array whose elements are read in the same loop, at a place that has never put one behind the
-    /// last: only the element is written (`StElemN`), so what is known of the array holds after it. (Alone a `PutElem` is less code.)
+    /// A store into a plain array in a loop that reads elements, of it or another, at a place that has never put one behind the last:
+    /// only the element is written (`StElemN`), so what is known of the arrays holds after it. (Alone a `PutElem` is less code.)
     bool storesOver()
     {
         List<Id> puts, reads;
@@ -3454,27 +3454,28 @@ struct Pass
         const auto shared = [&](const Node& put) {
             const std::uint32_t h = g.blocks[put.block].loop;
             return std::any_of(reads.begin(), reads.end(), [&](Id r) {
-                const Node& n = g.nodes[r];
-                return n.in[0] == put.in[0] && inLoop(n.block, h);
+                return inLoop(g.nodes[r].block, h);
             });
         };
         puts.erase(std::remove_if(puts.begin(), puts.end(), [&](Id v) { return !shared(g.nodes[v]); }), puts.end());
         for (Id v : puts) {
             const Node put = g.nodes[v];
-            const Id len = newNode(NOp::LdLen, put.block, put.bc), in = newNode(NOp::CkBound, put.block, put.bc), els = newNode(NOp::LdElems, put.block, put.bc);
-            for (Id x : {len, els})
+            const Id len = newNode(NOp::LdLen, put.block, put.bc), in = newNode(NOp::CkBound, put.block, put.bc), els = newNode(NOp::LdElems, put.block, put.bc),
+                     flags = newNode(NOp::CkFlags, put.block, put.bc);
+            for (Id x : {len, els, flags})
                 g.nodes[x].in[0] = put.in[0], g.nodes[x].in[1] = put.in[3];
             g.nodes[len].type = ty::Int;
             g.nodes[in].in[0] = put.in[1];
             g.nodes[in].in[1] = len;
-            g.nodes[in].state = put.state;
+            g.nodes[in].state = g.nodes[flags].state = put.state;
+            g.nodes[flags].aux = cellflags::kFrozen | cellflags::kNotExtensible;
             Node& n = g.nodes[v];
             n.op = NOp::StElemN;
             n.in[0] = els;
             n.in[3] = put.in[0];
             n.cond = 0;
             List<Id>& code = g.blocks[put.block].code;
-            code.insert(std::find(code.begin(), code.end(), v), {len, in, els});
+            code.insert(std::find(code.begin(), code.end(), v), {flags, len, in, els});
         }
         return !puts.empty();
     }
@@ -4347,6 +4348,51 @@ struct Pass
         if (t.op == NOp::Br)
             boundsOf(t.in[0], (pb.succs[0] == b) != (t.cond != 0), to);
     }
+    /// The same on all of the way that leads only from `p` to `b`.
+    void boundsUpFrom(std::uint32_t p, std::uint32_t b, List<Bound>& to) const
+    {
+        for (int k = 0; k < 4; ++k) {
+            boundsOnWay(p, b, to);
+            if (g.blocks[p].succs.size() != 1 || g.blocks[p].preds.size() != 1)
+                return;
+            b = p;
+            p = g.blocks[p].preds[0];
+        }
+    }
+    /// A counter that is below the same length on both ways into the loop `b` is below it there: what is left of the test of a loop
+    /// that was turned over.
+    void boundsOfLoop(std::uint32_t b, List<Bound>& way)
+    {
+        const GBlock& bl = g.blocks[b];
+        if (!bl.header || bl.preds.size() != 2)
+            return;
+        List<Bound> again, first, all;
+        boundsUpFrom(bl.preds[1], b, again);
+        if (again.empty())
+            return;
+        boundsUpFrom(bl.preds[0], b, first);
+        for (Id v : bl.code) {
+            const Node& n = g.nodes[v];
+            if (n.op != NOp::Phi || n.rep != Rep::I32)
+                continue;
+            const Id from = g.lists[n.ext][0], next = g.lists[n.ext][1];
+            for (const Bound& t : again) {
+                if (t.x != next || t.y == kNo || (t.cond != LT && t.cond != LO) || g.nodes[t.y].block == b || !dominates(g.nodes[t.y].block, bl.preds[0]))
+                    continue;
+                Range y = rangeAt(t.y, bl.preds[0]);
+                bool below = false;
+                for (const Bound& f : first) {
+                    below = below || (f.x == from && f.y == t.y && (f.cond == LT || f.cond == LO));
+                    if (f.x == t.y && f.y == kNo)
+                        meet(y, f.cond, Range{f.k, f.k});
+                }
+                if (below || rangeAt(from, bl.preds[0]).hi < y.lo)
+                    all.push_back({v, t.y, 0, LT});
+            }
+        }
+        way = std::move(all);
+        holds(way, b);
+    }
     static Range made(std::int64_t lo, std::int64_t hi) { return lo >= kLeast && hi <= kMost ? Range{lo, hi} : kAll; }
     static Range sumOf(Range a, Range b, bool less) { return less ? Range{a.lo - b.hi, a.hi - b.lo} : Range{a.lo + b.lo, a.hi + b.hi}; }
     static Range productOf(Range a, Range b)
@@ -4714,6 +4760,8 @@ struct Pass
             if (g.blocks[b].preds.size() == 1) {
                 boundsOnWay(g.blocks[b].preds[0], b, way);
                 holds(way, b);
+            } else {
+                boundsOfLoop(b, way);
             }
             out.clear();
             for (std::size_t at = 0; at < g.blocks[b].code.size(); ++at) {
@@ -6098,7 +6146,7 @@ static void matchCounts(Graph& g)
     }
 }
 
-void optimize(Graph& g, const std::vector<std::uint8_t>& notes, bool early)
+void optimize(Graph& g, const std::vector<std::uint8_t>& notes)
 {
     Pass p{g, notes, {}};
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
@@ -6124,6 +6172,7 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes, bool early)
         p.builders();
     checked("builders");
     // (A third round finds next to nothing, nor do the kinds in the second: a tenth of what a compile takes.)
+    bool over = false;
     for (int round = 0; round < 2; ++round) {
         p.types();
         if (on('v'))
@@ -6151,9 +6200,10 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes, bool early)
         checked("shortcuts");
         const bool late = round == 0 && on('z') && p.lateObjects();
         checked("late objects");
-        const bool over = round == 0 && on('g') && p.storesOver();
+        const bool puts = round == 0 && on('g') && p.storesOver();
+        over = over || puts;
         checked("stores over");
-        if (!found && !more && !shorter && !late && !over && !lits)
+        if (!found && !more && !shorter && !late && !puts && !lits)
             break;
     }
     if (on('w')) {
@@ -6174,7 +6224,7 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes, bool early)
         p.hoist();
         checked("hoist");
         // (What one loop's checks were in the way of is seen once they are out of it.)
-        for (int round = 0; round < 3 && !early && on('u') && p.unswitch(); ++round) {
+        for (int round = 0; round < 3 && on('u') && p.unswitch(); ++round) {
             checked("unswitch");
             p.types();
             if (on('v'))
@@ -6196,8 +6246,14 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes, bool early)
         if (on('m') && p.memory())
             p.values();
         checked("memory after hoist");
+        if (over && on('r')) {
+            // (The length a loop goes to is seen to be that of the array it reads only now that its stores leave it.)
+            p.narrow();
+            p.values();
+            checked("ranges after hoist");
+        }
     }
-    if (!early && on('n') && p.unroll()) {
+    if (on('n') && p.unroll()) {
         checked("unroll");
         p.types();
         p.values();

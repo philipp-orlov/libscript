@@ -5,7 +5,7 @@ usage: vm_fuzz.py <libscript tool> [count] [seed]
 
 The tool must be built with SCRIPT_JIT_ENV_OVERRIDE. Each random program prints a line of values; the interpreter (both
 tiers off) and the compiled code (SCRIPT_VM_TIER1 and SCRIPT_VM_TIER2 from the environment, 1 and 2 when unset) must
-print the same line. Prints each disagreement and keeps the program. js_jit_fuzz.py does the same with its own programs.
+print the same line. Every fourth program changes prototypes. Prints each disagreement and keeps the program. js_jit_fuzz.py does the same with its own programs.
 """
 import os, random, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -253,6 +253,45 @@ class Gen:
                 "console.log(out.join('|'));\n")
 
 
+def prototypes(seed):
+    """A program that changes prototypes between hot calls: stores that a site has cached, before code that takes a method for
+    a constant, and data that becomes a method."""
+    r = random.Random(seed)
+    names, depth, out = ['m', 'n', 'k', 'd'], r.randint(2, 5), []
+    method = lambda: r.choice([f"function() {{ return {r.randint(10, 99)}; }}", f"function(a) {{ return a + {r.randint(1, 9)}; }}"])
+    value = lambda: r.choice([method(), method(), str(r.randint(-5, 99)), '1.5', '-0', "'s'", 'undefined', 'null', '{}'])
+    out.append("var out = [], P = [{}]; function show(x) { return typeof x === 'object' && x ? '{}' : Object.is(x, -0) ? '-0' : String(x); }")
+    out.append(f"for (var i = 1; i < {depth}; i++) P.push(Object.create(P[i - 1]));")
+    for i in range(depth):
+        for n in names:
+            if r.random() < 0.4:
+                out.append(f"P[{i}].{n} = {value()};")
+    for q in range(r.randint(2, 6)):
+        n, at = r.choice(names), r.randrange(depth)
+        holder, leaf = f"P[{at}]", f"L{q}"
+        out.append(f"var {leaf} = Object.create(P[{r.randint(at, depth - 1)}]), F{q} = [{method()}, {method()}, {method()}, {value()}];")
+        out.append(f"function put{q}(o, v) {{ o.{n} = v; }}")
+        for kind, name in (('read', n), ('other', r.choice(names))):
+            out.append(f"function {kind}{q}(o) {{ var s = 0; for (var i = 0; i < 50; i++) {{ var v = o.{name}; "
+                       f"s += typeof v === 'function' ? o.{name}(i) : typeof v === 'number' ? v : 1; }} return s; }}")
+        if r.random() < 0.8:
+            out.append(f"for (var i = 0; i < {r.choice([20, 3000])}; i++) put{q}({holder}, {r.choice([f'F{q}[i & 1]', f'F{q}[i & 3]', 'i', 'i & 1'])});")
+        if r.random() < 0.7:
+            out.append(f"for (var i = 0; i < {r.choice([100, 3000])}; i++) other{q}({leaf});")
+        if r.random() < 0.7:
+            out.append(f"put{q}({holder}, F{q}[0]);")
+        out.append(f"for (var i = 0; i < {r.choice([100, 3000])}; i++) read{q}({leaf});")
+        for _ in range(r.randint(2, 6)):
+            to = r.choice([holder, holder, holder, f"P[{r.randrange(depth)}]", leaf])
+            new = f"F{q}[{r.randint(0, 3)}]"
+            change = r.choice([f"put{q}({to}, {new})"] * 5 + [f"{to}.{n} = {new}", f"delete {to}.{n}",
+                              f"Object.defineProperty({to}, '{n}', {{ value: {new}, writable: true, configurable: true }})",
+                              f"Object.defineProperty({to}, '{n}', {{ get() {{ return {r.randint(0, 9)}; }}, configurable: true }})"])
+            out.append(f"{change}; out.push(show(read{q}({leaf})), show(other{q}({leaf})));")
+    out.append("console.log(out.join('|'));")
+    return "\n".join(out) + "\n"
+
+
 def run(tool, env, path):
     e = dict(os.environ)
     e.update(env)
@@ -267,7 +306,7 @@ def one(args):
     tool, seed, dirname = args
     path = os.path.join(dirname, f"f{seed}.js")
     with open(path, 'w') as f:
-        f.write(Gen(seed).program())
+        f.write(prototypes(seed) if seed % 4 == 0 else Gen(seed).program())
     base = run(tool, {'SCRIPT_VM_TIER1': '0', 'SCRIPT_VM_TIER2': '0'}, path)
     got = run(tool, {'SCRIPT_VM_TIER1': os.environ.get('SCRIPT_VM_TIER1', '1'), 'SCRIPT_VM_TIER2': os.environ.get('SCRIPT_VM_TIER2', '2')}, path)
     if base[0] != 0 and got[0] != 0:

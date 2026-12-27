@@ -1491,18 +1491,35 @@ struct GraphLower
     /// A store that has met several shapes, some of which gain the property.
     /// The shape an object made here has by what this code has stored in it, as far as that is followed (0: no such object). It is a
     /// guess, better than what the place has met, which other callers of an inherited constructor share: it is checked.
-    std::uint32_t shapeMade(unsigned r) const { return noted(i_, graph::note::Shape) || made_.empty() || name_[r] == kNo ? 0 : madeAs(name_[r], 0); }
-    std::uint32_t madeAs(Id v, unsigned deep) const
+    std::uint32_t shapeMade(unsigned r) const
+    {
+        if (noted(i_, graph::note::Shape) || made_.empty() || name_[r] == kNo)
+            return 0;
+        const std::uint32_t s = madeAs(name_[r], nullptr);
+        return s == kNo ? 0 : s;
+    }
+    struct Joined { Id v; const Joined* outer; unsigned deep; };
+    /// (Where ways meet, all that come are to be of one shape. kNo: only what is being looked at already, around a loop.)
+    std::uint32_t madeAs(Id v, const Joined* in) const
     {
         v = F.real(v);
+        for (const Joined* j = in; j; j = j->outer)
+            if (j->v == v)
+                return kNo;
         for (std::size_t k = made_.size(); k-- > 0;)
             if (made_[k].first == v)
                 return made_[k].second;
-        if (F.vals[v].kind == graph::FVal::Phi && deep < 3)
-            for (Id x : F.in(v))
-                if (const std::uint32_t s = x == kNo ? 0 : madeAs(x, deep + 1))
-                    return s;
-        return 0;
+        if (F.vals[v].kind != graph::FVal::Phi || (in && in->deep >= 3))
+            return 0;
+        const Joined here{v, in, in ? in->deep + 1 : 1};
+        std::uint32_t all = kNo;
+        for (Id x : F.in(v))
+            if (const std::uint32_t s = x == kNo ? kNo : madeAs(x, &here); s != kNo) {
+                if (!s || (all != kNo && all != s))
+                    return 0;
+                all = s;
+            }
+        return all;
     }
     graph::List<std::pair<Id, std::uint32_t>> made_;  ///< the front's values, with their shapes
     void madeNow(unsigned r, std::uint32_t shape)
@@ -1516,6 +1533,30 @@ struct GraphLower
         if (const std::uint32_t s = shapeMade(r))
             made_.push_back({F.real(defAt_), s});
         def(reg(r));
+    }
+    /// `C.prototype.isC = true`, as each constructor of a C may say it: a store of the constant that a known object holds, which is
+    /// watched, does nothing while the object keeps its shape.
+    bool putSame(Id o)
+    {
+        const Ins& in = code.code[i_];
+        const JSValue *const to = constant(o), *const v = constant(reg(in.c));
+        if (in.opcode() != Op::PutProp || !to || !v || !isObject(*to) || v->isCell() || noted(i_, graph::note::Shape))
+            return false;
+        const JSValue holder = *to;
+        JSObject* const p = asObject(holder);
+        if (p->cls() != ObjClass::Plain || !p->isProto() || p->isDictionary(B.vm_))
+            return false;
+        std::uint8_t attrs = 0;
+        const JSValue* const slot = p->findOwn(B.vm_, code.atoms[in.b], &attrs);
+        if (!slot || *slot != *v || !(attrs & attr::kWritable) || (attrs & attr::kAccessor))
+            return false;
+        const std::uint32_t at = p->indexOfSlot(slot);
+        if (!B.vm_.watchMethod(p, p) || !B.vm_.watchField(p, at))
+            return false;
+        B.holdValue(holder);
+        ckEpoch();
+        ckShape(o, p->h.shape);
+        return true;
     }
     /// `o.name = v` of an object made here: over a property it has, or as the one its shape has been seen to gain.
     bool putMade(Id o)
@@ -1635,7 +1676,7 @@ struct GraphLower
             at(v).aux = ++runSlot_;  // (in the object)
             return true;
         }
-        if (putMade(o) || putPoly(o))
+        if (putSame(o) || putMade(o) || putPoly(o))
             return true;
         if (B.ssaPutFast(i_)) {
             const InlineCache& ic = code.caches[code.code[i_ + 1].a];

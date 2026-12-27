@@ -45,11 +45,33 @@ void* const* siteTable(VM& vm, CodeBlock* code)
     return table.data();
 }
 
+/// The comparison `i` has met `a` and `b`, not both of them numbers: what an exit there would have noted.
+void noteOrder(CodeBlock& code, std::size_t i, JSValue a, JSValue b) noexcept
+{
+    auto& notes = code.tier1->graphNotes;
+    try {
+        if (notes.empty())
+            notes.assign(code.code.size() + code.nregs, 0);
+    } catch (...) {
+        return;  // (no memory: the exit will say it)
+    }
+    notes[i] |= graph::note::NotNum;
+    if (i < code.prof.size())
+        for (JSValue v : {a, b})
+            if (isBigInt(v))
+                code.prof[i] |= profBit(v);
+}
+
 /// `x < y`, `<=`, `>`, `>=` (`k`) of two strings, or of values that are numbers without a string being read or a script run
 /// for it: 0 or 1; 2 for others, which the interpreter compares.
-SCRIPT_JIT_ABI std::uint64_t siteOrder(std::uint64_t x, std::uint64_t y, std::uint64_t k) noexcept
+/// `fr`, `index`: the instruction that asks. What optimized code would learn there by failing it is told ahead, or it would be
+/// made again for each such place after the other: at one in eight, as one odd value is not to make a place slow.
+SCRIPT_JIT_ABI std::uint64_t siteOrder(std::uint64_t x, std::uint64_t y, std::uint64_t k, Frame* fr, std::uint64_t index, VM* vm) noexcept
 {
     const JSValue a = JSValue::raw(x), b = JSValue::raw(y);
+    vm->orderSample = vm->orderSample * 1664525u + 1013904223u;
+    if (!(vm->orderSample >> 29) && !((a.isNumber() || a.isBool()) && (b.isNumber() || b.isBool())))
+        noteOrder(*fr->code, std::size_t(index), a, b);
     if (isString(a) && isString(b)) {
         const int c = compareStrings(a, b);
         return k == 0 ? c < 0 : k == 1 ? c <= 0 : k == 2 ? c > 0 : c >= 0;
@@ -640,6 +662,8 @@ bool Baseline::shortCompare(std::uint32_t i, const Ins& in)
         a_.bind(other);
         if (imm)
             a_.movImm(RCX, kNumberTag | std::uint32_t(std::int32_t(k)));
+        if (s != Site::Strict && s != Site::Loose)
+            a_.movImm(R8, i);
         siteCall(s);
         if (s != Site::Strict) {
             a_.aluI32(7, RAX, 1);
@@ -1346,6 +1370,8 @@ void Baseline::writeSites(void** table)
         a.mov(RDI, RAX);
         a.mov(RSI, RCX);
         a.movImm(RDX, k);
+        a.mov(RCX, R13);
+        a.mov(R9, R12);
         a.movImm(RAX, reinterpret_cast<std::uint64_t>(&siteOrder));
         a.callC(RAX);
         a.pop(RSI);

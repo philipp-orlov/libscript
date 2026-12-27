@@ -827,16 +827,20 @@ struct VM : EngineRuntime, RealmState
         std::uint8_t aux = 0;
     };
     RootHit rootHits_[32];
-    /// What `text.replace(re, with)` gave lately, by the three cells (`with` without a `$`, `re` as a literal makes it):
+    /// What `text.replace(re, with)` gave lately, by the two cells and the number of the pattern, which every RegExp of a
+    /// literal has (`RegExpText::id`; `with` without a `$`, `re` as a literal makes it):
     /// programs clean the same texts over and over. Made by optimized code's first such call. A collection takes
-    /// out what names a cell that goes: the texts a program keeps are looked through once, not once in each round.
+    /// out what names a cell that goes: the texts a program keeps are looked through once, not once in each round. A result
+    /// that was asked for again since the last collection outlives the next, if it is not large.
     struct ReplaceHit
     {
         std::uint64_t text = 0, re = 0, with = 0, result = 0;
         std::uint32_t at = 0;  ///< where the last match began to look; `kNoMatch`: there was none
+        bool again = false;    ///< asked for since the last collection
         static constexpr std::uint32_t kNoMatch = ~0u;
+        static constexpr std::size_t kLong = 256;  ///< texts of this many units have the second half of the table
     };
-    static constexpr std::size_t kReplaceHits = 2048;  // (the 53 of `replaceMade`)
+    static constexpr std::size_t kReplaceHits = 4096;  // (the 53 of `replaceMade` is for half of them)
     std::unique_ptr<ReplaceHit[]> replaceHits;
     /// The table of shapes by id; it never moves, so compiled code can name it.
     Shape* const* shapeTable() const noexcept { return shapeTable_; }

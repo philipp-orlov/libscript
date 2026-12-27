@@ -526,6 +526,17 @@ struct VM::Tracer
                 m.code(f->code);
         }
 
+        std::size_t kept = 0;  // (units of results: 1 MB at most)
+        for (std::size_t k = 0; vm.replaceHits && k < kReplaceHits; ++k) {
+            ReplaceHit& hit = vm.replaceHits[k];
+            if (!std::exchange(hit.again, false))
+                continue;
+            const JSValue result = JSValue::raw(hit.result);
+            const std::size_t size = static_cast<StringCell*>(result.asCell())->length;
+            if (kept + size <= std::size_t(1) << 19)
+                kept += size, m.value(result);
+        }
+
         for (MicroJob& job : vm.jobs) {
             m.value(job.a);
             m.value(job.b);
@@ -669,7 +680,7 @@ struct VM::Tracer
         }
         for (std::size_t k = 0; vm.replaceHits && k < kReplaceHits; ++k) {
             ReplaceHit& hit = vm.replaceHits[k];
-            for (const std::uint64_t cell : {hit.text, hit.re, hit.with, hit.result})
+            for (const std::uint64_t cell : {hit.text, hit.with, hit.result})
                 if (hit.text && dead(nullptr, JSValue::raw(cell)))
                     hit = {};
         }

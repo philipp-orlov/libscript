@@ -49,7 +49,8 @@ public:
         char* end = nullptr;
     };
 
-    TraceHeap();
+    /// `small`: `Options::smallSegments`.
+    explicit TraceHeap(std::size_t small = 1);
     ~TraceHeap();
     TraceHeap(const TraceHeap&) = delete;
     TraceHeap& operator=(const TraceHeap&) = delete;
@@ -277,6 +278,7 @@ private:
     Block* empty_ = nullptr;  ///< blocks nobody uses, by `next`
     Vec<char*> segmentList_;
     std::size_t segments_ = 0;
+    const std::size_t small_;  ///< the segments whose pages come as they are used
     std::size_t backed_ = 0;
     std::uint64_t takenBytes_ = 0;  ///< marked by the last collection, and every run taken since
     std::uint64_t freedBytes_ = 0;  ///< of buffers in `freed_`

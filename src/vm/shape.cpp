@@ -110,16 +110,25 @@ void Dictionary::rebuild()
 void Shape::buildTable()
 {
     flags |= kHasTable;
-    // The parent's table, when it ends at the parent: this shape's entry goes after it.
-    if (parent && parent->count + 1 == count && (parent->flags & kHasTable) && parent->table &&
-        parent->table->entries.size() == parent->count) {
-        table = parent->table;
-        table->entries.push_back(Entry{key, attrs});
-        if (table->lookup.insert(base::hashPointer(key), count - 1))
+    // The table of the nearest shape before this one that has a table, when it ends there: the entries since go after it. (The
+    // shapes between were not asked for a name that `keyBits` could not tell to be absent.)
+    Shape* from = parent;
+    while (from && from->count > kScanLimit && !(from->flags & kHasTable))
+        from = from->parent;
+    if (from && from->count > kScanLimit && from->table && from->table->entries.size() == from->count) {
+        table = from->table;
+        const std::uint32_t had = from->count;
+        table->entries.resize(count);
+        for (Shape* s = this; s != from; s = s->parent)
+            table->entries[s->count - 1] = Entry{s->key, s->attrs};
+        bool fits = true;
+        for (std::uint32_t i = had; fits && i < count; ++i)
+            fits = table->lookup.insert(base::hashPointer(table->entries[i].key), i);
+        if (fits)
             return;
         // Full: larger, with every entry again (amortized, as a vector grows).
-        table->lookup.reset(table->entries.size() * 2);
-        for (std::uint32_t i = 0; i < table->entries.size(); ++i)
+        table->lookup.reset(count * 2);
+        for (std::uint32_t i = 0; i < count; ++i)
             table->lookup.insert(base::hashPointer(table->entries[i].key), i);
         return;
     }

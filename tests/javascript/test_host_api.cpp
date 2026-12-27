@@ -567,6 +567,36 @@ TEST(plainDataIsCopiedByAFunctionOfTheEngine)
     CHECK_EQ(ctx.eval("var n = 0; for (let i = 0; i < 20000; i++) n += clone([i, 'x', [i]])[2][0] === i; n").toInt(), 20000);
 }
 
+TEST(shortTextAndBytesByFunctionsOfTheEngine)
+{
+    js::Context ctx;
+    ctx.global().set("B", ctx.bytesFunctions());
+    ctx.eval("class My extends Uint8Array {} var P = My.prototype, show = (v) => v === undefined ? '-' : v instanceof My ? 'My' + [...v] : String(v);"
+             "var u = B.encode('hello, hello', P);");
+    const auto all = [&](const char* calls) { return ctx.eval(std::string("[") + calls + "].map(show).join(' ')").toString(); };
+    CHECK_EQ(all("B.make(3, P), B.make(0, P), B.make(-1, P), B.make(1.5, P), B.make(65537, P), B.make(3), B.make(), B.make('3', P)"),
+             std::string("My0,0,0 My - - - - - -"));
+    CHECK_EQ(all("B.encode('', P), B.encode('ab', P), B.encode('abcdefghijk', P), B.encode('\\u00e9', P), B.encode('abcdefghijk\\u0100', P), B.encode(1, P), "
+                 "B.encode('x'.repeat(256), P).length, B.encode('x'.repeat(257), P), B.encode('a')"),
+             std::string("My My97,98 My97,98,99,100,101,102,103,104,105,106,107 - - - 256 - -"));
+    CHECK_EQ(all("B.size(''), B.size('abc'), B.size('\\u00e9\\u20acx'), B.size('\\ud800'), B.size({}), B.size('\\u00e9'.repeat(256))"), std::string("0 3 6 - - 512"));
+    CHECK_EQ(all("B.view(u, 1, 3, P), B.view(u, 12, 0, P), B.view(u, 12, 1, P), B.view(u, -1, 1, P), B.view([1], 0, 1, P), B.view(new Int8Array(2), 0, 1, P), "
+                 "B.view(B.view(u, 2, 5, P), 1, 2, P), B.view(u, 0, 1)"),
+             std::string("My101,108,108 My - - - - My108,111 -"));
+    CHECK_EQ(ctx.eval("var v = B.view(u, 0, 5, P); v[0] = 74; [u[0], v.buffer === u.buffer, v.byteOffset, B.view(u, 7, 1, P).byteOffset].join()").toString(),
+             std::string("74,true,0,7"));
+    CHECK_EQ(all("B.write('ab', u, 1, 2), B.write('ab', u, 1, 1), B.write('ab', u, 11, 1), B.write('ab', u, 13, 0), B.write('\\u0100', u, 0, 9), B.write('ab', {}, 0, 9), B.write('ab', u, 0, 13), B.text(u, 0, 12)"),
+             std::string("2 - - - - - - Jablo, hello"));
+    CHECK_EQ(all("B.text(u, 0, 0), B.text(u, 11, 12), B.text(u, 0, 13), B.text(u, 5, 4), B.text(new Uint8Array([65, 200]), 0, 2), B.text(new Uint8Array([65, 200]), 0, 1)"),
+             std::string(" o - - - A"));
+    CHECK_EQ(all("B.find(u, 'lo', 0), B.find(u, 'lo', 4), B.find(u, 'o', 11), B.find(u, 'o', 12), B.find(u, 'o', 13), B.find(u, 'lox', 0), B.find(u, '', 0), B.find(new Uint8Array(1025), 'a', 0)"),
+             std::string("3 10 11 -1 - -1 - -"));
+    CHECK_EQ(ctx.eval("var gone = new Uint8Array(4), moved = gone.buffer.transfer(); [B.view(gone, 0, 0, P), B.text(gone, 0, 0), B.write('', gone, 0, 0)].map(show).join(' ')").toString(),
+             std::string("- - -"));
+    CHECK_EQ(ctx.eval("var n = 0; for (let i = 0; i < 30000; i++) { const b = B.encode('key' + i, P), c = B.make(9, P); B.write('ab', c, i % 7, 2);"
+                      "n += B.text(b, 3, b.length) == i && B.view(c, i % 7, 2, P)[1] === 98 && B.size('key') === 3 && B.find(b, 'y', 0) === 2; } n").toInt(), 30000);
+}
+
 TEST(plainDataIsComparedByTheEngine)
 {
     js::Context ctx;

@@ -30,7 +30,6 @@ namespace {
 constexpr std::size_t kIdleShare = 4;
 constexpr std::size_t kIdleLeast = 16;
 constexpr std::uint8_t kScribble = 0xDB;
-constexpr std::size_t kSmallSegments = 1;
 constexpr std::size_t kFirstPart = std::size_t(8) << 10;
 
 void poison([[maybe_unused]] void* p, [[maybe_unused]] std::size_t bytes) noexcept
@@ -48,7 +47,7 @@ void unpoison([[maybe_unused]] void* p, [[maybe_unused]] std::size_t bytes) noex
 
 }  // namespace
 
-TraceHeap::TraceHeap() { reserveLowAddressSpace(); }
+TraceHeap::TraceHeap(std::size_t small) : small_(small) { reserveLowAddressSpace(); }
 
 TraceHeap::~TraceHeap()
 {
@@ -74,7 +73,7 @@ void TraceHeap::newSegment()
     }
     // As the counted heap: a large heap is worth huge pages, a small context stays small. (The start of a program fills a
     // part of each of some 50 blocks.)
-    if (segments_ >= kSmallSegments)
+    if (segments_ >= small_)
         sys::vmAdviseHuge(region.base, region.bytes);
     else
         sys::vmAdviseNoHuge(region.base, region.bytes);
@@ -109,7 +108,7 @@ TraceHeap::Block* TraceHeap::newBlock(Space space, std::size_t cls)
     b->space = space;
     b->used = true;
     b->live = 0;
-    b->fresh = !b->backed && segments_ <= kSmallSegments;
+    b->fresh = !b->backed && segments_ <= small_;
     backed_ += !b->backed;
     b->backed = true;
     std::memset(marksOf(b), 0, kMarkWords * 8);

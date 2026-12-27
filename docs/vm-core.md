@@ -81,6 +81,12 @@ includes what it calls), and an exception handler is entered by looking its labe
   The same holds for `arguments` in a function with no parameter that uses it only in `f.apply(that, arguments)`: `f` is
   called with the registers (`Compiler::applyInPlace`). `JNotBuiltin` guards `apply`, and the long way makes the object.
   A caller that runs such a function in place (`merge_inline.cpp`) knows the count: its copy has no `JNotRest`.
+- A rest parameter that is only read, in branches and in no loop, has the same registers (`onlyInBranches`). The first read that
+  runs makes the array (`RestList` with `kRestItself`), so a call that takes none of these branches makes none.
+- A function that uses `arguments` only for `arguments.length` and `arguments[2]` (a number as written, below 16) makes no
+  arguments object (`CodeBlock::kArgCount`). `nparams` counts the registers of the arguments past its parameters too. A
+  parameter that is read in this way must keep its argument (`onlyArgumentsRead`). Where the call gave no such argument, an
+  empty arguments object is read, because a program can put a name like `2` on `Object.prototype`.
 - Helpers (`jitGetProp` and the rest, in `interp.cpp`) are what the interpreter does for one instruction without the
   dispatch; stubs and templates without a fast path use them.
 - Generators, async functions and async generators are compiled too. A `yield` or an `await` writes the state into the
@@ -690,7 +696,8 @@ may read the box. While the flag is 1, the slice in the box grows in place; else
   Compiled code of every tier copies up to 14 elements itself and goes on as a call does (`Site::CallSpread`). The site notes
   the lengths it meets (`elemProf`); a callee is run in place for one or two of them, behind a test of the length (`JNotArgs`).
 
-**The walk of a Map or a Set** (`bi::tableWalk`): `IterInit` of one that iterates as made makes no iterator. The two registers
+**The walk of a Map or a Set** (`bi::tableWalk`): `IterInit` of one that iterates as made makes no iterator. (It may have properties
+of its own, but no `Symbol.iterator`.) The two registers
 hold the table and, as a number, the sequence of the entry given last. The sequences of a table's entries have no gaps until
 entries move up over deleted ones, so compiled code finds the next entry by a subtraction and checks its number; past a deleted
 entry the runtime searches. A table with gaps gets the iterator, which knows its place. `IterClose` of a walk makes the iterator
@@ -948,8 +955,14 @@ it into the window of the native (`scriptVmJitCallThrough`), and compiled code e
 In optimized code, a read (`LdPoly`) or a store (`StPoly`) of more shapes than its cases goes on in the tables. A marked site
 goes to the table at once (`kFMega`). `o[k]` under names uses the same nodes, with the key from a register.
 Stores one after another that give an object new names are one step (`megaPutRun`).
-`LdPoly` never answers for elements or the length of an array, because it does not say that it reads them. Sites that see
-arrays and other objects under names call `graphReadKeyed`, which the optimizer does not move.
+`Reflect.get(o, k)` is such a read too (`kReflects`). It takes no answer that a getter gave for the object itself, and it leaves
+the code where a getter answers. Where a function is copied for calls in place, `mergeInline` puts `ReflectRead` before such a call:
+it gives a hole where a getter answers, and the call follows only then. A name read on numbers, strings and truth values goes
+to the table with the object they inherit from (`kAnyValue`).
+The table learns no index names and no `length`. For these, `hasOwnProperty` of a plain object asks `VM::ownNames`, by shape and name.
+Every other `LdPoly` never answers for elements or the length of an array, because it does not say that it reads them. Sites that see
+arrays and other objects under names call `graphReadKeyed`, which the optimizer does not move. When the names there are symbols,
+they ask the table first (`kArrays`).
 A store site is marked in the same way and stores through a table of its own (`VM::megaStores`): a write to an own slot, or
 an add with the shape after it and the validity cell of the chain. Compiled code calls one routine for it (`storeStub`),
 which leaves the last count of an old value to the runtime. A constructor that many classes extend is such a site.
@@ -1031,6 +1044,8 @@ keeps what makes the next remainders quick:
   The graph tier does this test in line for `exec` and `test` (`GraphEmit::refuses`, `RegExpPlaces`).
 - The graph tier calls `exec`, `match`, and `replace` with a text, as C functions that run no script (`WholeCall`,
   `regexpCallOf`). Such a function answers 0 for any other call, and the instruction then runs in baseline code.
+- The RegExps that `new RegExp` makes of the same pattern and flags share what a literal's share (`VM::madeRegExps`), for
+  the 64 patterns given last.
 - A literal whose site has its one RegExp (below) is a constant in the graph tier (`literalRegExp`, `regexpOfSite`). The code
   then rests on `RegExp.prototype` as made, and a call looks only at the text (`refusesSite`).
 - The groups that `RegExp.$1` and its kin report are found when a program reads them (`settleLegacy`). A match notes only the

@@ -30,7 +30,7 @@ constexpr HelperFn kSiteHelpers[] = {
     &helperThunk<jitArrayPush>, &helperThunk<jitAppend>, &helperThunk<jitStepOne>, &helperThunk<jitInstanceOf>,
     &helperThunk<jitKeysOf>, &helperThunk<jitGetSuperProp>, &helperThunk<jitGetElem>, &helperThunk<jitDefPrivate>,
     &helperThunk<jitPutElem>, &helperThunk<jitPutGlobal>, &helperThunk<jitGenOp>,
-    &helperThunk<jitNewClass>, &helperThunk<jitDefMember>,
+    &helperThunk<jitNewClass>, &helperThunk<jitDefMember>, &helperThunk<jitDelete>,
 };
 static_assert(std::size(kSiteHelpers) <= unsigned(Site::Step) - unsigned(Site::Helper));
 

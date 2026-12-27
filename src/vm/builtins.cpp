@@ -6279,14 +6279,23 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaHasOwn(VM* vm, std::uint64_t 
             return JSValue::exception().bits;
         }
     }
-    // (What reads of the name have learned says where objects of this shape have it. It learns no name that is an index.)
-    if (vm->megaRead && !(isString(k) && startsAsIndex(k.asCell()))) {
+    // (What reads of the name have learned says where objects of this shape have it. It learns no name that is an index, and not
+    // `length`.)
+    if (vm->megaRead && k.asCell() != vm->atoms.length && !(isString(k) && startsAsIndex(k.asCell()))) {
         if (const MegaEntry* const e = vm->megaOf(obj->h.shape, k.asCell())) {
             if (e->holder || (e->index < VM::kMegaValue && !e->getter))
                 return JSValue::boolean(!e->holder).bits;
         } else {
             megaLearnRead(*vm, obj, k.asCell());
         }
+    } else if (obj->cls() == ObjClass::Plain) {
+        VM::OwnName& known = vm->ownNames[VM::megaReadSlot(obj->h.shape, k.asCell()) % std::size(vm->ownNames)];
+        if (known.key != k.asCell() || known.shape != obj->h.shape) {
+            if (obj->isDictionary(*vm))
+                return JSValue::boolean(obj->findOwn(*vm, k.asCell()) != nullptr).bits;
+            known = VM::OwnName{k.asCell(), obj->h.shape, obj->findOwn(*vm, k.asCell()) != nullptr};
+        }
+        return JSValue::boolean(known.own).bits;
     }
     try {
         return JSValue::boolean(obj->findOwn(*vm, k.asCell()) != nullptr).bits;

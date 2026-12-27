@@ -212,6 +212,9 @@ struct ContextImpl
     /// The ends of a collection for what this class keeps: strings nothing names leave the table (before `endMark`), large
     /// cells and buffers go back.
     void sweepTraced() noexcept;
+    /// Puts a string that is not in the table there, its hash known: an atom from here on.
+    void enterAtom(StringCell* cell);
+    Vec<StringCell*> largeAtoms_;  ///< those outside `traced`, which notes the others
     /// What the heap weighs, to the byte: `heapBytes` counts room for cells when it is taken, a run at a time.
     std::uint64_t usedBytes() const noexcept { return traced ? heapBytes - (tracedBytes_ - traced->liveBytes()) : heapBytes; }
     std::uint64_t tracedBytes_ = 0;  ///< the part of `heapBytes` that is room taken in `traced`

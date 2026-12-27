@@ -771,6 +771,7 @@ void VM::collect(bool paced) noexcept
 {
     if (tearingDown || ctx.noCollect)
         return;
+    ++collections;
     const ContextImpl::NoCollectScope only(ctx);
     // Brought by the growth of the heap, not by the time that passed.
     const bool again = paced && ctx.heapBytes >= ctx.nextGcBytes;

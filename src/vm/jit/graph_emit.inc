@@ -814,6 +814,7 @@ struct GraphEmit
     Baseline& B;
     A64& a;
     const CodeBlock& code;
+    const graph::Front& front;
     graph::Graph& G;
     GraphExits& X;
     std::uint32_t root;
@@ -5963,33 +5964,57 @@ struct GraphEmit
         return std::string(graph::kOps[std::size_t(n.op)].name) + (n.op == NOp::Generic || n.op == NOp::BrGen ? std::string(":") + opName(code.code[n.bc].opcode()) : std::string());
     }
 #endif
-    /// The registers that hold nothing here become undefined, in code with a loop. The graph's code keeps values in registers of the
-    /// machine, and writes the frame's before a call or an exit that wants them. What other code left in the others, a collection would find each
-    /// time: one old node of a list that grows keeps all that came after it. (`first`: the first that is no argument.) What the first
-    /// block writes at once is left out. A register that only an exit or a cold block writes is not: these seldom run.
-    void forgetDead(const graph::Front& F, unsigned first)
+    /// The registers that hold nothing become undefined before a loop. The graph's code keeps values in registers of the machine, and
+    /// writes the frame's before a call or an exit that wants them. What other code left in the others, a collection would find each time:
+    /// one old node of a list that grows keeps all that came after it. Here: at the start (`b` 0) or at the end of the block before a loop.
+    /// Left out is what this code may have written by then, and what it finds in the frame.
+    void forgetDead(std::uint32_t b)
     {
         using namespace graph;
-        if (root == 0 && std::none_of(F.blocks.begin(), F.blocks.end(), [](const FBlock& b) { return b.header; }))
-            return;
-        List<std::uint8_t> keep(code.nregs, 0);
+        List<std::uint8_t> keep(code.nregs, 0), seen(G.blocks.size(), 0);
         for (unsigned r = 0; r < code.nregs; ++r)
-            keep[r] = r < first || F.blocks[0].nameIn[r] != kNo;
+            keep[r] = r < B.firstLocal() || (root != 0 && front.blocks[0].nameIn[r] != kNo);
         for (const Node& n : G.nodes)
             if (n.op == NOp::Param)
                 keep[n.aux] = 1;
-        for (Id v : G.blocks[0].code) {
-            if (nd(v).op == NOp::StFrame)
-                keep[nd(v).aux] = 1;
-            else if (G.flags(v) & nf::Effect)
-                break;
+        List<std::uint32_t> todo;
+        if (b != 0)
+            todo.push_back(b);
+        while (!todo.empty()) {
+            const std::uint32_t k = todo.back();
+            todo.pop_back();
+            if (std::exchange(seen[k], 1))
+                continue;
+            for (Id v : G.blocks[k].code) {
+                const Node& n = nd(v);
+                if (n.op == NOp::StFrame)
+                    keep[n.aux] = 1;
+                else if (runsCode(n.op))
+                    for (std::uint16_t r : G.calls[n.aux].writes)
+                        keep[r] = 1;
+                if (writesFrame(n.op))
+                    G.eachState(n, [&](std::uint16_t r, Id) { if (r != kSlotReg) keep[r] = 1; });
+            }
+            for (std::uint32_t q : G.blocks[k].preds)
+                todo.push_back(q);
         }
-        bool made = false;
+        const std::size_t n = std::size_t(std::count(keep.begin(), keep.end(), 0));
+        if (n == 0)
+            return;
+        Label done;
+        if (b != 0 && n > 8) {
+            // (Many: only the first time after a collection. A register is as good as a dead one until the next.)
+            a.rawImm(kT3, reinterpret_cast<std::uint64_t>(&code.forgotAt));
+            ld(At::LdrW, kT2, kT3, 0);
+            ld(At::LdrW, kT1, kVm, std::int32_t(offsetof(VM, collections)));
+            cmpW(kT1, kT2);
+            cond(EQ, done);
+            ld(At::StrW, kT1, kT3, 0);
+        }
+        a.rawImm(kT3, kUndefined);
         for (unsigned r = 0; r < code.nregs; ++r) {
             if (keep[r])
                 continue;
-            if (!std::exchange(made, true))
-                a.rawImm(kT3, kUndefined);
             if (r < 64 && r + 1 < code.nregs && !keep[r + 1]) {
                 a.raw(0xA9000000u | r << 15 | unsigned(kT3) << 10 | unsigned(kRegs) << 5 | unsigned(kT3));  // stp x17, x17, [regs, #8 * r]
                 ++r;
@@ -5997,6 +6022,7 @@ struct GraphEmit
                 ld(At::StrX, kT3, kRegs, std::int32_t(8 * r));
             }
         }
+        a.bind(done);
     }
     void blocks()
     {
@@ -6009,6 +6035,25 @@ struct GraphEmit
             for (std::uint32_t b = 0; b < nb; ++b)
                 if (!G.blocks[b].gone && go_[b] == b && (nd(G.blocks[b].code.back()).op == NOp::Leave && b != 0) == (cold != 0))
                     order_.push_back(b);
+        // Where `forgetDead` goes: at a way in from a loop, or before each outermost loop that none of these is before.
+        std::vector<std::uint32_t> forget;
+        if (root != 0)
+            forget.push_back(0);
+        else
+            for (std::uint32_t h = 0; h < nb; ++h)
+                if (const GBlock& bl = G.blocks[h]; !bl.gone && bl.header && G.blocks[bl.idom].loop == kNo) {
+                    const bool own = go_[bl.idom] == bl.idom && nd(G.blocks[bl.idom].code.back()).op == NOp::Jump;
+                    forget.push_back(own ? bl.idom : 0);
+                }
+        const auto forgets = [&](std::uint32_t b) { return std::find(forget.begin(), forget.end(), b) != forget.end(); };
+        const auto forgot = [&](std::uint32_t b) {
+            while (b != 0 && (b = G.blocks[b].idom) != kNo)
+                if (forgets(b))
+                    return true;
+            return false;
+        };
+        if (forgets(0))
+            forgetDead(0);
         for (std::size_t k = 0; k < order_.size() && !why; ++k) {
             const std::uint32_t b = order_[k], next = k + 1 < order_.size() ? order_[k + 1] : kNo;
             const GBlock& bl = G.blocks[b];
@@ -6042,6 +6087,8 @@ struct GraphEmit
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
                 mark(v);
 #endif
+                if ((G.flags(v) & nf::Term) && b != 0 && forgets(b) && !forgot(b))
+                    forgetDead(b);
                 if (G.flags(v) & nf::Term)
                     terminator(b, v, next);
                 else
@@ -6547,7 +6594,7 @@ void GraphEmit::write(GraphJob& job)
     B.limitNeed_ = 0;
     for (auto& p : job.pieces) {
         graph::Graph& g = p->lower->G;
-        p->emit.reset(new GraphEmit{B, B.a_, *job.code, g, *job.table, p->root, std::move(p->regs), {}, 0,
+        p->emit.reset(new GraphEmit{B, B.a_, *job.code, p->front, g, *job.table, p->root, std::move(p->regs), {}, 0,
                                     nullptr, job.outs, job.later, job.last, job.seen, job.labels, job.exit, false, {}});
         p->emit->at_ = graph::List<Label>(g.blocks.size());
         slots = std::max(slots, p->emit->A.slots);
@@ -6620,7 +6667,6 @@ void GraphEmit::write(GraphJob& job)
             if (B.limitNeed_)
                 B.ssaEntryLimits(RBX, R13, 0, p->toBase);
         }
-        e.forgetDead(p->front, B.firstLocal());
         e.blocks();
         while (!job.later.empty() && !e.why) {
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)

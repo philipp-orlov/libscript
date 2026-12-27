@@ -533,6 +533,7 @@ struct CodeBlock : CodeHead
     std::uint32_t optExits = 0;     ///< guards of the optimizing code that failed
     /// Runs left of optimized-code sites that had learned nothing when it was made, before it makes way for a new compile.
     std::int32_t tier2Budget = 0;
+    mutable std::uint32_t forgotAt = 0;  ///< `VM::collections` when its optimized code last cleared the registers it leaves stale
     /// Runs before there is baseline code. Then `tier2Counter` as it was when a call last entered that code, or when it was
     /// set in a loop: how many rounds the call has made as the counter runs out (`scriptVmJitTier2`).
     std::uint32_t hotness = 0;

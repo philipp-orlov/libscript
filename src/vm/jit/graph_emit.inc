@@ -5386,7 +5386,7 @@ struct GraphEmit
         a.bind(slow);
         // (Bound functions the template runs itself.)
         const bool bound = i < code.callTargetAt.size() && code.callTargetAt[i] && code.callTargets[code.callTargetAt[i] - 1].viaBound;
-        if (code.code[i].opcode() == Op::Call && !bound && B.callSite(i, B.exception(i))) {
+        if ((code.code[i].opcode() == Op::Call || code.code[i].opcode() == Op::New) && !bound && B.callSite(i, B.exception(i))) {
             a.jmp(end);
             return;
         }

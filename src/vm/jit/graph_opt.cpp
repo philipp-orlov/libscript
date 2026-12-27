@@ -1093,9 +1093,10 @@ struct Pass
         std::uint8_t kind;  // NOp of the load or check
         Id base, index;
         std::uint64_t more;  // the slot's number; the shape, the class
+        std::uint8_t cond = 0;  // which question of its kind (`in` or `hasOwnProperty`)
         bool operator<(const Place& o) const
         {
-            return std::tie(kind, base, index, more) < std::tie(o.kind, o.base, o.index, o.more);
+            return std::tie(kind, base, index, more, cond) < std::tie(o.kind, o.base, o.index, o.more, o.cond);
         }
     };
     struct PlaceInfo
@@ -1120,7 +1121,7 @@ struct Pass
         // (The other input is the check before it, no part of the place.)
         case NOp::LdOut: case NOp::LdLen: case NOp::LdElems: case NOp::LdPacked: case NOp::LdTyLen: case NOp::LdTyData:
             return {std::uint8_t(n.op), n.in[0], kNo, n.imm ^ (std::uint64_t(n.aux) << 48)};
-        default: return {std::uint8_t(n.op), n.in[0], n.in[1], n.imm ^ (std::uint64_t(n.aux) << 48)};
+        default: return {std::uint8_t(n.op), n.in[0], n.in[1], n.imm ^ (std::uint64_t(n.aux) << 48), n.cond};
         }
     }
     bool fresh1(Id v) const { return g.nodes[v].op == NOp::NewObj || g.nodes[v].op == NOp::NewArr || g.nodes[v].op == NOp::NewClos || g.nodes[v].op == NOp::NewBox; }
@@ -1681,12 +1682,12 @@ struct Pass
             cap *= 2;
         List<std::uint32_t> table(cap, kNo);
         auto cell = [&](const Place& p) {
-            std::uint64_t h = (std::uint64_t(p.base) << 32 | p.index) * 0x9E3779B97F4A7C15ull ^ (p.more + p.kind) * 0xC2B2AE3D27D4EB4Full;
+            std::uint64_t h = (std::uint64_t(p.base) << 32 | p.index) * 0x9E3779B97F4A7C15ull ^ (p.more + p.kind + (std::uint64_t(p.cond) << 8)) * 0xC2B2AE3D27D4EB4Full;
             for (std::size_t k = (h ^ h >> 32) & (cap - 1);; k = (k + 1) & (cap - 1)) {
                 if (table[k] == kNo)
                     return k;
                 const Place& q = places[table[k]];
-                if (q.kind == p.kind && q.base == p.base && q.index == p.index && q.more == p.more)
+                if (q.kind == p.kind && q.base == p.base && q.index == p.index && q.more == p.more && q.cond == p.cond)
                     return k;
             }
         };

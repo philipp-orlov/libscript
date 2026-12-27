@@ -931,9 +931,17 @@ struct GraphLower
         case Op::Mod: def(make(NOp::ModF, ty::Num, a, b)); return;
         default: break;
         }
-        const Id v = make(NOp::CallF2, ty::Num, a, b);
+        def(powerOf(a, b));
+    }
+    /// `x ** y` of doubles (`power`: the square is exact).
+    Id powerOf(Id x, Id y)
+    {
+        using namespace graph;
+        if (at(y).op == NOp::KF64 && at(y).imm == 0x4000000000000000ull)  // (2)
+            return make(NOp::MulF, ty::Num, x, x);
+        const Id v = make(NOp::CallF2, ty::Num, x, y);
         at(v).imm = reinterpret_cast<std::uint64_t>(&graphPower);
-        def(v);
+        return v;
     }
 
     /// What `v` is as a number, if no string has to be read and no script run for it; else 0.
@@ -2588,15 +2596,20 @@ struct GraphLower
         if (!f && in.c == 2 && !noted(i_, note::Shape | note::NotNum) && (think(in.b + 2u) & ty::Num) && (think(in.b + 3u) & ty::Num)) {
             JSFunction* const g = nativeGuess();
             const FastNative nat = g ? g->rare()->native : nullptr;
-            const std::uint64_t two = !g ? 0 : nat == mathPowNative() ? reinterpret_cast<std::uint64_t>(&graphPower)
+            const std::uint64_t two = !g ? 0 : nat == mathPowNative() ? reinterpret_cast<std::uint64_t>(&graphPower)  // (`powerOf`)
                                              : nat == mathAtan2Native() ? reinterpret_cast<std::uint64_t>(&mathAtan2Of)
                                              : nat == mathHypotNative() ? reinterpret_cast<std::uint64_t>(&mathHypotOf) : 0;
             if (two) {
                 B.holdValue(toJSValue(g));
                 ckBits(asTag(reg(in.b)), toJSValue(g).bits);
                 const Id x = asF64(reg(in.b + 2u)), y = asF64(reg(in.b + 3u));
-                const Id v = make(NOp::CallF2, ty::Num, x, y);
-                at(v).imm = two;
+                Id v = kNo;
+                if (nat == mathPowNative()) {
+                    v = powerOf(x, y);
+                } else {
+                    v = make(NOp::CallF2, ty::Num, x, y);
+                    at(v).imm = two;
+                }
                 def(prof(i_) == 1 && !noted(i_, note::NotInt | note::Overflow) ? make(NOp::F2I, ty::Int, v) : v);
                 return true;
             }
@@ -2891,14 +2904,23 @@ struct GraphLower
                 def(v);
                 return true;
             }
+            if (nat == typedArraySetNative() && in.c < 3 && !noted(i_, note::Miss)) {
+                callee(f);
+                const Id v = callC(ty::Undef, reinterpret_cast<std::uint64_t>(&scriptVmTypedSet), {0, 1, 2}, arg(0), arg(1), in.c > 1 ? arg(2) : konst(JSValue::undefined()));
+                at(v).cond = 4;
+                def(v);
+                return true;
+            }
             if (nat == dataViewAccessNative())
                 return viewCall(f);
             return false;
         }
         if (JSFunction* f = in.c == 1 || in.c == 2 ? nativeGuess() : nullptr) {
-            if (f->rare() && f->rare()->native == numberIsNative() && in.c == 1 && !otherRealm(B.vm_, f)) {
+            const bool global = f->rare() && tameAnswers(f) == 2;  // (the functions of the global object: of a number the same)
+            if (f->rare() && (f->rare()->native == numberIsNative() || (global && (think(in.b + 2u) & ty::Num) && !noted(i_, note::NotNum))) && in.c == 1 &&
+                !otherRealm(B.vm_, f)) {
                 // `Number.isInteger(x)` (0), `isNaN` (1), `isFinite` (2) of a number: a whole one says all.
-                const int mode = int(reinterpret_cast<std::intptr_t>(f->rare()->nativeData));
+                const int mode = global ? 1 + globalIsFinite(f) : int(reinterpret_cast<std::intptr_t>(f->rare()->nativeData));
                 const std::uint16_t tx = think(in.b + 2u);
                 const Id v = reg(in.b + 2u);
                 const bool whole = at(v).rep == Rep::I32 || (at(v).rep == Rep::Tag && (tx & ty::Int) && !noted(i_, note::NotInt));
@@ -3032,6 +3054,17 @@ struct GraphLower
             callee(f);
             const Id s = arg(0), k = arg(1);
             ckType(s, ty::Str);
+            if (const JSValue* const c = constant(k); c && data > 2 && in.c == 1 && !noted(i_, note::Miss) && isString(*c) &&
+                asString(*c)->length - 1u < 8 && !(asString(*c)->bits & StringCell::kRope)) {
+                const StringView text = asString(*c)->text();
+                if (std::all_of(text.begin(), text.end(), [](Char u) { return u < 256; })) {
+                    std::uint64_t bytes = 0;
+                    for (std::size_t u = 0; u < text.size(); ++u)
+                        bytes |= std::uint64_t(text[u]) << (8 * u);
+                    def(make1(NOp::HasText, ty::Bool, s, bytes, std::uint32_t(text.size()) << 1 | (data == 4)));
+                    return true;
+                }
+            }
             ckType(k, ty::Str);
             def(pureC(data < 2 ? ty::Int : ty::Bool, reinterpret_cast<std::uint64_t>(&scriptVmSsaSearch),
                       {kVm, 0, 1, 2, kImm + std::int64_t(data)}, s, k, in.c > 1 ? arg(2) : konst(JSValue::undefined())));
@@ -3039,8 +3072,9 @@ struct GraphLower
         }
         if (nat == stringIndexOfNative() || nat == arrayIndexOfNative()) {
             callee(f);
-            def(callC(ty::Int | ty::Bool, reinterpret_cast<std::uint64_t>(&scriptVmSsaSearch),
-                      {kVm, 0, 1, 2, kImm + std::int64_t(nat == arrayIndexOfNative() ? 16 + data : data)}, arg(0), arg(1),
+            const bool array = nat == arrayIndexOfNative();
+            def(callC(ty::Int | ty::Bool, array ? reinterpret_cast<std::uint64_t>(&scriptVmArraySearch) : reinterpret_cast<std::uint64_t>(&scriptVmSsaSearch),
+                      {kVm, 0, 1, 2, kImm + std::int64_t(array ? !data : data)}, arg(0), arg(1),
                       in.c > 1 ? arg(2) : konst(JSValue::undefined())));
             return true;
         }
@@ -3048,8 +3082,10 @@ struct GraphLower
             callee(f);
             const Id o = arg(0);
             ckObj(o);
-            def(callC(ty::Num, nat == dateGetterNative() ? reinterpret_cast<std::uint64_t>(&scriptVmSsaDatePart) : reinterpret_cast<std::uint64_t>(&scriptVmSsaDateTime),
-                      {0, kImm + std::int64_t(data)}, o));
+            const Id v = pureC(ty::Num, nat == dateGetterNative() ? reinterpret_cast<std::uint64_t>(&scriptVmSsaDatePart) : reinterpret_cast<std::uint64_t>(&scriptVmSsaDateTime),
+                               {0, kImm + std::int64_t(data)}, o);
+            at(v).op = NOp::LdC;  // (its time changes in calls)
+            def(v);
             return true;
         }
         if (nat == parseIntNative()) {
@@ -3471,6 +3507,14 @@ struct GraphLower
             def(callC(ty::Obj, reinterpret_cast<std::uint64_t>(&scriptVmSsaNewTable), {CCallee::kVm, 0}, asTag(reg(in.b))));
             return true;
         }
+        if (isFunction(f) && !noted(i_, note::Miss) && f.bits != B.vm_.arrayConstructor.bits) {
+            // A Date, or a typed array of a length.
+            B.holdValue(f);
+            ckBits(asTag(reg(in.b)), f.bits);
+            def(callC(ty::Obj, reinterpret_cast<std::uint64_t>(&scriptVmSsaNewNative), {CCallee::kVm, 0, 1, CCallee::kImm + in.c}, asTag(reg(in.b)),
+                      in.c ? asTag(reg(in.b + 2u)) : konst(JSValue::undefined())));
+            return true;
+        }
         if (f.isUndefined() || f.bits != B.vm_.arrayConstructor.bits)
             return false;
         ckBits(asTag(reg(in.b)), f.bits);
@@ -3543,6 +3587,30 @@ struct GraphLower
         at(v).state = here();
         def(v);
         return v;
+    }
+    /// `key in o`: what the shape of a known object says, or what `Reflect.has` does (by the megamorphic table).
+    bool inObject()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        if (noted(i_, note::Shape | note::Miss) || !(think(in.c) & ty::Obj))
+            return false;
+        const Id key = asTag(reg(in.b)), o = asTag(reg(in.c));
+        const JSValue *const k = constant(key), *const known = constant(o);
+        if (k && known && isObject(*known) && asObject(*known)->cls() == ObjClass::Plain && (isSymbol(*k) || (isString(*k) && asString(*k)->interned)) &&
+            !asObject(*known)->isDictionary(B.vm_) && asObject(*known)->findOwn(B.vm_, k->asCell())) {
+            ckShape(o, asObject(*known)->h.shape);
+            def(konst(JSValue::boolean(true)));
+            return true;
+        }
+        // (A symbol may be a private name, which no prototype and no trap is asked for.)
+        if (!(think(in.b) & ty::Str))
+            return false;
+        ckType(key, ty::Str);
+        const Id v = hasOwn(o, key);
+        at(v).cond = 2;
+        def(v);
+        return true;
     }
     /// `v instanceof f` for a function whose `prototype` is where it is made: a walk along the shapes' prototypes.
     bool instanceOf()
@@ -3647,6 +3715,61 @@ struct GraphLower
         const GetterSetter* const pair = isObject(v) ? accessorOf(*vm, asObject(v), key) : nullptr;
         return JSValue::boolean(pair && pair->getter.bits == fn).bits;
     }
+    /// The test of a getter or a setter of an object known here: a constant while the object and its prototypes are watched. (The
+    /// body may read a constant of the same object, whose watch gives it a new shape.)
+    bool constantGetter(Id v)
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        const bool set = in.opcode() == Op::JNotSetter;
+        const Ins& access = code.code[i_ + 1 + std::uint32_t(std::int32_t(in.jump16()))];
+        const JSValue* const k = constant(v);
+        if (!k || !isObject(*k) || access.opcode() != (set ? Op::PutProp : Op::GetProp))
+            return false;
+        JSObject* const o = asObject(*k);
+        for (JSObject* holder = o; holder; holder = holder->proto(B.vm_)) {
+            if (holder->cls() != ObjClass::Plain || holder == B.vm_.global || (holder->rare() && holder->rare()->watchBroken))
+                return false;
+            std::uint8_t attrs = 0;
+            const JSValue* const slot = holder->findOwn(B.vm_, code.atoms[set ? access.b : access.c], &attrs);
+            if (!slot)
+                continue;
+            if (!(attrs & attr::kAccessor))
+                return false;
+            const auto* const pair = reinterpret_cast<const GetterSetter*>(slot->asCell());
+            if ((set ? pair->setter : pair->getter).bits != code.consts[in.b].bits || !B.vm_.watchMethod(o, holder))
+                return false;
+            ckEpoch();
+            if (G.blocks[b_].succs.size() >= 2)
+                branch(kint(1), false);
+            return true;
+        }
+        return false;
+    }
+    /// The list of `f.apply(that, list)` or `f(...list)`: checked to be a plain array of the kind its elements were read from here,
+    /// as long as the call was merged for. (The call the long way is then no way through the loop it is in.)
+    bool listAsSeen(Id v)
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        std::uint32_t j = i_ + 1;
+        while (j < code.code.size() && j < i_ + 8 && code.code[j].opcode() != Op::GetElem)
+            ++j;
+        const std::uint16_t ep = j < code.elemProf.size() && code.code[j].opcode() == Op::GetElem ? code.elemProf[j] : 0;
+        const ObjClass cls = ep == elemprof::kArray ? ObjClass::Array : ep == elemprof::kIntArray ? ObjClass::IntArray : ObjClass::NumArray;
+        if (!B.vm_.arrayRootShape)
+            B.vm_.arrayRootShape = B.vm_.rootShapeFor(B.vm_.protos.array, 0)->id;
+        const std::uint32_t root = B.vm_.arrayRootShape;
+        if ((cls == ObjClass::NumArray && ep != elemprof::kNumArray) || ((in.b & 0x8000u) && !arraysWatched()))
+            return false;
+        if (in.b & 0x8000u)
+            ckEpoch();
+        const Id len = make(NOp::CkI, 0, make(NOp::LdLen, ty::Int, v, make1(NOp::CkCls, 0, v, 0, std::uint32_t(cls), ckShape(v, root))), kint(in.b & 0x7FFF));
+        at(len).cond = EQ;
+        if (G.blocks[b_].succs.size() >= 2)
+            branch(kint(1), false);
+        return true;
+    }
     /// `kind` 0: the test of a getter or a setter (`getterTest`), 1: `scriptFnTest`, 2: `argsListTest`.
     void testJump(std::uint32_t kind)
     {
@@ -3656,6 +3779,8 @@ struct GraphLower
         const auto pairIs = [&](Id pair) {
             make1(NOp::CkPair, 0, pair, code.consts[in.b].bits, std::uint32_t(in.opcode() == Op::JNotSetter ? kGsSetter : kGsGetter));
         };
+        if (kind == 0 && constantGetter(v))
+            return;
         if (kind == 0) {
             List<PolyEntry> es;
             for (std::uint32_t k = 0; k < std::size(PolyCache{}.e); ++k)
@@ -3708,6 +3833,8 @@ struct GraphLower
                 return;
             }
         }
+        if (kind == 2 && !noted(i_, note::Shape) && listAsSeen(v))
+            return;
         const Id c = make1(NOp::IsTest, ty::Bool, v, kind == 0 ? i_ : kind == 2 ? in.b : 0, kind);
         branch(c, false);
     }
@@ -4083,6 +4210,10 @@ struct GraphLower
         case Op::NewRegExp: case Op::SharedRegExp: return literalRegExp() ? void() : quiet(ty::Obj);
         case Op::InstanceOf:
             if (!instanceOf())
+                generic();
+            return;
+        case Op::In:
+            if (!inObject())
                 generic();
             return;
         case Op::ArgCount: def(make(NOp::LdArgc, ty::Int)); return;

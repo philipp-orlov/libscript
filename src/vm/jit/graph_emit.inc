@@ -321,6 +321,8 @@ struct GraphStubs
     /// Whether the object x14 has a property x15 (a cell) of its own, by the megamorphic table, with the same registers to use:
     /// x17 is 1, 0, or -1 when the table does not say.
     void* own = nullptr;
+    /// The same of a property of its own or of its prototypes (`key in o`).
+    void* has = nullptr;
     /// What the array x14, an object, has under the name x15 when that is one digit or `length`, in x17; 0 when it is another case.
     /// Uses x16.
     void* named = nullptr;
@@ -516,8 +518,9 @@ const GraphStubs& graphStubs()
         }
         const auto cmpX = [&](int n, int m) { rrr(0xEB000000u, 31, n, m); };
         const auto cmpWI = [&](int r, unsigned v) { a.raw(0x7100001Fu | v << 10 | unsigned(r) << 5); };
-        const std::size_t own = a.buf.size();
-        {
+        std::size_t own = 0, has = 0;
+        for (const bool chain : {false, true}) {
+            (chain ? has : own) = a.buf.size();
             Label ask;
             a.rawMem(At::LdrW, 16, kObj, 0);
             a.raw(0xD344FC00u | unsigned(kKey) << 5 | 0);  // lsr x0, x15, #4
@@ -538,6 +541,17 @@ const GraphStubs& graphStubs()
             a.rawAdd(2, 2, std::int64_t(offsetof(VM::MegaTable, entry)));
             rrr(0x8B000000u, 1, 1, 2);
             Label mine;
+            if (chain) {
+                a.rawMem(At::LdrW, 2, 1, std::int32_t(offsetof(MegaEntry, index)));
+                static_assert(VM::kMegaAbsent == 0xFFFFFFFFu, "");
+                a.raw(0x3100045Fu);  // cmn w2, #1
+                a.raw(0x9A9F07E0u | unsigned(kOut));  // cset x17, ne
+                a.ret();
+                a.bind(ask);
+                a.rawImm(kOut, ~std::uint64_t(0));
+                a.ret();
+                continue;
+            }
             a.rawMem(At::LdrX, 2, 1, std::int32_t(offsetof(MegaEntry, holder)));
             a.rawZero(false, true, 2, mine);
             a.rawImm(kOut, 0);
@@ -860,6 +874,7 @@ const GraphStubs& graphStubs()
         st.step = span.rx + step;
         st.gen = span.rx + gen;
         st.own = span.rx + own;
+        st.has = span.rx + has;
         st.named = span.rx + named;
         perfMapStub(st.walk, a.buf.size() - std::size_t(walk), "iterate");
         return st;
@@ -948,7 +963,7 @@ struct GraphEmit
             if (g.callees[n.aux].regexp)
                 w.early = bit(8);
             break;
-        case NOp::PureC: case NOp::CallN: w.outEarly = true; w.regIn = 0; break;
+        case NOp::PureC: case NOp::LdC: case NOp::CallN: w.outEarly = true; w.regIn = 0; break;
         case NOp::PxPart: case NOp::IsArray: w.outEarly = true; break;
         case NOp::IsTest: case NOp::BrTest: w.early = bit(8) | bit(2) | bit(0); break;
         case NOp::NewObj: w.early = bit(8) | bit(3) | bit(2) | bit(1); w.out = 8; w.regIn = 0; break;
@@ -1130,7 +1145,7 @@ struct GraphEmit
         case NOp::AddIO: case NOp::SubIO: return n.flag & kFOrdered ? note::Other : note::Overflow;
         case NOp::MulIO: case NOp::DivIO: case NOp::ModIO: case NOp::NonNeg: case NOp::AbsIO: return note::Overflow;
         case NOp::CkHoleF: return n.flag & kFFirst ? note::Ran : note::Miss;
-        case NOp::CkBound: case NOp::CkNotBits: case NOp::CkFill: case NOp::LdChar: case NOp::CharStr: return note::Miss;
+        case NOp::CkBound: case NOp::CkNotBits: case NOp::CkFill: case NOp::LdChar: case NOp::CharStr: case NOp::HasText: return note::Miss;
         case NOp::StPoly: return n.flag & kFRun ? note::Other : note::Miss;
         case NOp::CallC: case NOp::Join: case NOp::Append: case NOp::StrOrder: return note::Shape | note::Miss;
         case NOp::CallN: return note::NotNum;
@@ -2428,6 +2443,7 @@ struct GraphEmit
             break;
         }
         case NOp::LdChar: loadChar(v); break;
+        case NOp::HasText: hasText(v); break;
         case NOp::CharStr: {
             const int c = gpr(n.in[0], kT0);
             if (!(n.flag & kFKnown)) {
@@ -2692,7 +2708,7 @@ struct GraphEmit
         case NOp::LdNth: loadNth(v); break;
         case NOp::LdInt: loadInt(v); break;
         case NOp::StInt: storeInt(v); return;
-        case NOp::CallC: case NOp::PureC: callC(v); break;
+        case NOp::CallC: case NOp::PureC: case NOp::LdC: callC(v); break;
         case NOp::CallN: callN(v); break;
         case NOp::FnUid: functionUid(v); break;
         case NOp::PxPart: proxyPartOf(v); break;
@@ -3352,6 +3368,68 @@ struct GraphEmit
             a.bind(narrow);
             a.rawMemAt(At::LdrB, d, kT2, i);
             a.rawBranch(have);
+        });
+    }
+    void hasText(Id v)
+    {
+        using namespace graph;
+        const Node& n = nd(v);
+        const int s = gpr(n.in[0], kT0);
+        const bool ends = n.aux & 1;
+        const std::int32_t k = std::int32_t(n.aux >> 1);
+        const std::uint64_t bytes = n.imm;
+        Label& bad = out(v);
+        Label& outside = labels.emplace_back();
+        Label& wide = labels.emplace_back();
+        Label& end = labels.emplace_back();
+        const auto test = [this](int r, unsigned bit) {
+            a.rawImm(kT1, bit);
+            rrr(0x6A000000u, kZ, r, kT1);
+        };
+        // The bytes at kT2 against `want`, 8, 4, 2 and 1 at a time: the flags say whether all are the same.
+        const auto compare = [this, &end](std::int32_t at, const void* want, std::int32_t left) {
+            const auto* p = static_cast<const std::uint8_t*>(want);
+            while (left > 0) {
+                const std::int32_t size = left >= 8 ? 8 : left >= 4 ? 4 : left >= 2 ? 2 : 1;
+                std::uint64_t x = 0;
+                std::memcpy(&x, p, std::size_t(size));
+                ld(size == 8 ? At::LdrX : size == 4 ? At::LdrW : size == 2 ? At::LdrH : At::LdrB, kT1, kT2, at);
+                if (size == 8)
+                    cmpXI(kT1, x);
+                else
+                    cmpWI(kT1, std::int32_t(std::uint32_t(x)));
+                at += size, p += size, left -= size;
+                if (left)
+                    cond(NE, end);
+            }
+        };
+        ld(At::LdrW, kT3, s, kStrLength);
+        cmpWI(kT3, k);
+        cond(LO, end);
+        ld(At::LdrB, kT2, s, kStrBits);
+        test(kT2, StringCell::kOutOfLine);
+        cond(NE, outside);
+        a.rawAdd(kT2, s, kStrChars);
+        a.bind(wide);
+        if (ends)
+            rrr(0x8B000000u | 1u << 10, kT2, kT2, kT3);  // (+ length * 2)
+        std::uint16_t units[8];
+        for (std::int32_t u = 0; u < k; ++u)
+            units[u] = std::uint16_t(bytes >> (8 * u) & 255);
+        compare(ends ? -2 * k : 0, units, 2 * k);
+        a.bind(end);
+        cset(outG(v), EQ);
+        later.push_back([this, s, k, ends, bytes, test, compare, &bad, &outside, &wide, &end] {
+            a.bind(outside);
+            test(kT2, StringCell::kRope);
+            cond(NE, bad);  // (the instruction run once more joins it)
+            test(kT2, StringCell::kLatin1);
+            ld(At::LdrX, kT2, s, kStrChars);
+            cond(EQ, wide);
+            if (ends)
+                rrr(0x8B000000u, kT2, kT2, kT3);
+            compare(ends ? -k : 0, &bytes, k);
+            a.rawBranch(end);
         });
     }
     void loadPoly(Id v)
@@ -5223,11 +5301,11 @@ struct GraphEmit
             rrr(0xEA000000u, kZ, kT1, kNotCell);
             cond(NE, call);
         }
-        if (n.cond) {
+        if (n.cond == 1) {
             tableCall(graphStubs().named, call);
             a.rawImm(d, kTrue);
         } else {
-            stub(graphStubs().own);
+            stub(n.cond ? graphStubs().has : graphStubs().own);
             a.raw(0xF100001Fu | unsigned(kT3) << 5);  // cmp x17, #0
             cond(LT, call);
             a.rawImm(kT2, JSValue::boolean(false).bits);

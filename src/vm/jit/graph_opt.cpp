@@ -48,7 +48,7 @@ std::uint16_t readsOf(const Node& n) noexcept
     case NOp::IsTest: return mm::Shape | mm::Slot | mm::Glob | mm::Len | mm::Epoch;
     case NOp::LdLenAny: return mm::Shape | mm::Len | (n.aux ? mm::TyHdr : 0);
     case NOp::LdElemAny: return mm::Shape | mm::Len | mm::Elem | mm::Glob | (n.aux & ~0xC1u ? mm::Typed | mm::TyHdr : 0);
-    case NOp::CkValid: return mm::Glob;
+    case NOp::CkValid: case NOp::LdC: return mm::Glob;
     case NOp::TabWalk: case NOp::CkGenIter: return mm::Shape | mm::Glob | mm::Epoch;
     case NOp::TabFind: case NOp::TabVal: case NOp::TabStep: case NOp::TabSeq:
     case NOp::TabSize: return mm::Glob;  // (the entries of a Map or a Set change in calls only)
@@ -86,7 +86,7 @@ std::uint16_t writesOf(const Node& n) noexcept
     case NOp::StLit: return mm::Elem | mm::Len;
     case NOp::ArrCall: return mm::Elem | mm::Len;
     case NOp::StFrame: return mm::Frame;
-    case NOp::CallC: return n.cond == 1 ? mm::Slot : n.cond == 3 ? mm::Glob : n.cond ? mm::All : 0;  // (1: a regular expression's `lastIndex`; 3: a table)
+    case NOp::CallC: return n.cond == 1 ? mm::Slot : n.cond == 3 ? mm::Glob : n.cond == 4 ? mm::Typed : n.cond ? mm::All : 0;  // (1: a regular expression's `lastIndex`; 3: a table; 4: bytes)
     case NOp::CallN: return mm::Typed;  // (what C code is given of the program's is the bytes of buffers)
     // (What a cold allocation runs is a scan at most: nothing the code has looked at changes.)
     case NOp::NewObj: case NOp::NewArr: case NOp::NewClos: case NOp::NewBox: return 0;

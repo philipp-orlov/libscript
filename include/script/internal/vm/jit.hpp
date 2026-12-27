@@ -132,6 +132,8 @@ bool localeOrder(JSValue a, JSValue b, int* order) noexcept;
 bool localeByUnits() noexcept;
 /// What a native that is `JSFunction::kTame` answers when it does not throw: 1 a string, 2 a truth value, 3 a number, 0 some primitive.
 int tameAnswers(JSFunction* f) noexcept;
+/// Of the two that answer a truth value, `isNaN` and `isFinite` of the global object, whether `f` is the second.
+bool globalIsFinite(JSFunction* f) noexcept;
 /// `String.prototype.indexOf` and its family (`startsWith` is data 3, `endsWith` 4): compiled code compares a short constant
 /// itself.
 FastNative stringIndexOfNative() noexcept;
@@ -155,7 +157,9 @@ FastNative arrayIndexOfNative() noexcept;
 /// `Math.random`, and the state it steps, which compiled code steps in line as it does.
 FastNative mathRandomNative() noexcept;
 std::uint64_t* mathRandomState() noexcept;
-bool arraySearchQuick(VM& vm, JSValue self, JSValue needle, JSValue from, bool includes, JSValue* out) noexcept;
+bool arraySearchQuick(VM& vm, JSValue self, JSValue needle, JSValue from, bool includes, JSValue* out);
+/// The same for compiled code: 0 for the rest.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmArraySearch(VM* vm, std::uint64_t self, std::uint64_t needle, std::uint64_t from, std::uint64_t includes) noexcept;
 int regexpTestQuick(VM& vm, JSValue self, JSValue str);
 /// `(vm, this, first argument, second argument)`: the result of a call that runs no script, or 0: nothing was done that a
 /// second try would not do.
@@ -212,6 +216,8 @@ bool datePartQuick(JSValue self, std::uintptr_t part, JSValue* out);
 FastNative dataViewAccessNative() noexcept;
 /// `%TypedArray%.prototype.set`, which optimized code does in place between two arrays of bytes.
 FastNative typedArraySetNative() noexcept;
+/// Its usual case (`source` of the same kind that fits at `place`, undefined or a whole number): undefined, or 0 with nothing done.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmTypedSet(std::uint64_t self, std::uint64_t source, std::uint64_t place) noexcept;
 /// `Map.prototype.get` and the `has` of Map and Set (and of the weak ones: data says which class, `tableClassOf`), which
 /// optimized code calls straight through `scriptVmSsaTableFind`.
 FastNative tableGetNative() noexcept;

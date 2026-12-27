@@ -6380,6 +6380,7 @@ int tameAnswers(JSFunction* f) noexcept
         return 1;
     return n == isNaNImpl || n == isFiniteImpl ? 2 : n == parseIntImpl || n == parseFloatImpl || n == numberCtor || n == stringLocaleCompare ? 3 : 0;
 }
+bool globalIsFinite(JSFunction* f) noexcept { return f->rare()->native == isFiniteImpl; }
 FastNative stringCharNative() noexcept
 {
     return stringCharAt;

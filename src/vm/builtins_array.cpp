@@ -925,21 +925,25 @@ std::uint32_t findWord(const std::uint64_t* p, std::uint32_t from, std::uint32_t
         wide[k] = vdupq_n_u64(x[k]);
     // (By a pointer: with a number each load has its address made anew.)
     const std::uint64_t* q = p + i;
+    // (Sealed: the compiler makes one chain of all the sums, each of which waits for the one before.)
+    const auto either = [](uint64x2_t a, uint64x2_t b) {
+        uint64x2_t r = vorrq_u64(a, b);
+        __asm__("" : "+w"(r));
+        return r;
+    };
     const auto pair = [&](std::size_t at) {
         const uint64x2_t a = vld1q_u64(q + at);
         uint64x2_t hit = vceqq_u64(a, wide[0]);
         for (std::size_t k = 1; k < N; ++k)
-            hit = vorrq_u64(hit, vceqq_u64(a, wide[k]));
+            hit = either(hit, vceqq_u64(a, wide[k]));
         return hit;
     };
-    const auto eight = [&](std::size_t at) {
-        return vorrq_u64(vorrq_u64(pair(at), pair(at + 2)), vorrq_u64(pair(at + 4), pair(at + 6)));
-    };
+    const auto eight = [&](std::size_t at) { return either(either(pair(at), pair(at + 2)), either(pair(at + 4), pair(at + 6))); };
     const auto any = [](uint64x2_t hit) { return vgetq_lane_u64(vreinterpretq_u64_u32(vpmaxq_u32(vreinterpretq_u32_u64(hit), vreinterpretq_u32_u64(hit))), 0) != 0; };
     // (Sixteen a step while none is one: as fast as the memory gives them.)
     std::uint32_t left = i < end ? end - i : 0;
     for (; left >= 16; left -= 16, q += 16)
-        if (any(vorrq_u64(eight(0), eight(8))))
+        if (any(either(eight(0), eight(8))))
             break;
     // (Which of the eight at `q` it is: a byte for each.)
     const auto first = [&] {
@@ -980,6 +984,8 @@ std::uint32_t findPlain(const JSArray* a, std::uint32_t at, JSValue needle, bool
         const std::uint64_t words[] = {x..., hole};
         return findWord(p, at, n, words);
     };
+    if (needle.isInt32() && a->ints())
+        return look(needle.bits);
     if (!needle.isNumber())
         return look(a->boxed() ? needle.bits : hole);
     const double d = needle.asNumber();
@@ -2123,7 +2129,7 @@ void installArrayCallbacks(VM& vm)
 
 FastNative arrayIndexOfNative() noexcept { return bi::arrayIndexOfGeneric; }
 
-bool arraySearchQuick(VM& vm, JSValue self, JSValue needle, JSValue from, bool includes, JSValue* out) noexcept
+bool arraySearchQuick(VM& vm, JSValue self, JSValue needle, JSValue from, bool includes, JSValue* out)
 {
     if (!isObject(self) || !(from.isUndefined() || from.isInt32()))
         return false;
@@ -2150,14 +2156,27 @@ bool arraySearchQuick(VM& vm, JSValue self, JSValue needle, JSValue from, bool i
         }
     } else if (at < n) {
         // (Holes that nothing on the prototypes fills are no match but of undefined.)
-        const bool past = !needle.isUndefined() && a->h.shape == vm.arraySpeciesShape && vm.arraySpeciesEpoch == vm.globalEpoch &&
-                          vm.holeCellPlain() && !static_cast<const JSArray*>(vm.protos.array)->length;
+        if (!vm.arrayRootShape)
+            vm.arrayRootShape = vm.rootShapeFor(vm.protos.array, 0)->id;
+        const bool past = !needle.isUndefined() && a->h.shape == vm.arrayRootShape &&
+                          (vm.holeCellPlain() ? !static_cast<const JSArray*>(vm.protos.array)->length : vm.plainHoleStores());
         at = bi::findPlain(a, std::uint32_t(at), needle, includes, past);
         if (at < n && a->holeAt(std::uint32_t(at)))
             return false;
     }
     *out = includes ? JSValue::boolean(at < n) : JSValue::int32(at < n ? std::int32_t(at) : -1);
     return true;
+}
+
+extern "C" SCRIPT_JIT_ABI [[gnu::flatten]] std::uint64_t scriptVmArraySearch(VM* vm, std::uint64_t self, std::uint64_t needle, std::uint64_t from,
+                                                                             std::uint64_t includes) noexcept
+{
+    try {
+        JSValue out;
+        return arraySearchQuick(*vm, JSValue::raw(self), JSValue::raw(needle), JSValue::raw(from), includes != 0, &out) ? out.bits : 0;
+    } catch (...) {
+        return 0;
+    }
 }
 
 JSFunction* arrayScriptLoop(VM& vm, JSValue method, unsigned argc)

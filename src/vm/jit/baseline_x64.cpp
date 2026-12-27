@@ -1453,6 +1453,10 @@ bool runCopy(VM& vm, Frame* fr, CodeBlock* code, CodeBlock** owner, CodeBlock* d
     vm.releaseCode(d);  // (no count of its own: `code` keeps it, and the functions that run it)
     if (!d->tier1)
         return false;
+    if (vm.copyNotes.of == d->uid) {
+        d->tier1->graphNotes = std::move(vm.copyNotes.notes);
+        vm.copyNotes = {};
+    }
     if (fr->fn && owner == &fr->fn->code) {
         if (code->only == fr->fn)
             code->only = nullptr;

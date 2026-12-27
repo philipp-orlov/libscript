@@ -1424,7 +1424,9 @@ struct GraphLower
             def(make(NOp::LdStrLen, ty::Int, o, s));
             return true;
         }
-        const std::uint8_t kinds = met;
+        // (Where a string comes one way and a list the other, what element sites say of the lists is half of it.)
+        const std::uint16_t both = ty::Str | ty::Obj;
+        const std::uint8_t kinds = think(in.b) == both ? 0 : met;
         ObjClass cls = ObjClass::Array;
         if (kinds == elemprof::kArray || kinds == elemprof::kIntArray || kinds == elemprof::kNumArray) {
             cls = kinds == elemprof::kArray ? ObjClass::Array : kinds == elemprof::kIntArray ? ObjClass::IntArray : ObjClass::NumArray;

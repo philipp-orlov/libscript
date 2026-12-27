@@ -226,7 +226,7 @@ struct KeyIndex
     template <class Entries>
     void add(JSObject* owner, const Entries& entries, std::uint32_t position)
     {
-        if ((used + 1) * 2 > slots.size())
+        if ((used + 1) * (used < 8 || used >= 64 ? 2 : 4) > slots.size())
             rebuild(owner, entries);
         else
             place(entries[position].key, position);
@@ -237,8 +237,10 @@ struct KeyIndex
         std::size_t live = 0;
         for (const auto& e : entries)
             live += e.live;
+        // (A small table that lives is asked for the same few keys all the time: two of them in one place are worth the room.)
+        const std::size_t room = live < 8 || live >= 64 ? 4 : 8;
         std::size_t cap = 8;
-        while (cap < (live + 1) * 4)
+        while (cap < (live + 1) * room)
             cap *= 2;
         slots.zeros(owner, cap);
         used = 0;

@@ -86,6 +86,8 @@ namespace vm {
 
 namespace {
 
+void perfMapStub(const void* rx, std::size_t bytes, const char* name);
+
 using namespace jit;
 
 /// run(vm, frame, label, entry): set the registers compiled code keeps fixed and call `entry` with the frame in rsi and
@@ -187,6 +189,7 @@ const Stubs& stubs()
         st.run = reinterpret_cast<Stub>(span.rx);
         st.osrEnter = span.rx + osr;
         st.noteCallee = span.rx + note;
+        perfMapStub(span.rx, a.buf.size(), "run");
         return st;
     }();
     return result;
@@ -1454,6 +1457,10 @@ bool runCopy(VM& vm, Frame* fr, CodeBlock* code, CodeBlock** owner, CodeBlock* d
     vm.releaseCode(d);  // (no count of its own: `code` keeps it, and the functions that run it)
     if (!d->tier1)
         return false;
+    if (vm.copyNotes.of == d->uid) {
+        d->tier1->graphNotes = std::move(vm.copyNotes.notes);
+        vm.copyNotes = {};
+    }
     if (fr->fn && owner == &fr->fn->code) {
         if (code->only == fr->fn)
             code->only = nullptr;
@@ -1685,13 +1692,13 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
             // code is made already.)
             constexpr std::uint8_t kMergeWaits = 8;
             bool elsewhere = false;
-            if (CodeBlock* d = mergeInline(*vm, code, atStop ? 0xFFFFFFFFu : header, brief && code->mergeWaits < kMergeWaits ? &elsewhere : nullptr)) {
+            if (CodeBlock* d = mergeInline(*vm, code, atStop ? 0xFFFFFFFFu : header, brief && code->merges.waits < kMergeWaits ? &elsewhere : nullptr)) {
                 if (runCopy(*vm, fr, code, owner, d) && header == 0xFFFFFFFFu) {
                     code->tier2Counter = vm->tier2Threshold > 0 ? vm->tier2Threshold : 0x40000000;
                     return nullptr;
                 }
             } else if (elsewhere) {
-                ++code->mergeWaits;
+                ++code->merges.waits;
                 code->mergeTried = false;
                 code->tier2Counter = vm->tier2Threshold / 16;
                 return nullptr;
@@ -1699,14 +1706,14 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
         }
         // A loop that turns hot when its block was looked at already, for another loop or before the calls in it had run: its
         // own calls are taken in.
-        if (!active && vm->mergeInlining && header != 0xFFFFFFFFu && code->mergeTried && !code->mergedCopy && code->remerged < kMergeAgain && !code->tier1->graphJob &&
+        if (!active && vm->mergeInlining && header != 0xFFFFFFFFu && code->mergeTried && !code->mergedCopy && code->merges.again < kMergeAgain && !code->tier1->graphJob &&
             ssaTierMode() >= 2 && !fr->construct && owner && *owner == code && !(code->flags & CodeBlock::kGenerator))
             if (CodeBlock* d = mergeAgain(*vm, code, header))
                 runCopy(*vm, fr, code, owner, d);
         // An async function that many calls run at once turns hot from one `await` to the next: the step of its generator takes
         // in the calls that have run since, each time its code is made again.
         if (!active && vm->mergeInlining && header == 0xFFFFFFFFu && code->mergeTried && !code->mergedCopy && code->tier2Matured &&
-            code->gen && code->gen->of && code->remerged < kMergeSteps && ssaTierMode() >= 2 && owner && *owner == code)
+            code->gen && code->gen->of && code->merges.again < kMergeSteps && ssaTierMode() >= 2 && owner && *owner == code)
             if (CodeBlock* d = mergeAgain(*vm, code, ~0u, true); d && runCopy(*vm, fr, code, owner, d)) {
                 if (vm->tier2Threshold > 0)
                     d->tier2Counter = vm->tier2Threshold / 8 + 1;
@@ -1773,7 +1780,7 @@ SCRIPT_JIT_ABI int helperThunk(VM* vm, std::uint32_t index)
 /// block `uid` the hot one: the call counts then, to be looked at.
 bool mayMergeLater(const CodeBlock* code, std::uint32_t index, std::uint64_t uid) noexcept
 {
-    if (index >= code->callTargetAt.size() || !code->callTargetAt[index] || code->remerged >= kMergeAgain || !code->mergeTried)
+    if (index >= code->callTargetAt.size() || !code->callTargetAt[index] || code->merges.again >= kMergeAgain || !code->mergeTried)
         return false;
     const CodeBlock::CallTargets& t = code->callTargets[code->callTargetAt[index] - 1];
     return t.more && t.refused != uid;
@@ -1797,7 +1804,7 @@ void noteHotCallee(VM& vm, CodeBlock* code, std::uint32_t index, std::uint64_t u
         return;
     Frame* fr = vm.frameTop - 1;
     CodeBlock** const owner = codeOwner(fr, code);
-    if (!code->mergeTried || code->mergedCopy || !code->tier1 || code->remerged >= kMergeAgain || fr->construct || !owner || *owner != code ||
+    if (!code->mergeTried || code->mergedCopy || !code->tier1 || code->merges.again >= kMergeAgain || fr->construct || !owner || *owner != code ||
         (code->flags & CodeBlock::kGenerator)) {
         t.hits = 0;
         return;
@@ -3099,6 +3106,7 @@ const KindStubs& kindStubs()
         st.put = span.rx + put;
         st.push = span.rx + push;
         st.pop = span.rx + pop;
+        perfMapStub(span.rx, a.buf.size(), "element");
         return st;
     }();
     return result;
@@ -11084,9 +11092,11 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             a_.mov(RCX, mem(RAX, kFnCode));
             // Optimized code at a site that has called more than one function already: what it calls next changes nothing
             // (a stub call on each change of callee, every call at a site that alternates).
-            if (note && optimizing() && i < code_->callTargetAt.size() && code_->callTargetAt[i] &&
-                code_->callTargets[code_->callTargetAt[i] - 1].uid[1] != 0)
-                note = false;
+            // (The newer compilers go on until there is no room for another: merging takes in up to four.)
+            if (note && (optimizing() || ssa_ || graph_) && i < code_->callTargetAt.size() && code_->callTargetAt[i]) {
+                const CodeBlock::CallTargets& t = code_->callTargets[code_->callTargetAt[i] - 1];
+                note = optimizing() ? t.uid[1] == 0 : !t.more;
+            }
             if (note) {
                 noteCalled(i);
             }

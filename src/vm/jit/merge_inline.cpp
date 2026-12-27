@@ -9,6 +9,7 @@
 // along, so the optimizing compiler sees one body with the profile of both. The interpreter and both compilers see an
 // ordinary block.
 
+#include "graph.hpp"
 #include "opt_analysis.hpp"
 #include "script/internal/vm/bytecode.hpp"
 #include "script/internal/vm/census.hpp"
@@ -1597,8 +1598,17 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
     d->prof.reserve(room + c->nparams + 2);
     d->callProf.reserve(room);
     d->callTargetAt.reserve(room);
+    const auto noteOf = [&](const CodeBlock& from, std::uint32_t at) {
+        static const LeanVec<std::uint8_t> none;
+        const auto& notes = from.tier1 ? from.tier1->graphNotes : vm.copyNotes.of == from.uid ? vm.copyNotes.notes : none;
+        // (Not whether a check may leave the callee's loop, nor what overflowed: with this caller's values they may do well.)
+        return at < notes.size() ? std::uint8_t(notes[at] & ~(graph::note::NoHoist | graph::note::Overflow)) : std::uint8_t(0);
+    };
+    LeanVec<std::uint8_t> notes;
+    notes.reserve(room + c->nregs);
     // The side tables are kept one entry to an instruction as the code grows.
     auto putSide = [&](const CodeBlock& from, std::uint32_t at, bool call) {
+        notes.push_back(noteOf(from, at));
         d->prof.push_back(at < from.prof.size() ? from.prof[at] : std::uint8_t(0));
         d->callProf.push_back(at < from.callProf.size() ? from.callProf[at] : 0);
         std::uint32_t targets = 0;
@@ -2629,6 +2639,10 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
     // The parameters' feedback, past the instructions'.
     for (std::uint32_t p = 0; p < c->nparams + 2u; ++p)
         d->prof.push_back(n + p < c->prof.size() ? c->prof[n + p] : std::uint8_t(0));
+    for (std::uint32_t r = 0; r < d->nregs; ++r)
+        notes.push_back(r < c->nregs ? noteOf(*c, n + r) : std::uint8_t(0));
+    vm.copyNotes.of = d->uid;
+    vm.copyNotes.notes = std::move(notes);
     if (tooFar || d->code.size() > (ssaTier ? kMergeMaxTotalSsa : kMergeMaxTotal)) {
         vm.releaseCode(d);
         return nullptr;
@@ -2719,7 +2733,7 @@ CodeBlock* mergeAgain(VM& vm, CodeBlock* c, std::uint32_t loop, bool all)
     const VM::NoCollect noCollect(vm.ctx);
     CodeBlock* d = mergeLevels(vm, c, mergeOnce(vm, c, loop, false, !all && loop == ~0u, all || loop != ~0u));
     if (d)
-        d->remerged = std::uint8_t(c->remerged + 1);
+        d->merges.again = std::uint8_t(c->merges.again + 1);
     return d;
 }
 

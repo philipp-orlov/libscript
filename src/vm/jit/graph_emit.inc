@@ -85,7 +85,7 @@ bool replaceTier2(VM& vm, CodeBlock* code, const Frame* fr)
     if (!code->tier1->graphJob && code->tier2Matured < 2)
         return false;
     // (A loop that turns hot in the baseline code takes in its calls first: `mergeAgain`.)
-    if (!code->tier1->graphJob && !heads.empty() && vm.mergeInlining && code->mergeTried && !code->mergedCopy && code->remerged < kMergeAgain)
+    if (!code->tier1->graphJob && !heads.empty() && vm.mergeInlining && code->mergeTried && !code->mergedCopy && code->merges.again < kMergeAgain)
         return false;
     bool later = false;
     const bool done = installTier2(&vm, code, {nullptr, heads.empty() ? ~0u : heads.back(), fr->argc, false}, &later);

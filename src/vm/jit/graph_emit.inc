@@ -252,17 +252,7 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
         table->leftAt = now;
         const bool dear = table->total > 20 && table->lost > code->code.size() * kCompileNs;
         const bool enough = dear || (news ? table->news >= std::max<std::uint32_t>(fresh ? 2 : 1, pay) : x.taken >= std::max<std::uint32_t>(8, pay));
-        if (current && code->tier2->early) {
-            if (code->tier2Budget < 0) {
-                endEarly(*vm, code, true);
-            } else if (x.kind == 2 || enough || table->total > 40 + 4 * pay) {
-                if (!news && note && x.teach < code->prof.size())
-                    code->prof[x.teach] |= opt::kProfFailed;
-                endEarly(*vm, code, false);
-            } else {
-                code->tier2Counter = std::min(code->tier2Counter, kBackAfter);
-            }
-        } else if (current && x.kind != 2 && code->tier1->graphJob) {
+        if (current && x.kind != 2 && code->tier1->graphJob) {
             // What replaces it is being made, or ready.
             if (!graphJobDone(code->tier1->graphJob))
                 code->tier2Counter = std::min(code->tier2Counter, kBackAfter);
@@ -6392,8 +6382,6 @@ struct GraphEmit
                 Label& leave = outWith(v, 0, 2);
                 B.pollSites_.emplace_back(a.patchSite(), &leave);
                 a.nop();
-                if (seen.early)
-                    countDown(leave);
             }
             moves(A.atEnd[b]);
             jumpTo(bl.succs[0], next);
@@ -6491,15 +6479,6 @@ struct GraphEmit
         case NOp::Stop: a.int3(); return;
         default: why = kOps[std::size_t(n.op)].name; return;
         }
-    }
-    /// One entry or round less of those that code made early has (`CodeBlock::tier2Budget`); to `out` with none left.
-    void countDown(Label& out)
-    {
-        a.rawImm(kT0, reinterpret_cast<std::uint64_t>(&code.tier2Budget));
-        a.rawMem(A64::At::LdrW, kT1, kT0, 0);
-        a.raw(0x71000400u | std::uint32_t(kT1) << 5 | std::uint32_t(kT1));  // subs
-        a.rawMem(A64::At::StrW, kT1, kT0, 0);
-        a.rawCond(4, out);  // mi
     }
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     static std::string locName(Loc l)
@@ -6883,7 +6862,7 @@ struct GraphJob
         static const bool dumps = std::getenv("GRAPH_DUMP") != nullptr, check = std::getenv("GRAPH_CHECK") != nullptr;
 #endif
         graph::Graph& g = p.lower->G;
-        graph::optimize(g, notes, seen.early);
+        graph::optimize(g, notes);
         if (g.why)
             return g.why;
         graph::prepare(g);
@@ -7122,7 +7101,6 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
     B.base_ = code->tier1;
     B.graph_ = true;
     B.ssaCtor_ = ssa::constructs(*code);
-    job->seen.early = frame.early;
     auto fail = [&](const char* w) -> Tier2Code* {
         *why = w;
         job->drop(&vm);
@@ -7311,8 +7289,6 @@ void GraphEmit::write(GraphJob& job)
                 if (e.G.nodes[v].op == graph::NOp::Param && e.G.nodes[v].aux < 3 && e.A.out(v) >= 0)
                     wanted.push_back(e.G.nodes[v].aux);
             Label common;
-            if (job.seen.early)
-                e.countDown(p->toBase);
             if (B.limitNeed_)
                 B.ssaEntryLimits(RDI, RSI, 16 + 8 + B.spill_, p->toBase);
             a.enter(RBX, R13, 8 + B.spill_);
@@ -7324,8 +7300,6 @@ void GraphEmit::write(GraphJob& job)
                 a.rawMem(A64::At::LdrX, int(r), GraphEmit::kRegs, std::int32_t(8 * r));
             a.rawBranch(common);
             job.argsAt = std::uint32_t(a.here());
-            if (job.seen.early)
-                e.countDown(p->toBase);
             a.enter(RBX, R13, 8 + B.spill_);
             B.ssaKeptSave();
             e.markStack();
@@ -7458,7 +7432,6 @@ Tier2Code* GraphEmit::finish(VM& vm, GraphJobPtr job, const char** why)
     t->osr.assign(job->osr.begin(), job->osr.end());
     t->ctor = B.ssaCtor_;
     t->patched = true;
-    t->early = job->seen.early;
     for (const auto& [at, bad] : B.epochSites_)
         t->epochSites.emplace_back(std::uint32_t(at), std::uint32_t(bad->pos));
     for (const auto& [at, out] : B.pollSites_)

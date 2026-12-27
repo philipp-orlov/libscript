@@ -471,6 +471,10 @@ three times. The copy may be made from a copy: `CodeBlock::rootUid` names the fi
 that a guard made for a function takes each copy of it. `filter(fn)(data)` after six other functions and generators:
 14.3 -> 7.6 ns per element (Bun 6.0).
 
+Some callees come in this way only (`comesLater`): those of 81 to 130 instructions, and those that have the body of a getter,
+a setter or a constructor in place themselves. They make copies long, and a program waits in its first rounds for the code of
+these copies. `mergeInline` marks the call (`CallTargets::later`), and its samples count from then on.
+
 A loop may turn hot after its block was looked at for another loop, or before its calls had run. So before the code for a
 loop is made, `mergeAgain` looks once more for calls to take in, when the block has no copy yet. It takes only those between
 the head of the loop and its last back edge that are in no function run in place already. These copies count to the same three;

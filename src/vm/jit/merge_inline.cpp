@@ -2686,7 +2686,7 @@ CodeBlock* mergeAgain(VM& vm, CodeBlock* c, std::uint32_t loop, bool all)
     const VM::NoCollect noCollect(vm.ctx);
     CodeBlock* d = mergeLevels(vm, c, mergeOnce(vm, c, loop, false, !all && loop == ~0u, all || loop != ~0u));
     if (d)
-        d->remerged = std::uint8_t(c->remerged + 1) & 15;
+        d->merges.again = std::uint8_t(c->merges.again + 1);
     return d;
 }
 

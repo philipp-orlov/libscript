@@ -419,8 +419,11 @@ struct CodeHead
         std::uint8_t earlyMade : 5;  ///< how many of them there were
         bool loopShapesVary : 1;     ///< a loop of its optimized code was refused an object for its shape
     } tries{Early::Done, 0, false};
-    std::uint8_t remerged : 4 = 0;  ///< how often merging took in a callee found hot later (`noteHot`)
-    std::uint8_t mergeWaits : 4 = 0;  ///< how often `mergeTried` was put off: the hot loop had no calls, the function has
+    struct Merges
+    {
+        std::uint8_t again : 4;  ///< how often merging took in a callee found hot later (`noteHot`)
+        std::uint8_t waits : 4;  ///< how often `mergeTried` was put off: the hot loop had no calls, the function has
+    } merges{0, 0};
     struct Kin
     {
         /// Of a constructor: the slots in place its objects take (3 to 24), once a class or function made from the block has

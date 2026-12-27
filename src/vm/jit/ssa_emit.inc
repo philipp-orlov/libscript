@@ -1618,7 +1618,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                            : !k.isCell()  ? kVNotCell
                            : !isObject(k) ? std::uint8_t(0)
                            : asObject(k)->h.cls == std::uint8_t(ObjClass::Array) ? std::uint8_t(kVObj | kVArray)
-                           : asObject(k)->cls() == ObjClass::TypedArray ? std::uint8_t(kVObj | kVTyped)
+                           : asObject(k)->h.cls == std::uint8_t(ObjClass::TypedArray) ? std::uint8_t(kVObj | kVTyped)
                                                                         : std::uint8_t(kVObj);
                 if (vDef_[v] & kVTyped)
                     typedKind_[v] = std::uint8_t(static_cast<JSTypedArray*>(asObject(k))->kind);

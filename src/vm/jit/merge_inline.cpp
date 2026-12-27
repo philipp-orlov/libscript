@@ -2324,8 +2324,8 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                         std::uint32_t other;
                         if (apply) {
                             other = put(Ins::make(Op::JNotCode, std::uint16_t(ci.b + inner), std::uint16_t(0), 0), C->lines[m], *C, ~0u);
-                            retain(applyNative);
-                            d->consts.push_back(applyNative);
+                            retain(vm.functionApplyFn);
+                            d->consts.push_back(vm.functionApplyFn);
                             d->code[other].b = std::uint16_t(d->consts.size() - 1);
                             if (d->consts.size() > 0xFFFF)
                                 tooFar = true;

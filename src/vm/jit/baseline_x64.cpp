@@ -3858,7 +3858,8 @@ private:
             helperOrStep(i, &helperThunk<jitStartStopped>);
             return;
         }
-        Label& bad = slow(i, &helperThunk<jitStartStopped>);
+        Label& bad = slow(i, &helperThunk<jitStartStopped>, true);
+        savePool(i);
         a_.movImm(RDI, reinterpret_cast<std::uint64_t>(vm_.shapeTable()));
         auto shapeOf = [&](Reg id, Reg to) {
             if (to != id)
@@ -3921,6 +3922,7 @@ private:
             a_.mov(mem(RAX, state + gl.regs + std::int32_t(8 * k)), RCX);
         }
         write(in.a, RAX);
+        restorePool(i);
     }
     /// `Op::PromiseNew`: the promise and the functions asked for made here, as `bi::promiseNewInPlace` does, while the
     /// heap's current blocks have room and no collection is due; else the runtime's way for the whole instruction.
@@ -5928,7 +5930,7 @@ private:
     void wordName();
     void slotLoad();
     void cachedWrite(std::uint32_t i, const Ins& in, const InlineCache* ic, Label& done, Label& bad);
-    void megaPut(const Ins& in, Label& bad);
+    void megaPut(std::uint32_t i, const Ins& in, Label& bad);
     void trapCall(std::uint32_t i, Label& join);
     void putPropKnown(const Ins& in, std::uint32_t shape, std::uint32_t index, std::uint32_t next, ValidityCell* validity, Label& bad);
     void addSlot(std::uint32_t shape, std::uint32_t index, Label& bad);
@@ -6917,7 +6919,8 @@ void Baseline::emit(std::uint32_t i)
         return;
     }
     case Op::StrCat: {
-        if (!def_ || in.c > kMostRope || !ropeStubs(vm_)[in.c]) {
+        // (The optimizer has operands in registers that only a call the long way puts in the frame.)
+        if (!def_ || optimizing() || in.c > kMostRope || !ropeStubs(vm_)[in.c]) {
             helperOp(i, &helperThunk<jitStrCat>);
             return;
         }
@@ -10108,19 +10111,21 @@ void Baseline::trapCall(std::uint32_t i, Label& join)
 }
 
 /// `R[in.a].key = R[in.c]`, the object in rax, as `storeStub` does it, else `bad`.
-void Baseline::megaPut(const Ins& in, Label& bad)
+void Baseline::megaPut(std::uint32_t i, const Ins& in, Label& bad)
 {
     void* const stub = storeStub();
     if (!stub) {
         a_.jmp(bad);
         return;
     }
+    savePool(i);
     a_.mov(RCX, R(in.c));
     a_.movImm(RDX, reinterpret_cast<std::uint64_t>(code_->atoms[in.b]));
     a_.movImm(RDI, reinterpret_cast<std::uint64_t>(stub));
     a_.callReg(RDI);
     Label after;
     a_.bind(after);  // (what the assembler knew of the registers the routine uses is gone)
+    restorePool(i);
     a_.test(RDX, RDX);
     a_.jcc(CE, bad);
 }
@@ -10401,7 +10406,7 @@ void Baseline::putProp(std::uint32_t i, const Ins& in)
     a_.mov(RAX, R(in.a));
     needObject(RAX, bad);
     if (ic->flags & InlineCache::kMegaSite) {
-        megaPut(in, bad);
+        megaPut(i, in, bad);
         return;
     }
     // The shapes the site has seen: its inline cache, then the entries of its `PolyCache`.
@@ -10447,7 +10452,7 @@ void Baseline::cachedWrite(std::uint32_t i, const Ins& in, const InlineCache* ic
     Label one;
     a_.testI8(mem(RCX, kIcFlags), InlineCache::kMegaSite);
     a_.jcc(CE, one);
-    megaPut(in, bad);
+    megaPut(i, in, bad);
     a_.jmp(done);
     a_.bind(one);
     a_.mov32(RSI, mem(RCX, kIcShape));

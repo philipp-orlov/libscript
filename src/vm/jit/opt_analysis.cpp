@@ -665,6 +665,7 @@ Plan analyse(const CodeBlock& code)
         return false;
     };
     // Webs that must stay in the frame: those that meet a handler, and those that are live when one starts.
+    std::vector<std::uint8_t> caught(D, 0);  // (a handler finds the whole value)
     for (std::size_t h = 0; h < code.handlers.size(); ++h)
         raise(handlerDef[h], Rep::Mem);
     for (const Handler& h : code.handlers) {
@@ -672,8 +673,10 @@ Plan analyse(const CodeBlock& code)
             if (!bitTest(liveIn[h.target], r))
                 continue;
             for (std::uint32_t id : defsOfReg[r])
-                if (bitTest(in[h.target], id))
+                if (bitTest(in[h.target], id)) {
                     raise(id, Rep::Mem);
+                    caught[webOf(id)] = 1;
+                }
         }
     }
     // What arrives in the frame: `this` and anything not a parameter is unknown; a parameter is what calls passed.
@@ -710,7 +713,7 @@ Plan analyse(const CodeBlock& code)
         for (std::uint32_t d : useDef[i])
             used[webOf(d)] = 1;
     for (std::uint32_t id = 0; id < D; ++id)
-        truncOnly[id] = used[id];
+        truncOnly[id] = used[id] && !caught[id];
     for (bool changed = true; changed;) {
         changed = false;
         for (std::uint32_t i = 0; i < n; i = nextOf(code, i)) {
@@ -734,7 +737,7 @@ Plan analyse(const CodeBlock& code)
     // hold: `(s + 0.5) | 0` is not `(s + 0) | 0`.
     std::vector<std::uint8_t> truncDirect(D, 0);
     for (std::uint32_t id = 0; id < D; ++id)
-        truncDirect[id] = used[id];
+        truncDirect[id] = used[id] && !caught[id];
     for (std::uint32_t i = 0; i < n; i = nextOf(code, i))
         if (!truncating(code.code[i].opcode()))
             for (std::uint32_t d : useDef[i])

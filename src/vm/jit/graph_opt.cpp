@@ -3054,7 +3054,8 @@ struct Pass
                         m.in[0] = x;
                         m.bc = n.bc;
                         m.block = b;
-                        g.nodes[twin[v]].aux &= ~std::uint32_t(elemprof::kNumArray);
+                        // (One kind of plain array is always named, as `getElem` has it: the code asks for that first.)
+                        g.nodes[twin[v]].aux = (n.aux & ~std::uint32_t(elemprof::kNumArray)) | elemprof::kArray;
                     }
                     now.push_back(v);
                 }

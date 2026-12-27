@@ -953,7 +953,7 @@ bool Baseline::emitTyped(std::uint32_t i)
             } else if (ic.holder) {
                 provenShape(in.b, ic.shape, bad);
                 checkValidity(ic.validity, bad);
-                holderRead(ic.holder, ic.index);
+                holderRead(ic.holder, ic.index, ic.validity);
             } else {
                 a_.mov(RAX, provenSlotMem(in.b, ic.shape, ic.index, failed ? 0 : ic.aux, bad));
             }
@@ -1010,7 +1010,7 @@ bool Baseline::emitTyped(std::uint32_t i)
         if (ic.holder) {
             provenShape(in.b, ic.shape, bad);
             checkValidity(ic.validity, bad);
-            holderRead(ic.holder, ic.index);
+            holderRead(ic.holder, ic.index, ic.validity);
             unboxRax(dw, bad);
             return true;
         } else {

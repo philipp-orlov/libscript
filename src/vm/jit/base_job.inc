@@ -49,7 +49,7 @@ CodeLook::Prop Baseline::propOf(VM& vm, CodeBlock* code, std::uint32_t i)
         return p;
     }
     // (A method of a string or a number: the cache says where its prototype has it.)
-    const bool known = ic.shape != 0 && ic.next == 0 && !mega && (!ic.holder || ic.validity) &&
+    const bool known = ic.shape != 0 && ic.next == 0 && !mega && (!ic.holder || (ic.validity && ic.validity->valid)) &&
                        !(vm.protos.string && ic.shape == vm.protos.string->h.shape) &&
                        !(vm.protos.number && ic.shape == vm.protos.number->h.shape);
     if (known)

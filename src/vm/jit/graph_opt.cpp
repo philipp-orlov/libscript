@@ -2665,10 +2665,14 @@ struct Pass
                     if (!ok || ((f & nf::Load) && !untouched(n)))
                         continue;
                     if (f & nf::Guard) {
-                        if (!guards || !always)
+                        // (An index in a block that has run: it was inside then.)
+                        const bool likely = n.op == NOp::CkBound && !noted(n.bc, note::Ran);
+                        if (!guards || (!always && !likely))
                             continue;
                         n.state = pb.state;
-                        if (n.op != NOp::CkCls && n.op != NOp::CkTyped)  // (their exit tells the site what array it was)
+                        if (!always)
+                            n.aux = 1;
+                        else if (!(n.op == NOp::CkBound && n.aux) && n.op != NOp::CkCls && n.op != NOp::CkTyped)  // (their exit tells the site what array it was)
                             n.bc = g.blocks[h].bc;
                         n.flag |= kFHoisted;
                     }
@@ -2686,6 +2690,68 @@ struct Pass
             }
             for (std::uint32_t b : body)
                 g.blocks[b].code.erase(std::remove(g.blocks[b].code.begin(), g.blocks[b].code.end(), kNo), g.blocks[b].code.end());
+        }
+    }
+
+    /// A variable in a box or a slot that a loop reads and then writes in each round is read once before it: `memory` then has
+    /// its value from round to round, and no round waits for what the one before it stored.
+    void carry()
+    {
+        const std::uint32_t nb = std::uint32_t(g.blocks.size());
+        for (std::uint32_t h = 0; h < nb; ++h) {
+            if (!g.blocks[h].header || g.blocks[h].gone)
+                continue;
+            const auto outside = [&](Id x) { return x == kNo || isConst(g.nodes[x].op) || (!inLoop(g.nodes[x].block, h) && dominates(g.nodes[x].block, preheader(h))); };
+            const auto always = [&](std::uint32_t b) {
+                for (std::uint32_t p : g.blocks[h].preds)
+                    if (p >= h && !dominates(b, p))
+                        return false;
+                return true;
+            };
+            List<Id> loads, stores;
+            std::uint16_t others = 0;  // what the rest of it changes
+            for (std::uint32_t b = h; b < nb; ++b) {
+                if (g.blocks[b].gone || !inLoop(b, h))
+                    continue;
+                for (Id v : g.blocks[b].code) {
+                    const Node& n = g.nodes[v];
+                    if (n.op == NOp::StBox || n.op == NOp::StSlot)
+                        stores.push_back(v);
+                    else
+                        others |= writesOf(n);
+                    if ((n.op == NOp::LdBox || n.op == NOp::LdSlot) && std::all_of(n.in, n.in + 4, outside) && always(b))
+                        loads.push_back(v);
+                }
+            }
+            List<Id> made;
+            for (Id v : loads) {
+                const Node n = g.nodes[v];
+                const Place place = placeOf(n);
+                const auto same = [&](const Place& q) { return q.kind == place.kind && q.base == place.base && q.index == place.index && q.more == place.more; };
+                if ((others & readsOf(n)) || std::any_of(made.begin(), made.end(), [&](Id m) { return !isConst(g.nodes[m].op) && same(placeOf(g.nodes[m])); }))
+                    continue;
+                const NOp by = n.op == NOp::LdBox ? NOp::StBox : NOp::StSlot;
+                if (std::none_of(stores.begin(), stores.end(), [&](Id s) {
+                        const Node& t = g.nodes[s];
+                        return t.op == by && t.in[0] == n.in[0] && (by == NOp::StBox || slotIndex(t) == slotIndex(n)) && g.nodes[t.in[1]].rep == n.rep;
+                    }))
+                    continue;
+                const Id m = newNode(n.op, preheader(h), g.blocks[h].bc);
+                const std::uint32_t block = g.nodes[m].block, bc = g.nodes[m].bc;
+                g.nodes[m] = n;
+                g.nodes[m].block = block;
+                g.nodes[m].bc = bc;
+                for (Id x : n.in)
+                    if (x != kNo && isConst(g.nodes[x].op) && inLoop(g.nodes[x].block, h)) {
+                        List<Id>& at = g.blocks[g.nodes[x].block].code;
+                        at.erase(std::find(at.begin(), at.end(), x));
+                        g.nodes[x].block = block;
+                        made.push_back(x);
+                    }
+                made.push_back(m);
+            }
+            List<Id>& code = g.blocks[preheader(h)].code;
+            code.insert(code.end() - 1, made.begin(), made.end());
         }
     }
 
@@ -3870,8 +3936,11 @@ struct Pass
                             if (q.c > most) most = q.c, mostBc = m.bc;
                         }
                         const bool low = besides({p.base, least}, len, b) & 1;
-                        if (count > (low || least == most ? 1 : 2)) {
-                            const auto check = [&](std::int64_t c, std::uint32_t bc) {
+                        // (Of an array of a known length one check, of the least, says that all of them are inside.)
+                        const std::int64_t room = g.nodes[len].op == NOp::KI32 ? std::int32_t(g.nodes[len].imm) - (most - least) : 0;
+                        const bool one = low || least == most || room > 0;
+                        if (count > (one ? 1 : 2)) {
+                            const auto check = [&](std::int64_t c, std::uint32_t bc, Id len) {
                                 Id i = index;
                                 if (c != p.c) {
                                     i = c == 0 ? p.base : newNode(p.base == kNo ? NOp::KI32 : NOp::AddI, b, bc);
@@ -3887,9 +3956,18 @@ struct Pass
                                 within_.push_back({p.base, len, c, b});
                             };
                             const std::uint32_t bc = n.bc;
-                            check(most, mostBc);
-                            if (!low && least != most)
-                                check(least, leastBc);
+                            if (!low && least != most && room > 0) {
+                                const Id less = newNode(NOp::KI32, b, bc);
+                                g.nodes[less].type = ty::Int, g.nodes[less].imm = std::uint64_t(room);
+                                out.push_back(less);
+                                check(least, leastBc, less);
+                                within_.push_back({p.base, len, least, b});
+                                within_.push_back({p.base, len, most, b});
+                            } else {
+                                check(most, mostBc, len);
+                                if (!low && least != most)
+                                    check(least, leastBc, len);
+                            }
                             const Id proof = newNode(NOp::Proof, b, bc);
                             out.push_back(proof);
                             ofX_.resize(g.nodes.size(), kNo);
@@ -4923,6 +5001,10 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes, bool early)
     }
     if (on('t'))
         lowSums(g);
+    if (on('x') && nearIndexes(g)) {
+        p.settle();
+        checked("near indexes");
+    }
     if (on('r')) {
         p.narrow();
         checked("ranges");
@@ -4944,6 +5026,8 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes, bool early)
             p.hoist();
             checked("hoist after unswitch");
         }
+        if (on('y'))
+            p.carry();
         p.types();
         if (on('v'))
             p.values();
@@ -4985,9 +5069,15 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes, bool early)
     }
     p.functionTests();
     checked("function tests");
+    if (on('x')) {
+        addresses(g);
+        checked("addresses");
+    }
     if (on('t')) {
         orderSums(g, notes);
         checked("sums");
+        lateSums(g, p.held_);
+        checked("sums of ways out");
     }
     p.fuse();
     checked("fuse");

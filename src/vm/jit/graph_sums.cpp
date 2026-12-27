@@ -365,6 +365,88 @@ void lowSums(Graph& g)
             n.flag &= std::uint8_t(~kFLow);
 }
 
+void lateSums(Graph& g, const std::vector<std::uint8_t>& stay)
+{
+    // Per node: something but a way out wants it; a way out does.
+    List<std::uint8_t> needed(g.nodes.size(), 0), held(g.nodes.size(), 0);
+    for (Id v = 0; v < stay.size(); ++v)
+        if (stay[v] == 2)
+            needed[g.real(v)] = 1;
+    const auto may = [&](const Node& n) { return isSum(n.op) || (n.op == NOp::ShrI && (n.flag & kFImm)); };
+    for (const GBlock& b : g.blocks) {
+        for (Id v : b.code) {
+            const Node& n = g.nodes[v];
+            if (n.op == NOp::Phi)
+                g.eachIn(n, [&](Id x) { needed[x] = 1; });
+            for (std::uint32_t k = n.state == kNo ? 0 : g.states[n.state].first, e = n.state == kNo ? 0 : k + g.states[n.state].count; k < e; ++k)
+                if (const auto [r, x] = g.regs[k]; !unmade(x)) {
+                    held[x] = 1;
+                    needed[x] |= r == kSlotReg;
+                    if (g.nodes[x].op == NOp::Sum)
+                        for (Id part : g.lists[g.nodes[x].ext])
+                            needed[part] = 1;
+                }
+        }
+        if (b.state != kNo && !b.gone)
+            for (std::uint32_t k = g.states[b.state].first, e = k + g.states[b.state].count; k < e; ++k)
+                if (!unmade(g.regs[k].second))
+                    needed[g.regs[k].second] = 1;
+    }
+    List<Id> late;
+    for (std::size_t b = g.blocks.size(); b-- > 0;)
+        for (std::size_t k = g.blocks[b].code.size(); k-- > 0;) {
+            const Id v = g.blocks[b].code[k];
+            const Node& n = g.nodes[v];
+            if (!may(n) || needed[v])
+                g.eachIn(n, [&](Id x) { needed[x] = 1; });
+            else if (held[v])
+                late.push_back(v);
+        }
+    if (late.empty())
+        return;
+    List<Id> sum(g.nodes.size(), kNo);
+    List<std::pair<Id, bool>> work;
+    for (Id v : late) {
+        const bool exact = isChecked(g.nodes[v].op), shifted = g.nodes[v].op == NOp::ShrI;
+        Node n;
+        n.op = NOp::Sum;
+        n.rep = Rep::I32;
+        n.type = ty::Int;
+        n.cond = !exact;
+        n.flag = shifted ? std::uint8_t(g.nodes[v].imm & 31) : 0;
+        n.ext = std::uint32_t(g.lists.size());
+        std::int64_t constant = 0;
+        List<Id> parts;
+        work.emplace_back(shifted ? g.nodes[v].in[0] : v, false);
+        while (!work.empty()) {
+            const auto [x, less] = work.back();
+            work.pop_back();
+            const Node& m = g.nodes[x];
+            const auto add = [&](std::uint64_t imm, bool minus) { constant += minus ? -std::int64_t(std::int32_t(imm)) : std::int64_t(std::int32_t(imm)); };
+            if (m.op == NOp::KI32) {
+                add(m.imm, less);
+            } else if (x == v || (!needed[x] && isSum(m.op) && (!exact || isChecked(m.op) || (m.flag & kFExact)) && parts.size() + work.size() < 12)) {
+                const bool minus = less != isLess(m.op);
+                work.emplace_back(m.in[0], less);
+                if (m.flag & kFImm)
+                    add(m.imm, minus);
+                else
+                    work.emplace_back(m.in[1], minus);
+            } else {
+                n.aux |= std::uint32_t(less) << parts.size();
+                parts.push_back(x);
+            }
+        }
+        n.imm = std::uint64_t(constant);
+        g.lists.push_back(std::move(parts));
+        g.nodes.push_back(n);
+        sum[v] = Id(g.nodes.size() - 1);
+    }
+    for (auto& r : g.regs)
+        if (!unmade(r.second) && r.second < sum.size() && sum[r.second] != kNo)
+            r.second = sum[r.second];
+}
+
 void orderSums(Graph& g, const std::vector<std::uint8_t>& notes)
 {
     Order(g, notes).run();

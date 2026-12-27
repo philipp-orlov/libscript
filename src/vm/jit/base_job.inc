@@ -205,9 +205,16 @@ struct BaseJob
     {
         const std::size_t n = code->code.size();
         code->tries.noHelper = !vm.ctx.options.helperThreads || n < kLeast ||
-                         (code->flags & (CodeBlock::kGenerator | CodeBlock::kPrivate | CodeBlock::kRestRegs)) || !Baseline::sitesReady(vm, code);
+                         (code->flags & (CodeBlock::kGenerator | CodeBlock::kPrivate | CodeBlock::kRestRegs));
         if (code->tries.noHelper || !helperTakes())
             return;
+        // (Asked last: the first time they write the code that all blocks and sites share, which a short program does without.)
+        if (!fits(vm, code))
+            return;
+        if (!Baseline::sitesReady(vm, code)) {
+            code->tries.noHelper = true;
+            return;
+        }
         // What the templates name by its address, made now.
         Baseline::needCallTables(code);
         if (code->prof.empty())
@@ -243,7 +250,7 @@ struct BaseJob
     {
         const auto at = std::find_if(vm.baseJobs.begin(), vm.baseJobs.end(), [&](const BaseJob* j) { return j->code == code; });
         if (at == vm.baseJobs.end()) {
-            if (when == When::Near && fits(vm, code))
+            if (when == When::Near)
                 give(vm, code);
             return when == When::Near;
         }
@@ -295,7 +302,7 @@ struct BaseJob
 bool writeCopy(VM& vm, CodeBlock* d)
 {
     const std::size_t before = vm.baseJobs.size();
-    if (vm.tier1Threshold < CodeBlock::kHelperFrom || !BaseJob::fits(vm, d))
+    if (vm.tier1Threshold < CodeBlock::kHelperFrom)
         return false;
     BaseJob::give(vm, d);
     if (vm.baseJobs.size() == before)

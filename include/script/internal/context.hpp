@@ -169,6 +169,12 @@ struct ContextImpl
     std::uint32_t stressed = 0;
     /// The end of the part of the machine stack that the engine uses, on a stack that is not the thread's own (`EngineStack`).
     void* stackTop = nullptr;
+    /// The deepest place on the machine stack where this call of the API took room in the traced heap, and `totalAllocated` at its
+    /// start. A call that made much clears the stack from there on when it ends (`clearDeadStack`): a frame of the next one that
+    /// writes only a part of itself would else show an old pointer to the collector.
+    void* deepest = nullptr;
+    std::uint64_t allocatedBefore = 0;
+    void clearDeadStack() noexcept;
     /// Room for a cell of the traced heap: may collect first. Throws `Error(OutOfMemory)`, with nothing taken, for a context
     /// over its limit.
     BASE_ALWAYS_INLINE void* allocateTraced(TraceHeap::Space space, std::size_t bytes)
@@ -569,14 +575,19 @@ BASE_ALWAYS_INLINE EngineStack::EngineStack(ContextImpl* ctx) noexcept : ctx_(ct
 {
     if (!ctx || ctx->apiDepth++)
         return;
+    ctx->deepest = nullptr;
+    ctx->allocatedBefore = ctx->totalAllocated;
 #if defined(__GNUC__)
     ctx->stackTop = __builtin_dwarf_cfa();
 #endif
 }
 inline EngineStack::~EngineStack()
 {
-    if (ctx_ && !--ctx_->apiDepth)
-        ctx_->stackTop = nullptr;
+    if (!ctx_ || --ctx_->apiDepth)
+        return;
+    ctx_->stackTop = nullptr;
+    if (ctx_->deepest && ctx_->totalAllocated - ctx_->allocatedBefore > (1u << 20)) [[unlikely]]
+        ctx_->clearDeadStack();
 }
 
 }  // namespace internal

@@ -913,24 +913,28 @@ std::uint32_t findWord(const std::uint64_t* p, std::uint32_t from, std::uint32_t
     uint64x2_t wide[N];
     for (std::size_t k = 0; k < N; ++k)
         wide[k] = vdupq_n_u64(x[k]);
-    const auto pair = [p, wide](std::uint32_t at) {
-        const uint64x2_t a = vld1q_u64(p + at);
+    // (By a pointer: with a number each load has its address made anew.)
+    const std::uint64_t* q = p + i;
+    const auto pair = [&](std::size_t at) {
+        const uint64x2_t a = vld1q_u64(q + at);
         uint64x2_t hit = vceqq_u64(a, wide[0]);
         for (std::size_t k = 1; k < N; ++k)
             hit = vorrq_u64(hit, vceqq_u64(a, wide[k]));
         return hit;
     };
-    const auto eight = [pair](std::uint32_t at) {
+    const auto eight = [&](std::size_t at) {
         return vorrq_u64(vorrq_u64(pair(at), pair(at + 2)), vorrq_u64(pair(at + 4), pair(at + 6)));
     };
     const auto any = [](uint64x2_t hit) { return vgetq_lane_u64(vreinterpretq_u64_u32(vpmaxq_u32(vreinterpretq_u32_u64(hit), vreinterpretq_u32_u64(hit))), 0) != 0; };
     // (Sixteen a step while none is one: as fast as the memory gives them.)
-    for (; i + 16 <= end; i += 16)
-        if (any(vorrq_u64(eight(i), eight(i + 8))))
+    std::uint32_t left = i < end ? end - i : 0;
+    for (; left >= 16; left -= 16, q += 16)
+        if (any(vorrq_u64(eight(0), eight(8))))
             break;
-    for (; i + 8 <= end; i += 8)
-        if (any(eight(i)))
+    for (; left >= 8; left -= 8, q += 8)
+        if (any(eight(0)))
             break;
+    i = std::uint32_t(q - p);
 #endif
     for (; i < end; ++i)
         for (std::uint64_t w : x)

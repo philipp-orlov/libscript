@@ -7345,6 +7345,8 @@ void GraphEmit::look(VM& vm, GraphJob& job)
     if (names)
         for (unsigned k = 0; k < 8; ++k)
             s.typeNames[k] = vm.typeofName(k).bits;  // (kept by the VM for its life)
+    for (const auto& p : job.pieces)
+        p->lower->G.typeNames = names ? s.typeNames.data() : nullptr;
     if (texts)
         B.ssaSmallStrings();
     if (tables)

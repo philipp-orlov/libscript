@@ -784,6 +784,7 @@ struct Graph
     std::vector<std::unique_ptr<PutRun>> runs;
     const CodeBlock* code = nullptr;
     std::uint32_t arrayShape = 0;  ///< of a plain array
+    const std::uint64_t* typeNames = nullptr;  ///< what `typeof` gives, by `VM::typeofName`'s numbers (none when nothing asks for one)
     List<Node> nodes;
     List<GBlock> blocks;  ///< in layout order, each after its dominator
     List<List<Id>> lists;

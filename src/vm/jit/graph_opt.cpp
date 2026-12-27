@@ -604,6 +604,11 @@ struct Pass
             else if (tx && !(tx & ~(ty::Undef | ty::Null))) decided(n, true);
             break;
         case NOp::StrictEq: {
+            if (y && x->op == NOp::KTag && y->op == NOp::KTag)
+                if (const JSValue p = JSValue::raw(x->imm), q = JSValue::raw(y->imm); isString(p) && isString(q)) {
+                    toBool(n, asString(p)->text() == asString(q)->text());
+                    break;
+                }
             // `text[i] === "x"`: of the units.
             if (y && x->op == NOp::CharStr && y->op == NOp::KTag && isString(JSValue::raw(y->imm))) {
                 const StringView one = asString(JSValue::raw(y->imm))->text();
@@ -647,6 +652,13 @@ struct Pass
             if (x->op == NOp::NewClos) decided(n, n.aux == 7);
             else if (tx && !(tx & of[n.aux])) decided(n, false);
             else if (tx && !(tx & ~of[n.aux]) && !(tx & ty::Obj)) decided(n, true);
+            break;
+        }
+        case NOp::TypeOf: {
+            // (The names, by `VM::typeofName`'s numbers.)
+            const int k = !tx || !g.typeNames ? -1 : !(tx & ~ty::Num) ? 3 : tx == ty::Str ? 4 : tx == ty::Bool ? 2 : tx == ty::Undef ? 0 : tx == ty::Null ? 1 : -1;
+            if (k >= 0)
+                hold(a), toConst(n, NOp::KTag, g.typeNames[k], ty::Str);
             break;
         }
         case NOp::IsType:
@@ -3180,8 +3192,81 @@ struct Pass
                 return kNo;
         }
     }
-    /// The way from `p` into `to`, which others go into too, leads through a branch it decides (what was stored in an object, or
-    /// the value of a phi, says so): it goes on behind that branch at once. `order`: where a block made here belongs.
+    /// What the branches before the end of block `p`, whose ways lead only there, have decided; first `c`, if any, as `is`.
+    void decidedBefore(std::uint32_t p, Id c, bool is)
+    {
+        before.clear();
+        for (int most = 32; most--;) {
+            for (; c != kNo; c = g.nodes[c].op == NOp::NotB ? g.nodes[c].in[0] : kNo, is = !is)
+                before.push_back({c, is});
+            if (g.blocks[p].preds.size() != 1)
+                break;
+            const GBlock& q = g.blocks[g.blocks[p].preds[0]];
+            if (const Node& end = g.nodes[q.code.back()]; end.op == NOp::Br && q.succs.size() == 2 && q.succs[0] != q.succs[1])
+                c = end.in[0], is = q.succs[0] == p;
+            p = g.blocks[p].preds[0];
+        }
+    }
+    List<std::pair<Id, bool>> before;
+    /// 1 or 0, as they say of `c`; -1: nothing.
+    int saidOf(Id c) const
+    {
+        const Node& n = g.nodes[c];
+        if (n.op == NOp::KI32)
+            return n.imm != 0;
+        if (n.op == NOp::NotB) {
+            const int x = saidOf(n.in[0]);
+            return x < 0 ? x : !x;
+        }
+        for (const auto& [v, is] : before) {
+            const Node& m = g.nodes[v];
+            if (v == c || (m.op == n.op && (kOps[int(n.op)].flags & nf::Pure) && n.state == kNo && std::equal(n.in, n.in + 4, m.in) && n.ext == kNo && m.ext == kNo &&
+                           n.imm == m.imm && n.cond == m.cond && (n.op == NOp::Truth || n.aux == m.aux)))
+                return is;
+        }
+        return -1;
+    }
+    /// Whether the way out of the branch at the end of `p` into `to` decides the next branch, behind `to` or blocks that only go on.
+    bool decidesNext(std::uint32_t p, std::uint32_t to)
+    {
+        const GBlock& b = g.blocks[p];
+        const Node& end = g.nodes[b.code.back()];
+        if (end.op != NOp::Br || b.succs.size() != 2 || b.succs[0] == b.succs[1])
+            return false;
+        const auto last = [&](std::uint32_t x) -> const Node& { return g.nodes[g.blocks[x].code.back()]; };
+        Id c = kNo;
+        List<std::pair<Id, Id>> now;
+        for (int most = 4; most-- && !g.blocks[to].header;) {
+            const std::size_t way = std::size_t(std::find(g.blocks[to].preds.begin(), g.blocks[to].preds.end(), p) - g.blocks[to].preds.begin());
+            for (Id v : g.blocks[to].code)
+                if (g.nodes[v].op == NOp::Phi)
+                    now.push_back({v, g.lists[g.nodes[v].ext][way]});
+            if (last(to).op != NOp::Jump) {
+                if (last(to).op == NOp::Br)
+                    c = last(to).in[0];
+                break;
+            }
+            p = to;
+            to = g.blocks[to].succs[0];
+        }
+        if (c == kNo)
+            return false;
+        const auto of = [&](Id v) {
+            for (std::size_t k = now.size(); k-- > 0;)
+                v = now[k].first == v ? now[k].second : v;
+            return v;
+        };
+        // (Decided, or a look at a value that such a branch looked at.)
+        const Id by = of(c);
+        if (saidOf(by) >= 0)
+            return true;
+        const Node& n = g.nodes[by];
+        return n.in[0] != kNo && n.in[1] == kNo && std::any_of(before.begin(), before.end(), [&](const auto& x) {
+            return g.nodes[x.first].op == n.op && g.nodes[x.first].in[0] == of(n.in[0]);
+        });
+    }
+    /// The way from `p` into `to`, which others go into too, leads through a branch it decides (what was stored in an object,
+    /// the value of a phi, or a branch before says so): it goes on behind that branch at once. `order`: where a block made here belongs.
     bool shortcut(std::uint32_t p, std::uint32_t to, List<std::uint32_t>& order)
     {
         const std::size_t nodes = g.nodes.size(), lists = g.lists.size();
@@ -3251,11 +3336,11 @@ struct Pass
                 b = g.blocks[b].succs[0];
                 continue;
             }
-            const Node& c = g.nodes[of(end.in[0])];
-            if (c.op != NOp::KI32 || g.blocks[b].succs.size() != 2)
+            const int is = saidOf(of(end.in[0]));
+            if (is < 0 || g.blocks[b].succs.size() != 2)
                 break;
             decides = true;
-            b = g.blocks[b].succs[c.imm ? 0 : 1];
+            b = g.blocks[b].succs[is ? 0 : 1];
         }
         if (best.to == kNo) {
             g.nodes.resize(nodes);
@@ -3316,6 +3401,23 @@ struct Pass
             nameIn(b);
         return true;
     }
+    /// A block of its own on the way from the branch at the end of `p` to `to`.
+    std::uint32_t between(std::uint32_t p, std::uint32_t to, List<std::uint32_t>& order)
+    {
+        const std::uint32_t nb = std::uint32_t(g.blocks.size());
+        GBlock w;
+        w.code = {newNode(NOp::Jump, nb, g.blocks[to].bc)};
+        w.preds = {p};
+        w.succs = {to};
+        w.bc = g.blocks[to].bc;
+        w.idom = p;
+        w.domAt = g.blocks[p].domAt;  // (what comes before `p` comes before it, and nothing has it before)
+        g.blocks.push_back(std::move(w));
+        *std::find(g.blocks[to].preds.begin(), g.blocks[to].preds.end(), p) = nb;
+        *std::find(g.blocks[p].succs.begin(), g.blocks[p].succs.end(), to) = nb;
+        order.insert(std::find(order.begin(), order.end(), to), nb);
+        return nb;
+    }
     /// Per block, for `shortcut`: the blocks that name a value of it (or did).
     List<List<std::uint32_t>> namedIn;
     void nameIn(std::uint32_t b)
@@ -3349,16 +3451,24 @@ struct Pass
         facts.clear();
         namedIn.clear();
         int most = 16;
-        List<std::uint32_t> order(g.blocks.size());
+        const std::size_t blocks = g.blocks.size();
+        List<std::uint32_t> order(blocks);
         std::iota(order.begin(), order.end(), 0u);
         for (std::uint32_t b = 1; b < g.blocks.size() && most; ++b)
-            for (std::size_t k = 0; k < g.blocks[b].preds.size() && g.blocks[b].preds.size() > 1 && !g.blocks[b].header && most;) {
-                if (g.blocks[g.blocks[b].preds[k]].succs.size() == 1 && shortcut(g.blocks[b].preds[k], b, order))
+            for (std::size_t k = 0; !g.blocks[b].gone && k < g.blocks[b].preds.size() && g.blocks[b].preds.size() > 1 && !g.blocks[b].header && most;) {
+                std::uint32_t p = g.blocks[b].preds[k];
+                decidedBefore(p, kNo, false);
+                if (g.blocks[p].succs.size() != 1) {
+                    if (const Node& end = g.nodes[g.blocks[p].code.back()]; end.op == NOp::Br)
+                        decidedBefore(p, end.in[0], g.blocks[p].succs[0] == b);
+                    p = decidesNext(p, b) ? between(p, b, order) : kNo;
+                }
+                if (p != kNo && shortcut(p, b, order))
                     --most, k = 0;
                 else
                     ++k;
             }
-        if (most < 16)
+        if (g.blocks.size() > blocks || most < 16)
             arrange(order);
         return most < 16;
     }

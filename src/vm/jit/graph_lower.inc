@@ -1597,6 +1597,10 @@ struct GraphLower
             at(s).aux = es[0].aux;
             return true;
         }
+        // (An add to objects of one shape, all that is known: the table is for those. Of another shape, the place is to learn
+        // what it does with it: often the add was how the program began.)
+        if (es.empty() && only && !noted(i_, note::Shape) && !(ic.flags & InlineCache::kMegaSite))
+            ckShape(o, ic.shape);
         const Id v = make(NOp::StPoly, 0, o, asTag(reg(code.code[i_].c)), ckType(o, ty::Cell));
         at(v).aux = std::uint32_t(G.puts.size());
         at(v).cond = 1;  // (the shape may change: the table adds too)

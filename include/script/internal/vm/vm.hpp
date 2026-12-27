@@ -1141,7 +1141,6 @@ struct VM : EngineRuntime, RealmState
     const std::uint32_t* interruptSet = nullptr;
     /// Calls (and loop back edges) of a function before the baseline compiler translates it; 0 keeps everything interpreted.
     std::uint32_t tier1Threshold = 0;
-    std::uint32_t tier1Made = 0;  ///< blocks that got baseline code
     /// Entries and loop back edges of baseline code before the optimizing compiler is asked; 0 leaves it off.
     std::int32_t tier2Threshold = 0;
     /// Whether an array a program makes empty (`[]`, `new Array(n)`) starts as one of int32s (`JSArray`).

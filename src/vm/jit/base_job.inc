@@ -200,14 +200,11 @@ struct BaseJob
 
     /// The fewest instructions worth it: to give the work away and to come for it takes the time of some.
     static constexpr std::size_t kLeast = 24;
-    /// The blocks the main thread compiles before the first is given away: to start the threads takes a program that runs for two
-    /// milliseconds more than they save.
-    static constexpr std::uint32_t kFirst = 32;
     /// Gives `code` to a helper when it is one for it.
     static void give(VM& vm, CodeBlock* code)
     {
         const std::size_t n = code->code.size();
-        code->tries.noHelper = !vm.ctx.options.helperThreads || n < kLeast || vm.tier1Made < kFirst ||
+        code->tries.noHelper = !vm.ctx.options.helperThreads || n < kLeast ||
                          (code->flags & (CodeBlock::kGenerator | CodeBlock::kPrivate | CodeBlock::kRestRegs)) || !Baseline::sitesReady(vm, code);
         if (code->tries.noHelper || !helperTakes())
             return;

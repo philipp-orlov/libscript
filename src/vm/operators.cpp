@@ -1118,6 +1118,15 @@ JSValue arithmetic(VM& vm, Op op, JSValue a, JSValue b)
     }
 }
 
+int objectOrder(VM& vm, Op op, JSValue a, JSValue b)
+{
+    const bool textA = bi::objectTextPristine(vm, a), textB = bi::objectTextPristine(vm, b);
+    if (textA && textB)
+        return op == Op::Le || op == Op::Ge;
+    // (That text is no number.)
+    return (textA && !b.isCell()) || (textB && !a.isCell()) ? 0 : -1;
+}
+
 int relational(VM& vm, Op op, JSValue a, JSValue b)
 {
     if (a.isInt32() && b.isInt32()) {
@@ -1133,6 +1142,9 @@ int relational(VM& vm, Op op, JSValue a, JSValue b)
         const int c = b.isInt32() ? bigintOrderInt(a, b.asInt32()) : bigintOrder(a, b);
         return op == Op::Lt ? c < 0 : op == Op::Le ? c <= 0 : op == Op::Gt ? c > 0 : c >= 0;
     }
+    if (isObject(a) || isObject(b))
+        if (const int known = objectOrder(vm, op, a, b); known >= 0)
+            return known;
     JSValue pa = toPrimitive(vm, a, false);
     if (pa.isException())
         return -1;

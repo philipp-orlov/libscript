@@ -683,6 +683,8 @@ struct RealmState
     }
     std::uint32_t arrayRootShape = 0;
     std::uint32_t arrayTextEpoch = ~0u;  ///< where `globalEpoch` was when `bi::arrayTextPristine` found its methods as made
+    std::uint32_t objectTextEpoch = ~0u;  ///< the same for the objects of `objectTextShapes` (`bi::objectTextPristine`)
+    std::uint32_t objectTextShapes[2] = {};
     std::uint32_t argumentsCalleeShape = 0;  ///< of one with `callee` and nothing else (a sloppy function's)
     std::uint32_t argumentsRootShape = 0;  ///< of an arguments object with no property of its own (0: not known yet)
     /// `Object.assign` onto an empty object: a source's shape none of whose names `Object.prototype` has, with the shape

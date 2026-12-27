@@ -115,6 +115,8 @@ JSValue appendShort(VM& vm, StringCell* s, StringView tail);
 JSValue arithmetic(VM& vm, Op op, JSValue a, JSValue b);
 /// `a < b` and friends: `op` is Lt, Le, Gt or Ge. 0 or 1, or -1 with an exception pending.
 int relational(VM& vm, Op op, JSValue a, JSValue b);
+/// The same where one is an object and that takes no code of the program's: 0 or 1; else -1, with nothing pending.
+int objectOrder(VM& vm, Op op, JSValue a, JSValue b);
 /// `a instanceof b`: 0 or 1, or -1 with an exception pending.
 int instanceOf(VM& vm, JSValue a, JSValue b);
 /// OrdinaryHasInstance(b, a): what `a instanceof b` is without a `Symbol.hasInstance` of the program's; -1 with an exception.

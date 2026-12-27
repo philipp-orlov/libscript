@@ -5667,6 +5667,43 @@ bool arrayTextPristine(VM& vm, JSValue v)
 
 JSValue arrayText(VM& vm, JSValue v) { return arrayJoin(vm, v, nullptr, 0, nullptr); }
 
+bool objectTextPristine(VM& vm, JSValue v)
+{
+    if (!isObject(v) || asObject(v)->cls() != ObjClass::Plain)
+        return false;
+    Shape* const shape = asObject(v)->shapeOf(vm);
+    if (vm.objectTextEpoch == vm.globalEpoch && (shape->id == vm.objectTextShapes[0] || shape->id == vm.objectTextShapes[1]))
+        return true;
+    if (shape->isDictionary() || (shape->root->flags & Shape::kOwnRoot) || !shape->proto)
+        return false;
+    JSObject* const op = vm.protos.object;
+    for (const Key key : {vm.atoms.symToPrimitive, vm.atoms.valueOf_, vm.atoms.toString_, vm.atoms.symToStringTag}) {
+        if (shape->count && shape->indexOf(key) >= 0)
+            return false;
+        for (JSObject* p = shape->proto; p != op; p = p->proto(vm))
+            if (!p || p->cls() != ObjClass::Plain || p->findOwn(vm, key))
+                return false;
+    }
+    const auto made = [&](Key key, FastNative fn) {
+        std::uint8_t attrs = 0;
+        const JSValue* const slot = op->findOwn(vm, key, &attrs);
+        if (!slot || (attrs & attr::kAccessor) || !isFunction(*slot))
+            return false;
+        const Rare* const r = asObject(*slot)->rare();
+        return r && r->native == fn;
+    };
+    if (!made(vm.atoms.valueOf_, objectValueOf) || !made(vm.atoms.toString_, objectToString) || op->findOwn(vm, vm.atoms.symToPrimitive) ||
+        op->findOwn(vm, vm.atoms.symToStringTag))
+        return false;
+    if (vm.watchMethod(shape->proto, op)) {
+        if (vm.objectTextEpoch != vm.globalEpoch)
+            vm.objectTextShapes[0] = vm.objectTextShapes[1] = 0;
+        vm.objectTextEpoch = vm.globalEpoch;
+        vm.objectTextShapes[vm.objectTextShapes[0] ? 1 : 0] = shape->id;
+    }
+    return true;
+}
+
 }  // namespace bi
 
 // ------------------------------------------------------------------ install ---

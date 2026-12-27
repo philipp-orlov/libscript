@@ -291,7 +291,10 @@ int compareJump(VM& vm, Op op, JSValue a, JSValue b)
             return -1;
         holds = r != 0;
     } else {
-        return -1;
+        const int r = objectOrder(vm, base, a, b);
+        if (r < 0)
+            return -1;
+        holds = r != 0;
     }
     return holds != negated;
 }
@@ -12919,6 +12922,7 @@ bool VM::forgetShapeIds() noexcept
         for (std::uint32_t& id : s.iteratorShapes_)
             id = 0;
         s.arrayRootShape = s.argumentsRootShape = 0;
+        s.objectTextShapes[0] = s.objectTextShapes[1] = 0;
         s.assignFrom = s.assignOver = 0;
         s.matchRoot = s.matchShape = 0;
         s.withResolversShape = 0;

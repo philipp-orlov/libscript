@@ -354,6 +354,9 @@ struct JoinOf
 /// no properties of its own, while its prototypes have their `toString` and `join` as made. `arrayText`: that string.
 bool arrayTextPristine(VM& vm, JSValue v);
 JSValue arrayText(VM& vm, JSValue v);
+/// Whether `v` as a primitive value is the text "[object Object]" with no code run: a plain object, while neither it nor its
+/// prototypes have a say in it.
+bool objectTextPristine(VM& vm, JSValue v);
 /// For the end of a walk before its last entry: the iterator it stands for, when something gave its prototypes a `return`;
 /// undefined otherwise.
 JSValue tableWalkIterator(VM& vm, JSValue src, JSValue state);

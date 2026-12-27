@@ -447,9 +447,6 @@ namespace {
 constexpr std::uint64_t kMinCellBudget = 1u << 17;
 /// A budget at least this big was armed by a burst: the heap falling to a sixteenth of it trims the pools (`shrinkAfterBurst`).
 constexpr std::uint64_t kBurstBytes = 4u << 20;
-/// The traced heap is collected after this time too, if that costs no more than one part in `kCollectShare` of it: what a
-/// burst left goes although the program makes little since.
-constexpr std::uint64_t kCollectIntervalNs = 1000000000u;
 constexpr std::uint64_t kCollectShare = 32;
 /// `Cycles::Manual`: the host collects. The engine does it only once the heap has grown by this many budgets.
 constexpr std::uint64_t kManualShare = 4;

@@ -229,6 +229,9 @@ struct ContextImpl
     /// A heap that has become small again waits long for its budget: `collectTracedIfDue` looks at the time as well.
     std::uint64_t timeCheckAt_ = 0;      ///< the `totalAllocated` of the next look
     std::uint64_t lastCollectNs_ = 0;    ///< when the last collection ended
+    /// The traced heap is collected after this time too, if that costs no more than one part in `kCollectShare` of it: what a
+    /// burst left goes although the program makes little since.
+    static constexpr std::uint64_t kCollectIntervalNs = 1000000000u;
     std::uint64_t lastCollectComputed_ = 0;  ///< and what the process had computed by then
     std::uint64_t lastCollectTook_ = 0;  ///< the computing it took
     void useTracedHeap();

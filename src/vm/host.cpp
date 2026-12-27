@@ -2343,6 +2343,13 @@ Value sameDataFunction(ContextImpl& ctx)
     return adopt(vm, toJSValue(f));
 }
 
+Value bytesFunctions(ContextImpl& ctx)
+{
+    VM& vm = ctx.vm();
+    Locked lock(ctx);
+    return adopt(vm, newBytesFunctions(vm));
+}
+
 bool hasPendingJobs(ContextImpl& ctx) noexcept
 {
     VM* vm = ctx.vmIfAny();

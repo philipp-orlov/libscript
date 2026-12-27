@@ -190,8 +190,8 @@ struct JSObject
 
     /// An object with no property yet takes the shape of `from` and a count of each of its values, when both are plain
     /// objects and every property of `from` (32 at most) is an ordinary data property that can be listed. False,
-    /// with nothing done, when not. The caller knows that `from` is no proxy.
-    bool takeAllFrom(VM& vm, JSObject* from);
+    /// with nothing done, when not. The caller knows that `from` is no proxy. The names in `but` are left out.
+    bool takeAllFrom(VM& vm, JSObject* from, const JSArray* but = nullptr);
     /// Make sure the buffer holds `index + 1` slots.
     void reserveSlot(VM& vm, std::uint32_t index);
     /// Function objects make `length`, `name` and `prototype` the first time a property is asked about.
@@ -207,6 +207,26 @@ private:
 /// Release what an object whose count reached zero holds, and its out-of-line storage. Not the cell itself.
 void destroyObjectStorage(VM& vm, JSObject* object) noexcept;
 static_assert(sizeof(JSObject) == JSObject::kHeaderBytes, "");
+
+/// Copies `n` elements as they are, four at a time; whether a hole of an array of values or of int32s was among them.
+[[gnu::always_inline]] inline bool copyElements(JSValue* to, const JSValue* from, std::uint32_t n) noexcept
+{
+    using Two = std::uint64_t __attribute__((vector_size(16), aligned(8), may_alias));
+    Two holes{};
+    std::uint32_t i = 0;
+    for (; n - i >= 4; i += 4) {
+        const Two a = *reinterpret_cast<const Two*>(from + i), b = *reinterpret_cast<const Two*>(from + i + 2);
+        *reinterpret_cast<Two*>(to + i) = a;
+        *reinterpret_cast<Two*>(to + i + 2) = b;
+        holes |= Two(a == JSValue::hole().bits) | Two(b == JSValue::hole().bits);
+    }
+    std::uint64_t any = holes[0] | holes[1];
+    for (; i < n; ++i) {
+        any |= from[i].isHole();
+        to[i] = from[i];
+    }
+    return any != 0;
+}
 
 struct JSArray : JSObject
 {
@@ -373,6 +393,23 @@ struct JSArray : JSObject
     JSValue pop(VM& vm);
     void reserve(VM& vm, std::uint32_t wanted);
 };
+
+/// An array of `n` elements, at most `JSArray::kMostSmall`, that the caller stores (`store`, and `packed` after it).
+BASE_ALWAYS_INLINE JSArray* smallArray(VM& vm, std::uint32_t n)
+{
+    if (!vm.arrayRootShape) [[unlikely]]
+        vm.arrayRootShape = vm.rootShapeFor(vm.protos.array, 0)->id;
+    const std::uint32_t inCell = n > JSArray::kSmall ? n : JSArray::kSmall;
+    auto* const a = static_cast<JSArray*>(vm.allocCell(JSArray::bytesFor(inCell), Kind::Object, ObjClass::Array, 0));
+    a->h.shape = vm.arrayRootShape;
+    a->slots = nullptr;
+    a->store = a->small;
+    a->length = n;
+    a->packed = 0;
+    a->site = 0;
+    a->capacity = inCell;
+    return a;
+}
 
 static_assert(sizeof(JSArray) == 96, "an array's cell stays in its size class");
 

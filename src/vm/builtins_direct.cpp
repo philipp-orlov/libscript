@@ -255,14 +255,17 @@ DIRECT(scriptVmArraySlice)
     const std::int64_t from = argc > 0 && thisAndArgs[1].isInt32() ? fromEnd(thisAndArgs[1].asInt32(), n) : 0;
     const std::int64_t to = argc > 1 && thisAndArgs[2].isInt32() ? fromEnd(thisAndArgs[2].asInt32(), n) : n;
     const std::uint32_t count = to > from ? std::uint32_t(to - from) : 0;
-    JSArray* out = nullptr;
     try {
-        out = vm->newArray(vm->protos.array, 0, count);
-        out->appendRange(*vm, a, std::uint32_t(from), count);
+        JSArray* const out = count > JSArray::kMostSmall ? vm->newArray(vm->protos.array, 0, count) : smallArray(*vm, count);
+        if (count > JSArray::kMostSmall) {
+            out->appendRange(*vm, a, std::uint32_t(from), count);
+        } else {
+            copyElements(out->store, a->store + from, count);
+            out->h.cls = a->h.cls;
+            out->packed = a->boxed() && a->packed > from ? std::min(a->packed - std::uint32_t(from), count) : 0;
+        }
         return handArray(*vm, out);
     } catch (...) {
-        if (out)
-            release(toJSValue(out));
         return 0;
     }
 }
@@ -561,8 +564,13 @@ DIRECT(scriptVmObjectKeys)
             k.shape = shape;
         }
         const std::uint32_t n = k.names->length;
-        JSArray* const out = vm->newArray(vm->protos.array, 0, n);
-        out->fillFresh(k.names->store, n);
+        if (n > JSArray::kMostSmall) {
+            JSArray* const out = vm->newArray(vm->protos.array, 0, n);
+            out->fillFresh(k.names->store, n);
+            return handArray(*vm, out);
+        }
+        JSArray* const out = smallArray(*vm, n);
+        copyElements(out->store, k.names->store, n);
         return handArray(*vm, out);
     } catch (...) {
         return 0;

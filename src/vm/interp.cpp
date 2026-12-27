@@ -1848,7 +1848,17 @@ bool spreadHoles(const JSArray* list, std::uint32_t n) noexcept
 static std::uint32_t appendCharacters(VM& vm, JSArray* to, StringCell* s, std::uint32_t at)
 {
     const StringView text = s->text();
+    to->reserve(vm, to->length + (s->length - std::min(at, s->length)));
     while (at < s->length) {
+        // (Those `makeString` keeps, without its call.)
+        if (to->boxed()) {
+            std::uint32_t end = to->length;
+            for (; at < text.size() && text[at] < 256 && !vm.smallStrings[text[at]].isUndefined(); ++at)
+                retain(to->store[end++] = vm.smallStrings[text[at]]);
+            to->length = end;
+            if (at == s->length)
+                break;
+        }
         const std::uint32_t n = base::isHighSurrogate(text[at]) && at + 1 < s->length && base::isLowSurrogate(text[at + 1]) ? 2 : 1;
         to->append(vm, makeString(vm, text.substr(at, n)));
         at += n;
@@ -1861,7 +1871,6 @@ static std::uint32_t appendCharacters(VM& vm, JSArray* to, StringCell* s, std::u
 bool spreadArray(VM& vm, JSArray* to, JSValue src)
 {
     if (stringIterationIntact(vm, src)) {
-        to->reserve(vm, to->length + asString(src)->length);
         appendCharacters(vm, to, asString(src), 0);
         return true;
     }
@@ -1869,18 +1878,19 @@ bool spreadArray(VM& vm, JSArray* to, JSValue src)
         return bi::appendTable(vm, to, src);
     auto* list = static_cast<JSArray*>(asObject(src));
     const std::uint32_t n = list->length;
-    if (spreadHoles(list, n))
-        return false;
     // (Not `appendRange`: the literal stays an array of values, as compiled code pushes the elements that follow.)
     const std::uint32_t at = to->length;
     to->reserve(vm, at + n);
+    JSValue* const out = to->store + at;
+    const JSValue* const in = list->store;
     if (list->nums()) {
+        if (spreadHoles(list, n))
+            return false;
         for (std::uint32_t i = 0; i < n; ++i)
-            to->store[at + i] = list->get(i);
-    } else if (n) {
-        std::memcpy(to->store + at, list->store, 8u * std::size_t(n));
-        for (std::uint32_t i = list->firstCell(); i < n; ++i)
-            retain(to->store[at + i]);
+            out[i] = list->get(i);
+    } else {
+        if (copyElements(out, in, n))
+            return false;
     }
     to->length = at + n;
     if (to->packed == at)
@@ -2238,6 +2248,15 @@ void argStore(VM& vm, JSValue args, std::uint32_t index, JSValue value)
 /// Add the own enumerable properties of `source` to `target`, as `{...source}` does.
 bool copyOwnProperties(VM& vm, JSObject* target, JSValue source, JSArray* excluded)
 {
+    // A plain object (no proxy, no string) of data properties into an empty one: the slots and the names in one go
+    // (`takeAllFrom` looks at the classes and the attributes itself).
+    bool names = true;
+    for (std::uint32_t i = 0; excluded && i < excluded->length; ++i) {
+        const JSValue k = excluded->get(i);
+        names = names && (isSymbol(k) || (isString(k) && asString(k)->interned));
+    }
+    if (names && isObject(source) && target->takeAllFrom(vm, asObject(source), excluded))
+        return true;
     // What a rest element leaves out, as property keys: a name, a symbol, or a computed key of any other type.
     Vec<Handle> excludedKeys;
     for (std::uint32_t i = 0; excluded && i < excluded->length; ++i) {
@@ -2261,10 +2280,6 @@ bool copyOwnProperties(VM& vm, JSObject* target, JSValue source, JSArray* exclud
         retain(v);
         target->putOwn(vm, k, v, attr::kDefault);
     };
-    // A plain object (no proxy, no string) of data properties into an empty one: the slots and the names in one go
-    // (`takeAllFrom` looks at the classes and the attributes itself).
-    if (!excluded && isObject(source) && target->takeAllFrom(vm, asObject(source)))
-        return true;
     if (isObject(source) && asObject(source)->cls() == ObjClass::String)
         source = unwrapped(source, ObjClass::String);
     if (isObject(source)) {
@@ -7221,6 +7236,42 @@ int jitSpreadObj(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
     return copyOwnProperties(vm, asObject(c.R[c.ins->a]), c.R[c.ins->b], nullptr) ? 1 : 0;
+}
+
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSpreadNew(VM* vm, std::uint64_t src, std::uint64_t more) noexcept
+{
+    const JSValue v = JSValue::raw(src);
+    if (!isArray(v))
+        return 0;
+    try {
+        const JSArray* const list = static_cast<JSArray*>(asObject(v));
+        const std::uint32_t n = list->length;
+        if (n + more <= JSArray::kMostSmall && !list->nums() && arrayIterationIntact(*vm, v)) {
+            JSArray* const to = smallArray(*vm, n + std::uint32_t(more));
+            to->length = n;
+            to->packed = list->boxed() ? list->packed : n;
+            return copyElements(to->store, list->store, n) ? 0 : toJSValue(to).bits;
+        }
+        JSArray* const to = vm->newArray(vm->protos.array, 0, n + std::uint32_t(more));
+        if (spreadArray(*vm, to, v))
+            return toJSValue(to).bits;
+        release(toJSValue(to));
+    } catch (...) {
+    }
+    return 0;
+}
+
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSpreadArray(VM* vm, std::uint64_t to, std::uint64_t src) noexcept
+{
+    auto* const a = static_cast<JSArray*>(asObject(JSValue::raw(to)));
+    const std::uint32_t length = a->length;
+    try {
+        return (spreadArray(*vm, a, JSValue::raw(src)) ? JSValue::hole() : JSValue::undefined()).bits;
+    } catch (...) {
+        a->length = length;
+        a->packed = std::min(a->packed, length);
+        return 0;
+    }
 }
 
 int jitSpreadArr(VM& vm, std::uint32_t index)

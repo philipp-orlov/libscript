@@ -505,6 +505,7 @@ struct CodeBlock : CodeHead
         std::uint64_t hot = 0;
         std::uint64_t refused = 0;  ///< a block that merging did not take here: not asked for again
         std::uint8_t hits = 0;
+        bool later = false;  ///< merging left the callee for when it is found hot here (`comesLater`)
     };
     LeanVec<CallTargets> callTargets;
     LeanVec<std::uint32_t> callTargetAt;

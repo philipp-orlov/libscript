@@ -2728,6 +2728,20 @@ struct GraphLower
             }
         if (in.c > 3)
             return false;
+        if (JSFunction* f = in.c == 1 || in.c == 2 ? nativeGuess() : nullptr; f && f->rare())
+            if (const ArrayHelper* const h = arrayHelperOf(f->rare()->native); h && h->args == in.c) {
+                callee(f);
+                if (h->asks) {
+                    const Id o = arg(1);
+                    def(make1(NOp::IsCls, ty::Bool, o, 0, 256 | std::uint32_t(ObjClass::Array), ckObj(o)));
+                    return true;
+                }
+                const Id v = callC(ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), reinterpret_cast<std::uint64_t>(h->fn), {kVm, 0, 1}, arg(1),
+                                   in.c == 2 ? arg(2) : konst(JSValue::undefined()));
+                at(v).cond = h->writes ? 2 : 0;
+                def(v);
+                return true;
+            }
         if (JSFunction* f = B.ssaArrayCallee(i_)) {
             callee(f);
             const Id o = arg(0);

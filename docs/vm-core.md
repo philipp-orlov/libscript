@@ -232,13 +232,15 @@ that instruction (an "exit"), and the next compile does not guess there. What it
 - The `get` trap of a proxy runs in place too, as a call of the trap does (`merge_inline.cpp`, `Site::trap`). `ProxyPart`
   reads the trap, the handler and the target. `TrapResult` checks the answer against the target's own property.
   Where the handlers of one shape have `get`, `set` and `has` is in a `TrapSet` (`VM::trapSets`) that the proxy points to;
-  a shape says whether one of its properties limits an answer (`Shape::pinned`).
+  a shape says whether one of its properties limits an answer (`Shape::kPinned`).
 - Any other trap in script, of a `get`, `set` or `has` with a property key, is called by a routine all optimized code shares
   (`trapStub`). It finds the trap in the `TrapSet` and pushes the frame, as a call of a getter does. The runtime checks the
   answer (`trapAnswered`) unless the target is known to limit none (`VM::openTargets`).
   Optimized code does both checks in place: the trap it knows (`Op::PxPart`) and the target of the answer (`Op::PxOpen`).
 - The array methods that call back have loops in JavaScript for a proxy too (`kArrayCallbacks` from `kOfProxy`): `k in this`
   and `this[k]` in the order of the language, so that `trapStub` calls the traps.
+- The natives these loops call (is it an array, an array for the results, cut to length) run no script (`arrayHelperOf`).
+  Optimized code tests the class in place and calls the others as C functions. `Array.isArray` is a test in place too (`IsArray`).
 - A method of strings or numbers that runs no script for values that are no objects (`JSFunction::kTame`: `toLowerCase`, `slice`,
   `trim`, `toFixed`) reads nothing a program can change. Optimized code calls it from a node with no effect (`Op::PureC`): two
   calls with the same values are one, and a call whose values a loop does not change goes before the loop.
@@ -481,6 +483,9 @@ these calls run. At 12 more than all others, `mergeAgain` makes a new copy of th
 three times. The copy may be made from a copy: `CodeBlock::rootUid` names the first block, and a guard compares it, so
 that a guard made for a function takes each copy of it. `filter(fn)(data)` after six other functions and generators:
 14.3 -> 7.6 ns per element (Bun 6.0).
+
+Some callees come in this way only (`comesLater`): those that have the body of a getter, a setter or a constructor in place
+themselves. They make copies long, and a program waits in its first rounds for the code of these copies. `mergeInline` marks the call (`CallTargets::later`), and its samples count from then on.
 
 A loop may turn hot after its block was looked at for another loop, or before its calls had run. So before the code for a
 loop is made, `mergeAgain` looks once more for calls to take in, when the block has no copy yet. It takes only those between
@@ -812,6 +817,12 @@ reads the frame. The rules:
 2. A stale register can keep a dead cell until something writes the register. It never names a cell that is gone: a
    collection writes undefined in the registers above `liveTop()`, up to `stackInit`. So nothing is cleared between two jobs
    (`VM::afterJob`): the next job sits on what the last one left.
+   Optimized code keeps values in registers of the machine, so it may never write a register that older code wrote. Each call
+   has its frame at the same address: one old node there keeps all nodes linked after it. So the graph tier's code makes the registers
+   that hold nothing undefined (`GraphEmit::forgetDead`): at its way in from a loop, and else before each outermost loop, there only
+   the first time after a collection (`GraphExits::forgotAt`). It does the same with its own places on the machine's stack, and
+   writes zeros to the 2 KB below them: C++ functions that allocate have holes in their frames, which they never write. Code without
+   a loop does not do it. The C++ frame of the interpreter can keep an old node in the same way; nothing clears that.
 3. Code that hands registers above the frame to C++ covers them with `stackTop` first.
 4. Compiled code does not write `Frame::newTarget` and `Frame::gen` for a function that reads neither. They may be of a frame
    that is gone, so the collector takes them for words, not for values.

@@ -614,6 +614,7 @@ struct RealmState
     /// `[Symbol.iterator]` of Set's and Map's prototypes as made, and where `globalEpoch` was when they were found so.
     JSValue tableIterators[2] = {JSValue::undefined(), JSValue::undefined()};
     std::uint32_t tableEpoch[2] = {~0u, ~0u};
+    std::uint32_t collections = 1;  ///< how many there were (`GraphExits::forgotAt`)
     std::uint32_t tableNextEpoch[2] = {~0u, ~0u};  ///< the same for the iterators of Sets and Maps (`bi::appendTable`)
     std::uint32_t tableShapes[2][2] = {};  ///< the shapes of such tables, for compiled code (`bi::tableWalk`)
     /// The slot of `Array[Symbol.species]` as made, and where `globalEpoch` was when arrays were found to make plain arrays.

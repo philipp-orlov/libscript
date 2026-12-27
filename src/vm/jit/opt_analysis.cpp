@@ -194,6 +194,11 @@ Effects effectsOf(const CodeBlock& code, std::uint32_t i)
     case Op::IterInit:
         rd(in.b); wr(in.a); wr(in.a + 1u);
         break;
+    case Op::AsyncIterInit:
+        rd(in.b); wr(in.a); wr(in.a + 1u);
+        if (in.c)
+            rd(in.c);
+        break;
     case Op::IterNext:
         rd(in.b); rd(in.b + 1u); wr(in.a); wr(in.b + 1u);
         break;
@@ -293,12 +298,6 @@ Effects suspendEffects(const CodeBlock& code, std::uint32_t i)
     const Ins& in = code.code[i];
     e = Effects{};
     switch (in.opcode()) {
-    case Op::AsyncIterInit:
-        e.rd = {in.b};
-        if (in.c)
-            e.rd.push_back(in.c);
-        e.wr = {in.a, std::uint16_t(in.a + 1u)};
-        break;
     case Op::IterBegin:
         e.rd = {in.b, std::uint16_t(in.b + 1u)};
         e.wr = {in.a, std::uint16_t(in.a + 1u)};

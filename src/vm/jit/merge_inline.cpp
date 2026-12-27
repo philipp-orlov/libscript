@@ -1369,7 +1369,18 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
         if (!c->callProf[j] && !via && !apply) {
             // No script callee seen: a native array method that calls back, whose loop in JavaScript is run in place.
             JSValue native = JSValue::undefined();
-            CodeBlock* C = ssaTier && !deeper && !hot ? arrayLoopAt(vm, *c, j, &native) : nullptr;
+            CodeBlock* C = ssaTier && !hot ? arrayLoopAt(vm, *c, j, &native) : nullptr;
+            if (C && deeper) {
+                // (As for a call of a script function: in one run in place, and not in this loop.)
+                bool within = false, again = false;
+                for (const InlineSite& s : c->inlineSites) {
+                    again = again || s.end == j;
+                    if (j >= s.start && j < s.end)
+                        within = true, again = again || s.callee == C;
+                }
+                if (!within || again || readAfterCall(*c, j, in.b + 2u + in.c, in.b + 2u + in.c + C->nregs + 32u, live))
+                    continue;
+            }
             const std::uint32_t cost = C ? std::uint32_t(C->code.size()) + C->nregs + 4 : 0;
             if (C && sameGlobals(*c, *C) && mergeable(vm, C, in.c, false, false, 0, kMergeMaxLoop) && normal < kMergeMaxSites && added + cost <= kMergeMaxAdded) {
                 added += cost;

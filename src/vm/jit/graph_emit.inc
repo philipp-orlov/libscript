@@ -4880,6 +4880,8 @@ struct GraphEmit
         const Node& n = nd(v);
         const std::uint32_t i = n.bc;
         const Ins& in = code.code[i];
+        if (!n.imm)
+            return callAny(v);
         const auto known = std::find_if(seen.callees.begin(), seen.callees.end(), [&](const GraphSeen::Callee& k) { return k.uid == n.imm; });
         if (known == seen.callees.end()) {
             why = "a callee is gone";
@@ -4990,6 +4992,107 @@ struct GraphEmit
         a.test(RAX, RAX);
         a.jcc(CE, B.exception(i));
         a.bind(end);
+        last.push_back([this, i, &slow, &end, dst = in.a] {
+            a.bind(slow);
+            countRun(i, "slow ");
+            Label& back = labels.emplace_back();
+            B.back_ = &back;
+            B.emit(i);
+            B.back_ = nullptr;
+            a.bind(back);
+            a.mov(RAX, B.R(dst));
+            a.jmp(end);
+        });
+        movX(outG(v), 8);
+    }
+    /// The call of a function in JavaScript that is not known: what its code asks for is looked up. One that asks for more than
+    /// a frame, and a native one, go the long way.
+    void callAny(Id v)
+    {
+        using namespace graph;
+        const Node& n = nd(v);
+        const std::uint32_t i = n.bc;
+        const Ins& in = code.code[i];
+        const unsigned base = in.b, argc = in.c;
+        Label& slow = labels.emplace_back();
+        Label& end = labels.emplace_back();
+        Label& more = labels.emplace_back();
+        Label& filled = labels.emplace_back();
+        B.pollSites_.emplace_back(a.patchSite(), &outWith(v, 0, 2));
+        a.nop();
+        {
+            static constexpr int to[4] = {8, 4, 5, 10};
+            graph::List<Move> m;
+            for (int k = 0; k < 4; ++k) {
+                const Loc l = isK(nd(n.in[k]).op) ? kNowhere : A.in(n.in[k], place_);
+                if (l != to[k])
+                    m.push_back({l, to[k], n.in[k]});
+            }
+            moves(m);
+        }
+        if (nd(n.in[0]).type != ty::Obj)
+            B.needObject(RAX, slow);
+        a.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Function));
+        a.jcc(CNE, slow);
+        B.testScriptHere(mem(RAX, kFnFlags), RCX);
+        a.jcc(CNE, slow);
+        a.mov(RCX, mem(RAX, kFnCode));
+        a.mov(RDX, mem(RCX, kCbTier1));
+        a.test(RDX, RDX);
+        a.jcc(CE, slow);
+        a.testI32(mem(RCX, kCbFlags), std::int32_t(CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs | CodeBlock::kArgCount |
+                                                   CodeBlock::kClassConstructor | CodeBlock::kProgram | (argc > CodeBlock::kRestRoom ? std::uint32_t(CodeBlock::kRestRegs) : 0u)));
+        a.jcc(CNE, slow);
+        a.cmpI32(mem(RCX, kCbNregs), std::int32_t(kAnyCalleeRegs));
+        a.jcc(CA, slow);
+        if (nd(n.in[1]).type != ty::Obj) {
+            // (Only an object, or a function that takes `this` as it comes.)
+            Label& fine = labels.emplace_back();
+            a.testI32(mem(RCX, kCbFlags), CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kNoThis);
+            a.jcc(CNE, fine);
+            B.needObject(R8, slow);
+            a.bind(fine);
+        }
+        a.movI8(mem(RCX, kCbAge), 0);
+        a.lea(RDI, B.R(base + 1));
+        a.movzx16(RSI, mem(RCX, kCbNparams));
+        a.aluI32(7, RSI, std::int32_t(argc));
+        a.jcc(CA, more);
+        a.bind(filled);
+        a.lea(RSI, mem(R13, std::int32_t(sizeof(Frame))));
+        a.mov(mem(RSI, kFrameCode), RCX);
+        a.mov(mem(RSI, kFrameFn), RAX);
+        a.movImm(RAX, reinterpret_cast<std::uint64_t>(&code.code[i + 1]));
+        a.mov(mem(R13, kFramePc), RAX);
+        a.lea(RAX, mem(RSI, std::int32_t(sizeof(Frame))));
+        a.mov(mem(R12, kVmFrameTop), RAX);
+        a.mov(mem(RSI, kFramePc), 0);
+        a.mov(mem(RSI, kFrameR), RDI);
+        a.movImm(RAX, (std::uint64_t(argc) << 32) | in.a);
+        a.mov(mem(RSI, kFrameRetDst), RAX);
+        a.mov(mem(RSI, kFrameEntry - 1), std::int32_t(0x100));
+        a.mov(mem(RSI, kFrameNewTarget), std::int32_t(kUndefined));
+        a.mov(mem(RSI, kFrameGen), std::int32_t(kUndefined));
+        a.mov(RAX, R8);
+        a.mov(RCX, R9);
+        a.mov(R9, mem(RDX, kTierArgsEntry));
+        a.mov(RDX, R11);
+        a.callReg(R9);
+        a.test(RAX, RAX);
+        a.jcc(CE, B.exception(i));
+        a.bind(end);
+        later.push_back([this, argc, &more, &filled] {
+            // Undefined for the parameters there is no argument for: x1 of them are named, from the last one down.
+            Label loop;
+            a.bind(more);
+            a.rawImm(kT3, kUndefined);
+            a.bind(loop);
+            a.raw(0xF8217800u | unsigned(kT3));  // str x17, [x0, x1, lsl #3]
+            a.raw(0x71000421u);                  // subs w1, w1, #1
+            cmpWI(1, argc);
+            cond(HI, loop);
+            a.rawBranch(filled);
+        });
         last.push_back([this, i, &slow, &end, dst = in.a] {
             a.bind(slow);
             countRun(i, "slow ");
@@ -5824,6 +5927,8 @@ void GraphEmit::look(VM& vm, GraphJob& job)
                 break;
             }
             case NOp::CallJs: {
+                if (!n.imm)
+                    break;
                 CodeBlock* const C = vm.codeByUid(n.imm);
                 if (mayMergeLater(code, n.bc, n.imm))
                     s.counted.push_back(n.bc);

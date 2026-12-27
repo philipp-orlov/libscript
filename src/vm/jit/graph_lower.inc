@@ -1424,7 +1424,9 @@ struct GraphLower
             def(make(NOp::LdStrLen, ty::Int, o, s));
             return true;
         }
-        const std::uint8_t kinds = met;
+        // (Where a string comes one way and a list the other, what element sites say of the lists is half of it.)
+        const std::uint16_t both = ty::Str | ty::Obj;
+        const std::uint8_t kinds = think(in.b) == both ? 0 : met;
         ObjClass cls = ObjClass::Array;
         if (kinds == elemprof::kArray || kinds == elemprof::kIntArray || kinds == elemprof::kNumArray) {
             cls = kinds == elemprof::kArray ? ObjClass::Array : kinds == elemprof::kIntArray ? ObjClass::IntArray : ObjClass::NumArray;
@@ -2838,7 +2840,7 @@ struct GraphLower
                 return true;
             }
             if (f->rare() && f->rare()->native == parseIntNative() && !otherRealm(B.vm_, f) && !noted(i_, note::NotInt | note::NotNum) &&
-                (think(in.b + 2u) & ty::Int) && (in.c == 1 || (constant(reg(in.b + 3u)) && constant(reg(in.b + 3u))->bits == JSValue::int32(10).bits))) {
+                (think(in.b + 2u) & (ty::Int | ty::Str)) == ty::Int && (in.c == 1 || (constant(reg(in.b + 3u)) && constant(reg(in.b + 3u))->bits == JSValue::int32(10).bits))) {
                 // Of a whole number: that number.
                 const Id v = reg(in.b + 2u);
                 if (at(v).rep == Rep::I32 ? at(v).type != ty::Bool : at(v).rep == Rep::Tag) {
@@ -2964,7 +2966,7 @@ struct GraphLower
         if (nat == parseIntNative()) {
             callee(f);
             const Id s = arg(1);
-            ckType(s, ty::Str);
+            ckType(s, ty::Prim);  // (numbers are answered too)
             def(pureC(ty::Num, reinterpret_cast<std::uint64_t>(&scriptVmSsaParseInt), {kVm, 0, 1}, s, in.c > 1 ? asTag(asI32(reg(in.b + 3u))) : konst(JSValue::undefined())));
             return true;
         }

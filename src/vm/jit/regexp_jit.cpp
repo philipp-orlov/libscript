@@ -73,7 +73,9 @@ constexpr std::uint32_t kUndo = 0x80000000u, kGreedy = 0x40000000u, kGreedyCodes
 constexpr std::uint32_t kIndexMask = 0x1fffffffu;
 /// Room every push may count on past the limit, in words.
 constexpr std::size_t kRoom = 16;
-constexpr std::uint32_t kHot = 12, kNoNative = 0x40000000u;
+/// Runs before a program gets machine code, with a run more for every two of its instructions: a long one takes long to
+/// compile, and most of a validator's patterns run some ten times on a few letters. `kFar` units ahead count as a run.
+constexpr std::uint32_t kHot = 12, kFar = 128, kNoNative = 0x40000000u;
 /// The registers a matcher's frame has from the start, and the stack that is kept from one match to the next.
 constexpr std::size_t kRegisters = 64, kStackKept = std::size_t(1) << 18;
 
@@ -2231,9 +2233,10 @@ const Code* nativeOf(const Program& program, std::size_t ahead)
     std::uint32_t heat = program.heat.load(std::memory_order_relaxed);
     if (heat >= kNoNative)
         return nullptr;
-    heat += 1 + std::uint32_t(std::min<std::size_t>(ahead / 256, kHot));
+    const std::uint32_t hot = kHot + std::uint32_t(std::min<std::size_t>(program.code.size() / 2, kNoNative / 4));
+    heat += 1 + std::uint32_t(std::min<std::size_t>(ahead / kFar, hot));
     program.heat.store(heat, std::memory_order_relaxed);
-    if (heat < kHot)
+    if (heat < hot)
         return nullptr;
     std::lock_guard<std::mutex> hold(compileLock);
     if (NativeMatcher* m = program.native.load(std::memory_order_acquire))

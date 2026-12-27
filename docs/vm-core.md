@@ -1246,9 +1246,10 @@ keeps what makes the next remainders quick:
 ## Regular expressions
 
 - Programs come from the shared regular-expression compiler (`ecmascript::regex::Program`); `regex::exec` runs them by backtracking.
-- A program that has run hot (`kHot`, weighted by the input's length) gets a native matcher (`regexp_jit.cpp`). C++ calls
-  it directly (`NativeMatcher::run`), in the frame that the `Matcher` keeps between matches (`NativeFrame`). On arm64 it
-  uses only registers that a call does not keep, so it saves nothing on entry.
+- A program that has run hot gets a native matcher (`regexp_jit.cpp`): after `kHot` runs and one more for every two of its
+  instructions, a long input counting as more runs (`kFar`). C++ calls it directly (`NativeMatcher::run`), in the frame
+  that the `Matcher` keeps between matches (`NativeFrame`). On arm64 it uses only registers that a call does not keep, so
+  it saves nothing on entry.
 - The Splits that follow each other are one chain (`Chain`): a table by the next unit has a bit for each way that can
   begin with it. Ways of code points with one lead surrogate have a table by the trail. The matcher goes to the first way
   and keeps a choice only when a later way can begin too. A greedy loop followed by what its own units cannot begin keeps

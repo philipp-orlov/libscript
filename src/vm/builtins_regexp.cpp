@@ -107,7 +107,7 @@ bool execProgram(VM& vm, const regex::Program& program, StringView s, std::size_
     if (!vm.tier1Threshold)
         return regex::exec(program, s, start, matcher);
     const jit::CodeLimit within(vm.ctx.options.jit.codeCacheLimit);
-    return jit::regexExec(program, s, start, matcher, vm.ctx.options.helperThreads && vm.tier1Threshold >= CodeBlock::kHelperFrom);
+    return jit::regexExec(program, s, start, matcher, vm.ctx.options.helperThreads && vm.tier1Threshold >= CodeBlock::kHelperFrom && vm.tier1Made >= VM::kHelpersFrom);
 }
 
 /// The same for the loops over the matches of a text: straight into the native matcher while there is one that is set up.

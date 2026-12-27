@@ -190,8 +190,9 @@ Two ways to compile on more threads were simulated:
 3. Each later call of the block looks for the code, and takes it as soon as it is there (`BaseJob::settles`).
 4. If no helper has begun when the block is due, the main thread takes the job back and compiles the block itself.
 
-The first 32 blocks of a VM are compiled by the main thread (`BaseJob::kFirst`). A program that prints one line makes two to six, and
-three helpers started for them cost it 0.4 ms of 2.3 and 0.6 MB.
+The first 32 blocks of a VM are compiled by the main thread (`VM::kHelpersFrom`), and a matcher of a
+regular expression too until then. A program that prints one line makes two to six, and three helpers started for them cost it
+0.4 ms of 2.3 and 0.6 MB.
 
 A template that reads the program must ask `propAt` or `wordsAt`, which have the answers on both threads. An instruction that
 is not in the list of `lookAt` keeps its block on the main thread. So do blocks of less than 24 instructions, generators, and

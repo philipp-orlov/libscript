@@ -652,7 +652,7 @@ std::int64_t soleWriter(const CodeBlock& c, const Writers& w, std::uint16_t reg,
     return -1;
 }
 
-/// The `Closure` of `c` (outside what `c` runs in place of its calls) whose function the call at `at` surely takes from
+/// The `Closure` of `c` whose function the call at `at` surely takes from
 /// register `reg`, or -1: the register's value at the call comes from it (`soleWriter`), or from a `Mov` of a register
 /// whose value comes from it, and so on, and no path from one of those reaches the call without passing the next; and no
 /// path from an instruction that writes the box of one of its variables reaches the call without passing it. The copy
@@ -678,12 +678,13 @@ std::int64_t closureOf(const CodeBlock& c, const Writers& w, std::uint32_t at, s
         }
         if (in.opcode() != Op::Closure || in.a != reg || in.b >= c.children.size() || c.children[in.b] != C)
             return -1;
-        for (const InlineSite& s : c.inlineSites)
-            if (k >= s.start && k < s.end)
-                return -1;
+        const bool within = std::any_of(c.inlineSites.begin(), c.inlineSites.end(), [&](const InlineSite& s) { return k >= s.start && k < s.end; });
         for (const UpvalDesc& d : C->upvals) {
-            if (!d.fromParentLocal)
+            if (!d.fromParentLocal) {
+                if (within)
+                    return -1;  // (a variable around the function that runs in place, not around this one)
                 continue;
+            }
             const std::uint32_t box = std::uint32_t(d.index) + in.c;
             if (box >= c.nregs)
                 return -1;

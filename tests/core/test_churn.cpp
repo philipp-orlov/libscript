@@ -323,6 +323,23 @@ TEST(aLargeBufferWaitsForTheGarbageBeforeIt)
     CHECK(high < before + (40u << 20));
 }
 
+TEST(garbageGoesBeforeALargeBufferThatCostsMoreThanTheWalk)
+{
+    // What lives is large, so the heap may grow by a part of it: one dropped buffer of 32 MB fits in that, and stayed.
+    Context ctx(vmOptions());
+    ctx.collectGarbage();
+    const std::uint64_t before = ctx.stats().payloadMappedBytes;
+    std::uint64_t high = 0;
+    ctx.global().set("probe", ctx.function("probe", [&](script::CallInfo&) {
+        high = std::max(high, ctx.stats().payloadMappedBytes);
+        return Value::undefined();
+    }));
+    CHECK_EQ(ctx.eval("var keep = new Uint8Array(160 << 20), s = 0; for (let i = 0; i < 8; i++) { const a = new Uint8Array(32 << 20); a[i] = 1; s += a[i]; probe(); } s",
+                      "<buffers>", Language::JavaScript).toInt(), 8);
+    std::printf("  mapped: before %llu, at most %llu\n", (unsigned long long)before, (unsigned long long)high);
+    CHECK(high < before + (260u << 20));  // (the one in hand and the one before)
+}
+
 TEST(burstArrayGivesBack)
 {
     Context ctx(vmOptions());

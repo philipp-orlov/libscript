@@ -666,7 +666,9 @@ void ContextImpl::recharge(GCObject* cell) noexcept
 void ContextImpl::reserveSlow(std::size_t bytes)
 {
     if (traced) {
-        if (bytes >= kCollectFirst && heapBytes + bytes >= nextGcBytes && !tearingDown && !noCollect) {
+        // (Of a large buffer the new pages alone cost more than a walk of few cells: then garbage of some size goes in any case.)
+        const bool cheap = bytes >= payload_cache::kUnmapFirst && tracedBytes_ <= bytes / 16 && totalAllocated - madeAtCollect_ >= payload_cache::kUnmapFirst;
+        if (bytes >= kCollectFirst && (cheap || heapBytes + bytes >= nextGcBytes) && !tearingDown && !noCollect) {
             collectCycles(false, true);
             collectedFor_ = bytes;
         }
@@ -724,7 +726,7 @@ void ContextImpl::collectIfDue()
 /// which can cost more than the collections (a loop that makes promises and keeps none: 6.6 ns each with 8 MiB, 12 with 32).
 void ContextImpl::paceBudget(std::uint64_t took, std::uint64_t ran) noexcept
 {
-    const std::uint64_t made = totalAllocated - std::exchange(madeAtCollect_, totalAllocated);
+    const std::uint64_t made = totalAllocated - madeAtCollect_;
     const std::uint64_t rate = made * 1024 / std::max<std::uint64_t>(took + ran, 1);
     if (paceRest_)
         --paceRest_;
@@ -948,6 +950,7 @@ void ContextImpl::collectCycles(bool minor, bool paced)
         const std::uint64_t took = std::min(end - now, computedEnd - computed);
         if (paced && lastCollectNs_)
             paceBudget(took, std::min(now - lastCollectNs_, computed - lastCollectComputed_));
+        madeAtCollect_ = totalAllocated;
         lastCollectNs_ = end;
         lastCollectComputed_ = computedEnd;
         lastCollectTook_ = took;

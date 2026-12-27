@@ -6124,6 +6124,7 @@ struct GraphJob
     bool begun = false;
     std::size_t since = 0;  ///< `VM::compileBegins`
     bool single = false;  ///< `CodeBlock::singleAssumed` as the graphs were made
+    std::chrono::steady_clock::time_point givenAt;  ///< when a helper was given it
     std::atomic<bool> ready{false};  ///< `done` in a moment: the block's counter is being set
     std::atomic<bool> done{false};
     GraphJob* next = nullptr;  ///< in `dead`
@@ -6299,6 +6300,18 @@ void sweepGraphJobs() noexcept { GraphJob::sweep(); }
 /// Whether a helper is done with `job`.
 bool graphJobDone(const void* job) noexcept { return static_cast<const GraphJob*>(job)->isDone(); }
 
+/// Does `job` here when no helper has begun it for longer than it takes: their processors have other work (of other processes,
+/// it may be), and the program goes on in slow code. True when it is done.
+bool graphJobHere(void* job) noexcept
+{
+    auto* const j = static_cast<GraphJob*>(job);
+    // (About a microsecond for each instruction.)
+    if (std::chrono::steady_clock::now() - j->givenAt < std::chrono::microseconds(500 + j->code->code.size()) || !takeBack(j))
+        return false;
+    GraphJob::run(j);
+    return true;
+}
+
 /// The graph tier's code of `code`: its entry, and a way in at each loop head asked for. Null when refused (`why`);
 /// `kCompileLater` while a helper is at it.
 Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame, const char** why)
@@ -6435,6 +6448,7 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
         job->given = GraphJob::now();
 #endif
+        job->givenAt = std::chrono::steady_clock::now();
         if (giveHelper(&GraphJob::run, job.get())) {
             code->tier1->graphJob = job.release();
             return kCompileLater;

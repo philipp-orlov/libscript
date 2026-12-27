@@ -1919,6 +1919,8 @@ public:
     /// Set once a host first sets a value: until then no job carries one and none is switched (no cost). From then
     /// on `jobContexts` holds each queued job's value (owned), in the order of `jobs`.
     bool asyncContextUsed = false;
+    /// The arrays whose text is being made (`bi::JoinOf`), the last first.
+    const void* joining = nullptr;
     Fifo<JSValue> jobContexts;
     bool resetContextAfterJobs = false;
     void setAsyncContext(JSValue owned);

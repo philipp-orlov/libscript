@@ -86,7 +86,7 @@ bool mergeOp(Op op)
     case Op::GetProp: case Op::PutProp: case Op::GetElem: case Op::PutElem: case Op::NewObject: case Op::NewArray:
     case Op::ArrayPush: case Op::InitProp: case Op::InitElem: case Op::Call: case Op::New: case Op::Ret: case Op::Throw:
     case Op::NewBox: case Op::GetBox: case Op::PutBox: case Op::Closure: case Op::FnBox:
-    case Op::ProxyPart: case Op::TrapResult:
+    case Op::ProxyPart: case Op::TrapResult: case Op::JNotGetter: case Op::JNotSetter:
     // (What a derived class's constructor leaves in a copy that runs it in place.)
     case Op::GetSuperCtorOf: case Op::SetNewTarget: case Op::SuperCall: case Op::FreshThisIfBound: case Op::CheckBound:
     case Op::CheckUnbound: case Op::CheckDerivedRet:

@@ -226,7 +226,7 @@ that instruction (an "exit"), and the next compile does not guess there. What it
 - The `get` trap of a proxy runs in place too, as a call of the trap does (`merge_inline.cpp`, `Site::trap`). `ProxyPart`
   reads the trap, the handler and the target. `TrapResult` checks the answer against the target's own property.
   Where the handlers of one shape have `get`, `set` and `has` is in a `TrapSet` (`VM::trapSets`) that the proxy points to;
-  a shape says whether one of its properties limits an answer (`Shape::pinned`).
+  a shape says whether one of its properties limits an answer (`Shape::kPinned`).
 - Any other trap in script, of a `get`, `set` or `has` with a property key, is called by a routine all optimized code shares
   (`trapStub`). It finds the trap in the `TrapSet` and pushes the frame, as a call of a getter does. The runtime checks the
   answer (`trapAnswered`) unless the target is known to limit none (`VM::openTargets`).

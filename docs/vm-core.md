@@ -195,11 +195,22 @@ is not in the list of `lookAt` keeps its block on the main thread. So do blocks 
 blocks with private names, with a rest parameter in registers or with BigInts. `dropBaseJobs` ends the jobs of a block that goes,
 of a VM that goes, and all of them before shape ids are given again.
 
+A helper also writes the baseline code of a copy that `mergeInline` or `mergeAgain` made (`copyLater`). The block goes on in its own
+code and looks every 40 calls or rounds whether the copy is ready. After eight looks the main thread makes the code itself. The inliner takes the copy for the
+block from the start (`copyOf`). Over 48 programs, first iterations take 0.9% less time: cdjs 8%, gbemu 7%.
+
+A copy of more than 200 instructions is optimized after 400 calls and rounds (`copyWait`), not after another 2,000: its source was hot
+already. The raytrace programs have first iterations 11% to 13% shorter. Slower: regexp-octane 5%.
+
 The early start is what makes this pay (2026-12-27). A helper wakes in 10 to 120 microseconds and compiles for 20 to 100. When it was
 given the block at the due call, the function stayed in the interpreter for all that time: first iterations took up to 7% longer.
 Now the baseline compiler takes 1.7% of the main thread's time where it took 4.5%. Over 48 programs, first iterations take 1.4% less
 time: crypto 17%, Box2D 8%, mandreel 6%. Slower: cdjs 7%, because calls in one more function are then run in place, and
 stanford-crypto-pbkdf2 5%.
+
+Helpers do not write blocks of more than 20,000 instructions either. Air calls four functions of 14,900 to 28,100 instructions once
+in each iteration. With baseline code for them it ran 7.5% fewer instructions, but later iterations took 14% longer: a megabyte
+of code that runs once in an iteration is in no cache.
 
 ## arm64
 
@@ -487,6 +498,11 @@ They run in this order. A letter in `GRAPH_OFF` turns a pass off in a build with
    comes for the code.
 4. The main thread runs `GraphEmit::finish`.
 
+- A compile that a loop asked for makes two graphs or three: one from the entry, and one from each loop with a way in. The
+  helper gives the passes over all but the first to other helpers (`GraphJob::passes`), and takes back what none has begun.
+  crypto: 1.6 -> 0.9 ms for one such compile. Over 48 programs, first iterations take 1.5% less time: gaussian-blur 17%.
+- While a block is compiled again, its loops go on in the optimized code they have (`scriptVmJitTier2`). Before, one way out
+  left the loop in the baseline code until the new code was there. richards: first iteration 10% shorter.
 - If no helper begins within 500 microseconds and 1 microsecond for each instruction, the main thread takes the job back
   (`graphJobHere`). If a helper is at other given work, it waits 12 times as long.
 - The code that a compile rests on names what it assumed (`VM::restOn`). `VM::epochMoved` stops only that code.

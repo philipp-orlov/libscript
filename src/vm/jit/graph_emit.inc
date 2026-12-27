@@ -6570,11 +6570,27 @@ struct GraphJob
     struct Piece
     {
         std::uint32_t root = 0;
+        graph::Arena arena;  ///< what its passes make, of all but the first
         graph::Front front;
         std::unique_ptr<GraphLower> lower;
         graph::Allocation regs;
         std::unique_ptr<GraphEmit> emit;
         Label toBase, late;  ///< where the limits are met, before and (at the entry) after the frame was made
+        // Its passes, when another helper is at them:
+        GraphJob* job = nullptr;
+        const char* why = nullptr;
+        std::atomic<bool> done{false};
+        static void run(void* piece)
+        {
+            auto* const p = static_cast<Piece*>(piece);
+            try {
+                const graph::Arena::Use use(&p->arena);
+                p->why = p->job->passes(*p);
+            } catch (...) {
+                p->why = "memory";
+            }
+            p->done.store(true, std::memory_order_release);
+        }
     };
     CodeBlock* code;
     std::vector<std::uint8_t> notes;
@@ -6602,7 +6618,7 @@ struct GraphJob
     GraphJob* next = nullptr;  ///< in `dead`
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     /// GRAPH_TIMES: ms on the clock when the graphs were asked for, given to a helper, begun and ready there.
-    double asked = now(), given = 0, start = 0, made = 0;
+    double asked = now(), given = 0, start = 0, made = 0, passed = 0, joined = 0;
     static double now()
     {
         return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -6611,7 +6627,7 @@ struct GraphJob
     {
         static const bool on = std::getenv("GRAPH_TIMES") != nullptr;
         if (on && begun)
-            std::fprintf(stderr, "job at %.2f made %.2f queued %.2f worked %.2f waits %.2f %s %s:%u n %zu\n", asked, given - asked, start - given, made - start, now() - made, what, mapName(code).c_str(),
+            std::fprintf(stderr, "job at %.2f made %.2f queued %.2f worked %.2f (%zu: %.2f %.2f) waits %.2f %s %s:%u n %zu\n", asked, given - asked, start - given, made - start, pieces.size(), passed - start, joined - passed, now() - made, what, mapName(code).c_str(),
                          code->lines.empty() ? 0u : unsigned(positionLine(code->lines[0])), code->code.size());
     }
 #endif
@@ -6662,33 +6678,66 @@ struct GraphJob
         B.validities_.clear();
         B.held_.clear();
     }
-    void passes()
+    /// The passes over one graph; why it is refused, or null.
+    const char* passes(Piece& p)
     {
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
         static const bool dumps = std::getenv("GRAPH_DUMP") != nullptr, check = std::getenv("GRAPH_CHECK") != nullptr;
 #endif
-        for (auto& p : pieces) {
-            graph::Graph& g = p->lower->G;
-            graph::optimize(g, notes, seen.early);
-            if ((why = g.why))
-                return;
-            graph::prepare(g);
+        graph::Graph& g = p.lower->G;
+        graph::optimize(g, notes, seen.early);
+        if (g.why)
+            return g.why;
+        graph::prepare(g);
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
-            if (dumps)
-                std::fprintf(stderr, "-- made ready\n%s\n", g.dump().c_str());
+        if (dumps)
+            std::fprintf(stderr, "-- made ready\n%s\n", g.dump().c_str());
 #endif
-            p->regs = graph::allocate(g, &GraphEmit::wants, GraphEmit::kFree);
+        p.regs = graph::allocate(g, &GraphEmit::wants, GraphEmit::kFree);
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
-            if (check && !p->regs.why)
-                p->regs.why = graph::verify(g, p->regs, &GraphEmit::wants);
-            if (check && p->regs.why) {
-                std::fprintf(stderr, "graph registers: %s\n%s\n%s\n", p->regs.why, dump(*code).c_str(), g.dump().c_str());
-                std::abort();
-            }
-#endif
-            if ((why = p->regs.why))
-                return;
+        if (check && !p.regs.why)
+            p.regs.why = graph::verify(g, p.regs, &GraphEmit::wants);
+        if (check && p.regs.why) {
+            std::fprintf(stderr, "graph registers: %s\n%s\n%s\n", p.regs.why, dump(*code).c_str(), g.dump().c_str());
+            std::abort();
         }
+#endif
+        return p.regs.why;
+    }
+    /// The passes over each graph: those over the second and later ones by other helpers, when there are any.
+    void passes()
+    {
+        const std::size_t n = pieces.size();
+        for (std::size_t k = 1; k < n; ++k) {
+            pieces[k]->job = this;
+            if (!begun || !giveHelper(&Piece::run, pieces[k].get(), true))
+                pieces[k]->job = nullptr;
+        }
+        try {
+            why = passes(*pieces[0]);
+        } catch (...) {
+            why = "memory";
+        }
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+        passed = now();
+#endif
+        for (std::size_t k = 1; k < n; ++k) {
+            Piece& p = *pieces[k];
+            const bool mine = !p.job || takeBack(&p);
+            if (mine) {
+                p.job = this;
+                if (!why)
+                    Piece::run(&p);
+            } else {
+                while (!p.done.load(std::memory_order_acquire))
+                    std::this_thread::yield();
+            }
+            if (!why)
+                why = p.why;
+        }
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+        joined = now();
+#endif
     }
     /// Has the main thread come for the code: the next entry or round of the block's baseline code finds its counter at the end
     /// (`scriptVmJitTier2`). That code counts down at the same time and may write over it, so it is looked at again.
@@ -6835,6 +6884,11 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
     if (std::getenv("GRAPH_MAX") || std::getenv("GRAPH_LIST"))
         std::fprintf(stderr, "graph #%d %s:%u from %d n %zu t %.3f\n", count, mapName(code).c_str(), code->lines.empty() ? 0u : unsigned(positionLine(code->lines[0])),
                      int(frame.at), code->code.size(), double(std::clock()) / CLOCKS_PER_SEC);
+    if (const char* l = std::getenv("GRAPH_LIST"); l && *l == '2') {
+        std::fprintf(stderr, "%s", dump(*code).c_str());
+        for (std::size_t i = 0; i < code->code.size(); ++i)
+            std::fprintf(stderr, "prof %zu: %x%s\n", i, i < code->prof.size() ? code->prof[i] : 0, i < code->elemProf.size() && code->elemProf[i] ? " e" : "");
+    }
     const bool dumps = std::getenv("GRAPH_DUMP") != nullptr;
 #endif
     // Each way in is a graph of its own of all that follows it: from the entry, from the loop that waits and from the one before.

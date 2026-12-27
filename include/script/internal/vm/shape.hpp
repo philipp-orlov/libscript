@@ -229,7 +229,8 @@ struct Shape
     bool hintTried = false;  ///< a first root's: `newSlotsOf` has looked at the text
     /// A first root's: how many slots objects `new` makes need has been seen (`VM::settleSlots`). Before, the first of them get
     /// the most there are, in a tree of their own (`VM::settling_`), and `slotHint` is `kUnsettled`.
-    bool settled = false;
+    /// 0 before; then one more for each object that had no room left in place, until `slotHint` grows (`JSObject::wantsRoom`).
+    std::uint8_t settled = 0;
     static constexpr std::uint8_t kUnsettled = 1;
     struct FirstMade
     {
@@ -248,7 +249,6 @@ struct Shape
         kListed = 2,
     };
     std::uint8_t marks = 0;
-    std::uint16_t outgrown = 0;  ///< a settled first root's: how many objects had no room left in place while `slotHint` stays
     Shape* base = nullptr;
     Shape* nextAux = nullptr;
     /// A first root's: the ids of the roots for 3, 8, 16 and 24 inline slots (0: none yet), where `new` finds them.

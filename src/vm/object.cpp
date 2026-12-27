@@ -662,7 +662,7 @@ JSObject* VM::newThis(JSFunction* f, Shape* root)
     if (f->code->made == 2) {
         // A class made again from the same source (a class in a function that runs often): as the one before.
         if (const std::uint8_t aux = slotsOfKin(f, base)) {
-            base->settled = true;
+            base->settled = 1;
             base->hintTried = true;
             base->slotHint = aux > 3 ? aux : 0;
             return newObject(rootShapeFor(base->proto, aux), aux);
@@ -705,7 +705,7 @@ void VM::settleSlots(JSFunction* f, Shape* base)
     if (first && first->root)
         all.push_back(first->root);
     const std::uint32_t most = mostOf(all);
-    base->settled = true;
+    base->settled = 1;
     if (base->slotHint == Shape::kUnsettled)
         base->slotHint = 0;
     std::uint8_t aux = newSlotsOf(*this, f, base);
@@ -1166,7 +1166,7 @@ void JSObject::wantsRoom(VM& vm, Shape* s) noexcept
         // (Of objects made before they are filled some always outgrow what was settled for them. When `new` gives the next ones more,
         // those and the first have different shapes from then on: only where many do.)
         constexpr unsigned kMany = 128;
-        if (Shape* const first = s->root ? s->root->base : nullptr; first && first->slotHint < hint && (!first->settled || ++first->outgrown >= kMany)) {
+        if (Shape* const first = s->root ? s->root->base : nullptr; first && first->slotHint < hint && (!first->settled || ++first->settled > kMany)) {
             s->root->base->slotHint = hint;
             // (And the objects of classes made from the same source later: `slotsOfKin`.)
             std::uint8_t attrs = 0;

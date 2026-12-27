@@ -393,7 +393,6 @@ struct CodeHead
     std::uint8_t tier2Tries = 0;
     std::uint8_t tier2Matured = 0;  ///< optimized codes made so far that make way once sites that knew nothing have run
     bool tier1Failed = false;  ///< the compiler declined this function: never ask again
-    bool noHelper = false;     ///< no helper thread writes its baseline code (`BaseJob::give`)
     struct ImageStrings* imageStrings = nullptr;  ///< the image's strings, which the body names by number (the VM's)
     /// Baseline machine code for this function, once it has run hot enough (jit.hpp); owned.
     struct Tier1Code* tier1 = nullptr;
@@ -420,9 +419,10 @@ struct CodeHead
     struct Tries
     {
         Early early : 2;
-        std::uint8_t earlyMade : 5;  ///< how many of them there were
+        std::uint8_t earlyMade : 4;  ///< how many of them there were
+        bool noHelper : 1;           ///< no helper thread writes its baseline code (`BaseJob::give`)
         bool loopShapesVary : 1;     ///< a loop of its optimized code was refused an object for its shape
-    } tries{Early::Done, 0, false};
+    } tries{Early::Done, 0, false, false};
     struct Merges
     {
         std::uint8_t again : 4;  ///< how often merging took in a callee found hot later (`noteHot`)
@@ -590,7 +590,7 @@ struct CodeBlock : CodeHead
     bool callsNear(std::uint32_t threshold) noexcept
     {
         const bool due = callsMature(threshold);
-        return due || (!noHelper && threshold >= kHelperFrom && hotness >= threshold / 8);
+        return due || (!tries.noHelper && threshold >= kHelperFrom && hotness >= threshold / 8);
     }
     static constexpr std::uint32_t kHelperFrom = 64;  ///< the least threshold with that
     /// The block this one was made from by `selfInline`, which runs the function's calls of itself in place one level deep;

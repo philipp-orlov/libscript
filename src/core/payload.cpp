@@ -356,13 +356,31 @@ void unmapIdleFor(std::size_t bytes) noexcept
         pool.releaseIdleLarge();
 }
 
+/// The next mapping, of `bytes`, begins at a multiple of the size of a huge page. (Addresses are given out downwards, a mebibyte at
+/// a time: whether a large buffer had huge pages for all of it was a matter of how many small mappings came before.)
+static void alignNext(std::size_t bytes) noexcept
+{
+    constexpr std::size_t kHuge = std::size_t(2) << 20;
+    for (int k = 0; bytes >= kHuge && k < 2; ++k) {
+        const sys::VmRegion r = sys::tryVmMap(1);
+        if (!r.base)
+            return;
+        const bool even = reinterpret_cast<std::uintptr_t>(r.base) % kHuge == 0;
+        sys::vmUnmap(r);
+        if (even)
+            return;
+    }
+}
+
 void* takeLarge(std::size_t bytes)
 {
     if (t_cache.arena && t_carving.startLeft && bytes && bytes <= kStartBufferMax)
         if (void* p = carveStart(blockBytes(bytes)))
             return p;
-    if (!takeIdle(idleOf(bytes)))
+    if (!takeIdle(idleOf(bytes))) {
         unmapIdleFor(bytes);
+        alignNext(bytes);
+    }
     return mem::PoolAllocator<char, &payloadPool>().allocate(bytes);
 }
 
@@ -404,6 +422,8 @@ void* regrow(void* p, std::size_t oldBytes, std::size_t newBytes) noexcept
             giveLarge(p, oldBytes);
             return to;
         }
+    if (newBytes > oldBytes)
+        alignNext(newBytes);
     return pool.tryResize({p, classes.bytesOf(classes.classOf(oldBytes))}, newBytes).data;
 }
 

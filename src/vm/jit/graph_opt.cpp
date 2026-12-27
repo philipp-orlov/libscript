@@ -1834,8 +1834,8 @@ struct Pass
                 gives({std::uint8_t(NOp::CkShape), n.in[0], kNo, 0}, v);
             } else if (n.op == NOp::StBox)
                 gives({std::uint8_t(NOp::LdBox), n.in[0], n.in[2], 0}, n.in[1]);
-            else if (n.op == NOp::StElemF)
-                gives({std::uint8_t(NOp::LdElemF), n.in[0], n.in[1], (std::uint64_t(n.flag & kFImm) << 40) | (n.flag & kFImm ? n.imm : 0) << 41}, n.in[2]);
+            else if (n.op == NOp::StElemF || n.op == NOp::StElemN)
+                gives({std::uint8_t(n.op == NOp::StElemF ? NOp::LdElemF : NOp::LdElem), n.in[0], n.in[1], (std::uint64_t(n.flag & kFImm) << 40) | (n.flag & kFImm ? n.imm : 0) << 41}, n.in[2]);
             else if (n.op == NOp::NewBox)
                 gives({std::uint8_t(NOp::LdBox), v, kNo, 0}, n.in[0]);
             else if (n.op == NOp::NewObj) {
@@ -3137,6 +3137,48 @@ struct Pass
             arrange(order);
         return most < 16;
     }
+    // ---- stores over elements ----
+    /// A store into a plain array whose elements are read in the same loop, at a place that has never put one behind the
+    /// last: only the element is written (`StElemN`), so what is known of the array holds after it. (Alone a `PutElem` is less code.)
+    bool storesOver()
+    {
+        List<Id> puts, reads;
+        for (const GBlock& b : g.blocks)
+            for (Id v : b.code) {
+                const Node& n = g.nodes[v];
+                if (n.op == NOp::LdElems)
+                    reads.push_back(v);
+                else if (n.op == NOp::PutElem && b.loop != kNo && n.cond == std::uint8_t(ObjClass::Array) && !n.aux && (n.flag & kFRest) && !(n.flag & kFAppends) &&
+                         !noted(n.bc, note::Miss))
+                    puts.push_back(v);
+            }
+        const auto shared = [&](const Node& put) {
+            const std::uint32_t h = g.blocks[put.block].loop;
+            return std::any_of(reads.begin(), reads.end(), [&](Id r) {
+                const Node& n = g.nodes[r];
+                return n.in[0] == put.in[0] && inLoop(n.block, h);
+            });
+        };
+        puts.erase(std::remove_if(puts.begin(), puts.end(), [&](Id v) { return !shared(g.nodes[v]); }), puts.end());
+        for (Id v : puts) {
+            const Node put = g.nodes[v];
+            const Id len = newNode(NOp::LdLen, put.block, put.bc), in = newNode(NOp::CkBound, put.block, put.bc), els = newNode(NOp::LdElems, put.block, put.bc);
+            for (Id x : {len, els})
+                g.nodes[x].in[0] = put.in[0], g.nodes[x].in[1] = put.in[3];
+            g.nodes[len].type = ty::Int;
+            g.nodes[in].in[0] = put.in[1];
+            g.nodes[in].in[1] = len;
+            g.nodes[in].state = put.state;
+            Node& n = g.nodes[v];
+            n.op = NOp::StElemN;
+            n.in[0] = els;
+            n.in[3] = put.in[0];
+            n.cond = 0;
+            List<Id>& code = g.blocks[put.block].code;
+            code.insert(std::find(code.begin(), code.end(), v), {len, in, els});
+        }
+        return !puts.empty();
+    }
     // ---- objects made where they are wanted ----
     /// An object that only some ways want (one that is filled, then thrown away where nothing was found) is made on those: a new
     /// one there takes over what is stored by then, and the first is left to the ways out (`objects`).
@@ -3696,7 +3738,8 @@ struct Pass
             body.push_back(b);
             for (Id v : g.blocks[b].code) {
                 const Node& n = g.nodes[v];
-                if (runsCode(n.op) || writesFrame(n.op) || (g.flags(v) & (nf::Call | nf::Cold | nf::JsCall)))
+                // (With `StElemN` the copies took more time to make than they saved: heaps and sorts, whose loops do few rounds.)
+                if (runsCode(n.op) || writesFrame(n.op) || n.op == NOp::StElemN || (g.flags(v) & (nf::Call | nf::Cold | nf::JsCall)))
                     return 0;
                 size += !isConst(n.op);
                 phis += b == h && n.op == NOp::Phi;
@@ -5615,7 +5658,9 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes, bool early)
         checked("shortcuts");
         const bool late = round == 0 && on('z') && p.lateObjects();
         checked("late objects");
-        if (!found && !more && !shorter && !late)
+        const bool over = round == 0 && on('g') && p.storesOver();
+        checked("stores over");
+        if (!found && !more && !shorter && !late && !over)
             break;
     }
     if (on('w')) {

@@ -5547,6 +5547,12 @@ private:
     /// The value in slot `index` of `holder` (a prototype, whose chain a checked validity cell vouches for), into rax. Its
     /// inline slots never move, and its others move only when it gains a property, which changes the chain.
     void holderRead(const JSObject* holder, std::uint32_t index) { holderRead(holder, index, holder->h.aux); }
+    /// A cache does not keep its holder alive: only a valid cell says that `holder` is still one. (The code of a cell that is
+    /// not valid does not come here.)
+    void holderRead(const JSObject* holder, std::uint32_t index, const ValidityCell* validity)
+    {
+        holderRead(holder, index, validity->valid ? std::uint32_t(holder->h.aux) : 0u);
+    }
     void holderRead(const JSObject* holder, std::uint32_t index, std::uint32_t aux)
     {
         if (index < aux) {
@@ -5563,7 +5569,7 @@ private:
     {
         if (s.holder) {
             checkValidity(s.validity, bad, factReg >= 0);
-            holderRead(s.holder, s.index);
+            holderRead(s.holder, s.index, s.validity);
             return;
         }
         a_.mov(RAX, slotMem(s.shape, s.index));

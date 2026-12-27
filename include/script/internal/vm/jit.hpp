@@ -367,8 +367,13 @@ void releaseTier2(Tier2Code* code, VM* vm) noexcept;
 
 /// Whether this build and host can run compiled code at all.
 bool tier1Available() noexcept;
-/// Translate `code`; sets `code->tier1` or, when the function is not suitable, `code->tier1Failed`.
-void compileTier1(VM& vm, CodeBlock* code);
+/// Translate `code`; sets `code->tier1` or, when the function is not suitable, `code->tier1Failed`. Not `Now`:
+/// or neither, while a helper thread writes the code: asked again, it is there. `Near`: the code is not due yet, but a helper may
+/// begin; `Calls`: that or due, as the block's calls say.
+enum class When : std::uint8_t { Now, Due, Near, Calls };
+void compileTier1(VM& vm, CodeBlock* code, When when = When::Now);
+/// What helpers write of `code` (null: of any block) is not wanted any more.
+void dropBaseJobs(VM& vm, CodeBlock* code) noexcept;
 void releaseTier1(Tier1Code* code, VM* vm) noexcept;
 /// A copy of `code` that runs the function's calls of itself in place one level deep, made once and kept while a function
 /// holds it (null when the function is not one for it); it comes with no count of its own. See self_inline.cpp.

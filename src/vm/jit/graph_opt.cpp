@@ -185,16 +185,20 @@ struct Pass
     /// Every input names the node that stands for it.
     void settle()
     {
+        std::size_t replaced = 0, gone = 0, checks = 0;
+        for (const Node& n : g.nodes) {
+            replaced += n.alias != kNo;
+            gone += n.op == NOp::Dead;
+            checks += n.op == NOp::Dead && n.rep == Rep::None;
+        }
+        // (Half of the calls come with nothing new.)
+        if (replaced == replaced_ && gone == gone_ && g.nodes.size() == nodes_ && g.regs.size() == regs_)
+            return;
         // (By a table: the states name some thousand nodes, each a line of the cache.)
         List<Id> to(g.nodes.size(), kNo);
-        bool any = false, checks = false;
-        for (Id v = 0; v < g.nodes.size(); ++v) {
-            const Node& n = g.nodes[v];
-            to[v] = n.alias == kNo ? v : g.real(n.alias);
-            any = any || n.alias != kNo;
-            checks = checks || (n.op == NOp::Dead && n.rep == Rep::None);
-        }
-        if (any || checks)
+        for (Id v = 0; v < g.nodes.size(); ++v)
+            to[v] = g.real(v);
+        if (replaced || checks)
             for (Node& n : g.nodes)
                 for (Id& v : n.in)
                     if (v != kNo) {
@@ -203,18 +207,25 @@ struct Pass
                         if (checks && g.nodes[v].op == NOp::Dead && g.nodes[v].rep == Rep::None)
                             v = kNo;
                     }
-        if (any) {
+        if (replaced) {
             for (auto& l : g.lists)
                 for (Id& v : l)
                     if (v != kNo)
                         v = to[v];
-            for (auto& r : g.regs)
-                if (r.second != kNo && !unmade(r.second))
-                    r.second = to[r.second];
+            // (Most of the work: the registers looked at before are right until another node is replaced.)
+            for (std::size_t k = replaced == replaced_ ? regs_ : 0; k < g.regs.size(); ++k)
+                if (Id& v = g.regs[k].second; v != kNo && !unmade(v))
+                    v = to[v];
         }
+        replaced_ = replaced;
+        gone_ = gone;
+        nodes_ = g.nodes.size();
+        regs_ = g.regs.size();
         for (GBlock& b : g.blocks)
             b.code.erase(std::remove_if(b.code.begin(), b.code.end(), [&](Id v) { return g.nodes[v].op == NOp::Dead; }), b.code.end());
     }
+
+    std::size_t replaced_ = 0, gone_ = 0, nodes_ = 0, regs_ = 0;  ///< at the last `settle`
 
     /// The nodes numbered anew, in the order they are laid out, without the dead ones (half of all after the first round, and
     /// each pass goes through them all), and with them the lists and the states of those left. No pass keeps a number over it
@@ -285,6 +296,9 @@ struct Pass
         g.lists = std::move(lists);
         g.states = std::move(left);
         g.regs = std::move(regs);
+        replaced_ = gone_ = 0;
+        nodes_ = g.nodes.size();
+        regs_ = g.regs.size();
     }
 
     // ---- values ----
@@ -1093,9 +1107,10 @@ struct Pass
         std::uint8_t kind;  // NOp of the load or check
         Id base, index;
         std::uint64_t more;  // the slot's number; the shape, the class
+        std::uint8_t cond = 0;  // which question of its kind (`in` or `hasOwnProperty`)
         bool operator<(const Place& o) const
         {
-            return std::tie(kind, base, index, more) < std::tie(o.kind, o.base, o.index, o.more);
+            return std::tie(kind, base, index, more, cond) < std::tie(o.kind, o.base, o.index, o.more, o.cond);
         }
     };
     struct PlaceInfo
@@ -1120,7 +1135,7 @@ struct Pass
         // (The other input is the check before it, no part of the place.)
         case NOp::LdOut: case NOp::LdLen: case NOp::LdElems: case NOp::LdPacked: case NOp::LdTyLen: case NOp::LdTyData:
             return {std::uint8_t(n.op), n.in[0], kNo, n.imm ^ (std::uint64_t(n.aux) << 48)};
-        default: return {std::uint8_t(n.op), n.in[0], n.in[1], n.imm ^ (std::uint64_t(n.aux) << 48)};
+        default: return {std::uint8_t(n.op), n.in[0], n.in[1], n.imm ^ (std::uint64_t(n.aux) << 48), n.cond};
         }
     }
     bool fresh1(Id v) const { return g.nodes[v].op == NOp::NewObj || g.nodes[v].op == NOp::NewArr || g.nodes[v].op == NOp::NewClos || g.nodes[v].op == NOp::NewBox; }
@@ -1681,12 +1696,12 @@ struct Pass
             cap *= 2;
         List<std::uint32_t> table(cap, kNo);
         auto cell = [&](const Place& p) {
-            std::uint64_t h = (std::uint64_t(p.base) << 32 | p.index) * 0x9E3779B97F4A7C15ull ^ (p.more + p.kind) * 0xC2B2AE3D27D4EB4Full;
+            std::uint64_t h = (std::uint64_t(p.base) << 32 | p.index) * 0x9E3779B97F4A7C15ull ^ (p.more + p.kind + (std::uint64_t(p.cond) << 8)) * 0xC2B2AE3D27D4EB4Full;
             for (std::size_t k = (h ^ h >> 32) & (cap - 1);; k = (k + 1) & (cap - 1)) {
                 if (table[k] == kNo)
                     return k;
                 const Place& q = places[table[k]];
-                if (q.kind == p.kind && q.base == p.base && q.index == p.index && q.more == p.more)
+                if (q.kind == p.kind && q.base == p.base && q.index == p.index && q.more == p.more && q.cond == p.cond)
                     return k;
             }
         };
@@ -2572,11 +2587,15 @@ struct Pass
         for (Id v = 0; v < held_.size(); ++v)
             if (const Id x = held_[v] == 2 ? g.real(v) : kNo; x != kNo && g.nodes[x].op != NOp::Dead)
                 use(x);
+        List<std::uint8_t> seen(g.states.size(), 0);  // (many nodes share a state)
         while (!work.empty()) {
             const Node& n = g.nodes[work.back()];
             work.pop_back();
             g.eachIn(n, use);
-            g.eachState(n, [&](std::uint16_t, Id v) { use(v); });
+            if (n.state != kNo && !seen[n.state]) {
+                seen[n.state] = 1;
+                g.eachState(n, [&](std::uint16_t, Id v) { use(v); });
+            }
         }
         for (GBlock& b : g.blocks) {
             for (Id v : b.code)
@@ -4569,6 +4588,112 @@ struct Pass
         default: return NOp::Dead;
         }
     }
+    /// A new object goes down to where something can first see it, behind the checks on the way there: it begins with the shape and
+    /// the slots it has by then, each stored once. A way out before that makes it again (its own state is from before it).
+    void births()
+    {
+        joins();
+        findOwn(true);
+        Map<Id, Id> proofs;  // a store that added a slot said what shape the object has: that is what the object says now
+        for (GBlock& b : g.blocks)
+            for (std::size_t k = b.code.size(); k-- > 0;)
+                if (const Node& n = g.nodes[b.code[k]]; n.op == NOp::NewObj && !own[b.code[k]] && (n.aux & 0xFF) <= 24 && n.state != kNo && !g.states[n.state].kind)
+                    birth(b.code, k, proofs);
+        if (!proofs.empty())
+            for (const GBlock& b : g.blocks)
+                for (Id v : b.code)
+                    for (Id& x : g.nodes[v].in)
+                        if (const auto it = proofs.find(x); it != proofs.end())
+                            x = it->second;
+    }
+    /// A block that only one jump goes to is the end of the one with the jump, when that makes an object: the stores to it are
+    /// in one block then. (Not after the first block: what `floats` puts at its end comes before all that uses it.)
+    void joins()
+    {
+        bool any = false;
+        for (std::uint32_t b = 1; b < g.blocks.size(); ++b) {
+            GBlock& to = g.blocks[b];
+            if (std::none_of(to.code.begin(), to.code.end(), [&](Id v) { return g.nodes[v].op == NOp::NewObj; }))
+                continue;
+            while (to.succs.size() == 1 && g.nodes[to.code.back()].op == NOp::Jump) {
+                const std::uint32_t s = to.succs[0];
+                GBlock& from = g.blocks[s];
+                if (s == b || from.header || from.preds.size() != 1 || g.nodes[from.code[0]].op == NOp::Phi || g.nodes[from.code[0]].op == NOp::Proof)
+                    break;
+                g.nodes[to.code.back()] = Node{};
+                to.code.pop_back();
+                for (Id v : from.code)
+                    g.nodes[v].block = b;
+                to.code.insert(to.code.end(), from.code.begin(), from.code.end());
+                to.succs = from.succs;
+                to.state = from.state;
+                for (std::uint32_t t : to.succs)
+                    std::replace(g.blocks[t].preds.begin(), g.blocks[t].preds.end(), s, b);
+                from.code.clear();
+                from.succs.clear();
+                from.preds.clear();
+                from.gone = true;
+                any = true;
+            }
+        }
+        if (any)
+            shape();
+    }
+    void birth(List<Id>& code, std::size_t at, Map<Id, Id>& proofs)
+    {
+        const Id o = code[at];
+        const std::uint32_t cap = g.nodes[o].aux & 0xFF, first = g.nodes[o].state;
+        std::uint32_t shape = std::uint32_t(shapeOf(o)), stored = g.nodes[o].aux >> 8;
+        List<Id> puts, rest;
+        std::size_t end = at + 1;
+        for (; end < code.size(); ++end) {
+            const Node& n = g.nodes[code[end]];
+            if ((n.op == NOp::StSlot || n.op == NOp::StAdd) && n.in[0] == o) {
+                const std::uint32_t slot = n.op == NOp::StAdd ? std::uint32_t(n.imm & 0xFFFF) : slotIndex(n);
+                if (slot >= cap)
+                    break;
+                shape = n.op == NOp::StAdd ? n.aux : shape;
+                stored |= 1u << slot;
+                // (Of two stores to a slot the first stays, with the last value: only it can have added the slot.)
+                const auto was = std::find_if(puts.begin(), puts.end(), [&](Id p) { return (g.nodes[p].op == NOp::StAdd ? std::uint32_t(g.nodes[p].imm & 0xFFFF) : slotIndex(g.nodes[p])) == slot; });
+                if (was == puts.end())
+                    puts.push_back(code[end]);
+                else
+                    g.nodes[*was].in[1] = n.in[1], g.nodes[code[end]] = Node{};
+                continue;
+            }
+            bool names = false;
+            g.eachIn(n, [&](Id x) { names = names || x == o; });
+            if (names || (g.flags(code[end]) & ~(nf::Pure | nf::Guard | nf::Load)))
+                break;
+            rest.push_back(code[end]);
+        }
+        if (puts.empty())
+            return;
+        for (Id v : rest) {
+            bool names = false;
+            g.eachState(g.nodes[v], [&](std::uint16_t, Id x) { names = names || x == o; });
+            if (names)
+                g.nodes[v].state = first;
+        }
+        g.nodes[o].imm = shape;
+        g.nodes[o].aux = cap | stored << 8;
+        for (Id p : puts) {
+            Node& n = g.nodes[p];
+            if (n.op == NOp::StAdd)
+                proofs[p] = o;
+            n.imm = std::uint64_t(shape) << 32 | (n.op == NOp::StAdd ? std::uint32_t(n.imm & 0xFFFF) : slotIndex(n));
+            n.op = NOp::StSlot;
+            n.in[2] = kNo;
+            n.aux = cap;
+            n.flag = kFNum;  // (nothing to let go of)
+        }
+        rest.push_back(o);
+        rest.insert(rest.end(), puts.begin(), puts.end());
+        rest.insert(rest.end(), code.begin() + std::ptrdiff_t(end), code.end());
+        code.resize(at);
+        code.insert(code.end(), rest.begin(), rest.end());
+    }
     /// A store to a slot that the next one in the block writes again, with nothing between that could see it.
     void stores()
     {
@@ -5530,7 +5655,7 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes, bool early)
         // (Between the rounds: what they leave to find is what the second is for.)
         const bool shorter = round == 0 && on('j') && p.shortcuts();
         checked("shortcuts");
-        const bool late = round == 0 && on('y') && p.lateObjects();
+        const bool late = round == 0 && on('z') && p.lateObjects();
         checked("late objects");
         const bool over = round == 0 && on('g') && p.storesOver();
         checked("stores over");
@@ -5593,6 +5718,10 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes, bool early)
     matchCounts(g);
     checked("counts of matches");
     p.dead();
+    if (on('e')) {
+        p.births();
+        checked("births");
+    }
     if (on('f'))
         p.frame();
     checked("frame");

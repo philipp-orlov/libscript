@@ -3,6 +3,9 @@
 
 #include "script/internal/helpers.hpp"
 
+#include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
@@ -35,20 +38,41 @@ struct Pool
     void* context = nullptr;
     void (*asked)() = nullptr;  ///< `askHelper`: not started yet
     std::deque<std::pair<void (*)(void*), void*>> given;  ///< `giveHelper`: not started yet
+    std::deque<std::pair<void (*)(void*), void*>> soon;   ///< the same, before those
+    std::atomic<unsigned> soonWaits{0};                   ///< how many there are of those
     unsigned atGiven = 0;                                 ///< helpers at one of those
 };
+
+/// One round of a short wait.
+inline void relax() noexcept
+{
+#if defined(__aarch64__)
+    __asm__ volatile("isb");
+#elif defined(__x86_64__)
+    __builtin_ia32_pause();
+#endif
+}
 
 void helper(Pool& p) noexcept
 {
     std::unique_lock<std::mutex> lock(p.mutex);
     for (std::uint64_t seen = 0;;) {
-        p.wake.wait(lock, [&] { return (p.places && p.job != seen) || p.asked || !p.given.empty(); });
+        p.wake.wait(lock, [&] { return (p.places && p.job != seen) || p.asked || !p.given.empty() || !p.soon.empty(); });
         if ((!p.places || p.job == seen) && !p.asked) {
-            const auto [work, context] = p.given.front();
-            p.given.pop_front();
+            const bool soon = !p.soon.empty();
+            auto& from = soon ? p.soon : p.given;
+            const auto [work, context] = from.front();
+            from.pop_front();
+            p.soonWaits.store(unsigned(p.soon.size()), std::memory_order_relaxed);
             ++p.atGiven;
             lock.unlock();
             work(context);
+            if (soon) {
+                // (The next is given at once, often: to wake a thread takes longer than such a work.)
+                const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(50);
+                while (!p.soonWaits.load(std::memory_order_relaxed) && std::chrono::steady_clock::now() < until)
+                    relax();
+            }
             lock.lock();
             --p.atGiven;
             continue;
@@ -135,21 +159,39 @@ bool askHelper(void (*work)()) noexcept
     return true;
 }
 
-bool giveHelper(void (*work)(void* context), void* context) noexcept
+/// The most helpers at what `giveHelper` was given: two (a full collection wants the others), and one for what is wanted soon.
+static unsigned mostGiven(bool soon) noexcept
 {
-    // (Two at most are at such work: a full collection wants the others.)
-    const unsigned at = most() < 2 ? most() : 2;
+    return std::min(most(), soon ? 3u : 2u);
+}
+
+/// How many works may wait for `giveHelper`'s `soon`.
+static constexpr std::size_t kMostSoon = 16;
+
+bool helperTakes() noexcept
+{
+    Pool& p = pool();
+    std::lock_guard<std::mutex> lock(p.mutex);
+    return most() && p.soon.size() < kMostSoon;
+}
+
+bool giveHelper(void (*work)(void* context), void* context, bool soon) noexcept
+{
+    const unsigned at = mostGiven(soon);
     if (!at)
         return false;
     Pool& p = pool();
     {
         std::lock_guard<std::mutex> lock(p.mutex);
-        while (p.threads < at && p.threads <= p.given.size() + p.atGiven && startHelper(p))
+        if (soon && p.soon.size() >= kMostSoon)
+            return false;
+        while (p.threads < at && p.threads <= p.given.size() + p.soon.size() + p.atGiven && startHelper(p))
             ++p.threads;
         if (!p.threads)
             return false;
         try {
-            p.given.emplace_back(work, context);
+            (soon ? p.soon : p.given).emplace_back(work, context);
+            p.soonWaits.store(unsigned(p.soon.size()), std::memory_order_relaxed);
         } catch (...) {
             return false;
         }
@@ -164,11 +206,13 @@ bool takeBack(void* context, bool idle) noexcept
     std::lock_guard<std::mutex> lock(p.mutex);
     if (idle && p.atGiven)
         return false;
-    for (auto it = p.given.begin(); it != p.given.end(); ++it)
-        if (it->second == context) {
-            p.given.erase(it);
-            return true;
-        }
+    for (auto* const of : {&p.given, &p.soon})
+        for (auto it = of->begin(); it != of->end(); ++it)
+            if (it->second == context) {
+                of->erase(it);
+                p.soonWaits.store(unsigned(p.soon.size()), std::memory_order_relaxed);
+                return true;
+            }
     return false;
 }
 

@@ -2191,13 +2191,13 @@ CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::
         return {handOver(vm, vm.makeGenerator(f, R[base + 1], &R[base + 2], argc, awaitsResult(fr->pc, ins->a)).bits), 1};
     }
     if (!c->tier1) {
-        if (c->tier1Failed || !c->callsMature(vm.tier1Threshold))
+        if (c->tier1Failed || !c->callsNear(vm.tier1Threshold))
             return {0, 0};
         if (tierUpBlock(vm, runs, c) != c)
             return {0, 0};
         if (c->flags & CodeBlock::kRestRegs)
             learnRest(c, argc);
-        compileTier1(vm, c);
+        compileTier1(vm, c, When::Calls);
         if (!c->tier1)
             return {0, 0};
     }
@@ -3264,17 +3264,50 @@ private:
     std::optional<std::deque<T>> all_;
 };
 
+/// What the plain baseline code of a block takes from the running program, as the main thread has read it for a helper that
+/// writes the code (`BaseJob`). An instruction that takes more is compiled by the main thread (`lookAt`).
+struct CodeLook
+{
+    /// A shape of a property site and where it has the property.
+    struct Way
+    {
+        std::uint32_t shape = 0, index = 0;
+        std::int32_t aux = -1;  ///< the inline slots of the object that has it; -1: not known
+        JSObject* holder = nullptr;
+        ValidityCell* validity = nullptr;
+    };
+    struct Prop
+    {
+        enum Kind : std::uint8_t { General, Shared, Length, Ways, Add, Own } kind = General;
+        std::uint8_t n = 0;
+        std::uint32_t at = 0;    ///< the instruction
+        std::uint32_t next = 0;  ///< the shape after an `Add`
+        Way ways[5];
+    };
+    std::vector<std::uint8_t> prof, elemKinds;
+    std::vector<std::uint16_t> elemProf;
+    std::vector<Prop> props;             ///< of `GetProp`, `PutProp` and `InitProp`, in their order
+    std::vector<std::uint64_t> words;    ///< what the others take, in their order: the instruction, how many words, those
+    std::vector<ValidityCell*> cells;    ///< a count of each
+    std::size_t prop = 0, word = 0;      ///< read so far
+};
+
 class Baseline
 {
 public:
-    Baseline(VM& vm, CodeBlock* code)
-        : vm_(vm), code_(code), n_(std::uint32_t(code->code.size())), at_(n_ + 1)
+    Baseline(VM& vm, CodeBlock* code, CodeLook* look = nullptr)
+        : vm_(vm), code_(code), look_(look), n_(std::uint32_t(code->code.size())), at_(n_ + 1)
     {
         def_ = vm.deferred;
         // (Of a store of an element the bit says another thing: `opt::kProfAppends`.)
         for (std::size_t i = 0; i < code->prof.size(); ++i)
-            big_ = big_ || ((code->prof[i] & kProfBig) && !(i < n_ && code->code[i].opcode() == Op::PutElem));
+            big_ = big_ || ((profAt(i) & kProfBig) && !(i < n_ && code->code[i].opcode() == Op::PutElem));
     }
+
+    /// Reads what instruction `i` takes, for a helper. False when it takes what `CodeLook` has no place for.
+    static bool lookAt(VM& vm, CodeBlock* code, std::uint32_t i, CodeLook& look);
+    static bool sitesReady(VM& vm, CodeBlock* code);
+    static void needCallTables(CodeBlock* code);
 
     /// The optimizing tier for the function this was made for, given the analysis of it; null when there is no room.
     Tier2Code* optimize(const opt::Plan& plan, Tier1Code* base)
@@ -3303,9 +3336,19 @@ public:
     /// table builder has, at a few hundred bytes each) is left to the interpreter: it runs rarely for its size, and
     /// megabytes of code would stay mapped and in the caches for as long as the function lives.
     static constexpr std::size_t kMaxFunctionCode = std::size_t(2) << 20;
-    Tier1Code* compile()
+    /// What `write` leaves for `made`.
+    struct Written
     {
-        sites_ = sitesReady();
+        CodeSpan span;
+        std::vector<std::uint32_t> labels, starts, resumeIndex;
+        Vec<void*> resumes;
+        std::vector<ValidityCell*> validities;
+        bool readsThis = true;
+    };
+    /// The function's code, without a word to the VM when a helper runs it. False when there is none.
+    bool write(Written& w)
+    {
+        sites_ = look_ || sitesReady();
         if (code_->flags & CodeBlock::kGenerator)
             for (std::uint32_t i = 0; i < n_; i += length(i))
                 if (ssa::stops(code_->code[i].opcode()) && i + 1 < n_)
@@ -3328,7 +3371,7 @@ public:
                 for (ValidityCell* v : validities_)
                     vm_.releaseValidity(v);
                 validities_.clear();
-                return nullptr;  // too large to be worth its room (below): left to the interpreter
+                return false;  // too large to be worth its room (below): left to the interpreter
             }
             have_ = made_ != kNoReg && !joins[i] && takes(i, made_) ? made_ : kNoReg;
             haveIn_ = madeIn_;
@@ -3371,31 +3414,79 @@ public:
         if (!span) {
             for (ValidityCell* v : validities_)
                 vm_.releaseValidity(v);
-            return nullptr;
+            return false;
         }
         a_.linkSites(span.rx, vm_.siteCode);
         commitCode(span, a_.buf.data(), a_.buf.size());
-        if (!readsThis)
-            code_->flags |= CodeBlock::kNoThis;
-        auto* t = new Tier1Code;
-        vm_.ctx.hastenCollection(span.bytes);
-        t->rx = span.rx;
-        t->bytes = span.bytes;
-        t->entry = t->ctorEntry = t->argsEntry = t->rx;
-        t->validities.assign(validities_.begin(), validities_.end()); validities_.clear();
-        t->labels.assign(n_ + 1, ~0u);
+        w.span = span;
+        w.readsThis = readsThis;
+        w.labels.resize(n_);
         for (std::uint32_t i = 0; i < n_; ++i)
-            t->labels[i] = std::uint32_t(at_[i].pos);
+            w.labels[i] = std::uint32_t(at_[i].pos);
+        w.starts = std::move(resumeStarts);
+        w.resumeIndex = std::move(resumeIndex_);
+        w.resumes = std::move(resumes);  // (its elements stay where the code reads them)
+        w.validities = std::move(validities_);
+        return true;
+    }
+    /// The block's code of what was written; on the main thread.
+    static Tier1Code* made(VM& vm, CodeBlock* code, Written& w)
+    {
+        if (!w.readsThis)
+            code->flags |= CodeBlock::kNoThis;
+        auto* t = new Tier1Code;
+        vm.ctx.hastenCollection(w.span.bytes);
+        t->rx = w.span.rx;
+        t->bytes = w.span.bytes;
+        t->entry = t->ctorEntry = t->argsEntry = t->rx;
+        t->validities.assign(w.validities.begin(), w.validities.end());
+        t->labels.reserve(w.labels.size() + 1);
+        t->labels.assign(w.labels.begin(), w.labels.end());
+        t->labels.push_back(~0u);
         t->startAt = t->labels.data();
-        if (!resumeIndex_.empty()) {
+        if (!w.resumeIndex.empty()) {
             t->starts = t->labels;
-            for (std::size_t k = 0; k < resumeIndex_.size(); ++k)
-                t->starts[resumeIndex_[k]] = resumeStarts[k];
+            for (std::size_t k = 0; k < w.resumeIndex.size(); ++k)
+                t->starts[w.resumeIndex[k]] = w.starts[k];
             t->startAt = t->starts.data();
-            t->resumeIndex.assign(resumeIndex_.begin(), resumeIndex_.end());
-            t->resumes = std::move(resumes);  // (its elements stay where the code reads them)
+            t->resumeIndex.assign(w.resumeIndex.begin(), w.resumeIndex.end());
+            t->resumes = std::move(w.resumes);
         }
         return t;
+    }
+    /// `write`, again until every conditional branch reaches: one that did not (a very large function) is made long, and only that
+    /// one. If a round finds none to name, every branch is made long.
+    static bool writeAll(VM& vm, CodeBlock* code, Written& w, CodeLook* look = nullptr)
+    {
+        const auto once = [&](bool allLong) {
+            if (look)
+                look->prop = look->word = 0;
+            Asm::longBranchDefault() = allLong;
+            struct End { ~End() { Asm::longBranchDefault() = false; } } end;
+            return Baseline(vm, code, look).write(w);
+        };
+        Asm::longSet().clear();
+        // A very large function would be compiled again for each branch found out of reach: every branch is long at once.
+        bool ok = code->code.size() > 4000 && once(true);
+        for (int round = 0; !ok; ++round) {
+            Asm::reachFailed() = false;
+            Asm::newLong().clear();
+            ok = once(false);
+            if (ok || !Asm::reachFailed())
+                break;
+            if (round >= 16 || Asm::newLong().empty()) {
+                ok = once(true);
+                break;
+            }
+            std::vector<bool>& set = Asm::longSet();
+            for (std::uint32_t n : Asm::newLong()) {
+                if (set.size() <= n)
+                    set.resize(n + 1, false);
+                set[n] = true;
+            }
+        }
+        Asm::longSet().clear();
+        return ok;
     }
 
 private:
@@ -3404,7 +3495,34 @@ private:
     /// counts only what it stores into cells; a value a call into the runtime hands it is one it does not own.
     bool def_ = false;
     CodeBlock* code_;
+    CodeLook* look_;  ///< on a helper: all it may know of the program
     std::uint32_t n_;
+    std::uint8_t profAt(std::size_t i) const noexcept { return look_ ? look_->prof[i] : code_->prof[i]; }
+    std::uint16_t elemProfAt(std::size_t i) const noexcept { return look_ ? look_->elemProf[i] : code_->elemProf[i]; }
+    std::uint8_t elemKindsAt(std::size_t i) const noexcept { return look_ ? look_->elemKinds[i] : code_->elemKinds[i]; }
+    static CodeLook::Prop propOf(VM& vm, CodeBlock* code, std::uint32_t i);
+    CodeLook::Prop propAt(std::uint32_t i)
+    {
+        if (!look_)
+            return propOf(vm_, code_, i);
+        while (look_->props[look_->prop].at != i)
+            ++look_->prop;
+        return look_->props[look_->prop];
+    }
+    /// What instruction `i` takes besides, in words.
+    static void wordsOf(VM& vm, CodeBlock* code, std::uint32_t i, std::vector<std::uint64_t>& to);
+    const std::uint64_t* wordsAt(std::uint32_t i)
+    {
+        if (!look_) {
+            words_.clear();
+            wordsOf(vm_, code_, i, words_);
+            return words_.data();
+        }
+        while (look_->words[look_->word] != i)
+            look_->word += 2 + look_->words[look_->word + 1];
+        return &look_->words[look_->word + 2];
+    }
+    std::vector<std::uint64_t> words_;
     Asm a_;
     std::vector<Label> at_;
     std::vector<std::uint32_t> resumeIndex_;  ///< the instruction after each stop of a generator
@@ -4137,6 +4255,8 @@ private:
     /// The compiled code reads this cell: it must outlive the code, whatever the inline cache does next.
     void hold(ValidityCell* cell)
     {
+        if (look_)
+            return;  // (`CodeLook::cells`)
         vm_.retainValidity(cell);
         validities_.push_back(cell);
     }
@@ -5326,16 +5446,21 @@ private:
     Mem slotMem(std::uint32_t shape, std::uint32_t index, Reg o = RAX)
     {
         const Shape* s = liveShape(shape);
-        if (!s) {
+        return slotMemOf(s ? s->aux : -1, index, o);
+    }
+    /// The same of an object with `aux` slots in it (-1: not known).
+    Mem slotMemOf(std::int32_t aux, std::uint32_t index, Reg o = RAX)
+    {
+        if (aux < 0) {
             if (o != RAX)
                 a_.mov(RAX, o);
             slotAddress(index);
             return mem(RDX, 0);
         }
-        if (index < s->aux)
+        if (index < std::uint32_t(aux))
             return mem(o, kObjInline + std::int32_t(8 * index));
         a_.mov(RDX, mem(o, kObjSlots));
-        return mem(RDX, std::int32_t(8 * (index - s->aux)));
+        return mem(RDX, std::int32_t(8 * (index - std::uint32_t(aux))));
     }
     /// The same, its address in rdx.
     void slotAddress(std::uint32_t shape, std::uint32_t index)
@@ -5368,15 +5493,16 @@ private:
     };
     /// The value in slot `index` of `holder` (a prototype, whose chain a checked validity cell vouches for), into rax. Its
     /// inline slots never move, and its others move only when it gains a property, which changes the chain.
-    void holderRead(const JSObject* holder, std::uint32_t index)
+    void holderRead(const JSObject* holder, std::uint32_t index) { holderRead(holder, index, holder->h.aux); }
+    void holderRead(const JSObject* holder, std::uint32_t index, std::uint32_t aux)
     {
-        if (index < holder->h.aux) {
+        if (index < aux) {
             a_.movImm(RAX, reinterpret_cast<std::uint64_t>(holder) + std::uint64_t(kObjInline) + 8u * index);
             a_.mov(RAX, mem(RAX, 0));
         } else {
             a_.movImm(RAX, reinterpret_cast<std::uint64_t>(holder));
             a_.mov(RDX, mem(RAX, kObjSlots));
-            a_.mov(RAX, mem(RDX, std::int32_t(8 * (index - holder->h.aux))));
+            a_.mov(RAX, mem(RDX, std::int32_t(8 * (index - aux))));
         }
     }
     /// The access of one entry, on the object in rax (of its shape), into rax.
@@ -5955,6 +6081,7 @@ private:
     void trapDirect(std::uint32_t i, const TrapSite& t, unsigned which, Label& other, Label& done);
     void putPropKnown(const Ins& in, std::uint32_t shape, std::uint32_t index, std::uint32_t next, ValidityCell* validity, Label& bad);
     void addSlot(std::uint32_t shape, std::uint32_t index, Label& bad);
+    void addSlotOf(std::int32_t aux, std::uint32_t index, Label& bad);
     void ret(std::uint32_t i, const Ins& in, bool numberInRax = false, const std::vector<std::uint64_t>* dirty = nullptr);
     void retDeferred(std::uint32_t i, const Ins& in, bool numberInRax, bool constructs, const std::vector<std::uint64_t>* dirty);
     /// Per instruction: the registers that may have been written since the frame began (one bit each), or empty when
@@ -5971,12 +6098,12 @@ private:
     void generatorTest(Reg gen, Reg next, JSValue uid, Label& no);
     void noteMade(std::uint32_t i);
     void noteCalled(std::uint32_t i);
-    void needCallTables();
+    void needCallTables() { needCallTables(code_); }
     // ---- code all functions share (site_stubs.inc) ----
     bool sites_ = false;  ///< the baseline code of a block, whose sites call it
     bool sitesWritten_ = false;  ///< the shared code itself, which is no one VM's
     Label left_;
-    bool sitesReady();
+    bool sitesReady() { return sitesReady(vm_, code_); }
     void site(Site s, std::uint32_t i);
     void siteCall(Site s);
     void callShared(Site s, Label& own);
@@ -6947,13 +7074,15 @@ void Baseline::emit(std::uint32_t i)
             return;
         }
         Label& other = slow(i, &helperThunk<jitStrCat>);
-        if (code_->elemProf.empty())
-            code_->elemProf.assign(code_->code.size(), 0);
-        vm_.siteHeap = vm_.ctx.traced;
-        vm_.siteContext = &vm_.ctx;
+        if (!look_) {
+            if (code_->elemProf.empty())
+                code_->elemProf.assign(code_->code.size(), 0);
+            vm_.siteHeap = vm_.ctx.traced;
+            vm_.siteContext = &vm_.ctx;
+        }
         a_.lea(RSI, R(in.b));
         a_.movImm(RDI, reinterpret_cast<std::uint64_t>(&code_->elemProf[i]));
-        a_.movImm(R8, vm_.arraySiteOf(code_, i));
+        a_.movImm(R8, *wordsAt(i));
         a_.movImm(RAX, reinterpret_cast<std::uint64_t>(ropeStubs(vm_)[in.c]));
         a_.callReg(RAX);
         Label after;
@@ -7465,7 +7594,7 @@ void Baseline::emit(std::uint32_t i)
         a_.xorps(0, 1);
         boxDouble0();
         write(in.a, RAX, in.a == in.b);
-        if (!optimizing() && !ssa_ && !graph_ && i < code_->prof.size() && !(code_->prof[i] & 2)) {
+        if (!optimizing() && !ssa_ && !graph_ && i < code_->prof.size() && !(profAt(i) & 2)) {
             a_.movImm(RDX, reinterpret_cast<std::uint64_t>(&code_->prof[i]));
             a_.orI8(mem(RDX, 0), 2);  // (as `Site::Arith` notes it)
         }
@@ -7748,11 +7877,10 @@ void Baseline::emit(std::uint32_t i)
         defPrivate(i, in);
         return;
     case Op::Closure: {
-        const CodeBlock* child = code_->children[in.b];
-        const std::uint32_t n = std::uint32_t(child->upvals.size());
+        const std::uint64_t* const child = wordsAt(i);
+        const std::uint32_t n = std::uint32_t(*child >> 1);
         const std::size_t bytes = JSFunction::bytesFor(n);
-        if (bytes > 128 || JSFunction::outOfLine(n) ||
-            (child->flags & CodeBlock::kGenerator)) {
+        if (!*child) {
             helperOp(i, &helperThunk<jitClosure>);
             return;
         }
@@ -7776,7 +7904,7 @@ void Baseline::emit(std::uint32_t i)
         a_.cmpI8(mem(RCX, kCbMade), 2);
         a_.jcc(CNE, first);
         CellHeader h{};
-        h.shape = vm_.rootShapeFor(vm_.protos.function, 0)->id;
+        h.shape = std::uint32_t(child[1]);
         h.cls = std::uint8_t(ObjClass::Function);
         h.own16 = std::uint16_t(n);
         h.kind = std::uint8_t(0x80 | std::uint8_t(Kind::Object));
@@ -7784,19 +7912,19 @@ void Baseline::emit(std::uint32_t i)
         a_.mov(mem(RAX, kObjSlots), 0);
         childOrCopy();
         a_.mov(mem(RAX, kFnCode), RCX);
-        a_.movImm(RCX, (JSFunction::kLazyProps | (child->constructor ? JSFunction::kConstructor : 0u) | vm_.realmBits) | (std::uint64_t(child->rootId()) << 32));
+        a_.movImm(RCX, child[2]);
         static_assert(offsetof(JSFunction, root) == offsetof(JSFunction, flags) + 4, "written together");
         a_.mov(mem(RAX, kFnFlags), RCX);
         bool outer = false;
         for (std::uint32_t k = 0; k < n; ++k) {
-            const UpvalDesc& d = child->upvals[k];
-            if (d.fromParentLocal) {
-                a_.mov(RCX, R(d.index + in.c));
+            const std::uint32_t index = std::uint32_t(child[3 + k]);
+            if (child[3 + k] >> 32) {
+                a_.mov(RCX, R(index + in.c));
             } else {
                 if (!outer)
                     a_.mov(RDX, mem(R13, kFrameFn));
                 outer = true;
-                a_.mov(RCX, mem(RDX, std::int32_t(sizeof(JSFunction) + 8 * d.index)));
+                a_.mov(RCX, mem(RDX, std::int32_t(sizeof(JSFunction) + 8 * index)));
             }
             a_.mov(mem(RAX, std::int32_t(sizeof(JSFunction) + 8 * k)), RCX);
         }
@@ -7814,7 +7942,7 @@ void Baseline::emit(std::uint32_t i)
     }
     case Op::NewObject: {
         Label& bad = slow(i, &helperThunk<jitNewObject>);
-        if (!allocObject(vm_.rootShapeFor(vm_.protos.object, std::uint8_t(in.b))->id, std::uint8_t(in.b), bad)) {
+        if (!allocObject(std::uint32_t(*wordsAt(i)), std::uint8_t(in.b), bad)) {
             a_.jmp(bad);
             return;
         }
@@ -7822,6 +7950,8 @@ void Baseline::emit(std::uint32_t i)
         return;
     }
     case Op::NewArray: {
+        const std::uint64_t made = *wordsAt(i);
+        const std::uint32_t shape = std::uint32_t(made), place = std::uint32_t(made >> 32);
         // A literal of number constants: made with its elements by the runtime.
         if (numberLiteralAt(*code_, i)) {
             helperOp(i, &helperThunk<jitNewArrayFilled>);
@@ -7835,13 +7965,13 @@ void Baseline::emit(std::uint32_t i)
         Label& sl = slow(i, &helperThunk<jitNewArray>);
         if (in.c == 2) {
             // A function's `arguments` object, made where the function runs in place (merge_inline.cpp).
-            allocArray(sl, ObjClass::Arguments);
+            allocArray(sl, ObjClass::Arguments, 0, JSArray::kSmall, shape);
         } else if (in.c && vm_.arrayKinds) {
             // A program's empty array: of the kind that arrays made at this place turned into (`VM::newFreshArray`), else
             // of int32s. The place is asked each time: it may learn after this code is made.
             if (code_->elemProf.empty())
                 code_->elemProf.assign(code_->code.size(), 0);
-            allocArray(sl, ObjClass::Array, vm_.arraySiteOf(code_, i));
+            allocArray(sl, ObjClass::Array, place, JSArray::kSmall, shape);
             Label made, ints;
             a_.movImm(RDX, reinterpret_cast<std::uint64_t>(&code_->elemProf[i]));
             a_.testI8(mem(RDX, 0), elemprof::kArray);
@@ -7854,7 +7984,7 @@ void Baseline::emit(std::uint32_t i)
             a_.mov8(mem(RAX, kHdrCls), RCX);
             a_.bind(made);
         } else {
-            allocArray(sl, ObjClass::Array, 0, std::max<std::uint32_t>(in.b, JSArray::kSmall));
+            allocArray(sl, ObjClass::Array, 0, std::max<std::uint32_t>(in.b, JSArray::kSmall), shape);
         }
         write(in.a, RAX);
         break;
@@ -7959,7 +8089,7 @@ void Baseline::append(std::uint32_t i, const Ins& in)
 /// `done` with the result, and on when it had none; true when that is all the code of the instruction.
 bool Baseline::bigCall(std::uint32_t i, const Ins& in, Label& bad, Label& done)
 {
-    const BigEntry entry = def_ && !vm_.ctx.options.memoryLimit && i < code_->prof.size() && (code_->prof[i] & kProfBig) ? bigEntry(in.opcode()) : nullptr;
+    const BigEntry entry = def_ && !vm_.ctx.options.memoryLimit && i < code_->prof.size() && (profAt(i) & kProfBig) ? bigEntry(in.opcode()) : nullptr;
     if (!entry)
         return false;
     savePool(i);
@@ -7971,7 +8101,7 @@ bool Baseline::bigCall(std::uint32_t i, const Ins& in, Label& bad, Label& done)
     a_.callAbs(reinterpret_cast<const void*>(entry));
     restorePool(i);
     a_.test32(RAX, RAX);
-    if (!(code_->prof[i] & 3)) {
+    if (!(profAt(i) & 3)) {
         a_.jcc(CE, bad);
         a_.bind(done);
         return true;
@@ -8834,8 +8964,10 @@ void Baseline::jumps(std::uint32_t i, const Ins& in)
         const JSValue want = code_->consts[in.b];
         const std::uint64_t uid = want.isInt32() ? std::uint64_t(want.asInt32()) : 0;
         Label no, yes;
-        // The block that holds this instruction holds a count of the callee's block: its address names it.
-        CodeBlock* callee = want.isInt32() ? vm_.codeByUid(uid) : static_cast<JSFunction*>(asObject(want))->code;
+        // The block that holds this instruction holds a count of the callee's block.
+        const std::uint64_t word = *wordsAt(i);
+        const bool callee = word & 1, anyThis = word & 2;
+        const std::int32_t root = std::int32_t(word >> 32);
         a_.mov(RAX, R(in.a));
         if (!want.isInt32()) {
             a_.movImm(RDX, want.bits);
@@ -8848,9 +8980,9 @@ void Baseline::jumps(std::uint32_t i, const Ins& in)
         a_.mov(RCX, mem(RAX, kFnCode));
         if (callee) {
             // That block, or a copy of it with calls run in place that its function runs now (`mergeInline`).
-            if (!callee->rootId())
+            if (!root)
                 a_.jmp(no);  // (0 is a native function's too)
-            a_.cmpI32(mem(RAX, kFnRoot), std::int32_t(callee->rootId()));
+            a_.cmpI32(mem(RAX, kFnRoot), root);
         } else {
             a_.test(RCX, RCX);
             a_.jcc(CE, no);
@@ -8861,7 +8993,7 @@ void Baseline::jumps(std::uint32_t i, const Ins& in)
         }
         const unsigned self = in.a + 1u;
         const bool thisKnown = optimizing() && self < factShape_.size() && factShape_[self] != 0;
-        if ((!callee || !(callee->flags & (CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kNoThis))) && !thisKnown) {
+        if (!anyThis && !thisKnown) {
             a_.mov(RAX, R(self));
             needObject(RAX, no);
         }
@@ -9004,7 +9136,7 @@ void Baseline::jumps(std::uint32_t i, const Ins& in)
         // %Promise%, or the built-in named, which live as long as the context.
         const std::uint32_t target = i + 1 + std::uint32_t(op == Op::JNotPromise ? in.jump() : std::int32_t(in.jump16()));
         a_.mov(RAX, R(in.a));
-        a_.movImm(RDX, op == Op::JNotPromise ? vm_.promiseCtor.bits : vm_.builtinFor(in.b).bits);
+        a_.movImm(RDX, *wordsAt(i));
         a_.cmp(RAX, RDX);
         goIf(CNE, i, target);
         return;
@@ -10695,20 +10827,26 @@ void Baseline::putPropKnown(const Ins& in, std::uint32_t shape, std::uint32_t in
 void Baseline::addSlot(std::uint32_t shape, std::uint32_t index, Label& bad)
 {
     const Shape* s = liveShape(shape);
-    if (!s) {
+    addSlotOf(s ? s->aux : -1, index, bad);
+}
+
+void Baseline::addSlotOf(std::int32_t aux, std::uint32_t index, Label& bad)
+{
+    if (aux < 0) {
         a_.jmp(bad);
         return;
     }
-    if (index < s->aux) {
+    const std::uint32_t in = std::uint32_t(aux);
+    if (index < in) {
         a_.lea(RDX, mem(RAX, kObjInline + std::int32_t(8 * index)));
         return;
     }
     a_.mov(RDX, mem(RAX, kObjSlots));
     a_.test(RDX, RDX);
     a_.jcc(CE, bad);
-    a_.cmpI32(mem(RDX, -8), std::int32_t(index - s->aux));
+    a_.cmpI32(mem(RDX, -8), std::int32_t(index - in));
     a_.jcc(CBE, bad);
-    a_.lea(RDX, mem(RDX, std::int32_t(8 * (index - s->aux))));
+    a_.lea(RDX, mem(RDX, std::int32_t(8 * (index - in))));
 }
 
 void Baseline::getSuperProp(std::uint32_t i, const Ins& in)
@@ -11110,13 +11248,13 @@ void Baseline::putElem(std::uint32_t i, const Ins& in)
 
 void Baseline::initProp(std::uint32_t i, const Ins& in)
 {
-    const std::uint16_t cacheId = code_->code[i + 1].a;
-    const InlineCache* ic = cacheId != kNoCache ? &code_->caches[cacheId] : nullptr;
-    if (!ic) {
+    const CodeLook::Prop p = propAt(i);
+    if (p.kind == CodeLook::Prop::General) {
         helperOp(i, &helperThunk<jitInitProp>);
         return;
     }
-    if (ic->shape == 0 || ic->next == 0) {
+    if (p.kind == CodeLook::Prop::Shared) {
+        const InlineCache* const ic = &code_->caches[code_->code[i + 1].a];
         // The cache learned nothing before this code was made (a literal not run yet): what it learns later, read here
         // as the helper reads it. An inline slot only.
         Label& bad = slow(i, &helperThunk<jitInitProp>);
@@ -11141,19 +11279,23 @@ void Baseline::initProp(std::uint32_t i, const Ins& in)
     }
     Label& bad = slow(i, &helperThunk<jitInitProp>);
     a_.mov(RAX, R(in.a));
-    a_.cmpI32(mem(RAX, 0), std::int32_t(ic->shape));
+    a_.cmpI32(mem(RAX, 0), std::int32_t(p.ways[0].shape));
     a_.jcc(CNE, bad);
-    addSlot(ic->shape, ic->index, bad);
+    addSlotOf(p.ways[0].aux, p.ways[0].index, bad);
     a_.mov(RCX, R(in.c));
     a_.mov(mem(RDX, 0), RCX);
-    a_.mov32(mem(RAX, 0), std::int32_t(ic->next));
+    a_.mov32(mem(RAX, 0), std::int32_t(p.next));
 }
 
 /// The address of the global object's property the record of instruction `i` names, into rdx; `bad` when the record is
 /// not for the global object as it is now. Clobbers rax and rcx.
 void Baseline::globalRecSlot(std::uint32_t i, Label& bad, bool write)
 {
-    JSObject* g = vm_.global;
+    // (On a helper: the global object of the block's realm, whichever runs meanwhile.)
+    const std::uint64_t* const seen = look_ ? wordsAt(i) : nullptr;
+    const std::uint64_t word = seen ? seen[0] : reinterpret_cast<std::uint64_t>(vm_.global) | std::uint64_t(vm_.global->h.aux) << 48;
+    const std::uint64_t watch = seen ? seen[1] : reinterpret_cast<std::uint64_t>(vm_.globalWatch.get());
+    const std::int32_t aux = std::int32_t(word >> 48);
     if (code_->globalRecs.empty())
         code_->globalRecs.assign(code_->code.size(), CodeBlock::GlobalRec{});
     a_.movImm(RCX, reinterpret_cast<std::uint64_t>(&code_->globalRecs[i]));
@@ -11161,25 +11303,25 @@ void Baseline::globalRecSlot(std::uint32_t i, Label& bad, bool write)
     a_.alu32(7, RAX, mem(R12, kVmGlobalEpoch));
     a_.jcc(CNE, bad);
     a_.mov32(RAX, mem(RCX, 4));
-    if (write && vm_.globalWatch) {
+    if (write && watch) {
         // A slot whose value optimized code relies on is written by the runtime.
         Label plain;
         a_.aluI32(7, RAX, std::int32_t(VM::kWatchable));
         a_.jcc(CAE, plain);
-        a_.movImm(RDX, reinterpret_cast<std::uint64_t>(vm_.globalWatch.get()));
+        a_.movImm(RDX, watch);
         a_.testI8(mem(RDX, RAX, 1), VM::kWatched);
         a_.jcc(CNE, bad);
         a_.bind(plain);
     }
     Label outside, have;
-    a_.movImm(RDX, reinterpret_cast<std::uint64_t>(g));
-    a_.aluI32(7, RAX, std::int32_t(g->h.aux));
+    a_.movImm(RDX, word << 16 >> 16);
+    a_.aluI32(7, RAX, aux);
     a_.jcc(CAE, outside);
     a_.lea(RDX, mem(RDX, RAX, 8, kObjInline));
     a_.jmp(have);
     a_.bind(outside);
     a_.mov(RDX, mem(RDX, kObjSlots));
-    a_.aluI32(5, RAX, std::int32_t(g->h.aux));
+    a_.aluI32(5, RAX, aux);
     a_.lea(RDX, mem(RDX, RAX, 8));
     a_.bind(have);
 }
@@ -12346,18 +12488,18 @@ void Baseline::noteCalled(std::uint32_t i)
 }
 
 /// `callProf` and `callTargets` of the block, made whole.
-void Baseline::needCallTables()
+void Baseline::needCallTables(CodeBlock* code)
 {
-    if (code_->callProf.empty())
-        code_->callProf.assign(code_->code.size(), 0);
-    if (code_->callTargetAt.empty()) {
+    if (code->callProf.empty())
+        code->callProf.assign(code->code.size(), 0);
+    if (code->callTargetAt.empty()) {
         // One place for each call (made whole now: the code has their addresses).
-        code_->callTargetAt.assign(code_->code.size(), 0);
+        code->callTargetAt.assign(code->code.size(), 0);
         std::uint32_t calls = 0;
-        for (std::uint32_t j = 0; j < n_; j += length(j))
-            if (const Op op = code_->code[j].opcode(); op == Op::Call || op == Op::IterNext || op == Op::GenStep || op == Op::DelegateCall)
-                code_->callTargetAt[j] = ++calls;
-        code_->callTargets.resize(calls);
+        for (std::uint32_t j = 0; j < code->code.size(); j = opt::nextOf(*code, j))
+            if (const Op op = code->code[j].opcode(); op == Op::Call || op == Op::IterNext || op == Op::GenStep || op == Op::DelegateCall)
+                code->callTargetAt[j] = ++calls;
+        code->callTargets.resize(calls);
     }
 }
 
@@ -13071,6 +13213,8 @@ void VM::releaseRetiredCodeOffStack() noexcept
 void noteHot(VM& vm, CodeBlock* code, std::uint32_t index, std::uint64_t uid) { noteHotCallee(vm, code, index, uid); }
 void noteObject(CodeBlock& code, std::size_t i) noexcept { noteAhead(code, i, graph::note::Shape); }
 
+void ageBaseJobs(VM& vm) noexcept;
+
 void VM::ageCode() noexcept
 {
     codeByUid_.forEach([this](std::uint64_t, CodeBlock* code) {
@@ -13090,6 +13234,7 @@ void VM::ageCode() noexcept
 #if defined(__aarch64__)
     sweepGraphJobs();
 #endif
+    ageBaseJobs(*this);
     const std::size_t limit = ctx.options.jit.codeCacheLimit;
     if (limit && codeInUse() > limit / 4 * 3)
         codeDropDue_ = true;
@@ -13156,6 +13301,7 @@ bool VM::forgetShapeIds() noexcept
 {
     if (codeWork_ || frameTop != frameBase)
         return false;
+    dropBaseJobs(*this, nullptr);
     if (!retiredCode_.empty())
         releaseRetiredCode();
     // What each realm holds of them: the one that runs, and the others.
@@ -13311,10 +13457,20 @@ bool tier1Available() noexcept
     return entryStub() != nullptr;
 }
 
-void compileTier1(VM& vm, CodeBlock* code)
+static void haveTier1(VM& vm, CodeBlock* code, Tier1Code* t);
+
+#include "base_job.inc"
+
+void compileTier1(VM& vm, CodeBlock* code, When when)
 {
     SCRIPT_VM_CENSUS_TIME(Tier1Nanos);
+    if (when == When::Calls)
+        when = code->hotness >= vm.tier1Threshold + code->code.size() / 64 ? When::Due : When::Near;
+    if (when == When::Near && code->noHelper)
+        return;
     const VM::CodeWork busy(vm);
+    if ((!vm.baseJobs.empty() || when != When::Now) && BaseJob::settles(vm, code, when))
+        return;
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     const CompileTime timed("baseline", code);
 #endif
@@ -13335,43 +13491,20 @@ void compileTier1(VM& vm, CodeBlock* code)
     (void)codeRoomRefused();
     if ((code->flags & CodeBlock::kGenerator) && !code->suspendMax)
         opt::planSuspends(*code);  // (an async function that has not waited yet)
-    // A conditional branch that did not reach (a very large function) is made long, and only that one: the compile goes again
-    // until none is out of reach. If a round finds none to name, every branch is made long.
-    Tier1Code* t = nullptr;
-    Asm::longSet().clear();
-    // A very large function would be compiled again for each branch found out of reach: every branch is long at once.
-    if (code->code.size() > 4000) {
-        Asm::longBranchDefault() = true;
-        t = Baseline(vm, code).compile();
-        Asm::longBranchDefault() = false;
-    }
-    for (int round = 0; !t; ++round) {
-        Asm::reachFailed() = false;
-        Asm::newLong().clear();
-        t = Baseline(vm, code).compile();
-        if (t || !Asm::reachFailed())
-            break;
-        if (round >= 16 || Asm::newLong().empty()) {
-            Asm::longBranchDefault() = true;
-            t = Baseline(vm, code).compile();
-            Asm::longBranchDefault() = false;
-            break;
-        }
-        std::vector<bool>& set = Asm::longSet();
-        for (std::uint32_t n : Asm::newLong()) {
-            if (set.size() <= n)
-                set.resize(n + 1, false);
-            set[n] = true;
-        }
-    }
-    Asm::longSet().clear();
-    if (!t) {
+    Baseline::Written w;
+    if (!Baseline::writeAll(vm, code, w)) {
         if (codeRoomRefused()) {
             code->tier1Failed = false;  // no room (the limit, or the region full): again once as many calls have passed
             code->hotness = 0;
         }
         return;
     }
+    haveTier1(vm, code, Baseline::made(vm, code, w));
+}
+
+/// `t` is the block's baseline code from now on.
+static void haveTier1(VM& vm, CodeBlock* code, Tier1Code* t)
+{
     code->tier1 = t;
     vm.plainCall(code);
     thisSlotsOf(code);
@@ -13493,7 +13626,8 @@ std::uint64_t enterTier1Again(VM& vm, Frame* fr, const Tier1Code* code)
 
 std::uint64_t enterTier1Again(VM&, Frame*, const Tier1Code*) { return 0; }
 bool tier1Available() noexcept { return false; }
-void compileTier1(VM&, CodeBlock* code) { code->tier1Failed = true; }
+void compileTier1(VM&, CodeBlock* code, When) { code->tier1Failed = true; }
+void dropBaseJobs(VM&, CodeBlock*) noexcept {}
 void releaseTier1(Tier1Code*, VM*) noexcept {}
 void dropGraphJobOf(Tier1Code*, VM*) noexcept {}
 void releaseTier2(Tier2Code*, VM*) noexcept {}

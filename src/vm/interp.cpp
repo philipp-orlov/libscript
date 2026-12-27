@@ -3186,10 +3186,10 @@ Frame* fr = vm.frameTop - 1;
     do {                                                                                 \
         /* in a single step, the frames of a call it made may move into compiled code; the stepped one not */ \
         if (!Step || fr != home) {                                                       \
-            if (vm.tier1Threshold && !code->tier1Failed && ++code->hotness >= kOsrAfter + code->code.size()) [[unlikely]] { \
+            if (vm.tier1Threshold && !code->tier1Failed && ++code->hotness >= kOsrAfter / 8) [[unlikely]] { \
                 fr->pc = pc;                                                             \
                 if (!code->tier1)                                                        \
-                    compileTier1(vm, code);                                              \
+                    compileTier1(vm, code, code->hotness >= kOsrAfter + code->code.size() ? When::Due : When::Near); \
                 if (code->tier1) {                                                       \
                     const bool wasEntry_ = fr->entry;                                    \
                     const std::uint16_t dst_ = fr->retDst;                               \
@@ -5246,10 +5246,10 @@ do_call: {
         SET(ins->a, made);
         NEXT();
     }
-    if (!c->tier1 && !c->tier1Failed && c->callsMature(vm.tier1Threshold)) {
+    if (!c->tier1 && !c->tier1Failed && c->callsNear(vm.tier1Threshold)) {
         CodeBlock* d = tierUpBlock(vm, f, c);
         if (d == c)
-            compileTier1(vm, c);
+            compileTier1(vm, c, When::Calls);
         c = d;
     }
     // A call of strict code whose result the function returns at once, with no handler around it (a tail call): the
@@ -8752,8 +8752,8 @@ JSValue VM::callInternal(JSValue callee, JSValue thisValue, const JSValue* args,
     JSValue* savedTop = stackTop;
     *frameTop++ = Frame{c, f, nullptr, R, 0, 0, argc, construct, true, 0,
                                           construct ? (target.isUndefined() ? callee : target) : JSValue::undefined()};
-    if (!c->tier1 && !c->tier1Failed && c->callsMature(tier1Threshold))
-        compileTier1(*this, c);
+    if (!c->tier1 && !c->tier1Failed && c->callsNear(tier1Threshold))
+        compileTier1(*this, c, When::Calls);
     const JSValue result = c->tier1 ? enterTier1(*this, c->tier1, 0) : run(*this);
     stackTop = savedTop;
     // The frame let go of its own registers; `this` and the arguments are ours.
@@ -8974,8 +8974,8 @@ JSValue VM::startAsync(JSFunction* f, JSValue thisValue, const JSValue* args, st
     if (argsArray)
         setReg(*this, R[1 + c->nparams], toJSValue(argsArray));
     *frameTop++ = Frame{c, f, nullptr, R, 0, 0, argc, false, true, 0, JSValue::undefined()};
-    if (!c->tier1 && !c->tier1Failed && c->callsMature(tier1Threshold))
-        compileTier1(*this, c);
+    if (!c->tier1 && !c->tier1Failed && c->callsNear(tier1Threshold))
+        compileTier1(*this, c, When::Calls);
     const JSValue result = c->tier1 ? enterTier1(*this, c->tier1, 0) : run(*this);
     stackTop = R;
     clearRegs(*this, R, 0, 1 + n);

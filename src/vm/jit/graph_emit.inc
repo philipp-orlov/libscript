@@ -5395,11 +5395,41 @@ struct GraphEmit
         const Loc ol = A.out(v);
         Label& cold = labels.emplace_back();
         Label& back = labels.emplace_back();
-        movX(1, o);
-        if (push)
-            movX(0, x);
-        B.arrayPushPop(n.bc, push, cold);
-        movX(d, 8);
+        const auto any = [this, o, x, d, push, bc = n.bc, &cold] {
+            movX(1, o);
+            if (push)
+                movX(0, x);
+            B.arrayPushPop(bc, push, cold);
+            movX(d, 8);
+        };
+        if (n.flag & kFRest) {
+            // A plain array with room; the others after the code.
+            Label& other = labels.emplace_back();
+            holes(o, n.bc, other, true);
+            static_assert(kHdrCls == kHdrFlags + 1);
+            ld(At::LdrH, kT3, o, kHdrFlags);
+            a.rawImm(kT2, 0xFF00u | cellflags::kFrozen | cellflags::kNotExtensible);
+            rrr(0x0A000000u, kT3, kT3, kT2);
+            cmpWI(kT3, std::int32_t(ObjClass::Array) << 8);
+            cond(NE, other);
+            ld(At::LdrW, 1, o, kArrayLength);
+            ld(At::LdrW, kT3, o, kArrayCapacity);
+            cmpW(1, kT3);
+            cond(HS, cold);
+            packed(o, 1, x, nd(n.in[1]).type);
+            ld(At::LdrX, 2, o, kArrayElems);
+            a.rawMemAt(At::StrX, x, 2, 1);
+            a.raw(0x11000400u | 1u << 5 | 3u);  // add w3, w1, 1
+            ld(At::StrW, 3, o, kArrayLength);
+            rrr(0xAA000000u, d, 3, kTag);
+            later.push_back([this, any, &other, &back] {
+                a.bind(other);
+                any();
+                a.rawBranch(back);
+            });
+        } else {
+            any();
+        }
         a.bind(back);
         const std::uint64_t live = A.across[place_] & ~(ol >= 0 ? 1ull << ol : 0);
         const std::uint32_t place = place_, bc = n.bc;

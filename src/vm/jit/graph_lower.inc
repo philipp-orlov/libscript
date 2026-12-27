@@ -2797,8 +2797,11 @@ struct GraphLower
             callee(f);
             const Id o = arg(0);
             const Id tok = ckObj(o);
+            // (What is no number goes into a plain array: that is looked at first.)
+            const std::uint8_t rest = in.c && (think(in.b + 2u) & ~ty::Num) ? restHoles() & graph::kFRest : 0;
             const Id v = make(NOp::ArrCall, in.c ? std::uint16_t(ty::Num) : std::uint16_t(ty::Any & ~(ty::Hole | ty::Uninit | ty::Box)), o, in.c ? arg(1) : kNo, tok);
             at(v).aux = in.c;
+            at(v).flag |= rest;
             at(v).state = here();
             def(v);
             return true;

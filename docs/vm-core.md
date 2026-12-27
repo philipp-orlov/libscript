@@ -416,14 +416,15 @@ They run in this order. A letter in `GRAPH_OFF` turns a pass off in a build with
 | r | `narrow` | ranges of int32s: no overflow checks and no bound checks where the range proves them; one bound check for indexes of a block that are near each other |
 | h | `hoist` | guards and loads before the loop; a bound check also from a block that not each round comes to |
 | y | `carry` | a variable in a box or a slot that a loop reads and writes is read once before it, and `memory` hands it from round to round |
-| u | `unswitch` | one loop for each answer to a question that does not change in the loop |
+| u | `unswitch` | one loop for each answer to a question that does not change in the loop, and one for an array that is one of doubles |
 | n | `unroll` | two or more rounds for each way back, in small loops without calls |
 | f | `frame` | stores to the frame only where a call or a scan reads them |
 | o | `objects`, `closures` | objects and closures that only a way out wants are made there |
 | a | `holes` | one check for the holes among the doubles that a value is made from; what leaves the code between goes back to the first read |
 | d | `doublesAround` | whole numbers that a loop only uses as doubles stay doubles |
 | x | `addresses` | elements a known number apart, two sums or more, share the address of one |
-| t | `orderSums`, `lateSums` | in a loop, the part of a sum that waits for the round before is added last; a sum that only a way out wants is made there |
+| q | `orderSums` | in a loop, the part of a sum that waits for the round before is added last |
+| t | `lateSums` | in a loop, a sum that only a way out wants is made there |
 | i | `combine` | two operations that are one instruction |
 | c | `recurrences` | a double that a loop makes from the last one stays in its register |
 | s | `switches` | many tests of one value become one table |
@@ -435,6 +436,9 @@ They run in this order. A letter in `GRAPH_OFF` turns a pass off in a build with
 - `carry` made UniPoker 4% faster: its random numbers are in a variable of a closure.
 - `nearIndexes` and `addresses` made mandreel 2% faster, with 4% fewer instructions. A sum lost at 32 bits is no index of an array
   below 2^30 bytes, so the checks of the index hold for the new form too.
+- `unswitch` also gives a loop its own version for an array of doubles that it puts numbers into. All elements that the loop
+  puts through the general node must go into that one array, so nothing in the loop changes its class or its length. A hole, or
+  an index past the end, leaves the code before the store. This made navier-stokes 4% faster.
 - `Pass::dominates` compares two numbers of each block (`GBlock::domAt`, `domSize`). `shape()` sets them.
 - `Pass::settle` finds the node that stands for each replaced node through a table. The states name thousands of nodes.
 - `Pass::compact` numbers the nodes again after the first round. No pass may keep a node number over it.
@@ -544,6 +548,9 @@ it is. Each such thing it used is in `Tier2Code::rests` (`VM::restOn`: the watch
 `Rare` of a prototype). When a watched thing changes, `VM::epochMoved` writes the jumps into the code that rests on it, and
 other code goes on. A change that is not of one such thing (a global deleted, a buffer detached) names none, and all code
 leaves. On x86-64 and in tier 2 the code compares the epoch, so it leaves for any change.
+A variable of a closure is such a constant only while its block has one function (`CodeBlock::only`). A generator's function
+runs another block (`GenPlan::start`), so its body finds the function through that block. When a second function with the same
+body is made, `VM::functionMade` moves the epoch for the body, and the code of the body and of its step leaves.
 
 An object that methods are taken from gets a shape tree of its own (`VM::watchMethod`), so that no store cached before writes
 to it unseen. Of the objects on the way to it only the names matter. A class often has data beside its methods. A write of
@@ -866,7 +873,8 @@ compiled code. Another key, or an entry whose key could be equal with other bits
 and `delete` are plain C calls (`scriptVmSsaTablePut`), with the registers kept.
 The graph tier splits a lookup in two nodes. `TabFind` gives the end of the entry, or 0; `TabVal` reads the value. `has` is a
 comparison of the first with 0, so `has(k)` and a `get(k)` after it search once, as long as nothing between them can change a
-table (`mm::Glob` in `readsOf` and `writesOf`). An int32 or an object is looked for in place. Other keys go to a shared routine
+table (`mm::Glob` in `readsOf` and `writesOf`). An int32 or an object is looked for in place. So is a key that a check before
+has found to be an int32 (`kFIntKey`): the code tests its tag again, so a pass may move the node. Other keys go to a shared routine
 (`GraphStubs::find`), which also compares the texts of strings that are no atoms. What that leaves goes to `scriptVmTableEntry`.
 The first key of a table makes one block for 2 entries and 8 places of the index (`TableState::takeFirst`). The table keeps this
 block as long as it lives. A table that stays empty has no block, so a walk over many such tables reads less memory. `new Map` and `new Set` without a value to copy from are one C call (`scriptVmGraphNewTable`).
@@ -1227,6 +1235,8 @@ keeps what makes the next remainders quick:
   then rests on `RegExp.prototype` as made, and a call looks only at the text (`refusesSite`).
 - The groups that `RegExp.$1` and its kin report are found when a program reads them (`settleLegacy`). A match notes only the
   RegExp, the text and where it began to look.
+- The array of a match has its first four properties in its own cell (`matchArrayPlain`, `SlotsHeader::pad` 2). More of them, or
+  a `Rare`, get storage of their own (`growSlots`, `leafRareOf`). This made js-tokens 4% faster, and it needs no more memory.
 - A short text that a match cuts out is an atom only when it was cut out a little while ago too (`textOnce`). Until then it
   is a string of its own.
 - When every match begins with a unit of a set, or at the start or the end of the input (`^\s+|\s+$`), the search goes

@@ -4873,7 +4873,7 @@ struct GraphEmit
         Label& end = labels.emplace_back();
         const std::uint16_t t = nd(n.in[1]).type;
         const TableLayout l = tableLayout();
-        const bool number = t == ty::Int;
+        const bool number = t == ty::Int || (n.flag & kFIntKey);
         const auto find = [this, cls = n.aux] {
             a.rawImm(kT2, cls);
             stub(graphStubs().find);
@@ -4882,6 +4882,10 @@ struct GraphEmit
         if (here) {
             if (!number && t != ty::Obj)
                 checkType(key, ty::Obj, false, shared);
+            if (number && t != ty::Int) {
+                cmpX(key, kTag);
+                cond(LO, shared);
+            }
             Label none, have;
             Label& next = labels.emplace_back();
             Label& other = labels.emplace_back();

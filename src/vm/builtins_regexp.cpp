@@ -566,6 +566,7 @@ template <bool Direct = false>
 JSValue matchArrayPlain(VM& vm, JSValue input, StringView s, const std::int32_t* bounds, std::size_t groups)
 {
     constexpr std::uint32_t kProperties = 4;  // (`JSObject::growSlots` gives no fewer)
+    constexpr std::size_t kPlaces = 16;
     if (!vm.matchRoot) [[unlikely]] {
         JSArray* a = vm.newArray(vm.protos.array, 0, std::uint32_t(groups));
         Handle keep = Handle::adopt(toJSValue(a));
@@ -579,16 +580,23 @@ JSValue matchArrayPlain(VM& vm, JSValue input, StringView s, const std::int32_t*
     }
     // `VM::newArray` for an array of the usual prototype (its shape is `matchRoot`), and the three properties in the order
     // that made `matchShape`.
-    auto* a = static_cast<JSArray*>(vm.allocCell(sizeof(JSArray), Kind::Object, ObjClass::Array, 0));
+    // The slots are in the cell too, behind the elements when those are not too many.
+    const std::uint32_t places = groups <= kPlaces ? std::max(JSArray::kSmall, std::uint32_t(groups + 1) & ~1u) : JSArray::kSmall;
+    const std::size_t bytes = JSArray::bytesFor(places);
+    auto* a = static_cast<JSArray*>(vm.allocCell(bytes + sizeof(SlotsHeader) + 8u * kProperties, Kind::Object, ObjClass::Array, 0));
+    auto* const header = reinterpret_cast<SlotsHeader*>(reinterpret_cast<char*>(a) + bytes);
+    header->rare = nullptr;
+    header->capacity = kProperties;
+    header->pad = 2;
     a->h.shape = vm.matchRoot;
-    a->slots = nullptr;
+    a->slots = reinterpret_cast<JSValue*>(header + 1);
     a->store = a->small;
     a->length = 0;
     a->packed = 0;
     a->site = 0;
-    a->capacity = JSArray::kSmall;
+    a->capacity = places;
     try {
-        if (groups > JSArray::kSmall)
+        if (groups > places)
             a->reserve(vm, std::uint32_t(groups));
         for (std::size_t g = 0; g < groups; ++g) {
             const std::int32_t from = bounds[2 * g], to = bounds[2 * g + 1];
@@ -603,11 +611,6 @@ JSValue matchArrayPlain(VM& vm, JSValue input, StringView s, const std::int32_t*
             }
             a->length = std::uint32_t(g + 1);
         }
-        auto* const header = static_cast<SlotsHeader*>(vm.allocStorage(a, sizeof(SlotsHeader) + 8u * kProperties));
-        header->rare = nullptr;
-        header->capacity = kProperties;
-        header->pad = 0;
-        a->slots = reinterpret_cast<JSValue*>(header + 1);
     } catch (...) {
         release(toJSValue(a));
         throw;

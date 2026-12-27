@@ -566,8 +566,10 @@ JSFunction* VM::newFunction(JSObject* proto, CodeBlock* code, Box* const* upvalu
     }
     // What a call of a generator or an async function runs, when that is a block of its own by now (asked now: making the
     // cell may have freed one).
-    if (!(code->flags & CodeBlock::kSmall) && code->gen && code->gen->start) [[unlikely]]
+    if (!(code->flags & CodeBlock::kSmall) && code->gen && code->gen->start) [[unlikely]] {
+        functionMade(code, nullptr);  // (one more that has its body)
         code = code->gen->start;
+    }
     // The copy of the block with its calls run in place, when a function of it has one.
     while (code->mergedCopy) [[unlikely]]
         code = code->mergedCopy;
@@ -759,7 +761,7 @@ void JSObject::growSlots(VM& vm, std::uint32_t capacity)
         std::memcpy(fresh, slots, 8u * old);
     for (std::uint32_t i = old; i < capacity; ++i)
         fresh[i] = JSValue::undefined();
-    if (slots && slotsHeader()->pad) {
+    if (slots && slotsHeader()->pad && header->rare) {
         // A shared header (a promise's resolver, a proxy): its `Rare` is shared too, and this object takes a copy of it. What a
         // shared one holds: the native, its data, the length and the number of the kind, or an empty dictionary.
         const Rare* from = header->rare;
@@ -779,7 +781,7 @@ void JSObject::growSlots(VM& vm, std::uint32_t capacity)
             own->dict = ::new (PoolAlloc<Dictionary>().allocate(1)) Dictionary();
             vm.needsFinalizer(this);
         }
-    } else if (slots) {
+    } else if (slots && !slotsHeader()->pad) {
         vm.freeStorage(slotsHeader(), sizeof(SlotsHeader) + 8u * old);
     }
     slots = fresh;
@@ -807,8 +809,8 @@ Rare& JSObject::leafRareOf(VM& vm)
             growSlots(vm, slotCapacity());  // a shared header and `Rare` (a promise's resolver): its own from now on
         return *slotsHeader()->rare;
     }
-    if (!slots)
-        growSlots(vm, 0);
+    if (!slots || slotsHeader()->pad)
+        growSlots(vm, slotCapacity());
     auto* r = ::new (vm.allocStorage(this, sizeof(Rare))) Rare();
     slotsHeader()->rare = r;
     h.flags |= cellflags::kHasRare;
@@ -955,6 +957,10 @@ void VM::functionMade(CodeBlock* code, JSFunction* f) noexcept
         epochMoved();
         return;
 #endif
+        if (code->flags & CodeBlock::kGenerator) {
+            epochMoved(code);  // (the code of its step too, whichever of them)
+            return;
+        }
         // Only this block's SSA code takes its function's variables for constants (`ssaUpvalConst`), and that code checks
         // them at epoch sites, written over with jumps here.
         for (Tier2Code* t = code->tier2; t; t = t->older) {

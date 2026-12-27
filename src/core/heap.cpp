@@ -455,7 +455,7 @@ constexpr std::uint64_t kCollectShare = 32;
 constexpr std::uint64_t kManualShare = 4;
 /// Collections that take more than one part in this of the time are dear: the heap may grow further between them (`paceBudget`).
 constexpr std::uint64_t kDearShare = 20;
-constexpr unsigned kMaxBudgetShare = 2;  ///< at most by this many times `Options::gcThreshold`
+constexpr unsigned kMaxBudgetShare = 4;  ///< at most by this many times `Options::gcThreshold`
 constexpr std::uint64_t kTimeCheckBytes = 1u << 20;  ///< made between two looks at the time
 /// How much is made between two looks at whether the heap has fallen that far.
 constexpr std::uint64_t kBurstCheckBytes = 1u << 20;
@@ -708,10 +708,11 @@ void ContextImpl::collectIfDue()
 }
 
 /// A program that makes a lot and keeps little spends its time collecting a small heap again and again: twice the budget,
-/// and twice the growth of a large heap, halves that. It goes back once collections are rare or cheap.
+/// and twice the growth of a large heap, halves that. Where they still take a tenth of the time, the budget doubles once more.
+/// It goes back once collections are rare or cheap.
 void ContextImpl::paceBudget(std::uint64_t took, std::uint64_t ran) noexcept
 {
-    if (took * kDearShare > ran && budgetShare_ < kMaxBudgetShare)
+    if (took * (kDearShare / budgetShare_) > ran && budgetShare_ < kMaxBudgetShare)
         budgetShare_ *= 2;
     else if (took * kDearShare * 4 < ran && budgetShare_ > 1)
         budgetShare_ /= 2;
@@ -725,7 +726,7 @@ void ContextImpl::armBudgets() noexcept
     if (traced)
         baseBytes *= options.cycles == Context::Options::Cycles::Manual ? kManualShare : budgetShare_;
     // What survived is walked each time, so a small heap waits for a fixed growth: twice a small number comes too soon.
-    nextGcBytes = std::max<std::uint64_t>(heapBytes + baseBytes, heapBytes * (1 + (traced ? budgetShare_ : 1)));
+    nextGcBytes = std::max<std::uint64_t>(heapBytes + baseBytes, heapBytes * (1 + (traced ? std::min(budgetShare_, 2u) : 1)));
     const std::uint64_t alive = liveObjects + liveStrings;
     nextGcCells = std::max<std::uint64_t>({kMinCellBudget, alive * 2, alive + gcCellRoom()});
     lowGcBytes = heapBytes * 2 >= kBurstBytes ? heapBytes / 8 : 0;

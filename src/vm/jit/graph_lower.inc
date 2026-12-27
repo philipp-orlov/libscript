@@ -1076,15 +1076,20 @@ struct GraphLower
             return false;
         if (holder->cls() != ObjClass::Function && const_cast<JSObject*>(holder)->proto(B.vm_) != B.vm_.protos.object)
             return false;
+        return !stores(atom);
+    }
+    /// How often the code stores under the name `atom`: 0, 1, or 2 for more.
+    unsigned stores(std::uint32_t atom)
+    {
         if (stored_.empty()) {
             stored_.assign(code.atoms.size(), 0);
             for (std::uint32_t i = 0; i < code.code.size(); i = opt::nextOf(code, i))
-                if (code.code[i].opcode() == Op::PutProp)
-                    stored_[code.code[i].b] = 1;
+                if (std::uint8_t* const n = code.code[i].opcode() == Op::PutProp ? &stored_[code.code[i].b] : nullptr; n && *n < 2)
+                    ++*n;
         }
-        return !stored_[atom];
+        return stored_[atom];
     }
-    std::vector<std::uint8_t> stored_;  ///< per name: whether the code stores under it (made at the first question)
+    std::vector<std::uint8_t> stored_;  ///< per name (made at the first question)
     /// The check that `idx` is in the typed array `o` of kind `kind`, and where its elements are. Of a known array both are
     /// constants while the epoch stands: what resizes or detaches a buffer moves it.
     Id inTyped(Id o, ElemKind kind, Id idx, bool put, Id* data)
@@ -1610,7 +1615,8 @@ struct GraphLower
             return false;
         const JSValue holder = *to;
         JSObject* const p = asObject(holder);
-        if (p->cls() != ObjClass::Plain || !p->isProto() || p->isDictionary(B.vm_))
+        // (Not when the code gives it another value too, which would end the watch, and with it the code.)
+        if (p->cls() != ObjClass::Plain || !p->isProto() || p->isDictionary(B.vm_) || (p->rare() && p->rare()->watchBroken) || stores(in.b) > 1)
             return false;
         std::uint8_t attrs = 0;
         const JSValue* const slot = p->findOwn(B.vm_, code.atoms[in.b], &attrs);

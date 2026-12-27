@@ -734,6 +734,15 @@ CodeBlock* smallerBody(CodeBlock* C)
     return C;
 }
 
+/// The copy that runs in the place of `c`, or will as soon as a helper has written its baseline code (`copyLater`); null: none.
+CodeBlock* copyOf(const CodeBlock& c) noexcept
+{
+    if (c.mergedCopy || !c.tier1)
+        return c.mergedCopy;
+    CodeBlock* const d = c.tier1->copyAhead;
+    return d && (c.tier1->copyLooks || !d->tier1) ? d : nullptr;
+}
+
 /// The block `uid`, or what runs in its place now: the copy that its one function has, what a call of a generator runs, a
 /// generator's step.
 CodeBlock* blockNow(VM& vm, std::uint64_t uid)
@@ -741,8 +750,8 @@ CodeBlock* blockNow(VM& vm, std::uint64_t uid)
     CodeBlock* C = uid ? vm.codeByUid(uid) : nullptr;
     if (C && C->gen && C->gen->start)
         C = C->gen->start;
-    while (C && C->mergedCopy && C->made == 1)
-        C = C->mergedCopy;
+    while (C && copyOf(*C) && C->made == 1)
+        C = copyOf(*C);
     if (C && C->gen && C->gen->of)
         C = C->gen->of->gen->step;
     return C;
@@ -806,8 +815,8 @@ std::vector<CodeBlock*> viaCallee(VM& vm, const CodeBlock& c, std::uint32_t at)
         return out;
     for (const std::uint64_t uid : {t.viaUid, t.viaMore[0], t.viaMore[1], t.viaMore[2]}) {
         CodeBlock* C = uid ? vm.codeByUid(uid) : nullptr;
-        while (C && C->mergedCopy && C->made == 1)
-            C = C->mergedCopy;
+        while (C && copyOf(*C) && C->made == 1)
+            C = copyOf(*C);
         if (C && std::none_of(out.begin(), out.end(), [&](const CodeBlock* o) { return o->rootUid == C->rootUid; }))
             out.push_back(C);
     }

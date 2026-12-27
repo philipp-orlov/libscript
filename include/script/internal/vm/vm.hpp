@@ -1948,6 +1948,7 @@ private:
     void trimStack() noexcept;
 
 public:
+    std::vector<struct BaseJob*> baseJobs;  ///< blocks whose baseline code helpers write (`compileTier1`)
     struct CodeWork
     {
         VM& vm;

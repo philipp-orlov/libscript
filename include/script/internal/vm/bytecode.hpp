@@ -419,9 +419,10 @@ struct CodeHead
     struct Tries
     {
         Early early : 2;
-        std::uint8_t earlyMade : 5;  ///< how many of them there were
+        std::uint8_t earlyMade : 4;  ///< how many of them there were
+        bool noHelper : 1;           ///< no helper thread writes its baseline code (`BaseJob::give`)
         bool loopShapesVary : 1;     ///< a loop of its optimized code was refused an object for its shape
-    } tries{Early::Done, 0, false};
+    } tries{Early::Done, 0, false, false};
     struct Merges
     {
         std::uint8_t again : 4;  ///< how often merging took in a callee found hot later (`noteHot`)
@@ -585,6 +586,13 @@ struct CodeBlock : CodeHead
     {
         return threshold && ++hotness >= threshold + (threshold > 1 ? std::uint32_t(code.size() / 64) : 0);
     }
+    /// The same, and once half of it has passed as well: a helper thread writes the code until it is due (`compileTier1`).
+    bool callsNear(std::uint32_t threshold) noexcept
+    {
+        const bool due = callsMature(threshold);
+        return due || (!tries.noHelper && threshold >= kHelperFrom && hotness >= threshold / 8);
+    }
+    static constexpr std::uint32_t kHelperFrom = 64;  ///< the least threshold with that
     /// The block this one was made from by `selfInline`, which runs the function's calls of itself in place one level deep;
     /// holds a count. Null for a block the compiler made.
     CodeBlock* inlinedFrom = nullptr;

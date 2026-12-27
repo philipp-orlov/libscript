@@ -526,6 +526,8 @@ void VM::cutCode(CodeBlock* code) noexcept
 
 void VM::freeCode(CodeBlock* code) noexcept
 {
+    if (!baseJobs.empty())
+        dropBaseJobs(*this, code);
     delete code->lazy;
     if (code->flags & CodeBlock::kSmall) {
         CodeHead* head = code;
@@ -566,8 +568,10 @@ JSFunction* VM::newFunction(JSObject* proto, CodeBlock* code, Box* const* upvalu
     }
     // What a call of a generator or an async function runs, when that is a block of its own by now (asked now: making the
     // cell may have freed one).
-    if (!(code->flags & CodeBlock::kSmall) && code->gen && code->gen->start) [[unlikely]]
+    if (!(code->flags & CodeBlock::kSmall) && code->gen && code->gen->start) [[unlikely]] {
+        functionMade(code, nullptr);  // (one more that has its body)
         code = code->gen->start;
+    }
     // The copy of the block with its calls run in place, when a function of it has one.
     while (code->mergedCopy) [[unlikely]]
         code = code->mergedCopy;
@@ -658,7 +662,7 @@ JSObject* VM::newThis(JSFunction* f, Shape* root)
     if (f->code->made == 2) {
         // A class made again from the same source (a class in a function that runs often): as the one before.
         if (const std::uint8_t aux = slotsOfKin(f, base)) {
-            base->settled = true;
+            base->settled = 1;
             base->hintTried = true;
             base->slotHint = aux > 3 ? aux : 0;
             return newObject(rootShapeFor(base->proto, aux), aux);
@@ -701,7 +705,7 @@ void VM::settleSlots(JSFunction* f, Shape* base)
     if (first && first->root)
         all.push_back(first->root);
     const std::uint32_t most = mostOf(all);
-    base->settled = true;
+    base->settled = 1;
     if (base->slotHint == Shape::kUnsettled)
         base->slotHint = 0;
     std::uint8_t aux = newSlotsOf(*this, f, base);
@@ -759,7 +763,7 @@ void JSObject::growSlots(VM& vm, std::uint32_t capacity)
         std::memcpy(fresh, slots, 8u * old);
     for (std::uint32_t i = old; i < capacity; ++i)
         fresh[i] = JSValue::undefined();
-    if (slots && slotsHeader()->pad) {
+    if (slots && slotsHeader()->pad && header->rare) {
         // A shared header (a promise's resolver, a proxy): its `Rare` is shared too, and this object takes a copy of it. What a
         // shared one holds: the native, its data, the length and the number of the kind, or an empty dictionary.
         const Rare* from = header->rare;
@@ -779,7 +783,7 @@ void JSObject::growSlots(VM& vm, std::uint32_t capacity)
             own->dict = ::new (PoolAlloc<Dictionary>().allocate(1)) Dictionary();
             vm.needsFinalizer(this);
         }
-    } else if (slots) {
+    } else if (slots && !slotsHeader()->pad) {
         vm.freeStorage(slotsHeader(), sizeof(SlotsHeader) + 8u * old);
     }
     slots = fresh;
@@ -807,8 +811,8 @@ Rare& JSObject::leafRareOf(VM& vm)
             growSlots(vm, slotCapacity());  // a shared header and `Rare` (a promise's resolver): its own from now on
         return *slotsHeader()->rare;
     }
-    if (!slots)
-        growSlots(vm, 0);
+    if (!slots || slotsHeader()->pad)
+        growSlots(vm, slotCapacity());
     auto* r = ::new (vm.allocStorage(this, sizeof(Rare))) Rare();
     slotsHeader()->rare = r;
     h.flags |= cellflags::kHasRare;
@@ -955,6 +959,10 @@ void VM::functionMade(CodeBlock* code, JSFunction* f) noexcept
         epochMoved();
         return;
 #endif
+        if (code->flags & CodeBlock::kGenerator) {
+            epochMoved(code);  // (the code of its step too, whichever of them)
+            return;
+        }
         // Only this block's SSA code takes its function's variables for constants (`ssaUpvalConst`), and that code checks
         // them at epoch sites, written over with jumps here.
         for (Tier2Code* t = code->tier2; t; t = t->older) {
@@ -1155,7 +1163,10 @@ void JSObject::wantsRoom(VM& vm, Shape* s) noexcept
     if (s->count >= h.aux && !isProto() && cls() == ObjClass::Plain) {
         const std::uint32_t want = s->count + 1;
         const std::uint8_t hint = want <= 8 ? 8 : want <= 16 ? 16 : 24;
-        if (s->root && s->root->base && s->root->base->slotHint < hint) {
+        // (Of objects made before they are filled some always outgrow what was settled for them. When `new` gives the next ones more,
+        // those and the first have different shapes from then on: only where many do.)
+        constexpr unsigned kMany = 128;
+        if (Shape* const first = s->root ? s->root->base : nullptr; first && first->slotHint < hint && (!first->settled || ++first->settled > kMany)) {
             s->root->base->slotHint = hint;
             // (And the objects of classes made from the same source later: `slotsOfKin`.)
             std::uint8_t attrs = 0;

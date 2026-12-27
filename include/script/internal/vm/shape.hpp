@@ -229,7 +229,8 @@ struct Shape
     bool hintTried = false;  ///< a first root's: `newSlotsOf` has looked at the text
     /// A first root's: how many slots objects `new` makes need has been seen (`VM::settleSlots`). Before, the first of them get
     /// the most there are, in a tree of their own (`VM::settling_`), and `slotHint` is `kUnsettled`.
-    bool settled = false;
+    /// 0 before; then one more for each object that had no room left in place, until `slotHint` grows (`JSObject::wantsRoom`).
+    std::uint8_t settled = 0;
     static constexpr std::uint8_t kUnsettled = 1;
     struct FirstMade
     {

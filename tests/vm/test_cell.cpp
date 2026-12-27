@@ -102,6 +102,16 @@ TEST(aCellKeepsAStringThatOnlyItKnows)
     CHECK_EQ(rt.traced->countCells(TraceHeap::Space::Leaves), strings);
 }
 
+TEST(aFormatterOfRelativeTimesKeepsWhatItIsMadeWithThroughACollection)
+{
+    Fixture f;
+    if (f.ctx.eval("typeof Intl").toString() != "object")
+        return;
+    f.ctx.impl()->gcStress = 1;
+    CHECK_EQ(f.ctx.eval("JSON.stringify(new Intl.RelativeTimeFormat('en').formatToParts(3, 'day'))").toString(),
+             std::string(R"([{"type":"literal","value":"in "},{"type":"integer","value":"3","unit":"day"},{"type":"literal","value":" days"}])"));
+}
+
 TEST(aCellThatOnlyTheMachineStackNamesLivesThroughACollectionTheEngineStarts)
 {
     // A collection that a program's allocations bring looks at the stack of the C++ code that runs, and so at `o`.

@@ -266,6 +266,7 @@ void VM::releaseRealmRoots(RealmState& s) noexcept
 void VM::releaseRoots() noexcept
 {
     tearingDown = true;
+    dropBaseJobs(*this, nullptr);
     // (A helper that compiles looks at cells.)
     codeByUid_.forEach([&](std::uint64_t, CodeBlock* code) {
         code->only = nullptr;

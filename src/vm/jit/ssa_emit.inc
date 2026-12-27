@@ -2808,22 +2808,31 @@ bool Baseline::ssaUpvalConst(std::uint32_t i, std::uint64_t* bits)
     if (ssaOn_ < 2 || (i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed)))
         return false;
     Box* box;
+    CodeBlock* of = nullptr;
     if (in.opcode() == Op::GetBox) {
         box = namedBox(i);
         if (!box)
             return false;
     } else {
-        JSFunction* f = code_->only;
-        if (code_->made != 1 || !f || f->code != code_ || in.b >= f->nUpvals())
+        CodeBlock* const body = code_->gen && code_->gen->of ? code_->gen->of : code_;  // (of a generator's step)
+        JSFunction* f = body->only;
+        if (!f && body->gen && body->gen->start)
+            f = onlyFunctionOf(body->gen->start);  // (it runs what starts the generator)
+        else if (f && f->code != body)
+            f = nullptr;
+        if (body->made != 1 || !f || in.b >= f->nUpvals())
             return false;
         box = f->upvals()[in.b];
+        of = body;
     }
     const JSValue v = box->value;
     if ((box->h.aux & Box::kNotConstant) || (box->h.aux & Box::kWrites) == Box::kWrites || v.isUndefined() || v.isHole() || v.isUninit())
         return false;
     vm_.watchBox(box);
-    if (in.opcode() == Op::GetUpval)
-        code_->singleAssumed = true;
+    if (of) {
+        of->singleAssumed = true;
+        vm_.restOn(of);
+    }
     if (v.isCell())
         holdValue(v);
     *bits = v.bits;

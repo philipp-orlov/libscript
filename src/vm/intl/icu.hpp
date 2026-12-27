@@ -70,6 +70,8 @@ enum : int {
     UCOL_LOWER_FIRST = 24, UCOL_UPPER_FIRST = 25,
     UNUM_DECIMAL = 1,
     UNUM_MINIMUM_GROUPING_DIGITS = 22, UNUM_MINIMUM_GROUPING_DIGITS_AUTO = -2,
+    UNUM_GROUPING_USED = 1, UNUM_GROUPING_SIZE = 10, UNUM_SECONDARY_GROUPING_SIZE = 15,
+    UNUM_DECIMAL_SEPARATOR_SYMBOL = 0, UNUM_GROUPING_SEPARATOR_SYMBOL = 1, UNUM_ZERO_DIGIT_SYMBOL = 4, UNUM_ONE_DIGIT_SYMBOL = 18,
     UFIELD_CATEGORY_DATE = 1, UFIELD_CATEGORY_NUMBER = 2, UFIELD_CATEGORY_LIST = 3,
     UFIELD_CATEGORY_DATE_INTERVAL_SPAN = 0x1005, UFIELD_CATEGORY_NUMBER_RANGE_SPAN = 0x1002,
     UNUM_RANGE_COLLAPSE_AUTO = 0, UNUM_IDENTITY_FALLBACK_APPROXIMATELY = 2,
@@ -171,6 +173,8 @@ enum : int {
     X(UEnumeration*, uplrules_getKeywords, (const UPluralRules*, UErrorCode*)) \
     X(UNumberFormat*, unum_open, (int, const UChar*, std::int32_t, const char*, void*, UErrorCode*)) \
     X(void, unum_setAttribute, (UNumberFormat*, int, std::int32_t)) \
+    X(std::int32_t, unum_getAttribute, (const UNumberFormat*, int)) \
+    X(std::int32_t, unum_getSymbol, (const UNumberFormat*, int, UChar*, std::int32_t, UErrorCode*)) \
     X(URelativeDateTimeFormatter*, ureldatefmt_open, (const char*, UNumberFormat*, int, int, UErrorCode*)) \
     X(void, ureldatefmt_close, (URelativeDateTimeFormatter*)) \
     X(UFormattedRelativeDateTime*, ureldatefmt_openResult, (UErrorCode*)) \

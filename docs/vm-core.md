@@ -180,11 +180,37 @@ Two ways to compile on more threads were simulated:
   5% less, later ones 1.6% less and the whole run 4% less. The compilers read caches, shapes, prototypes and profiles
   as they emit, and take counts that are not atomic, so this needs a copy of all they read. The graph tier works this way.
 
-**Baseline compiles on a helper were built, measured and left out** (2026-12-26). The main thread copied what the templates
-read, gave the job, and installed the code at a later call. For functions of 100 instructions or more, first iterations
-took up to 5% longer. For those of 600 or more, the mean over 9 programs did not change: delta-blue took 5% less time,
-pdfjs up to 6% more. The helper starts 10 to 120 microseconds after it is woken, or later when a graph job has the core. The
-compile takes 20 to 100. All that time the function stays in the interpreter.
+**A helper thread writes the baseline code before it is due** (`BaseJob`, `base_job.inc`):
+
+1. At an eighth of the calls or loop rounds after which a block is due (`CodeBlock::callsNear`), the main thread reads what the
+   templates take of the running program: profiles, the shapes and places of property sites, shapes of new objects
+   (`Baseline::lookAt`, `CodeLook`). It gives the job to a helper.
+2. The helper writes the code (`Baseline::write`). It reads the bytecode, `CodeLook`, and addresses that do not change. It reads
+   no cell and no cache.
+3. Each later call of the block looks for the code, and takes it as soon as it is there (`BaseJob::settles`).
+4. If no helper has begun when the block is due, the main thread takes the job back and compiles the block itself.
+
+A template that reads the program must ask `propAt` or `wordsAt`, which have the answers on both threads. An instruction that
+is not in the list of `lookAt` keeps its block on the main thread. So do blocks of less than 24 instructions, generators, and
+blocks with private names, with a rest parameter in registers or with BigInts. `dropBaseJobs` ends the jobs of a block that goes,
+of a VM that goes, and all of them before shape ids are given again.
+
+A helper also writes the baseline code of a copy that `mergeInline` or `mergeAgain` made (`copyLater`). The block goes on in its own
+code and looks every 40 calls or rounds whether the copy is ready. After eight looks the main thread makes the code itself. The inliner takes the copy for the
+block from the start (`copyOf`). Over 48 programs, first iterations take 0.9% less time: cdjs 8%, gbemu 7%.
+
+A copy of more than 200 instructions is optimized after 400 calls and rounds (`copyWait`), not after another 2,000: its source was hot
+already. The raytrace programs have first iterations 11% to 13% shorter. Slower: regexp-octane 5%.
+
+The early start is what makes this pay (2026-12-27). A helper wakes in 10 to 120 microseconds and compiles for 20 to 100. When it was
+given the block at the due call, the function stayed in the interpreter for all that time: first iterations took up to 7% longer.
+Now the baseline compiler takes 1.7% of the main thread's time where it took 4.5%. Over 48 programs, first iterations take 1.4% less
+time: crypto 17%, Box2D 8%, mandreel 6%. Slower: cdjs 7%, because calls in one more function are then run in place, and
+stanford-crypto-pbkdf2 5%.
+
+Helpers do not write blocks of more than 20,000 instructions either. Air calls four functions of 14,900 to 28,100 instructions once
+in each iteration. With baseline code for them it ran 7.5% fewer instructions, but later iterations took 14% longer: a megabyte
+of code that runs once in an iteration is in no cache.
 
 ## arm64
 
@@ -409,21 +435,23 @@ They run in this order. A letter in `GRAPH_OFF` turns a pass off in a build with
 | k | `kinds` | shapes known by the way taken; one test in place of many |
 | m | `memory` | loads and checks that are known already; a store takes away only the places it can change |
 | j | `shortcuts` | a way that decides the next branch itself, by what it stored in an object or chose for a phi, goes on behind that branch |
-| y | `lateObjects` | an object that is filled and then wanted on some ways only is made on those |
+| z | `lateObjects` | an object that is filled and then wanted on some ways only is made on those |
 | w | `wholeSums` | sums of doubles of which only 32 bits are wanted become sums of int32s |
 | t | `lowSums` | sums of int32s of which only 32 bits are wanted, at most 8 deep, are made without an overflow check |
 | x | `nearIndexes` | `H[p + 12 >> 2]` is `H[(p >> 2) + 3]`: the fields of a record in a typed array of a known length are one index and numbers |
 | r | `narrow` | ranges of int32s: no overflow checks and no bound checks where the range proves them; one bound check for indexes of a block that are near each other |
 | h | `hoist` | guards and loads before the loop; a bound check also from a block that not each round comes to |
 | y | `carry` | a variable in a box or a slot that a loop reads and writes is read once before it, and `memory` hands it from round to round |
-| u | `unswitch` | one loop for each answer to a question that does not change in the loop |
+| u | `unswitch` | one loop for each answer to a question that does not change in the loop, and one for an array that is one of doubles |
 | n | `unroll` | two or more rounds for each way back, in small loops without calls |
+| e | `births` | a new object is made where it is first seen, with the shape and the slots it has there |
 | f | `frame` | stores to the frame only where a call or a scan reads them |
 | o | `objects`, `closures` | objects and closures that only a way out wants are made there |
 | a | `holes` | one check for the holes among the doubles that a value is made from; what leaves the code between goes back to the first read |
 | d | `doublesAround` | whole numbers that a loop only uses as doubles stay doubles |
 | x | `addresses` | elements a known number apart, two sums or more, share the address of one |
-| t | `orderSums`, `lateSums` | in a loop, the part of a sum that waits for the round before is added last; a sum that only a way out wants is made there |
+| q | `orderSums` | in a loop, the part of a sum that waits for the round before is added last |
+| t | `lateSums` | in a loop, a sum that only a way out wants is made there |
 | i | `combine` | two operations that are one instruction |
 | c | `recurrences` | a double that a loop makes from the last one stays in its register |
 | s | `switches` | many tests of one value become one table |
@@ -435,6 +463,9 @@ They run in this order. A letter in `GRAPH_OFF` turns a pass off in a build with
 - `carry` made UniPoker 4% faster: its random numbers are in a variable of a closure.
 - `nearIndexes` and `addresses` made mandreel 2% faster, with 4% fewer instructions. A sum lost at 32 bits is no index of an array
   below 2^30 bytes, so the checks of the index hold for the new form too.
+- `unswitch` also gives a loop its own version for an array of doubles that it puts numbers into. All elements that the loop
+  puts through the general node must go into that one array, so nothing in the loop changes its class or its length. A hole, or
+  an index past the end, leaves the code before the store. This made navier-stokes 4% faster.
 - `Pass::dominates` compares two numbers of each block (`GBlock::domAt`, `domSize`). `shape()` sets them.
 - `Pass::settle` finds the node that stands for each replaced node through a table. The states name thousands of nodes.
 - `Pass::compact` numbers the nodes again after the first round. No pass may keep a node number over it.
@@ -467,6 +498,11 @@ They run in this order. A letter in `GRAPH_OFF` turns a pass off in a build with
    comes for the code.
 4. The main thread runs `GraphEmit::finish`.
 
+- A compile that a loop asked for makes two graphs or three: one from the entry, and one from each loop with a way in. The
+  helper gives the passes over all but the first to other helpers (`GraphJob::passes`), and takes back what none has begun.
+  crypto: 1.6 -> 0.9 ms for one such compile. Over 48 programs, first iterations take 1.5% less time: gaussian-blur 17%.
+- While a block is compiled again, its loops go on in the optimized code they have (`scriptVmJitTier2`). Before, one way out
+  left the loop in the baseline code until the new code was there. richards: first iteration 10% shorter.
 - If no helper begins within 500 microseconds and 1 microsecond for each instruction, the main thread takes the job back
   (`graphJobHere`). If a helper is at other given work, it waits 12 times as long.
 - The code that a compile rests on names what it assumed (`VM::restOn`). `VM::epochMoved` stops only that code.
@@ -544,6 +580,9 @@ it is. Each such thing it used is in `Tier2Code::rests` (`VM::restOn`: the watch
 `Rare` of a prototype). When a watched thing changes, `VM::epochMoved` writes the jumps into the code that rests on it, and
 other code goes on. A change that is not of one such thing (a global deleted, a buffer detached) names none, and all code
 leaves. On x86-64 and in tier 2 the code compares the epoch, so it leaves for any change.
+A variable of a closure is such a constant only while its block has one function (`CodeBlock::only`). A generator's function
+runs another block (`GenPlan::start`), so its body finds the function through that block. When a second function with the same
+body is made, `VM::functionMade` moves the epoch for the body, and the code of the body and of its step leaves.
 
 An object that methods are taken from gets a shape tree of its own (`VM::watchMethod`), so that no store cached before writes
 to it unseen. Of the objects on the way to it only the names matter. A class often has data beside its methods. A write of
@@ -866,7 +905,8 @@ compiled code. Another key, or an entry whose key could be equal with other bits
 and `delete` are plain C calls (`scriptVmSsaTablePut`), with the registers kept.
 The graph tier splits a lookup in two nodes. `TabFind` gives the end of the entry, or 0; `TabVal` reads the value. `has` is a
 comparison of the first with 0, so `has(k)` and a `get(k)` after it search once, as long as nothing between them can change a
-table (`mm::Glob` in `readsOf` and `writesOf`). An int32 or an object is looked for in place. Other keys go to a shared routine
+table (`mm::Glob` in `readsOf` and `writesOf`). An int32 or an object is looked for in place. So is a key that a check before
+has found to be an int32 (`kFIntKey`): the code tests its tag again, so a pass may move the node. Other keys go to a shared routine
 (`GraphStubs::find`), which also compares the texts of strings that are no atoms. What that leaves goes to `scriptVmTableEntry`.
 The first key of a table makes one block for 2 entries and 8 places of the index (`TableState::takeFirst`). The table keeps this
 block as long as it lives. A table that stays empty has no block, so a walk over many such tables reads less memory. `new Map` and `new Set` without a value to copy from are one C call (`scriptVmGraphNewTable`).
@@ -1143,7 +1183,9 @@ an add with the shape after it and the validity cell of the chain. Compiled code
 which leaves the last count of an old value to the runtime. A constructor that many classes extend is such a site.
 
 The first eight objects of a class are made with 24 inline slots, in a tree of shapes of their own, which shows how many slots
-the class takes (`VM::newThis`, `settleSlots`). A class or function made again from the same code takes the slots of the one
+the class takes (`VM::newThis`, `settleSlots`). When 128 objects have outgrown that number, the next objects get more, in a new
+tree (`JSObject::wantsRoom`). One object is not enough for that: a program may make a pool of objects before it fills them, and
+two trees for one class cost each site that reads them. A class or function made again from the same code takes the slots of the one
 made first (`VM::slotsOfKin`, `CodeHead::kin`) and has no such tree. A class made again also gives its constructor the shape
 with `length`, `name` and `prototype` at once (`makeClass`, `CodeBlock::classShape`). `NewClass`, `DefMethod`, `DefGetter` and
 `DefSetter` have helpers of their own for compiled code. A method keeps its home object only when its code reads it (`usesHome`).
@@ -1225,6 +1267,8 @@ keeps what makes the next remainders quick:
   then rests on `RegExp.prototype` as made, and a call looks only at the text (`refusesSite`).
 - The groups that `RegExp.$1` and its kin report are found when a program reads them (`settleLegacy`). A match notes only the
   RegExp, the text and where it began to look.
+- The array of a match has its first four properties in its own cell (`matchArrayPlain`, `SlotsHeader::pad` 2). More of them, or
+  a `Rare`, get storage of their own (`growSlots`, `leafRareOf`). This made js-tokens 4% faster, and it needs no more memory.
 - A short text that a match cuts out is an atom only when it was cut out a little while ago too (`textOnce`). Until then it
   is a string of its own.
 - When every match begins with a unit of a set, or at the start or the end of the input (`^\s+|\s+$`), the search goes

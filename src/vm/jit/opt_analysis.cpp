@@ -117,8 +117,14 @@ bool liveBefore(const CodeBlock& c, Effects (*effects)(const CodeBlock&, std::ui
     live.assign(words * n, 0);
     std::vector<std::uint64_t> use(words * n, 0), keep(words * n, ~std::uint64_t(0)), w(words);
     std::vector<std::uint32_t> at;
+    std::vector<std::uint8_t> back(n, 0);  // one after it goes there: what changes here asks for another pass
+    for (const Handler& h : c.handlers)
+        if (h.target < h.end)
+            back[h.target] = 1;
     for (std::uint32_t j = 0; j < n; j = nextOf(c, j)) {
         at.push_back(j);
+        if (const std::int64_t t = jumpTarget(c, j); t >= 0 && t <= std::int64_t(j))
+            back[std::size_t(t)] = 1;
         const auto rd = [&](std::uint16_t r) {
             if (r < c.nregs)
                 use[words * j + r / 64] |= std::uint64_t(1) << (r % 64);
@@ -163,7 +169,7 @@ bool liveBefore(const CodeBlock& c, Effects (*effects)(const CodeBlock&, std::ui
             for (std::size_t x = 0; x < words; ++x)
                 if (live[words * j + x] != w[x]) {
                     live[words * j + x] = w[x];
-                    changed = true;
+                    changed = changed || back[j];
                 }
         }
     }

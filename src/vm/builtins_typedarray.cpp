@@ -538,10 +538,10 @@ NATIVE(typedSlice)
     return out.take();
 }
 
-NATIVE(typedSubarray)
+/// `subarray` as most programs call it: the view its kind's constructor would make, without the lookups. The hole when it is
+/// another case.
+inline JSValue viewOf(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc)
 {
-    UNUSED();
-    // The usual call first, as in `typedSlice`: the view its kind's constructor would make, without the lookups.
     if (isObject(self) && asObject(self)->cls() == ObjClass::TypedArray) {
         auto* ta = static_cast<JSTypedArray*>(asObject(self));
         std::int64_t begin = 0, end = 0;
@@ -557,6 +557,14 @@ NATIVE(typedSubarray)
             }
         }
     }
+    return JSValue::hole();
+}
+
+NATIVE(typedSubarray)
+{
+    UNUSED();
+    if (const JSValue view = viewOf(vm, self, args, argc); !view.isHole())
+        return view;
     JSTypedArray* t = typedArrayOf(self);
     if (!t)
         return typeError(vm, "this is not a typed array");
@@ -905,25 +913,31 @@ NATIVE(typedWith)
     return keep.take();
 }
 
+/// `set` of a typed array into one of its own kind at a whole place, both in bounds: the bytes are the values, nothing is
+/// converted, and no script runs in between. Whether it was that and is done. (The length is 0 once the buffer is gone or too
+/// short, and one of a `FixedTypedArray` is of another class.)
+[[gnu::always_inline]] inline bool setBytes(JSValue self, JSValue source, JSValue place) noexcept
+{
+    if (!isObject(self) || !isObject(source) || asObject(self)->cls() != ObjClass::TypedArray || asObject(source)->cls() != ObjClass::TypedArray)
+        return false;
+    auto* to = static_cast<JSTypedArray*>(asObject(self));
+    const auto* from = static_cast<const JSTypedArray*>(asObject(source));
+    const std::uint32_t n = from->length;
+    const std::int64_t at = place.isInt32() ? place.asInt32() : place.isUndefined() ? 0 : -1;
+    if (to->kind != from->kind || !n || at < 0 || at + n > to->length)
+        return false;
+    const std::size_t size = kElemSize[std::size_t(to->kind)];
+    std::memmove(to->data + std::size_t(at) * size, from->data, n * size);
+    return true;
+}
+
 NATIVE(typedSet_)
 {
     UNUSED();
-    // The usual call first: a typed array into one of its own kind at a whole place, both in bounds. The bytes are the
-    // values, nothing is converted, and no script runs in between.
     if (isObject(self) && immutableView(asObject(self)))
         return typeError(vm, "the typed array is on an immutable ArrayBuffer");
-    if (argc >= 1 && (argc == 1 || args[1].isInt32()) && isObject(self) && isObject(args[0]) &&
-        asObject(self)->cls() == ObjClass::TypedArray && asObject(args[0])->cls() == ObjClass::TypedArray) {
-        auto* to = static_cast<JSTypedArray*>(asObject(self));
-        const auto* from = static_cast<const JSTypedArray*>(asObject(args[0]));
-        const std::int64_t at = argc == 1 ? 0 : args[1].asInt32();
-        if (to->kind == from->kind && at >= 0 && (to->ownsBytes() || !typedArrayOutOfBounds(to)) &&
-            (from->ownsBytes() || !typedArrayOutOfBounds(from)) && at + std::int64_t(from->length) <= std::int64_t(to->length)) {
-            const std::size_t size = kElemSize[std::size_t(to->kind)];
-            std::memmove(to->data + std::size_t(at) * size, from->data, std::size_t(from->length) * size);
-            return JSValue::undefined();
-        }
-    }
+    if (setBytes(self, arg(args, argc, 0), arg(args, argc, 1)))  // (the usual call)
+        return JSValue::undefined();
     JSTypedArray* target = typedArrayOf(self);
     if (!target)
         return typeError(vm, "this is not a typed array");
@@ -1157,6 +1171,40 @@ NATIVE(typedOf)
     return target.take();
 }
 
+// ---- for compiled code (`DirectNative`) ----
+
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmTypedSubarray(VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
+{
+    try {
+        const JSValue view = viewOf(*vm, thisAndArgs[0], thisAndArgs + 1, argc);
+        return view.isHole() ? 0 : directResult(*vm, view);
+    } catch (...) {
+        return 0;
+    }
+}
+
+/// `fill(v)` of a whole array with a whole number, where its elements are such.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmTypedFill(VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
+{
+    if (argc != 1 || !thisAndArgs[1].isInt32() || !isObject(thisAndArgs[0]) || asObject(thisAndArgs[0])->cls() != ObjClass::TypedArray)
+        return 0;
+    auto* const t = static_cast<JSTypedArray*>(asObject(thisAndArgs[0]));
+    const std::size_t size = kElemSize[std::size_t(t->kind)];
+    if (!t->length || size > 4 || t->kind == ElemKind::Uint8Clamped || t->kind == ElemKind::Float16 || t->kind == ElemKind::Float32 ||
+        (!t->ownsBytes() && typedArrayOutOfBounds(t)))
+        return 0;
+    const std::uint32_t v = std::uint32_t(thisAndArgs[1].asInt32());
+    if (size == 1)
+        std::memset(t->data, int(v & 255), t->length);
+    else if (size == 2)
+        std::fill_n(reinterpret_cast<std::uint16_t*>(t->data), t->length, std::uint16_t(v));
+    else
+        std::fill_n(reinterpret_cast<std::uint32_t*>(t->data), t->length, v);
+    if (!vm->deferred)
+        retain(thisAndArgs[0]);
+    return thisAndArgs[0].bits;
+}
+
 }  // namespace
 
 void installTypedArrayMethods(VM& vm, JSObject* taProto, JSObject* taCtor)
@@ -1182,11 +1230,11 @@ void installTypedArrayMethods(VM& vm, JSObject* taProto, JSObject* taCtor)
         method(vm, taProto, iterNames[i], typedIterate, 1, reinterpret_cast<void*>(std::intptr_t(i)));
     method(vm, taProto, "reduce", typedReduce, 1, nullptr);
     method(vm, taProto, "reduceRight", typedReduce, 1, reinterpret_cast<void*>(1));
-    method(vm, taProto, "fill", typedFill, 1);
+    method(vm, taProto, "fill", typedFill, 1)->rare()->direct = scriptVmTypedFill;
     method(vm, taProto, "copyWithin", typedCopyWithin, 2);
     method(vm, taProto, "set", typedSet_, 1);
     method(vm, taProto, "slice", typedSlice, 2);
-    method(vm, taProto, "subarray", typedSubarray, 2);
+    method(vm, taProto, "subarray", typedSubarray, 2)->rare()->direct = scriptVmTypedSubarray;
     method(vm, taProto, "indexOf", typedSearch, 1, reinterpret_cast<void*>(0));
     method(vm, taProto, "lastIndexOf", typedSearch, 1, reinterpret_cast<void*>(1));
     method(vm, taProto, "includes", typedSearch, 1, reinterpret_cast<void*>(2));
@@ -1213,6 +1261,11 @@ void installTypedArrayMethods(VM& vm, JSObject* taProto, JSObject* taCtor)
 }
 
 }  // namespace bi
+
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmTypedSet(std::uint64_t self, std::uint64_t source, std::uint64_t place) noexcept
+{
+    return bi::setBytes(JSValue::raw(self), JSValue::raw(source), JSValue::raw(place)) ? JSValue::undefined().bits : 0;
+}
 
 FastNative typedArraySetNative() noexcept
 {

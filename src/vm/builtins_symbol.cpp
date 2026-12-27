@@ -262,6 +262,20 @@ ArrayIterLayout arrayIterLayout() noexcept
     return ArrayIterLayout{at(t.target), at(t.index), at(t.finished), IteratorState::kArrayValues, IteratorState::kArrayPairs};
 }
 
+JSArray* arrayWalked(VM& vm, JSValue iterator, JSValue next, std::uint32_t** index)
+{
+    if (!isObject(iterator) || asObject(iterator)->cls() != ObjClass::Iterator || next.bits != vm.origNativeNext[kArrayIterator].bits)
+        return nullptr;
+    IteratorState* const state = iteratorStateOf(asObject(iterator));
+    if (!state || state->family != kArrayIterator || state->how != IteratorState::kArrayValues)
+        return nullptr;
+    auto* const walk = static_cast<ArrayIter*>(state);
+    if (walk->finished || !isArray(walk->target))
+        return nullptr;
+    *index = &walk->index;
+    return static_cast<JSArray*>(asObject(walk->target));
+}
+
 namespace {
 
 struct StringIter : IteratorState

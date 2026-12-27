@@ -508,10 +508,12 @@ public:
         int (*call)(void* target, std::uint64_t* slots) = nullptr;
         void* target = nullptr;
         /// In place of `call`: a C function with these parameters (at most `kMostWhole` that are no floating-point
-        /// numbers) and this result, called as it is while the int at `busy` is 0. It must not call back into the engine.
+        /// numbers) and this result, called as it is while the int at `busy` is 0 (always, when `busy` is null). It must not
+        /// call back into the engine. The int at `failed`, when that is given, is not 0 after a call that failed, as above.
         static constexpr std::size_t kMostWhole = 6;
         void* function = nullptr;
         const int* busy = nullptr;
+        const int* failed = nullptr;
         std::uint8_t count = 0;
         Kind params[kMost] = {};
         Kind result = None;
@@ -721,6 +723,10 @@ private:
 
 /// Library version, e.g. "0.1.0".
 const char* version() noexcept;
+
+/// The calling thread runs on a stack of the host's from now on (`makecontext`), `bytes` from `low`: how deep it may go is
+/// told by that, not by the stack the system gave the thread. Before the thread's first use of a context.
+void setThreadStack(void* low, std::size_t bytes) noexcept;
 
 /// Give every context of the process the image `Context::builtinImage(name)` made, from now on. The bytes stay as
 /// they are for the rest of the process (static data). An image of another build of the library is not used: the

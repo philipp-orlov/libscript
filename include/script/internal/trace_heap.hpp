@@ -214,6 +214,7 @@ private:
         bool used;
         std::uint32_t live;  ///< slots marked by the last collection
         bool backed;         ///< has pages
+        bool fresh;          ///< handed out by parts (`firstPart`)
     };
     static_assert(sizeof(Block) == 64, "");
     /// The first block of a segment.
@@ -262,6 +263,7 @@ private:
         return (bits[(at % kBlockBytes) / kGranule / 64] >> (at / kGranule % 64)) & 1;
     }
     bool nextRun(Class& c) noexcept;
+    void firstPart(Class& c) noexcept;
     Block* newBlock(Space space, std::size_t cls);
     void newSegment();
     std::uint64_t roomLeft() const noexcept;

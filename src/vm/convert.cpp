@@ -162,7 +162,9 @@ JSValue concatStrings(VM& vm, JSValue a, JSValue b)
         }
         return joined(vm, x, y);  // not interned: what is made is rarely asked for again
     }
-    if (y->length <= 64 && !y->isRope()) {
+    // (A long text too, after a string that a buffer with room ends with: as a rope of the two, the next short one would
+    // have all of it copied.)
+    if ((y->length <= 64 && !y->isRope()) || (y->length <= kJoinedToAppend && endsBuffer(x))) {
         const JSValue appended = appendShort(vm, x, y->text());
         if (!appended.isHole())
             return appended;

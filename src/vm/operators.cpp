@@ -957,14 +957,19 @@ bool appendShared(VM& vm, JSValue& slot, StringCell* s, StringView tail, std::si
 
 }  // namespace
 
+bool endsBuffer(StringCell* s) noexcept
+{
+    StringCell* const base = s->whole();
+    return base != s && (base->bits & StringCell::kAppendable) && s->text().data() == base->mutableChars() && s->length == base->length;
+}
+
 JSValue appendShort(VM& vm, StringCell* s, StringView tail)
 {
     const std::size_t length = std::size_t(s->length) + tail.size();
     if (length > 0xFFFFFFF0u)
         return JSValue::hole();
     StringCell* base = s->whole();
-    const bool atEnd = base != s && (base->bits & StringCell::kAppendable) && s->text().data() == base->mutableChars() &&
-                       s->length == base->length;
+    const bool atEnd = endsBuffer(s);
     if (atEnd && base->capacity() >= length) {
         std::memmove(base->mutableChars() + base->length, tail.data(), tail.size() * sizeof(Char));
         base->length = std::uint32_t(length);

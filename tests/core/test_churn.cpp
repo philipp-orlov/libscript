@@ -182,6 +182,12 @@ TEST(churnSymbols)
                      " s += Symbol.for('g' + r + '_' + i) === Symbol.for('g' + r + '_' + i) ? 1 : 0; } return s;");
 }
 
+TEST(churnSymbolsWithLongNames)
+{
+    churn("symbols with long names", "var s = 0; for (var i = 0; i < 5000; i++) { var y = Symbol('a name that is longer than what the cell holds ' + i);"
+                                     " s += y.description.length; } return s;");
+}
+
 TEST(churnSizes)
 {
     // A live set whose sizes drift from round to round: what the pools hold must not climb.
@@ -297,6 +303,41 @@ TEST(aLargeArrayGrowsWithoutATrail)
     std::printf("  mapped %llu, idle added %llu\n", (unsigned long long)st.payloadMappedBytes, (unsigned long long)idleAdded);
     CHECK(idleAdded < (24u << 20));
     CHECK_EQ(ctx.eval("big.length + big[12999999]").toDouble(), 13000000.0 + 12999999.0);
+}
+
+TEST(aLargeBufferWaitsForTheGarbageBeforeIt)
+{
+    // One buffer of 9 to 13 MB after the other, each of another size: before one is made the collector looks for those that
+    // nothing holds, and their blocks go back, for no other size fits in them.
+    Context ctx(vmOptions());
+    ctx.collectGarbage();
+    const std::uint64_t before = ctx.stats().payloadMappedBytes;
+    std::uint64_t high = 0;
+    ctx.global().set("probe", ctx.function("probe", [&](script::CallInfo&) {
+        high = std::max(high, ctx.stats().payloadMappedBytes);
+        return Value::undefined();
+    }));
+    CHECK_EQ(ctx.eval("var s = 0; for (let i = 0; i < 40; i++) { const a = new Uint8Array((9 + i * 7 % 5) << 20); a[i] = 1; s += a[i]; probe(); } s",
+                      "<buffers>", Language::JavaScript).toInt(), 40);
+    std::printf("  mapped: before %llu, at most %llu\n", (unsigned long long)before, (unsigned long long)high);
+    CHECK(high < before + (40u << 20));
+}
+
+TEST(garbageGoesBeforeALargeBufferThatCostsMoreThanTheWalk)
+{
+    // What lives is large, so the heap may grow by a part of it: one dropped buffer of 32 MB fits in that, and stayed.
+    Context ctx(vmOptions());
+    ctx.collectGarbage();
+    const std::uint64_t before = ctx.stats().payloadMappedBytes;
+    std::uint64_t high = 0;
+    ctx.global().set("probe", ctx.function("probe", [&](script::CallInfo&) {
+        high = std::max(high, ctx.stats().payloadMappedBytes);
+        return Value::undefined();
+    }));
+    CHECK_EQ(ctx.eval("var keep = new Uint8Array(160 << 20), s = 0; for (let i = 0; i < 8; i++) { const a = new Uint8Array(32 << 20); a[i] = 1; s += a[i]; probe(); } s",
+                      "<buffers>", Language::JavaScript).toInt(), 8);
+    std::printf("  mapped: before %llu, at most %llu\n", (unsigned long long)before, (unsigned long long)high);
+    CHECK(high < before + (260u << 20));  // (the one in hand and the one before)
 }
 
 TEST(burstArrayGivesBack)

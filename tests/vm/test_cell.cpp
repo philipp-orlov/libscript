@@ -139,6 +139,7 @@ TEST(aSmallPayloadTakesASmallBlock)
 {
     // The payload pool has classes from 16 bytes: of many blocks of one size, some two are that class apart.
     Fixture f;
+    script::internal::payload_cache::treeArena(false);  // (`startArena` cuts them closer)
     static const std::size_t sizes[][2] = {{16, 16}, {24, 32}, {40, 48}, {50, 64}, {100, 128}, {432, 448}};
     for (const std::size_t* p : sizes) {
         std::vector<std::uintptr_t> at;

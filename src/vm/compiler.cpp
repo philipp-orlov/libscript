@@ -1455,7 +1455,7 @@ private:
         copyExact(exact.code, f.block->code);
         copyExact(exact.consts, f.block->consts);
         copyExact(exact.atoms, f.block->atoms);
-        copyExact(exact.lines, f.block->lines);
+        copyExact(exact.lines, f.block->lines.all());
         f.block->caches.resize(f.caches);
         swapArrays(f.block, exact);
         if (vm_.spareArrays->size() == kMost || exact.code.capacity() > kLargest)
@@ -1471,7 +1471,7 @@ private:
         block->code.swap(a.code);
         block->consts.swap(a.consts);
         block->atoms.swap(a.atoms);
-        block->lines.swap(a.lines);
+        block->lines.all().swap(a.lines);
     }
     template <class T>
     static void copyExact(LeanVec<T>& to, const LeanVec<T>& from)
@@ -7267,7 +7267,7 @@ void Compiler::resume(const Node& n, CodeBlock* stub)
         stub->evalScopes.swap(made->evalScopes);
         stub->evalHome.swap(made->evalHome);
         stub->handlers.swap(made->handlers);
-        stub->lines.swap(made->lines);
+        stub->lines.all().swap(made->lines.all());
         stub->caches.swap(made->caches);
         stub->nregs = made->nregs;
         stub->nparams = made->nparams;

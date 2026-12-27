@@ -1042,7 +1042,9 @@ struct JsonFastWriter
         const VM::JsonShapeKeys* keys = jsonKeysOf(vm, o->h.shape);
         if (!keys) [[unlikely]]
             keys = learn(o, depth);
-        if (!keys || !keys->bytewise || (o->h.flags & cellflags::kHasRare) || (depth % 8 == 0 && !fits(o, depth)) ||
+        // (An object that compiled code watches has a `Rare` with nothing of its own in it.)
+        const Rare* const rare = o->rare();
+        if (!keys || !keys->bytewise || (rare && (rare->dict || rare->ext)) || (depth % 8 == 0 && !fits(o, depth)) ||
             (!oneRealm && o->proto(vm) != vm.protos.object)) [[unlikely]]
             return nullptr;
         objects[depth] = o;

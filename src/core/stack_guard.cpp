@@ -5,6 +5,7 @@
 
 #include <string>
 
+#include "script/context.hpp"
 #include "script/error.hpp"
 
 #if defined(_WIN32)
@@ -23,6 +24,9 @@ namespace {
 
 /// The guard page and the red zone below the usable stack are not for the program to use.
 constexpr std::uintptr_t kGuardMargin = 16 * 1024;
+
+/// The end of a stack of the host's (`setThreadStack`), or 0.
+SCRIPT_THREAD_LOCAL_POD std::uintptr_t hostStackEnd = 0;
 
 std::uintptr_t lookup() noexcept
 {
@@ -60,6 +64,8 @@ void throwTooDeep(const char* what)
 
 std::uintptr_t nativeStackCeiling() noexcept
 {
+    if (hostStackEnd)
+        return hostStackEnd;
     static thread_local std::uintptr_t ceiling = [] {
 #if defined(_WIN32)
         ULONG_PTR low = 0, high = 0;
@@ -91,3 +97,9 @@ std::uintptr_t nativeStackFloorLookup() noexcept
 }
 
 }  // namespace script::internal
+
+void script::setThreadStack(void* low, std::size_t bytes) noexcept
+{
+    internal::nativeStackFloorCache = reinterpret_cast<std::uintptr_t>(low) + internal::kGuardMargin;
+    internal::hostStackEnd = reinterpret_cast<std::uintptr_t>(low) + bytes;
+}

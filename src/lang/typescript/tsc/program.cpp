@@ -228,12 +228,17 @@ void numberNodes(Program& program, SourceFile& f)
         const std::uint32_t by = count.fetch_add(std::uint32_t(list.size()), std::memory_order_relaxed);
         for (std::size_t i = 1; i < list.size(); ++i)
             list[i]->id += by;
-        list = {};
+    };
+    const auto numberAll = [&](SourceFile& file) {
+        number(file.nodes, program.nodeCount);
+        file.nodes.swap(SourceFile::spareNodes);
+        file.nodes = {};
     };
     for (const auto& part : f.parts)
-        number(part->nodes, program.nodeCount);
-    number(f.nodes, program.nodeCount);
+        numberAll(*part);
+    numberAll(f);
     number(f.flows, program.flowCount);
+    f.flows = {};
 }
 
 class ProgramLoader

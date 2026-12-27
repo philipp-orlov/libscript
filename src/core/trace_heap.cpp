@@ -30,6 +30,8 @@ namespace {
 constexpr std::size_t kIdleShare = 4;
 constexpr std::size_t kIdleLeast = 16;
 constexpr std::uint8_t kScribble = 0xDB;
+constexpr std::size_t kSmallSegments = 2;
+constexpr std::size_t kFirstPart = std::size_t(8) << 10;
 
 void poison([[maybe_unused]] void* p, [[maybe_unused]] std::size_t bytes) noexcept
 {
@@ -70,8 +72,9 @@ void TraceHeap::newSegment()
         sys::vmUnmap(region);
         throw std::bad_alloc();  // a value cannot name a cell there (`reserveLowAddressSpace`)
     }
-    // As the counted heap: a large heap is worth huge pages, a small context stays small.
-    if (segments_)
+    // As the counted heap: a large heap is worth huge pages, a small context stays small. (The start of a program fills a
+    // part of each of some 50 blocks.)
+    if (segments_ >= kSmallSegments)
         sys::vmAdviseHuge(region.base, region.bytes);
     else
         sys::vmAdviseNoHuge(region.base, region.bytes);
@@ -84,7 +87,7 @@ void TraceHeap::newSegment()
         Block* const b = blockOf(base);
         b->heap = this;
         b->base = base;
-        b->used = b->backed = false;
+        b->used = b->backed = b->fresh = false;
         b->next = empty_;
         empty_ = b;
     }
@@ -106,6 +109,7 @@ TraceHeap::Block* TraceHeap::newBlock(Space space, std::size_t cls)
     b->space = space;
     b->used = true;
     b->live = 0;
+    b->fresh = !b->backed && segments_ <= kSmallSegments;
     backed_ += !b->backed;
     b->backed = true;
     std::memset(marksOf(b), 0, kMarkWords * 8);
@@ -162,10 +166,24 @@ std::size_t TraceHeap::refill(Space space, std::size_t bytes)
         c.current = next;
         c.room.bump = c.room.end = firstSlot(next);
     }
+    if (c.current->fresh)
+        firstPart(c);
     const std::size_t n = std::size_t(c.room.end - c.room.bump);
     unpoison(c.room.bump, n);
     takenBytes_ += n;
     return n;
+}
+
+/// A new block of a small heap is handed out by parts, each as long as those before it together, and the pages of a part
+/// are asked for in one call: a fault for each costs three times as much, and most sizes need few of them at the start.
+void TraceHeap::firstPart(Class& c) noexcept
+{
+    Block* const b = c.current;
+    const std::size_t used = std::size_t(c.room.bump - b->base), slot = b->slotBytes;
+    const std::size_t part = std::max(std::max(used, kFirstPart) / slot, std::size_t(1)) * slot;
+    if (part < std::size_t(c.room.end - c.room.bump))
+        c.room.end = c.room.bump + part;
+    sys::vmPrefault(c.room.bump, std::size_t(c.room.end - c.room.bump));
 }
 
 std::size_t TraceHeap::cutRuns() noexcept
@@ -261,6 +279,7 @@ void TraceHeap::endMark(bool trim, bool again) noexcept
         for (const std::uint64_t *word = marksOf(b), *const end = word + kMarkWords; word != end; ++word)
             live += unsigned(base::popCount(*word));
         b->live = live;
+        b->fresh = false;
         if (b->space != Space::Buffers)
             cellsAfter_ += live;
         b->taken = firstSlot(b);

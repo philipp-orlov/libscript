@@ -16,6 +16,7 @@
 #include <string>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <unordered_set>
@@ -457,6 +458,43 @@ struct GenPlan
     const std::uint16_t* liveAt(std::uint32_t pc) const noexcept { return regs.data() + at[pc]; }
 };
 
+/// The positions of a block's instructions. Those of a block from an image that stays are read at the first use: an error's
+/// stack, or an optimizing compile. One word: a block has it, called or not.
+class LineTable
+{
+public:
+    LineTable() noexcept : word_(0) {}
+    ~LineTable()
+    {
+        if (!(word_.load(std::memory_order_relaxed) & 1))
+            lines_.~LeanVec();
+    }
+    LineTable(const LineTable&) = delete;
+    LineTable& operator=(const LineTable&) = delete;
+    std::size_t size() const { return all().size(); }
+    bool empty() const { return all().empty(); }
+    std::uint32_t operator[](std::size_t i) const { return all()[i]; }
+    void push_back(std::uint32_t line) { lines_.push_back(line); }
+    void reserve(std::size_t n) { lines_.reserve(n); }
+    LeanVec<std::uint32_t>& all() const
+    {
+        if (word_.load(std::memory_order_acquire) & 1)
+            readNow();
+        return lines_;
+    }
+    /// The positions are at `image`, after their count and their size in bytes, and stay there until they are read.
+    void leave(const std::uint8_t* image) noexcept { word_.store(reinterpret_cast<std::uintptr_t>(image) << 1 | 1, std::memory_order_relaxed); }
+
+private:
+    void readNow() const;
+    union
+    {
+        mutable LeanVec<std::uint32_t> lines_;
+        mutable std::atomic<std::uintptr_t> word_;  ///< the vector's pointer, or the place in the image twice, and one
+    };
+};
+static_assert(sizeof(LineTable) == sizeof(void*), "a vector is one pointer");
+
 struct CodeBlock : CodeHead
 {
 
@@ -467,7 +505,7 @@ struct CodeBlock : CodeHead
     LeanVec<Vec<EvalVar>> evalScopes;  ///< what each direct `eval` call in the function sees
     LeanVec<std::uint8_t> evalHome;    ///< for each of them: 1 in a method, where `super.x` is allowed; 2 in a derived constructor, where `super()` is
     LeanVec<Handler> handlers;
-    LeanVec<std::uint32_t> lines;  ///< the source position of each instruction (`packPosition`: line and column)
+    LineTable lines;  ///< the source position of each instruction (`packPosition`: line and column)
     LeanVec<InlineCache> caches;
     LeanVec<PolyCache> poly;
     LeanVec<SuperCache> superCaches;

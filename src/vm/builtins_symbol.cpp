@@ -262,6 +262,46 @@ ArrayIterLayout arrayIterLayout() noexcept
     return ArrayIterLayout{at(t.target), at(t.index), at(t.finished), IteratorState::kArrayValues, IteratorState::kArrayPairs};
 }
 
+bool appendArrayWalk(VM& vm, JSArray* to, IteratorState* walk)
+{
+    auto* const it = static_cast<ArrayIter*>(walk);
+    if (it->finished)
+        return true;
+    if (!isArray(it->target) || asObject(it->target) == to)
+        return false;
+    auto* const a = static_cast<JSArray*>(asObject(it->target));
+    const std::uint32_t length = a->length, first = it->index < length ? it->index : length;
+    if (length > 0x7FFFFFFFu)
+        return false;
+    if (it->kind != 0)
+        for (std::uint32_t i = first; i < length; ++i)
+            if (a->at(i).isHole())
+                return false;  // (a prototype may have it)
+    to->reserve(vm, to->length + (length - first));
+    for (std::uint32_t i = first; i < length; ++i) {
+        const JSValue n = JSValue::int32(std::int32_t(i));
+        if (it->kind == 0) {
+            to->append(vm, n);
+            continue;
+        }
+        const JSValue v = a->at(i);
+        retain(v);
+        if (it->kind == 1) {
+            to->append(vm, v);
+            continue;
+        }
+        Handle element = Handle::adopt(v);
+        JSArray* const pair = vm.newArray(vm.protos.array, 0, 2);
+        Handle keep = Handle::adopt(toJSValue(pair));
+        pair->append(vm, n);
+        pair->append(vm, element.take());
+        to->append(vm, keep.take());
+    }
+    it->index = length;
+    it->finished = true;
+    return true;
+}
+
 JSArray* arrayWalked(VM& vm, JSValue iterator, JSValue next, std::uint32_t** index)
 {
     if (!isObject(iterator) || asObject(iterator)->cls() != ObjClass::Iterator || next.bits != vm.origNativeNext[kArrayIterator].bits)

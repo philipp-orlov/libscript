@@ -1067,6 +1067,12 @@ double power(double x, double y) noexcept
                 r *= x;
         return r;
     }
+    if (x == 2 && std::fabs(y) < 1023 && y == double(int(y))) {
+        const std::uint64_t bits = std::uint64_t(1023 + int(y)) << 52;
+        double r;
+        std::memcpy(&r, &bits, 8);
+        return r;
+    }
     return std::pow(x, y);
 }
 

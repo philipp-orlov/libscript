@@ -252,17 +252,7 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
         table->leftAt = now;
         const bool dear = table->total > 20 && table->lost > code->code.size() * kCompileNs;
         const bool enough = dear || (news ? table->news >= std::max<std::uint32_t>(fresh ? 2 : 1, pay) : x.taken >= std::max<std::uint32_t>(8, pay));
-        if (current && code->tier2->early) {
-            if (code->tier2Budget < 0) {
-                endEarly(*vm, code, true);
-            } else if (x.kind == 2 || enough || table->total > 40 + 4 * pay) {
-                if (!news && note && x.teach < code->prof.size())
-                    code->prof[x.teach] |= opt::kProfFailed;
-                endEarly(*vm, code, false);
-            } else {
-                code->tier2Counter = std::min(code->tier2Counter, kBackAfter);
-            }
-        } else if (current && x.kind != 2 && code->tier1->graphJob) {
+        if (current && x.kind != 2 && code->tier1->graphJob) {
             // What replaces it is being made, or ready.
             if (!graphJobDone(code->tier1->graphJob))
                 code->tier2Counter = std::min(code->tier2Counter, kBackAfter);
@@ -2034,6 +2024,8 @@ struct GraphEmit
             break;
         }
         case NOp::CallF1: case NOp::CallF2: {
+            if (smallPower(v))
+                break;
             const graph::List<int> r = kept(A.across[place_] & ~(1ull << (A.out(v) >= 0 ? A.out(v) : 63)));
             const std::int32_t room = save(r);
             graph::List<Move> m;
@@ -3361,6 +3353,60 @@ struct GraphEmit
         return looseEquals(*vm, l, r, &ok) ? 1 : 0;
     }
     static std::uint64_t graphStrictEquals(std::uint64_t x, std::uint64_t y) noexcept { return strictEquals(JSValue::raw(x), JSValue::raw(y)) ? 1 : 0; }
+    /// `x ** k` for a whole `k` from 3 to 16: the products that `power` makes, which are exact for a whole `x` while they stay
+    /// below 2^53. The rest (and a NaN) is a call.
+    bool smallPower(Id v)
+    {
+        const Node& n = nd(v);
+        if (n.op != graph::NOp::CallF2 || n.imm != reinterpret_cast<std::uint64_t>(&graphPower) || nd(n.in[1]).op != graph::NOp::KF64 || A.out(v) < 32)
+            return false;
+        const std::uint64_t bits = nd(n.in[1]).imm;
+        double y;
+        std::memcpy(&y, &bits, 8);
+        if (!(y >= 3 && y <= 16) || y != int(y))
+            return false;
+        const graph::List<int> r = kept(A.across[place_] & ~(1ull << A.out(v)));
+        const int d = outF(v), x = fpr(n.in[0], d);
+        const auto mul = [&](int to, int a1, int b1) { a.raw(0x1E600800u | unsigned(b1) << 16 | unsigned(a1) << 5 | unsigned(to)); };
+        Label& slow = labels.emplace_back();
+        Label& end = labels.emplace_back();
+        fmovXD(kT2, x);
+        // `d` is the product so far, `kVT` the power of `x` for the next bit.
+        bool some = int(y) & 1;
+        int base = x;
+        if (some)
+            movD(d, x);
+        for (unsigned k = unsigned(y) >> 1; k; k >>= 1) {
+            mul(kVT, base, base);
+            base = kVT;
+            if (k & 1) {
+                if (some)
+                    mul(d, d, kVT);
+                else
+                    movD(d, kVT);
+                some = true;
+            }
+        }
+        fmovXD(kT3, d);
+        a.raw(0xD374F800u | unsigned(kT3) << 5 | unsigned(kT3));  // ubfx x17, x17, #52, #11
+        cmpWI(kT3, 1023 + 53);
+        cond(graph::HS, slow);
+        a.bind(end);
+        later.push_back([this, r, d, bits, &slow, &end] {
+            a.bind(slow);
+            const std::int32_t room = save(r);
+            fmovDX(0, kT2);
+            constDbl(1, bits);
+            a.rawImm(kT3, reinterpret_cast<std::uint64_t>(&graphPower));
+            a.raw(0xAA1E03FBu);  // mov x27, x30
+            a.raw(0xD63F0000u | unsigned(kT3) << 5);
+            a.raw(0xAA1B03FEu);
+            movD(d, 0);
+            restore(r, room);
+            a.rawBranch(end);
+        });
+        return true;
+    }
     /// A C function: arguments in x0..., the result in x8 (and x0).
     void cCall(std::uint64_t f)
     {
@@ -4823,6 +4869,74 @@ struct GraphEmit
             a.rawBranch(have);
         });
     }
+    /// `sliceTest` of `slice` and `substring` without the call: the usual `text.slice(i, i + 5) === "const"`, a word of up to eight units below 256 and
+    /// a part as long that is all in the text.
+    void sliceIs(Id v, const graph::CCallee& c, Label& end)
+    {
+        using namespace graph;
+        const Node& n = nd(v);
+        const StringView is = asString(JSValue::raw(std::uint64_t(c.args[3] - CCallee::kImm)))->text();
+        const std::int32_t k = std::int32_t(is.size());
+        if (nd(n.in[2]).type == ty::Undef || k == 0 || k > 8 || std::any_of(is.begin(), is.end(), [](Char u) { return u > 255; }))
+            return;
+        std::uint16_t units[8];
+        std::uint8_t bytes[8];
+        for (std::int32_t u = 0; u < k; ++u)
+            units[u] = is[std::size_t(u)], bytes[u] = std::uint8_t(is[std::size_t(u)]);
+        Label slow, outside, wide, same;
+        const int s = gpr(n.in[0], kT0), from = value(n.in[1], kT1), to = value(n.in[2], kT2);
+        const auto test = [this](unsigned bits) {  // of kT3
+            a.rawImm(kT2, bits);
+            rrr(0x6A000000u, kZ, kT3, kT2);
+        };
+        const auto compare = [&](const void* want, std::int32_t left) {
+            const auto* p = static_cast<const std::uint8_t*>(want);
+            for (std::int32_t at = 0; left > 0;) {
+                const std::int32_t size = left >= 8 ? 8 : left >= 4 ? 4 : left >= 2 ? 2 : 1;
+                std::uint64_t x = 0;
+                std::memcpy(&x, p, std::size_t(size));
+                ld(size == 8 ? At::LdrX : size == 4 ? At::LdrW : size == 2 ? At::LdrH : At::LdrB, kT1, kT2, at);
+                if (size == 8)
+                    cmpXI(kT1, x);
+                else
+                    cmpWI(kT1, std::int32_t(std::uint32_t(x)));
+                at += size, p += size, left -= size;
+                if (left)
+                    cond(NE, same);
+            }
+        };
+        rrr(0xCB000000u, kT3, to, from);
+        cmpXI(kT3, std::uint64_t(k));
+        cond(NE, slow);
+        rrr(0xCA000000u, kT3, from, kTag);
+        a.raw(0xD35FFC00u | unsigned(kT3) << 5 | unsigned(kT3));  // lsr x17, x17, #31: not zero, no int32 from 0 on
+        a.rawZero(true, true, kT3, slow);
+        ld(At::LdrW, kT2, s, kStrLength);
+        a.raw(0x11000000u | unsigned(k) << 10 | unsigned(from) << 5 | unsigned(kT3));  // add w17, from, #k
+        cmpW(kT3, kT2);
+        cond(HI, slow);
+        ld(At::LdrB, kT3, s, kStrBits);
+        test(StringCell::kOutOfLine);
+        cond(NE, outside);
+        a.rawAdd(kT2, s, kStrChars);
+        a.bind(wide);
+        a.raw(0x8B204400u | unsigned(from) << 16 | unsigned(kT2) << 5 | unsigned(kT2));  // add x16, x16, from, uxtw #1
+        compare(units, 2 * k);
+        a.bind(same);
+        cset(outG(v), EQ);
+        a.raw(0x91001800u | unsigned(outG(v)) << 5 | unsigned(outG(v)));  // add x, x, #6: false or true
+        a.rawBranch(end);
+        a.bind(outside);
+        test(StringCell::kRope);
+        cond(NE, slow);
+        test(StringCell::kLatin1);
+        ld(At::LdrX, kT2, s, kStrChars);
+        cond(EQ, wide);
+        a.raw(0x8B204000u | unsigned(from) << 16 | unsigned(kT2) << 5 | unsigned(kT2));
+        compare(bytes, k);
+        a.rawBranch(same);
+        a.bind(slow);
+    }
     void callC(Id v)
     {
         using namespace graph;
@@ -4833,6 +4947,8 @@ struct GraphEmit
         Label end;
         if (c.regexp)
             c.site ? refusesSite(v, c, end) : refuses(v, c, end);
+        if (c.fn == reinterpret_cast<std::uint64_t>(sliceTest(0)) || c.fn == reinterpret_cast<std::uint64_t>(sliceTest(1)))  // (`substr` has a count)
+            sliceIs(v, c, end);
         const std::int32_t room = save(r);
         graph::List<Move> m;
         for (std::size_t k = 0; k < c.args.size(); ++k) {
@@ -6266,8 +6382,6 @@ struct GraphEmit
                 Label& leave = outWith(v, 0, 2);
                 B.pollSites_.emplace_back(a.patchSite(), &leave);
                 a.nop();
-                if (seen.early)
-                    countDown(leave);
             }
             moves(A.atEnd[b]);
             jumpTo(bl.succs[0], next);
@@ -6365,15 +6479,6 @@ struct GraphEmit
         case NOp::Stop: a.int3(); return;
         default: why = kOps[std::size_t(n.op)].name; return;
         }
-    }
-    /// One entry or round less of those that code made early has (`CodeBlock::tier2Budget`); to `out` with none left.
-    void countDown(Label& out)
-    {
-        a.rawImm(kT0, reinterpret_cast<std::uint64_t>(&code.tier2Budget));
-        a.rawMem(A64::At::LdrW, kT1, kT0, 0);
-        a.raw(0x71000400u | std::uint32_t(kT1) << 5 | std::uint32_t(kT1));  // subs
-        a.rawMem(A64::At::StrW, kT1, kT0, 0);
-        a.rawCond(4, out);  // mi
     }
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     static std::string locName(Loc l)
@@ -6757,7 +6862,7 @@ struct GraphJob
         static const bool dumps = std::getenv("GRAPH_DUMP") != nullptr, check = std::getenv("GRAPH_CHECK") != nullptr;
 #endif
         graph::Graph& g = p.lower->G;
-        graph::optimize(g, notes, seen.early);
+        graph::optimize(g, notes);
         if (g.why)
             return g.why;
         graph::prepare(g);
@@ -6996,7 +7101,6 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
     B.base_ = code->tier1;
     B.graph_ = true;
     B.ssaCtor_ = ssa::constructs(*code);
-    job->seen.early = frame.early;
     auto fail = [&](const char* w) -> Tier2Code* {
         *why = w;
         job->drop(&vm);
@@ -7185,8 +7289,6 @@ void GraphEmit::write(GraphJob& job)
                 if (e.G.nodes[v].op == graph::NOp::Param && e.G.nodes[v].aux < 3 && e.A.out(v) >= 0)
                     wanted.push_back(e.G.nodes[v].aux);
             Label common;
-            if (job.seen.early)
-                e.countDown(p->toBase);
             if (B.limitNeed_)
                 B.ssaEntryLimits(RDI, RSI, 16 + 8 + B.spill_, p->toBase);
             a.enter(RBX, R13, 8 + B.spill_);
@@ -7198,8 +7300,6 @@ void GraphEmit::write(GraphJob& job)
                 a.rawMem(A64::At::LdrX, int(r), GraphEmit::kRegs, std::int32_t(8 * r));
             a.rawBranch(common);
             job.argsAt = std::uint32_t(a.here());
-            if (job.seen.early)
-                e.countDown(p->toBase);
             a.enter(RBX, R13, 8 + B.spill_);
             B.ssaKeptSave();
             e.markStack();
@@ -7332,7 +7432,6 @@ Tier2Code* GraphEmit::finish(VM& vm, GraphJobPtr job, const char** why)
     t->osr.assign(job->osr.begin(), job->osr.end());
     t->ctor = B.ssaCtor_;
     t->patched = true;
-    t->early = job->seen.early;
     for (const auto& [at, bad] : B.epochSites_)
         t->epochSites.emplace_back(std::uint32_t(at), std::uint32_t(bad->pos));
     for (const auto& [at, out] : B.pollSites_)

@@ -1506,6 +1506,17 @@ char* Value::putUtf8(char* out) const noexcept
     const StringCell* text = stringCellOf(*this);
     if (!text)
         return out;
+    if (!(text->bits & StringCell::kOutOfLine) && text->length <= 64) {
+        // Short and ASCII, as most of what goes to a host function: done in one pass.
+        const StringView s = text->text();
+        Char all = 0;
+        for (std::size_t i = 0; i < s.size(); ++i) {
+            out[i] = char(s[i]);
+            all |= s[i];
+        }
+        if (all < 0x80)
+            return out + s.size();
+    }
     Utf8Direct to{out};
     walkPieces(text, to);
     to.finish();
@@ -2695,14 +2706,23 @@ Value Context::text(std::string_view utf8)
     return detail::Access::adopt(Type::String, impl_->newText(utf8));
 }
 
+/// Text the host makes (decoded bytes, a digest): most of it is read once and dropped.
+static Value shortText(internal::ContextImpl& ctx, internal::StringView text)
+{
+#if SCRIPT_VM
+    return vm::host::shortText(ctx, text);
+#else
+    return ctx.str(text);
+#endif
+}
+
 Value Context::strFill(std::size_t length, void (*fill)(char16_t* units, void* state), void* state)
 {
     Lock lock(*this);
     if (length <= ContextImpl::kInternedLength) {
-        // Short: interned, as every short string is.
         char16_t buffer[ContextImpl::kInternedLength];
         fill(buffer, state);
-        return impl_->str(internal::StringView(buffer, length));
+        return shortText(*impl_, internal::StringView(buffer, length));
     }
     internal::StringCell* cell = impl_->newStringUnset(length);
     fill(reinterpret_cast<char16_t*>(cell + 1), state);
@@ -2713,13 +2733,13 @@ Value Context::strFill8(std::size_t length, void (*fill)(std::uint8_t* bytes, vo
 {
     Lock lock(*this);
     if (length < ContextImpl::kLatin1Length) {
-        // Short: a string as any other, widened from the bytes.
+        // Short: widened from the bytes.
         std::uint8_t bytes[ContextImpl::kLatin1Length];
         fill(bytes, state);
         char16_t units[ContextImpl::kLatin1Length];
         for (std::size_t i = 0; i < length; ++i)
             units[i] = bytes[i];
-        return impl_->str(internal::StringView(units, length));
+        return shortText(*impl_, internal::StringView(units, length));
     }
     internal::StringCell* cell = impl_->newStringLatin1(length);
     fill(const_cast<std::uint8_t*>(cell->latin1()), state);
@@ -3077,6 +3097,8 @@ Value Context::rejectedPromise(const Value& reason)
 
 void Context::enqueueMicrotask(const Value& fn) { SCRIPT_VM_ONLY("enqueueMicrotask", vm::host::enqueueMicrotask(*impl_, fn)) }
 Value Context::asyncContextFunction() { SCRIPT_VM_ONLY("asyncContextFunction", vm::host::asyncContextFunction(*impl_)) }
+Value Context::cloneDataFunction() { SCRIPT_VM_ONLY("cloneDataFunction", vm::host::cloneDataFunction(*impl_)) }
+Value Context::sameDataFunction() { SCRIPT_VM_ONLY("sameDataFunction", vm::host::sameDataFunction(*impl_)) }
 Value Context::asyncContext() { SCRIPT_VM_ONLY("asyncContext", vm::host::asyncContext(*impl_)) }
 void Context::setAsyncContext(const Value& value) { SCRIPT_VM_ONLY("setAsyncContext", vm::host::setAsyncContext(*impl_, value)) }
 
@@ -3283,7 +3305,7 @@ void Context::collectGarbage()
     internal::payload_cache::flushThisThread();
 }
 
-Context::Stats Context::stats() const
+Context::Stats Context::stats(bool cells) const
 {
     Guard guard(impl_.get());
     --impl_->hostEntries;  // a look, which is all an interrupt handler may do
@@ -3297,9 +3319,11 @@ Context::Stats Context::stats() const
         const TraceHeap& traced = *impl_->traced;
         out.reservedBytes += traced.reservedBytes();
         out.pendingJobs = vm->jobs.size();
-        out.liveObjects += traced.countCells(TraceHeap::Space::Cells);
-        out.liveStrings += traced.countCells(TraceHeap::Space::Leaves) + traced.countCells(TraceHeap::Space::Links) +
-                           impl_->largeTraced_.size();
+        if (cells) {
+            out.liveObjects += traced.countCells(TraceHeap::Space::Cells);
+            out.liveStrings += traced.countCells(TraceHeap::Space::Leaves) + traced.countCells(TraceHeap::Space::Links) +
+                               impl_->largeTraced_.size();
+        }
         const vm::VM::MemoryFigures f = vm->memoryFigures();
         out.shapesAlive = f.shapesAlive;
         out.shapeIdsUsed = f.shapeIdsUsed;

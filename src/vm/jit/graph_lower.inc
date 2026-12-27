@@ -26,6 +26,41 @@ static std::uint64_t graphReadValue(VM* vm, std::uint64_t value, Key key) noexce
     JSObject* const proto = v.isNumber() ? vm->protos.number : isString(v) ? vm->protos.string : v.isBool() ? vm->protos.boolean : nullptr;
     return proto ? graphReadAny(vm, toJSValue(proto).bits, key) : graphReadAny(vm, value, key);
 }
+/// How many names `Object.keys` finds in the plain object `cell`: a number, or 0 for what is not that.
+static std::uint64_t graphKeyCount(VM* vm, std::uint64_t cell) noexcept
+{
+    const JSValue o = JSValue::raw(cell);
+    if (!isObject(o) || asObject(o)->cls() != ObjClass::Plain)
+        return 0;
+    const VM::ShapeKeys& k = vm->shapeKeys[asObject(o)->h.shape % std::size(vm->shapeKeys)];
+    if (k.shape == asObject(o)->h.shape)
+        return JSValue::int32(std::int32_t(k.names->length)).bits;
+    const JSValue window[2] = {JSValue::undefined(), o};
+    JSValue names = JSValue::raw(scriptVmObjectKeys(vm, window, 1));
+    try {
+        if (!names.bits)
+            names = objectKeysNative()(*vm, window[0], window + 1, 1, nullptr);
+    } catch (...) {
+        return 0;
+    }
+    if (names.isException()) {
+        vm->clearException();
+        return 0;
+    }
+    return JSValue::int32(std::int32_t(static_cast<JSArray*>(asObject(names))->length)).bits;
+}
+/// `delete o[key]` of a plain object and a name or a symbol: true, or 0 where the runtime has to say.
+static std::uint64_t graphDelete(VM* vm, std::uint64_t cell, std::uint64_t key) noexcept
+{
+    const JSValue o = JSValue::raw(cell), k = JSValue::raw(key);
+    if (!isObject(o) || asObject(o)->cls() != ObjClass::Plain || !(isSymbol(k) || (isString(k) && asString(k)->interned)))
+        return 0;
+    try {
+        return asObject(o)->deleteOwn(*vm, k.asCell()) ? JSValue::boolean(true).bits : 0;
+    } catch (...) {
+        return 0;
+    }
+}
 /// Element `i` of the typed array `cell`: a number, or 0 for what is not that.
 static std::uint64_t graphTypedRead(std::uint64_t cell, std::uint32_t i) noexcept
 {
@@ -122,6 +157,7 @@ struct GraphLower
     graph::List<std::uint64_t> live_;
     std::uint32_t words_ = 0;
     std::uint32_t b_ = 0, i_ = 0, k_ = 0;
+    std::uint32_t counted_ = ~0u;  ///< the read of `length` of an array that `Object.keys` did not make: its register holds the number
     std::uint32_t state_ = kNo;
     std::uint32_t defAt_ = 0;           // the front's next value
     bool ended_ = false;
@@ -1213,6 +1249,10 @@ struct GraphLower
     {
         using namespace graph;
         const Ins& in = code.code[i_];
+        if (i_ == counted_) {
+            def(reg(in.b));
+            return true;
+        }
         if (B.ssaLengthSite(i_))
             return length();
         if (constantRead())
@@ -2575,11 +2615,13 @@ struct GraphLower
         if (!leaf && in.c <= 2) {
             const auto arg = [&](unsigned k) { return k <= in.c ? asTag(reg(in.b + 1u + k)) : konst(JSValue::undefined()); };
             static constexpr std::uint16_t kTypes[] = {ty::Prim, ty::Str, ty::Bool, ty::Num};
-            const Id v = pureC(kTypes[tameAnswers(f)], reinterpret_cast<std::uint64_t>(&graphTame),
+            const bool slice = f->rare()->native == stringSliceNative();
+            const auto fn = slice ? kSlices[reinterpret_cast<std::uintptr_t>(f->rare()->nativeData)] : &graphTame;
+            const Id v = pureC(kTypes[tameAnswers(f)], reinterpret_cast<std::uint64_t>(fn),
                                {CCallee::kVm, 0, 1, 2, CCallee::kImm + std::int64_t(reinterpret_cast<std::uint64_t>(f)), CCallee::kImm + in.c}, arg(0), arg(1), arg(2));
-            if (f->rare()->native == stringSliceNative() && in.c && (think(in.b + 1u) & ty::Str) && (think(in.b + 2u) & ty::Num) &&
-                (in.c == 1 || (think(in.b + 3u) & (ty::Num | ty::Undef))))
-                at(v).imm = 1 + (std::uint64_t(reinterpret_cast<std::uintptr_t>(f->rare()->nativeData)) << 2 | in.c);  // (`sliceTests`)
+            if (slice && in.c && (think(in.b + 1u) & ty::Str) && (think(in.b + 2u) & ty::Num) && (in.c == 1 || (think(in.b + 3u) & (ty::Num | ty::Undef))))
+                at(v).imm = 1 + std::uint64_t(reinterpret_cast<std::uintptr_t>(f->rare()->nativeData));  // (`sliceTests`)
+            at(v).cond = slice && within(at(arg(1)).type | at(arg(2)).type, ty::Int | ty::Undef);  // (it throws for no such place)
             def(v);
             return true;
         }
@@ -2807,6 +2849,15 @@ struct GraphLower
         vm->newTarget = saved;
         return answer;
     }
+    /// `graphTame` of `slice`, `substring` and `substr`: with whole numbers no native is called.
+    template <int How>
+    static std::uint64_t graphSlice(VM* vm, std::uint64_t self, std::uint64_t a, std::uint64_t b, std::uint64_t f, std::uint64_t argc) noexcept
+    {
+        const std::uint64_t part = bi::sliceOf<How>(*vm, JSValue::raw(self), JSValue::raw(a), JSValue::raw(b));
+        return part ? part : graphTame(vm, self, a, b, f, argc);
+    }
+    static constexpr std::uint64_t (*kSlices[])(VM*, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t) noexcept = {
+        &graphSlice<0>, &graphSlice<1>, &graphSlice<2>};
     /// The methods of the runtime done in place or by a plain C call.
     bool nativeCall()
     {
@@ -2846,7 +2897,18 @@ struct GraphLower
                 const Id v = callC(ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), reinterpret_cast<std::uint64_t>(h->fn), {kVm, 0, 1}, arg(1),
                                    in.c == 2 ? arg(2) : konst(JSValue::undefined()));
                 at(v).cond = h->writes ? 2 : 0;
+                G.callees.back().made = f->rare()->native == arrayFilledNative();
                 def(v);
+                return true;
+            }
+        // `Object.keys(o).length`: the number, where nothing else reads the array.
+        if (const std::uint32_t next = opt::nextOf(code, i_); in.c == 1 && next < F.blocks[b_].end && code.code[next].opcode() == Op::GetProp &&
+                                                              code.code[next].b == in.a && code.atoms[code.code[next].c] == B.vm_.atoms.length &&
+                                                              (code.code[next].a == in.a || !ssa::bitTest(afterOf(k_ + 1), in.a)))
+            if (JSFunction* const f = nativeGuess(); f && f->rare()->native == objectKeysNative() && (think(in.b + 2u) & ty::Obj)) {
+                callee(f);
+                def(callC(ty::Int, reinterpret_cast<std::uint64_t>(&graphKeyCount), {kVm, 0}, arg(1)));
+                counted_ = next;
                 return true;
             }
         if (JSFunction* f = B.ssaArrayCallee(i_)) {
@@ -3661,6 +3723,20 @@ struct GraphLower
             def(konst(JSValue::boolean(true)));
             return true;
         }
+        // `v !== undefined || k in a` right after `v = a[k]`: the place holds something, as it did for the read.
+        ObjClass cls;
+        for (std::uint32_t j = i_; within(think(in.b), ty::Int) && j-- > 0 && i_ - j < 8;)
+            if (const Ins& read = code.code[j]; read.opcode() == Op::GetElem && read.b == in.c && read.c == in.b && j < code.elemProf.size() &&
+                                                code.elemProf[j] && oneClass(code.elemProf[j], &cls)) {
+                const Id idx = index(in.b), tok = ckCls(o, cls);
+                const Id in1 = make(NOp::CkBound, 0, idx, make(NOp::LdLen, ty::Int, o, tok)), els = make(NOp::LdElems, 0, o, tok);
+                if (cls == ObjClass::NumArray)
+                    make(NOp::CkHoleF, 0, make(NOp::LdElemF, ty::Num, els, idx, in1));
+                else
+                    ckNot(make(NOp::LdElem, cls == ObjClass::IntArray ? ty::Int | ty::Hole : (ty::Any & ~(ty::Uninit | ty::Box)), els, idx, in1), kHole);
+                def(konst(JSValue::boolean(true)));
+                return true;
+            }
         // (A symbol may be a private name, which no prototype and no trap is asked for.)
         if (!(think(in.b) & ty::Str))
             return false;
@@ -4282,6 +4358,15 @@ struct GraphLower
             if (!inObject())
                 generic();
             return;
+        case Op::DelProp: case Op::DelElem: {
+            // Of a plain object, by a name.
+            if (noted(i_, note::Shape | note::Miss) || (op == Op::DelElem && !(think(in.c) & (ty::Str | ty::Sym))))
+                return generic();
+            const Id v = callC(ty::Bool, reinterpret_cast<std::uint64_t>(&graphDelete), {CCallee::kVm, 0, 1}, asTag(reg(in.b)),
+                               op == Op::DelElem ? asTag(reg(in.c)) : konst(JSValue::cell(reinterpret_cast<CellPtr>(code.atoms[in.c]))));
+            at(v).cond = 2;
+            return def(v);
+        }
         case Op::ArgCount: def(make(NOp::LdArgc, ty::Int)); return;
         case Op::CheckBound: case Op::CheckUnbound: {
             const Id v = asTag(reg(in.a));

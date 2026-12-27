@@ -488,6 +488,17 @@ public:
     /// is an object from the call above with `count` names, kept by the caller (one for all rows of a result). The
     /// names are not looked at again. Returns undefined when `like` is no such object: make the row the other way.
     Value objectLike(const Value& like, const Value* values, std::size_t count);
+    /// One value of a row. `Text`: UTF-8 data, as `text` takes it; `Held`: a value the caller made.
+    struct RowCell
+    {
+        enum Kind : std::uint8_t { Null, Number, Text, Held } kind = Null;
+        double number = 0;
+        std::string_view text;
+        const Value* held = nullptr;
+    };
+    /// `rows.push(objectLike(like, …))`, or with no `like` a push of an array of the cells, with no `Value` for the cells
+    /// and the row: for results of very many rows. Returns false, and pushes nothing, where `objectLike` gives undefined.
+    bool appendRow(const Value& rows, const Value* like, const RowCell* cells, std::size_t count);
     /// A JavaScript function that runs C++.
     Value function(std::string_view name, NativeFunction fn, int arity = 0);
     /// A JavaScript function of numbers that runs C++, for a function a program calls very often (an export of a

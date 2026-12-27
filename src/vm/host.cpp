@@ -1071,28 +1071,82 @@ Value makeRecord(ContextImpl& ctx, const Value* keys, const Value* values, std::
     return toValue(vm, keep.get());
 }
 
+namespace {
+
+constexpr std::size_t kMostInRecord = 24;  // makeRecord's slots in the cell
+
+/// `like` as makeRecord left it, a plain object of exactly `count` properties, all in the cell; or null.
+JSObject* recordModel(VM& vm, JSValue like, std::size_t count) noexcept
+{
+    if (!isObject(like) || count == 0 || count > kMostInRecord)
+        return nullptr;
+    JSObject* m = asObject(like);
+    if (m->cls() != ObjClass::Plain || m->slots || m->h.aux != count || m->isDictionary(vm) || m->shapeOf(vm)->count != count)
+        return nullptr;
+    return m;
+}
+
+/// (The values are there first: nothing is made between the new cell and its last slot.)
+JSObject* recordLike(VM& vm, const JSObject* m, const JSValue* values, std::size_t count)
+{
+    auto* o = static_cast<JSObject*>(vm.allocCell(JSObject::bytesFor(std::uint8_t(count)), Kind::Object, ObjClass::Plain, std::uint8_t(count)));
+    o->h.shape = m->h.shape;
+    o->slots = nullptr;
+    for (std::size_t i = 0; i < count; ++i)
+        o->inl()[i] = values[i];
+    return o;
+}
+
+}  // namespace
+
 Value makeRecordLike(ContextImpl& ctx, const Value& like, const Value* values, std::size_t count)
 {
     VM& vm = ctx.vm();
     Locked lock(ctx);
     Handle model = Handle::adopt(fromValue(vm, like));
-    constexpr std::size_t kMost = 24;  // makeRecord's slots in the cell
-    if (!isObject(model.get()) || count == 0 || count > kMost)
+    const JSObject* const m = recordModel(vm, model.get(), count);
+    if (!m)
         return Value::undefined();
-    JSObject* m = asObject(model.get());
-    // makeRecord's object, as it left it: a plain object of exactly these properties, all in the cell.
-    if (m->cls() != ObjClass::Plain || m->slots || m->h.aux != count || m->isDictionary(vm) || m->shapeOf(vm)->count != count)
-        return Value::undefined();
-    // The values first: nothing is made between the new cell and its last slot.
-    JSValue held[kMost];
+    JSValue held[kMostInRecord];
     for (std::size_t i = 0; i < count; ++i)
         held[i] = fromValue(vm, values[i]);
-    auto* o = static_cast<JSObject*>(vm.allocCell(JSObject::bytesFor(std::uint8_t(count)), Kind::Object, ObjClass::Plain, std::uint8_t(count)));
-    o->h.shape = m->h.shape;
-    o->slots = nullptr;
-    for (std::size_t i = 0; i < count; ++i)
-        o->inl()[i] = held[i];
-    return adopt(vm, toJSValue(o));
+    return adopt(vm, toJSValue(recordLike(vm, m, held, count)));
+}
+
+bool appendRow(ContextImpl& ctx, const Value& rows, const Value* like, const Context::RowCell* cells, std::size_t count)
+{
+    using Cell = Context::RowCell;
+    VM& vm = ctx.vm();
+    Locked lock(ctx);
+    if (!isArray(rows))
+        throw Error(ErrorCode::NotSupported, "appendRow needs an array");
+    // (What is made here has no holder but this stack, which only the traced heap looks at.)
+    if (!ctx.traced || count > kMostInRecord)
+        return false;
+    const JSObject* m = nullptr;
+    if (like && !(m = recordModel(vm, fromValue(vm, *like), count)))
+        return false;
+    JSValue held[kMostInRecord];
+    for (std::size_t i = 0; i < count; ++i) {
+        const Cell& c = cells[i];
+        switch (c.kind) {
+            case Cell::Null: held[i] = JSValue::null(); break;
+            case Cell::Number: held[i] = JSValue::boxNumber(c.number); break;
+            case Cell::Text: held[i] = c.text.empty() ? fromValue(vm, ctx.str(StringView())) : JSValue::cell(ctx.newText(c.text)); break;
+            case Cell::Held: held[i] = fromValue(vm, *c.held); break;
+        }
+    }
+    JSObject* row = nullptr;
+    if (m) {
+        row = recordLike(vm, m, held, count);
+    } else {
+        JSArray* a = vm.newArray(vm.protos.array, 0, std::uint32_t(count));
+        for (std::size_t i = 0; i < count; ++i)
+            a->append(vm, held[i]);
+        row = a;
+    }
+    static_cast<JSArray*>(asObject(JSValue::cell(detail::Access::ptr(rows))))->append(vm, toJSValue(row));
+    return true;
 }
 
 bool elements(const Value& v, Value* out, std::uint32_t max, std::uint32_t* length, std::uint32_t from)

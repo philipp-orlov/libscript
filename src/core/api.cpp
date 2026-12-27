@@ -2692,19 +2692,7 @@ Value Context::text(std::string_view utf8)
     Lock lock(*this);
     if (utf8.empty())
         return impl_->str(internal::StringView());
-    bool ascii = true;
-    for (const char c : utf8)
-        if (static_cast<unsigned char>(c) >= 0x80) {
-            ascii = false;
-            break;
-        }
-    if (!ascii)
-        return impl_->fresh(fromUtf8(utf8));
-    internal::StringCell* cell = impl_->newStringUnset(utf8.size());
-    char16_t* units = reinterpret_cast<char16_t*>(cell + 1);
-    for (std::size_t i = 0; i < utf8.size(); ++i)
-        units[i] = static_cast<unsigned char>(utf8[i]);
-    return detail::Access::adopt(Type::String, cell);
+    return detail::Access::adopt(Type::String, impl_->newText(utf8));
 }
 
 Value Context::strFill(std::size_t length, void (*fill)(char16_t* units, void* state), void* state)
@@ -2795,6 +2783,15 @@ Value Context::object(const Value* keys, const Value* values, std::size_t count)
     for (std::size_t i = 0; i < count; ++i)
         out.set(keys[i], values[i]);
     return out;
+#endif
+}
+
+bool Context::appendRow(const Value& rows, const Value* like, const RowCell* cells, std::size_t count)
+{
+#if SCRIPT_VM
+    return vm::host::appendRow(*impl_, rows, like, cells, count);
+#else
+    return false;
 #endif
 }
 

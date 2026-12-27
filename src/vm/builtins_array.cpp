@@ -931,9 +931,21 @@ std::uint32_t findWord(const std::uint64_t* p, std::uint32_t from, std::uint32_t
     for (; left >= 16; left -= 16, q += 16)
         if (any(vorrq_u64(eight(0), eight(8))))
             break;
+    // (Which of the eight at `q` it is: a byte for each.)
+    const auto first = [&] {
+        const uint32x4_t a = vuzp1q_u32(vreinterpretq_u32_u64(pair(0)), vreinterpretq_u32_u64(pair(2)));
+        const uint32x4_t b = vuzp1q_u32(vreinterpretq_u32_u64(pair(4)), vreinterpretq_u32_u64(pair(6)));
+        const uint16x8_t c = vuzp1q_u16(vreinterpretq_u16_u32(a), vreinterpretq_u16_u32(b));
+        const std::uint64_t bytes = vget_lane_u64(vreinterpret_u64_u8(vmovn_u16(c)), 0);
+        return bytes ? std::uint32_t(__builtin_ctzll(bytes)) >> 3 : 8u;
+    };
     for (; left >= 8; left -= 8, q += 8)
-        if (any(eight(0)))
-            break;
+        if (const std::uint32_t k = first(); k < 8)
+            return std::uint32_t(q - p) + k;
+    if (left && end - from >= 8) {  // (the last eight: those looked at already are none)
+        q = p + (end - 8);
+        return end - 8 + first();
+    }
     i = std::uint32_t(q - p);
 #endif
     for (; i < end; ++i)
@@ -2085,14 +2097,14 @@ bool arraySearchQuick(VM& vm, JSValue self, JSValue needle, JSValue from, bool i
     std::int64_t at = given < 0 ? std::max<std::int64_t>(n + given, 0) : given;
     if (at < n && needle.isCell() && !isObject(needle)) {
         // A string, a BigInt or a symbol: compared by what it holds.
-        const bool text = isString(needle);
+        const bool text = isString(needle), atom = text && asString(needle)->interned;
         for (; at < n; ++at) {
             const JSValue v = a->get(std::uint32_t(at));
             if (v.isHole())
                 return false;
             if (v == needle)
                 break;
-            if (!v.isCell() || (text && (!isString(v) || asString(v)->length != asString(needle)->length)))
+            if (!v.isCell() || (text && (!isString(v) || asString(v)->length != asString(needle)->length || (atom && asString(v)->interned))))
                 continue;
             if (strictEquals(v, needle))
                 break;

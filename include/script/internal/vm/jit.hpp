@@ -93,6 +93,7 @@ FastNative objectIsNative() noexcept;
 FastNative arrayIsArrayNative() noexcept;
 /// `Object.prototype.hasOwnProperty`: compiled code asks `scriptVmSsaHasOwn` for a name on a plain object.
 FastNative hasOwnPropertyNative() noexcept;
+FastNative objectKeysNative() noexcept;
 /// `Object.hasOwn`: the same question with the object and the name as its arguments.
 FastNative objectHasOwnNative() noexcept;
 /// `Math.pow`, `Math.atan2`, `Math.hypot`: of two numbers, compiled code works them out itself (no leaves: they convert
@@ -498,6 +499,7 @@ int jitToKey(VM& vm, std::uint32_t index);
 int jitSetFnName(VM& vm, std::uint32_t index);
 int jitKeysOf(VM& vm, std::uint32_t index);
 int jitForInHas(VM& vm, std::uint32_t index);
+std::uint64_t graphOwnNames(VM* vm, std::uint64_t cell) noexcept;
 /// `a.push(v)` or `a.pop()` the optimized code did not finish in place: the native (checked by the caller) called.
 int jitArrayPushPop(VM& vm, std::uint32_t index);
 int jitNewTarget(VM& vm, std::uint32_t index);

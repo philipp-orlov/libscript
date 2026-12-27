@@ -155,7 +155,7 @@ bool openProperty(VM& vm, JSObject* o, Key key, bool* has)
     if (!plain || (o->h.flags & cellflags::kFrozen) || o == vm.global)
         return false;
     const Shape* s = o->shapeOf(vm);
-    return !s->isDictionary() && !s->pinned;
+    return !s->isDictionary() && !(s->marks & Shape::kPinned);
 }
 bool isExtensible(const JSObject* o) { return !(o->h.flags & cellflags::kNotExtensible); }
 

@@ -530,6 +530,15 @@ enum : std::uint16_t {
     X(TabStep, Ptr, nf::Load | nf::Guard | nf::CCall)             \
     X(TabSeq, I32, nf::Load)                                      \
     X(CkGenIter, None, nf::Load | nf::Guard)                      \
+    /* The `Dictionary` of a plain object, or an empty one; `o[n]` of a whole number by its `ints` (`aux` 1: what is not there is undefined). */ \
+    /* `for...in`: an object's shape id, a check that such a shape is `Shape::kListed`, and the slot of a whole number. */ \
+    X(LdShape, I32, nf::Load)                                     \
+    X(CkListed, None, nf::Load | nf::Guard)                       \
+    X(LdNth, Tag, nf::Load)                                       \
+    X(LdDict, Ptr, nf::Load)                                      \
+    X(LdInt, Tag, nf::Load | nf::Guard | nf::CCall)               \
+    X(StInt, None, nf::Effect | nf::Guard | nf::CCall)            \
+    X(HasOwn, Tag, nf::Load | nf::Guard | nf::CCall)              \
     X(PxPart, Tag, nf::Load | nf::CCall)                          \
     X(PxOpen, None, nf::Load | nf::Guard | nf::CCall)             \
     X(IsGen, I32, nf::Effect)                                     \
@@ -599,6 +608,8 @@ enum : std::uint16_t {
 }
 
 /// Conditions, by arm64's numbers.
+/// The registers a function may have that a call of an unknown one runs (`GraphEmit::callAny`): the entry has seen to their room.
+inline constexpr std::uint32_t kAnyCalleeRegs = 256;
 enum Cc : std::uint8_t { EQ = 0, NE = 1, HS = 2, LO = 3, MI = 4, PL = 5, VS = 6, VC = 7, HI = 8, LS = 9, GE = 10, LT = 11, GT = 12, LE = 13 };
 
 struct Node

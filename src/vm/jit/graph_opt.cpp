@@ -62,6 +62,10 @@ std::uint16_t readsOf(const Node& n) noexcept
     case NOp::LdTyLen: case NOp::LdTyData: return mm::TyHdr;
     case NOp::CkView: case NOp::LdViewLen: case NOp::LdViewData: return mm::TyHdr;
     case NOp::LdTyped: case NOp::LdView: return mm::Typed;
+    case NOp::LdDict: case NOp::LdShape: case NOp::CkListed: return mm::Shape;
+    case NOp::LdNth: return mm::Slot;
+    case NOp::LdInt: return mm::Slot | mm::Shape;
+    case NOp::HasOwn: return mm::All;
     case NOp::LdBox: return mm::Box;
     case NOp::LdFrame: return mm::Frame;
     default: return 0;
@@ -73,7 +77,7 @@ std::uint16_t writesOf(const Node& n) noexcept
     switch (n.op) {
     case NOp::StSlot: case NOp::StOut: return mm::Slot;
     case NOp::StPoly: return n.cond ? mm::Slot | mm::Shape : mm::Slot;  // (`cond`: one of them gains the property)
-    case NOp::StAdd: return mm::Slot | mm::Shape;
+    case NOp::StAdd: case NOp::StInt: return mm::Slot | mm::Shape;
     case NOp::StBox: return mm::Box | mm::Epoch;  // (a variable taken for a constant is one no more)
     case NOp::StTyped: case NOp::StTypedAny: case NOp::StView: return mm::Typed;
     case NOp::StElemI: case NOp::StElemF: case NOp::StElemN: return mm::Elem;
@@ -542,6 +546,7 @@ struct Pass
             return fold(v);
         }
         case NOp::CkI:
+            if (n.in[0] == n.in[1] && n.cond == EQ) n.op = NOp::Dead;
             if (ki && compare(n.cond, i, k)) n.op = NOp::Dead;
             break;
         case NOp::NotB:

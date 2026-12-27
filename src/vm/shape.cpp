@@ -3,6 +3,9 @@
 
 #include "script/internal/vm/shape.hpp"
 
+#include <algorithm>
+#include <cstring>
+
 #include "script/internal/heap.hpp"
 #include "script/internal/vm/object.hpp"
 #include "sys/vm.hpp"
@@ -13,6 +16,12 @@ namespace vm {
 
 // ---------------------------------------------------------------- dictionary ---
 
+/// Whether `key` is a whole number as text, which goes into `n`.
+static bool wholeName(Key key, std::uint32_t* n) noexcept
+{
+    return key->kind == detail::CellKind::String && startsAsIndex(key) && arrayIndexOf(key, n);
+}
+
 std::uint32_t Dictionary::add(Key key, std::uint8_t attrs)
 {
     const std::uint32_t index = std::uint32_t(entries.size());
@@ -20,11 +29,69 @@ std::uint32_t Dictionary::add(Key key, std::uint8_t attrs)
     if (!table.insert(base::hashPointer(key), index))
         rebuild();
     ++live;
+    if (std::uint32_t n; ints && wholeName(key, &n)) {
+        ++intKeys;
+        if (attrs != attr::kDefault) {
+            dropInts();
+            intTried = ~0u;
+        } else if (n < intCount) {
+            intAt(n, index);
+        } else if (n < intsMost() && 2 * intsMost() >= 3 * intCount) {
+            indexInts();
+        }
+    }
     return index;
+}
+
+void Dictionary::dropInts() noexcept
+{
+    if (ints)
+        PoolAlloc<std::uint32_t>().deallocate(ints, intCount);
+    ints = nullptr;
+    intCount = 0;
+}
+
+void Dictionary::indexInts() noexcept
+{
+    dropInts();
+    intKeys = 0;
+    std::uint32_t n;
+    for (const Entry& e : entries)
+        if (e.key && wholeName(e.key, &n)) {
+            if (e.attrs != attr::kDefault) {
+                intTried = ~0u;
+                return;
+            }
+            ++intKeys;
+        }
+    std::uint32_t within = 0, last = 0;
+    for (const Entry& e : entries)
+        if (e.key && wholeName(e.key, &n) && n < intsMost()) {
+            ++within;
+            last = std::max(last, n);
+        }
+    if (!within || 2 * within < intKeys)
+        return;
+    const std::uint32_t count = std::min(2 * last + 2, intsMost());
+    try {
+        ints = PoolAlloc<std::uint32_t>().allocate(count);
+    } catch (...) {
+        return;
+    }
+    intCount = count;
+    std::memset(ints, 0, count * sizeof(std::uint32_t));
+    for (std::uint32_t i = 0; i < entries.size(); ++i)
+        if (entries[i].key && wholeName(entries[i].key, &n) && n < count)
+            intAt(n, i);
 }
 
 void Dictionary::erase(std::uint32_t index) noexcept
 {
+    if (std::uint32_t n; ints && wholeName(entries[index].key, &n)) {
+        --intKeys;
+        if (n < intCount)
+            ints[n] = 0;
+    }
     // The table keeps pointing at the hole, which no key matches: a tombstone until the next rebuild.
     entries[index].key = nullptr;
     --live;
@@ -151,7 +218,8 @@ Shape* Shape::after(VM& vm, Key k, std::uint8_t a)
     std::uint32_t index;
     if ((flags & kIndexNames) || arrayIndexOf(k, &index))
         n->flags |= kIndexNames;
-    n->pinned = pinned || (!(a & attr::kConfigurable) && (a & (attr::kAccessor | attr::kWritable)) != attr::kWritable);
+    if ((marks & kPinned) || (!(a & attr::kConfigurable) && (a & (attr::kAccessor | attr::kWritable)) != attr::kWritable))
+        n->marks = kPinned;
     detail::incRef(k);
 
     try {
@@ -402,7 +470,7 @@ void VM::hasInstanceGained()
 
 Shape* VM::rootShapeMiss(JSObject* proto, std::uint8_t aux)
 {
-    RootHit& hit = rootHits_[((reinterpret_cast<std::uintptr_t>(proto) >> 4) * 31 + aux) & 31];
+    RootHit& hit = rootHits_[rootHitOf(proto, aux)];
     Shape* const found = rootShapeSlow(proto, aux);
     if (proto)
         hit = RootHit{proto, found, found->id, aux};

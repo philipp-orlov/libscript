@@ -633,21 +633,16 @@ NATIVE(objectCreate)
 /// A property descriptor object, read the way ToPropertyDescriptor does: in order, noting which fields are there.
 bool readPropDesc(VM& vm, JSObject* d, PropDesc* out)
 {
+    // The usual descriptor, a literal: where its shape has them.
+    const VM::DescriptorSlots* const slots = vm.descriptorSlotsOf(d);
+    std::size_t next = 0;
     auto field = [&](Key key, bool* has, Handle* keep) -> bool {
-        if (d->cls() == ObjClass::Plain) {
-            // The usual descriptor: a literal, whose shape the megamorphic table knows.
-            JSValue v;
-            bool known = megaGet(vm, d, key, &v);
-            if (!known) {
-                (void)vm.megaTable();
-                megaLearnRead(vm, d, key);
-                known = megaGet(vm, d, key, &v);
-            }
-            if (known) {
-                *has = vm.megaOf(d->h.shape, key)->index != VM::kMegaAbsent;
-                *keep = Handle::retained(v);
-                return true;
-            }
+        if (slots) {
+            const std::int32_t at = slots->at[next++];
+            *has = at >= 0;
+            if (at >= 0)
+                *keep = Handle::retained(*d->slotAt(std::uint32_t(at)));
+            return true;
         }
         const bool present = hasProperty(vm, toJSValue(d), key);
         if (present) {
@@ -6264,11 +6259,26 @@ FastNative hasOwnPropertyNative() noexcept
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaHasOwn(VM* vm, std::uint64_t self, std::uint64_t key) noexcept
 {
     const JSValue o = JSValue::raw(self), k = JSValue::raw(key);
-    if (!isObject(o) || !((isString(k) && asString(k)->interned) || isSymbol(k)))
+    if (!isObject(o))
         return JSValue::exception().bits;
     JSObject* obj = asObject(o);
+    if (obj->cls() == ObjClass::Array && k.isInt32() && k.asInt32() >= 0) {
+        const auto* const a = static_cast<const JSArray*>(obj);
+        const std::uint32_t at = std::uint32_t(k.asInt32());
+        return JSValue::boolean(at < a->length && !a->holeAt(at)).bits;
+    }
+    if (!isString(k) && !isSymbol(k))
+        return JSValue::exception().bits;
     if (hasElems(obj) || obj->cls() == ObjClass::String || obj->cls() == ObjClass::TypedArray || proxyOf(obj))
         return JSValue::exception().bits;
+    if (isString(k) && !asString(k)->interned) {
+        try {
+            StringCell* const name = vm->ctx.findInterned(asString(k)->text());
+            return name ? scriptVmSsaHasOwn(vm, self, JSValue::cell(name).bits) : JSValue::boolean(false).bits;
+        } catch (...) {
+            return JSValue::exception().bits;
+        }
+    }
     // (What reads of the name have learned says where objects of this shape have it. It learns no name that is an index, and not
     // `length`.)
     if (vm->megaRead && k.asCell() != vm->atoms.length && !(isString(k) && startsAsIndex(k.asCell()))) {
@@ -6292,6 +6302,11 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaHasOwn(VM* vm, std::uint64_t 
     } catch (...) {
         return JSValue::exception().bits;
     }
+}
+
+FastNative objectKeysNative() noexcept
+{
+    return objectKeys;
 }
 
 FastNative numberIsNative() noexcept

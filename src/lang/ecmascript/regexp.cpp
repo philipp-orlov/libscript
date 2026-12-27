@@ -117,15 +117,8 @@ void closeOverCase(Ranges& r, bool foldMode)
         addAll(r, more);
     } else {
         Ranges more;
-        for (const std::vector<char32_t>& group : unicode::caseGroups(foldMode)) {
-            bool any = false;
-            for (char32_t member : group)
-                any = any || contains(r, member);
-            if (any) {
-                for (char32_t member : group)
-                    more.emplace_back(member, member);
-            }
-        }
+        for (const auto& [lo, hi] : r)
+            unicode::addCaseEquivalents(lo, hi, foldMode, more);
         addAll(r, more);
     }
     normalize(r);
@@ -192,7 +185,11 @@ struct ClassValue
 
 }  // namespace
 
-Program::~Program() { delete native.load(std::memory_order_relaxed); }
+Program::~Program()
+{
+    NativeMatcher* const m = native.load(std::memory_order_relaxed);
+    delete (m ? m : made.load(std::memory_order_relaxed));
+}
 
 std::uint32_t groupCount(const Program& program) { return program.groups; }
 const std::vector<NamedGroup>& namedGroups(const Program& program) { return program.names; }
@@ -2082,6 +2079,8 @@ struct Run
     std::size_t sp = 0;
     std::uint64_t steps = 0;
 
+    ~Run() { m.steps = steps; }
+
     __attribute__((noinline)) void grow()
     {
         m.stack.resize(m.stack.size() * 2);
@@ -2359,7 +2358,7 @@ struct Run
                     const std::uint32_t min = code[pc + 2];
                     const std::uint32_t max = code[pc + 3];
                     const std::uint32_t exit = code[pc + 5];
-                    if (m.poll && !(++steps & 0xfffff))
+                    if (!(++steps & 0xfffff) && m.poll)
                         m.poll(m.pollContext, capacity * sizeof(std::uint32_t));
                     if (count < min) {
                         pc += 6;
@@ -2453,7 +2452,7 @@ struct Run
                 }
             }
         fail:
-            if (m.poll && !(++steps & 0xfffff))
+            if (!(++steps & 0xfffff) && m.poll)
                 m.poll(m.pollContext, capacity * sizeof(std::uint32_t));
             for (;;) {
                 if (sp == 0)

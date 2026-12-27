@@ -161,8 +161,16 @@ bool readAbsentIndex(VM& vm, JSObject* start, std::uint32_t index, JSValue* out,
 {
     if (index == 0xFFFFFFFFu)
         return false;
+    // (Most: plain objects without such a name, all the way up.)
+    const JSObject* o = start;
+    while (o && o->cls() == ObjClass::Plain && !(o->shapeOf(vm)->flags & (Shape::kIndexNames | Shape::kDictionary)))
+        o = o->proto(vm);
     if (found)
-        *found = true;
+        *found = o != nullptr;
+    if (!o) {
+        *out = JSValue::undefined();
+        return true;
+    }
     const bool named = chainNamesIndexes(vm, start);
     // A name that is in the table may be some object's own property: the ordinary read finds it.
     if (named && index < VM::kIndexKeys) {

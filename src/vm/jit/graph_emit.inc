@@ -1008,7 +1008,7 @@ struct GraphEmit
         case NOp::Generic: case NOp::BrGen: w.early = caller; w.regIn = 0; break;
         case NOp::CallJs: w.late = caller; w.regIn = 0; w.out = 8; break;
         case NOp::CallF1: case NOp::CallF2: w.regIn = 0; w.out = 32; break;
-        case NOp::ModF: w.early = bit(32 + kMod) | bit(33 + kMod) | bit(34 + kMod); break;
+        case NOp::ModF: case NOp::MoveB: w.early = bit(32 + kMod) | bit(33 + kMod) | bit(34 + kMod); break;
         case NOp::TypeOf: w.outEarly = true; break;
         case NOp::LooseEq: w.outEarly = true; break;  // (its way out is taken after the call: what it was given is still there)
         case NOp::ArrCall: w.early = bit(8) | bit(3) | bit(2) | bit(1) | bit(0) | bit(32) | bit(33); w.outEarly = true; break;
@@ -1206,6 +1206,7 @@ struct GraphEmit
         case NOp::AddIO: case NOp::SubIO: return n.flag & kFOrdered ? note::Other : note::Overflow;
         case NOp::MulIO: case NOp::DivIO: case NOp::ModIO: case NOp::NonNeg: case NOp::AbsIO: return note::Overflow;
         case NOp::CkHoleF: return n.flag & kFFirst ? note::Ran : note::Miss;
+        case NOp::CkTyped: return n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::Call ? note::NotInt : note::Shape;
         case NOp::CkBound: case NOp::CkNotBits: case NOp::CkFill: case NOp::StElemN: case NOp::LdChar: case NOp::CharStr: case NOp::HasText: return note::Miss;
         case NOp::StPoly: return n.flag & kFRun ? note::Other : note::Miss;
         case NOp::CallC: case NOp::Join: case NOp::Append: case NOp::StrOrder: return note::Shape | note::Miss;
@@ -2473,6 +2474,52 @@ struct GraphEmit
                 x = gpr(n.in[2], kT1);
             }
             elem(w, x, n);
+            return;
+        }
+        case NOp::MoveB: {
+            // 16 to 64 bytes here: all of them read before the first is written.
+            const auto quad = [&](std::uint32_t op, int t, int base, int disp) { a.raw(op | (unsigned(disp) & 0x1FF) << 12 | unsigned(base) << 5 | unsigned(t)); };
+            constexpr std::uint32_t kLd = 0x3CC00000u, kSt = 0x3C800000u;  // ldur, stur q, [x, #]
+            const int count = gpr(n.in[2], kT2);
+            a.raw(0xD3400000u | (64 - n.aux) % 64 << 16 | 31u << 10 | unsigned(count) << 5 | unsigned(kT3));  // ubfiz x17, x, #aux, #32
+            const int to = gpr(n.in[0], kT0), from = gpr(n.in[1], kT1);
+            if (n.in[3] != kNo)
+                a.raw(0x8B204000u | unsigned(gpr(n.in[3], kT2)) << 16 | n.aux << 10 | unsigned(to) << 5 | unsigned(kT0));  // add x14, x, w, uxtw #
+            else
+                movX(kT0, to);
+            Label &other = labels.emplace_back(), &more = labels.emplace_back(), &end = labels.emplace_back();
+            a.raw(0xD1004000u | unsigned(kT3) << 5 | unsigned(kT2));  // sub x16, x17, #16
+            cmpXI(kT2, 48);
+            cond(HI, other);
+            rrr(0x8B000000u, kT2, from, kT3);
+            quad(kLd, kMod, from, 0);
+            quad(kLd, kMod + 1, kT2, -16);
+            cmpXI(kT3, 32);
+            cond(HI, more);
+            rrr(0x8B000000u, kT2, kT0, kT3);
+            quad(kSt, kMod, kT0, 0);
+            quad(kSt, kMod + 1, kT2, -16);
+            a.bind(end);
+            later.push_back([this, from, r = kept(keptFor(v)), quad, &other, &more, &end] {
+                a.bind(more);
+                quad(kLd, kMod + 2, from, 16);
+                quad(kLd, kVT, kT2, -32);
+                rrr(0x8B000000u, kT2, kT0, kT3);
+                quad(kSt, kMod, kT0, 0);
+                quad(kSt, kMod + 2, kT0, 16);
+                quad(kSt, kVT, kT2, -32);
+                quad(kSt, kMod + 1, kT2, -16);
+                a.rawBranch(end);
+                a.bind(other);
+                movX(kT1, from);
+                const std::int32_t room = save(r);
+                movX(0, kT0);
+                movX(1, kT1);
+                movX(2, kT3);
+                cCall(reinterpret_cast<std::uint64_t>(&scriptVmSsaMoveBytes));
+                restore(r, room);
+                a.rawBranch(end);
+            });
             return;
         }
         case NOp::StTypedAny: {
@@ -4928,6 +4975,74 @@ struct GraphEmit
             a.rawBranch(have);
         });
     }
+    /// `sliceTest` of `slice` and `substring` without the call: the usual `text.slice(i, i + 5) === "const"`, a word of up to eight units below 256 and
+    /// a part as long that is all in the text.
+    void sliceIs(Id v, const graph::CCallee& c, Label& end)
+    {
+        using namespace graph;
+        const Node& n = nd(v);
+        const StringView is = asString(JSValue::raw(std::uint64_t(c.args[3] - CCallee::kImm)))->text();
+        const std::int32_t k = std::int32_t(is.size());
+        if (nd(n.in[2]).type == ty::Undef || k == 0 || k > 8 || std::any_of(is.begin(), is.end(), [](Char u) { return u > 255; }))
+            return;
+        std::uint16_t units[8];
+        std::uint8_t bytes[8];
+        for (std::int32_t u = 0; u < k; ++u)
+            units[u] = is[std::size_t(u)], bytes[u] = std::uint8_t(is[std::size_t(u)]);
+        Label slow, outside, wide, same;
+        const int s = gpr(n.in[0], kT0), from = value(n.in[1], kT1), to = value(n.in[2], kT2);
+        const auto test = [this](unsigned bits) {  // of kT3
+            a.rawImm(kT2, bits);
+            rrr(0x6A000000u, kZ, kT3, kT2);
+        };
+        const auto compare = [&](const void* want, std::int32_t left) {
+            const auto* p = static_cast<const std::uint8_t*>(want);
+            for (std::int32_t at = 0; left > 0;) {
+                const std::int32_t size = left >= 8 ? 8 : left >= 4 ? 4 : left >= 2 ? 2 : 1;
+                std::uint64_t x = 0;
+                std::memcpy(&x, p, std::size_t(size));
+                ld(size == 8 ? At::LdrX : size == 4 ? At::LdrW : size == 2 ? At::LdrH : At::LdrB, kT1, kT2, at);
+                if (size == 8)
+                    cmpXI(kT1, x);
+                else
+                    cmpWI(kT1, std::int32_t(std::uint32_t(x)));
+                at += size, p += size, left -= size;
+                if (left)
+                    cond(NE, same);
+            }
+        };
+        rrr(0xCB000000u, kT3, to, from);
+        cmpXI(kT3, std::uint64_t(k));
+        cond(NE, slow);
+        rrr(0xCA000000u, kT3, from, kTag);
+        a.raw(0xD35FFC00u | unsigned(kT3) << 5 | unsigned(kT3));  // lsr x17, x17, #31: not zero, no int32 from 0 on
+        a.rawZero(true, true, kT3, slow);
+        ld(At::LdrW, kT2, s, kStrLength);
+        a.raw(0x11000000u | unsigned(k) << 10 | unsigned(from) << 5 | unsigned(kT3));  // add w17, from, #k
+        cmpW(kT3, kT2);
+        cond(HI, slow);
+        ld(At::LdrB, kT3, s, kStrBits);
+        test(StringCell::kOutOfLine);
+        cond(NE, outside);
+        a.rawAdd(kT2, s, kStrChars);
+        a.bind(wide);
+        a.raw(0x8B204400u | unsigned(from) << 16 | unsigned(kT2) << 5 | unsigned(kT2));  // add x16, x16, from, uxtw #1
+        compare(units, 2 * k);
+        a.bind(same);
+        cset(outG(v), EQ);
+        a.raw(0x91001800u | unsigned(outG(v)) << 5 | unsigned(outG(v)));  // add x, x, #6: false or true
+        a.rawBranch(end);
+        a.bind(outside);
+        test(StringCell::kRope);
+        cond(NE, slow);
+        test(StringCell::kLatin1);
+        ld(At::LdrX, kT2, s, kStrChars);
+        cond(EQ, wide);
+        a.raw(0x8B204000u | unsigned(from) << 16 | unsigned(kT2) << 5 | unsigned(kT2));
+        compare(bytes, k);
+        a.rawBranch(same);
+        a.bind(slow);
+    }
     void callC(Id v)
     {
         using namespace graph;
@@ -4938,6 +5053,8 @@ struct GraphEmit
         Label end;
         if (c.regexp)
             c.site ? refusesSite(v, c, end) : refuses(v, c, end);
+        if (c.fn == reinterpret_cast<std::uint64_t>(sliceTest(0)) || c.fn == reinterpret_cast<std::uint64_t>(sliceTest(1)))  // (`substr` has a count)
+            sliceIs(v, c, end);
         const std::int32_t room = save(r);
         graph::List<Move> m;
         for (std::size_t k = 0; k < c.args.size(); ++k) {

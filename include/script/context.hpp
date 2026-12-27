@@ -594,6 +594,8 @@ public:
     /// reached twice is copied once. False, with nothing copied, for anything else: the host copies that its own way
     /// (`structuredClone`).
     bool cloneData(const Value& value, Value& copy);
+    /// It as a function of the engine: `f(value)` is the copy, or undefined.
+    Value cloneDataFunction();
     /// The same in two halves, for a copy into a context of another thread: `packData` appends to `bytes` a value that is
     /// plain objects and arrays as `cloneData` has them, strings, numbers, booleans, null and undefined all the way down,
     /// and `unpackData` makes the copy. False, with `bytes` as it was, for anything else. The form of the bytes is this
@@ -634,6 +636,13 @@ public:
     /// callbacks it queues itself (timers, I/O) and sets it again when it calls them.
     Value asyncContext();
     void setAsyncContext(const Value& value);
+    /// Both as one function of the engine: `f()` gives the value; `f(value)` makes `value` current and gives the one before.
+    Value asyncContextFunction();
+    /// A function of the engine that compares plain data: `f(a, b, strict)` is 1 when the two are the same value or have the
+    /// same elements and properties all the way down, 0 when they have not, and -1 when it cannot tell and the caller has to
+    /// look: at an object of a class, a getter, a hole, a symbol, or without `strict` (`Object.is`) at two primitives of
+    /// different types. No code of the program runs in it.
+    Value sameDataFunction();
 
     // --------------------------------------------------------- bindings ---
 
@@ -696,7 +705,8 @@ public:
     /// Free what nothing refers to. Values of the dynamic languages wait for a collection, this one or one that the
     /// growth of the heap brings; a C# object goes at its last release, and only a cycle waits.
     void collectGarbage();
-    Stats stats() const;
+    /// `cells`: with the counts of live cells, for which the whole heap is looked at.
+    Stats stats(bool cells = true) const;
     /// The active code generator, e.g. "interpreter" or "arm64".
     const char* jitBackend() const noexcept;
 

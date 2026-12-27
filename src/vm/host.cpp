@@ -16,6 +16,7 @@
 #include "script/internal/vm/convert.hpp"
 #include "script/internal/vm/operators.hpp"
 #include "builtins_util.hpp"
+#include "parts.hpp"
 #include "script/internal/vm/image.hpp"
 
 namespace script {
@@ -746,6 +747,16 @@ struct HostInstance : HostState
     }
 };
 
+/// `v` as a `Value` at `to` that takes no count: the caller of a host function holds what it passes for the length of the call.
+/// Such a value is never destroyed.
+inline void lend(void* to, VM& vm, JSValue v)
+{
+    if (v.isCell())
+        detail::Access::lend(to, isVmCell(v.asCell()) ? Type::Object : typeOfCell(v.asCell()), v.asCell());
+    else
+        new (to) Value(toValue(vm, v));
+}
+
 /// What a host function does with an exception of its own.
 JSValue hostCall(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc, void* data)
 {
@@ -756,10 +767,21 @@ JSValue hostCall(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc, 
     // Each made at its place, over the undefined that is there (which holds nothing): adding them one by one waits
     // on the vector's end each time, and assigning looks at what was there first.
     values.resize(argc);
+    struct Lent
+    {
+        std::vector<Value>& values;
+        ~Lent()
+        {
+            for (Value& v : values)
+                new (static_cast<void*>(&v)) Value();
+        }
+    } const lent{values};
     Value* const to = values.data();
     for (std::uint32_t i = 0; i < argc; ++i)
-        new (static_cast<void*>(to + i)) Value(toValue(vm, args[i]));
-    const Value thisValue = toValue(vm, self);
+        lend(to + i, vm, args[i]);
+    alignas(Value) std::byte receiver[sizeof(Value)];
+    lend(receiver, vm, self);
+    const Value& thisValue = *std::launder(reinterpret_cast<const Value*>(receiver));
     const bool isNew = !vm.newTarget.isUndefined();
     CallInfo info = detail::Access::makeCallInfo(ctx.owner, &thisValue, &values, isNew);
     ContextImpl::ActiveEngine active(ctx, EngineKind::Vm);
@@ -1010,6 +1032,12 @@ bool shadowRealmMade(VM& vm, std::uint32_t realm)
 bool stackPrepared(VM& vm, JSValue error)
 {
     return callHandler(vm, [&] { vm.ctx.prepareStack(toValue(vm, error)); });
+}
+
+Value shortText(ContextImpl& ctx, StringView text)
+{
+    VM& vm = ctx.vm();
+    return adopt(vm, bi::textOnce(vm, text));
 }
 
 Value makeSymbol(ContextImpl& ctx, std::string_view description)
@@ -1728,8 +1756,12 @@ struct Cloned
         JSObject* from;
         JSObject* to;
     };
-    Vec<Pair> pairs;
+    static constexpr std::size_t kFew = 16;
+    Pair few[kFew];            ///< the first pairs (most data has no more objects), then all of them are in `many`
+    std::size_t count = 0;
+    Vec<Pair> many;
     Vec<std::uint32_t> index;  ///< where a pair is, by its object, plus one (0: empty): from the 17th pair on
+    Pair* pairs = few;
 
     std::uint32_t& slot(const JSObject* from) noexcept
     {
@@ -1749,22 +1781,28 @@ struct Cloned
     {
         if (!index.empty())
             return slot(from);
-        for (std::size_t i = 0; i < pairs.size(); ++i)
+        for (std::size_t i = 0; i < count; ++i)
             if (pairs[i].from == from)
                 return std::uint32_t(i + 1);
         return 0;
     }
     void add(JSObject* from, JSObject* to)
     {
-        pairs.push_back(Pair{from, to});
-        if (pairs.size() <= 16)
+        if (count < kFew) {
+            few[count++] = Pair{from, to};
             return;
-        if (pairs.size() * 2 <= index.size()) {
-            slot(from) = std::uint32_t(pairs.size());
+        }
+        if (count == kFew)
+            many.assign(few, few + kFew);
+        many.push_back(Pair{from, to});
+        pairs = many.data();
+        ++count;
+        if (count * 2 <= index.size()) {
+            slot(from) = std::uint32_t(count);
             return;
         }
         index.assign(index.empty() ? 64 : index.size() * 2, 0);
-        for (std::size_t i = 0; i < pairs.size(); ++i)
+        for (std::size_t i = 0; i < count; ++i)
             slot(pairs[i].from) = std::uint32_t(i + 1);
     }
 };
@@ -1794,15 +1832,20 @@ JSValue cloneDataOf(VM& vm, JSValue v, Cloned& seen)
         JSArray* out = vm.newArray(vm.protos.array, 0, a->length);
         Handle keep = Handle::adopt(toJSValue(out));
         seen.add(o, out);
-        if (a->ints()) {
-            // Integers only: all at once.
+        if (!a->boxed()) {
+            // Numbers only: all at once.
             for (std::uint32_t i = 0; i < a->length; ++i)
-                if (a->store[i].isHole())
+                if (a->holeAt(i))
                     return JSValue::hole();
-            out->appendAll(vm, a->store, a->length);
+            out->appendRange(vm, a, 0, a->length);
             return keep.take();
         }
-        for (std::uint32_t i = 0; i < a->length; ++i) {
+        // The elements that are copied as they are, then the rest one by one.
+        std::uint32_t whole = 0;
+        while (whole < a->length && !a->store[whole].isHole() && (!a->store[whole].isCell() || isString(a->store[whole])))
+            ++whole;
+        out->appendAll(vm, a->store, whole);
+        for (std::uint32_t i = whole; i < a->length; ++i) {
             const JSValue element = a->get(i);
             if (element.isHole())
                 return element;
@@ -1862,6 +1905,35 @@ JSValue cloneDataOf(VM& vm, JSValue v, Cloned& seen)
 }
 
 }  // namespace
+
+/// See `Context::cloneDataFunction`.
+static JSValue cloneDataNative(VM& vm, const JSValue* args, std::uint32_t argc)
+{
+    if (!argc || !isObject(args[0]))
+        return JSValue::undefined();
+    Cloned seen;
+    const JSValue made = cloneDataOf(vm, args[0], seen);
+    return made.isHole() ? JSValue::undefined() : made;
+}
+
+static std::uint64_t SCRIPT_JIT_ABI cloneDataDirect(VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
+{
+    try {
+        return cloneDataNative(*vm, thisAndArgs + 1, argc).bits;
+    } catch (...) {
+        return 0;  // (no memory: the native says so)
+    }
+}
+
+Value cloneDataFunction(ContextImpl& ctx)
+{
+    VM& vm = ctx.vm();
+    Locked lock(ctx);
+    const FastNative native = [](VM& v, JSValue, const JSValue* args, unsigned argc, void*) -> JSValue { return cloneDataNative(v, args, argc); };
+    JSFunction* f = vm.newNativeFunction(vm.protos.function, native, nullptr, vm.internKey(std::string_view("cloneData")), 1);
+    f->rare()->direct = cloneDataDirect;
+    return adopt(vm, toJSValue(f));
+}
 
 bool cloneData(ContextImpl& ctx, const Value& value, Value& copy)
 {
@@ -2148,6 +2220,127 @@ void setAsyncContext(ContextImpl& ctx, const Value& v)
     VM& vm = ctx.vm();
     Locked lock(ctx);
     vm.setAsyncContext(fromValue(vm, v));  // owned
+}
+
+/// The value there was goes over to the caller.
+static JSValue swapAsyncContext(VM& vm, const JSValue* args, unsigned argc)
+{
+    const JSValue was = vm.asyncContext;
+    retain(was);
+    if (argc) {
+        retain(args[0]);
+        vm.setAsyncContext(args[0]);
+    }
+    return was;
+}
+
+static std::uint64_t SCRIPT_JIT_ABI swapAsyncContextDirect(VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
+{
+    if (!vm->deferred || (argc && !vm->asyncContextUsed))
+        return 0;
+    return swapAsyncContext(*vm, thisAndArgs + 1, argc).bits;
+}
+
+Value asyncContextFunction(ContextImpl& ctx)
+{
+    VM& vm = ctx.vm();
+    Locked lock(ctx);
+    const FastNative native = [](VM& v, JSValue, const JSValue* args, unsigned argc, void*) -> JSValue { return swapAsyncContext(v, args, argc); };
+    JSFunction* f = vm.newNativeFunction(vm.protos.function, native, nullptr, vm.internKey(std::string_view("asyncContext")), 0);
+    f->rare()->direct = swapAsyncContextDirect;
+    return adopt(vm, toJSValue(f));
+}
+
+namespace {
+
+/// The shapes of `shape`'s properties, first to last, when it is that of plain data: named by text, with no getter and
+/// nothing hidden. 0xFFFFFFFF for any other, and for too many.
+std::uint32_t plainSteps(const Shape* shape, const Shape** steps) noexcept
+{
+    const std::uint32_t count = shape->count;
+    if (shape->isDictionary() || (shape->flags & Shape::kIndexNames) || count > kPackProperties)
+        return ~0u;
+    for (std::uint32_t k = count; k > 0; --k, shape = shape->parent) {
+        if (shape->attrs != attr::kDefault || shape->key->kind != detail::CellKind::String)
+            return ~0u;
+        steps[k - 1] = shape;
+    }
+    return count;
+}
+
+/// See `Context::sameDataFunction`.
+int sameData(VM& vm, JSValue a, JSValue b, bool strict, std::uint32_t depth)
+{
+    if (a.bits == b.bits)
+        return 1;
+    if (!isObject(a) || !isObject(b)) {
+        if (sameValueZero(a, b) && !(strict && a.isNumber() && std::signbit(a.asNumber()) != std::signbit(b.asNumber()) && a.asNumber() == 0))
+            return 1;
+        return strict || (isString(a) && isString(b)) || (a.isNumber() && b.isNumber()) ? 0 : -1;
+    }
+    JSObject *x = asObject(a), *y = asObject(b);
+    if (x->cls() != y->cls() || depth == kPackDepth || nativeStackLow())
+        return -1;
+    Shape *sx = x->shapeOf(vm), *sy = y->shapeOf(vm);
+    if (x->cls() == ObjClass::Array) {
+        const auto *p = static_cast<JSArray*>(x), *q = static_cast<JSArray*>(y);
+        if (sx->count != 0 || sy->count != 0 || sx->proto != vm.protos.array || sy->proto != vm.protos.array || sx->isDictionary() ||
+            sy->isDictionary() || p->length != q->length)
+            return -1;
+        for (std::uint32_t i = 0; i < p->length; ++i) {
+            const JSValue e = p->get(i), f = q->get(i);
+            if (e.isHole() || f.isHole())
+                return -1;
+            if (const int r = sameData(vm, e, f, strict, depth + 1); r != 1)
+                return r;
+        }
+        return 1;
+    }
+    if (x->cls() != ObjClass::Plain || sx->proto != vm.protos.object || sy->proto != vm.protos.object)
+        return -1;
+    const Shape* steps[kPackProperties];
+    const std::uint32_t count = plainSteps(sx, steps);
+    if (count == ~0u)
+        return -1;
+    if (sx != sy) {
+        const Shape* others[kPackProperties];
+        const std::uint32_t n = plainSteps(sy, others);
+        if (n != count)
+            return n == ~0u ? -1 : 0;
+    }
+    for (std::uint32_t i = 0; i < count; ++i) {
+        std::int32_t at = std::int32_t(i);
+        if (sx != sy) {
+            at = sy->indexOf(steps[i]->key);
+            if (at < 0)
+                return 0;
+        }
+        if (const int r = sameData(vm, *x->slotAt(i), *y->slotAt(std::uint32_t(at)), strict, depth + 1); r != 1)
+            return r;
+    }
+    return 1;
+}
+
+std::uint64_t SCRIPT_JIT_ABI sameDataDirect(VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
+{
+    if (argc < 3)
+        return 0;
+    return JSValue::int32(sameData(*vm, thisAndArgs[1], thisAndArgs[2], thisAndArgs[3] == JSValue::boolean(true), 0)).bits;
+}
+
+}  // namespace
+
+Value sameDataFunction(ContextImpl& ctx)
+{
+    VM& vm = ctx.vm();
+    Locked lock(ctx);
+    const FastNative native = [](VM& v, JSValue, const JSValue* args, unsigned argc, void*) -> JSValue {
+        const JSValue none = JSValue::undefined();
+        return JSValue::int32(sameData(v, argc > 0 ? args[0] : none, argc > 1 ? args[1] : none, argc > 2 && args[2] == JSValue::boolean(true), 0));
+    };
+    JSFunction* f = vm.newNativeFunction(vm.protos.function, native, nullptr, vm.internKey(std::string_view("sameData")), 3);
+    f->rare()->direct = sameDataDirect;
+    return adopt(vm, toJSValue(f));
 }
 
 bool hasPendingJobs(ContextImpl& ctx) noexcept

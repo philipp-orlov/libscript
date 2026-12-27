@@ -1093,14 +1093,14 @@ bool appendTable(VM& vm, JSArray* to, JSValue src)
     TableIter* it = nullptr;
     if (o->cls() == ObjClass::Iterator) {
         IteratorState* const state = iteratorStateOf(o);
-        if (!state || (state->family != kMapIterator && state->family != kSetIterator))
+        if (!state || (state->family != kMapIterator && state->family != kSetIterator && state->family != kArrayIterator))
             return false;
         // Its `Symbol.iterator` and `next`, where the runtime put them.
         JSObject* const proto = vm.protos.iteratorFamilies[state->family];
         std::uint8_t attrs = 0;
         if (o->isDictionary(vm) || o->shapeOf(vm)->count != 0 || o->proto(vm) != proto || proto->proto(vm) != vm.protos.iterator)
             return false;
-        std::uint32_t& epoch = vm.tableNextEpoch[state->family == kMapIterator];
+        std::uint32_t& epoch = vm.tableNextEpoch[state->family == kArrayIterator ? 2 : state->family == kMapIterator];
         if (epoch != vm.globalEpoch) {
             if (proto->findOwn(vm, vm.atoms.symIterator))
                 return false;
@@ -1113,6 +1113,8 @@ bool appendTable(VM& vm, JSArray* to, JSValue src)
             if (vm.watchMethod(proto, proto) && vm.watchMethod(vm.protos.iterator, vm.protos.iterator))
                 epoch = vm.globalEpoch;
         }
+        if (state->family == kArrayIterator)
+            return appendArrayWalk(vm, to, state);
         it = static_cast<TableIter*>(state);
         table = it->table;
         if (!isObject(table))

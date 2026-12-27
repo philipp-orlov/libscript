@@ -542,9 +542,52 @@ TEST(asyncContextFollowsPromiseJobs)
     ctx.setAsyncContext(ctx.str("host"));
     ctx.runJobs();
     CHECK_EQ(ctx.asyncContext().toString(), std::string("host"));
+    ctx.global().set("context", ctx.asyncContextFunction());
+    CHECK_EQ(ctx.eval("var was = []; for (var i = 0; i < 3000; ++i) was.push(context(i) + ',' + context()); context('host'); "
+                      "[was[0], was[1], was[2999], was.length].join(' ')").toString(),
+             std::string("host,0 0,1 2998,2999 3000"));
+    CHECK_EQ(ctx.asyncContext().toString(), std::string("host"));
     CHECK_EQ(ctx.eval("seen.join(' ')").toString(),
              std::string("a:start=a b:start=b a:after-await=a b:after-await=b then=then micro=undefined "
                          "a:after-pending=a b:after-pending=b"));
+}
+
+TEST(plainDataIsCopiedByAFunctionOfTheEngine)
+{
+    js::Context ctx;
+    ctx.global().set("clone", ctx.cloneDataFunction());
+    CHECK_EQ(ctx.eval("var o = {a: 1, b: [1, 'x', {c: 2.5}, null], d: new Map([[1, {e: 1}]])}; o.o = o; o.f = o.b; var c = clone(o);"
+                      "[c !== o, c.o === c, c.f === c.b, c.b !== o.b, JSON.stringify(c.b), c.d.get(1).e, c.d !== o.d].join(' ')").toString(),
+             std::string("true true true true [1,\"x\",{\"c\":2.5},null] 1 true"));
+    CHECK_EQ(ctx.eval("[clone(1), clone(), clone([, 1]), clone(['a', , 1]), clone(() => 1), clone({get a() { throw 1; }}), clone([1, [Symbol()]])].join(' ')").toString(),
+             std::string("      "));
+    // More objects than are kept in place, some reached twice.
+    CHECK_EQ(ctx.eval("var l = []; for (let i = 0; i < 100; i++) l.push({i, prev: l[i >> 1]}); var m = clone(l), good = 0;"
+                      "for (let i = 1; i < 100; i++) good += m[i].i === i && m[i].prev === (i > 1 ? m[i >> 1] : m[0]) && m[i] !== l[i]; good").toInt(), 99);
+    CHECK_EQ(ctx.eval("var n = 0; for (let i = 0; i < 20000; i++) n += clone([i, 'x', [i]])[2][0] === i; n").toInt(), 20000);
+}
+
+TEST(plainDataIsComparedByTheEngine)
+{
+    js::Context ctx;
+    ctx.global().set("same", ctx.sameDataFunction());
+    const auto all = [&](const char* pairs) {
+        return ctx.eval(std::string("[") + pairs + "].map(([a, b, s = true]) => same(a, b, s)).join(' ')").toString();
+    };
+    CHECK_EQ(all("[1, 1], [1, 2], [0, -0], [0, -0, false], [NaN, NaN], [1, '1'], [1, '1', false], ['a', 'a'], ['a', 'b', false], [null, undefined], "
+                 "[2n, 2n], [null, {}]"),
+             std::string("1 0 0 1 1 0 -1 1 0 0 1 0"));
+    CHECK_EQ(all("[[], []], [[1, [2]], [1, [2]]], [[1, [2]], [1, [3]]], [[1], [1, 2]], [[, 1], [, 1]], [{}, {}], [{a: 1, b: 2}, {b: 2, a: 1}], "
+                 "[{a: 1, b: 2}, {b: 2, c: 1}], [{a: 1}, {a: 1, b: 1}], [{a: {b: ['x'.repeat(9)]}}, {a: {b: ['xxx'.repeat(3)]}}], [[], {}]"),
+             std::string("1 1 0 -1 -1 1 1 0 0 1 -1"));
+    CHECK_EQ(all("[{get a() { throw 1; }}, {a: 1}], [{[Symbol.iterator]: 1}, {}], [new Date(0), new Date(0)], [Object.create(null), {}], "
+                 "[new (class A {}), {}], [{0: 1}, {0: 1}], [Object.defineProperty({}, 'a', {value: 1}), {a: 1}], [Object.assign([], {a: 1}), []], [Map, Map], [() => 1, () => 1]"),
+             std::string("-1 -1 -1 -1 -1 -1 -1 -1 1 -1"));
+    // Loops end at the most levels it goes down; so does deep data.
+    CHECK_EQ(ctx.eval("var p = {}; p.p = p; var q = {}; q.p = q; var d = [], e = []; for (let i = 0; i < 1e5; i++) { d = [d]; e = [e]; }"
+                      "[same(p, q, true), same(d, e, true), same(p, p, true)].join(' ')").toString(),
+             std::string("-1 -1 1"));
+    CHECK_EQ(ctx.eval("var n = 0; for (let i = 0; i < 20000; i++) n += same({a: i % 7, b: [1, 'x']}, {a: 3, b: [1, 'x']}, true); n").toInt(), 2857);
 }
 
 namespace {

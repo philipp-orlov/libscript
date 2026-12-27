@@ -63,6 +63,35 @@ DIRECT(scriptVmStringSlice) { return sliceString<0>(*vm, thisAndArgs, argc); }
 DIRECT(scriptVmStringSubstring) { return sliceString<1>(*vm, thisAndArgs, argc); }
 DIRECT(scriptVmStringSubstr) { return sliceString<2>(*vm, thisAndArgs, argc); }
 
+/// `sliceTest`.
+template <int How>
+static SCRIPT_JIT_ABI std::uint64_t sliceIs(std::uint64_t self, std::uint64_t first, std::uint64_t second, std::uint64_t text) noexcept
+{
+    const auto place = [](JSValue v) {
+        if (!v.isDouble()) [[likely]]
+            return v;
+        const double d = v.asDouble();
+        return JSValue::int32(d >= 2147483647.0 ? 2147483647 : d <= -2147483647.0 ? -2147483647 : d == d ? std::int32_t(d) : 0);
+    };
+    const JSValue whole = JSValue::raw(self);
+    std::int64_t from, to;
+    if (!sliceRange<How>(whole, place(JSValue::raw(first)), place(JSValue::raw(second)), &from, &to))
+        return 0;
+    const StringView is = textOf(JSValue::raw(text));
+    if (!is.data())
+        return 0;
+    if (std::size_t(to - from) != is.size())
+        return JSValue::boolean(false).bits;
+    const StringView s = textOf(whole);
+    if (!s.data())
+        return 0;
+    const Char* const units = s.data() + from;
+    std::size_t k = 0;
+    while (k < is.size() && units[k] == is[k])
+        ++k;
+    return JSValue::boolean(k == is.size()).bits;
+}
+
 /// `trim` (3), `trimStart` (1) and `trimEnd` (2) of a text whose ends are ASCII.
 template <int Ends>
 [[gnu::always_inline]] inline std::uint64_t trimString(VM& vm, const JSValue* a) noexcept
@@ -350,6 +379,34 @@ DIRECT(scriptVmArrayShift)
         --a->packed;
     a->shrinkIfIdle(*vm, old);
     return v.isHole() ? JSValue::undefined().bits : directResult(*vm, v);
+}
+
+/// `a.at(i)` of an array's own element.
+DIRECT(scriptVmArrayAt)
+{
+    if (argc < 1 || !thisAndArgs[1].isInt32() || !isArray(thisAndArgs[0]))
+        return 0;
+    const JSArray* const a = static_cast<JSArray*>(asObject(thisAndArgs[0]));
+    const std::int64_t n = a->length, i = thisAndArgs[1].asInt32(), at = i < 0 ? n + i : i;
+    if (at < 0 || at >= n)
+        return JSValue::undefined().bits;
+    const JSValue v = a->get(std::uint32_t(at));
+    return v.isHole() ? 0 : sameValue(*vm, v);
+}
+
+/// `text.at(i)`.
+DIRECT(scriptVmStringAt)
+{
+    if (argc < 1 || !thisAndArgs[1].isInt32() || !isString(thisAndArgs[0]))
+        return 0;
+    const std::int64_t n = asString(thisAndArgs[0])->length, i = thisAndArgs[1].asInt32(), at = i < 0 ? n + i : i;
+    if (at < 0 || at >= n)
+        return JSValue::undefined().bits;
+    try {
+        return directResult(*vm, makeString(*vm, asString(thisAndArgs[0])->text().substr(std::size_t(at), 1)));
+    } catch (...) {
+        return 0;
+    }
 }
 
 DIRECT(scriptVmArrayUnshift)
@@ -672,8 +729,10 @@ void installDirect(VM& vm)
     give(sp, "toLowerCase", scriptVmStringLower);
     give(sp, "toUpperCase", scriptVmStringUpper);
     give(sp, "concat", scriptVmStringConcat);
+    give(sp, "at", scriptVmStringAt);
     JSObject* const ap = vm.protos.array;
     give(ap, "slice", scriptVmArraySlice);
+    give(ap, "at", scriptVmArrayAt);
     give(ap, "concat", scriptVmArrayConcat);
     give(ap, "splice", scriptVmArraySplice);
     give(ap, "shift", scriptVmArrayShift);
@@ -705,6 +764,9 @@ void installDirect(VM& vm)
 }
 
 }  // namespace bi
+
+SliceTest* sliceTest(unsigned how) noexcept { return how == 0 ? &bi::sliceIs<0> : how == 1 ? &bi::sliceIs<1> : &bi::sliceIs<2>; }
+
 }  // namespace vm
 }  // namespace internal
 }  // namespace script

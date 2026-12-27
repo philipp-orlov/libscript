@@ -14,6 +14,7 @@
 #include "script/internal/vm/jit.hpp"
 #include "script/internal/vm/typed.hpp"
 #include "builtins_util.hpp"
+#include "parts.hpp"
 
 namespace script {
 namespace internal {
@@ -1104,7 +1105,7 @@ NATIVE(numberFormat)
     if (mode == 0) {
         if (digits < 1 || digits > 100)
             return vm.throwError(ErrorCode::RangeError, "toPrecision() argument must be between 1 and 100");
-        return makeString(vm, StringView(ecmascript::numberToPrecision(d, int(digits))));
+        return textOnce(vm, StringView(ecmascript::numberToPrecision(d, int(digits))));
     }
     if (digits < 0 || digits > 100)
         return vm.throwError(ErrorCode::RangeError, "toExponential() argument must be between 0 and 100");
@@ -1116,7 +1117,7 @@ NATIVE(numberFormat)
                 return makeString(vm, StringView(text));
         }
     }
-    return makeString(vm, StringView(ecmascript::numberToExponential(d, int(digits))));
+    return textOnce(vm, StringView(ecmascript::numberToExponential(d, int(digits))));
 }
 
 // --------------------------------------------------------------------- Math ---

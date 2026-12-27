@@ -245,6 +245,16 @@ const std::vector<char32_t>* caseEquivalents(char32_t c, bool foldMode)
     return it == tables.groupOf.end() || it->first != c ? nullptr : &tables.groups[it->second];
 }
 
+void addCaseEquivalents(char32_t lo, char32_t hi, bool foldMode, Ranges& out)
+{
+    const CaseTables& tables = caseTablesFor(foldMode);
+    auto it = std::lower_bound(tables.groupOf.begin(), tables.groupOf.end(), std::make_pair(lo, std::uint32_t(0)));
+    for (; it != tables.groupOf.end() && it->first <= hi; ++it)
+        for (const char32_t member : tables.groups[it->second])
+            if (member < lo || member > hi)
+                out.emplace_back(member, member);
+}
+
 const std::vector<std::vector<char32_t>>& caseGroups(bool foldMode) { return caseTablesFor(foldMode).groups; }
 
 bool lookupProperty(std::string_view name, std::string_view value, Ranges& out)

@@ -197,6 +197,9 @@ One more was written and taken out (2026-12-27):
 3. Each later call of the block looks for the code, and takes it as soon as it is there (`BaseJob::settles`).
 4. If no helper has begun when the block is due, the main thread takes the job back and compiles the block itself.
 
+In the first two milliseconds of a program no thread is started for this (`helperTakes`, `programBegins`). A program that prints one
+line ends by then, and three helpers cost it 0.4 ms of 2.3 and 0.6 MB.
+
 A template that reads the program must ask `propAt` or `wordsAt`, which have the answers on both threads. An instruction that
 is not in the list of `lookAt` keeps its block on the main thread. So do blocks of less than 24 instructions, generators, and
 blocks with private names, with a rest parameter in registers or with BigInts. `dropBaseJobs` ends the jobs of a block that goes,
@@ -1271,9 +1274,10 @@ keeps what makes the next remainders quick:
 ## Regular expressions
 
 - Programs come from the shared regular-expression compiler (`ecmascript::regex::Program`); `regex::exec` runs them by backtracking.
-- A program that has run hot (`kHot`, weighted by the input's length) gets a native matcher (`regexp_jit.cpp`). C++ calls
-  it directly (`NativeMatcher::run`), in the frame that the `Matcher` keeps between matches (`NativeFrame`). On arm64 it
-  uses only registers that a call does not keep, so it saves nothing on entry.
+- A program that has run hot gets a native matcher (`regexp_jit.cpp`): after `kHot` runs and one more for every two of its
+  instructions, a long input counting as more runs (`kFar`). C++ calls it directly (`NativeMatcher::run`), in the frame
+  that the `Matcher` keeps between matches (`NativeFrame`). On arm64 it uses only registers that a call does not keep, so
+  it saves nothing on entry.
 - The Splits that follow each other are one chain (`Chain`): a table by the next unit has a bit for each way that can
   begin with it. Ways of code points with one lead surrogate have a table by the trail. The matcher goes to the first way
   and keeps a choice only when a later way can begin too. A greedy loop followed by what its own units cannot begin keeps

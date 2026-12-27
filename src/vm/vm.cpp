@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <new>
 
+#include "script/internal/helpers.hpp"
 #include "script/internal/vm/census.hpp"
 #include "script/internal/vm/bytecode.hpp"
 #include "script/internal/vm/object.hpp"
@@ -30,6 +31,7 @@ void RealmState::operator delete(void* p, std::size_t bytes) noexcept { sys::vmU
 
 VM::VM(ContextImpl& context) : ctx(context)
 {
+    programBegins();
     ctx.vmPointer_ = this;
     interruptSet = &ctx.interruptSet;
     jsonNoKeys[1].clean = jsonNoKeys[1].bytewise = true;

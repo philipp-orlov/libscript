@@ -559,8 +559,11 @@ NATIVE(arrayFrom)
             return toJSValue(made);
     const bool plain = !viaCtor && thisArg.isUndefined() && worthScript(vm, 8);
     if (JSValue state; plain && !mapFn.isUndefined() && (arrayIterationIntact(vm, items) || tableWalk(vm, items, &state))) {
-        const JSValue given[2] = {items, mapFn};
-        return vm.call(scriptCallback(vm, kFromIterable), JSValue::undefined(), given, 2);
+        const std::uint32_t size = hasElems(items) ? static_cast<JSArray*>(asObject(items))->length : tableSizeOf(asObject(items));
+        if (size <= 1 << 20) {
+            const JSValue given[3] = {items, mapFn, JSValue::int32(std::int32_t(size))};
+            return vm.call(scriptCallback(vm, kFromIterable), JSValue::undefined(), given, 3);
+        }
     }
     Handle method = Handle::adopt(readKnown(vm, items, vm.atoms.symIterator));
     if (method.get().isException())
@@ -1045,7 +1048,14 @@ NATIVE(arrayIndexOfGeneric)
             n = len - 1;
         }
         double k = (n >= 0 ? std::min(n, len - 1) : len + n) + 0.0;
+        const JSArray* const dense = hasElems(o.get()) ? static_cast<JSArray*>(asObject(o.get())) : nullptr;
         for (; k >= 0; --k) {
+            if (dense && k < double(dense->length))
+                if (const JSValue e = dense->get(std::uint32_t(k)); !e.isHole()) {
+                    if (!(e.isInt32() && needle.isInt32()) ? strictEquals(e, needle) : e.bits == needle.bits)
+                        return JSValue::boxNumber(k);
+                    continue;
+                }
             Handle e;
             const int found = readIndex(vm, o.get(), k, &e, true);
             if (found < 0)
@@ -1429,7 +1439,7 @@ JSValue zeros(VM& vm, std::uint32_t n)
     for (std::uint32_t i = 0; i < n; ++i)
         out->store[i] = JSValue::int32(0);
     out->length = n;
-    out->repack();
+    out->packed = n;
     return toJSValue(out);
 }
 
@@ -1957,12 +1967,19 @@ const struct
     return acc;
 })JS"},
     // Of `Array.from`: of what iterates as made, and of an iterator with its `next`.
-    {"from", 2048, R"JS(function (items, callback) {
-    const out = [];
+    // (`len`: what `items` has as it begins. The callback can add to it and take from it.)
+    {"from", 2116, R"JS(function (items, callback, len) {
+    const out = zeros(len);
     let k = 0;
-    for (const v of items)
-        put(out, k, callback(v, k++));
-    return out;
+    for (const v of items) {
+        const made = callback(v, k);
+        if (k < len)
+            out[k] = made;
+        else
+            put(out, k, made);
+        k++;
+    }
+    return k < len ? cut(out, k) : out;
 })JS"},
     {"from", 2048, R"JS(function (iterator, next, callback) {
     const out = [];
@@ -2203,7 +2220,7 @@ JSValue scriptCallback(VM& vm, std::size_t index)
                     names.emplace_back(kNames[i]);
                     given[n++] = boxes[i];
                 }
-            const std::uint16_t params = m == 10 || m == kSort ? 1 : m == kFromIterable + 1 ? 3 : 2;
+            const std::uint16_t params = m == 10 || m == kSort ? 1 : m == kFromIterable || m == kFromIterable + 1 ? 3 : 2;
             CodeBlock* code = lazyBuiltin(vm, kArrayCallbacks[m].text, file, kArrayCallbacks[m].name, 1, params, names);
             vm.scriptCallbacks[m] = toJSValue(vm.newFunction(vm.protos.function, code, given, n));
             vm.releaseCode(code);  // the function has its own count

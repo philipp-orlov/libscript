@@ -627,7 +627,7 @@ struct RealmState
     JSValue tableIterators[2] = {JSValue::undefined(), JSValue::undefined()};
     std::uint32_t tableEpoch[2] = {~0u, ~0u};
     std::uint32_t collections = 1;  ///< how many there were (`GraphExits::forgotAt`)
-    std::uint32_t tableNextEpoch[2] = {~0u, ~0u};  ///< the same for the iterators of Sets and Maps (`bi::appendTable`)
+    std::uint32_t tableNextEpoch[3] = {~0u, ~0u, ~0u};  ///< the same for the iterators of Sets, Maps and arrays (`bi::appendTable`)
     std::uint32_t tableShapes[2][2] = {};  ///< the shapes of such tables, for compiled code (`bi::tableWalk`)
     /// The slot of `Array[Symbol.species]` as made, and where `globalEpoch` was when arrays were found to make plain arrays.
     JSValue arraySpecies = JSValue::undefined();
@@ -802,8 +802,9 @@ struct VM : EngineRuntime, RealmState
     {
         if (stackInit > stackPeak_) [[unlikely]]
             stackPeak_ = stackInit;
-        if (stackInit > stackTop)
-            stackInit = stackTop;
+        // (What a call from the host uses stays filled for the next one. A collection takes what it names.)
+        if (stackInit > stackTop + kStackStays) [[unlikely]]
+            stackInit = stackTop + kStackStays;
         if (due()) [[unlikely]]
             dueAtHost();
     }
@@ -824,6 +825,8 @@ struct VM : EngineRuntime, RealmState
     bool forgetShapeIds() noexcept;  ///< false, and nothing forgotten, while a frame or a compile is under way
     /// Value stack kept resident when no frame is left (`trimStack`).
     static constexpr std::size_t kStackKeepBytes = std::size_t(256) << 10;
+    /// The registers past the top that stay filled at the host.
+    static constexpr std::size_t kStackStays = 4096;
     /// A block whose optimized code was replaced or taken out of use: the old code is freed at the next `atHost`.
     void noteRetiredCode(CodeBlock* code) noexcept;
     /// Bytes of optimized code taken out of use and not yet freed.
@@ -868,9 +871,11 @@ struct VM : EngineRuntime, RealmState
         bool again = false;    ///< asked for since the last collection
         static constexpr std::uint32_t kNoMatch = ~0u;
         static constexpr std::size_t kLong = 256;  ///< texts of this many units have the second half of the table
+        static constexpr std::size_t kWays = 4;    ///< the places for one hash: a program's texts are often as many as those
     };
-    static constexpr std::size_t kReplaceHits = 4096;  // (the 53 of `replaceMade` is for half of them)
+    static constexpr std::size_t kReplaceHits = 4096;  // (the 55 of `replaceMade` is for half of them, by `kWays`)
     std::unique_ptr<ReplaceHit[]> replaceHits;
+    unsigned replaceTurn = 0;  ///< which of `ReplaceHit::kWays` is taken next, when none is free
     /// What the RegExps of the patterns that the constructor was given last have in common (`RegExpText`), with a count each:
     /// a pattern given again is not read, checked or copied again. Null, or `kMadeRegExps` places.
     static constexpr std::size_t kMadeRegExps = 64;

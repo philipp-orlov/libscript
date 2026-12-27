@@ -82,15 +82,14 @@ class Gen:
             texts = [self.text() for _ in range(8)]
             out.append('(function () { var re; try { re = new RegExp("%s", "%s"); } catch (e) { out.push("bad"); return; }' % (pat.replace('\\', '\\\\'), flags))
             out.append('var t = [%s];' % ', '.join('"%s"' % t for t in texts))
-            out.append('for (var r = 0; r < 4; r++) for (var i = 0; i < t.length; i++) { re.lastIndex = r; var m = re.exec(t[i]); out.push(show(m) + "/" + re.lastIndex);'
-                       ' re.lastIndex = 0; out.push(re.test(t[i]), t[i].replace(re, "<$&>")); if (r == 3) out.push(t[i].split(re, 6).map(JSON.stringify).join()); } })();')
+            out.append('for (var r = 0; r < 8; r++) for (var i = 0; i < t.length; i++) { re.lastIndex = r % 4; var m = re.exec(t[i]); out.push(show(m) + "/" + re.lastIndex);'
+                       ' re.lastIndex = 0; out.push(re.test(t[i]), t[i].replace(re, "<$&>")); if (r == 7) out.push(t[i].split(re, 6).map(JSON.stringify).join()); } })();')
         out.append('console.log(out.join("|"));')
         return '\n'.join(out)
 
 def run(tool, jit, path):
     e = dict(os.environ)
-    if not jit:
-        e['SCRIPT_VM_TIER1'] = '0'
+    e['SCRIPT_VM_TIER1'] = '1' if jit else '0'  # (1: no helper thread makes the matchers, so they are there at once)
     try:
         p = subprocess.run([tool, path], capture_output=True, text=True, errors='replace', timeout=20, env=e)
     except subprocess.TimeoutExpired:

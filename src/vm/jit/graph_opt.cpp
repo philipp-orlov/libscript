@@ -528,7 +528,8 @@ struct Pass
             else if (tx && !(tx & ~n.aux)) decided(n, true);
             break;
         case NOp::LdFnBox:
-            if (x->op == NOp::NewClos) return g.lists[x->ext][n.imm];
+            // (Behind a check that it is another function, which fails, it may have fewer.)
+            if (x->op == NOp::NewClos && std::size_t(n.imm) < g.lists[x->ext].size()) return g.lists[x->ext][n.imm];
             break;
         case NOp::Truth:
             if (x->op == NOp::BoxBool) return x->in[0];

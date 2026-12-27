@@ -20,7 +20,10 @@ bool askHelper(void (*work)()) noexcept;
 
 /// Has a helper run `work(context)`, after what was given before it; what it throws ends the process. False, and it does not
 /// run, when there is no helper to be had.
-bool giveHelper(void (*work)(void* context), void* context) noexcept;
+/// `soon`: before what was given otherwise; false when much of it waits already.
+bool giveHelper(void (*work)(void* context), void* context, bool soon = false) noexcept;
+/// Whether `giveHelper` takes more that is wanted `soon`.
+bool helperTakes() noexcept;
 /// Takes back what `giveHelper` was given with `context`: false when a helper has begun it. `idle`: or when one is at other such
 /// work, and comes to it.
 bool takeBack(void* context, bool idle = false) noexcept;

@@ -392,6 +392,7 @@ struct CodeHead
     std::uint8_t tier2Tries = 0;
     std::uint8_t tier2Matured = 0;  ///< optimized codes made so far that make way once sites that knew nothing have run
     bool tier1Failed = false;  ///< the compiler declined this function: never ask again
+    bool noHelper = false;     ///< no helper thread writes its baseline code (`BaseJob::give`)
     struct ImageStrings* imageStrings = nullptr;  ///< the image's strings, which the body names by number (the VM's)
     /// Baseline machine code for this function, once it has run hot enough (jit.hpp); owned.
     struct Tier1Code* tier1 = nullptr;
@@ -547,6 +548,13 @@ struct CodeBlock : CodeHead
     {
         return threshold && ++hotness >= threshold + (threshold > 1 ? std::uint32_t(code.size() / 64) : 0);
     }
+    /// The same, and once half of it has passed as well: a helper thread writes the code until it is due (`compileTier1`).
+    bool callsNear(std::uint32_t threshold) noexcept
+    {
+        const bool due = callsMature(threshold);
+        return due || (!noHelper && threshold >= kHelperFrom && hotness >= threshold / 8);
+    }
+    static constexpr std::uint32_t kHelperFrom = 64;  ///< the least threshold with that
     /// The block this one was made from by `selfInline`, which runs the function's calls of itself in place one level deep;
     /// holds a count. Null for a block the compiler made.
     CodeBlock* inlinedFrom = nullptr;

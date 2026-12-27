@@ -92,23 +92,23 @@ SCRIPT_JIT_ABI std::uint64_t siteOrder(std::uint64_t x, std::uint64_t y, std::ui
 }
 
 /// Whether the sites of the code made here call the shared code; with what that needs of the VM made.
-bool Baseline::sitesReady()
+bool Baseline::sitesReady(VM& vm, CodeBlock* code)
 {
-    if (!def_)
+    if (!vm.deferred)
         return false;
-    if (!vm_.siteCode[0]) {
-        void* const* t = siteTable(vm_, code_);
-        if (!t[0] || vmOffset(&vm_.siteCode[unsigned(Site::Count)]) > 32000 || !megaTable())
+    if (!vm.siteCode[0]) {
+        void* const* t = siteTable(vm, code);
+        if (!t[0] || reinterpret_cast<const char*>(&vm.siteCode[unsigned(Site::Count)]) - reinterpret_cast<const char*>(&vm) > 32000 || !vm.megaTable())
             return false;
-        std::copy_n(t, unsigned(Site::Count), vm_.siteCode);
+        std::copy_n(t, unsigned(Site::Count), vm.siteCode);
         for (unsigned k = 0; k < 8; ++k)
-            vm::release(vm_.typeofName(k));  // (kept by the VM)
-        vm_.siteHeap = vm_.ctx.traced;
-        vm_.siteContext = &vm_.ctx;
+            vm::release(vm.typeofName(k));  // (kept by the VM)
+        vm.siteHeap = vm.ctx.traced;
+        vm.siteContext = &vm.ctx;
     }
-    if (!vm_.arrayRootShape)
-        vm_.arrayRootShape = vm_.rootShapeFor(vm_.protos.array, 0)->id;
-    vm_.holeStoreCell();
+    if (!vm.arrayRootShape)
+        vm.arrayRootShape = vm.rootShapeFor(vm.protos.array, 0)->id;
+    vm.holeStoreCell();
     return true;
 }
 
@@ -269,18 +269,18 @@ bool Baseline::shortSite(std::uint32_t i, const Ins& in)
             code_->globalRecs.assign(code_->code.size(), CodeBlock::GlobalRec{});
         // (Read often in code that runs little else: the place's record is given, and its register written here.)
         a_.movImm(RCX, reinterpret_cast<std::uint64_t>(&code_->globalRecs[i]));
-        if (const CodeBlock::GlobalRec rec = code_->globalRecs[i]; rec.epoch == vm_.globalEpoch && rec.index >= vm_.global->h.aux) {
+        if (const std::uint64_t word = *wordsAt(i)) {
             // Where it was when this was made, as long as the record says so.
             Label &other = coldLabels_.emplace_back(), &done = coldLabels_.emplace_back();
             static_assert(offsetof(CodeBlock::GlobalRec, epoch) == 0 && offsetof(CodeBlock::GlobalRec, index) == 4);
             a_.mov32(RAX, mem(RCX, 0));
             a_.alu32(7, RAX, mem(R12, kVmGlobalEpoch));
             a_.jcc(CNE, other);
-            a_.cmpI32(mem(RCX, 4), std::int32_t(rec.index));
+            a_.cmpI32(mem(RCX, 4), std::int32_t(word >> 32));
             a_.jcc(CNE, other);
             a_.mov(RDX, mem(R12, vmOffset(&vm_.global)));
             a_.mov(RDX, mem(RDX, kObjSlots));
-            a_.mov(RAX, mem(RDX, std::int32_t(8 * (rec.index - vm_.global->h.aux))));
+            a_.mov(RAX, mem(RDX, std::int32_t(8 * (std::uint32_t(word) - 1))));
             a_.bind(done);
             result(in.a);
             cold_.push_back([this, i, &other, &done] {
@@ -364,7 +364,7 @@ bool Baseline::shortElem(std::uint32_t i, const Ins& in)
     using E = ElemKind;
     using namespace elemprof;
     const bool get = in.opcode() == Op::GetElem;
-    const std::uint16_t met = code_->elemProf[i];
+    const std::uint16_t met = elemProfAt(i);
     ObjClass cls = ObjClass::TypedArray;
     E kind = E::Count;
     switch (met) {
@@ -379,7 +379,7 @@ bool Baseline::shortElem(std::uint32_t i, const Ins& in)
     case kUint8: kind = E::Uint8; break;
     case kOtherTyped:
         for (const E k : {E::Int8, E::Uint8Clamped, E::Int16, E::Uint16, E::Float32})
-            if (code_->elemKinds[i] == 1u << std::uint8_t(k))
+            if (elemKindsAt(i) == 1u << std::uint8_t(k))
                 kind = k;
         if (kind == E::Count || (!get && kind == E::Uint8Clamped))
             return false;
@@ -487,40 +487,14 @@ bool Baseline::shortElem(std::uint32_t i, const Ins& in)
 /// `R[a] = R[b].name`: an object of the shape the site has found first here.
 bool Baseline::shortGet(std::uint32_t i, const Ins& in)
 {
-    const std::uint16_t cacheId = code_->code[i + 1].a;
-    if (cacheId == kNoCache)
+    using Prop = CodeLook::Prop;
+    const Prop p = propAt(i);
+    if (p.kind == Prop::General)
         return false;
-    const InlineCache& ic = code_->caches[cacheId];
-    if (ic.shape == 0 && ic.pad && ic.pad <= code_->poly.size()) {
-        const PolyCache& pc = code_->poly[ic.pad - 1];
-        if (pc.n && (pc.e[0].kind == PolyEntry::OwnAccessor || pc.e[0].kind == PolyEntry::ProtoAccessor))
-            return false;  // getters are called from here
-    }
-    const bool isLength = ic.shape == 0 && code_->atoms[in.c] == vm_.atoms.length;
-    // (A method of a string or a number: the cache says where its prototype has it.)
-    const bool known = ic.shape != 0 && ic.next == 0 && !(ic.flags & InlineCache::kMegaSite) && (!ic.holder || ic.validity) &&
-                       !(vm_.protos.string && ic.shape == vm_.protos.string->h.shape) &&
-                       !(vm_.protos.number && ic.shape == vm_.protos.number->h.shape);
     // Up to five shapes, of which the first is in line and the others are behind the function's code.
-    struct Way
-    {
-        std::uint32_t shape, index;
-        JSObject* holder;
-        ValidityCell* validity;
-    };
-    Way ways[5];
-    unsigned n = 0;
-    if (known)
-        ways[n++] = {ic.shape, ic.index, ic.holder, ic.validity};
-    if (!isLength && !(ic.flags & InlineCache::kMegaSite) && ic.pad && ic.pad <= code_->poly.size()) {
-        const PolyCache& pc = code_->poly[ic.pad - 1];
-        for (unsigned k = 0; k < pc.n; ++k) {
-            const PolyEntry& e = pc.e[k];
-            if ((e.kind == PolyEntry::OwnData || (e.kind == PolyEntry::ProtoData && e.holder && e.validity && e.validity->valid)) &&
-                liveShape(e.shape) && !(known && e.shape == ic.shape))
-                ways[n++] = {e.shape, e.index, e.kind == PolyEntry::OwnData ? nullptr : e.holder, e.validity};
-        }
-    }
+    using Way = CodeLook::Way;
+    const bool isLength = p.kind == Prop::Length;
+    const unsigned n = p.n;
     operands(in.b);
     if (!isLength && !n) {
         site(Site::GetProp, i);
@@ -533,9 +507,9 @@ bool Baseline::shortGet(std::uint32_t i, const Ins& in)
             a_.movImm(RCX, reinterpret_cast<std::uint64_t>(w.validity));
             a_.cmpI32(mem(RCX, kValidityValid), 0);
             a_.jcc(CE, miss);
-            holderRead(w.holder, w.index);
+            holderRead(w.holder, w.index, std::uint32_t(w.aux));
         } else {
-            a_.mov(RAX, slotMem(w.shape, w.index));
+            a_.mov(RAX, slotMemOf(w.aux, w.index));
         }
     };
     Label &other = coldLabels_.emplace_back(), &done = coldLabels_.emplace_back();
@@ -551,17 +525,17 @@ bool Baseline::shortGet(std::uint32_t i, const Ins& in)
     } else {
         Label& more = n > 1 ? coldLabels_.emplace_back() : other;
         a_.mov32(RDI, mem(RAX, 0));
-        a_.aluI32(7, RDI, std::int32_t(ways[0].shape));
+        a_.aluI32(7, RDI, std::int32_t(p.ways[0].shape));
         a_.jcc(CNE, more);
-        read(ways[0], other);
+        read(p.ways[0], other);
         if (n > 1)
-            cold_.push_back([this, ways, n, read, &more, &other, &done] {
+            cold_.push_back([this, p, n, read, &more, &other, &done] {
                 a_.bind(more);
                 for (unsigned k = 1; k < n; ++k) {
                     Label next;
-                    a_.aluI32(7, RDI, std::int32_t(ways[k].shape));
+                    a_.aluI32(7, RDI, std::int32_t(p.ways[k].shape));
                     a_.jcc(CNE, k + 1 < n ? next : other);
-                    read(ways[k], other);
+                    read(p.ways[k], other);
                     a_.jmp(done);
                     a_.bind(next);
                 }
@@ -580,33 +554,29 @@ bool Baseline::shortGet(std::uint32_t i, const Ins& in)
 /// `R[a].name = R[c]`: a property the objects of the site's first shape have here.
 bool Baseline::shortPut(std::uint32_t i, const Ins& in)
 {
-    const std::uint16_t cacheId = code_->code[i + 1].a;
-    if (cacheId == kNoCache)
+    using Prop = CodeLook::Prop;
+    const Prop p = propAt(i);
+    if (p.kind == Prop::General)
         return false;
-    const InlineCache& ic = code_->caches[cacheId];
-    if (ic.shape == 0 && ic.pad && ic.pad <= code_->poly.size()) {
-        const PolyCache& pc = code_->poly[ic.pad - 1];
-        if (pc.n && (pc.e[0].kind == PolyEntry::OwnAccessor || pc.e[0].kind == PolyEntry::ProtoAccessor))
-            return false;  // setters are called from here
-    }
+    const CodeLook::Way& w = p.ways[0];
     operands(in.a, in.c);
-    if (ic.shape != 0 && ic.next != 0 && !ic.holder && !(ic.flags & InlineCache::kMegaSite) && liveShape(ic.shape) && liveShape(ic.next)) {
+    if (p.kind == Prop::Add) {
         // A property the site has added to objects of one shape.
         Label &other = coldLabels_.emplace_back(), &done = coldLabels_.emplace_back();
         needObject(RAX, other);
-        a_.cmpI32(mem(RAX, 0), std::int32_t(ic.shape));
+        a_.cmpI32(mem(RAX, 0), std::int32_t(w.shape));
         a_.jcc(CNE, other);
-        if (ic.validity) {
-            hold(ic.validity);
-            a_.movImm(RDX, reinterpret_cast<std::uint64_t>(ic.validity));
+        if (w.validity) {
+            hold(w.validity);
+            a_.movImm(RDX, reinterpret_cast<std::uint64_t>(w.validity));
             a_.cmpI32(mem(RDX, kValidityValid), 0);
             a_.jcc(CE, other);
         }
         a_.testI8(mem(RAX, kHdrFlags), std::uint8_t(cellflags::kIsProto | cellflags::kNotExtensible));
         a_.jcc(CNE, other);
-        addSlot(ic.shape, ic.index, other);
+        addSlotOf(w.aux, w.index, other);
         storeSlot();
-        a_.mov32(mem(RAX, 0), std::int32_t(ic.next));
+        a_.mov32(mem(RAX, 0), std::int32_t(p.next));
         a_.bind(done);
         cold_.push_back([this, i, &other, &done] {
             a_.bind(other);
@@ -615,15 +585,15 @@ bool Baseline::shortPut(std::uint32_t i, const Ins& in)
         });
         return true;
     }
-    if (ic.shape == 0 || ic.holder || ic.next != 0 || (ic.flags & InlineCache::kMegaSite)) {
+    if (p.kind == Prop::Shared) {
         site(Site::PutProp, i);
         return true;
     }
     Label &other = coldLabels_.emplace_back(), &done = coldLabels_.emplace_back();
     needObject(RAX, other);
-    a_.cmpI32(mem(RAX, 0), std::int32_t(ic.shape));
+    a_.cmpI32(mem(RAX, 0), std::int32_t(w.shape));
     a_.jcc(CNE, other);
-    slotAddress(ic.shape, ic.index);
+    a_.lea(RDX, slotMemOf(w.aux, w.index));
     storeSlot();
     a_.bind(done);
     cold_.push_back([this, i, &other, &done] {
@@ -737,7 +707,7 @@ bool Baseline::shortArith(std::uint32_t i, const Ins& in)
     Label &other = coldLabels_.emplace_back(), &done = coldLabels_.emplace_back();
 #if defined(__aarch64__)
     // Doubles only so far.
-    const std::uint8_t made = i < code_->prof.size() ? code_->prof[i] : 0;
+    const std::uint8_t made = i < code_->prof.size() ? profAt(i) : 0;
     const bool fraction = made & 2, sum = kind == Op::Add || kind == Op::Sub || kind == Op::Mul;
     auto doubles = [this, kind, imm, k](Label& no) {
         a_.needDoubles(RAX, imm ? RAX : RCX, RBP, R14, no);

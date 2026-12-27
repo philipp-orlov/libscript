@@ -526,6 +526,8 @@ void VM::cutCode(CodeBlock* code) noexcept
 
 void VM::freeCode(CodeBlock* code) noexcept
 {
+    if (!baseJobs.empty())
+        dropBaseJobs(*this, code);
     delete code->lazy;
     if (code->flags & CodeBlock::kSmall) {
         CodeHead* head = code;

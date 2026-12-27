@@ -15,7 +15,7 @@ TEST(garbageGoesOnceEnoughOfItIsMade)
     ctx.eval("for (let i = 0; i < 2000000; i++) { const o = { a: i, b: [i, i] }; o.a; }");
     const auto after = ctx.stats();
     CHECK(after.gcRuns > before.gcRuns);
-    CHECK(after.heapBytes < before.heapBytes + (48u << 20));  // of 200 MiB made; a budget is 16 MiB, or 32 where collections are dear
+    CHECK(after.heapBytes < before.heapBytes + (80u << 20));  // of 200 MiB made; a budget is 16 MiB, or up to 64 where collections are dear
 }
 
 TEST(cyclesAreReclaimedByTheCollector)

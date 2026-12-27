@@ -358,6 +358,11 @@ double partOf(double t, bool local, unsigned part)
     thread_local double last = kNaN;
     thread_local Split f;
     const double at = local ? localTime(t) : t;
+    if (at != last && part > 2) {
+        // The day of the week and the time in the day want no calendar.
+        const std::int64_t v = std::int64_t(std::floor(at)), days = floorDiv(v, 86400000), inDay = v - days * 86400000;
+        return double(part == 3 ? ((days + 4) % 7 + 7) % 7 : part == 4 ? inDay / 3600000 : part == 5 ? inDay / 60000 % 60 : part == 6 ? inDay / 1000 % 60 : inDay % 1000);
+    }
     if (at != last) {
         f = split(at);
         last = at;

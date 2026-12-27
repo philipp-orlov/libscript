@@ -5246,7 +5246,8 @@ do_call: {
         SET(ins->a, made);
         NEXT();
     }
-    if (!c->tier1 && !c->tier1Failed && c->callsNear(vm.tier1Threshold)) {
+    // (No helper is asked for a function that a tail call came to: a chain of those stays in the interpreter, below.)
+    if (!c->tier1 && !c->tier1Failed && (tailCarry || fr->tail ? c->callsMature(vm.tier1Threshold) : c->callsNear(vm.tier1Threshold))) {
         CodeBlock* d = tierUpBlock(vm, f, c);
         if (d == c)
             compileTier1(vm, c, When::Calls);

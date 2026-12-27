@@ -875,6 +875,7 @@ struct SourceFile
     bool isBound = false;                     ///< "bindSourceFile" has made the symbols and the flow
     /// What has a number in this file, at the place that is its number. The loader makes it one of the program, and empties the lists.
     std::vector<Node*> nodes{nullptr};
+    static thread_local std::vector<Node*> spareNodes;  ///< the memory of such a list, for the next file that this thread reads
     std::vector<Symbol*> symbols{nullptr};
     std::vector<FlowNode*> flows{nullptr};
     std::vector<std::unique_ptr<SourceFile>> parts;  ///< that it was parsed in: they own the nodes of their statements

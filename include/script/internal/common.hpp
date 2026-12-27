@@ -115,6 +115,10 @@ void* take(std::size_t bytes);
 void give(void* p, std::size_t bytes) noexcept;
 /// Past the cache: straight to `payloadPool`, or the OS beyond its classes.
 void* takeLarge(std::size_t bytes);
+/// Before a mapping of this size is made, the idle blocks of other sizes go back when they are as much: else a program that
+/// makes one large buffer after the other, each of another size, holds twice what it uses.
+constexpr std::size_t kUnmapFirst = std::size_t{8} << 20;
+void unmapIdleFor(std::size_t bytes) noexcept;
 /// The size of the block that a buffer of `bytes` has.
 std::size_t blockBytes(std::size_t bytes) noexcept;
 /// Hand what this thread's cache holds back to `payloadPool`, as a trim does.
@@ -129,6 +133,9 @@ void* regrow(void* p, std::size_t oldBytes, std::size_t newBytes) noexcept;
 /// literals: taken from the pool, they were free again after the tree, but a slab of small blocks gives no pages back,
 /// and a process that had printed a source of 9 MB kept 30 MB of them resident. Turn it off when the tree is made.
 void treeArena(bool on) noexcept;
+/// The same for all buffers up to 16 KiB of what the thread makes next, up to 1.5 MiB in all: what a context's start
+/// makes stays for as long as the context, and from the pool each of 40 sizes took a slab of its own, with pages of its own.
+void startArena() noexcept;
 }  // namespace payload_cache
 
 /// `mem::PoolAllocator` over `payloadPool`, with the thread's small cache in front.

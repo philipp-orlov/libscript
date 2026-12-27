@@ -505,6 +505,8 @@ enum : std::uint16_t {
     X(LdStrLen, I32, nf::Pure)                                    \
     X(BigSign, I32, nf::Pure)                                     \
     X(LdChar, I32, nf::Pure | nf::Guard)                          \
+    /* Whether a string begins (`aux` & 1: ends) with the `aux` >> 1 units below 256 that are the bytes of `imm`. */ \
+    X(HasText, I32, nf::Pure | nf::Guard)                         \
     X(CharStr, Tag, nf::Pure | nf::Guard)                         \
     X(Join, Tag, nf::Pure | nf::Guard | nf::Cold)                 \
     X(StrOrder, I32, nf::Pure | nf::Guard | nf::Cold)             \
@@ -555,6 +557,10 @@ enum : std::uint16_t {
     X(CallC, Tag, nf::Effect | nf::Guard | nf::CCall)             \
     /* The same of what neither reads nor writes anything the program can change. */ \
     X(PureC, Tag, nf::Pure | nf::Guard | nf::CCall)               \
+    /* And of what only calls change (a Date's time). */          \
+    X(LdC, Tag, nf::Load | nf::Guard | nf::CCall)                 \
+    /* A function of numbers through its second way in (`imm`: the `Context::NumberEntry`; the arguments are in `ext`). */ \
+    X(CallN, None, nf::Effect | nf::Guard | nf::CCall)            \
     X(NewObj, Tag, nf::Effect | nf::Cold)                         \
     X(NewArr, Tag, nf::Effect | nf::Cold)                         \
     X(NewClos, Tag, nf::Effect | nf::Cold)                        \

@@ -229,6 +229,9 @@ struct ContextImpl
     /// A heap that has become small again waits long for its budget: `collectTracedIfDue` looks at the time as well.
     std::uint64_t timeCheckAt_ = 0;      ///< the `totalAllocated` of the next look
     std::uint64_t lastCollectNs_ = 0;    ///< when the last collection ended
+    /// The traced heap is collected after this time too, if that costs no more than one part in `kCollectShare` of it: what a
+    /// burst left goes although the program makes little since.
+    static constexpr std::uint64_t kCollectIntervalNs = 1000000000u;
     std::uint64_t lastCollectComputed_ = 0;  ///< and what the process had computed by then
     std::uint64_t lastCollectTook_ = 0;  ///< the computing it took
     void useTracedHeap();
@@ -321,17 +324,25 @@ struct ContextImpl
     void collectIfDue();
     void armBudgets() noexcept;
     void paceBudget(std::uint64_t took, std::uint64_t ran) noexcept;
+    bool largeBudget() const noexcept;
+    std::uint64_t madeAtCollect_ = 0;  ///< `totalAllocated` at the last collection
+    std::uint64_t rateBefore_ = 0;     ///< the bytes made in 1024 ns with half the budget, when it was doubled last
+    unsigned paceTrial_ = 0;           ///< collections until it shows what the doubled budget brought
+    unsigned paceRest_ = 0;            ///< collections until it may be doubled again, after it brought nothing
     unsigned budgetShare_ = 1;  ///< how many times `Options::gcThreshold` the heap may grow between collections (`paceBudget`)
     void shrinkAfterBurst() noexcept;
     /// Refuse, with `Error(OutOfMemory)`, memory that would take the heap past `Options::memoryLimit`. Call it before
     /// building anything whose size a program chooses -- a cell, an array of a given length, a joined string -- so the
     /// limit holds for what is in flight and not only for what the cells already weigh. Collects cycles once before it
-    /// gives up. Free when no limit is set.
+    /// gives up. Free when no limit is set and the memory is less than `kCollectFirst`: garbage goes before that much is
+    /// taken from the system, when a collection is due with it.
     void reserve(std::size_t bytes)
     {
-        if (options.memoryLimit && (bytes > options.memoryLimit || heapBytes + bytes > options.memoryLimit))
+        if (bytes >= kCollectFirst || (options.memoryLimit && (bytes > options.memoryLimit || heapBytes + bytes > options.memoryLimit)))
             reserveSlow(bytes);
     }
+    static constexpr std::size_t kCollectFirst = 1u << 20;
+    std::uint64_t collectedFor_ = 0;  ///< the bytes that `reserve` has just collected for: they are no garbage when they come
     void reserveSlow(std::size_t bytes);
     void charge(std::size_t bytes) noexcept;
     /// A cell whose trailing storage was filled in after it was linked is

@@ -1457,6 +1457,25 @@ CodeBlock** codeOwner(Frame* fr, CodeBlock* code) noexcept
     return fr->fn ? &fr->fn->code : nullptr;
 }
 
+/// How many calls or rounds a block goes on in its own code until it looks whether its copy's baseline code is there, and how
+/// often it does until it makes that itself.
+constexpr std::int32_t kCopyLook = 40;
+constexpr std::uint8_t kCopyLooks = 8;
+
+/// A helper writes the baseline code of `d`, which merging made from `code`, and `code` goes on in its own for now
+/// (`Tier1Code::copyAhead`). False when it is to be made here.
+bool copyLater(VM& vm, CodeBlock* code, CodeBlock* d)
+{
+    if (vm.tier2Threshold < 8 * kCopyLook || code->tier1->copyAhead || !writeCopy(vm, d))
+        return false;
+    ++code->refs;    // (as in `readyCopy`)
+    vm.releaseCode(d);
+    code->tier1->copyAhead = d;
+    code->tier1->copyLooks = 0;
+    code->tier2Counter = kCopyLook;
+    return true;
+}
+
 /// Makes the baseline code of `d`, which merging made from `code`. False when that failed; `d` is gone then.
 bool readyCopy(VM& vm, CodeBlock* code, CodeBlock* d)
 {
@@ -1485,15 +1504,23 @@ void useCopy(VM& vm, Frame* fr, CodeBlock* code, CodeBlock** owner, CodeBlock* d
     *owner = d;
 }
 
+/// The calls and rounds after which a copy is optimized: it has the profile of what was hot already, a small one most of what it needs.
+std::int32_t copyWait(const VM& vm, const CodeBlock& d) noexcept { return vm.tier2Threshold / (d.code.size() <= 200 ? 8 : 5) + 1; }
+
+/// The same, and says when the copy is optimized.
+void startCopy(VM& vm, Frame* fr, CodeBlock* code, CodeBlock** owner, CodeBlock* d)
+{
+    useCopy(vm, fr, code, owner, d);
+    if (vm.tier2Threshold > 0)
+        d->tier2Counter = copyWait(vm, *d);
+}
+
 /// Both. False when `d` could not be compiled.
 bool runCopy(VM& vm, Frame* fr, CodeBlock* code, CodeBlock** owner, CodeBlock* d)
 {
     if (!readyCopy(vm, code, d))
         return false;
-    useCopy(vm, fr, code, owner, d);
-    // A small one, with the profile of what was hot already, is optimized soon.
-    if (vm.tier2Threshold > 0 && d->code.size() <= 200)
-        d->tier2Counter = vm.tier2Threshold / 8 + 1;
+    startCopy(vm, fr, code, owner, d);
     return true;
 }
 
@@ -1595,7 +1622,23 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
         // (A generator's step has its place in the generator's plan, which `mergeInline` gave the copy already.)
         CodeBlock** const owner = codeOwner(fr, code);
         const bool copied = copy && copy->tier1;
-        if (copied) {
+        if (CodeBlock* const d = code->tier1->copyAhead; d && !d->tier1 && !copied) {
+            if (!copyWritten(*vm, d, ++code->tier1->copyLooks > kCopyLooks)) {
+                code->tier2Counter = kCopyLook;
+                return nullptr;
+            }
+            if (!d->tier1)
+                code->tier1->copyAhead = nullptr;
+        }
+        if (CodeBlock* const d = code->tier1->copyAhead; d && code->tier1->copyLooks && !copied && !fr->construct && owner && *owner == code) {
+            code->tier1->copyAhead = nullptr;
+            code->tier1->copyLooks = 0;
+            startCopy(*vm, fr, code, owner, d);
+            if (header == 0xFFFFFFFFu) {
+                code->tier2Counter = vm->tier2Threshold;
+                return nullptr;
+            }
+        } else if (copied) {
             bool taken = false;
             if (!fr->construct && fr->fn && fr->fn->code == code) {
                 if (code->only == fr->fn)
@@ -1658,6 +1701,11 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
 #if defined(__aarch64__)
         if (!copied && code->tier1->graphJob && !madeReady) {
             code->tier2Counter = lookAgain(*vm, *code);
+            // (What is being made takes the place of code that is good for all but a few ways out: a loop goes on in that.)
+            if (header != 0xFFFFFFFFu && tier2Current(code) && code->tier2->graph && !(fr->construct && !code->tier2->ctor)) {
+                code->tier2Counter = std::min(code->tier2Counter, kBackAfter);
+                return code->tier2->osrAddress(header);
+            }
             return nullptr;
         }
 #endif
@@ -1715,6 +1763,8 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
             constexpr std::uint8_t kMergeWaits = 8;
             bool elsewhere = false;
             if (CodeBlock* d = mergeInline(*vm, code, atStop ? 0xFFFFFFFFu : header, brief && code->merges.waits < kMergeWaits ? &elsewhere : nullptr)) {
+                if (copyLater(*vm, code, d))
+                    return nullptr;
                 if (runCopy(*vm, fr, code, owner, d) && header == 0xFFFFFFFFu) {
                     code->tier2Counter = vm->tier2Threshold > 0 ? vm->tier2Threshold : 0x40000000;
                     return nullptr;
@@ -1730,8 +1780,11 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
         // own calls are taken in.
         if (!active && vm->mergeInlining && header != 0xFFFFFFFFu && code->mergeTried && !code->mergedCopy && code->merges.again < kMergeAgain && !code->tier1->graphJob &&
             ssaTierMode() >= 2 && !fr->construct && owner && *owner == code && !(code->flags & CodeBlock::kGenerator))
-            if (CodeBlock* d = mergeAgain(*vm, code, header))
+            if (CodeBlock* d = mergeAgain(*vm, code, header)) {
+                if (copyLater(*vm, code, d))
+                    return nullptr;
                 runCopy(*vm, fr, code, owner, d);
+            }
         // An async function that many calls run at once turns hot from one `await` to the next: the step of its generator takes
         // in the calls that have run since, each time its code is made again.
         if (!active && vm->mergeInlining && header == 0xFFFFFFFFu && code->mergeTried && !code->mergedCopy && code->tier2Matured &&
@@ -1819,8 +1872,8 @@ void takeCopyAhead(VM& vm, Frame* fr, CodeBlock* code, CodeBlock** owner, bool o
         if (later)
             return;
         useCopy(vm, fr, code, owner, d);
-        if (!d->tier2 && vm.tier2Threshold > 0 && d->code.size() <= 200)
-            d->tier2Counter = vm.tier2Threshold / 8 + 1;
+        if (!d->tier2 && vm.tier2Threshold > 0)
+            d->tier2Counter = copyWait(vm, *d);
         // Its other functions take the copy at their next call (`scriptVmJitTier2`).
         code->tier1->entry = code->tier1->ctorEntry = code->tier1->argsEntry = code->tier1->rx;
         code->tier2Counter = 1;
@@ -1840,7 +1893,7 @@ void noteHotCallee(VM& vm, CodeBlock* code, std::uint32_t index, std::uint64_t u
     if (code->tier1 && code->tier1->copyAhead) {
         Frame* const fr = vm.frameTop - 1;
         CodeBlock** const owner = codeOwner(fr, code);
-        if (!fr->construct && owner && *owner == code)
+        if (!fr->construct && owner && *owner == code && code->tier1->copyAhead->tier1)
             takeCopyAhead(vm, fr, code, owner);
         return;
     }
@@ -13466,7 +13519,7 @@ void compileTier1(VM& vm, CodeBlock* code, When when)
     SCRIPT_VM_CENSUS_TIME(Tier1Nanos);
     if (when == When::Calls)
         when = code->hotness >= vm.tier1Threshold + code->code.size() / 64 ? When::Due : When::Near;
-    if (when == When::Near && code->noHelper)
+    if (when == When::Near && code->tries.noHelper)
         return;
     const VM::CodeWork busy(vm);
     if ((!vm.baseJobs.empty() || when != When::Now) && BaseJob::settles(vm, code, when))

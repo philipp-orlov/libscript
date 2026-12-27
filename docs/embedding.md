@@ -61,7 +61,8 @@ ctx.setInterruptHandler([=] { return std::chrono::steady_clock::now() > deadline
   that blocks is not interrupted.
 * **Stack.** `stackLimit` counts script frames. The engine also looks at the thread's real stack, so a worker thread
   with a small stack gets `Error(StackOverflow)` -- or a compile error for deeply nested source -- instead of a
-  crash. Budget about 1 MiB of native stack for the default limit of 512 frames in JavaScript, TypeScript and Python
+  crash. A host that runs a thread on a stack it made itself (`makecontext`) says where that is with
+  `script::setThreadStack`. Budget about 1 MiB of native stack for the default limit of 512 frames in JavaScript, TypeScript and Python
   (about 512 KiB in C#, C and C++), and keep 96 KiB free below that for the compiler.
 * **Source shape.** The front ends refuse source that nests expressions deeper than 500 levels, or chains more than
   2000 operators or member accesses in one expression (`a + b + c + ...`, `a.b.c...`). `JSON.parse` and

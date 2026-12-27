@@ -24,6 +24,7 @@
 #include "script/internal/vm/object.hpp"
 #include "script/internal/vm/vm.hpp"
 #include "builtins_util.hpp"
+#include "sys/proc.hpp"
 
 #if defined(__SANITIZE_ADDRESS__) || defined(__clang__)
 #define SCRIPT_NO_ASAN __attribute__((no_sanitize("address")))
@@ -824,8 +825,8 @@ void VM::collect(bool paced) noexcept
         return;
     ++collections;
     const ContextImpl::NoCollectScope only(ctx);
-    // Brought by the growth of the heap, not by the time that passed.
-    const bool again = paced && ctx.heapBytes >= ctx.nextGcBytes;
+    // Brought by the growth of the heap, not by the time that passed: what the program fills it fills again soon.
+    const bool again = paced && ctx.heapBytes >= ctx.nextGcBytes && sys::monotonicNs() - ctx.lastCollectNs_ < ContextImpl::kCollectIntervalNs;
     // Asked for by the host with nothing of the engine under it: the machine stack holds nothing of ours, and what it has
     // of calls that are over would keep garbage.
     const bool stack = paced || !ctx.askedByHost || frameTop != frameBase || ctx.callDepth || runningJobs_ ||

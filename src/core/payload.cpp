@@ -82,11 +82,15 @@ struct Flusher
     }
 };
 
-// ---- the regions of `treeArena` ----
+// ---- the regions of `treeArena` and `startArena` ----
 // All of them are in one reserved range, so that `give` knows such a buffer by its address alone.
 constexpr std::size_t kRegionBytes = std::size_t(1) << 20;
 constexpr std::size_t kRegionCount = 2048;
 constexpr std::size_t kRegionBufferMax = 256;  // a larger buffer comes from the pool as always
+// `startArena` takes larger ones too, this much in all, and asks for the pages of its regions so many at a time.
+constexpr std::size_t kStartBufferMax = std::size_t(16) << 10;
+constexpr std::size_t kStartBytes = std::size_t(3) << 19;
+constexpr std::size_t kStartPages = std::size_t(128) << 10;
 
 /// At the start of a region. While a thread carves from it, `kCarving` less the buffers freed; after, the buffers
 /// handed out and not yet freed. The carver counts what it hands out and settles once, when it moves on.
@@ -147,6 +151,12 @@ void releaseRegion(Region* region, std::uint32_t count = 1) noexcept
     r.free[r.freeCount++] = std::uint32_t((reinterpret_cast<char*>(region) - r.base) / kRegionBytes);
 }
 
+Region* regionOf(std::uintptr_t regions, void* p) noexcept
+{
+    const std::uintptr_t at = reinterpret_cast<std::uintptr_t>(p);
+    return reinterpret_cast<Region*>(regions + (at - regions) / kRegionBytes * kRegionBytes);
+}
+
 /// The region this thread carves from, and where in it.
 struct Carving
 {
@@ -155,10 +165,24 @@ struct Carving
     std::uint32_t carved = 0;  ///< buffers handed out of `region`
     /// Buffers that the thread freed while `treeArena` was on, by size, for it to take again: a parser makes and
     /// drops many short texts on the way. They still count in their regions until `treeArena` goes off.
-    void* freed[kRegionBufferMax / kGranule + 1] = {};
+    void* freed[kMaxBytes / kGranule + 1] = {};
+    std::size_t startLeft = 0;  ///< what `startArena` still takes; 0: it is off
+    std::size_t backed = 0;     ///< how much of the region it has asked the pages of
     void retire() noexcept { releaseRegion(region, Region::kCarving - carved); }
+    /// The buffers in `freed` go back to their regions.
+    void giveBack() noexcept
+    {
+        const std::uintptr_t regions = g_regionsBase.load(std::memory_order_relaxed);
+        for (void*& head : freed) {
+            while (void* p = head) {
+                head = *static_cast<void**>(p);
+                releaseRegion(regionOf(regions, p));
+            }
+        }
+    }
     ~Carving()
     {
+        giveBack();
         if (region)
             retire();
     }
@@ -177,6 +201,7 @@ void* carve(std::size_t bytes) noexcept
         c.region = next;
         c.used = kRegionFirst;
         c.carved = 0;
+        c.backed = 0;
     }
     void* p = reinterpret_cast<char*>(c.region) + c.used;
     c.used += bytes;
@@ -184,27 +209,44 @@ void* carve(std::size_t bytes) noexcept
     return p;
 }
 
-}  // namespace
-
-Region* regionOf(std::uintptr_t regions, void* p) noexcept
+/// `carve` for `startArena`, which ends with its bytes.
+void* carveStart(std::size_t bytes) noexcept
 {
-    const std::uintptr_t at = reinterpret_cast<std::uintptr_t>(p);
-    return reinterpret_cast<Region*>(regions + (at - regions) / kRegionBytes * kRegionBytes);
+    Carving& c = t_carving;
+    if (c.startLeft < bytes) {
+        treeArena(false);
+        return nullptr;
+    }
+    void* const p = carve(bytes);
+    if (!p)
+        return nullptr;
+    c.startLeft -= bytes;
+    if (c.used > c.backed) {
+        // One call for many pages: a fault for each costs three times as much.
+        const std::size_t to = std::min(kRegionBytes, (c.used + kStartPages - 1) / kStartPages * kStartPages);
+        sys::vmPrefault(reinterpret_cast<char*>(c.region) + c.backed, to - c.backed);
+        c.backed = to;
+    }
+    return p;
 }
+
+/// Whether the buffer is one of a region.
+bool inRegion(const void* p) noexcept
+{
+    const std::uintptr_t regions = g_regionsBase.load(std::memory_order_relaxed);
+    return regions && reinterpret_cast<std::uintptr_t>(p) - regions < kRegionBytes * kRegionCount;
+}
+
+}  // namespace
 
 void treeArena(bool on) noexcept
 {
     t_cache.arena = on;
     Carving& c = t_carving;
-    if (!on) {
-        for (void*& head : c.freed) {
-            while (void* p = head) {
-                head = *static_cast<void**>(p);
-                releaseRegion(regionOf(g_regionsBase.load(std::memory_order_relaxed), p));
-            }
-        }
+    c.startLeft = 0;
+    c.giveBack();
+    if (!on)
         return;
-    }
     // Nothing of the trees before is left in the thread's region (every buffer handed out is freed): this one starts
     // it again.
     if (c.region && c.region->live.load(std::memory_order_acquire) == Region::kCarving - c.carved) {
@@ -214,17 +256,23 @@ void treeArena(bool on) noexcept
     }
 }
 
+void startArena() noexcept
+{
+    treeArena(true);
+    t_carving.startLeft = kStartBytes;
+}
+
 void* take(std::size_t bytes)
 {
     const std::size_t bin = (bytes + kGranule - 1) / kGranule;
     Cache& c = t_cache;
-    if (c.arena && bin * kGranule <= kRegionBufferMax) {
+    if (c.arena && (bin * kGranule <= kRegionBufferMax || t_carving.startLeft)) {
         if (void*& head = t_carving.freed[bin]; head) {
             void* p = head;
             head = *static_cast<void**>(p);
             return p;
         }
-        if (void* p = carve(bin * kGranule))
+        if (void* p = t_carving.startLeft ? carveStart(bin * kGranule) : carve(bin * kGranule))
             return p;
     }
     if (void* p = c.head[bin]) {
@@ -302,9 +350,19 @@ bool takeIdle(std::atomic<std::uint32_t>* idle) noexcept
 
 }  // namespace
 
+void unmapIdleFor(std::size_t bytes) noexcept
+{
+    if (mem::SizeClassPool& pool = payloadPool(); bytes >= kUnmapFirst && pool.idleLargeBytes() >= bytes)
+        pool.releaseIdleLarge();
+}
+
 void* takeLarge(std::size_t bytes)
 {
-    takeIdle(idleOf(bytes));
+    if (t_cache.arena && t_carving.startLeft && bytes && bytes <= kStartBufferMax)
+        if (void* p = carveStart(blockBytes(bytes)))
+            return p;
+    if (!takeIdle(idleOf(bytes)))
+        unmapIdleFor(bytes);
     return mem::PoolAllocator<char, &payloadPool>().allocate(bytes);
 }
 
@@ -316,6 +374,10 @@ std::size_t blockBytes(std::size_t bytes) noexcept
 
 void giveLarge(void* p, std::size_t bytes) noexcept
 {
+    if (bytes <= kStartBufferMax && inRegion(p)) {
+        releaseRegion(regionOf(g_regionsBase.load(std::memory_order_relaxed), p));
+        return;
+    }
     if (std::atomic<std::uint32_t>* const idle = idleOf(bytes))
         idle->fetch_add(1, std::memory_order_relaxed);
     mem::PoolAllocator<char, &payloadPool>().deallocate(static_cast<char*>(p), bytes);
@@ -329,6 +391,8 @@ void* regrow(void* p, std::size_t oldBytes, std::size_t newBytes) noexcept
                              (oldBytes + kGranule - 1) / kGranule == (newBytes + kGranule - 1) / kGranule;
         return sameBin ? p : nullptr;
     }
+    if (oldBytes <= kStartBufferMax && inRegion(p))
+        return nullptr;
     mem::SizeClassPool& pool = payloadPool();
     const mem::ClassTable& classes = pool.classes();
     if (oldBytes > classes.maxBytes() || newBytes > classes.maxBytes())

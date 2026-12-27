@@ -321,6 +321,8 @@ struct GraphStubs
     /// Whether the object x14 has a property x15 (a cell) of its own, by the megamorphic table, with the same registers to use:
     /// x17 is 1, 0, or -1 when the table does not say.
     void* own = nullptr;
+    /// The same of a property of its own or of its prototypes (`key in o`).
+    void* has = nullptr;
     /// What the array x14, an object, has under the name x15 when that is one digit or `length`, in x17; 0 when it is another case.
     /// Uses x16.
     void* named = nullptr;
@@ -516,8 +518,9 @@ const GraphStubs& graphStubs()
         }
         const auto cmpX = [&](int n, int m) { rrr(0xEB000000u, 31, n, m); };
         const auto cmpWI = [&](int r, unsigned v) { a.raw(0x7100001Fu | v << 10 | unsigned(r) << 5); };
-        const std::size_t own = a.buf.size();
-        {
+        std::size_t own = 0, has = 0;
+        for (const bool chain : {false, true}) {
+            (chain ? has : own) = a.buf.size();
             Label ask;
             a.rawMem(At::LdrW, 16, kObj, 0);
             a.raw(0xD344FC00u | unsigned(kKey) << 5 | 0);  // lsr x0, x15, #4
@@ -538,6 +541,17 @@ const GraphStubs& graphStubs()
             a.rawAdd(2, 2, std::int64_t(offsetof(VM::MegaTable, entry)));
             rrr(0x8B000000u, 1, 1, 2);
             Label mine;
+            if (chain) {
+                a.rawMem(At::LdrW, 2, 1, std::int32_t(offsetof(MegaEntry, index)));
+                static_assert(VM::kMegaAbsent == 0xFFFFFFFFu, "");
+                a.raw(0x3100045Fu);  // cmn w2, #1
+                a.raw(0x9A9F07E0u | unsigned(kOut));  // cset x17, ne
+                a.ret();
+                a.bind(ask);
+                a.rawImm(kOut, ~std::uint64_t(0));
+                a.ret();
+                continue;
+            }
             a.rawMem(At::LdrX, 2, 1, std::int32_t(offsetof(MegaEntry, holder)));
             a.rawZero(false, true, 2, mine);
             a.rawImm(kOut, 0);
@@ -860,6 +874,7 @@ const GraphStubs& graphStubs()
         st.step = span.rx + step;
         st.gen = span.rx + gen;
         st.own = span.rx + own;
+        st.has = span.rx + has;
         st.named = span.rx + named;
         perfMapStub(st.walk, a.buf.size() - std::size_t(walk), "iterate");
         return st;
@@ -948,7 +963,7 @@ struct GraphEmit
             if (g.callees[n.aux].regexp)
                 w.early = bit(8);
             break;
-        case NOp::PureC: w.outEarly = true; w.regIn = 0; break;
+        case NOp::PureC: case NOp::LdC: case NOp::CallN: w.outEarly = true; w.regIn = 0; break;
         case NOp::PxPart: case NOp::IsArray: w.outEarly = true; break;
         case NOp::IsTest: case NOp::BrTest: w.early = bit(8) | bit(2) | bit(0); break;
         case NOp::NewObj: w.early = bit(8) | bit(3) | bit(2) | bit(1); w.out = 8; w.regIn = 0; break;
@@ -1130,9 +1145,10 @@ struct GraphEmit
         case NOp::AddIO: case NOp::SubIO: return n.flag & kFOrdered ? note::Other : note::Overflow;
         case NOp::MulIO: case NOp::DivIO: case NOp::ModIO: case NOp::NonNeg: case NOp::AbsIO: return note::Overflow;
         case NOp::CkHoleF: return n.flag & kFFirst ? note::Ran : note::Miss;
-        case NOp::CkBound: case NOp::CkNotBits: case NOp::CkFill: case NOp::StElemN: case NOp::LdChar: case NOp::CharStr: return note::Miss;
+        case NOp::CkBound: case NOp::CkNotBits: case NOp::CkFill: case NOp::StElemN: case NOp::LdChar: case NOp::CharStr: case NOp::HasText: return note::Miss;
         case NOp::StPoly: return n.flag & kFRun ? note::Other : note::Miss;
         case NOp::CallC: case NOp::Join: case NOp::Append: case NOp::StrOrder: return note::Shape | note::Miss;
+        case NOp::CallN: return note::NotNum;
         case NOp::PutElem: return n.aux & 2 ? note::Shape | note::Miss : note::Shape;
         case NOp::LdPoly: return n.flag & kFMega ? note::Shape | note::Miss : note::Shape;
         case NOp::LdElemAny: return note::Miss | note::Overflow;
@@ -2452,6 +2468,7 @@ struct GraphEmit
             break;
         }
         case NOp::LdChar: loadChar(v); break;
+        case NOp::HasText: hasText(v); break;
         case NOp::CharStr: {
             const int c = gpr(n.in[0], kT0);
             if (!(n.flag & kFKnown)) {
@@ -2716,7 +2733,8 @@ struct GraphEmit
         case NOp::LdNth: loadNth(v); break;
         case NOp::LdInt: loadInt(v); break;
         case NOp::StInt: storeInt(v); return;
-        case NOp::CallC: case NOp::PureC: callC(v); break;
+        case NOp::CallC: case NOp::PureC: case NOp::LdC: callC(v); break;
+        case NOp::CallN: callN(v); break;
         case NOp::FnUid: functionUid(v); break;
         case NOp::PxPart: proxyPartOf(v); break;
         case NOp::PxOpen: proxyOpen(v); return;
@@ -3375,6 +3393,68 @@ struct GraphEmit
             a.bind(narrow);
             a.rawMemAt(At::LdrB, d, kT2, i);
             a.rawBranch(have);
+        });
+    }
+    void hasText(Id v)
+    {
+        using namespace graph;
+        const Node& n = nd(v);
+        const int s = gpr(n.in[0], kT0);
+        const bool ends = n.aux & 1;
+        const std::int32_t k = std::int32_t(n.aux >> 1);
+        const std::uint64_t bytes = n.imm;
+        Label& bad = out(v);
+        Label& outside = labels.emplace_back();
+        Label& wide = labels.emplace_back();
+        Label& end = labels.emplace_back();
+        const auto test = [this](int r, unsigned bit) {
+            a.rawImm(kT1, bit);
+            rrr(0x6A000000u, kZ, r, kT1);
+        };
+        // The bytes at kT2 against `want`, 8, 4, 2 and 1 at a time: the flags say whether all are the same.
+        const auto compare = [this, &end](std::int32_t at, const void* want, std::int32_t left) {
+            const auto* p = static_cast<const std::uint8_t*>(want);
+            while (left > 0) {
+                const std::int32_t size = left >= 8 ? 8 : left >= 4 ? 4 : left >= 2 ? 2 : 1;
+                std::uint64_t x = 0;
+                std::memcpy(&x, p, std::size_t(size));
+                ld(size == 8 ? At::LdrX : size == 4 ? At::LdrW : size == 2 ? At::LdrH : At::LdrB, kT1, kT2, at);
+                if (size == 8)
+                    cmpXI(kT1, x);
+                else
+                    cmpWI(kT1, std::int32_t(std::uint32_t(x)));
+                at += size, p += size, left -= size;
+                if (left)
+                    cond(NE, end);
+            }
+        };
+        ld(At::LdrW, kT3, s, kStrLength);
+        cmpWI(kT3, k);
+        cond(LO, end);
+        ld(At::LdrB, kT2, s, kStrBits);
+        test(kT2, StringCell::kOutOfLine);
+        cond(NE, outside);
+        a.rawAdd(kT2, s, kStrChars);
+        a.bind(wide);
+        if (ends)
+            rrr(0x8B000000u | 1u << 10, kT2, kT2, kT3);  // (+ length * 2)
+        std::uint16_t units[8];
+        for (std::int32_t u = 0; u < k; ++u)
+            units[u] = std::uint16_t(bytes >> (8 * u) & 255);
+        compare(ends ? -2 * k : 0, units, 2 * k);
+        a.bind(end);
+        cset(outG(v), EQ);
+        later.push_back([this, s, k, ends, bytes, test, compare, &bad, &outside, &wide, &end] {
+            a.bind(outside);
+            test(kT2, StringCell::kRope);
+            cond(NE, bad);  // (the instruction run once more joins it)
+            test(kT2, StringCell::kLatin1);
+            ld(At::LdrX, kT2, s, kStrChars);
+            cond(EQ, wide);
+            if (ends)
+                rrr(0x8B000000u, kT2, kT2, kT3);
+            compare(ends ? -k : 0, &bytes, k);
+            a.rawBranch(end);
         });
     }
     void loadPoly(Id v)
@@ -4733,6 +4813,105 @@ struct GraphEmit
         movX(outG(v), kT3);
         a.bind(end);
     }
+    /// The function of a `Context::NumberEntry` with its arguments in C's registers, or its `call` with them in the VM's slots.
+    void callN(Id v)
+    {
+        using namespace graph;
+        using Entry = Context::NumberEntry;
+        const Node& n = nd(v);
+        const Entry& e = *reinterpret_cast<const Entry*>(n.imm);
+        const graph::List<Id>& args = G.lists[n.ext];
+        const graph::List<int> r = kept(keptFor(v));
+        Label& bad = out(v);
+        const auto leaveIf = [&](const int* p) {
+            a.rawImm(kT2, reinterpret_cast<std::uint64_t>(p));
+            ld(At::LdrW, kT2, kT2, 0);
+            a.rawZero(true, false, kT2, bad);
+        };
+        const auto slot = [](std::uint32_t k) { return kVmNumberSlots + std::int32_t(8 * k); };
+        const auto call = [&](std::uint64_t f) {
+            a.rawImm(kT3, f);
+            a.raw(0xAA1E03FBu);  // mov x27, x30
+            a.raw(0xD63F0000u | unsigned(kT3) << 5);
+            a.raw(0xAA1B03FEu);
+        };
+        if (e.function && e.busy)
+            leaveIf(e.busy);
+        for (std::uint32_t k = 0; k < e.count; ++k) {
+            if (e.params[k] == Entry::Address) {
+                a.raw(0x9E780000u | unsigned(fpr(args[k])) << 5 | kT2);  // fcvtzs x16, d
+                a.rawImm(kT3, std::uint64_t(1) << 63);  // NaN, or past the lower end
+                cmpX(kT2, kT3);
+                cond(EQ, bad);
+                ld(At::StrX, kT2, kVm, slot(k));
+            } else if (e.function) {
+                continue;
+            } else if (e.params[k] == Entry::Int32) {
+                ld(At::StrW, gpr(args[k], kT2), kVm, slot(k));
+            } else if (e.params[k] == Entry::Float) {
+                a.raw(0x1E624000u | unsigned(fpr(args[k])) << 5 | kVT);  // fcvt s31, d
+                fmovXD(kT2, kVT);
+                ld(At::StrW, kT2, kVm, slot(k));
+            } else {
+                ld(At::StrD, fpr(args[k]), kVm, slot(k));
+            }
+        }
+        const std::int32_t room = save(r);
+        const bool fp = e.result == Entry::Float || e.result == Entry::Double;
+        if (e.function) {
+            graph::List<Move> m;
+            graph::List<std::pair<int, std::uint32_t>> addresses;
+            graph::List<int> ints, floats;
+            int whole = 0, doubles = 0;
+            for (std::uint32_t k = 0; k < e.count; ++k) {
+                if (e.params[k] == Entry::Address) {
+                    addresses.push_back({whole++, k});
+                    continue;
+                }
+                const bool isInt = e.params[k] == Entry::Int32;
+                (isInt ? ints : floats).push_back(isInt ? whole : e.params[k] == Entry::Float ? doubles : -1);
+                const Loc to = isInt ? whole++ : 32 + doubles++;
+                Loc l = isK(nd(args[k]).op) ? kNowhere : A.in(args[k], place_);
+                if (l < 0 && l > kFrameLoc && l != kNowhere)
+                    l -= room / 8;  // (the stack has moved)
+                if (l != to)
+                    m.push_back({l, to, args[k]});
+            }
+            moves(m);
+            for (int x : ints)
+                a.raw(0x93407C00u | unsigned(x) << 5 | unsigned(x));  // sxtw: a parameter that C declares wider gets the number too
+            for (int x : floats)
+                if (x >= 0)
+                    a.raw(0x1E624000u | unsigned(x) << 5 | unsigned(x));
+            for (const auto& [x, k] : addresses)
+                ld(At::LdrX, x, kVm, slot(k));
+            call(reinterpret_cast<std::uint64_t>(e.function));
+        } else {
+            a.rawImm(0, reinterpret_cast<std::uint64_t>(e.target));
+            a.rawAdd(1, kVm, kVmNumberSlots);
+            call(reinterpret_cast<std::uint64_t>(e.call));
+            movX(kT2, 0);
+            if (fp)
+                ld(At::LdrD, 0, kVm, slot(0));
+            else
+                ld(At::LdrW, 0, kVm, slot(0));
+        }
+        if (fp) {
+            if (e.result == Entry::Float)
+                a.raw(0x1E22C000u);  // fcvt d0, s0
+            movD(outF(v), 0);
+        } else if (e.result == Entry::Bool) {
+            a.raw(0x72001C1Fu);  // tst w0, 0xff
+            cset(outG(v), NE);
+        } else if (e.result == Entry::Int32) {
+            a.raw(0x2A0003E0u | unsigned(outG(v)));  // mov w, w0
+        }
+        restore(r, room);
+        if (!e.function)
+            a.rawZero(true, false, kT2, bad);
+        else if (e.failed)
+            leaveIf(e.failed);
+    }
     /// `Program::refuses` in line, for a call of a `CCallee::regexp` with an object and a string: null or false and on to `end`
     /// when the unit at `lastIndex` (at 0, for an expression that has no use for it) can begin no match. All else goes on to
     /// the call: with x8 not zero when the RegExp is as a literal makes it, with an int32 in `lastIndex` and a `plain`
@@ -5151,11 +5330,11 @@ struct GraphEmit
             rrr(0xEA000000u, kZ, kT1, kNotCell);
             cond(NE, call);
         }
-        if (n.cond) {
+        if (n.cond == 1) {
             tableCall(graphStubs().named, call);
             a.rawImm(d, kTrue);
         } else {
-            stub(graphStubs().own);
+            stub(n.cond ? graphStubs().has : graphStubs().own);
             a.raw(0xF100001Fu | unsigned(kT3) << 5);  // cmp x17, #0
             cond(LT, call);
             a.rawImm(kT2, JSValue::boolean(false).bits);
@@ -6416,11 +6595,27 @@ struct GraphJob
     struct Piece
     {
         std::uint32_t root = 0;
+        graph::Arena arena;  ///< what its passes make, of all but the first
         graph::Front front;
         std::unique_ptr<GraphLower> lower;
         graph::Allocation regs;
         std::unique_ptr<GraphEmit> emit;
         Label toBase, late;  ///< where the limits are met, before and (at the entry) after the frame was made
+        // Its passes, when another helper is at them:
+        GraphJob* job = nullptr;
+        const char* why = nullptr;
+        std::atomic<bool> done{false};
+        static void run(void* piece)
+        {
+            auto* const p = static_cast<Piece*>(piece);
+            try {
+                const graph::Arena::Use use(&p->arena);
+                p->why = p->job->passes(*p);
+            } catch (...) {
+                p->why = "memory";
+            }
+            p->done.store(true, std::memory_order_release);
+        }
     };
     CodeBlock* code;
     std::vector<std::uint8_t> notes;
@@ -6448,7 +6643,7 @@ struct GraphJob
     GraphJob* next = nullptr;  ///< in `dead`
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     /// GRAPH_TIMES: ms on the clock when the graphs were asked for, given to a helper, begun and ready there.
-    double asked = now(), given = 0, start = 0, made = 0;
+    double asked = now(), given = 0, start = 0, made = 0, passed = 0, joined = 0;
     static double now()
     {
         return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -6457,7 +6652,7 @@ struct GraphJob
     {
         static const bool on = std::getenv("GRAPH_TIMES") != nullptr;
         if (on && begun)
-            std::fprintf(stderr, "job at %.2f made %.2f queued %.2f worked %.2f waits %.2f %s %s:%u n %zu\n", asked, given - asked, start - given, made - start, now() - made, what, mapName(code).c_str(),
+            std::fprintf(stderr, "job at %.2f made %.2f queued %.2f worked %.2f (%zu: %.2f %.2f) waits %.2f %s %s:%u n %zu\n", asked, given - asked, start - given, made - start, pieces.size(), passed - start, joined - passed, now() - made, what, mapName(code).c_str(),
                          code->lines.empty() ? 0u : unsigned(positionLine(code->lines[0])), code->code.size());
     }
 #endif
@@ -6508,33 +6703,66 @@ struct GraphJob
         B.validities_.clear();
         B.held_.clear();
     }
-    void passes()
+    /// The passes over one graph; why it is refused, or null.
+    const char* passes(Piece& p)
     {
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
         static const bool dumps = std::getenv("GRAPH_DUMP") != nullptr, check = std::getenv("GRAPH_CHECK") != nullptr;
 #endif
-        for (auto& p : pieces) {
-            graph::Graph& g = p->lower->G;
-            graph::optimize(g, notes, seen.early);
-            if ((why = g.why))
-                return;
-            graph::prepare(g);
+        graph::Graph& g = p.lower->G;
+        graph::optimize(g, notes, seen.early);
+        if (g.why)
+            return g.why;
+        graph::prepare(g);
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
-            if (dumps)
-                std::fprintf(stderr, "-- made ready\n%s\n", g.dump().c_str());
+        if (dumps)
+            std::fprintf(stderr, "-- made ready\n%s\n", g.dump().c_str());
 #endif
-            p->regs = graph::allocate(g, &GraphEmit::wants, GraphEmit::kFree);
+        p.regs = graph::allocate(g, &GraphEmit::wants, GraphEmit::kFree);
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
-            if (check && !p->regs.why)
-                p->regs.why = graph::verify(g, p->regs, &GraphEmit::wants);
-            if (check && p->regs.why) {
-                std::fprintf(stderr, "graph registers: %s\n%s\n%s\n", p->regs.why, dump(*code).c_str(), g.dump().c_str());
-                std::abort();
-            }
-#endif
-            if ((why = p->regs.why))
-                return;
+        if (check && !p.regs.why)
+            p.regs.why = graph::verify(g, p.regs, &GraphEmit::wants);
+        if (check && p.regs.why) {
+            std::fprintf(stderr, "graph registers: %s\n%s\n%s\n", p.regs.why, dump(*code).c_str(), g.dump().c_str());
+            std::abort();
         }
+#endif
+        return p.regs.why;
+    }
+    /// The passes over each graph: those over the second and later ones by other helpers, when there are any.
+    void passes()
+    {
+        const std::size_t n = pieces.size();
+        for (std::size_t k = 1; k < n; ++k) {
+            pieces[k]->job = this;
+            if (!begun || !giveHelper(&Piece::run, pieces[k].get(), true))
+                pieces[k]->job = nullptr;
+        }
+        try {
+            why = passes(*pieces[0]);
+        } catch (...) {
+            why = "memory";
+        }
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+        passed = now();
+#endif
+        for (std::size_t k = 1; k < n; ++k) {
+            Piece& p = *pieces[k];
+            const bool mine = !p.job || takeBack(&p);
+            if (mine) {
+                p.job = this;
+                if (!why)
+                    Piece::run(&p);
+            } else {
+                while (!p.done.load(std::memory_order_acquire))
+                    std::this_thread::yield();
+            }
+            if (!why)
+                why = p.why;
+        }
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+        joined = now();
+#endif
     }
     /// Has the main thread come for the code: the next entry or round of the block's baseline code finds its counter at the end
     /// (`scriptVmJitTier2`). That code counts down at the same time and may write over it, so it is looked at again.
@@ -6681,6 +6909,11 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
     if (std::getenv("GRAPH_MAX") || std::getenv("GRAPH_LIST"))
         std::fprintf(stderr, "graph #%d %s:%u from %d n %zu t %.3f\n", count, mapName(code).c_str(), code->lines.empty() ? 0u : unsigned(positionLine(code->lines[0])),
                      int(frame.at), code->code.size(), double(std::clock()) / CLOCKS_PER_SEC);
+    if (const char* l = std::getenv("GRAPH_LIST"); l && *l == '2') {
+        std::fprintf(stderr, "%s", dump(*code).c_str());
+        for (std::size_t i = 0; i < code->code.size(); ++i)
+            std::fprintf(stderr, "prof %zu: %x%s\n", i, i < code->prof.size() ? code->prof[i] : 0, i < code->elemProf.size() && code->elemProf[i] ? " e" : "");
+    }
     const bool dumps = std::getenv("GRAPH_DUMP") != nullptr;
 #endif
     // Each way in is a graph of its own of all that follows it: from the entry, from the loop that waits and from the one before.

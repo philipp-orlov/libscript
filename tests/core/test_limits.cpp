@@ -9,10 +9,15 @@
 #include <windows.h>
 #else
 #include <pthread.h>
+#if defined(__GLIBC__)
+#include <ucontext.h>
+#endif
 #endif
 
 #include <chrono>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include "script/script.hpp"
 #include "tests/test_util.hpp"
@@ -204,6 +209,62 @@ TEST(smallThreadStackGivesAnErrorNotACrash)
     CHECK(chain.finished);
     CHECK(chain.code == ErrorCode::Ok || isRefusal(chain.code));
 }
+
+#if defined(__GLIBC__) && !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
+namespace {
+ucontext_t threadContext, stackContext;
+std::string onHostStackSays;
+void onHostStack()
+{
+    Context::Options options;
+    options.stackLimit = 100000;
+    options.gcThreshold = 1;  // collections find what only this stack holds
+    Context context(options);
+    onHostStackSays = context.eval(R"js(
+        function deep(n) { try { return deep(n + 1); } catch (e) { return n; } }
+        function hold(n) { const o = { n }; return n ? hold(n - 1) + o.n : 0; }
+        let sum = 0;
+        for (let i = 0; i < 200; i++) { sum += hold(100); new Array(5000).fill({}); }
+        (deep(0) > 500) + ' ' + sum
+    )js", "stack.js", Language::JavaScript).toString();
+}
+}  // namespace
+
+TEST(aStackTheHostMadeIsLookedAtInsteadOfTheThreads)
+{
+    // The thread's own stack is much larger, and at another place.
+    std::thread([] {
+        std::vector<char> stack(std::size_t(1) << 20);
+        script::setThreadStack(stack.data(), stack.size());
+        getcontext(&stackContext);
+        stackContext.uc_stack.ss_sp = stack.data();
+        stackContext.uc_stack.ss_size = stack.size();
+        stackContext.uc_link = &threadContext;
+        makecontext(&stackContext, onHostStack, 0);
+        swapcontext(&threadContext, &stackContext);
+    }).join();
+    CHECK_EQ(onHostStackSays, std::string("true 1010000"));
+}
+#endif
+
+TEST(buffersOfAContextsStartGoOnAnyThread)
+{
+    // Past what a start takes from its regions, with strings and tables of many sizes, some that grow; then the whole
+    // context goes on another thread, and the next one starts where it was.
+    for (int round = 0; round < 3; ++round) {
+        auto context = std::make_unique<Context>();
+        CHECK_EQ(context->eval(R"js(
+            const keep = [], m = new Map();
+            for (let i = 0; i < 3000; i++) {
+                keep.push(new Uint8Array(i * 7), 'x'.repeat(i * 5) + i, { ['k' + i]: i });
+                m.set(i, 'v' + i);
+            }
+            keep.length + m.size + keep.reduce((a, v) => a + (v.length || 0), 0)
+        )js", "start.js", Language::JavaScript).toDouble(), 9000.0 + 3000 + 3000.0 * 2999 / 2 * 12 + 10890);
+        if (round & 1)
+            std::thread([&] { context.reset(); }).join();
+    }
+}
 #endif
 
 #if SCRIPT_LANG_CSHARP
@@ -366,6 +427,33 @@ TEST(loopsOfGetterAndSetterCallsStillStop)
 #endif
 
 #if SCRIPT_LANG_JAVASCRIPT
+TEST(aStringThatGrowsInAnyPlaceIsNotCopiedForEachPiece)
+{
+    // Long and short pieces in turn: each long one was a rope, which the short one after it joined, all of it.
+    for (const char* body : {"let s = ''; each((i) => { s += long(i); s += '\\n'; }); return s;",
+                             "let s = ''; each((i) => { s += long(i); if (i + 1 < 1000) s += i; }); return s + '\\n999';",
+                             "let s = ''; each((i) => { s += `<${long(i)}>`; s += i; s += ','; }); return s;",
+                             "const o = { s: '' }; each((i) => { o.s += long(i); o.s += '\\n'; }); return o.s;",
+                             "const a = ['']; for (let i = 0; i < 1000; i++) { a[0] += long(i); a[0] += '\\n'; } return a[0];",
+                             "let s = ''; for (let i = 0; i < 1000; i++) { s += long(i); s += '\\n'; if (s === 'x') return; } return s;"}) {
+        Context::Options o;
+        o.language = Language::JavaScript;
+        Context ctx(o);
+        ctx.eval("const text = 'abcdefghij'.repeat(30); const long = (i) => text + i + text;"
+                 "const each = (f) => { for (let i = 0; i < 1000; i++) f(i); };",
+                 "<t>", Language::JavaScript);
+        const std::uint64_t before = ctx.stats().totalAllocated;
+        const std::string code = std::string("(() => {") + body + "})()";
+        const std::string s = ctx.eval(code, "<t>", Language::JavaScript).toString();
+        const std::uint64_t made = ctx.stats().totalAllocated - before;
+        if (made > 40000000) {  // (the text is 1.2 MB; a copy of it for each piece would be 600 MB)
+            std::printf("  %s: %llu bytes\n", body, (unsigned long long)made);
+            CHECK(false);
+        }
+        CHECK(s.size() > 600000 && s.find("j999a") != std::string::npos);
+    }
+}
+
 TEST(aHandlerSetWhileALoopIsCompiledStillStopsIt)
 {
     // A helper thread may be at a loop's code when the host sets a handler: that code does not look at the flag and is not

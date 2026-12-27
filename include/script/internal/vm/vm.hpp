@@ -509,7 +509,7 @@ struct RealmState
     /// Cleared memory, for this and the `VM`: the collector scans every word of both, and what lies between two fields would
     /// be what the memory held before, a dead cell perhaps.
     static void* operator new(std::size_t bytes);
-    static void operator delete(void* p) noexcept;
+    static void operator delete(void* p, std::size_t bytes) noexcept;
     RealmState() noexcept
     {
         for (JSValue& v : scriptCallbacks)
@@ -1043,7 +1043,7 @@ struct VM : EngineRuntime, RealmState
     MegaTable* megaTable() noexcept
     {
         if (!megaRead)
-            megaRead = static_cast<MegaTable*>(std::calloc(1, sizeof(MegaTable)));
+            megaRead = static_cast<MegaTable*>(sys::tryVmMap(sizeof(MegaTable)).base);  // (pages for the entries in use only)
         return megaRead;
     }
     /// The shape, and 32 bits of the key's address above it. The address has 47 bits, the low four of them 0: the other 11 go
@@ -1857,7 +1857,7 @@ struct VM : EngineRuntime, RealmState
     /// Runs the jobs at the front of the queue that are fulfilled `await`s (their kind is 4) of functions that have a step,
     /// with no frame left; how many. Another job, or one that needs more than its function's step, stays for `runJobs`.
     std::size_t runAwaits();
-    /// The same for the jobs of `then` (kinds 0 and 2) at the front of the queue.
+    /// The same for the jobs of `then`, `queueMicrotask` and Promise.all (kinds 0, 2, 3 and 8) at the front of the queue.
     std::size_t runThens();
     bool resumeRaw(JSValue generator, int mode, JSValue sent, JSValue* out, bool* done, JSValue* rawResult = nullptr);
     /// The `next` that stands for one that cannot be called (`keptNext`): a cell that is no function. Owned.
@@ -1998,6 +1998,7 @@ public:
 private:
     Vec<void*> validityChunks_;
     ValidityCell* validityFree_ = nullptr;
+    ValidityCell *validityNext_ = nullptr, *validityEnd_ = nullptr;  ///< of the last chunk, those not used yet
     ValidityCell* allocValidity();
     void freeValidity(ValidityCell* cell) noexcept;
     void releaseShapeId(std::uint32_t id) noexcept;

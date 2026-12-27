@@ -176,6 +176,7 @@ struct BaseJob
     std::size_t limit = 0;       ///< `CodeLimit`
     bool wrote = false;
     unsigned aged = 0;           ///< collections since
+    LeanVec<std::uint8_t> notes; ///< of a copy: its `Tier1Code::graphNotes` (`VM::copyNotes`)
     std::atomic<bool> done{false};
 
     BaseJob(VM& v, CodeBlock* c) : code(c), vm(v) {}
@@ -203,9 +204,9 @@ struct BaseJob
     static void give(VM& vm, CodeBlock* code)
     {
         const std::size_t n = code->code.size();
-        code->noHelper = !vm.ctx.options.helperThreads || n < kLeast ||
+        code->tries.noHelper = !vm.ctx.options.helperThreads || n < kLeast ||
                          (code->flags & (CodeBlock::kGenerator | CodeBlock::kPrivate | CodeBlock::kRestRegs)) || !Baseline::sitesReady(vm, code);
-        if (code->noHelper || !helperTakes())
+        if (code->tries.noHelper || !helperTakes())
             return;
         // What the templates name by its address, made now.
         Baseline::needCallTables(code);
@@ -225,7 +226,7 @@ struct BaseJob
         CodeLook& look = job->look;
         for (std::uint32_t i = 0; i < n; i += i + 1 < n && code->code[i + 1].opcode() == Op::Cache ? 2 : 1)
             if (!Baseline::lookAt(vm, code, i, look) || ((code->prof[i] & kProfBig) && code->code[i].opcode() != Op::PutElem)) {
-                code->noHelper = true;
+                code->tries.noHelper = true;
                 return;
             }
         look.prof.assign(code->prof.begin(), code->prof.end());
@@ -251,6 +252,7 @@ struct BaseJob
             if (when == When::Near)
                 return true;
             if (takeBack(j)) {
+                j->keepNotes();
                 vm.baseJobs.erase(at);
                 delete j;
                 return false;
@@ -265,11 +267,23 @@ struct BaseJob
 #endif
         vm.baseJobs.erase(at);
         const std::unique_ptr<BaseJob> mine(j);
-        if (!j->wrote)
+        if (!j->wrote) {
+            j->keepNotes();
             return false;
+        }
         j->written.validities.swap(j->look.cells);
         haveTier1(vm, code, Baseline::made(vm, code, j->written));
+        if (!j->notes.empty())
+            code->tier1->graphNotes = std::move(j->notes);
         return true;
+    }
+    /// The block's code is made here after all.
+    void keepNotes()
+    {
+        if (notes.empty())
+            return;
+        vm.copyNotes.of = code->uid;
+        vm.copyNotes.notes = std::move(notes);
     }
     static bool fits(VM& vm, CodeBlock* code)
     {
@@ -277,6 +291,37 @@ struct BaseJob
         return code->code.size() <= 20000 && entryStub() && !JSFunction::outOfLine(code->upvals.size()) && !(limit && codeInUse() > limit);
     }
 };
+
+bool writeCopy(VM& vm, CodeBlock* d)
+{
+    const std::size_t before = vm.baseJobs.size();
+    if (vm.tier1Threshold < CodeBlock::kHelperFrom || !BaseJob::fits(vm, d))
+        return false;
+    BaseJob::give(vm, d);
+    if (vm.baseJobs.size() == before)
+        return false;
+    if (vm.copyNotes.of == d->uid) {
+        vm.baseJobs.back()->notes = std::move(vm.copyNotes.notes);
+        vm.copyNotes = {};
+    }
+    return true;
+}
+
+bool copyWritten(VM& vm, CodeBlock* d, bool now)
+{
+    const bool given = std::any_of(vm.baseJobs.begin(), vm.baseJobs.end(), [&](const BaseJob* j) { return j->code == d; });
+    if (given && !now) {
+        const VM::CodeWork busy(vm);
+        if (BaseJob::settles(vm, d, When::Near))
+            return d->tier1 != nullptr;
+    }
+    compileTier1(vm, d);  // (what became of the job, it is wanted now)
+    if (d->tier1 && vm.copyNotes.of == d->uid) {
+        d->tier1->graphNotes = std::move(vm.copyNotes.notes);
+        vm.copyNotes = {};
+    }
+    return true;
+}
 
 void dropBaseJobs(VM& vm, CodeBlock* code) noexcept
 {

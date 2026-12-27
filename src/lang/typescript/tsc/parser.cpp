@@ -18,6 +18,8 @@ Parser::Parser(SourceFile& file, const CompilerOptions& options)
       atoms_(1024)
 {
     stack_.reserve(1024);
+    SourceFile::spareNodes.assign(1, nullptr);
+    file_.nodes.swap(SourceFile::spareNodes);
     file_.nodes.reserve(file.text.size() / 8);
 }
 

@@ -6797,7 +6797,7 @@ void Baseline::ssaNumberCall(std::uint32_t i, const Context::NumberEntry& entry,
 {
     using Entry = Context::NumberEntry;
     const Ins& in = code_->code[i];
-    if (entry.function) {
+    if (entry.function && entry.busy) {
         a_.movImm(RCX, reinterpret_cast<std::uint64_t>(entry.busy));
         a_.mov32(RCX, mem(RCX, 0));
         a_.test32(RCX, RCX);
@@ -6854,6 +6854,12 @@ void Baseline::ssaNumberCall(std::uint32_t i, const Context::NumberEntry& entry,
         else
             a_.mov(mem(R12, kVmNumberSlots), RAX);
         ssaRestoreRegs(keep);
+        if (entry.failed) {
+            a_.movImm(RAX, reinterpret_cast<std::uint64_t>(entry.failed));
+            a_.mov32(RAX, mem(RAX, 0));
+            a_.test32(RAX, RAX);
+            a_.jcc(CNE, bad);
+        }
     } else {
         a_.movImm(RDI, reinterpret_cast<std::uint64_t>(entry.target));
         a_.lea(RSI, mem(R12, kVmNumberSlots));

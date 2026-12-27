@@ -7007,6 +7007,8 @@ int jitToString(VM& vm, std::uint32_t index)
 int jitToConcat(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
+    if (isObject(c.R[c.ins->b]))
+        noteObject(*c.code, index);
     const JSValue r = pieceOf(vm, c.R[c.ins->b]);
     if (r.isException())
         return 0;

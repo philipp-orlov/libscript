@@ -334,9 +334,11 @@ struct GraphLower
                 if (x.reg == 0 && p == 0)
                     t = ty::Any;
             } else if (waiting.at == F.root && waiting.R) {
-                t = typeOf(waiting.R[x.reg]);
+                // (A cell: whoever wants its kind asks. It may be none: a register with nothing alive in it can hold any word.)
+                if (const JSValue now = waiting.R[x.reg]; !now.isCell())
+                    t = typeOf(now);
                 if (!(t & (ty::Num | ty::Bool | ty::Undef | ty::Null)))
-                    t = ty::Any;  // (a cell: whoever wants its kind asks)
+                    t = ty::Any;
             }
             if (noted(std::uint32_t(at), note::NotNum))
                 t = ty::Any;

@@ -16,6 +16,7 @@
 #include <string>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <unordered_set>
@@ -456,6 +457,37 @@ struct GenPlan
     const std::uint16_t* liveAt(std::uint32_t pc) const noexcept { return regs.data() + at[pc]; }
 };
 
+/// The positions of a block's instructions. Those of a block from an image that stays are read at the first use: an error's
+/// stack, or an optimizing compile.
+class LineTable
+{
+public:
+    std::size_t size() const { return all().size(); }
+    bool empty() const { return all().empty(); }
+    std::uint32_t operator[](std::size_t i) const { return all()[i]; }
+    void push_back(std::uint32_t line) { lines_.push_back(line); }
+    void reserve(std::size_t n) { lines_.reserve(n); }
+    LeanVec<std::uint32_t>& all() const
+    {
+        if (image_.load(std::memory_order_acquire))
+            readNow();
+        return lines_;
+    }
+    /// The positions of `count` instructions are the `bytes` at `image`, which stay until they are read.
+    void leave(const std::uint8_t* image, std::uint32_t bytes, std::uint32_t count) noexcept
+    {
+        bytes_ = bytes;
+        count_ = count;
+        image_.store(image, std::memory_order_relaxed);
+    }
+
+private:
+    void readNow() const;
+    mutable LeanVec<std::uint32_t> lines_;
+    mutable std::atomic<const std::uint8_t*> image_{nullptr};
+    std::uint32_t bytes_ = 0, count_ = 0;
+};
+
 struct CodeBlock : CodeHead
 {
 
@@ -466,7 +498,7 @@ struct CodeBlock : CodeHead
     LeanVec<Vec<EvalVar>> evalScopes;  ///< what each direct `eval` call in the function sees
     LeanVec<std::uint8_t> evalHome;    ///< for each of them: 1 in a method, where `super.x` is allowed; 2 in a derived constructor, where `super()` is
     LeanVec<Handler> handlers;
-    LeanVec<std::uint32_t> lines;  ///< the source position of each instruction (`packPosition`: line and column)
+    LineTable lines;  ///< the source position of each instruction (`packPosition`: line and column)
     LeanVec<InlineCache> caches;
     LeanVec<PolyCache> poly;
     LeanVec<SuperCache> superCaches;

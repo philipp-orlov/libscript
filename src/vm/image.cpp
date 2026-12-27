@@ -21,7 +21,7 @@ namespace vm {
 namespace {
 
 constexpr std::uint32_t kMagic = 0x494A534Cu;  // "LSJI"
-constexpr std::uint32_t kFormat = 10;  // 10: a spread call has the arguments before its list in registers; 9: the names of an iteration are in `atoms` (`writeAtom`); 7: a rest parameter that is only passed on has `kRestOnly` too; 6: a block's name is in its body; the heads of a block's functions, then their bodies;
+constexpr std::uint32_t kFormat = 11;  // 11: the instructions as they are, the size of the positions, a table of where each string is; 10: a spread call has the arguments before its list in registers; 9: the names of an iteration are in `atoms` (`writeAtom`); 7: a rest parameter that is only passed on has `kRestOnly` too; 6: a block's name is in its body; the heads of a block's functions, then their bodies;
                                       // 7: a stub's mapped parameters (`LazyInfo::upvalMapIndex`, `margsName`)
 
 /// A number that changes when the instruction set does: an image is for the build that wrote it.
@@ -160,6 +160,33 @@ bool writeHead(Writer& w, const CodeBlock& b)
     return true;
 }
 
+/// The positions as runs of one position: the change of the line (sign in the low bit) with a bit for a run of more
+/// than one, the column (its change, when the line is the same), and the instructions of the run after the second.
+bool writePositions(Writer& w, const CodeBlock& b)
+{
+    if (b.lines.size() != b.code.size())
+        return false;
+    std::uint32_t line = 0, column = 0;
+    for (std::size_t i = 0; i < b.lines.size();) {
+        const std::uint32_t at = b.lines[i];
+        if (packPosition(positionLine(at), positionColumn(at)) != at)
+            return false;
+        std::size_t run = 1;
+        while (i + run < b.lines.size() && b.lines[i + run] == at)
+            ++run;
+        const std::int32_t delta = std::int32_t(positionLine(at)) - std::int32_t(line);
+        w.var((((std::uint32_t(delta) << 1) ^ std::uint32_t(delta >> 31)) << 1) | (run > 1 ? 1u : 0u));
+        const std::int32_t across = std::int32_t(positionColumn(at)) - std::int32_t(column);
+        w.var(delta ? positionColumn(at) : (std::uint32_t(across) << 1) ^ std::uint32_t(across >> 31));
+        if (run > 1)
+            w.var(std::uint32_t(run - 2));
+        line = positionLine(at);
+        column = positionColumn(at);
+        i += run;
+    }
+    return true;
+}
+
 bool writeBody(Writer& w, const CodeBlock& b)
 {
     // The name first: a stub reads it with its body, or alone when it is asked for before (`readImageName`).
@@ -167,12 +194,7 @@ bool writeBody(Writer& w, const CodeBlock& b)
     if (b.name)
         w.string(static_cast<StringCell*>(b.name));
     w.var(std::uint32_t(b.code.size()));
-    for (const Ins& i : b.code) {
-        w.var(i.op);
-        w.var(i.a);
-        w.var(i.b);
-        w.var(i.c);
-    }
+    w.raw(b.code.data(), b.code.size() * sizeof(Ins));  // (a copy of them reads in a tenth of the time of smaller numbers)
     w.var(std::uint32_t(b.consts.size()));
     for (const JSValue v : b.consts) {
         if (!v.isCell()) {
@@ -228,29 +250,12 @@ bool writeBody(Writer& w, const CodeBlock& b)
         w.var(h.target);
         w.var((std::uint32_t(h.reg) << 1) | (h.isCatch ? 1u : 0u));
     }
-    // The positions as runs of one position: the change of the line (sign in the low bit) with a bit for a run of more
-    // than one, the column (its change, when the line is the same), and the instructions of the run after the second.
-    if (b.lines.size() > b.code.size())
+    std::vector<std::uint8_t> positions;
+    Writer pw{positions, w.vm, w.strings};
+    if (!writePositions(pw, b))
         return false;
-    w.var(std::uint32_t(b.lines.size()));
-    std::uint32_t line = 0, column = 0;
-    for (std::size_t i = 0; i < b.lines.size();) {
-        const std::uint32_t at = b.lines[i];
-        if (packPosition(positionLine(at), positionColumn(at)) != at)
-            return false;
-        std::size_t run = 1;
-        while (i + run < b.lines.size() && b.lines[i + run] == at)
-            ++run;
-        const std::int32_t delta = std::int32_t(positionLine(at)) - std::int32_t(line);
-        w.var((((std::uint32_t(delta) << 1) ^ std::uint32_t(delta >> 31)) << 1) | (run > 1 ? 1u : 0u));
-        const std::int32_t across = std::int32_t(positionColumn(at)) - std::int32_t(column);
-        w.var(delta ? positionColumn(at) : (std::uint32_t(across) << 1) ^ std::uint32_t(across >> 31));
-        if (run > 1)
-            w.var(std::uint32_t(run - 2));
-        line = positionLine(at);
-        column = positionColumn(at);
-        i += run;
-    }
+    w.var(std::uint32_t(positions.size()));
+    w.raw(positions.data(), positions.size());
     w.var(std::uint32_t(b.caches.size()));
     // The heads of the functions inside, each with the size of its body, then the bodies: a reader that leaves the
     // bodies where they are reads the heads from pages next to each other.
@@ -347,6 +352,15 @@ struct Reader
     }
 };
 
+/// Where string `index` of the image is.
+Reader textAt(const ImageStrings& s, std::uint32_t index)
+{
+    std::uint32_t at = 0;
+    std::memcpy(&at, s.table + std::size_t(index) * sizeof at, sizeof at);
+    const std::uint8_t* const texts = s.table + s.keys.size() * sizeof at;
+    return Reader{at <= std::size_t(s.end - texts) ? texts + at : s.end, s.end};
+}
+
 /// String `index` of the image as a key, made at its first use; no count for the caller. Null for a number the table
 /// does not have.
 Key keyAt(VM& vm, Reader& r, std::uint32_t index)
@@ -357,31 +371,27 @@ Key keyAt(VM& vm, Reader& r, std::uint32_t index)
         return nullptr;
     }
     if (!s.keys[index]) {
-        Reader at{s.table + s.at[index], s.end};
+        Reader at = textAt(s, index);
         String text;
-        at.text(text);  // `readStrings` has read it once
+        if (!at.text(text)) {
+            r.ok = false;
+            return nullptr;
+        }
         s.keys[index] = vm.internKey(StringView(text));
     }
     return s.keys[index];
 }
 
-/// The table at `r`: where each string starts. False when the bytes do not make sense.
+/// The table at `r`: how many strings there are, their size, where each starts, and the strings. False when the bytes do not make sense.
 bool readStrings(Reader& r, ImageStrings& s)
 {
+    const std::uint32_t count = r.count(sizeof(std::uint32_t) + 1), bytes = r.u32();
+    if (!r.ok || std::size_t(r.end - r.p) != count * sizeof(std::uint32_t) + bytes)
+        return false;
     s.table = r.p;
     s.end = r.end;
-    const std::uint32_t count = r.count(1);
-    s.at.reserve(count);
-    for (std::uint32_t i = 0; i < count; ++i) {
-        s.at.push_back(std::uint32_t(r.p - s.table));
-        const std::uint32_t head = r.var();
-        const std::size_t bytes = std::size_t(head >> 1) * ((head & 1) ? sizeof(Char) : 1);
-        if (!r.ok || std::size_t(r.end - r.p) < bytes)
-            return r.ok = false;
-        r.p += bytes;
-    }
     s.keys.resize(count);
-    return r.ok && r.p == r.end;
+    return true;
 }
 
 void releaseStrings(ImageStrings& s) noexcept
@@ -416,16 +426,14 @@ bool readBody(VM& vm, Reader& r, CodeBlock* b, const std::shared_ptr<const Strin
             b->name = name;
         }
     }
-    b->code.resize(r.count(4));
-    for (Ins& i : b->code) {
-        const std::uint32_t op = r.var(), x = r.var(), y = r.var(), z = r.var();
-        if (!r.ok || op >= std::uint32_t(Op::Count) || (x | y | z) > 0xFFFF)
-            return fail();
-        i.op = std::uint16_t(op);
-        i.a = std::uint16_t(x);
-        i.b = std::uint16_t(y);
-        i.c = std::uint16_t(z);
-    }
+    b->code.resize(r.count(sizeof(Ins)));
+    if (!r.raw(b->code.data(), b->code.size() * sizeof(Ins)))
+        return fail();
+    bool known = true;
+    for (const Ins& i : b->code)
+        known &= i.op < std::uint16_t(Op::Count);
+    if (!known)
+        return fail();
     const std::uint32_t consts = r.count(2);
     b->consts.reserve(consts);
     for (std::uint32_t i = 0; i < consts; ++i) {
@@ -445,8 +453,9 @@ bool readBody(VM& vm, Reader& r, CodeBlock* b, const std::shared_ptr<const Strin
                 detail::incRef(key);
                 b->consts.push_back(JSValue::cell(key));
             } else {
-                Reader at{r.strings->table + r.strings->at[index], r.strings->end};
-                at.text(scratch);
+                Reader at = textAt(*r.strings, index);
+                if (!at.text(scratch))
+                    return fail();
                 b->consts.push_back(fromValue(vm, vm.ctx.str(StringView(scratch))));
             }
         } else if (tag == kConstTemplate) {
@@ -517,21 +526,11 @@ bool readBody(VM& vm, Reader& r, CodeBlock* b, const std::shared_ptr<const Strin
         h.isCatch = (v & 1) != 0;
         b->handlers.push_back(h);
     }
-    const std::uint32_t positions = r.var();
-    if (!r.ok || positions > b->code.size())
-        return fail();
-    b->lines.resize(positions);
-    std::uint32_t line = 0, column = 0;
-    for (std::uint32_t i = 0; i < positions;) {
-        const std::uint32_t head = r.var(), delta = head >> 1, across = r.var();
-        line += (delta >> 1) ^ (0u - (delta & 1));
-        column = delta ? across : column + ((across >> 1) ^ (0u - (across & 1)));
-        const std::uint32_t run = (head & 1) ? r.var() + 2 : 1;
-        if (!r.ok || run > positions - i)
-            return fail();
-        std::fill_n(b->lines.begin() + i, run, packPosition(line, column));
-        i += run;
-    }
+    const std::uint32_t positions = r.count(1);
+    b->lines.leave(r.p, positions, std::uint32_t(b->code.size()));
+    r.p += positions;
+    if (!lazy)
+        b->lines.size();  // (the bytes go)
     const std::uint32_t caches = r.var();
     if (!r.ok || caches > kNoCache)
         return fail();
@@ -695,6 +694,30 @@ bool placeBody(VM& vm, Reader& r, CodeBlock* b, const std::shared_ptr<const Stri
 
 }  // namespace
 
+void LineTable::readNow() const
+{
+    // (A thread that compiles may ask at the same time.)
+    static std::mutex reading;
+    std::lock_guard<std::mutex> lock(reading);
+    const std::uint8_t* const image = image_.load(std::memory_order_relaxed);
+    if (!image)
+        return;
+    lines_.resize(count_);
+    Reader r{image, image + bytes_};
+    std::uint32_t line = 0, column = 0;
+    for (std::uint32_t i = 0; i < count_;) {
+        const std::uint32_t head = r.var(), delta = head >> 1, across = r.var();
+        line += (delta >> 1) ^ (0u - (delta & 1));
+        column = delta ? across : column + ((across >> 1) ^ (0u - (across & 1)));
+        const std::uint32_t run = std::min((head & 1) ? r.var() + 2 : 1, count_ - i);
+        if (!r.ok)
+            break;  // (a damaged image: the rest has no position)
+        std::fill_n(lines_.begin() + i, run, packPosition(line, column));
+        i += run;
+    }
+    image_.store(nullptr, std::memory_order_release);
+}
+
 bool writeImage(VM& vm, const CodeBlock& code, std::vector<std::uint8_t>& out)
 {
     const std::size_t before = out.size();
@@ -719,8 +742,16 @@ bool writeImage(VM& vm, const CodeBlock& code, std::vector<std::uint8_t>& out)
     const std::uint32_t table = std::uint32_t(out.size() - before);
     std::memcpy(out.data() + tableAt, &table, sizeof table);
     w.var(std::uint32_t(strings.list.size()));
-    for (const StringView s : strings.list)
-        w.text(s);
+    std::vector<std::uint8_t> texts;
+    Writer tw{texts, vm, strings};
+    std::vector<std::uint32_t> at;
+    for (const StringView s : strings.list) {
+        at.push_back(std::uint32_t(texts.size()));
+        tw.text(s);
+    }
+    w.u32(std::uint32_t(texts.size()));
+    w.raw(at.data(), at.size() * sizeof(std::uint32_t));
+    w.raw(texts.data(), texts.size());
     return true;
 }
 

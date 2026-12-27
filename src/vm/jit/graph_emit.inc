@@ -42,6 +42,7 @@ struct GraphExits
     std::vector<std::uint8_t> notes;  ///< `Tier1Code::graphNotes` as the code was made
     std::vector<std::unique_ptr<graph::PutRun>> runs;
     std::uint32_t total = 0;
+    std::uint64_t leftAt = 0, lost = 0;  ///< ns: when it was last left, and about how long the baseline code ran after them all
     std::uint32_t news = 0;    ///< those that taught what the code was not made with
     std::uint32_t forgotAt = 0;  ///< `VM::collections` when the code last cleared the registers it leaves stale (`forgetDead`)
 };
@@ -82,11 +83,8 @@ void noteFractions(VM& vm, const CodeBlock& code, const JSValue* R, std::uint32_
 bool replaceTier2(VM& vm, CodeBlock* code, const Frame* fr)
 {
     const auto& heads = code->tier1->graphHeads;
-    // (The first was made when little had run: the baseline code runs a while and learns before the next.)
-    if (!code->tier1->graphJob && code->tier2Matured < 2)
-        return false;
-    // (A loop that turns hot in the baseline code takes in its calls first: `mergeAgain`.)
-    if (!code->tier1->graphJob && !heads.empty() && vm.mergeInlining && code->mergeTried && !code->mergedCopy && code->merges.again < kMergeAgain)
+    // (The step of an async function takes in its calls in the baseline code, before the second is made: `mergeAgain`.)
+    if (!code->tier1->graphJob && code->tier2Matured < 2 && code->gen)
         return false;
     bool later = false;
     const bool done = installTier2(&vm, code, {nullptr, heads.empty() ? ~0u : heads.back(), fr->argc, false}, &later);
@@ -232,7 +230,14 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
         // (A way that had not run is taken from now on, and all that follows it is in the baseline code.)
         const std::uint32_t pay = std::uint32_t(code->code.size() / (note & graph::note::Ran ? 16 : 8));
         table->news += news;
-        const bool enough = news ? table->news >= std::max<std::uint32_t>(fresh ? 2 : 1, pay) : x.taken >= std::max<std::uint32_t>(8, pay);
+        // But one way out may cost a whole turn of a long loop in the baseline code: what they cost is about the time from one to the
+        // next, and a compile the main thread less than a microsecond for each instruction.
+        constexpr std::uint64_t kMostLost = 50000, kCompileNs = 1000;
+        const std::uint64_t now = sys::monotonicNs();
+        table->lost += std::min(now - table->leftAt, kMostLost);
+        table->leftAt = now;
+        const bool dear = table->total > 20 && table->lost > code->code.size() * kCompileNs;
+        const bool enough = dear || (news ? table->news >= std::max<std::uint32_t>(fresh ? 2 : 1, pay) : x.taken >= std::max<std::uint32_t>(8, pay));
         if (current && code->tier2->early) {
             if (code->tier2Budget < 0) {
                 endEarly(*vm, code, true);

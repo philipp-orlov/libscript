@@ -65,6 +65,7 @@
 
 // An interpreter-only build (SCRIPT_VM_TIERS=0) compiles no back end: the functions at the end of this file stand in.
 #include "script/config.hpp"
+#include "sys/proc.hpp"
 
 #if SCRIPT_VM_TIERS < 1
 #elif defined(__x86_64__) && (defined(__linux__) || defined(_WIN32))

@@ -1130,7 +1130,7 @@ struct GraphEmit
         case NOp::AddIO: case NOp::SubIO: return n.flag & kFOrdered ? note::Other : note::Overflow;
         case NOp::MulIO: case NOp::DivIO: case NOp::ModIO: case NOp::NonNeg: case NOp::AbsIO: return note::Overflow;
         case NOp::CkHoleF: return n.flag & kFFirst ? note::Ran : note::Miss;
-        case NOp::CkBound: case NOp::CkNotBits: case NOp::CkFill: case NOp::LdChar: case NOp::CharStr: return note::Miss;
+        case NOp::CkBound: case NOp::CkNotBits: case NOp::CkFill: case NOp::StElemN: case NOp::LdChar: case NOp::CharStr: return note::Miss;
         case NOp::StPoly: return n.flag & kFRun ? note::Other : note::Miss;
         case NOp::CallC: case NOp::Join: case NOp::Append: case NOp::StrOrder: return note::Shape | note::Miss;
         case NOp::PutElem: return n.aux & 2 ? note::Shape | note::Miss : note::Shape;
@@ -2392,6 +2392,31 @@ struct GraphEmit
             a.raw(0x8B204000u | unsigned(gpr(n.in[2], kT1)) << 16 | unsigned(kTag) << 5 | unsigned(kT1));
             elem(At::StrX, kT1, n);
             return;
+        case NOp::StElemN: {
+            Label& bad = out(v);
+            Label& hole = labels.emplace_back();
+            Label& back = labels.emplace_back();
+            ld(At::LdrB, kT3, gpr(n.in[3], kT0), kHdrFlags);
+            a.rawImm(kT2, cellflags::kFrozen | cellflags::kNotExtensible);
+            tstX(kT3, kT2);
+            cond(NE, bad);
+            elem(At::LdrX, kT3, n);
+            cmpXI(kT3, kHole);
+            cond(EQ, hole);
+            a.bind(back);
+            later.push_back([this, v, place = place_, &bad, &hole, &back] {
+                const std::uint32_t was = place_;
+                place_ = place;
+                a.bind(hole);
+                holes(gpr(nd(v).in[3], kT0), nd(v).bc, bad, nd(v).flag & kFRest);
+                place_ = was;
+                a.rawBranch(back);
+            });
+            const int x = gpr(n.in[2], kT2);
+            elem(At::StrX, x, n);
+            packed(gpr(n.in[3], kT0), gpr(n.in[1], kT1), x, nd(n.in[2]).type);
+            return;
+        }
         case NOp::StElemF: {
             const int x = fpr(n.in[2]);
             if (n.flag & kFDirty) {

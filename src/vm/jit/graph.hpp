@@ -527,7 +527,7 @@ enum : std::uint16_t {
     X(StView, None, nf::Effect)                                   \
     X(StElemI, None, nf::Effect)                                  \
     X(StElemF, None, nf::Effect)                                  \
-    X(StElemN, None, nf::Effect)                                  \
+    X(StElemN, None, nf::Effect | nf::Guard)                      \
     X(StLit, None, nf::Effect)                                    \
     X(PutElem, None, nf::Effect | nf::Cold)                       \
     X(ArrCall, Tag, nf::Effect | nf::Cold)                        \
@@ -656,7 +656,7 @@ inline constexpr std::uint8_t kFRun = 128;    ///< StPoly: `imm` is a `PutRun`
 inline constexpr std::uint8_t kFAll = 16;     ///< LdPoly, StPoly: the shape is surely one of those listed
 inline constexpr std::uint8_t kFMega = 8;     ///< LdPoly, StPoly without `kFAll`: a place of more shapes than are listed: the table at once
 inline constexpr std::uint8_t kFNum = 8;      ///< a store: the old value is a number (nothing to let go of)
-inline constexpr std::uint8_t kFRest = 16;    ///< PutElem, ArrCall: the code rests on `Array.prototype` and `Object.prototype` having no elements
+inline constexpr std::uint8_t kFRest = 16;    ///< PutElem, StElemN, ArrCall: the code rests on `Array.prototype` and `Object.prototype` having no elements
 inline constexpr std::uint8_t kFAppends = 128; ///< PutElem: the place has put elements past the end
 inline constexpr std::uint8_t kFLow = 16;     ///< MulIO, AddI, SubI: only the low 32 bits of the number are wanted
 inline constexpr std::uint8_t kFHoisted = 32; ///< a guard made before the loop it was in

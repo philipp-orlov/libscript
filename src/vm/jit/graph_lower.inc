@@ -3531,11 +3531,18 @@ struct GraphLower
         const JSValue want = *f->slotAt(2);
         B.holdValue(g);
         B.holdValue(want);
+        // As for a `new` (`newGuards`): a class keeps its `prototype`, another function's is watched. A check of the shape would
+        // fail for good once a `new` compiled later has the function watched, which gives it a shape of its own.
+        const Entry proto = f->shapeOf(vm)->entryAt(2);
+        const bool fixed = proto.key == vm.atoms.prototype && !(proto.attrs & (attr::kWritable | attr::kConfigurable));
+        const bool watched = !fixed && !f->rareOf(vm).watchBroken && vm.watchMethod(f, f);
         ckEpoch();
         ckBits(fv, g.bits);
-        const Id k = konst(g);
-        const Id tok = ckShape(k, f->h.shape);
-        ckBits(ldSlot(k, f->h.shape, 2, f->h.aux, tok), want.bits);
+        if (!fixed && !watched) {
+            const Id k = konst(g);
+            const Id tok = ckShape(k, f->h.shape);
+            ckBits(ldSlot(k, f->h.shape, 2, f->h.aux, tok), want.bits);
+        }
         const Id v = make1(NOp::InstOf, ty::Bool, asTag(reg(in.b)), reinterpret_cast<std::uint64_t>(asObject(want)));
         // A shape of its objects that the code meets, the next one if it can be: compared first.
         for (std::size_t k = 0, n = code.code.size(); k < n && !at(v).aux; ++k) {

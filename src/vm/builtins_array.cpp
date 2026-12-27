@@ -997,6 +997,8 @@ NATIVE(arrayIndexOfGeneric)
 {
     UNUSED();
     const int mode = int(reinterpret_cast<std::intptr_t>(data));
+    if (JSValue quick; mode != 2 && arraySearchQuick(vm, self, arg(args, argc, 0), arg(args, argc, 1), mode == 0, &quick))
+        return quick;
     Handle o;
     double len = 0;
     if (!thisAndLength(vm, self, &o, &len))

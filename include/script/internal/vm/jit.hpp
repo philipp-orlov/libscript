@@ -395,6 +395,8 @@ std::vector<bool> readBeforeWritten(const CodeBlock& c, std::vector<bool>& reach
 /// code of a deferred frame makes them undefined on its way in (what a frame sits on is whatever was there). `readsThis`
 /// becomes true when an instruction may read register 0.
 std::vector<std::uint16_t> entryUndefs(const CodeBlock& c, bool* readsThis);
+/// A block of more instructions is not copied for a few of its callees' (`mergeAgain` does for a call found hot for long).
+constexpr std::uint32_t kMergeLarge = 1000;
 /// A copy of `code` with the code of the functions its calls have reached (by the uid each `Call` last saw) in place, each
 /// behind a guard on that uid, the call the long way after it. Null when no call qualifies. The copy has the profile of
 /// what it was made from, and no count of its own. See merge_inline.cpp.

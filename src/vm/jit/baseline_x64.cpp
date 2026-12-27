@@ -1851,8 +1851,9 @@ void noteHotCallee(VM& vm, CodeBlock* code, std::uint32_t index, std::uint64_t u
         return;
     }
     t.hot = uid;
+    const bool muchLater = t.later == CodeBlock::CallTargets::kMuchLater;
     std::size_t enough = 12;
-    if (t.later == CodeBlock::CallTargets::kMuchLater) {
+    if (muchLater) {
         const CodeBlock* const C = vm.codeByUid(uid);  // (its calls come with it)
         enough = std::clamp<std::size_t>((code->code.size() + (C ? C->code.size() : 0)) / 8, 12, 250);
     }
@@ -1866,6 +1867,10 @@ void noteHotCallee(VM& vm, CodeBlock* code, std::uint32_t index, std::uint64_t u
         return;
     }
     CodeBlock* d = mergeAgain(vm, code, ~0u);
+    if (!d && !muchLater && code->code.size() > kMergeLarge) {
+        t.later = CodeBlock::CallTargets::kMuchLater;  // (too little for a copy of so much, unless it runs more than this)
+        return;
+    }
     t.hits = 0;
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     if (std::getenv("T2INL") && !d) {
@@ -1877,7 +1882,7 @@ void noteHotCallee(VM& vm, CodeBlock* code, std::uint32_t index, std::uint64_t u
         t.refused = uid;
     } else {
         code->tier1->copyAhead = d;
-        takeCopyAhead(vm, fr, code, owner, t.later == CodeBlock::CallTargets::kMuchLater);
+        takeCopyAhead(vm, fr, code, owner, muchLater);
     }
 }
 

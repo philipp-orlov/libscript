@@ -53,7 +53,6 @@ std::unordered_set<std::uint64_t>& refusedNoted()
 #endif
 constexpr std::uint32_t kMergeMaxStep = 200;  ///< a generator's step taken in by the loop that steps it (`stepMergeable`)
 constexpr std::size_t kMergeMaxStepped = 200;  ///< a block that takes steps in (each loop of theirs is there twice)
-constexpr std::uint32_t kMergeLarge = 1000;
 constexpr std::uint32_t kMergeMaxListed = 8;  ///< parameters of a callee run in place of `f(...list)` or `f.apply(t, list)`
 
 /// What instruction `j` reads and writes; those of a derived class's constructor only the graph's builder knows.
@@ -1599,7 +1598,10 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
         }
     }
     // A large function is not copied, compiled again and warmed up again for little.
-    if (onlyMark || sites.empty() || (n > kMergeLarge && (added + addedTiny) < n / 16))
+    const bool worth = hot && std::any_of(sites.begin(), sites.end(), [&](const Site& s) {
+        return s.at < c->callTargetAt.size() && c->callTargetAt[s.at] && c->callTargets[c->callTargetAt[s.at] - 1].later == CodeBlock::CallTargets::kMuchLater;
+    });
+    if (onlyMark || sites.empty() || (n > kMergeLarge && (added + addedTiny) < n / 16 && !worth))
         return nullptr;
     if (loop != ~0u) {
         // A large function that loops is copied and compiled again for little: only small ones, or (with the SSA tier)

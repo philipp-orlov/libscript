@@ -599,6 +599,8 @@ least 12 and at most 250, because all of them are compiled again for one call. T
 large. The caller then takes in the older block of that function (`smallerBody`), and its calls one by one as far as
 there is room. A function that loops, or has more than 320 instructions, is left as it is: next to its work the call is nothing. The second kind is a call that one more level would take in
 (`mergeLevels`). To take in either kind at once made first rounds up to 40% slower.
+A small callee waits as long where the caller has more than 1000 instructions (`kMergeLarge`): after 12 samples it is too little for a
+copy of so much, after one for each 8 instructions it is not.
 
 A caller of these two kinds goes on in its own code until the copy's optimized code is there. `noteHotCallee` makes the copy and its
 baseline code, and a helper compiles it with the profile it has from its parts. The copy waits in `Tier1Code::copyAhead`, and a later

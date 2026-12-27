@@ -7047,6 +7047,11 @@ int jitIn(VM& vm, std::uint32_t index)
     noteTrapOf(vm, c.code, index, o, TrapSet::kHas);
     if (key.isInt32())
         noteElem(c.code, index, o);  // (for the graph tier's `inObject`)
+    if (key.isInt32() && key.asInt32() >= 0 && isObject(o) && asObject(o)->cls() == ObjClass::Plain)
+        if (const JSValue has = JSValue::raw(scriptVmJitHasIndex(&vm, o.bits, std::uint32_t(key.asInt32()))); has.bits) {
+            setReg(vm, c.R[c.ins->a], JSValue::boolean(!has.isHole()));
+            return 1;
+        }
     if (const std::uint64_t has = isSymbol(key) && static_cast<ecmascript::SymbolCell*>(key.asCell())->isPrivate ? 0 : scriptVmReflect(&vm, o.bits, key.bits, 2)) {
         setReg(vm, c.R[c.ins->a], JSValue::raw(has));
         return 1;
@@ -8107,6 +8112,36 @@ static Key nameOf(VM& vm, JSValue k) noexcept
         return;
     d.intInside = o->h.aux;
     d.indexInts();
+}
+
+/// `n in o` for a plain object: true, a hole if not; 0 where that is not all there is to it.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitHasIndex(VM* vm, std::uint64_t objectBits, std::uint32_t n) noexcept
+{
+    Key key = nullptr;
+    std::uint64_t has = JSValue::hole().bits;
+    for (JSObject* o = asObject(JSValue::raw(objectBits)); o; o = o->proto(*vm)) {
+        if (o->cls() != ObjClass::Plain || answersForKeys(o)) {
+            has = 0;
+            break;
+        }
+        bool known;
+        JSValue* slot = o->intSlot(n, &known);
+        if (!known && (o->shapeOf(*vm)->flags & (Shape::kIndexNames | Shape::kDictionary))) {
+            askInts(*vm, o);
+            if (!key && !(key = nameOf(*vm, JSValue::int32(std::int32_t(n))))) {
+                has = 0;
+                break;
+            }
+            slot = o->findOwn(*vm, key);
+        }
+        if (slot) {
+            has = JSValue::boolean(true).bits;
+            break;
+        }
+    }
+    if (key)
+        detail::decRef(key);
+    return has;
 }
 
 /// `o` was just written by a whole number, at a place that does so often: with a few such names and no other it becomes a

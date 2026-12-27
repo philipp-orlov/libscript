@@ -4019,9 +4019,11 @@ struct GraphLower
         }
         // `v !== undefined || k in a` right after `v = a[k]`: the place holds something, as it did for the read.
         ObjClass cls;
-        for (std::uint32_t j = i_; within(think(in.b), ty::Int) && j-- > 0 && i_ - j < 8;)
+        const std::uint16_t met = i_ < code.elemProf.size() ? code.elemProf[i_] : 0;  // (of whole numbers only: `jitIn`)
+        const bool number = within(think(in.b), ty::Int) || (met && (think(in.b) & ty::Int));
+        for (std::uint32_t j = i_; number && j-- > 0 && i_ - j < 8;)
             if (const Ins& read = code.code[j]; read.opcode() == Op::GetElem && read.b == in.c && read.c == in.b && j < code.elemProf.size() &&
-                                                code.elemProf[j] && oneClass(code.elemProf[j], &cls)) {
+                                                code.elemProf[j] && oneClass(met ? met : code.elemProf[j], &cls)) {
                 const Id idx = index(in.b), tok = ckCls(o, cls);
                 const Id in1 = make(NOp::CkBound, 0, idx, make(NOp::LdLen, ty::Int, o, tok)), els = make(NOp::LdElems, 0, o, tok);
                 if (cls == ObjClass::NumArray)
@@ -4031,7 +4033,7 @@ struct GraphLower
                 def(konst(JSValue::boolean(true)));
                 return true;
             }
-        if (i_ < code.elemProf.size() && code.elemProf[i_] == elemprof::kOther && within(think(in.b), ty::Int) && B.vm_.realms_.empty() && B.vm_.plainHoleStores()) {
+        if (met == elemprof::kOther && number && B.vm_.realms_.empty() && B.vm_.plainHoleStores()) {
             // A whole number in a table of them, or in no object's prototype.
             const Id idx = index(in.b), tok = ckCls(o, ObjClass::Plain);
             ckValid(B.vm_.holeStoreCell());
@@ -4043,7 +4045,7 @@ struct GraphLower
             return true;
         }
         // (A symbol may be a private name, which no prototype and no trap is asked for.)
-        if (!(think(in.b) & ty::Str))
+        if (!(think(in.b) & ty::Str) || met)
             return false;
         ckType(key, ty::Str);
         const Id v = hasOwn(o, key);

@@ -5648,13 +5648,10 @@ struct GraphEmit
             a.rawBranch(end);
         });
     }
-    /// Whether the plain object `cell` or its prototype has the name `n`: a hole if not (0: unknown), as `loadInt` with 2 in `aux`.
+    /// `n in o` (`loadInt` with 2 in `aux`).
     static std::uint64_t graphHasInt(VM* vm, std::uint64_t cell, std::int32_t n) noexcept
     {
-        if (const std::uint64_t v = scriptVmJitKeyedRead(vm, cell, JSValue::int32(n).bits); v && v != kUndefined)
-            return v;
-        const std::uint64_t has = scriptVmReflect(vm, cell, JSValue::int32(n).bits, 2);
-        return has == kFalse ? std::uint64_t(kHole) : has;
+        return n < 0 ? 0 : scriptVmJitHasIndex(vm, cell, std::uint32_t(n));
     }
     static std::uint64_t graphReadInt(VM* vm, std::uint64_t cell, std::int32_t n) noexcept
     {

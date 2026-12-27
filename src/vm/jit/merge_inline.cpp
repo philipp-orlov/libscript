@@ -473,9 +473,9 @@ bool mergeable(VM& vm, const CodeBlock* C, unsigned argc, bool extraArgs = false
         return argc <= 16 && C->lines.size() == n && !JSFunction::outOfLine(C->upvals.size()) && !(parentOf(vm, self)->flags & JSFunction::kNative);
     const bool rest = anyRest(C);
     extraArgs = extraArgs || rest || argc <= C->nparams + 8u;
-    // (One with a loop of an iterator or a handler counts whole: much code comes with them.)
-    const bool small = copySize(C) <= most;
-    if (!n || (!small && (runSize(C) > most || (!C->handlers.empty() && !startsOther(C)))) || !C->evalScopes.empty() || C->lines.size() != n ||
+    // (One with a loop of an iterator or a handler counts whole, and may have half as much again.)
+    const bool small = copySize(C) <= most + most / 2;
+    if (!n || (copySize(C) > most && runSize(C) > most) || (!small && !C->handlers.empty() && !startsOther(C)) || !C->evalScopes.empty() || C->lines.size() != n ||
         (C->prof.empty() && !(C->flags & CodeBlock::kBuiltin)) || (argc > C->nparams && !extraArgs) || C->uid > 0x7fffffffu ||
         C->inlinedFrom || JSFunction::outOfLine(C->upvals.size()))
         return false;

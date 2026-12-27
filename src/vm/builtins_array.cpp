@@ -855,6 +855,9 @@ NATIVE(arrayFlatGeneric)
 NATIVE(arrayToLocaleString)
 {
     UNUSED();
+    const JoinOf joining(vm, self);
+    if (joining.inner)
+        return makeString(vm, StringView());
     Handle o;
     double len = 0;
     if (!thisAndLength(vm, self, &o, &len))

@@ -334,6 +334,22 @@ JSValue tableWalkItem(VM& vm, JSValue src, JSValue* state);
 /// All that a Map, a Set or an iterator of one still gives, at the end of `to`; false, and nothing done, where a program could
 /// see it being iterated.
 bool appendTable(VM& vm, JSArray* to, JSValue src);
+/// The text of an array is being made (`join`, `toString`, `toLocaleString`): inside it, the array's own text is empty (`inner`).
+struct JoinOf
+{
+    VM& vm;
+    const JSValue self;
+    const JoinOf* const up;
+    bool inner = false;
+    JoinOf(VM& v, JSValue s) noexcept : vm(v), self(s), up(static_cast<const JoinOf*>(v.joining))
+    {
+        for (const JoinOf* j = up; j && !inner; j = j->up)
+            inner = j->self.bits == s.bits;
+        v.joining = this;
+    }
+    ~JoinOf() { vm.joining = up; }
+    JoinOf(const JoinOf&) = delete;
+};
 /// Whether `v` as a string is what `Array.prototype.join` gives with no object asked: a short array of primitive values with
 /// no properties of its own, while its prototypes have their `toString` and `join` as made. `arrayText`: that string.
 bool arrayTextPristine(VM& vm, JSValue v);

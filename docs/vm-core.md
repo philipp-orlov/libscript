@@ -696,6 +696,15 @@ changed nothing then. The first step at a place is the runtime's, which notes wh
 **`Map`, `Set` and the weak ones** (`ssaTableCall`): `get` and `has` with an int32, an object or an atom look in the table in
 compiled code. Another key, or an entry whose key could be equal with other bits, goes to `scriptVmSsaTableFind`. `set`, `add`
 and `delete` are plain C calls (`scriptVmSsaTablePut`), with the registers kept.
+The graph tier splits a lookup in two nodes. `TabFind` gives the end of the entry, or 0; `TabVal` reads the value. `has` is a
+comparison of the first with 0, so `has(k)` and a `get(k)` after it search once, as long as nothing between them can change a
+table (`mm::Glob` in `readsOf` and `writesOf`). An int32 or an object is looked for in place. Other keys go to a shared routine
+(`GraphStubs::find`), which also compares the texts of strings that are no atoms. What that leaves goes to `scriptVmTableEntry`.
+
+**Iteration in the graph tier.** `IterInit` of a Map or a Set (`TabWalk`) and of a generator that iterates as made (`CkGenIter`),
+and each step along a Map or a Set (`TabStep`, with the number of the entry from `TabSeq`), use shared routines of `GraphStubs`.
+A table with missing numbers goes to the runtime (`scriptVmTableWalk`, `scriptVmTableStep`). The profile says what an `IterInit`
+has met (`elemprof::kTableIter`, `kGenIter`). `JNotArrayIter` is a check of the epoch, which costs no instruction (`CkEpoch`).
 
 **Numbers.** `x ** 2`, `x ** 0.5` and `Math.clz32` are done in place.
 

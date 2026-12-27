@@ -1871,6 +1871,9 @@ NATIVE(arrayUnshiftImpl)
 NATIVE(arrayJoin)
 {
     UNUSED();
+    const JoinOf joining(vm, self);
+    if (joining.inner)
+        return makeString(vm, StringView());
     ArrayView view(vm, self, false);
     JSArray* a = view.a;
     if (!a)

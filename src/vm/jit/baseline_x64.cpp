@@ -7062,6 +7062,10 @@ void Baseline::emit(std::uint32_t i)
         write(in.a, RAX);
         a_.jmp(done);
         a_.bind(end);
+        if (in.c) {
+            a_.movImm(RAX, JSValue::int32(kIterEnded).bits);
+            a_.mov(R(in.b + 1u), RAX);
+        }
         a_.movImm(RAX, in.c ? kUndefined : kHole);
         write(in.a, RAX);
         if (viaGen) {
@@ -7078,7 +7082,8 @@ void Baseline::emit(std::uint32_t i)
             a_.bind(ended);
             a_.movImm(RAX, kUndefined);
             a_.mov(R(in.b + 1u), RAX);
-            a_.jmp(end);
+            a_.movImm(RAX, in.c ? kUndefined : kHole);
+            write(in.a, RAX);
             a_.jmp(done);
             a_.bind(gen);
             Label notGen, notNative;
@@ -7141,10 +7146,15 @@ void Baseline::emit(std::uint32_t i)
     case Op::DelegateDone: helperOrStep(i, &helperThunk<jitDelegateDone>); return;
     case Op::IterBegin: helperOrStep(i, &helperThunk<jitIterBegin>); return;
     case Op::GetIteratorObj: {
-        Label done;
+        Label done, gen;
         if (def_)
-            generatorIterates(in, done);
+            generatorIterates(in, gen);
         helperOrStep(i, &helperThunk<jitGetIteratorObj>);
+        if (def_) {
+            a_.jmp(done);
+            a_.bind(gen);
+            noteElem(i, elemprof::kGenIter, RAX);
+        }
         a_.bind(done);
         return;
     }

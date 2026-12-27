@@ -5553,6 +5553,8 @@ L_IterNext: {
         // A pattern reads undefined past the end; a loop is told to stop by the hole.
         if (!ins->c)
             out = JSValue::hole();
+        else
+            R[it + 1] = JSValue::int32(kIterEnded);
     } else {
         R[it + 1] = JSValue::int32(index + step);
     }
@@ -6840,11 +6842,20 @@ int jitIterBegin(VM& vm, std::uint32_t index)
     return iterBegin(vm, c.R, *c.ins);
 }
 
+static void noteIter(CodeBlock* code, std::uint32_t index, std::uint8_t what)
+{
+    if (code->elemProf.empty())
+        code->elemProf.assign(code->code.size(), 0);
+    code->elemProf[index] |= what;
+}
+
 int jitGetIteratorObj(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
     JSValue iterator, next;
-    if (!iteratorOf(vm, c.R[c.ins->b], &iterator, &next))
+    const JSValue src = c.R[c.ins->b];
+    noteIter(c.code, index, isObject(src) && generatorPristine(vm, asObject(src)) ? elemprof::kGenIter : elemprof::kOtherIter);
+    if (!iteratorOf(vm, src, &iterator, &next))
         return 0;
     setReg(vm, c.R[c.ins->a + 1], next);
     setReg(vm, c.R[c.ins->a], iterator);
@@ -7438,13 +7449,6 @@ static void noteNotArray(CodeBlock* code, std::uint32_t index)
         code->prof[index] |= opt::kProfFailed;
 }
 
-static void noteIter(CodeBlock* code, std::uint32_t index, std::uint8_t what)
-{
-    if (code->elemProf.empty())
-        code->elemProf.assign(code->code.size(), 0);
-    code->elemProf[index] |= what;
-}
-
 int jitIterInit(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
@@ -7458,7 +7462,8 @@ int jitIterInit(VM& vm, std::uint32_t index)
         // Any other iterable.
         JSValue iterator, next;
         const bool walk = bi::tableWalk(vm, src, &next);
-        noteIter(c.code, index, walk ? elemprof::kTableIter : elemprof::kOtherIter);
+        const bool gen = !walk && isObject(src) && generatorPristine(vm, asObject(src));
+        noteIter(c.code, index, walk ? elemprof::kTableIter : gen ? elemprof::kGenIter : elemprof::kOtherIter);
         if (walk) {
             retain(src);
             setReg(vm, R[ins->a + 1], next);
@@ -7664,6 +7669,8 @@ int jitIterNext(VM& vm, std::uint32_t index)
     if (done) {
         if (!ins->c)
             out = JSValue::hole();
+        else
+            R[it + 1] = JSValue::int32(kIterEnded);
     } else {
         R[it + 1] = JSValue::int32(at + step);
     }

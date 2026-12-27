@@ -12546,7 +12546,10 @@ void Baseline::ssaIter(std::uint32_t i)
         a_.or_(RCX, R14);
         a_.jmp(done);
         a_.bind(end);
-        a_.or_(RCX, R14);  // as it was
+        if (in.c)
+            a_.movImm(RCX, JSValue::int32(kIterEnded).bits);
+        else
+            a_.or_(RCX, R14);  // as it was
         a_.movImm(RAX, in.c ? kUndefined : kHole);
         if (!strict) {
             a_.jmp(done);

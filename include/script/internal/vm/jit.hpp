@@ -217,6 +217,10 @@ ObjClass tableClassOf(void* data) noexcept;
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaTableFind(std::uint64_t self, std::uint64_t key, std::uint64_t clsAndHas);
 /// Where the entry of `key` ends in the table `self`, an object: 0 for none, 1 where the native has to look (`scriptVmSsaTableFind`).
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmTableEntry(std::uint64_t self, std::uint64_t key, std::uint64_t cls) noexcept;
+/// The walk of the cell `self` (`bi::tableWalk`): its state as a number below 2^31, or all ones where it is not one of those.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmTableWalk(VM* vm, std::uint64_t self) noexcept;
+/// Where the entry ends that comes after number `state` in a Map or a Set, 0 without one, 1 when its number is no int32.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmTableStep(std::uint64_t self, std::uint64_t state) noexcept;
 /// The same for `self.set(key, value)` or `self.add(key)` (what it returns: self), and with bit 0 of `clsAndDelete` for
 /// `self.delete(key)`. No script runs and no cell is made; a key or a table for which one would be is not answered.
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaTablePut(std::uint64_t self, std::uint64_t key, std::uint64_t value,

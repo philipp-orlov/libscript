@@ -2085,16 +2085,17 @@ bool arraySearchQuick(VM& vm, JSValue self, JSValue needle, JSValue from, bool i
     std::int64_t at = given < 0 ? std::max<std::int64_t>(n + given, 0) : given;
     if (at < n && needle.isCell() && !isObject(needle)) {
         // A string, a BigInt or a symbol: compared by what it holds.
-        const bool text = isString(needle);
+        const StringCell* const s = isString(needle) ? asString(needle) : nullptr;
+        const StringView text = s ? s->text() : StringView();
         for (; at < n; ++at) {
             const JSValue v = a->get(std::uint32_t(at));
             if (v.isHole())
                 return false;
             if (v == needle)
                 break;
-            if (!v.isCell() || (text && (!isString(v) || asString(v)->length != asString(needle)->length)))
-                continue;
-            if (strictEquals(v, needle))
+            if (!s ? strictEquals(v, needle)
+                   : isString(v) && asString(v)->length == s->length && !(s->interned && asString(v)->interned) &&
+                         sameChars(asString(v)->text().data(), text.data(), text.size()))
                 break;
         }
     } else if (at < n) {

@@ -2747,7 +2747,7 @@ std::size_t bi::findUnits(StringView text, StringView sub, std::size_t start) no
     const Char first = sub[0];
     const std::size_t restBytes = (sub.size() - 1) * sizeof(Char);
 #if defined(__x86_64__) || defined(__aarch64__)
-    {
+    if (end - p >= 8) {
         // Eight places at a time: where the first unit of `sub` is, and its last one at the distance it has in `sub`. Few
         // places pass both; what is between them is compared only there.
         const std::size_t last = sub.size() - 1;

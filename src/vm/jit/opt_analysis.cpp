@@ -584,6 +584,7 @@ Plan analyse(const CodeBlock& code)
     // ---- int32 truncation ----
     // A web whose every use converts it with ToInt32 (a bitwise operator), or is an add or subtract whose own result is such a
     // web, may be computed modulo 2^32: the exact sum of int32s is far below 2^53, so wrapping changes nothing ToInt32 sees.
+    // Each sum may double what it is given: `sums` of them on the way are 16 at most, so a web that feeds itself is none.
     auto truncating = [](Op op) {
         switch (op) {
         case Op::BitAnd: case Op::BitOr: case Op::BitXor: case Op::Shl: case Op::Shr: case Op::UShr: case Op::BitAndI:
@@ -596,7 +597,7 @@ Plan analyse(const CodeBlock& code)
     auto additive = [](Op op) {
         return op == Op::Add || op == Op::Sub || op == Op::AddI || op == Op::SubI || op == Op::Inc || op == Op::Dec;
     };
-    std::vector<std::uint8_t> truncOnly(D, 0), used(D, 0);
+    std::vector<std::uint8_t> truncOnly(D, 0), used(D, 0), sums(D, 0);
     for (std::uint32_t i = 0; i < n; i = nextOf(code, i))
         for (std::uint32_t d : useDef[i])
             used[webOf(d)] = 1;
@@ -611,8 +612,14 @@ Plan analyse(const CodeBlock& code)
                 if (!truncOnly[w])
                     continue;
                 bool ok = truncating(op);
-                if (!ok && additive(op) && !insDefs[i].empty())
-                    ok = truncOnly[webOf(insDefs[i][0])] != 0;
+                if (!ok && additive(op) && !insDefs[i].empty()) {
+                    const std::uint32_t to = webOf(insDefs[i][0]);
+                    ok = truncOnly[to] != 0 && sums[to] < 16;
+                    if (ok && sums[w] <= sums[to]) {
+                        sums[w] = std::uint8_t(sums[to] + 1);
+                        changed = true;
+                    }
+                }
                 if (!ok) {
                     truncOnly[w] = 0;
                     changed = true;

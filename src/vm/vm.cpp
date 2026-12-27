@@ -141,6 +141,7 @@ VM::VM(ContextImpl& context) : ctx(context)
     atoms.null_ = internKey("null");
     atoms.true_ = internKey("true");
     atoms.false_ = internKey("false");
+    atoms.objectObject = internKey("[object Object]");
     wordNames[kNull] = atoms.null_;
     wordNames[kUndefined] = atoms.undefined_;
     wordNames[kTrue] = atoms.true_;

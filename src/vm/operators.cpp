@@ -379,6 +379,11 @@ JSValue toPrimitiveHint(VM& vm, JSValue v, int hint)
     }
     if (hint == 2 && bi::arrayTextPristine(vm, v))
         return bi::arrayText(vm, v);
+    if (bi::plainText(vm, asObject(v))) {
+        const JSValue text = JSValue::cell(vm.atoms.objectObject);
+        retain(text);
+        return text;
+    }
     // `v[Symbol.toPrimitive]`, when it has one, decides.
     JSValue exotic = getPropertyMega(vm, v, vm.atoms.symToPrimitive);
     if (exotic.isException())

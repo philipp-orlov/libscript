@@ -353,6 +353,8 @@ struct JoinOf
 /// Whether `v` as a string is what `Array.prototype.join` gives with no object asked: a short array of primitive values with
 /// no properties of its own, while its prototypes have their `toString` and `join` as made. `arrayText`: that string.
 bool arrayTextPristine(VM& vm, JSValue v);
+/// Whether `o` as a primitive value, by any hint, is "[object Object]", and finding it so runs no script.
+bool plainText(VM& vm, JSObject* o);
 JSValue arrayText(VM& vm, JSValue v);
 /// For the end of a walk before its last entry: the iterator it stands for, when something gave its prototypes a `return`;
 /// undefined otherwise.

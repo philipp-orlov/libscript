@@ -175,6 +175,7 @@ struct Atoms
     Key null_ = nullptr;
     Key true_ = nullptr;
     Key false_ = nullptr;
+    Key objectObject = nullptr;  ///< "[object Object]"
     // The well-known symbols; each holds a count.
     Key symIterator = nullptr;
     Key symAsyncIterator = nullptr;
@@ -682,6 +683,9 @@ struct RealmState
         return regexpLiterals[((pattern.bits ^ (flags.bits << 9)) * 0x9E3779B97F4A7C15u) >> 55];
     }
     std::uint32_t arrayRootShape = 0;
+    /// Shapes whose objects are "[object Object]" as a primitive value, as of `plainTextEpoch` (`bi::plainText`), and the last
+    /// one that was found to be another.
+    std::uint32_t plainTextShapes[2] = {}, plainTextNot = 0, plainTextEpoch = ~0u;
     std::uint32_t arrayTextEpoch = ~0u;  ///< where `globalEpoch` was when `bi::arrayTextPristine` found its methods as made
     std::uint32_t argumentsCalleeShape = 0;  ///< of one with `callee` and nothing else (a sloppy function's)
     std::uint32_t argumentsRootShape = 0;  ///< of an arguments object with no property of its own (0: not known yet)

@@ -5197,6 +5197,9 @@ struct GraphEmit
         const unsigned base = in.b, argc = in.c;
         Label& slow = labels.emplace_back();
         Label& end = labels.emplace_back();
+        // Another function than the likely one (or its code made anew): called as any.
+        Label& other = labels.emplace_back();
+        const bool any = !n.cond && in.opcode() == Op::Call;
         B.pollSites_.emplace_back(a.patchSite(), &outWith(v, 0, 2));
         a.nop();
         const bool counts = std::find(seen.counted.begin(), seen.counted.end(), i) != seen.counted.end();
@@ -5218,7 +5221,7 @@ struct GraphEmit
         if (sure) {
             a.movImm(RCX, reinterpret_cast<std::uint64_t>(C));
             a.cmp(RCX, mem(RAX, kFnCode));
-            a.jcc(CNE, slow);
+            a.jcc(CNE, any ? other : slow);
         } else {
             if (!frameKnown)
                 B.needObject(RAX, slow);
@@ -5229,7 +5232,7 @@ struct GraphEmit
             a.jcc(CE, slow);
             a.movImm(RDX, c.uid);
             a.cmp(RDX, mem(RCX, kCbUid));
-            a.jcc(CNE, slow);
+            a.jcc(CNE, any ? other : slow);
         }
         if (counts) {
             // (One call in 4096 goes the long way, which may find the callee worth taking in.)
@@ -5297,17 +5300,16 @@ struct GraphEmit
         a.test(RAX, RAX);
         a.jcc(CE, B.exception(i));
         a.bind(end);
-        last.push_back([this, i, &slow, &end, dst = in.a] {
-            a.bind(slow);
-            countRun(i, "slow ");
-            Label& back = labels.emplace_back();
-            B.back_ = &back;
-            B.emit(i);
-            B.back_ = nullptr;
-            a.bind(back);
-            a.mov(RAX, B.R(dst));
-            a.jmp(end);
-        });
+        if (any)
+            later.push_back([this, v, argc, &other, &slow, &end] {
+                Label& more = labels.emplace_back();
+                Label& filled = labels.emplace_back();
+                a.bind(other);
+                anyScript(v, slow, more, filled, true);
+                a.jmp(end);
+                fillUp(argc, more, filled);
+            });
+        last.push_back([this, i, &slow, &end, dst = in.a] { longWay(i, slow, end, dst); });
         movX(outG(v), 8);
     }
     /// The call of a function in JavaScript that is not known: what its code asks for is looked up. One that asks for more than
@@ -5335,6 +5337,21 @@ struct GraphEmit
             }
             moves(m);
         }
+        anyScript(v, slow, more, filled);
+        a.bind(end);
+        later.push_back([this, argc, &more, &filled] { fillUp(argc, more, filled); });
+        last.push_back([this, i, &slow, &end, dst = in.a] { longWay(i, slow, end, dst); });
+        movX(outG(v), 8);
+    }
+    /// The function in x8, `this` in x4, two arguments in x5 and x10: called when it is one of JavaScript that asks for a frame
+    /// only, else to `slow`. `more`: to `fillUp`. `note`: the site's profile hears of it (`noteCallee`).
+    void anyScript(graph::Id v, Label& slow, Label& more, Label& filled, bool note = false)
+    {
+        using namespace graph;
+        const Node& n = nd(v);
+        const std::uint32_t i = n.bc;
+        const Ins& in = code.code[i];
+        const unsigned base = in.b, argc = in.c;
         if (nd(n.in[0]).type != ty::Obj)
             B.needObject(RAX, slow);
         a.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Function));
@@ -5342,6 +5359,18 @@ struct GraphEmit
         B.testScriptHere(mem(RAX, kFnFlags), RCX);
         a.jcc(CNE, slow);
         a.mov(RCX, mem(RAX, kFnCode));
+        if (note) {
+            B.noteCalled(i);
+            a.mov(R8, B.R(base + 1));
+            if (argc >= 1)
+                a.mov(R9, B.R(base + 2));
+            else
+                a.movImm(R9, kUndefined);
+            if (argc >= 2)
+                a.mov(R11, B.R(base + 3));
+            else
+                a.movImm(R11, kUndefined);
+        }
         a.mov(RDX, mem(RCX, kCbTier1));
         a.test(RDX, RDX);
         a.jcc(CE, slow);
@@ -5357,6 +5386,13 @@ struct GraphEmit
             a.jcc(CNE, fine);
             B.needObject(R8, slow);
             a.bind(fine);
+        }
+        if (note || std::find(seen.counted.begin(), seen.counted.end(), i) != seen.counted.end()) {
+            // (As in `callJs`; and what is called in place of the likely function may be worth taking in: `noteHotCallee`.)
+            a.mov32(RSI, mem(R12, kVmTicks));
+            a.aluI32(5, RSI, 1);
+            a.jcc(CBE, slow);
+            a.mov32(mem(R12, kVmTicks), RSI);
         }
         a.movI8(mem(RCX, kCbAge), 0);
         a.lea(RDI, B.R(base + 1));
@@ -5385,31 +5421,32 @@ struct GraphEmit
         a.callReg(R9);
         a.test(RAX, RAX);
         a.jcc(CE, B.exception(i));
-        a.bind(end);
-        later.push_back([this, argc, &more, &filled] {
-            // Undefined for the parameters there is no argument for: x1 of them are named, from the last one down.
-            Label loop;
-            a.bind(more);
-            a.rawImm(kT3, kUndefined);
-            a.bind(loop);
-            a.raw(0xF8217800u | unsigned(kT3));  // str x17, [x0, x1, lsl #3]
-            a.raw(0x71000421u);                  // subs w1, w1, #1
-            cmpWI(1, argc);
-            cond(HI, loop);
-            a.rawBranch(filled);
-        });
-        last.push_back([this, i, &slow, &end, dst = in.a] {
-            a.bind(slow);
-            countRun(i, "slow ");
-            Label& back = labels.emplace_back();
-            B.back_ = &back;
-            B.emit(i);
-            B.back_ = nullptr;
-            a.bind(back);
-            a.mov(RAX, B.R(dst));
-            a.jmp(end);
-        });
-        movX(outG(v), 8);
+    }
+    /// Undefined for the parameters there is no argument for: x1 of them are named, from the last one down.
+    void fillUp(unsigned argc, Label& more, Label& filled)
+    {
+        Label loop;
+        a.bind(more);
+        a.rawImm(kT3, kUndefined);
+        a.bind(loop);
+        a.raw(0xF8217800u | unsigned(kT3));  // str x17, [x0, x1, lsl #3]
+        a.raw(0x71000421u);                  // subs w1, w1, #1
+        cmpWI(1, argc);
+        cond(graph::HI, loop);
+        a.rawBranch(filled);
+    }
+    /// The template of the call `i`, whose result is in `dst`.
+    void longWay(std::uint32_t i, Label& slow, Label& end, unsigned dst)
+    {
+        a.bind(slow);
+        countRun(i, "slow ");
+        Label& back = labels.emplace_back();
+        B.back_ = &back;
+        B.emit(i);
+        B.back_ = nullptr;
+        a.bind(back);
+        a.mov(RAX, B.R(dst));
+        a.jmp(end);
     }
     /// A jump the runtime decides: what it is, as `kStepJump` or `kStepFall`, in x8.
     // ---- blocks ----
@@ -6232,8 +6269,12 @@ void GraphEmit::look(VM& vm, GraphJob& job)
                 break;
             }
             case NOp::CallJs: {
-                if (!n.imm)
+                B.needCallTables();
+                if (!n.imm) {
+                    if (mayMergeLater(code, n.bc, ~std::uint64_t(0)))
+                        s.counted.push_back(n.bc);
                     break;
+                }
                 CodeBlock* const C = vm.codeByUid(n.imm);
                 if (mayMergeLater(code, n.bc, n.imm))
                     s.counted.push_back(n.bc);

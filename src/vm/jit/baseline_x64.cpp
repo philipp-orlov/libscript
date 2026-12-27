@@ -2530,13 +2530,19 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaRegexpTest(VM* vm, std::uint6
     }
 }
 
-/// `parseInt(s, radix)` for the SSA tier, `s` a string and `radix` an int32 or undefined: a number (no script runs and no
-/// cell is made for that; only a rope may be joined), or 0 when that failed (out of memory: the instruction runs again).
+/// `parseInt(s, radix)` for the SSA tier, `s` no object and `radix` an int32 or undefined: a number (no script runs and no
+/// cell is made for that; only a rope may be joined), or 0 when that failed (out of memory, or a value whose text would have
+/// to be made: the instruction runs again).
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaParseInt(VM* vm, std::uint64_t s, std::uint64_t radix) noexcept
 {
     if (JSValue quick; parseIntQuick(JSValue::raw(s), JSValue::raw(radix), &quick))
         return quick.bits;
     const JSValue args[2] = {JSValue::raw(s), JSValue::raw(radix)};
+    if (!isString(args[0])) {
+        const bool ten = args[1].isUndefined() || args[1].asInt32() == 10;
+        const bool noDigits = args[0].isNumber() ? !std::isfinite(args[0].asNumber()) : !args[0].isCell();
+        return ten && noDigits ? JSValue::boxDouble(std::nan("")).bits : 0;
+    }
     try {
         const JSValue r = parseIntNative()(*vm, JSValue::undefined(), args, 2, nullptr);
         return r.isException() ? 0 : r.bits;

@@ -1650,16 +1650,19 @@ void promoteStore(CodeBlock* code, InlineCache& ic, std::uint32_t shape) noexcep
 /// `PolyCache` (when `code` is given).
 void learnOwnWrite(VM& vm, InlineCache& ic, JSObject* o, Key key, CodeBlock* code = nullptr)
 {
-    // (The global object's and watched prototypes' writes are the runtime's: `slotWritten`.)
+    // (The global object's and watched prototypes' writes are the runtime's: `slotWritten`. But for what is a mere field.)
     if (o->cls() == ObjClass::Global || vm.isGlobal(o))
         return;
-    if (o->isProto())
-        if (Rare* r = o->rare(); r && r->watched)
-            return;
     std::uint8_t attrs = 0;
     const std::int32_t index = cachedOwnIndex(vm, o, key, &attrs);
     if (index < 0 || !(attrs & attr::kWritable) || (attrs & attr::kAccessor))
         return;
+    if (o->isProto())
+        if (Rare* r = o->rare(); r && r->watched && r->ownShapes) {
+            if (index >= 64 || !(r->fields >> index & 1))
+                return;
+            r->storedFields |= std::uint64_t(1) << index;
+        }
     if (code && ic.shape != 0 && ic.shape != o->h.shape) {
         PolyEntry e;
         e.kind = PolyEntry::Write;

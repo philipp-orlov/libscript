@@ -1258,6 +1258,12 @@ struct VM : EngineRuntime, RealmState
     /// Optimized code may take the method found on `holder`, through the prototypes from `first` on, for a constant: any
     /// change of those moves `globalEpoch` from now on. False when they have changed too often.
     bool watchMethod(JSObject* first, JSObject* holder);
+    /// The same for the value in slot `index` of `holder`, which `watchMethod` has just taken and which is no function.
+    /// False when it may be written unseen.
+    bool watchField(JSObject* holder, std::uint32_t index) noexcept;
+    /// Whether the slots of `o` hold what `Rare::fields` says, which is made here when `fresh`; those that no longer do leave
+    /// it. False when one of these may be written unseen.
+    bool noteFields(JSObject* o, bool fresh);
     /// Moves an object to shapes no inline cache has seen, so that every write of it goes through the runtime.
     bool ownTree(JSObject* o);
     void watchedChanged(Rare& r) noexcept;

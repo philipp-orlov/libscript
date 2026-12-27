@@ -1021,7 +1021,8 @@ struct GraphLower
     /// holder a shape of its own: not an object of a class, which others of the class are read together with.)
     bool constantValue(const JSObject* holder, JSValue v, std::uint32_t atom) const
     {
-        if (v.isCell() && !isObject(v) && !isString(v))
+        // (Null and undefined hold the place of what is to come.)
+        if (v.isNullish() || (v.isCell() && !isObject(v) && !isString(v)))
             return false;
         if (holder->cls() != ObjClass::Function && const_cast<JSObject*>(holder)->proto(B.vm_) != B.vm_.protos.object)
             return false;
@@ -1100,7 +1101,8 @@ struct GraphLower
             if (p == holder)
                 break;
         }
-        if (!vm.watchMethod(o, holder))
+        const std::uint32_t at = holder->indexOfSlot(holder->findOwn(vm, key));
+        if (!vm.watchMethod(o, holder) || (!isFunction(f) && !vm.watchField(holder, at)))
             return false;
         if (f.isCell())
             B.holdValue(f);
@@ -1345,12 +1347,12 @@ struct GraphLower
         if (!(at(o).type & want))
             return false;
         ckType(o, want);
-        if (sp->rare() && sp->rare()->watched) {
-            const JSValue f = *sp->slotAt(std::uint32_t(index));
-            B.holdValue(f);
+        const JSValue method = *sp->slotAt(std::uint32_t(index));
+        if (sp->rare() && sp->rare()->watched && sp->rare()->ownShapes && isFunction(method) && B.vm_.noteFields(sp, false)) {
+            B.holdValue(method);
             B.vm_.restOnChain(sp);
             ckEpoch();
-            def(konst(f));
+            def(konst(method));
             return true;
         }
         const Id p = konst(toJSValue(sp));

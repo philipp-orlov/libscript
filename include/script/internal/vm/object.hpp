@@ -67,10 +67,16 @@ struct Rare
     std::uint32_t fnState = 0;            ///< a native closure's own number, apart from its `length`
     /// Optimized code takes a method found here, or past here, for a constant: a change of the object moves `globalEpoch`.
     bool watched = false;
+    /// While it is watched: it is where the methods were found and has shapes no cached store knows, so that every write of
+    /// a slot is seen. (Of an object on the way to them only the names matter.)
+    bool ownShapes = false;
     /// An array whose `length` is not writable and that is not frozen. It has `cellflags::kFrozen`, which keeps every
     /// short way off it, and this tells the long way that its elements are as they were (`elementsFrozen`).
     bool lengthFixed = false;
     std::uint8_t watchBroken = 0;         ///< how often that has happened
+    /// Of the first 64 slots, while `ownShapes`: those with data that no code took for a constant, so that a write of one is
+    /// no change; and those of them that a cached store may write unseen.
+    std::uint64_t fields = 0, storedFields = 0;
     // A bound function: what it calls, with what `this` and what leading arguments. Each holds a count.
     JSValue boundTarget = JSValue::undefined();
     JSValue boundThis = JSValue::undefined();
@@ -106,6 +112,11 @@ struct JSObject
 
     JSValue* inl() noexcept { return reinterpret_cast<JSValue*>(reinterpret_cast<char*>(this) + kHeaderBytes); }
     JSValue* slotAt(std::uint32_t index) noexcept { return index < h.aux ? &inl()[index] : &slots[index - h.aux]; }
+    /// The number of one of its slots (not in dictionary mode).
+    std::uint32_t indexOfSlot(const JSValue* slot) noexcept
+    {
+        return slot >= inl() && slot < inl() + h.aux ? std::uint32_t(slot - inl()) : std::uint32_t(slot - slots) + h.aux;
+    }
     // By address: the header is before the slots, outside the array the compiler takes `slots` to point into.
     SlotsHeader* slotsHeader() noexcept { return reinterpret_cast<SlotsHeader*>(reinterpret_cast<std::uintptr_t>(slots) - sizeof(SlotsHeader)); }
     std::uint32_t slotCapacity() noexcept { return slots ? slotsHeader()->capacity : 0; }

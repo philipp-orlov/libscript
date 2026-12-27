@@ -733,6 +733,25 @@ std::vector<CodeBlock*> calleesAt(VM& vm, const CodeBlock& c, std::uint32_t at)
     return out;
 }
 
+/// Whether the call at `at`, left behind functions run in place, is one that `C` is not among; `last`: and that calls no other
+/// than `C` besides those.
+bool leftFor(VM& vm, const CodeBlock& c, std::uint32_t at, const CodeBlock* C, bool last)
+{
+    std::vector<CodeBlock*> left = last ? calleesAt(vm, c, at) : std::vector<CodeBlock*>{};
+    std::uint32_t end = at;
+    for (std::size_t k = c.inlineSites.size(); k-- > 0;) {
+        const InlineSite& s = c.inlineSites[k];
+        if (s.end != end)
+            continue;
+        if (!s.callee || s.callee->rootUid == C->rootUid)
+            return false;
+        left.erase(std::remove_if(left.begin(), left.end(), [&](const CodeBlock* b) { return b->rootUid == s.callee->rootUid; }), left.end());
+        end = s.site;  // (the one before it ends where this one's test begins)
+        k = c.inlineSites.size();
+    }
+    return end == at || left.size() <= 1;
+}
+
 /// The function that most calls at `at` run by now, when there is one (`noteHot`).
 std::vector<CodeBlock*> hotCallee(VM& vm, const CodeBlock& c, std::uint32_t at)
 {
@@ -1458,10 +1477,12 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
             if (deeper || hot) {
                 // In a function run in place, and none it is in is that function (whose block may be another by now).
                 auto same = [&](const CodeBlock* b) { return b == C || (b->source == C->source && b->srcStart == C->srcStart && b->srcEnd == C->srcEnd); };
-                bool within = hot, again = same(c);
+                // (A call left behind functions run in place goes when the last function it still calls is taken in. Of several,
+                // taking in more is work that leaves it there.)
+                bool within = hot, again = same(c) || !leftFor(vm, *c, j, C, !hot);
                 for (const InlineSite& s : c->inlineSites) {
-                    // The long way of one run in place (after the literal it makes for itself, when it does).
-                    again = again || (s.end == j && (!s.callee || same(s.callee))) || (s.end + 1 == j && c->code[s.end].opcode() == Op::NewRegExp);
+                    // The long way of one run in place, after the literal it makes for itself.
+                    again = again || (s.end + 1 == j && c->code[s.end].opcode() == Op::NewRegExp);
                     if (j >= s.start && j < s.end) {
                         within = true;
                         again = again || (s.callee && same(s.callee));

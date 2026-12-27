@@ -180,6 +180,13 @@ Two ways to compile on more threads were simulated:
   5% less, later ones 1.6% less and the whole run 4% less. The compilers read caches, shapes, prototypes and profiles
   as they emit, and take counts that are not atomic, so this needs a copy of all they read. The graph tier works this way.
 
+One more was written and taken out (2026-12-27):
+
+- **Copies of small loops (`unroll`) in a second compile, after many rounds.** Without the copies a helper compiles a quarter
+  less, and the first iteration of navier-stokes took 16% less time. But the worst four took up to 7% more, because the copies
+  came late, and gaussian-blur lost 6% of its first iteration to the second compile. The score of the eight programs with the
+  most such loops rose by less than 1%.
+
 **A helper thread writes the baseline code before it is due** (`BaseJob`, `base_job.inc`):
 
 1. At an eighth of the calls or loop rounds after which a block is due (`CodeBlock::callsNear`), the main thread reads what the

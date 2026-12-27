@@ -1420,8 +1420,7 @@ JSValue zeros(VM& vm, std::uint32_t n)
     if (!n)
         return toJSValue(vm.newArray(vm.protos.array));
     JSArray* out = vm.newArray(vm.protos.array, 0, n);
-    for (std::uint32_t i = 0; i < n; ++i)
-        out->store[i] = JSValue::int32(0);
+    std::fill_n(out->store, n, JSValue::int32(0));
     out->length = n;
     out->packed = n;
     return toJSValue(out);

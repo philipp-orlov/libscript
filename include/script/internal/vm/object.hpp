@@ -208,6 +208,26 @@ private:
 void destroyObjectStorage(VM& vm, JSObject* object) noexcept;
 static_assert(sizeof(JSObject) == JSObject::kHeaderBytes, "");
 
+/// Copies `n` elements as they are, four at a time; whether a hole of an array of values or of int32s was among them.
+[[gnu::always_inline]] inline bool copyElements(JSValue* to, const JSValue* from, std::uint32_t n) noexcept
+{
+    using Two = std::uint64_t __attribute__((vector_size(16), aligned(8), may_alias));
+    Two holes{};
+    std::uint32_t i = 0;
+    for (; n - i >= 4; i += 4) {
+        const Two a = *reinterpret_cast<const Two*>(from + i), b = *reinterpret_cast<const Two*>(from + i + 2);
+        *reinterpret_cast<Two*>(to + i) = a;
+        *reinterpret_cast<Two*>(to + i + 2) = b;
+        holes |= Two(a == JSValue::hole().bits) | Two(b == JSValue::hole().bits);
+    }
+    std::uint64_t any = holes[0] | holes[1];
+    for (; i < n; ++i) {
+        any |= from[i].isHole();
+        to[i] = from[i];
+    }
+    return any != 0;
+}
+
 struct JSArray : JSObject
 {
     /// The elements, `capacity` of them: `small` until there are more than the cell has room for. What a place holds goes

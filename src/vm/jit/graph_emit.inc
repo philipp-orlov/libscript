@@ -2451,11 +2451,31 @@ struct GraphEmit
             Label& bad = out(v);
             Label& hole = labels.emplace_back();
             Label& back = labels.emplace_back();
-            ld(At::LdrB, kT3, gpr(n.in[3], kT0), kHdrFlags);
-            a.rawImm(kT2, cellflags::kFrozen | cellflags::kNotExtensible);
-            tstX(kT3, kT2);
-            cond(NE, bad);
             elem(At::LdrX, kT3, n);
+            if (const std::uint16_t type = nd(n.in[2]).type; type && !(type & ~ty::Num)) {
+                // A number over a number: `packed` is told of the others.
+                cmpX(kT3, kOff);
+                cond(LO, hole);
+                elem(At::StrX, gpr(n.in[2], kT2), n);
+                a.bind(back);
+                later.push_back([this, v, place = place_, &bad, &hole, &back] {
+                    const std::uint32_t was = place_;
+                    place_ = place;
+                    const graph::Node& n = nd(v);
+                    Label full;
+                    a.bind(hole);
+                    cmpXI(kT3, kHole);
+                    cond(NE, full);
+                    holes(gpr(n.in[3], kT0), n.bc, bad, n.flag & kFRest);
+                    a.bind(full);
+                    const int x = gpr(n.in[2], kT2);
+                    elem(At::StrX, x, n);
+                    packed(gpr(n.in[3], kT0), gpr(n.in[1], kT1), x, nd(n.in[2]).type);
+                    place_ = was;
+                    a.rawBranch(back);
+                });
+                return;
+            }
             cmpXI(kT3, kHole);
             cond(EQ, hole);
             a.bind(back);

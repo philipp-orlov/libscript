@@ -2979,15 +2979,18 @@ std::uint16_t Compiler::arrayLit(const Node& n, int dst)
     const std::uint16_t mark = fn_->top;
     const std::uint16_t t = temp();
     // (An empty literal says so: it is a program's own array, which starts as one of int32s.)
+    // (What a literal begins with by a spread is read before the array is made: compiled code makes both at once.)
+    const std::uint16_t inner = fn_->top;
+    const bool spreads = !n.list.empty() && n.list.front()->kind == NK::Spread;
+    const std::uint16_t first = spreads ? exprAny(*n.list.front()->a) : 0;
     emit(Op::NewArray, t, std::uint32_t(std::min<std::size_t>(n.list.size(), 0xFFFF)), n.list.empty());
     for (const ecmascript::NodePtr& e : n.list) {
-        const std::uint16_t inner = fn_->top;
         if (e->kind == NK::Hole) {
             const std::uint16_t h = temp();
             emit(Op::LoadHole, h);
             emit(Op::ArrayPush, t, h);
         } else if (e->kind == NK::Spread) {
-            const std::uint16_t src = exprAny(*e->a);
+            const std::uint16_t src = spreads && &e == &n.list.front() ? first : exprAny(*e->a);
             const std::uint16_t it = temps(2);
             const std::uint16_t v = temp();
             Label top, done;

@@ -3577,6 +3577,7 @@ struct GraphLower
     /// Whether cells are made in place here.
     bool inPlace() const { return mem::LocalHeap::kCanPopInline && !B.vm_.ctx.options.memoryLimit; }
     /// Array literals being made: the array, how many elements it has, whether all are numbers.
+    Id spread_ = kNo;  ///< the array made last with what its literal begins with (`scriptVmSpreadNew`)
     struct Literal
     {
         Id array;
@@ -4286,6 +4287,8 @@ struct GraphLower
         }
         case Op::NewArray: {
             literals_.erase(in.a);
+            if (const Ins& next = code.code[i_ + 1]; Op(next.op) == Op::SpreadArr && next.b == in.a && next.c != in.a && inPlace() && !noted(i_, note::Shape | note::Miss))
+                return def(spread_ = callC(ty::Obj, reinterpret_cast<std::uint64_t>(&scriptVmSpreadNew), {CCallee::kVm, 0, CCallee::kImm + in.b}, asTag(reg(next.c))));
             if (!inPlace() || in.b > (in.c ? JSArray::kSmall : numberLiteralAt(code, i_) ? 16u : JSArray::kMostSmall))
                 return quiet(ty::Obj);
             const std::uint16_t ep = i_ < code.elemProf.size() ? code.elemProf[i_] : 0;
@@ -4309,6 +4312,13 @@ struct GraphLower
             }
             return;
         }
+        case Op::SpreadArr:
+            literals_.erase(in.b);
+            if (reg(in.b) == spread_) {
+                spread_ = kNo;  // (the literal was made with it; not with another spread that follows)
+                return def(konst(JSValue::hole()));
+            }
+            return def(callC(ty::Hole | ty::Undef, reinterpret_cast<std::uint64_t>(&scriptVmSpreadArray), {CCallee::kVm, 0, 1}, asTag(reg(in.b)), asTag(reg(in.c))));
         case Op::ArrayPush: {
             const auto it = literals_.find(in.a);
             if (it == literals_.end() || it->second.array != reg(in.a) || i_ >= it->second.end || it->second.n >= it->second.room) {

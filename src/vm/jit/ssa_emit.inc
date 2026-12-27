@@ -13515,7 +13515,7 @@ bool Baseline::ssaSmall(std::uint32_t i, const ssa::Bits& liveAfter)
             a_.mov(RAX, mem(RCX, RAX, 8));
             a_.testI8(mem(RAX, kShapeFlags), Shape::kDictionary);
             a_.jcc(CNE, ask);
-            a_.cmpI8(mem(RAX, kShapePinned), 0);
+            a_.testI8(mem(RAX, kShapeMarks), Shape::kPinned);
             a_.jcc(CE, open);
             a_.bind(ask);
         }

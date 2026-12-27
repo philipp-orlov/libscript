@@ -2533,8 +2533,10 @@ struct GraphEmit
             a.raw(0x12000000u | unsigned(kShapeIndexBits - 1) << 10 | unsigned(gpr(n.in[0], kT0)) << 5 | unsigned(kT3));  // and w17, w, #kShapeIndexMask
             a.rawImm(kT2, reinterpret_cast<std::uint64_t>(B.vm_.shapeTable()));
             a.raw(0xF8607800u | unsigned(kT3) << 16 | unsigned(kT2) << 5 | unsigned(kT3));  // ldr x17, [x16, x17, lsl #3]
-            ld(At::LdrB, kT3, kT3, std::int32_t(offsetof(Shape, listed)));
-            a.rawZero(false, false, kT3, out(v));
+            ld(At::LdrB, kT3, kT3, std::int32_t(offsetof(Shape, marks)));
+            a.rawImm(kT2, Shape::kListed);
+            rrr(0x6A000000u, kZ, kT3, kT2);
+            cond(EQ, out(v));
             return;
         case NOp::LdNth: loadNth(v); break;
         case NOp::LdInt: loadInt(v); break;

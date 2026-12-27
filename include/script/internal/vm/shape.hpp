@@ -238,12 +238,16 @@ struct Shape
         JSObject* made[kMost] = {}; ///< (null: gone)
         unsigned n = 0;
     };
-    /// One of its properties limits what a proxy's `get` or `set` trap may answer: not configurable, and an accessor or not
-    /// writable.
-    bool pinned = false;
-    /// `for...in` over an object of it, with nothing to list above it, meets its properties in their order, all of them, and none
-    /// is an accessor: the name at i is that of slot i.
-    bool listed = false;
+    enum Marks : std::uint8_t
+    {
+        /// One of its properties limits what a proxy's `get` or `set` trap may answer: not configurable, and an accessor or not
+        /// writable.
+        kPinned = 1,
+        /// `for...in` over an object of it, with nothing to list above it, meets its properties in their order, all of them, and
+        /// none is an accessor: the name at i is that of slot i.
+        kListed = 2,
+    };
+    std::uint8_t marks = 0;
     Shape* base = nullptr;
     Shape* nextAux = nullptr;
     /// A first root's: the ids of the roots for 3, 8, 16 and 24 inline slots (0: none yet), where `new` finds them.

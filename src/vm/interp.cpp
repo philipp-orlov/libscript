@@ -697,7 +697,8 @@ JSValue forInKeysSlow(VM& vm, JSValue value, VM::ForInNames& entry, bool hit, bo
         bool all = s->count == static_cast<JSArray*>(asObject(keys))->length;
         for (const Shape* sh = s; sh && sh->count && all; sh = sh->parent)
             all = !(sh->attrs & attr::kAccessor);
-        s->listed = all;
+        if (all)
+            s->marks |= Shape::kListed;
     }
     for (Key k : entry.names)
         release(JSValue::cell(k));

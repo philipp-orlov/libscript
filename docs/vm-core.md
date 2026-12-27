@@ -706,7 +706,7 @@ A table with missing numbers goes to the runtime (`scriptVmTableWalk`, `scriptVm
 has met (`elemprof::kTableIter`, `kGenIter`). `JNotArrayIter` is a check of the epoch, which costs no instruction (`CkEpoch`).
 A `for...in` over a plain object whose names are all its own gets them from one call (`graphOwnNames`). `ForInHas` is then a
 comparison of the shape id (`LdShape`) with that of the start, which costs nothing in a loop that writes no shape. `o[k]` of the
-name the loop is at reads the slot with the number of the name (`LdNth`), where the shape is `Shape::listed`.
+name the loop is at reads the slot with the number of the name (`LdNth`), where the shape is marked `Shape::kListed`.
 
 **Numbers.** `x ** 2`, `x ** 0.5` and `Math.clz32` are done in place.
 

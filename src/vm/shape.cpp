@@ -218,7 +218,8 @@ Shape* Shape::after(VM& vm, Key k, std::uint8_t a)
     std::uint32_t index;
     if ((flags & kIndexNames) || arrayIndexOf(k, &index))
         n->flags |= kIndexNames;
-    n->pinned = pinned || (!(a & attr::kConfigurable) && (a & (attr::kAccessor | attr::kWritable)) != attr::kWritable);
+    if ((marks & kPinned) || (!(a & attr::kConfigurable) && (a & (attr::kAccessor | attr::kWritable)) != attr::kWritable))
+        n->marks = kPinned;
     detail::incRef(k);
 
     try {

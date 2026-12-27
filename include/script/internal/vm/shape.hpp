@@ -247,6 +247,8 @@ struct Shape
         /// `for...in` over an object of it, with nothing to list above it, meets its properties in their order, all of them, and
         /// none is an accessor: the name at i is that of slot i.
         kListed = 2,
+        /// Whether all of its properties are ordinary data properties with strings for names, once somebody asked (`cloneData`).
+        kOrdinary = 4, kNotOrdinary = 8,
     };
     std::uint8_t marks = 0;
     Shape* base = nullptr;

@@ -592,10 +592,10 @@ public:
     double settleAsyncWaits(double waitMs = 0);
     /// A deep copy of the object `value` into `copy`, when it is plain data all the way down: plain objects (the usual
     /// prototype, enumerable data properties with names that are no index and no symbol), arrays as they are made (no
-    /// hole, no property besides the elements), Dates, Maps and Sets with no property of their own, strings, numbers,
-    /// booleans, null, undefined and BigInts. An object
-    /// reached twice is copied once. False, with nothing copied, for anything else: the host copies that its own way
-    /// (`structuredClone`).
+    /// hole, no property besides the elements), Dates, Maps and Sets with no property of their own, RegExps, ArrayBuffers of a
+    /// fixed size and typed arrays (their class and their own properties are not copied), strings, numbers, booleans, null,
+    /// undefined and BigInts. An object reached twice is copied once. False, with nothing copied, for anything else: the
+    /// host copies that its own way (`structuredClone`).
     bool cloneData(const Value& value, Value& copy);
     /// It as a function of the engine: `f(value)` is the copy, or undefined.
     Value cloneDataFunction();

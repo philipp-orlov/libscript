@@ -2738,6 +2738,13 @@ JSValue newRegExp(VM& vm, StringView pattern, StringView flags)
     return text ? newRegExpOf(vm, text) : JSValue::exception();
 }
 
+JSValue cloneRegExp(VM& vm, JSObject* from)
+{
+    RegExpText* const text = dataOf(toJSValue(from))->text;
+    ++text->refs;
+    return newRegExpOf(vm, text);
+}
+
 JSValue newRegExpLiteral(VM& vm, JSValue pattern, JSValue flags)
 {
     VM::RegExpLiteral& l = vm.regexpLiteral(pattern, flags);

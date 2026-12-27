@@ -116,7 +116,8 @@ static std::uint64_t graphReadBelow(VM* vm, std::uint64_t cell, std::int32_t i) 
 /// The string of the table of names that has the characters of `cell`, or 0.
 static std::uint64_t graphNameOf(std::uint64_t cell, VM* vm) noexcept
 {
-    StringCell* const s = vm->ctx.findInterned(asString(JSValue::raw(cell))->text());
+    StringCell* const text = asString(JSValue::raw(cell));
+    StringCell* const s = vm->ctx.stringTable.find(text->text(), text->hash());
     return s ? JSValue::cell(s).bits : 0;
 }
 /// What `cell[name]` reads, `name` anything but an object: 0 when that is no plain read.
@@ -192,6 +193,7 @@ struct GraphLower
         : B(base), code(*f.code), F(f), notes(n), waiting(w)
     {
         G.code = f.code;
+        G.arrayShape = B.vm_.rootShapeFor(B.vm_.protos.array, 0)->id;
     }
 
     // ---- what is noted ----
@@ -1092,8 +1094,15 @@ struct GraphLower
         if (order) {
             const std::uint16_t easy = ty::Num | ty::Bool;
             const bool sure = within(fa, easy) && within(fb, easy);
-            if (!sure && (failed || !(ta & ty::Num) || !(tb & ty::Num)))
-                return kNo;
+            if (!sure && (failed || !(ta & ty::Num) || !(tb & ty::Num))) {
+                // (Of two that nothing is known of: strings, once.)
+                if (imm || big || !(ta & ty::Str) || !(tb & ty::Str) || noted(i_, note::Shape))
+                    return kNo;
+                ckType(asTag(a()), ty::Str);
+                ckType(asTag(b()), ty::Str);
+                return cmp(NOp::CmpI, op == Op::Lt ? LT : op == Op::Le ? LE : op == Op::Gt ? GT : GE,
+                           make(NOp::StrOrder, ty::Int, asTag(a()), asTag(b())), kint(0));
+            }
             const Cc ic = op == Op::Lt ? LT : op == Op::Le ? LE : op == Op::Gt ? GT : GE;
             const Cc fc = op == Op::Lt ? MI : op == Op::Le ? LS : op == Op::Gt ? GT : GE;
             const bool ints = !noted(i_, note::NotInt) && (within(ta, ty::Int | ty::Bool) || open(ta)) && (within(tb, ty::Int | ty::Bool) || open(tb)) &&
@@ -1908,12 +1917,13 @@ struct GraphLower
         return !(i < code.prof.size() && (code.prof[i] & opt::kProfFailed)) &&
                !noted(i, graph::note::Shape | graph::note::NotInt | graph::note::NotNum | graph::note::Miss | graph::note::Other);
     }
-    /// Whether it has been a string: no array, and what is neither leaves its kind (`elemProf`).
-    bool alongString(std::uint32_t i) const
+    /// Whether it has been a string: no array (which the first code may have taken it for), and what is neither leaves its kind
+    /// (`elemProf`). `known`: it is one.
+    bool alongString(std::uint32_t i, bool known = false) const
     {
-        return i < code.prof.size() && (code.prof[i] & opt::kProfFailed) && !(i < code.elemProf.size() && code.elemProf[i]) &&
+        return (known || (i < code.prof.size() && (code.prof[i] & opt::kProfFailed) && !(i < code.elemProf.size() && code.elemProf[i]))) &&
                B.vm_.stringIterationEpoch == B.vm_.globalEpoch &&
-               !noted(i, graph::note::Shape | graph::note::NotInt | graph::note::NotNum | graph::note::Miss | graph::note::Other);
+               !noted(i, graph::note::NotInt | graph::note::NotNum | graph::note::Miss | graph::note::Other);
     }
     /// What the iteration at `i` has met, when it is of one kind and no array (`elemprof::kTableIter`, `kGenIter`), else 0.
     std::uint8_t iterates(std::uint32_t i) const
@@ -1958,14 +1968,15 @@ struct GraphLower
             return true;
         }
         const Id o = asTag(reg(in.b));
-        if (op != Op::GetIteratorObj && alongString(i_) && stringIterationIntact(B.vm_, JSValue::cell(B.vm_.atoms.length)) && (op == Op::IterInit || (!in.c && within(typeReg(in.b + 1u), ty::Int)))) {
+        if (op != Op::GetIteratorObj && alongString(i_, within(typeReg(in.b), ty::Str)) && stringIterationIntact(B.vm_, JSValue::cell(B.vm_.atoms.length)) &&
+            (op == Op::IterInit || (!in.c && within(think(in.b + 1u), ty::Int)))) {
             ckEpoch();
             ckType(o, ty::Str);
             if (op == Op::IterInit) {
                 def(o, 0);
                 def(kint(0), 1);
             } else {
-                const Id at0 = asI32(reg(in.b + 1u), false);
+                const Id at0 = asI32(reg(in.b + 1u));
                 def(pureC(ty::Str | ty::Hole, reinterpret_cast<std::uint64_t>(&graphNextChar), {CCallee::kVm, 0, 1}, o, make(NOp::BoxI32, ty::Int, at0)), 0);
                 def(make(NOp::AddI, ty::Int, at0, kint(1)), 1);
             }

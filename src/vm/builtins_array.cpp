@@ -470,8 +470,8 @@ bool finishLength(VM& vm, JSValue a, double n)
     return setProperty(vm, a, vm.atoms.length, JSValue::boxNumber(n), true);
 }
 
-/// Where in `kArrayCallbacks` the loops of a proxy and those of `Array.from` begin, and where `sort` is.
-constexpr std::size_t kFromLike = 11, kOfProxy = 12, kFromIterable = 20, kSort = 22;
+/// Where in `kArrayCallbacks` the loops of a proxy and those of `Array.from` begin, and where those of `sort` are.
+constexpr std::size_t kFromLike = 11, kOfProxy = 12, kFromIterable = 20, kSort = 22, kMerge = 23;
 JSValue scriptCallback(VM& vm, std::size_t index);
 bool worthScript(VM& vm, double length);
 void countRounds(VM& vm, std::uint32_t rounds) noexcept;
@@ -2007,6 +2007,165 @@ const struct
     }
     return write(this, a);
 })JS"},
+    // (`mergeSort` with `mergeRuns`, comparison for comparison as well, over an array nobody else has: `mergeInScript`.)
+    {"sort", 0, R"JS(function (a, compare) {
+    const n = a.length, starts = [], sizes = [], powers = [], scratch = [];
+    function front(t, lo, hi, v, below) {
+        for (let step = 1; lo < hi; step *= 2) {
+            const at = lo + (step < hi - lo ? step : hi - lo) - 1;
+            if (below ? !(+compare(t[at], v) < 0) : +compare(v, t[at]) < 0) {
+                hi = at;
+                break;
+            }
+            lo = at + 1;
+        }
+        while (lo < hi) {
+            const half = lo + (hi - lo >> 1);
+            if (below ? +compare(t[half], v) < 0 : !(+compare(v, t[half]) < 0))
+                lo = half + 1;
+            else
+                hi = half;
+        }
+        return lo;
+    }
+    function back(t, lo, hi, v, above) {
+        for (let step = 1; lo < hi; step *= 2) {
+            const at = hi - (step < hi - lo ? step : hi - lo);
+            if (above ? !(+compare(v, t[at]) < 0) : +compare(t[at], v) < 0) {
+                lo = at + 1;
+                break;
+            }
+            hi = at;
+        }
+        while (lo < hi) {
+            const half = lo + (hi - lo >> 1);
+            if (above ? +compare(v, t[half]) < 0 : !(+compare(t[half], v) < 0))
+                hi = half;
+            else
+                lo = half + 1;
+        }
+        return lo;
+    }
+    function merge(first, mid, last) {
+        first = front(a, first, mid, a[mid], false);
+        if (first === mid)
+            return;
+        last = back(a, mid, last, a[mid - 1], false);
+        const left = mid - first, right = last - mid;
+        let many = 0, was = false;
+        if (left <= right) {
+            for (let i = 0; i < left; i++)
+                scratch[i] = a[first + i];
+            let i = 0, k = mid, to = first;
+            while (i < left && k < last) {
+                const second = +compare(a[k], scratch[i]) < 0;
+                a[to++] = second ? a[k++] : scratch[i++];
+                many = second === was ? many + 1 : 1;
+                was = second;
+                if (many < 7)
+                    continue;
+                many = 0;
+                if (second && k < last) {
+                    const end = front(a, k, last, scratch[i], true);
+                    while (k < end)
+                        a[to++] = a[k++];
+                } else if (!second && i < left) {
+                    const end = front(scratch, i, left, a[k], false);
+                    while (i < end)
+                        a[to++] = scratch[i++];
+                }
+            }
+            while (i < left)
+                a[to++] = scratch[i++];
+        } else {
+            for (let i = 0; i < right; i++)
+                scratch[i] = a[mid + i];
+            let i = mid, k = right, to = last;
+            while (i > first && k > 0) {
+                const before = +compare(scratch[k - 1], a[i - 1]) < 0;
+                a[--to] = before ? a[--i] : scratch[--k];
+                many = before === was ? many + 1 : 1;
+                was = before;
+                if (many < 7)
+                    continue;
+                many = 0;
+                if (before && i > first) {
+                    const from = back(a, first, i, scratch[k - 1], true);
+                    while (i > from)
+                        a[--to] = a[--i];
+                } else if (!before && k > 0) {
+                    const from = back(scratch, 0, k, a[i - 1], false);
+                    while (k > from)
+                        a[--to] = scratch[--k];
+                }
+            }
+            while (k > 0)
+                a[--to] = scratch[--k];
+        }
+    }
+    function mergeLast() {
+        const start = starts.pop(), size = sizes.pop(), under = starts.length - 1;
+        powers.pop();
+        merge(starts[under], start, start + size);
+        sizes[under] += size;
+    }
+    for (let at = 0; at < n;) {
+        let end = at + 1;
+        if (end < n) {
+            if (+compare(a[end], a[at]) < 0) {
+                while (++end < n && +compare(a[end], a[end - 1]) < 0);
+                for (let i = at, k = end - 1; i < k; i++, k--) {
+                    const v = a[i];
+                    a[i] = a[k];
+                    a[k] = v;
+                }
+            } else {
+                while (++end < n && !(+compare(a[end], a[end - 1]) < 0));
+            }
+        }
+        for (const to = n - at < 24 ? n : at + 24; end < to; end++) {
+            const v = a[end];
+            let low = at, high = end;
+            while (low < high) {
+                const half = low + (high - low >> 1);
+                if (+compare(v, a[half]) < 0)
+                    high = half;
+                else
+                    low = half + 1;
+            }
+            for (let k = end; k > low; k--)
+                a[k] = a[k - 1];
+            a[low] = v;
+        }
+        const size = end - at;
+        let last = starts.length - 1;
+        if (last >= 0) {
+            let power = 0, x = 2 * starts[last] + sizes[last], y = x + sizes[last] + size;
+            for (;;) {
+                ++power;
+                if (x >= n) {
+                    x -= n;
+                    y -= n;
+                } else if (y >= n) {
+                    break;
+                }
+                x *= 2;
+                y *= 2;
+            }
+            while (last > 0 && powers[last - 1] > power) {
+                mergeLast();
+                last--;
+            }
+            powers[last] = power;
+        }
+        starts.push(at);
+        sizes.push(size);
+        powers.push(0);
+        at = end;
+    }
+    while (starts.length > 1)
+        mergeLast();
+})JS"},
 };
 static_assert(std::size(kArrayCallbacks) == std::extent_v<decltype(VM::scriptCallbacks)>);
 
@@ -2145,6 +2304,26 @@ NATIVE(arrayReduce)
 }
 
 }  // namespace
+
+int mergeInScript(VM& vm, Vec<JSValue>& items, JSValue compare)
+{
+    const std::uint32_t n = std::uint32_t(items.size());
+    if (n <= kScriptSort || n > 1u << 26 || !worthScript(vm, 8.0 * n))
+        return 0;
+    JSArray* const list = vm.newArray(vm.protos.array, 0, n);
+    const Handle keep = Handle::adopt(toJSValue(list));
+    for (std::uint32_t i = 0; i < n; ++i)
+        retain(list->store[i] = items[i]);
+    list->length = n;
+    list->repack();
+    const JSValue args[2] = {keep.get(), compare};
+    if (vm.call(scriptCallback(vm, kMerge), JSValue::undefined(), args, 2).isException())
+        return -1;
+    // (The same values in another order: `items` keeps its counts.)
+    for (std::uint32_t i = 0; i < n; ++i)
+        items[i] = list->get(i);
+    return 1;
+}
 
 NATIVE(arraySort)
 {

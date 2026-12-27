@@ -589,7 +589,9 @@ enum : std::uint16_t {
     X(Leave, None, nf::Term | nf::Guard)                          \
     X(Stop, None, nf::Term)                                       \
     /* In no block: a sum of int32s that only a way out wants (`State`). `ext`: its parts, `aux`: a bit for each taken away, `imm`: what comes on top, `cond`: 1 when it wraps, `flag`: by how much it is shifted to the right. */ \
-    X(Sum, I32, 0)
+    X(Sum, I32, 0)                                                \
+    /* An array that only ways out want, with the elements in `ext` (`Pass::literals`); `bc`: the instruction that makes it. */ \
+    X(Lit, Tag, 0)
 
 enum class NOp : std::uint8_t {
 #define X(name, rep, flags) name,
@@ -689,6 +691,7 @@ struct Unmade
 {
     std::uint32_t shape, aux;    ///< as `NewObj` has them; or `kClosure` and the instruction that makes it, its slots the variables' boxes
     static constexpr std::uint32_t kClosure = ~0u;
+    static constexpr std::uint32_t kArray = ~1u;  ///< and the `NewArray`: its slots are the elements
     std::uint32_t first, count;  ///< its slots, in `Graph::regs` (the others are undefined)
 };
 
@@ -778,6 +781,7 @@ struct Graph
     List<List<std::uint32_t>> sets;  ///< of shapes, in order: `CkShapes`, `IsShape` by their `aux`
     std::vector<std::unique_ptr<PutRun>> runs;
     const CodeBlock* code = nullptr;
+    std::uint32_t arrayShape = 0;  ///< of a plain array
     List<Node> nodes;
     List<GBlock> blocks;  ///< in layout order, each after its dominator
     List<List<Id>> lists;

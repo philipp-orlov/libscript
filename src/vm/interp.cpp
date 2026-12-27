@@ -1848,7 +1848,17 @@ bool spreadHoles(const JSArray* list, std::uint32_t n) noexcept
 static std::uint32_t appendCharacters(VM& vm, JSArray* to, StringCell* s, std::uint32_t at)
 {
     const StringView text = s->text();
+    to->reserve(vm, to->length + (s->length - std::min(at, s->length)));
     while (at < s->length) {
+        // (Those `makeString` keeps, without its call.)
+        if (to->boxed()) {
+            std::uint32_t end = to->length;
+            for (; at < text.size() && text[at] < 256 && !vm.smallStrings[text[at]].isUndefined(); ++at)
+                retain(to->store[end++] = vm.smallStrings[text[at]]);
+            to->length = end;
+            if (at == s->length)
+                break;
+        }
         const std::uint32_t n = base::isHighSurrogate(text[at]) && at + 1 < s->length && base::isLowSurrogate(text[at + 1]) ? 2 : 1;
         to->append(vm, makeString(vm, text.substr(at, n)));
         at += n;
@@ -1861,7 +1871,6 @@ static std::uint32_t appendCharacters(VM& vm, JSArray* to, StringCell* s, std::u
 bool spreadArray(VM& vm, JSArray* to, JSValue src)
 {
     if (stringIterationIntact(vm, src)) {
-        to->reserve(vm, to->length + asString(src)->length);
         appendCharacters(vm, to, asString(src), 0);
         return true;
     }

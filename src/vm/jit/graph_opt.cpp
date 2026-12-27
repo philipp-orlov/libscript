@@ -41,14 +41,14 @@ std::uint16_t readsOf(const Node& n) noexcept
     switch (n.op) {
     case NOp::CkShape: case NOp::CkShapes: case NOp::IsShape: case NOp::IsCls: case NOp::CkCls: case NOp::CkFlags: case NOp::LdOut: case NOp::IsArray: return mm::Shape;
     case NOp::CkFn: case NOp::IsFn: case NOp::InstOf: return mm::Shape | mm::Slot | mm::Glob;
-    case NOp::LdPoly: return mm::Shape | mm::Slot | mm::Glob | (n.cond == kReflects ? mm::Elem | mm::Len : 0);
+    case NOp::LdPoly: return mm::Shape | mm::Slot | mm::Glob | (n.cond == kReflects || n.cond == kArrays ? mm::Elem | mm::Len : 0);
     case NOp::CkPair: case NOp::CkMem: return mm::Slot | mm::Glob;
     case NOp::StPoly: return mm::Shape | mm::Glob;
     case NOp::IsTest: return mm::Shape | mm::Slot | mm::Glob | mm::Len | mm::Epoch;
     case NOp::LdLenAny: return mm::Shape | mm::Len | (n.aux ? mm::TyHdr : 0);
     case NOp::LdElemAny: return mm::Shape | mm::Len | mm::Elem | mm::Glob | (n.aux & ~0xC1u ? mm::Typed | mm::TyHdr : 0);
     case NOp::CkValid: return mm::Glob;
-    case NOp::TabFind: case NOp::TabVal: return mm::Glob;  // (the entries of a Map or a Set change in calls only)
+    case NOp::TabFind: case NOp::TabVal: case NOp::TabSize: return mm::Glob;  // (the entries of a Map or a Set change in calls only)
     // (A proxy's state changes in calls only. What limits a trap's answer are the attributes of the target's properties.)
     case NOp::PxPart: return mm::Shape | mm::Slot | mm::Glob;
     case NOp::PxOpen: return mm::Shape | mm::Slot;

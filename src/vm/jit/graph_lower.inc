@@ -1201,6 +1201,10 @@ struct GraphLower
                     def(len);
                     return true;
                 }
+                if ((e.view == 5 || e.view == 6) && tableLayout().ok && !noted(i_, note::Miss)) {
+                    def(make1(NOp::TabSize, ty::Int, o, 0, std::uint32_t(e.view == 5 ? ObjClass::Map : ObjClass::Set), tok));
+                    return true;
+                }
                 std::uint64_t fn = 0;
                 switch (e.view) {
                 case 2: fn = reinterpret_cast<std::uint64_t>(&graphViewGet<2>); break;
@@ -1884,6 +1888,12 @@ struct GraphLower
         }
         const std::uint16_t named = elemprof::kNamed | elemprof::kOther;
         if ((ep & named) && (ep & plain) && !(ep & ~(named | plain)) && (think(in.c) & (ty::Str | ty::Sym)) && !noted(i_, note::Miss)) {
+            if (think(in.c) == ty::Sym && B.megaTable() && !noted(i_, note::Shape)) {
+                const Id v = readTable(o, asTag(reg(in.c)), ckObj(o), 0);
+                at(v).cond = kArrays;
+                def(v);
+                return true;
+            }
             // Arrays and other objects by their names (`for (k in o) o[k]`).
             def(callC(ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), reinterpret_cast<std::uint64_t>(&graphReadKeyed), {CCallee::kVm, 0, 1}, o, asTag(reg(in.c))));
             return true;

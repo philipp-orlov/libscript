@@ -922,7 +922,8 @@ Stores one after another that give an object new names are one step (`megaPutRun
 the code where a getter answers. A name read on numbers, strings and truth values goes to the table with the object they inherit
 from (`kAnyValue`).
 Every other `LdPoly` never answers for elements or the length of an array, because it does not say that it reads them. Sites that see
-arrays and other objects under names call `graphReadKeyed`, which the optimizer does not move.
+arrays and other objects under names call `graphReadKeyed`, which the optimizer does not move. When the names there are symbols,
+they ask the table first (`kArrays`).
 A store site is marked in the same way and stores through a table of its own (`VM::megaStores`): a write to an own slot, or
 an add with the shape after it and the validity cell of the chain. Compiled code calls one routine for it (`storeStub`),
 which leaves the last count of an old value to the runtime. A constructor that many classes extend is such a site.

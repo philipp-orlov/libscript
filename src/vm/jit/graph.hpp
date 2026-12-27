@@ -525,6 +525,7 @@ enum : std::uint16_t {
     X(ArrCall, Tag, nf::Effect | nf::Cold)                        \
     X(TabFind, Ptr, nf::Load | nf::Guard | nf::CCall)             \
     X(TabVal, Tag, nf::Load)                                      \
+    X(TabSize, I32, nf::Load | nf::Guard)                         \
     X(PxPart, Tag, nf::Load | nf::CCall)                          \
     X(PxOpen, None, nf::Load | nf::Guard | nf::CCall)             \
     X(IsGen, I32, nf::Effect)                                     \
@@ -620,6 +621,7 @@ inline constexpr std::uint8_t kFWhole = 128;  ///< BoxF64: of a place that has m
 inline constexpr std::uint8_t kFTable = 128;  ///< LdPoly: another shape asks the megamorphic table (`imm`: the name)
 inline constexpr std::uint8_t kReflects = 1;  ///< LdPoly's `cond`: `Reflect.get` of the object `in[0]`, where no getter answers
 inline constexpr std::uint8_t kAnyValue = 2;  ///< LdPoly's `cond`: a number, a string or a truth value is read too
+inline constexpr std::uint8_t kArrays = 3;    ///< LdPoly's `cond`: arrays are among the objects, and a key may name an element
 inline constexpr std::uint8_t kFRun = 128;    ///< StPoly: `imm` is a `PutRun`
 inline constexpr std::uint8_t kFAll = 16;     ///< LdPoly, StPoly: the shape is surely one of those listed
 inline constexpr std::uint8_t kFMega = 8;     ///< LdPoly, StPoly without `kFAll`: a place of more shapes than are listed: the table at once

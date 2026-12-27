@@ -831,7 +831,7 @@ struct GraphEmit
         case NOp::CkI: return n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::Neg ? note::Overflow : note::Shape;
         case NOp::CkEpoch: case NOp::Jump: case NOp::CallJs: case NOp::NewObj: case NOp::NewBox: case NOp::NewClos: return 0;
         case NOp::LdLenAny: return n.cond ? note::Miss : note::Shape;
-        case NOp::PxOpen: return note::Miss;
+        case NOp::PxOpen: case NOp::TabSize: return note::Miss;
         case NOp::Leave: return std::uint8_t(n.aux);
         default: return note::Shape;
         }
@@ -2297,6 +2297,7 @@ struct GraphEmit
         case NOp::ArrCall: arrCall(v); break;
         case NOp::TabFind: tabFind(v); break;
         case NOp::TabVal: tabValue(v); break;
+        case NOp::TabSize: tabSize(v); break;
         case NOp::CallC: case NOp::PureC: callC(v); break;
         case NOp::FnUid: functionUid(v); break;
         case NOp::PxPart: proxyPartOf(v); break;
@@ -3130,7 +3131,9 @@ struct GraphEmit
             movX(2, kT1);
             if (how == graph::kReflects)
                 movX(3, 31);
-            cCall(how == graph::kReflects ? reinterpret_cast<std::uint64_t>(&scriptVmReflect) : how ? reinterpret_cast<std::uint64_t>(&graphReadValue)
+            cCall(how == graph::kReflects ? reinterpret_cast<std::uint64_t>(&scriptVmReflect)
+                  : how == graph::kAnyValue ? reinterpret_cast<std::uint64_t>(&graphReadValue)
+                  : how == graph::kArrays ? reinterpret_cast<std::uint64_t>(&graphReadKeyed)
                   : named ? reinterpret_cast<std::uint64_t>(&graphReadNamed) : reinterpret_cast<std::uint64_t>(&graphReadAny));
             cAnswer(r, room);
             a.rawZero(false, true, kT3, leave);
@@ -4343,17 +4346,10 @@ struct GraphEmit
         };
         const bool here = l.ok && (number || t == ty::Obj);
         if (here) {
-            // An object of the class, with its state after 3 slots and nothing on the side.
-            static_assert(kHdrAux == 4 && kHdrFlags == 5 && kHdrCls == 6);
             Label none, have;
             Label& next = labels.emplace_back();
             Label& other = labels.emplace_back();
-            ld(At::LdrW, kT3, o, kHdrAux);
-            a.rawImm(kT2, 0xFF0000u | std::uint32_t(cellflags::kHasRare) << 8 | 0xFFu);
-            rrr(0x0A000000u, kT3, kT3, kT2);
-            a.rawImm(kT2, n.aux << 16 | 3u);
-            cmpW(kT3, kT2);
-            cond(NE, shared);
+            plainTable(o, n.aux, shared);
             tableProbe(a, number ? TabKey::Int : TabKey::Object, o, std::int32_t(JSObject::bytesFor(3)), key, l, next, none, have, number ? &other : nullptr);
             if (number)
                 later.push_back([this, &next, &other, &shared] {
@@ -4392,6 +4388,31 @@ struct GraphEmit
             cond(EQ, leave);
             a.rawBranch(end);
         });
+    }
+    /// On to `other` unless `o` is an object of the class `cls` (Map, Set) with its state after 3 slots and nothing on the side.
+    void plainTable(int o, std::uint32_t cls, Label& other)
+    {
+        static_assert(kHdrAux == 4 && kHdrFlags == 5 && kHdrCls == 6);
+        ld(At::LdrW, kT3, o, kHdrAux);
+        a.rawImm(kT2, 0xFF0000u | std::uint32_t(cellflags::kHasRare) << 8 | 0xFFu);
+        rrr(0x0A000000u, kT3, kT3, kT2);
+        a.rawImm(kT2, cls << 16 | 3u);
+        cmpW(kT3, kT2);
+        cond(graph::NE, other);
+    }
+    /// `TabSize`: how many entries a Map or a Set has.
+    void tabSize(Id v)
+    {
+        const TableLayout l = tableLayout();
+        const int o = gpr(nd(v).in[0], kT0), d = outG(v);
+        const std::int32_t state = std::int32_t(JSObject::bytesFor(3));
+        plainTable(o, nd(v).aux, out(v));
+        ld(At::LdrX, kT2, o, state + l.entries);
+        ld(At::LdrX, kT3, o, state + l.entries + 8);
+        rrr(0xCB000000u, kT3, kT3, kT2);
+        ld(At::LdrW, kT2, o, state + l.dead);
+        a.raw(0xD345FC00u | unsigned(kT3) << 5 | unsigned(kT3));                      // lsr x17, x17, #5 (an entry is 32 bytes)
+        a.raw(0x4B000000u | unsigned(kT2) << 16 | unsigned(kT3) << 5 | unsigned(d));  // sub w, w17, w16
     }
     /// `TabVal`: the value of the entry that ends there, undefined for 0.
     void tabValue(Id v)

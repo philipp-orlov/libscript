@@ -2722,9 +2722,10 @@ struct Pass
                 *std::find(g.blocks[p].succs.begin(), g.blocks[p].succs.end(), e) = x;
             }
     }
-    /// What the loop made (`ofLoop`) and is wanted after it is that of the copy that was left: `of(value, copy)`.
+    /// What the loop made (`ofLoop`) and is wanted after it is that of the copy that was left: `of(value, copy)`. `only`: the
+    /// blocks that can name any of it, when that is known.
     template <class M, class F>
-    void afterLoop(std::uint32_t nb, const List<std::uint8_t>& side, M&& ofLoop, F&& of)
+    void afterLoop(std::uint32_t nb, const List<std::uint8_t>& side, M&& ofLoop, F&& of, const List<std::uint32_t>* only = nullptr)
     {
         Map<std::pair<Id, std::uint32_t>, Id> from;
         std::function<Id(Id, std::uint32_t)> atStart;
@@ -2759,21 +2760,24 @@ struct Pass
         auto ofBody = [&](Id v) { return v != kNo && !unmade(v) && ofLoop(v); };
         // (Each once: of a round is what another made, too.)
         // (A state that another block has too stays as it is there: what stands for a value may be another one here.)
-        List<std::pair<std::uint32_t, std::uint32_t>> done(g.states.size(), {kNo, kNo});
+        auto& done = renamed;
+        done.resize(std::max(done.size(), g.states.size()), {0, kNo});
         const Id before = Id(g.nodes.size());
-        for (std::uint32_t b = 0; b < nb; ++b) {
+        for (std::uint32_t at = 0, end = only ? std::uint32_t(only->size()) : nb; at < end; ++at) {
+            const std::uint32_t b = only ? (*only)[at] : at;
             if (side[b] || g.blocks[b].gone)
                 continue;
+            ++renames;
             auto state = [&](const std::uint32_t s) {
                 if (s == kNo)
                     return s;
-                if (done[s].first != b) {
+                if (done[s].first != renames) {
                     State t = g.states[s];
                     const std::uint32_t from = t.first;
                     bool some = false;
                     for (std::uint32_t k = from; k < from + t.count; ++k)
                         some = some || ofBody(g.regs[k].second);
-                    done[s] = {b, s};
+                    done[s] = {renames, s};
                     if (some) {
                         t.first = std::uint32_t(g.regs.size());
                         for (std::uint32_t k = from; k < from + t.count; ++k) {
@@ -2808,6 +2812,8 @@ struct Pass
             g.blocks[b].state = state(g.blocks[b].state);
         }
     }
+    List<std::pair<std::uint32_t, std::uint32_t>> renamed;  ///< per state: the last look at a block that met it, and what stands for it there
+    std::uint32_t renames = 0;
     /// The blocks in the order `order`, which has them all.
     void arrange(const List<std::uint32_t>& order)
     {
@@ -2974,13 +2980,59 @@ struct Pass
         code.insert(code.end() - 1, made.begin(), made.begin() + std::ptrdiff_t(best.made));
         side[p] = 2;
         const auto ofPassed = [&](Id v) { return g.nodes[v].block < nb && side[g.nodes[v].block] == 1; };
-        afterLoop(std::uint32_t(g.blocks.size()), side, ofPassed, [&](Id v, std::uint32_t copy) { return copy == 1 ? v : of(v); });
+        if (namedIn.empty())
+            for (std::uint32_t b = 0; b < nb; ++b)
+                nameIn(b);
+        nameIn(t);
+        if (g.blocks.size() > nb)
+            nameIn(nb);
+        List<std::uint32_t> only;
+        for (std::size_t k = 0; k < best.passed; ++k)
+            if (passed[k] < namedIn.size())
+                only.insert(only.end(), namedIn[passed[k]].begin(), namedIn[passed[k]].end());
+        std::sort(only.begin(), only.end());
+        only.erase(std::unique(only.begin(), only.end()), only.end());
+        const std::size_t before = g.nodes.size();
+        afterLoop(std::uint32_t(g.blocks.size()), side, ofPassed, [&](Id v, std::uint32_t copy) { return copy == 1 ? v : of(v); }, &only);
+        only.push_back(p);
+        for (std::size_t v = before; v < g.nodes.size(); ++v)
+            only.push_back(g.nodes[v].block);
+        for (std::uint32_t b : only)
+            nameIn(b);
         return true;
+    }
+    /// Per block, for `shortcut`: the blocks that name a value of it (or did).
+    List<List<std::uint32_t>> namedIn;
+    void nameIn(std::uint32_t b)
+    {
+        namedIn.resize(g.blocks.size());
+        const auto names = [&](Id x) {
+            if (x != kNo && !unmade(x))
+                if (auto& l = namedIn[g.nodes[x].block]; l.empty() || l.back() != b)
+                    l.push_back(b);
+        };
+        std::uint32_t last = kNo;
+        const auto state = [&](std::uint32_t s) {
+            if (s == kNo || s == last)
+                return;
+            last = s;
+            for (std::uint32_t k = g.states[s].first; k < g.states[s].first + g.states[s].count; ++k)
+                names(g.regs[k].second);
+        };
+        for (Id v : g.blocks[b].code) {
+            const Node& n = g.nodes[v];
+            std::for_each(n.in, n.in + 4, names);
+            if (n.ext != kNo)
+                std::for_each(g.lists[n.ext].begin(), g.lists[n.ext].end(), names);
+            state(n.state);
+        }
+        state(g.blocks[b].state);
     }
     bool shortcuts()
     {
         findOwn(false);
         facts.clear();
+        namedIn.clear();
         int most = 16;
         List<std::uint32_t> order(g.blocks.size());
         std::iota(order.begin(), order.end(), 0u);
@@ -5295,7 +5347,7 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes, bool early)
             checked("compact");
         }
         // (Between the rounds: what they leave to find is what the second is for.)
-        const bool shorter = round == 0 && on('t') && p.shortcuts();
+        const bool shorter = round == 0 && on('j') && p.shortcuts();
         checked("shortcuts");
         const bool late = round == 0 && on('y') && p.lateObjects();
         checked("late objects");

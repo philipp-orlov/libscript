@@ -8,6 +8,7 @@
 //                    the machine code
 //   graph_opt.cpp    value numbering, loads and checks that are known already, hoisting, stores to the frame
 //   graph_sums.cpp   sums of int32s: without a check, and in the order their parts are ready
+//   graph_address.cpp  elements near each other: one check of their indexes, and one address
 //   graph_alloc.cpp  registers: a linear scan with splitting
 //
 // A guard leaves the code with a `State`: the bytecode instruction to go on at in the baseline code, and the value of each
@@ -343,7 +344,7 @@ enum : std::uint8_t {
     NotInt = 1,    ///< a value taken for an int32 was another number
     NotNum = 2,    ///< a value taken for a number was something else
     Shape = 4,     ///< a receiver, an array's kind or a function was another
-    Ran = 8,       ///< the path the caches called cold has run; of an element read: a check for several (`kFFirst`) has failed
+    Ran = 8,       ///< the path the caches called cold has run; of an element: a check for several (`kFFirst`), or one before a loop that need not have come to it, has failed
     NoHoist = 16,  ///< a check made before the loop at this head has failed
     Overflow = 32, ///< an int32 result did not fit
     Miss = 64,     ///< an index out of bounds, a hole
@@ -467,6 +468,7 @@ enum : std::uint16_t {
     X(CkPair, None, nf::Load | nf::Guard)                         \
     X(CkValid, None, nf::Load | nf::Guard)                        \
     X(CkEpoch, None, nf::Load | nf::Guard)                        \
+    /* `aux`: made before a loop that need not come to it. */     \
     X(CkBound, None, nf::Pure | nf::Guard)                        \
     X(CkTyped, None, nf::Load | nf::Guard)                        \
     X(CkFlags, None, nf::Load | nf::Guard)                        \
@@ -483,6 +485,8 @@ enum : std::uint16_t {
     X(LdTyLen, I32, nf::Load)                                     \
     X(LdTyData, Ptr, nf::Load)                                    \
     X(LdTyped, None, nf::Load)                                    \
+    /* `in[0]` and `in[1]` elements of `1 << aux` bytes, which may be below zero. */ \
+    X(Address, Ptr, nf::Pure)                                     \
     X(CkView, None, nf::Load | nf::Guard)                         \
     X(LdViewLen, I32, nf::Load | nf::Guard)                       \
     X(LdViewData, Ptr, nf::Load)                                  \
@@ -578,7 +582,7 @@ enum : std::uint16_t {
     X(Ret, None, nf::Term)                                        \
     X(Leave, None, nf::Term | nf::Guard)                          \
     X(Stop, None, nf::Term)                                       \
-    /* In no block: a sum of int32s that only a way out wants (`State`). `ext`: its parts, `aux`: a bit for each taken away, `imm`: what comes on top, `cond`: 1 when it wraps. */ \
+    /* In no block: a sum of int32s that only a way out wants (`State`). `ext`: its parts, `aux`: a bit for each taken away, `imm`: what comes on top, `cond`: 1 when it wraps, `flag`: by how much it is shifted to the right. */ \
     X(Sum, I32, 0)
 
 enum class NOp : std::uint8_t {
@@ -657,6 +661,7 @@ inline constexpr std::uint8_t kFLow = 16;     ///< MulIO, AddI, SubI: only the l
 inline constexpr std::uint8_t kFHoisted = 32; ///< a guard made before the loop it was in
 inline constexpr std::uint8_t kFOrdered = 128; ///< AddIO, SubIO: of a sum in an order of its own (`orderSums`)
 inline constexpr std::uint8_t kFExact = 128;  ///< AddI, SubI: found not to wrap
+inline constexpr std::uint8_t kFIndex = 16;   ///< AddI, after `lowSums`: does not wrap where it is an index inside
 inline constexpr std::uint8_t kFFirst = 128;  ///< CkHoleF: also the check of what its value is made from; `state` and `bc` are those of the first
 inline constexpr std::uint8_t kFPin = 64;     ///< stays in its block
 
@@ -845,6 +850,13 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes, bool early);
 void lowSums(Graph& g);
 /// The parts of the sums in a loop in the order they are ready.
 void orderSums(Graph& g, const std::vector<std::uint8_t>& notes);
+/// Sums that only ways out want are made there.
+/// (`held`: nodes that stay though nothing names them.)
+void lateSums(Graph& g, const std::vector<std::uint8_t>& held);
+/// Indexes of typed arrays a known number of elements from another name that one; false: none does. Before ranges are looked for.
+bool nearIndexes(Graph& g);
+/// Elements near each other share an address.
+void addresses(Graph& g);
 /// The last step before registers: an int32 read of a boxed value is that value (whoever uses it takes the low half), its
 /// check a node of its own; the root's parameters first.
 void prepare(Graph& g);

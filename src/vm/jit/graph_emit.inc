@@ -34,7 +34,7 @@ struct GraphExit
 /// What `GraphSlot::rep` says of one that holds an object the exit makes: `bits` is its number there.
 constexpr std::uint8_t kGraphMade = 0xFF;
 /// Of one that holds a sum of int32s the exit makes: `bits` and what the slots after it hold, `loc & 0xFF` of them, each taken away
-/// for which `loc >> 8` has a bit. `truth`: it wraps.
+/// for which `loc >> 8` has a bit. `truth & 1`: it wraps, and is then shifted to the right by `truth >> 1`.
 constexpr std::uint8_t kGraphSum = 0xFE;
 struct GraphExits
 {
@@ -198,7 +198,7 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
                 const std::int64_t part = valueOf(table->slots[k + 1 + std::uint32_t(j)]).asInt32();
                 all += s.loc >> 8 >> j & 1 ? -part : part;
             }
-            sums.push_back(s.truth ? JSValue::int32(std::int32_t(all)) : JSValue::boxNumber(double(all)));
+            sums.push_back(s.truth & 1 ? JSValue::int32(std::int32_t(all) >> (s.truth >> 1)) : JSValue::boxNumber(double(all)));
         }
     // (Those that are in another register's place first.)
     std::size_t sum = 0;
@@ -1164,6 +1164,10 @@ struct GraphEmit
         if (n.flag & graph::kFHoisted) {
             e.note = graph::note::NoHoist;
             e.teach = s.bc;
+            if (n.op == NOp::CkBound && n.aux) {
+                e.note = graph::note::Ran;
+                e.teach = n.bc;
+            }
         }
         e.first = std::uint32_t(X.slots.size());
         const bool late = w.stateLate;
@@ -1213,7 +1217,7 @@ struct GraphEmit
                 X.slots.push_back(GraphSlot{r, kGraphMade, 0, 0, x - graph::kUnmade});
             } else if (const Node& m = nd(x); m.op == NOp::Sum) {
                 const graph::List<Id>& parts = G.lists[m.ext];
-                X.slots.push_back(GraphSlot{r, kGraphSum, m.cond, std::int32_t(std::uint32_t(parts.size()) | m.aux << 8), m.imm});
+                X.slots.push_back(GraphSlot{r, kGraphSum, std::uint8_t(m.cond | m.flag << 1), std::int32_t(std::uint32_t(parts.size()) | m.aux << 8), m.imm});
                 for (Id part : parts) {
                     f(graph::kSlotReg, part);
                     X.slots.back().truth = 0;
@@ -2235,6 +2239,11 @@ struct GraphEmit
             elem(At::LdrX, outG(v), n);
             break;
         case NOp::LdElemF: elem(At::LdrD, outF(v), n); break;
+        case NOp::Address: {
+            const int data = gpr(n.in[0], kT0), i = gpr(n.in[1], kT1);
+            a.raw(0x8B20C000u | unsigned(i) << 16 | n.aux << 10 | unsigned(data) << 5 | unsigned(outG(v)));  // add x, x, w, sxtw #
+            break;
+        }
         case NOp::LdTyLen: ld(At::LdrW, outG(v), gpr(n.in[0], kT0), kTypedLength); break;
         case NOp::LdTyData: ld(At::LdrX, outG(v), gpr(n.in[0], kT0), kTypedData); break;
         case NOp::LdTyped:
@@ -2724,11 +2733,11 @@ struct GraphEmit
     void elem(At w, int t, const Node& n)
     {
         const int base = gpr(n.in[0], kT0);
-        const Node& x = nd(n.in[1]);
         if (n.flag & graph::kFImm) {
             a.rawMem(w, t, base, std::int32_t(std::uint32_t(n.imm)) << A64::sizeOf(w));
             return;
         }
+        const Node& x = nd(n.in[1]);
         if (x.op == NOp::KI32 && std::uint32_t(x.imm) < 4096) {
             a.rawMem(w, t, base, std::int32_t(std::uint32_t(x.imm)) << A64::sizeOf(w));
             return;

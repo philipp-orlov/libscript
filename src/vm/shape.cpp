@@ -558,11 +558,15 @@ bool VM::watchMethod(JSObject* first, JSObject* holder)
     }
     Rare& h = *holder->rare();
     const bool fresh = !h.watched || !h.ownShapes;
-    if (fresh && !ownTree(holder))
-        return false;
+    // (A field that a cached store writes and that holds a method now: with new shapes no store goes past the watch.)
+    if (fresh || !noteFields(holder, false)) {
+        if (!ownTree(holder))
+            return false;
+        h.storedFields = 0;
+        if (fresh)
+            noteFields(holder, true);
+    }
     h.ownShapes = true;
-    if (!noteFields(holder, fresh))
-        return false;
     for (JSObject* p = first; p; p = p->proto(*this)) {
         Rare& r = p->rareOf(*this);
         r.watched = true;
@@ -579,7 +583,7 @@ bool VM::noteFields(JSObject* o, bool fresh)
     Rare& r = *o->rare();
     if (fresh)
         r.fields = r.storedFields = 0;
-    else if (!r.fields)
+    else if (!(r.fields | r.storedFields))
         return true;
     std::uint64_t now = 0;
     const bool lazy = o->cls() == ObjClass::Function && (static_cast<JSFunction*>(o)->flags & JSFunction::kLazyProps);
@@ -603,8 +607,10 @@ bool VM::watchField(JSObject* holder, std::uint32_t index) noexcept
     if (index >= 64)
         return true;
     const std::uint64_t bit = std::uint64_t(1) << index;
+    if (r.storedFields & bit)
+        return false;
     r.fields &= ~bit;
-    return !(r.storedFields & bit);
+    return true;
 }
 
 void VM::watchedChanged(Rare& r) noexcept

@@ -1497,6 +1497,8 @@ void useCopy(VM& vm, Frame* fr, CodeBlock* code, CodeBlock** owner, CodeBlock* d
     if (fr->fn && owner == &fr->fn->code) {
         if (code->only == fr->fn)
             code->only = nullptr;
+        // (Where each run of the code around it makes a function anew, this one is not the only one for long either.)
+        d->made = code->made == 2 ? 2 : d->made;
         vm.functionMade(d, fr->fn);
     }
     code->mergedCopy = d;

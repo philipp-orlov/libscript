@@ -1034,7 +1034,8 @@ reads the frame. The rules:
    that hold nothing undefined (`GraphEmit::forgetDead`): at its way in from a loop, and else before each outermost loop, there only
    the first time after a collection (`GraphExits::forgotAt`). It does the same with its own places on the machine's stack, and
    writes zeros to the 2 KB below them: C++ functions that allocate have holes in their frames, which they never write. Code without
-   a loop does not do it. The C++ frame of the interpreter can keep an old node in the same way; nothing clears that.
+   a loop does not do it. The way from C++ into compiled code writes the words that only align its frames (`hostEnter`). The C++
+   frame of the interpreter can keep an old node in the same way; nothing clears that.
 3. Code that hands registers above the frame to C++ covers them with `stackTop` first.
 4. Compiled code does not write `Frame::newTarget` and `Frame::gen` for a function that reads neither. They may be of a frame
    that is gone, so the collector takes them for words, not for values.

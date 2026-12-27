@@ -139,6 +139,7 @@ const Stubs& stubs()
         a.align(16);
         const std::int32_t osr = a.here();
         emitPrologue(a);
+        a.mov(mem(RSP, 0), 0);  // (no word of the frame is left as it was: a loop may run long, and an old pointer keeps objects alive)
         a.jmp(RDX);
         a.align(16);
         const std::int32_t note = a.here();

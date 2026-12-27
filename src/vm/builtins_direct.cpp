@@ -157,13 +157,17 @@ template <Char Lo>
 DIRECT(scriptVmStringLower) { (void)argc; return caseOfString<u'A'>(*vm, thisAndArgs); }
 DIRECT(scriptVmStringUpper) { (void)argc; return caseOfString<u'a'>(*vm, thisAndArgs); }
 
-/// `s.concat(...)` of strings.
+/// `s.concat(...)` of strings and other values that are no objects.
 DIRECT(scriptVmStringConcat)
 {
-    if (argc != 1 || !isString(thisAndArgs[0]) || !isString(thisAndArgs[1]))
+    if (!isString(thisAndArgs[0]))
         return 0;
+    for (std::uint32_t i = 1; i <= argc; ++i)
+        if (isObject(thisAndArgs[i]) || isSymbol(thisAndArgs[i]))
+            return 0;
     try {
-        const JSValue r = concatStrings(*vm, thisAndArgs[0], thisAndArgs[1]);
+        const JSValue r = argc == 1 && isString(thisAndArgs[1]) ? concatStrings(*vm, thisAndArgs[0], thisAndArgs[1])
+                                                                : concatAll(*vm, thisAndArgs, argc + 1);
         if (!r.isException())
             return directResult(*vm, r);
         vm->clearException();  // (too long: the native throws it)

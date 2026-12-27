@@ -34,6 +34,7 @@
 #include "script/internal/vm/operators.hpp"
 #include "script/internal/vm/typed.hpp"
 #include "builtins_util.hpp"
+#include "parts.hpp"
 
 namespace script {
 namespace internal {
@@ -3641,7 +3642,7 @@ NATIVE(numberToFixed)
         return JSValue::exception();
     if (digits < 0 || digits > 100)
         return vm.throwError(ErrorCode::RangeError, "toFixed() argument must be between 0 and 100");
-    return makeString(vm, StringView(ecmascript::numberToFixed(self.asNumber(), int(digits))));
+    return textOnce(vm, StringView(ecmascript::numberToFixed(self.asNumber(), int(digits))));
 }
 
 NATIVE(numberValueOf)
@@ -6431,6 +6432,12 @@ FastNative arrayPushNative() noexcept
 FastNative arrayPopNative() noexcept
 {
     return arrayPop;
+}
+
+/// `String` (`of`), or `Number.prototype.toString`.
+FastNative numberTextNative(bool of) noexcept
+{
+    return of ? stringCtor : numberToString;
 }
 
 FastNative stringFromCharCodeNative() noexcept

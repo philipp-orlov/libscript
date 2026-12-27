@@ -4,6 +4,7 @@
 #include "script/internal/ecmascript/bigint.hpp"
 #include "script/internal/ecmascript/object.hpp"
 #include "builtins_util.hpp"
+#include "parts.hpp"
 #include "script/internal/vm/operators.hpp"
 
 #include <cmath>
@@ -334,7 +335,7 @@ JSValue makeSubstring(VM& vm, JSValue whole, std::size_t start, std::size_t coun
         // (A view made here, not by `substr`: its throwing path cost every call a stack guard.)
         const StringView text = cell->text();
         const std::size_t at = start < text.size() ? start : text.size();
-        return makeString(vm, StringView(text.data() + at, count < text.size() - at ? count : text.size() - at));
+        return bi::textOnce(vm, StringView(text.data() + at, count < text.size() - at ? count : text.size() - at));
     }
     return makeSlice(vm, cell, start, count);
 }

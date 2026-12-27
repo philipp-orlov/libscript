@@ -523,42 +523,6 @@ void noteMatchProperties(VM& vm, JSArray* a, std::int32_t index, JSValue input, 
     }
 }
 
-/// `makeString`, for what a match cuts out or a replacement makes: most of it is read once and dropped. A short text is
-/// made an atom only when it was asked for a little while ago too; until then it is a string of its own, which costs a third
-/// of a look into the table of atoms.
-inline JSValue textOnce(VM& vm, StringView text)
-{
-    const std::size_t count = text.size();
-    if (count <= 1 || count > ContextImpl::kInternedLength)
-        return makeString(vm, text);
-    const std::uint64_t hash = ContextImpl::recentAtomHash(text);
-    std::uint32_t& once = vm.ctx.cutOnce_[hash >> 56];
-    if (once == std::uint32_t(hash >> 24)) {
-        StringCell* const atom = vm.ctx.recentAtom(text, hash >> 56);
-        return JSValue::cell(atom ? atom : vm.ctx.intern(text));
-    }
-    once = std::uint32_t(hash >> 24);
-    StringCell* const cell = vm.ctx.newTraced<StringCell>(TraceHeap::Space::Leaves, sizeof(StringCell) + count * sizeof(Char), StringView());
-    cell->length = std::uint32_t(count);
-    Char* const to = cell->mutableChars();
-    if (count >= 4) {  // (four at a time, the last four overlapping)
-        for (std::size_t k = 0; k + 4 < count; k += 4)
-            std::memcpy(to + k, text.data() + k, 8);
-        std::memcpy(to + count - 4, text.data() + count - 4, 8);
-    } else {
-        for (std::size_t k = 0; k < count; ++k)
-            to[k] = text[k];
-    }
-    return JSValue::cell(cell);
-}
-/// `partOf`, with a short text as `textOnce` makes it.
-inline JSValue partOnce(VM& vm, JSValue whole, StringView s, std::size_t from, std::size_t count)
-{
-    if (count <= 1 || count > ContextImpl::kInternedLength || count == s.size())
-        return partOf(vm, whole, s, from, count);
-    return textOnce(vm, StringView(s.data() + from, count));
-}
-
 /// The array a match makes, from the matcher's registers (two for each of `groups`), for a pattern without named
 /// groups and without the `d` flag. Nothing matches while it is made, so the registers stay as they are. Owned; or
 /// (`Direct`) handed over to compiled code (`directResult`), young when it can be.
@@ -572,7 +536,7 @@ JSValue matchArrayPlain(VM& vm, JSValue input, StringView s, const std::int32_t*
         Handle keep = Handle::adopt(toJSValue(a));
         for (std::size_t g = 0; g < groups; ++g)
             a->append(vm, bounds[2 * g] < 0 ? JSValue::undefined()
-                                            : partOnce(vm, input, s, std::size_t(bounds[2 * g]), std::size_t(bounds[2 * g + 1] - bounds[2 * g])));
+                                            : partOf(vm, input, s, std::size_t(bounds[2 * g]), std::size_t(bounds[2 * g + 1] - bounds[2 * g])));
         noteMatchProperties(vm, a, bounds[0], input, JSValue::undefined());
         if (Direct)
             return JSValue::raw(directResult(vm, keep.take()));
@@ -607,7 +571,7 @@ JSValue matchArrayPlain(VM& vm, JSValue input, StringView s, const std::int32_t*
                 a->store[g] = a->store[0];  // (`/^([0-9]+)/`: the same text)
                 retain(a->store[0]);
             } else {
-                a->store[g] = partOnce(vm, input, s, std::size_t(from), std::size_t(to - from));
+                a->store[g] = partOf(vm, input, s, std::size_t(from), std::size_t(to - from));
             }
             a->length = std::uint32_t(g + 1);
         }
@@ -1754,7 +1718,7 @@ JSValue fastReplace(VM& vm, JSValue self, RegExpData* d, JSValue textValue, JSVa
         if (functional) {
             for (std::size_t g = 0; g < groups; ++g) {
                 callArgs[g] = Handle::adopt(bounds[2 * g] < 0 ? JSValue::undefined()
-                                                              : partOnce(vm, textValue, s, std::size_t(bounds[2 * g]),
+                                                              : partOf(vm, textValue, s, std::size_t(bounds[2 * g]),
                                                                        std::size_t(bounds[2 * g + 1] - bounds[2 * g])));
                 raw[g] = callArgs[g].get();
             }
@@ -1848,7 +1812,7 @@ JSValue fastReplace(VM& vm, JSValue self, RegExpData* d, JSValue textValue, JSVa
             std::size_t k = 0;
             while (k + 1 < count && !all[k].size)
                 ++k;
-            return directResult(vm, partOnce(vm, input, s, all[k].from, all[k].size));
+            return directResult(vm, partOf(vm, input, s, all[k].from, all[k].size));
         }
     }
     const std::size_t total = kept + (count - 1) * w.size();
@@ -2291,7 +2255,7 @@ JSValue globalMatch(VM& vm, JSValue re, JSValue text)
         if (Counts)
             ++count;
         else
-            out->append(vm, partOnce(vm, text, s, std::size_t(from), std::size_t(to - from)));
+            out->append(vm, partOf(vm, text, s, std::size_t(from), std::size_t(to - from)));
         lastMatch.assign(matcher.registers.data(), 2 * groups);
         any = true;
         last = to == from ? advance(s, std::size_t(to), unicode) : std::size_t(to);
@@ -2429,19 +2393,19 @@ JSValue fastSplit(VM& vm, RegExpData* d, JSValue text, double limit)
             q = advance(s, ms, unicode);
             continue;
         }
-        out->append(vm, partOnce(vm, text, s, p, ms - p));
+        out->append(vm, partOf(vm, text, s, p, ms - p));
         if (double(out->length) == limit)
             return keep.take();
         for (std::size_t g = 1; g < groups; ++g) {
             out->append(vm, bounds[2 * g] < 0 ? JSValue::undefined()
-                                              : partOnce(vm, text, s, std::size_t(bounds[2 * g]), std::size_t(bounds[2 * g + 1] - bounds[2 * g])));
+                                              : partOf(vm, text, s, std::size_t(bounds[2 * g]), std::size_t(bounds[2 * g + 1] - bounds[2 * g])));
             if (double(out->length) == limit)
                 return keep.take();
         }
         p = end;
         q = p == ms ? advance(s, p, unicode) : p;
     }
-    out->append(vm, partOnce(vm, text, s, p, s.size() - p));
+    out->append(vm, partOf(vm, text, s, p, s.size() - p));
     return keep.take();
 }
 

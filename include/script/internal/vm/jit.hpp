@@ -143,6 +143,7 @@ JSValue stringSearchQuick(JSValue self, JSValue needle, JSValue from, int how);
 /// `String.prototype.slice`, `substring` (data 1) and `substr` (2): compiled code compares a short range with a constant
 /// itself (`s.slice(a, b) === 'k'`).
 FastNative stringSliceNative() noexcept;
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSliceIs(std::uint64_t self, std::uint64_t first, std::uint64_t second, std::uint64_t howAndCount, std::uint64_t text) noexcept;
 /// `parseInt`: of a string (and a radix that is a number or absent) it runs no script, so compiled code calls it straight.
 FastNative parseIntNative() noexcept;
 void noteApply(VM& vm, JSValue self) noexcept;  ///< `f.apply` of script function `self`, told to the profile of its call
@@ -310,6 +311,7 @@ FastNative arrayPushNative() noexcept;
 FastNative arrayPopNative() noexcept;
 /// `String.fromCharCode`: compiled code gives a one-argument call of a character below 256 its kept string.
 FastNative stringFromCharCodeNative() noexcept;
+FastNative numberTextNative(bool of) noexcept;
 /// Whether a `Math` native's data is `Math.sqrt`'s, which compiled code does with one instruction.
 bool mathUnaryIsSqrt(const void* data) noexcept;
 

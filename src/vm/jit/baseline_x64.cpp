@@ -13565,6 +13565,7 @@ void compileTier1(VM& vm, CodeBlock* code, When when)
 static void haveTier1(VM& vm, CodeBlock* code, Tier1Code* t)
 {
     code->tier1 = t;
+    ++vm.tier1Made;
     vm.plainCall(code);
     thisSlotsOf(code);
     code->tier1Failed = false;

@@ -59,17 +59,17 @@ inline std::int64_t fromEnd(std::int64_t v, std::int64_t n) noexcept
 
 // ------------------------------------------------------------------- strings ---
 
-/// `slice` (0), `substring` (1) and `substr` (2) with int32 places.
-template <int How>
-[[gnu::always_inline]] inline std::uint64_t sliceString(VM& vm, const JSValue* a, std::uint32_t argc) noexcept
+/// Where `slice` (0), `substring` (1) and `substr` (2) with int32 places cut the text `s`, which it reads. False for anything else.
+[[gnu::always_inline]] inline bool sliceRange(int How, const JSValue* a, std::uint32_t argc, StringView& s, std::int64_t& from, std::int64_t& to) noexcept
 {
     if (!argc || !a[1].isInt32() || (argc > 1 && !a[2].isInt32() && !a[2].isUndefined()))
-        return 0;
-    const StringView s = textOf(a[0]);
+        return false;
+    s = textOf(a[0]);
     if (!s.data())
-        return 0;
+        return false;
     const std::int64_t n = std::int64_t(s.size());
-    std::int64_t from = a[1].asInt32(), to = argc > 1 && a[2].isInt32() ? a[2].asInt32() : n;
+    from = a[1].asInt32();
+    to = argc > 1 && a[2].isInt32() ? a[2].asInt32() : n;
     if (How == 1) {
         from = from < 0 ? 0 : from > n ? n : from;
         to = to < 0 ? 0 : to > n ? n : to;
@@ -81,6 +81,16 @@ template <int How>
         if (to < from)
             to = from;
     }
+    return true;
+}
+
+template <int How>
+[[gnu::always_inline]] inline std::uint64_t sliceString(VM& vm, const JSValue* a, std::uint32_t argc) noexcept
+{
+    StringView s;
+    std::int64_t from, to;
+    if (!sliceRange(How, a, argc, s, from, to))
+        return 0;
     try {
         return directResult(vm, partOf(vm, a[0], s, std::size_t(from), std::size_t(to - from)));
     } catch (...) {
@@ -91,6 +101,31 @@ template <int How>
 DIRECT(scriptVmStringSlice) { return sliceString<0>(*vm, thisAndArgs, argc); }
 DIRECT(scriptVmStringSubstring) { return sliceString<1>(*vm, thisAndArgs, argc); }
 DIRECT(scriptVmStringSubstr) { return sliceString<2>(*vm, thisAndArgs, argc); }
+
+/// Whether the text one of these three (`how`) would make is `text`: `true` or `false`; 0 when that takes the call.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSliceIs(std::uint64_t self, std::uint64_t first, std::uint64_t second, std::uint64_t howAndCount, std::uint64_t text) noexcept
+{
+    const auto place = [](JSValue v) {
+        const double d = v.isDouble() ? v.asDouble() : 0;
+        return !v.isDouble() ? v : JSValue::int32(d >= 2147483647.0 ? 2147483647 : d <= -2147483647.0 ? -2147483647 : d == d ? std::int32_t(d) : 0);
+    };
+    const JSValue a[3] = {JSValue::raw(self), place(JSValue::raw(first)), place(JSValue::raw(second))};
+    StringView s;
+    std::int64_t from, to;
+    if (!sliceRange(int(howAndCount >> 2), a, std::uint32_t(howAndCount & 3), s, from, to))
+        return 0;
+    const StringView is = textOf(JSValue::raw(text));
+    if (!is.data())
+        return 0;
+    const std::size_t count = is.size();
+    if (std::size_t(to - from) != count)
+        return JSValue::boolean(false).bits;
+    const Char* const units = s.data() + from;
+    std::size_t k = 0;
+    while (k < count && units[k] == is[k])
+        ++k;
+    return JSValue::boolean(k == count).bits;
+}
 
 /// `trim` (3), `trimStart` (1) and `trimEnd` (2) of a text whose ends are ASCII.
 template <int Ends>

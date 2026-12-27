@@ -951,7 +951,7 @@ struct GraphEmit
         case NOp::Generic: case NOp::BrGen: w.early = caller; w.regIn = 0; break;
         case NOp::CallJs: w.late = caller; w.regIn = 0; w.out = 8; break;
         case NOp::CallF1: case NOp::CallF2: w.regIn = 0; w.out = 32; break;
-        case NOp::ModF: w.early = bit(32 + kMod) | bit(33 + kMod) | bit(34 + kMod); break;
+        case NOp::ModF: case NOp::MoveB: w.early = bit(32 + kMod) | bit(33 + kMod) | bit(34 + kMod); break;
         case NOp::TypeOf: w.outEarly = true; break;
         case NOp::LooseEq: w.outEarly = true; break;  // (its way out is taken after the call: what it was given is still there)
         case NOp::ArrCall: w.early = bit(8) | bit(3) | bit(2) | bit(1) | bit(0) | bit(32) | bit(33); w.outEarly = true; break;
@@ -1145,6 +1145,7 @@ struct GraphEmit
         case NOp::AddIO: case NOp::SubIO: return n.flag & kFOrdered ? note::Other : note::Overflow;
         case NOp::MulIO: case NOp::DivIO: case NOp::ModIO: case NOp::NonNeg: case NOp::AbsIO: return note::Overflow;
         case NOp::CkHoleF: return n.flag & kFFirst ? note::Ran : note::Miss;
+        case NOp::CkTyped: return n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::Call ? note::NotInt : note::Shape;
         case NOp::CkBound: case NOp::CkNotBits: case NOp::CkFill: case NOp::StElemN: case NOp::LdChar: case NOp::CharStr: case NOp::HasText: return note::Miss;
         case NOp::StPoly: return n.flag & kFRun ? note::Other : note::Miss;
         case NOp::CallC: case NOp::Join: case NOp::Append: case NOp::StrOrder: return note::Shape | note::Miss;
@@ -2388,6 +2389,52 @@ struct GraphEmit
                 x = gpr(n.in[2], kT1);
             }
             elem(w, x, n);
+            return;
+        }
+        case NOp::MoveB: {
+            // 16 to 64 bytes here: all of them read before the first is written.
+            const auto quad = [&](std::uint32_t op, int t, int base, int disp) { a.raw(op | (unsigned(disp) & 0x1FF) << 12 | unsigned(base) << 5 | unsigned(t)); };
+            constexpr std::uint32_t kLd = 0x3CC00000u, kSt = 0x3C800000u;  // ldur, stur q, [x, #]
+            const int count = gpr(n.in[2], kT2);
+            a.raw(0xD3400000u | (64 - n.aux) % 64 << 16 | 31u << 10 | unsigned(count) << 5 | unsigned(kT3));  // ubfiz x17, x, #aux, #32
+            const int to = gpr(n.in[0], kT0), from = gpr(n.in[1], kT1);
+            if (n.in[3] != kNo)
+                a.raw(0x8B204000u | unsigned(gpr(n.in[3], kT2)) << 16 | n.aux << 10 | unsigned(to) << 5 | unsigned(kT0));  // add x14, x, w, uxtw #
+            else
+                movX(kT0, to);
+            Label &other = labels.emplace_back(), &more = labels.emplace_back(), &end = labels.emplace_back();
+            a.raw(0xD1004000u | unsigned(kT3) << 5 | unsigned(kT2));  // sub x16, x17, #16
+            cmpXI(kT2, 48);
+            cond(HI, other);
+            rrr(0x8B000000u, kT2, from, kT3);
+            quad(kLd, kMod, from, 0);
+            quad(kLd, kMod + 1, kT2, -16);
+            cmpXI(kT3, 32);
+            cond(HI, more);
+            rrr(0x8B000000u, kT2, kT0, kT3);
+            quad(kSt, kMod, kT0, 0);
+            quad(kSt, kMod + 1, kT2, -16);
+            a.bind(end);
+            later.push_back([this, from, r = kept(keptFor(v)), quad, &other, &more, &end] {
+                a.bind(more);
+                quad(kLd, kMod + 2, from, 16);
+                quad(kLd, kVT, kT2, -32);
+                rrr(0x8B000000u, kT2, kT0, kT3);
+                quad(kSt, kMod, kT0, 0);
+                quad(kSt, kMod + 2, kT0, 16);
+                quad(kSt, kVT, kT2, -32);
+                quad(kSt, kMod + 1, kT2, -16);
+                a.rawBranch(end);
+                a.bind(other);
+                movX(kT1, from);
+                const std::int32_t room = save(r);
+                movX(0, kT0);
+                movX(1, kT1);
+                movX(2, kT3);
+                cCall(reinterpret_cast<std::uint64_t>(&scriptVmSsaMoveBytes));
+                restore(r, room);
+                a.rawBranch(end);
+            });
             return;
         }
         case NOp::StTypedAny: {

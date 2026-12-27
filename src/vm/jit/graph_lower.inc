@@ -1487,18 +1487,35 @@ struct GraphLower
     /// A store that has met several shapes, some of which gain the property.
     /// The shape an object made here has by what this code has stored in it, as far as that is followed (0: no such object). It is a
     /// guess, better than what the place has met, which other callers of an inherited constructor share: it is checked.
-    std::uint32_t shapeMade(unsigned r) const { return noted(i_, graph::note::Shape) || made_.empty() || name_[r] == kNo ? 0 : madeAs(name_[r], 0); }
-    std::uint32_t madeAs(Id v, unsigned deep) const
+    std::uint32_t shapeMade(unsigned r) const
+    {
+        if (noted(i_, graph::note::Shape) || made_.empty() || name_[r] == kNo)
+            return 0;
+        const std::uint32_t s = madeAs(name_[r], nullptr);
+        return s == kNo ? 0 : s;
+    }
+    struct Joined { Id v; const Joined* outer; unsigned deep; };
+    /// (Where ways meet, all that come are to be of one shape. kNo: only what is being looked at already, around a loop.)
+    std::uint32_t madeAs(Id v, const Joined* in) const
     {
         v = F.real(v);
+        for (const Joined* j = in; j; j = j->outer)
+            if (j->v == v)
+                return kNo;
         for (std::size_t k = made_.size(); k-- > 0;)
             if (made_[k].first == v)
                 return made_[k].second;
-        if (F.vals[v].kind == graph::FVal::Phi && deep < 3)
-            for (Id x : F.in(v))
-                if (const std::uint32_t s = x == kNo ? 0 : madeAs(x, deep + 1))
-                    return s;
-        return 0;
+        if (F.vals[v].kind != graph::FVal::Phi || (in && in->deep >= 3))
+            return 0;
+        const Joined here{v, in, in ? in->deep + 1 : 1};
+        std::uint32_t all = kNo;
+        for (Id x : F.in(v))
+            if (const std::uint32_t s = x == kNo ? kNo : madeAs(x, &here); s != kNo) {
+                if (!s || (all != kNo && all != s))
+                    return 0;
+                all = s;
+            }
+        return all;
     }
     graph::List<std::pair<Id, std::uint32_t>> made_;  ///< the front's values, with their shapes
     void madeNow(unsigned r, std::uint32_t shape)

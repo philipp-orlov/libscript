@@ -748,8 +748,25 @@ void ContextImpl::useTracedHeap()
     traced = tracedHeap.get();
 }
 
+#if defined(__GNUC__)
+__attribute__((noinline, no_sanitize_address))
+#endif
+void ContextImpl::clearDeadStack() noexcept
+{
+#if defined(__GNUC__)
+    // (Below this function's own frame, which calls nothing.)
+    auto* const end = reinterpret_cast<volatile std::uintptr_t*>((reinterpret_cast<std::uintptr_t>(__builtin_frame_address(0)) & ~std::uintptr_t(15)) - 256);
+    for (auto* p = reinterpret_cast<volatile std::uintptr_t*>(deepest); p < end; ++p)
+        *p = 0;
+#endif
+}
+
 void ContextImpl::collectTracedIfDue()
 {
+#if defined(__GNUC__)
+    if (void* const here = __builtin_frame_address(0); apiDepth == 1 && (!deepest || here < deepest))
+        deepest = here;
+#endif
     if (tearingDown || noCollect)
         return;  // (the look at the time is for one that can collect)
     bool due = heapBytes >= nextGcBytes;

@@ -5534,7 +5534,7 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes, bool early)
         // (Between the rounds: what they leave to find is what the second is for.)
         const bool shorter = round == 0 && on('j') && p.shortcuts();
         checked("shortcuts");
-        const bool late = round == 0 && on('y') && p.lateObjects();
+        const bool late = round == 0 && on('z') && p.lateObjects();
         checked("late objects");
         if (!found && !more && !shorter && !late)
             break;

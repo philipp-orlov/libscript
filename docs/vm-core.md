@@ -409,7 +409,7 @@ They run in this order. A letter in `GRAPH_OFF` turns a pass off in a build with
 | k | `kinds` | shapes known by the way taken; one test in place of many |
 | m | `memory` | loads and checks that are known already; a store takes away only the places it can change |
 | j | `shortcuts` | a way that decides the next branch itself, by what it stored in an object or chose for a phi, goes on behind that branch |
-| y | `lateObjects` | an object that is filled and then wanted on some ways only is made on those |
+| z | `lateObjects` | an object that is filled and then wanted on some ways only is made on those |
 | w | `wholeSums` | sums of doubles of which only 32 bits are wanted become sums of int32s |
 | t | `lowSums` | sums of int32s of which only 32 bits are wanted, at most 8 deep, are made without an overflow check |
 | x | `nearIndexes` | `H[p + 12 >> 2]` is `H[(p >> 2) + 3]`: the fields of a record in a typed array of a known length are one index and numbers |

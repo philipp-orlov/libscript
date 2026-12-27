@@ -3055,7 +3055,7 @@ struct GraphLower
         at(v).aux = c;
         at(v).imm = C ? C->uid : 0;
         at(v).state = here();
-        need = std::max(need, in.b + 1u + (C ? C->nregs : kAnyCalleeRegs) + 1u);
+        need = std::max(need, in.b + 1u + std::max(C ? C->nregs : 0u, kAnyCalleeRegs) + 1u);
         return v;
     }
     /// `aux`: the slots in the object, and from bit 8 on a bit for each that is stored just after.

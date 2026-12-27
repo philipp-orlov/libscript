@@ -33,7 +33,6 @@ namespace vm {
 namespace {
 
 constexpr std::uint32_t kMergeMaxCallee = 80;
-constexpr std::uint32_t kMergeMaxHotCallee = 130;  ///< a callee found hot at the call (`comesLater`)
 constexpr std::uint32_t kMergeMaxAdded = 600;
 constexpr std::uint32_t kMergeMaxLoop = 160;  ///< the loop of an array method (`arrayLoopAt`), whether it has run yet or not
 constexpr unsigned kMergeMaxSites = 8;
@@ -529,12 +528,10 @@ bool mergeable(VM& vm, const CodeBlock* C, unsigned argc, bool extraArgs = false
     return C->code[n - 1].opcode() == Op::Ret || C->code[n - 1].opcode() == Op::Throw;
 }
 
-/// Whether a call takes `C` in only once `C` is found hot there (`noteHot`): what is large, or has accessors or a constructor in
-/// place itself, makes the first copies long, and a program waits for their code.
+/// Whether a call takes `C` in only once `C` is found hot there (`noteHot`): one with accessors or a constructor in place
+/// itself makes the first copies long, and a program waits for their code.
 bool comesLater(const CodeBlock* C)
 {
-    if (copySize(C) > kMergeMaxCallee && runSize(C) > kMergeMaxCallee)
-        return true;
     for (std::uint32_t j = 0; j < C->code.size(); j = opt::nextOf(*C, j))
         if (const Op op = C->code[j].opcode(); op == Op::JNotGetter || op == Op::JNotSetter || op == Op::NewThis)
             return true;
@@ -1462,7 +1459,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
             const bool viaFn = ssaTier && closureAt < 0 && !inEngineLoop && !list && !apply && bound.isUndefined() && C != c &&
                                (C->made != 1 || !C->only || C->only->code != C) && !anyRest(C) && takesSelf(C);
             if (C == c || !sameGlobals(*c, *C) || (writesNewTarget(C) && readsNewTarget(c)) || !mergeable(vm, C, list ? listed : in.c - (via ? 1u : 0u) + nbound, ssaTier, false,
-                                     closureAt >= 0 ? 1 : viaFn ? 2 : 0, ssaTier ? kMergeMaxHotCallee : kMergeMaxCallee)) {
+                                     closureAt >= 0 ? 1 : viaFn ? 2 : 0)) {
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
                 // The audit of callees too large to run in place (docs/jit.md, "Inlining"): each named once.
                 if (C != c && runSize(C) > kMergeMaxCallee && std::getenv("T2INL") && refusedNoted().insert(C->uid).second) {

@@ -7577,6 +7577,7 @@ void Baseline::emit(std::uint32_t i)
     }
     case Op::NewThis: helperOp(i, &helperThunk<jitNewThis>); return;
     case Op::ProxyPart: helperOp(i, &helperThunk<jitProxyPart>); return;
+    case Op::OwnAccessor: helperOp(i, &helperThunk<jitOwnAccessor>); return;
     case Op::TrapResult: helperOp(i, &helperThunk<jitTrapResult>); return;
     case Op::CheckDerivedRet: {
         // An object result, or none with `super()` called: all that is looked at in line.

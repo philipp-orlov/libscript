@@ -504,6 +504,8 @@ int jitFreshThisIfBound(VM& vm, std::uint32_t index);
 JSValue jitNewThisValue(VM& vm, JSValue callee);
 int jitNewThis(VM& vm, std::uint32_t index);
 int jitProxyPart(VM& vm, std::uint32_t index);
+int jitOwnAccessor(VM& vm, std::uint32_t index);
+JSValue ownAccessorOf(const CodeBlock* code, std::uint16_t cacheId, JSValue v, bool set) noexcept;
 int jitGenOp(VM& vm, std::uint32_t index);  ///< `GenAt` to `GenFn`
 int jitGenStep(VM& vm, std::uint32_t index);
 int jitAsyncGenNext(VM& vm, std::uint32_t index);

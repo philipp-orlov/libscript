@@ -3228,6 +3228,34 @@ struct GraphLower
         const GetterSetter* const pair = isObject(v) ? accessorOf(*vm, asObject(v), key) : nullptr;
         return JSValue::boolean(pair && pair->getter.bits == fn).bits;
     }
+    static std::uint64_t graphOwnAccessor(const CodeBlock* code, std::uint64_t cell, std::uint32_t cache, std::uint32_t set) noexcept
+    {
+        return ownAccessorOf(code, std::uint16_t(cache), JSValue::raw(cell), set != 0).bits;
+    }
+    void ownAccessor()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        const Id v = asTag(reg(in.b));
+        List<GetEntry> es;
+        for (std::uint32_t k = 0; k < std::size(PolyCache{}.e); ++k)
+            if (const PolyEntry* const e = B.getterEntry(i_, k); e && e->kind == PolyEntry::OwnAccessor)
+                es.push_back(GetEntry{e->shape, e->index, B.liveShape(e->shape)->aux, 0, nullptr, 0, 0});
+        if (es.empty() || noted(i_, note::Shape)) {
+            def(callC(ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), reinterpret_cast<std::uint64_t>(&graphOwnAccessor),
+                      {CCallee::kImm + std::int64_t(reinterpret_cast<std::uint64_t>(&code)), 0, CCallee::kImm + std::int64_t(code.code[i_ + 1].a), CCallee::kImm + std::int64_t(in.c)}, v));
+            return;
+        }
+        Id pair;
+        if (es.size() == 1) {
+            pair = ldSlot(v, es[0].shape, es[0].index, es[0].aux, ckShape(v, es[0].shape));
+        } else {
+            pair = make(NOp::LdPoly, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), v, ckType(v, ty::Cell));
+            at(pair).aux = std::uint32_t(G.gets.size());
+            G.gets.push_back(std::move(es));
+        }
+        def(make1(NOp::LdPair, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), pair, 0, std::uint32_t(in.c ? kGsSetter : kGsGetter)));
+    }
     /// `kind` 0: the test of a getter or a setter (`getterTest`), 1: `scriptFnTest`, 2: `argsListTest`.
     void testJump(std::uint32_t kind)
     {
@@ -3731,6 +3759,7 @@ struct GraphLower
         case Op::ProxyPart:
             def(make1(NOp::PxPart, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), asTag(reg(in.b)), 0, in.c));
             return;
+        case Op::OwnAccessor: ownAccessor(); return;
         case Op::TrapResult:
             // (In the block where the trap was found to be known: only there is this a proxy.)
             if (noted(i_, note::Miss))

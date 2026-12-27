@@ -1799,6 +1799,7 @@ struct GraphEmit
             cmpXI(kT2, n.imm);
             cond(NE, out(v));
             return;
+        case NOp::LdPair: ld(At::LdrX, outG(v), gpr(n.in[0], kT0), std::int32_t(n.aux)); break;
         case NOp::CkMem:
             a.rawImm(kT2, n.imm);
             ld(At::LdrX, kT2, kT2, 0);

@@ -3535,6 +3535,10 @@ L_FnBox:
 L_ProxyPart:
     COPY(ins->a, proxyPart(vm, R[ins->b], ins->c));
     NEXT();
+L_OwnAccessor:
+    COPY(ins->a, ownAccessorOf(code, pc->a, R[ins->b], ins->c != 0));
+    ++pc;
+    NEXT();
 L_TrapResult:
     if (!trapAnswersFreely(vm, R[ins->b], code->atoms[ins->c])) {
         fr->pc = pc;
@@ -7345,6 +7349,30 @@ int jitProxyPart(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
     copyReg(vm, c.R[c.ins->a], proxyPart(vm, c.R[c.ins->b], c.ins->c));
+    return 1;
+}
+
+/// `Op::OwnAccessor`: a borrowed value.
+JSValue ownAccessorOf(const CodeBlock* code, std::uint16_t cacheId, JSValue v, bool set) noexcept
+{
+    if (cacheId == kNoCache || cacheId >= code->caches.size() || !isObject(v))
+        return JSValue::undefined();
+    const InlineCache& ic = code->caches[cacheId];
+    if (ic.shape || !ic.pad || ic.pad > code->poly.size())
+        return JSValue::undefined();
+    const PolyCache& pc = code->poly[ic.pad - 1];
+    for (std::uint8_t k = 0; k < pc.n; ++k)
+        if (pc.e[k].shape == asObject(v)->h.shape && pc.e[k].kind == PolyEntry::OwnAccessor) {
+            const auto* gs = reinterpret_cast<const GetterSetter*>(asObject(v)->slotAt(pc.e[k].index)->asCell());
+            return set ? gs->setter : gs->getter;
+        }
+    return JSValue::undefined();
+}
+
+int jitOwnAccessor(VM& vm, std::uint32_t index)
+{
+    JitCtx c = jitCtx(vm, index, true);
+    copyReg(vm, c.R[c.ins->a], ownAccessorOf(c.code, c.cacheId, c.R[c.ins->b], c.ins->c != 0));
     return 1;
 }
 

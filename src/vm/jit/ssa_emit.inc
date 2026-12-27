@@ -2016,7 +2016,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                 }
                 break;
             case Op::GetUpval: case Op::GetBox: case Op::PutUpval: case Op::PutBox: case Op::FnBox: case Op::ToNumeric: case Op::Not:
-            case Op::ProxyPart: case Op::TrapResult: case Op::AwaitVal:
+            case Op::ProxyPart: case Op::TrapResult: case Op::OwnAccessor: case Op::AwaitVal:
                 if ((op == Op::GetUpval || op == Op::GetBox) && sval_[g.defBase[i]].isConst) {
                     ssaEpochCheck(i);
                     name_[in.a] = g.defBase[i];

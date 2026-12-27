@@ -93,10 +93,10 @@ collection too.
 
 ### Helper threads
 
-When the last collection left 8 MiB or more, threads that belong to the process
-(`runWithHelpers`) mark next to the thread of the context, at most
-`Options::helperThreads` (4 by default; 0 starts none). They sleep between
-collections and take no signal. The program waits while they mark.
+The thread of the context marks alone until it has looked at about 2,000 cells.
+When more is left, threads that belong to the process (`runWithHelpers`) mark next
+to it, at most `Options::helperThreads` (4 by default; 0 starts none). They sleep
+between collections and take no signal. The program waits while they mark.
 
 ### What goes back to the system
 

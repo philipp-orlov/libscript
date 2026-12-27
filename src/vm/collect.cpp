@@ -11,6 +11,7 @@
 #include <atomic>
 #include <csetjmp>
 #include <cstdlib>
+#include <iterator>
 #include <mutex>
 #include <thread>
 #include <utility>
@@ -42,8 +43,9 @@ thread_local LocalStorage* localStorage = nullptr;
 
 namespace {
 
-/// A heap smaller than this is marked by this thread alone: waking others costs as much.
-constexpr std::uint64_t kSharedBytes = 2u << 20;
+/// This thread marks alone until it has looked at so many cells, in units of 256. Only if more is left, others are woken:
+/// that costs as much. (How much of a heap lives is not known before.)
+constexpr unsigned kAlone = 8;
 
 }  // namespace
 
@@ -343,8 +345,9 @@ struct VM::Tracer
             }
         }
 
-        /// Until this marker has nothing left (`Shared`: until none has).
-        void drain()
+        /// Until this marker has nothing left (`Shared`: until none has). With `units` (not `Shared`): false when so many times
+        /// 256 cells were not enough. A piece of a long array counts as 256.
+        bool drain(unsigned units = 0)
         {
             std::uint32_t untilLook = 256;
             // A cell is fetched when it leaves the list and looked at some cells later: most are in no cache yet.
@@ -367,19 +370,23 @@ struct VM::Tracer
                     }
                     empty = 0;
                     look(c);
-                    if constexpr (Shared) {
-                        if (--untilLook == 0) {
-                            untilLook = 256;
-                            offer();
+                    if (--untilLook == 0) {
+                        untilLook = 256;
+                        offer();
+                        if (units && --units == 0) {
+                            std::copy_if(ahead, ahead + kAhead, std::back_inserter(work), [](detail::GCObject* left) { return left; });
+                            return false;
                         }
                     }
                 }
-                if (!ranges.empty())
+                if (!ranges.empty()) {
                     piece();
-                else if constexpr (!Shared)
-                    return;
+                    if (units && --units == 0)
+                        return false;
+                } else if constexpr (!Shared)
+                    return true;
                 else if (!t.take(work, ranges))
-                    return;
+                    return true;
             }
         }
         /// The next values of a long array. Often the same few cells again and again (texts): each is marked once.
@@ -668,53 +675,35 @@ struct VM::Tracer
     SCRIPT_NO_ASAN BASE_NOINLINE void mark(bool stack, const void* here)
     {
         listOutside();
-        // (As much as lived the last time; before the first time, what there is.)
-        const std::uint64_t much = heap.markedBytes() ? heap.markedBytes() : ctx.heapBytes;
         heap.beginMark();
-        const unsigned helpers = much >= kSharedBytes ? ctx.options.helperThreads : 0;
-        if (!helpers) {
-            Marker<false> m(*this);
-            roots(m);
-            if (stack)
-                machineStack(m, here);
-            weak(m);
-            return;
-        }
-        // (The others mark what this thread finds while it goes through the roots.)
-        markers = 1;
-        struct Run
-        {
-            Tracer& t;
-            bool stack;
-            const void* here;
-            static void work(void* data, bool first)
-            {
-                const Run& run = *static_cast<Run*>(data);
-                Tracer& t = run.t;
-                Marker<true> m(t);
-                if (first) {
-                    t.roots(m);
-                    if (run.stack)
-                        t.machineStack(m, run.here);
-                    m.drain();
-                } else {
-                    {
-                        std::lock_guard<std::mutex> lock(t.mutex);
-                        if (t.done.load())
-                            return;
-                        ++t.markers;
-                    }
-                    if (t.take(m.work, m.ranges))
-                        m.drain();
-                }
-                std::lock_guard<std::mutex> lock(t.mutex);
-                t.tables.insert(t.tables.end(), m.found.begin(), m.found.end());
-            }
-        };
-        Run run{*this, stack, here};
-        runWithHelpers(helpers, &Run::work, &run);
         Marker<false> m(*this);
+        roots(m);
+        if (stack)
+            machineStack(m, here);
+        const unsigned helpers = ctx.options.helperThreads;
+        if (!m.drain(helpers ? kAlone : 0)) {
+            shared.swap(m.work);
+            sharedRanges.swap(m.ranges);
+            waiting = shared.size() + sharedRanges.size();
+            markers = 1;
+            runWithHelpers(helpers, &Tracer::markShared, this);
+        }
         weak(m);
+    }
+    /// One marker of several, until nothing is left. first: the collection's own thread.
+    static void markShared(void* tracer, bool first)
+    {
+        Tracer& t = *static_cast<Tracer*>(tracer);
+        Marker<true> m(t);
+        if (!first) {
+            std::lock_guard<std::mutex> lock(t.mutex);
+            if (t.done.load())
+                return;
+            ++t.markers;
+        }
+        m.drain();
+        std::lock_guard<std::mutex> lock(t.mutex);
+        t.tables.insert(t.tables.end(), m.found.begin(), m.found.end());
     }
 
     /// With the marks made: whatever names a cell that has none forgets it, and what such cells own goes.

@@ -5665,41 +5665,8 @@ bool arrayTextPristine(VM& vm, JSValue v)
     return true;
 }
 
-bool plainText(VM& vm, JSObject* o)
-{
-    const std::uint32_t id = o->h.shape;
-    if (o->cls() != ObjClass::Plain || id == vm.plainTextNot)
-        return false;
-    if (vm.plainTextEpoch == vm.globalEpoch && (id == vm.plainTextShapes[0] || id == vm.plainTextShapes[1]))
-        return true;
-    JSObject* const op = vm.protos.object;
-    const auto made = [&](Key key, FastNative fn) {
-        std::uint8_t attrs = 0;
-        const JSValue* const slot = op->findOwn(vm, key, &attrs);
-        if (!slot || (attrs & attr::kAccessor) || !isFunction(*slot))
-            return false;
-        const Rare* const r = asObject(*slot)->rare();
-        return r && r->native == fn;
-    };
-    const auto has = [&](JSObject* p, Key key) { return p->findOwn(vm, key) != nullptr; };
-    bool plain = !o->isDictionary(vm) && made(vm.atoms.toString_, objectToString) && made(vm.atoms.valueOf_, objectValueOf);
-    for (JSObject* p = o; plain; p = p->proto(vm)) {
-        plain = p && p->cls() == ObjClass::Plain && !has(p, vm.atoms.symToPrimitive) && !has(p, vm.atoms.symToStringTag) &&
-                (p == op || (!has(p, vm.atoms.toString_) && !has(p, vm.atoms.valueOf_)));
-        if (p == op)
-            break;
-    }
-    if (!plain) {
-        vm.plainTextNot = id;
-        return false;
-    }
-    if (o != op && vm.watchMethod(o->proto(vm), op)) {
-        vm.plainTextShapes[1] = vm.plainTextEpoch == vm.globalEpoch ? vm.plainTextShapes[0] : id;
-        vm.plainTextShapes[0] = id;
-        vm.plainTextEpoch = vm.globalEpoch;
-    }
-    return true;
-}
+bool isObjectValueOf(JSValue fn) noexcept { return isFunction(fn) && asObject(fn)->rare() && asObject(fn)->rare()->native == objectValueOf; }
+bool isObjectToString(JSValue fn) noexcept { return isFunction(fn) && asObject(fn)->rare() && asObject(fn)->rare()->native == objectToString; }
 
 JSValue arrayText(VM& vm, JSValue v) { return arrayJoin(vm, v, nullptr, 0, nullptr); }
 

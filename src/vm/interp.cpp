@@ -6189,6 +6189,31 @@ static JSValue megaValue(const MegaEntry& e, JSObject* o) noexcept
     return e.index >= VM::kMegaValue ? e.value : *(e.holder ? e.holder : o)->slotAt(e.index);
 }
 
+const TextPlan* textPlanOf(VM& vm, JSObject* o) noexcept
+{
+    const std::uint32_t id = o->h.shape;
+    TextPlan& plan = vm.textPlans[id % std::size(vm.textPlans)];
+    if (plan.shape == id && (!plan.validity || plan.validity->valid))
+        return plan.toString ? &plan : nullptr;
+    if (o->cls() != ObjClass::Plain || o->isDictionary(vm) || std::exchange(vm.textMissed, id) != id)
+        return nullptr;
+    if (plan.validity)
+        vm.releaseValidity(plan.validity);
+    plan = TextPlan{};
+    plan.shape = id;
+    // Where the prototypes have `key`: a slot, or `VM::kMegaAbsent`.
+    const auto inherited = [&](Key key, MegaEntry* e) { return megaFindRead(vm, o, key, true, e) && e->validity && !e->getter && !e->absent; };
+    MegaEntry text, value, exotic, tag;
+    if (!inherited(vm.atoms.toString_, &text) || text.index >= VM::kMegaValue || !inherited(vm.atoms.valueOf_, &value) || value.index >= VM::kMegaValue ||
+        !inherited(vm.atoms.symToPrimitive, &exotic) || exotic.index != VM::kMegaAbsent)
+        return nullptr;
+    plan.untagged = inherited(vm.atoms.symToStringTag, &tag) && tag.index == VM::kMegaAbsent;
+    vm.retainValidity(plan.validity = text.validity);
+    plan.toString = text.holder->slotAt(text.index);
+    plan.valueOf = value.holder->slotAt(value.index);
+    return &plan;
+}
+
 static void megaKeepRead(VM& vm, JSObject* o, const MegaEntry& now) noexcept
 {
     const std::uint32_t i = VM::megaReadSlot(o->h.shape, now.key);

@@ -426,6 +426,11 @@ void VM::forgetAccessors() noexcept
             detail::decRef(e.key);
         e = AccessorEntry{};
     }
+    for (TextPlan& p : textPlans) {
+        if (p.validity)
+            releaseValidity(p.validity);
+        p = TextPlan{};
+    }
 }
 
 void VM::megaClear() noexcept

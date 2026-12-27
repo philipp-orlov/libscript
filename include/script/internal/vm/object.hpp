@@ -756,6 +756,8 @@ JSValue getPropertyMega(VM& vm, JSValue base, Key key);
 bool megaGet(VM& vm, JSObject* o, Key key, JSValue* out) noexcept;
 /// The same, and where the table does not know: by looking, when it is a plain read; one that comes again is learned.
 bool megaReadPlain(VM& vm, JSObject* o, Key key, JSValue* out) noexcept;
+/// How `o` becomes a primitive value, where its shape and its prototypes say it all (`TextPlan`); null otherwise.
+const struct TextPlan* textPlanOf(VM& vm, JSObject* o) noexcept;
 /// `o.key = v` when that writes a data property of `o`'s own or adds one, with nothing of the program's run: by the megamorphic
 /// table, which learns it. False with nothing done otherwise.
 bool megaPut(VM& vm, JSObject* o, Key key, JSValue v) noexcept;

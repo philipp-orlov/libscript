@@ -101,6 +101,17 @@ struct AccessorEntry
     ValidityCell* validity = nullptr;
 };
 
+/// How a plain object of one shape becomes a primitive value (`VM::textPlans`): it has neither method itself, and nothing on
+/// its prototypes under `Symbol.toPrimitive`.
+struct TextPlan
+{
+    std::uint32_t shape = 0;
+    bool untagged = false;              ///< nor under `Symbol.toStringTag`
+    const JSValue* toString = nullptr;  ///< the prototypes' slots of the methods; null: this shape has to be looked at
+    const JSValue* valueOf = nullptr;
+    ValidityCell* validity = nullptr;   ///< holds a count: while it is valid, the prototypes are as they were
+};
+
 /// Where the handlers of one shape have the traps most asked for (`VM::trapSets`).
 struct TrapSet
 {
@@ -683,9 +694,6 @@ struct RealmState
         return regexpLiterals[((pattern.bits ^ (flags.bits << 9)) * 0x9E3779B97F4A7C15u) >> 55];
     }
     std::uint32_t arrayRootShape = 0;
-    /// Shapes whose objects are "[object Object]" as a primitive value, as of `plainTextEpoch` (`bi::plainText`), and the last
-    /// one that was found to be another.
-    std::uint32_t plainTextShapes[2] = {}, plainTextNot = 0, plainTextEpoch = ~0u;
     std::uint32_t arrayTextEpoch = ~0u;  ///< where `globalEpoch` was when `bi::arrayTextPristine` found its methods as made
     std::uint32_t argumentsCalleeShape = 0;  ///< of one with `callee` and nothing else (a sloppy function's)
     std::uint32_t argumentsRootShape = 0;  ///< of an arguments object with no property of its own (0: not known yet)
@@ -1461,6 +1469,9 @@ struct VM : EngineRuntime, RealmState
     }
     /// The accessors `accessorOf` found last, by shape and key: forgotten at each collection, which would keep the prototypes.
     AccessorEntry accessors[256];
+    /// How plain objects of the shapes met last become primitive values (`textPlanOf`), by shape: forgotten with `accessors`.
+    TextPlan textPlans[32];
+    std::uint32_t textMissed = 0;  ///< the shape that had no plan the last time
     void forgetAccessors() noexcept;
     /// The classes whose `super()` was found to do nothing (`doesNothing`), by the place of the call (`superSlot`): not counted,
     /// forgotten when a function gets another prototype or a class its fields, and at each collection.

@@ -379,13 +379,14 @@ JSValue toPrimitiveHint(VM& vm, JSValue v, int hint)
     }
     if (hint == 2 && bi::arrayTextPristine(vm, v))
         return bi::arrayText(vm, v);
-    if (bi::plainText(vm, asObject(v))) {
+    const TextPlan* plan = textPlanOf(vm, asObject(v));
+    if (plan && plan->untagged && bi::isObjectToString(*plan->toString) && (hint == 2 || bi::isObjectValueOf(*plan->valueOf))) {
         const JSValue text = JSValue::cell(vm.atoms.objectObject);
         retain(text);
         return text;
     }
     // `v[Symbol.toPrimitive]`, when it has one, decides.
-    JSValue exotic = getPropertyMega(vm, v, vm.atoms.symToPrimitive);
+    JSValue exotic = plan ? JSValue::undefined() : getPropertyMega(vm, v, vm.atoms.symToPrimitive);
     if (exotic.isException())
         return exotic;
     if (isFunction(exotic)) {
@@ -409,11 +410,20 @@ JSValue toPrimitiveHint(VM& vm, JSValue v, int hint)
     const Key first = preferString ? vm.atoms.toString_ : vm.atoms.valueOf_;
     const Key second = preferString ? vm.atoms.valueOf_ : vm.atoms.toString_;
     for (const Key key : {first, second}) {
-        JSValue method = getPropertyMega(vm, v, key);
+        JSValue method;
+        if (plan) {
+            method = key == vm.atoms.toString_ ? *plan->toString : *plan->valueOf;
+            if (bi::isObjectValueOf(method))  // (the object itself: no primitive value)
+                continue;
+            retain(method);
+            plan = nullptr;  // (what the call does may end it)
+        } else {
+            method = getPropertyMega(vm, v, key);
+        }
         if (method.isException())
             return method;
         if (isFunction(method)) {
-            JSValue result = vm.call(method, v, nullptr, 0);
+            JSValue result = vm.callLight(method, v, nullptr, 0);
             release(method);
             if (result.isException())
                 return result;

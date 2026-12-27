@@ -3223,10 +3223,13 @@ struct Pass
             return false;
         };
         for (std::uint32_t b = 0; b < nb; ++b)
-            if (after[b] && !dominates(to, b))
+            if (after[b] && !dominates(to, b)) {
+                if (names(g.blocks[b].state))
+                    return false;
                 for (Id v : g.blocks[b].code)
                     if (g.nodes[v].in[0] == o || names(g.nodes[v].state))
                         return false;
+            }
         // Its shape there, and which slots that has.
         std::uint32_t shape = kNo;
         std::uint32_t stored = 0;

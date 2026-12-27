@@ -256,7 +256,7 @@ std::uint32_t tableSizeOf(JSObject* table) noexcept;
 /// Also where optimized code probes the key index (`slots`, its begin and end) and an entry's `key`, `value` and `live`.
 struct TableLayout
 {
-    std::int32_t entries = 0, dead = 0;
+    std::int32_t entries = 0, dead = 0, last = 0;  ///< `last`: the position of the entry found last
     std::int32_t slots = 0, key = 0, value = 0, live = 0, seq = 0;
     std::int32_t nextSeq = 0;  ///< in the state: the number of the next entry to come
     bool ok = false;

@@ -1092,6 +1092,9 @@ struct VM : EngineRuntime, RealmState
     /// Whether a function turning hot takes the code of the functions its calls reached into its own block (`mergeInline`).
     bool mergeInlining = false;
     bool copiesMade = false;  ///< `mergeInline` has made a copy of a block (`dropCopies`)
+    /// What the optimized code of the blocks that merging made block `of` from had learned (`Tier1Code::graphNotes`), until `of` has
+    /// baseline code to keep it.
+    struct { std::uint64_t of = 0; LeanVec<std::uint8_t> notes; } copyNotes;
     /// Whether the SSA tier takes a `typeof` that has met numbers only for "number", with one check of its operand.
     /// 2 (testing): every such place, whatever it has met, until its check fails.
     std::uint8_t typeofNumbers = 1;

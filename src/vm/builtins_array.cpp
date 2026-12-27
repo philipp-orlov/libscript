@@ -913,36 +913,40 @@ std::uint32_t findWord(const std::uint64_t* p, std::uint32_t from, std::uint32_t
     uint64x2_t wide[N];
     for (std::size_t k = 0; k < N; ++k)
         wide[k] = vdupq_n_u64(x[k]);
-    const auto pair = [p, wide](std::uint32_t at) {
-        const uint64x2_t a = vld1q_u64(p + at);
+    // (By a pointer: with a number each load has its address made anew.)
+    const std::uint64_t* q = p + i;
+    const auto pair = [&](std::size_t at) {
+        const uint64x2_t a = vld1q_u64(q + at);
         uint64x2_t hit = vceqq_u64(a, wide[0]);
         for (std::size_t k = 1; k < N; ++k)
             hit = vorrq_u64(hit, vceqq_u64(a, wide[k]));
         return hit;
     };
-    const auto eight = [pair](std::uint32_t at) {
+    const auto eight = [&](std::size_t at) {
         return vorrq_u64(vorrq_u64(pair(at), pair(at + 2)), vorrq_u64(pair(at + 4), pair(at + 6)));
     };
     const auto any = [](uint64x2_t hit) { return vgetq_lane_u64(vreinterpretq_u64_u32(vpmaxq_u32(vreinterpretq_u32_u64(hit), vreinterpretq_u32_u64(hit))), 0) != 0; };
     // (Sixteen a step while none is one: as fast as the memory gives them.)
-    for (; i + 16 <= end; i += 16)
-        if (any(vorrq_u64(eight(i), eight(i + 8))))
+    std::uint32_t left = i < end ? end - i : 0;
+    for (; left >= 16; left -= 16, q += 16)
+        if (any(vorrq_u64(eight(0), eight(8))))
             break;
-    // (Which of eight it is: a byte for each.)
-    const auto first = [pair](std::uint32_t at) {
-        const uint32x4_t a = vuzp1q_u32(vreinterpretq_u32_u64(pair(at)), vreinterpretq_u32_u64(pair(at + 2)));
-        const uint32x4_t b = vuzp1q_u32(vreinterpretq_u32_u64(pair(at + 4)), vreinterpretq_u32_u64(pair(at + 6)));
+    // (Which of the eight at `q` it is: a byte for each.)
+    const auto first = [&] {
+        const uint32x4_t a = vuzp1q_u32(vreinterpretq_u32_u64(pair(0)), vreinterpretq_u32_u64(pair(2)));
+        const uint32x4_t b = vuzp1q_u32(vreinterpretq_u32_u64(pair(4)), vreinterpretq_u32_u64(pair(6)));
         const uint16x8_t c = vuzp1q_u16(vreinterpretq_u16_u32(a), vreinterpretq_u16_u32(b));
         const std::uint64_t bytes = vget_lane_u64(vreinterpret_u64_u8(vmovn_u16(c)), 0);
         return bytes ? std::uint32_t(__builtin_ctzll(bytes)) >> 3 : 8u;
     };
-    for (; i + 8 <= end; i += 8)
-        if (const std::uint32_t k = first(i); k < 8)
-            return i + k;
-    if (i < end && end - from >= 8) {  // (the last eight: those looked at already are none)
-        const std::uint32_t k = first(end - 8);
-        return end - 8 + k;
+    for (; left >= 8; left -= 8, q += 8)
+        if (const std::uint32_t k = first(); k < 8)
+            return std::uint32_t(q - p) + k;
+    if (left && end - from >= 8) {  // (the last eight: those looked at already are none)
+        q = p + (end - 8);
+        return end - 8 + first();
     }
+    i = std::uint32_t(q - p);
 #endif
     for (; i < end; ++i)
         for (std::uint64_t w : x)

@@ -4307,7 +4307,7 @@ static void oddNaNs(Graph& g)
     }
     each([&](Id, const Node& c) {
         Node& n = const_cast<Node&>(c);
-        const Id x = n.op == NOp::BoxF64 ? n.in[0] : n.op == NOp::StElemF ? n.in[2] : kNo;
+        const Id x = n.op == NOp::BoxF64 ? n.in[0] : n.op == NOp::StElemF || (n.op == NOp::PutElem && g.nodes[n.in[2]].rep == Rep::F64) ? n.in[2] : kNo;
         if (x != kNo)
             n.flag = std::uint8_t(odd[x] ? n.flag | kFDirty : n.flag & ~kFDirty);
     });

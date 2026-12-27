@@ -723,7 +723,9 @@ collector does not see counts, with `hold` and `unhold` (`script::Value` does it
 
 `Baseline::allocCellHere(bytes, header, slow, shapeInR8)` is the only place in compiled code that knows how a cell of the vm core
 is made. The routines that join strings (text_stubs.inc) make string cells in the same way, with the words that
-`ContextImpl::newTraced` writes. C++ code uses `VM::allocCell`. Compiled code does this:
+`ContextImpl::newTraced` writes. The graph tier finds the size of `new Array(n)` with 7 to 58 elements when the code runs
+(`GraphEmit::newArr`). The routine of the megamorphic store makes the first buffer for properties outside an object. C++ code
+uses `VM::allocCell`. Compiled code does this:
 
 1. Load `bump` of the `TraceHeap::Room` for the size (`TraceHeap::room(Space::Cells, bytes)`). Its address is a constant for
    as long as the context lives.
@@ -843,6 +845,7 @@ kind, so a program sees no difference.
 - Each kind has eight bytes for an element. A change of kind is made in place: no memory is asked for, no cell moves.
 - A whole number read from an array of doubles is an int32 again (`JSArray::get`).
 - An array of int32s or of doubles holds no cell. Freeing one, and the collector's walk, skip its elements.
+- A number that keeps the kind does not change the class. The graph tier then looks at the class once in a loop.
 - Such an array is never frozen and always extensible: `Object.freeze`, `seal` and `preventExtensions` make values of
   it first.
 - Runtime code that knows values only asks for them (`JSArray::vals`), and the array is one of values from then on.
@@ -916,7 +919,9 @@ until another read has missed in its place. Stores are learned at the second mis
 Where other accessors are is kept apart (`VM::accessors`, `accessorOf`): for `Reflect.get`, `Reflect.has`, and the getters that
 a marked site calls. When all objects at a site have the same getter, optimized code runs it in place, also for several shapes
 (`getterAt`, `JNotGetter`). `super()` that reaches a constructor with nothing to do gives `this` with no call
-(`doesNothing`, `VM::emptySupers`). A call of
+(`doesNothing`, `VM::emptySupers`). In the graph tier, `super(n)` of a class of arrays makes the array in place, with the
+shape of the class (`superCall`). Classes with no constructor of their own can be between the two. `new` of a function in script
+that is not taken in makes `this` in place and calls the code directly (`GraphLower::construct`). A call of
 `Reflect.get` that a getter in script answers, or of `f.apply(that, list)`, becomes the call of that function: the runtime puts
 it into the window of the native (`scriptVmJitCallThrough`), and compiled code enters it with no C++ frame below it.
 In optimized code, a read (`LdPoly`) or a store (`StPoly`) of more shapes than its cases goes on in the tables. A marked site

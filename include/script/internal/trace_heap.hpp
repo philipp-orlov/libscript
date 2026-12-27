@@ -68,6 +68,11 @@ public:
     static std::size_t usableSize(std::size_t bytes) noexcept { return slotBytesOf(classOf(bytes)); }
 
     Room* room(Space space, std::size_t bytes) noexcept { return &classes_[std::size_t(space)][classOf(bytes)].room; }
+    /// Where that is in the heap, for code that many heaps use.
+    static std::ptrdiff_t roomAt(Space space, std::size_t bytes) noexcept
+    {
+        return std::ptrdiff_t(offsetof(TraceHeap, classes_) + (std::size_t(space) * kClassCount + classOf(bytes)) * sizeof(Class));
+    }
 
     /// A slot, or null when the current run is used up: then `refill`, after which there is one.
     BASE_ALWAYS_INLINE void* tryAllocate(Space space, std::size_t bytes) noexcept

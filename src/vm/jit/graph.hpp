@@ -380,6 +380,7 @@ enum : std::uint16_t {
     X(Proof, None, 0)                                             \
     X(LdFrame, Tag, nf::Effect)                                   \
     X(StFrame, None, nf::Effect)                                  \
+    X(StTarget, None, nf::Effect)                                 \
     X(BoxI32, Tag, nf::Pure)                                      \
     X(BoxF64, Tag, nf::Pure)                                      \
     X(BoxBool, Tag, nf::Pure)                                     \

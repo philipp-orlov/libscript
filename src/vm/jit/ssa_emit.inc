@@ -4492,19 +4492,20 @@ bool Baseline::ssaPutProp(std::uint32_t i, const ssa::Bits& liveAfter)
 /// Whether `new` instruction `i` can be made in place (`SsaNew`): its constructor, as the register's last global or upvalue
 /// read found it, is a plain function whose body stores arguments or constants into new properties of `this` (each an
 /// add its cache saw, into an inline slot) and returns undefined.
-bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out)
+/// `of`: only the object `new` of that function makes, whose code then runs as it is.
+bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out, JSFunction* of)
 {
     const Ins& in = code_->code[i];
     // `NewThis`: only the object (the constructor's body follows in the code).
-    const bool thisOnly = in.opcode() == Op::NewThis;
-    if (ssaOn_ < 2 || (in.opcode() != Op::New && !thisOnly) || (i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed)))
+    const bool thisOnly = of || in.opcode() == Op::NewThis;
+    if (ssaOn_ < 2 || (in.opcode() != Op::New && !thisOnly) || (!of && i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed)))
         return false;
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     static const bool noNew = std::getenv("SSA_NONEW") != nullptr;
     if (noNew)
         return false;
 #endif
-    JSValue known = guessBefore(i, in.b);
+    JSValue known = of ? toJSValue(of) : guessBefore(i, in.b);
     if (!isFunction(known) && thisOnly)
         known = checkedBefore(i, in.b);
     if (!isFunction(known))
@@ -4547,8 +4548,9 @@ bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out)
         const void* key = nullptr;         ///< Key: a private name
         JSFunction* fn = nullptr;          ///< Super: the parent constructor
     };
-    auto constOf = [](const Ins& x) {
-        return x.opcode() == Op::LoadUndef ? JSValue::undefined() : x.opcode() == Op::LoadNull ? JSValue::null()
+    auto constOf = [](const CodeBlock* of, const Ins& x) {
+        return x.opcode() == Op::LoadK     ? of->consts[x.kIndex()]
+             : x.opcode() == Op::LoadUndef ? JSValue::undefined() : x.opcode() == Op::LoadNull ? JSValue::null()
              : x.opcode() == Op::LoadInt   ? JSValue::int32(x.imm()) : JSValue::boolean(x.opcode() == Op::LoadTrue);
     };
     // `this.#x = v` (`define`: the initialiser's `#x = v`) at the index the site found, the shape as it was.
@@ -4657,12 +4659,12 @@ bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out)
                 fr[fi.a].own = slot;
                 break;
             }
-            case Op::LoadUndef: case Op::LoadNull: case Op::LoadTrue: case Op::LoadFalse: case Op::LoadInt:
+            case Op::LoadK: case Op::LoadUndef: case Op::LoadNull: case Op::LoadTrue: case Op::LoadFalse: case Op::LoadInt:
                 if (fi.a == 0 || fi.a >= F->nregs)
                     return false;
                 fr[fi.a] = RV{};
                 fr[fi.a].k = RV::Const;
-                fr[fi.a].c = constOf(fi);
+                fr[fi.a].c = constOf(F, fi);
                 break;
             case Op::DefPrivate: case Op::DefPrivMethod: {
                 // A constant, or (a private method) the function an upvalue holds, checked to hold it when the code runs.
@@ -4821,12 +4823,12 @@ bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out)
                 r[ci.a].own = slot;
                 break;
             }
-            case Op::LoadUndef: case Op::LoadNull: case Op::LoadTrue: case Op::LoadFalse: case Op::LoadInt:
+            case Op::LoadK: case Op::LoadUndef: case Op::LoadNull: case Op::LoadTrue: case Op::LoadFalse: case Op::LoadInt:
                 if (ci.a == 0 || !reg(ci.a))
                     return false;
                 r[ci.a] = RV{};
                 r[ci.a].k = RV::Const;
-                r[ci.a].c = constOf(ci);
+                r[ci.a].c = constOf(B, ci);
                 break;
             case Op::PutProp: {
                 // An add, or (after a field initialiser) a store over a field the object has.
@@ -8383,7 +8385,7 @@ CodeBlock* Baseline::ssaDirectCallee(std::uint32_t i) const
         (code_->flags & CodeBlock::kBuiltin))
         return nullptr;
     CodeBlock* C = vm_.codeByUid(code_->callProf[i]);
-    if (!C || C->inlinedFrom || (!def_ && in.c > C->nparams) ||
+    if (!C || (!def_ && in.c > C->nparams) ||
         (C->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs | CodeBlock::kArgCount |
                      CodeBlock::kClassConstructor | CodeBlock::kProgram)) || capturesArgs(C, in.c))
         return nullptr;

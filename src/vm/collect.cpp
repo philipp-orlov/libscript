@@ -61,8 +61,16 @@ struct VM::Tracer
     };
     internal::Vec<Outside> outside;
     GcList tables;  ///< cells with a weak table that are in use
+    /// The values of a long array that are still to be looked at: some at a time, so that no list of what waits gets long.
+    struct Range
+    {
+        const JSValue *at, *end;
+    };
+    static constexpr std::ptrdiff_t kPiece = 1024;
     std::mutex mutex;
     GcList shared;  ///< cells to look at that any marker may take
+    Vec<Range> sharedRanges;
+    std::atomic<std::size_t> waiting{0};  ///< how many both hold: a marker with nothing looks here, and leaves the lock to the others
     std::atomic<std::uint32_t> idle{0}, markers{0};
     std::atomic<bool> done{false};
 
@@ -75,6 +83,8 @@ struct VM::Tracer
         Tracer& t;
         VM& vm;
         GcList work;
+        Vec<Range> ranges;
+        std::uint64_t seen[256] = {};  ///< cells of long arrays that have their mark
         GcList found;                ///< for `Tracer::tables`
         Vec<JSValue> held;           ///< what a native state lists
 
@@ -262,19 +272,9 @@ struct VM::Tracer
                     const JSValue* const store = a->store;
                     std::uint32_t i = a->firstCell();
                     const std::uint32_t length = a->length;
-                    if (length - i >= 1024 && length > i) {
-                        // Often the same few cells again and again (texts): each is marked once.
-                        std::uint64_t seen[256] = {};
-                        for (; i < length; ++i) {
-                            const JSValue v = store[i];
-                            if (!v.isCell())
-                                continue;
-                            std::uint64_t& last = seen[(v.bits >> 4) % 256];
-                            if (last != v.bits) {
-                                last = v.bits;
-                                cell(v.asCell());
-                            }
-                        }
+                    if (length > i && length - i > kPiece) {
+                        ranges.push_back({store + i, store + length});
+                        break;
                     }
                     for (; i < length; ++i)
                         value(store[i]);
@@ -371,10 +371,36 @@ struct VM::Tracer
                         }
                     }
                 }
-                if constexpr (!Shared)
+                if (!ranges.empty())
+                    piece();
+                else if constexpr (!Shared)
                     return;
-                else if (!t.take(work))
+                else if (!t.take(work, ranges))
                     return;
+            }
+        }
+        /// The next values of a long array. Often the same few cells again and again (texts): each is marked once.
+        void piece()
+        {
+            Range& r = ranges.back();
+            const JSValue* p = r.at;
+            const JSValue* const end = r.end - p > kPiece ? p + kPiece : r.end;
+            if (end == r.end)
+                ranges.pop_back();
+            else if (r.at = end; Shared && r.end - end > kPiece && t.idle.load(std::memory_order_relaxed)) {
+                const JSValue* const middle = end + (r.end - end) / 2;
+                std::lock_guard<std::mutex> lock(t.mutex);
+                t.sharedRanges.push_back({middle, std::exchange(r.end, middle)});
+                t.waiting.fetch_add(1, std::memory_order_relaxed);
+            }
+            for (; p != end; ++p) {
+                if (!p->isCell())
+                    continue;
+                std::uint64_t& last = seen[(p->bits >> 4) % 256];
+                if (last != p->bits) {
+                    last = p->bits;
+                    cell(p->asCell());
+                }
             }
         }
         /// Half of what waits here goes to the markers that have nothing. The older half: it leads to more.
@@ -384,22 +410,31 @@ struct VM::Tracer
             {
                 std::lock_guard<std::mutex> lock(t.mutex);
                 t.shared.insert(t.shared.end(), work.begin(), work.begin() + std::ptrdiff_t(half));
+                t.waiting.fetch_add(half, std::memory_order_relaxed);
             }
             work.erase(work.begin(), work.begin() + std::ptrdiff_t(half));
         }
     };
 
     /// Something for a marker with nothing left; false when no marker has anything.
-    bool take(GcList& work)
+    bool take(GcList& work, Vec<Range>& ranges)
     {
         idle.fetch_add(1);
         for (unsigned spins = 0;; ++spins) {
-            {
+            if (waiting.load(std::memory_order_relaxed) || idle.load() == markers.load()) {
                 std::lock_guard<std::mutex> lock(mutex);
+                if (!sharedRanges.empty()) {
+                    ranges.push_back(sharedRanges.back());
+                    sharedRanges.pop_back();
+                    waiting.fetch_sub(1, std::memory_order_relaxed);
+                    idle.fetch_sub(1);
+                    return true;
+                }
                 if (!shared.empty()) {
                     const std::size_t n = std::min<std::size_t>(shared.size(), std::max<std::size_t>(64, shared.size() / 4));
                     work.assign(shared.end() - std::ptrdiff_t(n), shared.end());
                     shared.resize(shared.size() - n);
+                    waiting.fetch_sub(n, std::memory_order_relaxed);
                     idle.fetch_sub(1);
                     return true;
                 }
@@ -608,7 +643,7 @@ struct VM::Tracer
             for (const SavedArg& s : vm.savedArgs_)
                 if (TraceHeap::marked(s.args))
                     m.value(s.value);
-            if (m.work.empty() && m.found.empty())
+            if (m.work.empty() && m.ranges.empty() && m.found.empty())
                 return;
         }
     }
@@ -641,6 +676,8 @@ struct VM::Tracer
             if (stack)
                 machineStack(m, here);
             shared.swap(m.work);
+            sharedRanges.swap(m.ranges);
+            waiting.store(shared.size() + sharedRanges.size());
             tables.swap(m.found);
         }
         struct Run
@@ -655,7 +692,7 @@ struct VM::Tracer
                     ++t.markers;
                 }
                 Marker<true> m(t);
-                if (t.take(m.work))
+                if (t.take(m.work, m.ranges))
                     m.drain();
                 std::lock_guard<std::mutex> lock(t.mutex);
                 t.tables.insert(t.tables.end(), m.found.begin(), m.found.end());

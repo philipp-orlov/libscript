@@ -416,6 +416,34 @@ DIRECT(scriptVmArrayShift)
     return v.isHole() ? JSValue::undefined().bits : directResult(*vm, v);
 }
 
+/// `a.at(i)` of an array's own element.
+DIRECT(scriptVmArrayAt)
+{
+    if (argc < 1 || !thisAndArgs[1].isInt32() || !isArray(thisAndArgs[0]))
+        return 0;
+    const JSArray* const a = static_cast<JSArray*>(asObject(thisAndArgs[0]));
+    const std::int64_t n = a->length, i = thisAndArgs[1].asInt32(), at = i < 0 ? n + i : i;
+    if (at < 0 || at >= n)
+        return JSValue::undefined().bits;
+    const JSValue v = a->get(std::uint32_t(at));
+    return v.isHole() ? 0 : sameValue(*vm, v);
+}
+
+/// `text.at(i)`.
+DIRECT(scriptVmStringAt)
+{
+    if (argc < 1 || !thisAndArgs[1].isInt32() || !isString(thisAndArgs[0]))
+        return 0;
+    const std::int64_t n = asString(thisAndArgs[0])->length, i = thisAndArgs[1].asInt32(), at = i < 0 ? n + i : i;
+    if (at < 0 || at >= n)
+        return JSValue::undefined().bits;
+    try {
+        return directResult(*vm, makeString(*vm, asString(thisAndArgs[0])->text().substr(std::size_t(at), 1)));
+    } catch (...) {
+        return 0;
+    }
+}
+
 DIRECT(scriptVmArrayUnshift)
 {
     JSArray* const a = plainArray(*vm, thisAndArgs[0]);
@@ -736,8 +764,10 @@ void installDirect(VM& vm)
     give(sp, "toLowerCase", scriptVmStringLower);
     give(sp, "toUpperCase", scriptVmStringUpper);
     give(sp, "concat", scriptVmStringConcat);
+    give(sp, "at", scriptVmStringAt);
     JSObject* const ap = vm.protos.array;
     give(ap, "slice", scriptVmArraySlice);
+    give(ap, "at", scriptVmArrayAt);
     give(ap, "concat", scriptVmArrayConcat);
     give(ap, "splice", scriptVmArraySplice);
     give(ap, "shift", scriptVmArrayShift);

@@ -872,6 +872,85 @@ TEST(aFunctionsSecondWayIn)
     CHECK(refused);
 }
 
+// What `aFunctionThatFails` counts, and the int its C function sets.
+int gFailed = 0, gRuns = 0, gThrown = 0;
+double quotientC(int a, int b, float c)
+{
+    ++gRuns;
+    if (!b) {
+        gFailed = 1;
+        return 0;
+    }
+    return a / b + double(c);
+}
+bool oddC(int a) { return (a & 1) != 0; }
+void noteC(int a) { gRuns += a & 1; }
+
+TEST(aFunctionThatFails)
+{
+    // Called from the code of every tier, between values that live across the call: each failure throws once, and the C
+    // function has run once for each call.
+    using Entry = js::Context::NumberEntry;
+    js::Context ctx;
+    const auto native = [](js::CallInfo& ci) -> js::Value {
+        if (gFailed) {
+            gFailed = 0;
+            ++gThrown;
+            throw js::Error(js::ErrorCode::RangeError, "no quotient");
+        }
+        const double r = quotientC(ci.arg(0).toInt(), ci.arg(1).toInt(), float(ci.arg(2).toDouble()));
+        if (std::exchange(gFailed, 0)) {
+            ++gThrown;
+            throw js::Error(js::ErrorCode::RangeError, "no quotient");
+        }
+        return js::Value(r);
+    };
+    js::Value quotient = ctx.function("quotient", native, 3);
+    ctx.numberEntry(quotient, nullptr, [](void*, Entry& out) {
+        out.function = reinterpret_cast<void*>(&quotientC);
+        out.failed = &gFailed;
+        out.count = 3;
+        out.params[0] = out.params[1] = Entry::Int32;
+        out.params[2] = Entry::Float;
+        out.result = Entry::Double;
+        return true;
+    });
+    js::Value odd = ctx.function("odd", [](js::CallInfo& ci) -> js::Value { return js::Value(oddC(ci.arg(0).toInt())); }, 1);
+    ctx.numberEntry(odd, nullptr, [](void*, Entry& out) {
+        out.function = reinterpret_cast<void*>(&oddC);
+        out.count = 1;
+        out.params[0] = Entry::Int32;
+        out.result = Entry::Bool;
+        return true;
+    });
+    js::Value note = ctx.function("note", [](js::CallInfo& ci) -> js::Value { noteC(ci.arg(0).toInt()); return js::Value(); }, 1);
+    ctx.numberEntry(note, nullptr, [](void*, Entry& out) {
+        out.function = reinterpret_cast<void*>(&noteC);
+        out.count = 1;
+        out.params[0] = Entry::Int32;
+        return true;
+    });
+    ctx.global().set("quotient", quotient);
+    ctx.global().set("odd", odd);
+    ctx.global().set("note", note);
+    ctx.eval("function run(n, every) { let a = 1, x = 0.5, bad = 0, odds = 0, none = 0; for (let i = 0; i < n; i++) {"
+             "  try { x = x * 0.5 + quotient(i, i % every ? 3 : 0, 0.25); a = (a * 5 + i) | 0; } catch (e) { bad++; a ^= 1; }"
+             "  if (odd(i)) odds++; if (note(i) === undefined) none++; }"
+             "  return [a, x.toFixed(3), bad, odds, none].join(); }");
+    gRuns = gThrown = 0;
+    const std::string first = ctx.eval("run(300000, 1e9)").toString();  // (it fails at the first)
+    CHECK_EQ(gRuns, 450000);
+    CHECK_EQ(gThrown, 1);
+    CHECK_EQ(first.substr(first.find(',') + 1), std::string("199998.500,1,150000,300000"));
+    gRuns = gThrown = 0;
+    const std::string often = ctx.eval("run(300000, 1000)").toString();
+    CHECK_EQ(gRuns, 450000);
+    CHECK_EQ(gThrown, 300);
+    CHECK_EQ(often, ctx.eval("function plain(n, every) { let a = 1, x = 0.5, bad = 0; for (let i = 0; i < n; i++) {"
+                             "  if (i % every) { x = x * 0.5 + Math.trunc(i / 3) + 0.25; a = (a * 5 + i) | 0; } else { bad++; a ^= 1; } }"
+                             "  return [a, x.toFixed(3), bad, n / 2, n].join(); } plain(300000, 1000)").toString());
+}
+
 TEST(numberFunctionDataReleasedWhileTheCellsAreThere)
 {
     // At the end of the context the data of a number function goes while every cell is still there, as the captured

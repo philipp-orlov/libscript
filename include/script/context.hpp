@@ -508,10 +508,12 @@ public:
         int (*call)(void* target, std::uint64_t* slots) = nullptr;
         void* target = nullptr;
         /// In place of `call`: a C function with these parameters (at most `kMostWhole` that are no floating-point
-        /// numbers) and this result, called as it is while the int at `busy` is 0. It must not call back into the engine.
+        /// numbers) and this result, called as it is while the int at `busy` is 0 (always, when `busy` is null). It must not
+        /// call back into the engine. The int at `failed`, when that is given, is not 0 after a call that failed, as above.
         static constexpr std::size_t kMostWhole = 6;
         void* function = nullptr;
         const int* busy = nullptr;
+        const int* failed = nullptr;
         std::uint8_t count = 0;
         Kind params[kMost] = {};
         Kind result = None;

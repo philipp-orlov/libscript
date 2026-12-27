@@ -550,6 +550,8 @@ enum : std::uint16_t {
     X(CallC, Tag, nf::Effect | nf::Guard | nf::CCall)             \
     /* The same of what neither reads nor writes anything the program can change. */ \
     X(PureC, Tag, nf::Pure | nf::Guard | nf::CCall)               \
+    /* A function of numbers through its second way in (`imm`: the `Context::NumberEntry`; the arguments are in `ext`). */ \
+    X(CallN, None, nf::Effect | nf::Guard | nf::CCall)            \
     X(NewObj, Tag, nf::Effect | nf::Cold)                         \
     X(NewArr, Tag, nf::Effect | nf::Cold)                         \
     X(NewClos, Tag, nf::Effect | nf::Cold)                        \

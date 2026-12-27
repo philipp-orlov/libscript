@@ -877,7 +877,7 @@ struct GraphEmit
             if (g.callees[n.aux].regexp)
                 w.early = bit(8);
             break;
-        case NOp::PureC: w.outEarly = true; w.regIn = 0; break;
+        case NOp::PureC: case NOp::CallN: w.outEarly = true; w.regIn = 0; break;
         case NOp::PxPart: case NOp::IsArray: w.outEarly = true; break;
         case NOp::IsTest: case NOp::BrTest: w.early = bit(8) | bit(2) | bit(0); break;
         case NOp::NewObj: w.early = bit(8) | bit(3) | bit(2) | bit(1); w.out = 8; w.regIn = 0; break;
@@ -1060,6 +1060,7 @@ struct GraphEmit
         case NOp::CkBound: case NOp::CkNotBits: case NOp::CkHoleF: case NOp::CkFill: case NOp::LdChar: case NOp::CharStr: return note::Miss;
         case NOp::StPoly: return n.flag & kFRun ? note::Other : note::Miss;
         case NOp::CallC: case NOp::Join: case NOp::Append: case NOp::StrOrder: return note::Shape | note::Miss;
+        case NOp::CallN: return note::NotNum;
         case NOp::PutElem: return n.aux & 2 ? note::Shape | note::Miss : note::Shape;
         case NOp::LdPoly: return n.flag & kFMega ? note::Shape | note::Miss : note::Shape;
         case NOp::LdElemAny: return note::Miss | note::Overflow;
@@ -2602,6 +2603,7 @@ struct GraphEmit
         case NOp::LdInt: loadInt(v); break;
         case NOp::StInt: storeInt(v); return;
         case NOp::CallC: case NOp::PureC: callC(v); break;
+        case NOp::CallN: callN(v); break;
         case NOp::FnUid: functionUid(v); break;
         case NOp::PxPart: proxyPartOf(v); break;
         case NOp::PxOpen: proxyOpen(v); return;
@@ -4622,6 +4624,105 @@ struct GraphEmit
         a.rawZero(false, true, kT3, bad);
         movX(outG(v), kT3);
         a.bind(end);
+    }
+    /// The function of a `Context::NumberEntry` with its arguments in C's registers, or its `call` with them in the VM's slots.
+    void callN(Id v)
+    {
+        using namespace graph;
+        using Entry = Context::NumberEntry;
+        const Node& n = nd(v);
+        const Entry& e = *reinterpret_cast<const Entry*>(n.imm);
+        const graph::List<Id>& args = G.lists[n.ext];
+        const graph::List<int> r = kept(keptFor(v));
+        Label& bad = out(v);
+        const auto leaveIf = [&](const int* p) {
+            a.rawImm(kT2, reinterpret_cast<std::uint64_t>(p));
+            ld(At::LdrW, kT2, kT2, 0);
+            a.rawZero(true, false, kT2, bad);
+        };
+        const auto slot = [](std::uint32_t k) { return kVmNumberSlots + std::int32_t(8 * k); };
+        const auto call = [&](std::uint64_t f) {
+            a.rawImm(kT3, f);
+            a.raw(0xAA1E03FBu);  // mov x27, x30
+            a.raw(0xD63F0000u | unsigned(kT3) << 5);
+            a.raw(0xAA1B03FEu);
+        };
+        if (e.function && e.busy)
+            leaveIf(e.busy);
+        for (std::uint32_t k = 0; k < e.count; ++k) {
+            if (e.params[k] == Entry::Address) {
+                a.raw(0x9E780000u | unsigned(fpr(args[k])) << 5 | kT2);  // fcvtzs x16, d
+                a.rawImm(kT3, std::uint64_t(1) << 63);  // NaN, or past the lower end
+                cmpX(kT2, kT3);
+                cond(EQ, bad);
+                ld(At::StrX, kT2, kVm, slot(k));
+            } else if (e.function) {
+                continue;
+            } else if (e.params[k] == Entry::Int32) {
+                ld(At::StrW, gpr(args[k], kT2), kVm, slot(k));
+            } else if (e.params[k] == Entry::Float) {
+                a.raw(0x1E624000u | unsigned(fpr(args[k])) << 5 | kVT);  // fcvt s31, d
+                fmovXD(kT2, kVT);
+                ld(At::StrW, kT2, kVm, slot(k));
+            } else {
+                ld(At::StrD, fpr(args[k]), kVm, slot(k));
+            }
+        }
+        const std::int32_t room = save(r);
+        const bool fp = e.result == Entry::Float || e.result == Entry::Double;
+        if (e.function) {
+            graph::List<Move> m;
+            graph::List<std::pair<int, std::uint32_t>> addresses;
+            graph::List<int> ints, floats;
+            int whole = 0, doubles = 0;
+            for (std::uint32_t k = 0; k < e.count; ++k) {
+                if (e.params[k] == Entry::Address) {
+                    addresses.push_back({whole++, k});
+                    continue;
+                }
+                const bool isInt = e.params[k] == Entry::Int32;
+                (isInt ? ints : floats).push_back(isInt ? whole : e.params[k] == Entry::Float ? doubles : -1);
+                const Loc to = isInt ? whole++ : 32 + doubles++;
+                Loc l = isK(nd(args[k]).op) ? kNowhere : A.in(args[k], place_);
+                if (l < 0 && l > kFrameLoc && l != kNowhere)
+                    l -= room / 8;  // (the stack has moved)
+                if (l != to)
+                    m.push_back({l, to, args[k]});
+            }
+            moves(m);
+            for (int x : ints)
+                a.raw(0x93407C00u | unsigned(x) << 5 | unsigned(x));  // sxtw: a parameter that C declares wider gets the number too
+            for (int x : floats)
+                if (x >= 0)
+                    a.raw(0x1E624000u | unsigned(x) << 5 | unsigned(x));
+            for (const auto& [x, k] : addresses)
+                ld(At::LdrX, x, kVm, slot(k));
+            call(reinterpret_cast<std::uint64_t>(e.function));
+        } else {
+            a.rawImm(0, reinterpret_cast<std::uint64_t>(e.target));
+            a.rawAdd(1, kVm, kVmNumberSlots);
+            call(reinterpret_cast<std::uint64_t>(e.call));
+            movX(kT2, 0);
+            if (fp)
+                ld(At::LdrD, 0, kVm, slot(0));
+            else
+                ld(At::LdrW, 0, kVm, slot(0));
+        }
+        if (fp) {
+            if (e.result == Entry::Float)
+                a.raw(0x1E22C000u);  // fcvt d0, s0
+            movD(outF(v), 0);
+        } else if (e.result == Entry::Bool) {
+            a.raw(0x72001C1Fu);  // tst w0, 0xff
+            cset(outG(v), NE);
+        } else if (e.result == Entry::Int32) {
+            a.raw(0x2A0003E0u | unsigned(outG(v)));  // mov w, w0
+        }
+        restore(r, room);
+        if (!e.function)
+            a.rawZero(true, false, kT2, bad);
+        else if (e.failed)
+            leaveIf(e.failed);
     }
     /// `Program::refuses` in line, for a call of a `CCallee::regexp` with an object and a string: null or false and on to `end`
     /// when the unit at `lastIndex` (at 0, for an expression that has no use for it) can begin no match. All else goes on to

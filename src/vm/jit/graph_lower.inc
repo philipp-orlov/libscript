@@ -2706,6 +2706,32 @@ struct GraphLower
         def(konst(site));
         return true;
     }
+    /// The call of a function of numbers through its second way in, when what the arguments have been are numbers.
+    bool numberCall(JSFunction* f, const Context::NumberEntry& entry)
+    {
+        using namespace graph;
+        using Entry = Context::NumberEntry;
+        const Ins& in = code.code[i_];
+        for (unsigned k = 0; k < entry.count; ++k)
+            if (!(think(in.b + 2u + k) & ty::Num) || at(reg(in.b + 2u + k)).type == ty::Bool || noted(i_, note::NotNum))
+                return false;
+        B.holdValue(toJSValue(f));
+        ckBits(asTag(reg(in.b)), toJSValue(f).bits);
+        graph::List<Id> args;
+        for (unsigned k = 0; k < entry.count; ++k)
+            args.push_back(entry.params[k] == Entry::Int32 ? asBits(reg(in.b + 2u + k)) : asF64(reg(in.b + 2u + k)));
+        const std::uint16_t type = entry.result == Entry::Int32 ? ty::Int : entry.result == Entry::Bool ? ty::Bool : ty::Num;
+        const Id v = make(NOp::CallN, entry.result == Entry::None ? 0 : type);
+        at(v).imm = reinterpret_cast<std::uint64_t>(&entry);
+        at(v).ext = std::uint32_t(G.lists.size());
+        G.lists.push_back(std::move(args));
+        if (entry.result != Entry::None)
+            at(v).rep = type == ty::Num ? Rep::F64 : Rep::I32;
+        if (type == ty::Num)
+            at(v).flag |= kFDirty;
+        def(entry.result == Entry::None ? konst(JSValue::undefined()) : v);
+        return true;
+    }
     Id callC(std::uint16_t type, std::uint64_t fn, graph::List<std::int64_t> args, Id a, Id b = kNo, Id c = kNo)
     {
         using namespace graph;
@@ -2754,6 +2780,9 @@ struct GraphLower
         using namespace graph;
         constexpr std::int64_t kVm = CCallee::kVm, kImm = CCallee::kImm;
         const Ins& in = code.code[i_];
+        if (JSFunction* const f = noted(i_, note::Shape) ? nullptr : B.ssaLeafCallee(i_, ssa::kNone))
+            if (const Context::NumberEntry* const entry = host::numberEntry(f))
+                return numberCall(f, *entry);
         if (noted(i_, note::Shape | note::Miss) || in.c > 4)
             return false;
         const auto arg = [&](unsigned k) { return asTag(reg(in.b + 1u + k)); };  // (0: the receiver)
@@ -2916,7 +2945,7 @@ struct GraphLower
             }
         }
         JSFunction* f = B.ssaLeafCallee(i_, ssa::kNone);
-        if (!f || host::numberEntry(f))
+        if (!f)
             return false;
         const FastNative nat = f->rare()->native;
         const auto data = reinterpret_cast<std::uintptr_t>(f->rare()->nativeData);

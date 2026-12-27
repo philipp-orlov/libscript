@@ -1019,18 +1019,22 @@ struct GraphLower
     int shapeLessons_ = -1;
     /// Whether `v`, which `holder` has under the name `atom` and which is no function, is likely to stay. (The watch gives the
     /// holder a shape of its own: not an object of a class, which others of the class are read together with.)
-    bool constantValue(const JSObject* holder, JSValue v, std::uint32_t atom) const
+    bool constantValue(const JSObject* holder, JSValue v, std::uint32_t atom)
     {
         // (Null and undefined hold the place of what is to come.)
         if (v.isNullish() || (v.isCell() && !isObject(v) && !isString(v)))
             return false;
         if (holder->cls() != ObjClass::Function && const_cast<JSObject*>(holder)->proto(B.vm_) != B.vm_.protos.object)
             return false;
-        for (std::uint32_t i = 0; i < code.code.size(); i = opt::nextOf(code, i))
-            if (code.code[i].opcode() == Op::PutProp && code.code[i].b == atom)
-                return false;
-        return true;
+        if (stored_.empty()) {
+            stored_.assign(code.atoms.size(), 0);
+            for (std::uint32_t i = 0; i < code.code.size(); i = opt::nextOf(code, i))
+                if (code.code[i].opcode() == Op::PutProp)
+                    stored_[code.code[i].b] = 1;
+        }
+        return !stored_[atom];
     }
+    std::vector<std::uint8_t> stored_;  ///< per name: whether the code stores under it (made at the first question)
     /// The check that `idx` is in the typed array `o` of kind `kind`, and where its elements are. Of a known array both are
     /// constants while the epoch stands: what resizes or detaches a buffer moves it.
     Id inTyped(Id o, ElemKind kind, Id idx, bool put, Id* data)

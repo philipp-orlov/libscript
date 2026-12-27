@@ -1769,6 +1769,47 @@ struct GraphLower
         return true;
     }
 
+    /// `KeysOf` of a plain object whose names are all its own.
+    bool ownNames()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        if ((code.flags & (CodeBlock::kGenerator | CodeBlock::kAsync)) || noted(i_, note::Shape | note::Miss))
+            return false;
+        const Id o = asTag(reg(in.b));
+        ckObj(o);
+        const Id names = callC(ty::Obj, reinterpret_cast<std::uint64_t>(&graphOwnNames), {CCallee::kVm, 0}, o);
+        const Id shape = make(NOp::LdShape, ty::Int, o, ckObj(o));
+        lists_.push_back({names, o, shape});
+        def(names, 0);
+        def(o, 1);
+        def(shape, 2);
+        return true;
+    }
+    /// `o[k]` where `k` is the name a `for...in` over `o` is at, and `o` has the shape it had when that began.
+    Id listed(Id o, Id k)
+    {
+        using namespace graph;
+        if (at(k).op != NOp::LdElemAny || noted(i_, note::Shape | note::Other))
+            return kNo;
+        for (const Listed& l : lists_)
+            if (l.names == at(k).in[0] && l.object == o) {
+                const Id s = make(NOp::LdShape, ty::Int, o, ckObj(o));
+                const Id same = make(NOp::CkI, 0, s, l.shape);
+                at(same).cond = EQ;
+                const Id all = make(NOp::CkListed, 0, l.shape);
+                const Id v = make(NOp::LdNth, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), o, at(k).in[1], same);
+                at(v).in[3] = all;
+                return v;
+            }
+        return kNo;
+    }
+    struct Listed
+    {
+        Id names, object, shape;
+    };
+    std::vector<Listed> lists_;
+
     // ---- elements ----
     /// (A site that has met a whole number kept as a double takes both.)
     Id index(unsigned r)
@@ -1944,7 +1985,24 @@ struct GraphLower
             def(kind == ElemKind::Uint32 ? make(NOp::U2F, ty::Num, v) : v);
             return true;
         }
+        if (const Id nth = listed(o, asTag(reg(in.c))); nth != kNo) {
+            def(nth);
+            return true;
+        }
         const std::uint16_t named = elemprof::kNamed | elemprof::kOther;
+        if (ep && !(ep & ~named) && within(think(in.c), ty::Int) && !noted(i_, note::Miss | note::Shape)) {
+            // A table of whole numbers. What is not in it is undefined while `Object.prototype` has no such name.
+            const Id idx = index(in.c);
+            const Id tok = ckCls(o, ObjClass::Plain);
+            const bool bare = B.vm_.realms_.empty() && B.vm_.plainHoleStores();
+            if (bare)
+                ckValid(B.vm_.holeStoreCell());
+            const Id v = make(NOp::LdInt, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), o, idx, make(NOp::LdDict, 0, o, tok));
+            at(v).in[3] = tok;
+            at(v).aux = bare;
+            def(v);
+            return true;
+        }
         if ((ep & named) && (ep & plain) && !(ep & ~(named | plain)) && (think(in.c) & (ty::Str | ty::Sym)) && !noted(i_, note::Miss)) {
             // Arrays and other objects by their names (`for (k in o) o[k]`).
             def(callC(ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), reinterpret_cast<std::uint64_t>(&graphReadKeyed), {CCallee::kVm, 0, 1}, o, asTag(reg(in.c))));
@@ -2031,6 +2089,14 @@ struct GraphLower
             // Objects without elements: by the table under the key, or the runtime.
             if (noted(i_, note::Miss))
                 return false;
+            if (within(think(in.b), ty::Int) && !noted(i_, note::Shape)) {
+                const Id idx = index(in.b), n = asTag(reg(in.c));
+                const Id d = make(NOp::LdDict, 0, o, ckCls(o, ObjClass::Plain));
+                const Id v = make(NOp::StInt, 0, o, idx, n);
+                at(v).in[3] = d;
+                at(v).state = here();
+                return true;
+            }
             const Id k = asTag(reg(in.b)), x = asTag(reg(in.c));
             const Id v = make(NOp::StPoly, 0, o, x, ckObj(o));
             at(v).in[3] = k;
@@ -3869,6 +3935,20 @@ struct GraphLower
         case Op::JNotRest:
             branch(cmp(NOp::CmpI, in.a ? EQ : LE, make(NOp::LdArgc, ty::Int), kint(std::int32_t(restFrom(&code) + in.a))), false);
             return;
+        case Op::KeysOf:
+            if (!ownNames())
+                generic();
+            return;
+        case Op::ForInHas: {
+            // The object as the loop found it: it has every name still.
+            if (noted(i_, note::Shape) || (i_ < code.prof.size() && (code.prof[i_] & opt::kProfFailed)) || !within(typeReg(in.b + 1u), ty::Int))
+                return branchGeneric();
+            const Id o = asTag(reg(in.b));
+            const Id same = make(NOp::CkI, 0, make(NOp::LdShape, ty::Int, o, ckObj(o)), asI32(reg(in.b + 1u), false));
+            at(same).cond = EQ;
+            branch(kint(1), false);
+            return;
+        }
         case Op::JHole: branch(cmpBits(EQ, asTag(reg(in.a)), kHole), true); return;
         case Op::JNotCallee: branch(cmp(NOp::CmpT, EQ, asTag(reg(in.a)), make(NOp::LdFn, ty::Obj)), false); return;
         case Op::JNotCode: codeTest(); return;

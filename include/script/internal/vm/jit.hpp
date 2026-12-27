@@ -498,6 +498,7 @@ int jitToKey(VM& vm, std::uint32_t index);
 int jitSetFnName(VM& vm, std::uint32_t index);
 int jitKeysOf(VM& vm, std::uint32_t index);
 int jitForInHas(VM& vm, std::uint32_t index);
+std::uint64_t graphOwnNames(VM* vm, std::uint64_t cell) noexcept;
 /// `a.push(v)` or `a.pop()` the optimized code did not finish in place: the native (checked by the caller) called.
 int jitArrayPushPop(VM& vm, std::uint32_t index);
 int jitNewTarget(VM& vm, std::uint32_t index);

@@ -45,6 +45,8 @@ inline constexpr std::uint32_t kShapeIndexBits = 23;
 inline constexpr std::uint32_t kShapeIndexMask = kShapeIdSpace - 1;
 /// Properties an object may have before it becomes a dictionary instead of growing its shape tree.
 inline constexpr std::uint32_t kMaxFastProperties = 512;
+/// A plain object of this many properties that gains one more whole number for a name becomes a dictionary (`Dictionary::ints`).
+inline constexpr std::uint32_t kTableNames = 16;
 /// Properties an object may have when it changes prototype and keeps a shape of the new tree (they are replayed there).
 inline constexpr std::uint32_t kMaxReplayedProperties = 64;
 /// Shapes with this many properties or fewer find one by walking the parent chain.
@@ -142,6 +144,24 @@ struct Dictionary
     std::uint16_t misses = 0;  ///< reads an inline cache could not take: a dictionary read often is worth caching
     std::uint8_t changes = 0;  ///< times a cached shape had to be given up (a key moved or went)
 
+    /// Where the properties are whose names are whole numbers, for an object used as a table of them (`JSObject::intSlot`): for each
+    /// n below `intCount`, `ints[n]` is 0 when there is no property n, k + 1 when it is in slot k of those out of line, and ~k when
+    /// it is in slot k in place. All properties so named are data that can be written and deleted: with another one there is no
+    /// `ints`.
+    std::uint32_t* ints = nullptr;
+    std::uint32_t intCount = 0;
+    std::uint32_t intKeys = 0;    ///< with `ints`: all properties so named, past `intCount` too
+    std::uint32_t intTried = 0;   ///< `live` when `ints` was last asked for
+    std::uint8_t intAsks = 0;
+    std::uint8_t intInside = 0;   ///< with `ints`: the object's slots in place
+    Dictionary() = default;
+    Dictionary(const Dictionary&) = delete;
+    Dictionary& operator=(const Dictionary&) = delete;
+    ~Dictionary() { dropInts(); }
+    /// Make `ints` as the entries are now. There is none after it when most of the numbers are far apart, or there is no memory.
+    void indexInts() noexcept;
+    void dropInts() noexcept;
+
     mutable std::uint32_t last = 0;  ///< the slot index found last
 
     /// The slot index of `key`, or -1. The entry found last and the one after it are looked at first: names are mostly read
@@ -163,6 +183,10 @@ struct Dictionary
     std::uint32_t add(Key key, std::uint8_t attrs);
     void erase(std::uint32_t index) noexcept;
     void rebuild();
+
+private:
+    void intAt(std::uint32_t n, std::uint32_t index) noexcept { ints[n] = index < intInside ? ~index : index - intInside + 1; }
+    std::uint32_t intsMost() const noexcept { return 8 * intKeys + 64; }  ///< of the length of `ints`
 };
 
 struct Shape
@@ -217,6 +241,9 @@ struct Shape
     /// One of its properties limits what a proxy's `get` or `set` trap may answer: not configurable, and an accessor or not
     /// writable.
     bool pinned = false;
+    /// `for...in` over an object of it, with nothing to list above it, meets its properties in their order, all of them, and none
+    /// is an accessor: the name at i is that of slot i.
+    bool listed = false;
     Shape* base = nullptr;
     Shape* nextAux = nullptr;
     /// A first root's: the ids of the roots for 3, 8, 16 and 24 inline slots (0: none yet), where `new` finds them.

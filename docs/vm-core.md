@@ -229,9 +229,9 @@ Now the baseline compiler takes 1.7% of the main thread's time where it took 4.5
 time: crypto 17%, Box2D 8%, mandreel 6%. Slower: cdjs 7%, because calls in one more function are then run in place, and
 stanford-crypto-pbkdf2 5%.
 
-Helpers do not write blocks of more than 20,000 instructions either. Air calls four functions of 14,900 to 28,100 instructions once
+Helpers do not write blocks of more than 10,000 instructions either. Air calls four functions of 14,900 to 28,100 instructions once
 in each iteration. With baseline code for them it ran 7.5% fewer instructions, but later iterations took 14% longer: a megabyte
-of code that runs once in an iteration is in no cache.
+of code that runs once in an iteration is in no cache. With code for the two that have less than 20,000, they took 5% longer.
 
 ## arm64
 

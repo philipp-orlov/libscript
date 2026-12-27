@@ -1027,6 +1027,8 @@ double power(double x, double y) noexcept
         return 1;
     if ((x == 1 || x == -1) && std::isinf(y))
         return std::nan("");
+    if (x == 1)
+        return 1;
     if (y == 0.5 && !std::isinf(x))
         return std::sqrt(x + 0.0);  // (-0 gives 0)
     // A base with a fraction to a small whole exponent: products, as JavaScriptCore has them. (Powers of whole numbers stay

@@ -2476,6 +2476,22 @@ struct GraphLower
             def(v);
             return true;
         }
+        if (!f && in.c == 2 && !noted(i_, note::Shape | note::NotNum) && (think(in.b + 2u) & ty::Num) && (think(in.b + 3u) & ty::Num)) {
+            JSFunction* const g = nativeGuess();
+            const FastNative nat = g ? g->rare()->native : nullptr;
+            const std::uint64_t two = !g ? 0 : nat == mathPowNative() ? reinterpret_cast<std::uint64_t>(&graphPower)
+                                             : nat == mathAtan2Native() ? reinterpret_cast<std::uint64_t>(&mathAtan2Of)
+                                             : nat == mathHypotNative() ? reinterpret_cast<std::uint64_t>(&mathHypotOf) : 0;
+            if (two) {
+                B.holdValue(toJSValue(g));
+                ckBits(asTag(reg(in.b)), toJSValue(g).bits);
+                const Id x = asF64(reg(in.b + 2u)), y = asF64(reg(in.b + 3u));
+                const Id v = make(NOp::CallF2, ty::Num, x, y);
+                at(v).imm = two;
+                def(prof(i_) == 1 && !noted(i_, note::NotInt | note::Overflow) ? make(NOp::F2I, ty::Int, v) : v);
+                return true;
+            }
+        }
         if (!f)
             return false;
         const MathOp m = mathOp(f->rare()->native, f->rare()->nativeData);

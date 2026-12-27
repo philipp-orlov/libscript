@@ -7079,11 +7079,16 @@ void Baseline::tableProbe(bool has, ObjClass cls, Label& call, Label& done)
                 a_.mov(RAX, RSI);
             else
                 a_.movsx32(RAX, RSI);
-            a_.movImm(RCX, base::kGoldenRatio64);
-            a_.imul64(RAX, RCX);
-            a_.mov(RCX, RAX);
-            a_.shiftI(5, RCX, key == Int ? 32 : 29);
-            a_.xor_(RAX, RCX);
+            if (!text) {
+                a_.movImm(RCX, base::kGoldenRatio64);
+                a_.imul64(RAX, RCX);
+                a_.mov(RCX, RAX);
+                a_.shiftI(5, RCX, 32);
+                a_.xor_(RAX, RCX);
+                a_.movImm(RCX, base::kGoldenRatio64);
+                a_.imul64(RAX, RCX);
+                a_.shiftI(5, RAX, 32);
+            }
             a_.and_(RAX, RDX);
             a_.bind(loop);
             a_.mov(RCX, mem(RDI, l.slots));

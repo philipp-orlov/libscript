@@ -1140,8 +1140,9 @@ void forwardFreshArrays(VM& vm, CodeBlock& d, Append&& append, JumpTo&& jumpTo, 
 
 /// A copy of `c` with its calls of small functions run in place; with `deeper`, the calls in what `c` itself already runs in
 /// place; with `hot`, only those whose callee was found hot (`noteHot`), anywhere; with `more`, those of the loop at `loop`
-/// (~0: of all the block) that are in no function run in place already. Null when there are none.
-CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool hot = false, bool more = false)
+/// (~0: of all the block) that are in no function run in place already. Null when there are none; `elsewhere`: there are, but not
+/// in the loop.
+CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool hot = false, bool more = false, bool* elsewhere = nullptr)
 {
     const std::uint32_t n = std::uint32_t(c->code.size());
     // (A block with no call has no call profile yet; its reads of getters may still be taken in. Compiled code holds the
@@ -1575,8 +1576,11 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
         bool inLoop = false;
         for (const Site& s : sites)
             inLoop = inLoop || (s.at >= loop && std::int64_t(s.at) <= end);
-        if (!inLoop)
+        if (!inLoop) {
+            if (elsewhere)
+                *elsewhere = true;
             return nullptr;
+        }
     }
 
     CodeBlock* d = vm.newCodeBlock(c->name, c->length, c->constructor);
@@ -2739,13 +2743,13 @@ CodeBlock* mergeLevels(VM& vm, CodeBlock* c, CodeBlock* d)
 
 }  // namespace
 
-CodeBlock* mergeInline(VM& vm, CodeBlock* c, std::uint32_t loop)
+CodeBlock* mergeInline(VM& vm, CodeBlock* c, std::uint32_t loop, bool* elsewhere)
 {
     if (c->mergeTried)
         return nullptr;
     c->mergeTried = true;
     const VM::NoCollect noCollect(vm.ctx);
-    return mergeLevels(vm, c, mergeOnce(vm, c, loop, false));
+    return mergeLevels(vm, c, mergeOnce(vm, c, loop, false, false, false, elsewhere));
 }
 
 CodeBlock* mergeAgain(VM& vm, CodeBlock* c, std::uint32_t loop, bool all)

@@ -729,8 +729,8 @@ void ContextImpl::paceBudget(std::uint64_t took, std::uint64_t ran) noexcept
     }
     const bool room = budgetShare_ == 1 || options.gcThreshold * budgetShare_ * 2 <= kMostBudget;
     if (took * (largeBudget() ? kDearShare / 2 : kDearShare) > ran && room && !paceTrial_ && !paceRest_) {
-        budgetShare_ *= 2;
-        paceTrial_ = 2;
+        // (What is made between two collections with 16 MiB and more fits in no cache: more of it costs nothing there.)
+        paceTrial_ = options.gcThreshold * budgetShare_ < kWholeBudget ? 2 : 0;
         rateBefore_ = rate;
     } else if (took * kDearShare * 4 < ran && budgetShare_ > 1)
         budgetShare_ /= 2;
@@ -739,6 +739,7 @@ void ContextImpl::paceBudget(std::uint64_t took, std::uint64_t ran) noexcept
 /// Whether the budget has grown far: then a large heap may grow by twice its size too, not by once.
 bool ContextImpl::largeBudget() const noexcept
 {
+        budgetShare_ *= 2;
     return budgetShare_ > 1 && options.gcThreshold * budgetShare_ * 2 > kLargeBudget;
 }
 

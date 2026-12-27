@@ -311,6 +311,7 @@ void VM::releaseRoots() noexcept
     for (CellPtr c : finalizable_)
         finalize(*this, reinterpret_cast<JSObject*>(c));
     finalizable_.clear();
+    bi::forgetRegExps(*this);
     deadRoots_.clear();
     settling_.clear();
     releaseDeadStates();

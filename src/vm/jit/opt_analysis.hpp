@@ -30,6 +30,8 @@ enum class Rep : std::uint8_t { None, I32, F64, Mem };
 inline constexpr std::uint8_t kProfFailed = 16;
 /// In `prof`, of a `PutElem`: an array of numbers has grown there.
 inline constexpr std::uint8_t kProfAppends = 4;
+/// In `prof`, of a `PutElem`: a hole of an array of numbers was filled there.
+inline constexpr std::uint8_t kProfFills = 8;
 /// Set when a value SSA code took for an int32 or a double from what the instruction had made (a load) was something
 /// else: the next compile keeps that value boxed (the instruction itself has not failed).
 inline constexpr std::uint8_t kProfNoSpec = 32;

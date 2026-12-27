@@ -246,8 +246,6 @@ bool Baseline::shortSite(std::uint32_t i, const Ins& in)
         result(in.a);
         return true;
     case Op::GetElem: case Op::PutElem:
-        if (code_->flags & CodeBlock::kPrivate)
-            return false;
         if (code_->elemProf.empty())
             code_->elemProf.assign(code_->code.size(), 0);
         if (code_->elemKinds.empty())
@@ -258,7 +256,7 @@ bool Baseline::shortSite(std::uint32_t i, const Ins& in)
             operands(in.b, in.c);
         else
             operands(in.a, in.b, in.c);
-        if (shortElem(i, in))
+        if (shortElem(i, in) || shortPrivate(i, in))
             return true;
         site(op == Op::GetElem ? Site::GetElem : Site::PutElem, i);
         if (op == Op::GetElem)
@@ -484,12 +482,48 @@ bool Baseline::shortElem(std::uint32_t i, const Ins& in)
     return true;
 }
 
+/// `base[#name]` in a function that names private members: where the site found it last here.
+bool Baseline::shortPrivate(std::uint32_t i, const Ins& in)
+{
+    if (!privateSites())
+        return false;
+    const bool get = in.opcode() == Op::GetElem;
+    Label &other = coldLabels_.emplace_back(), &done = coldLabels_.emplace_back();
+    privateSlot(i, other);
+    if (get)
+        a_.mov(RAX, mem(RDX, 0));
+    else
+        a_.mov(mem(RDX, 0), R8);
+    a_.bind(done);
+    if (get)
+        result(in.a);
+    cold_.push_back([this, i, get, dst = in.a, &other, &done] {
+        a_.bind(other);
+        // Another name than the site's: the runtime learns it. (The shared code would find it without a word to the site.)
+        Label shared;
+        a_.test(RCX, R15);
+        a_.jcc(CNE, shared);
+        a_.cmp(RCX, mem(RDX, kPrivKey));
+        a_.jcc(CE, shared);
+        Site learns;
+        siteOf(get ? &helperThunk<jitGetElem> : &helperThunk<jitPutElem>, learns);
+        site(learns, i);
+        if (get)
+            a_.mov(RAX, R(dst));
+        a_.jmp(done);
+        a_.bind(shared);
+        site(get ? Site::GetElem : Site::PutElem, i);
+        a_.jmp(done);
+    });
+    return true;
+}
+
 /// `R[a] = R[b].name`: an object of the shape the site has found first here.
 bool Baseline::shortGet(std::uint32_t i, const Ins& in)
 {
     using Prop = CodeLook::Prop;
     const Prop p = propAt(i);
-    if (p.kind == Prop::General)
+    if (p.kind == Prop::General || p.kind == Prop::Accessor)
         return false;
     // Up to five shapes, of which the first is in line and the others are behind the function's code.
     using Way = CodeLook::Way;
@@ -556,7 +590,7 @@ bool Baseline::shortPut(std::uint32_t i, const Ins& in)
 {
     using Prop = CodeLook::Prop;
     const Prop p = propAt(i);
-    if (p.kind == Prop::General)
+    if (p.kind == Prop::General || p.kind == Prop::Accessor)
         return false;
     const CodeLook::Way& w = p.ways[0];
     operands(in.a, in.c);

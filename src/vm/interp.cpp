@@ -5293,7 +5293,7 @@ do_call: {
         for (std::uint32_t k = 0; k < c->nparams; ++k)
             c->prof[at + k] |= k < argc ? profBit(R[base + 2 + k]) : std::uint8_t(8);
         if (c->flags & CodeBlock::kRestRegs)
-            learnRest(c, argc);
+            learnRest(vm, c, argc);
     }
 
     if (vm.frameTop >= vm.frameLimit || newR + c->nregs + 8 > vm.stackEnd || (c->tier1 && nativeStackLow())) [[unlikely]] {
@@ -7921,10 +7921,10 @@ void jitUnwrapBound(VM& vm, JSValue* R, std::uint32_t base, std::uint32_t* argc)
 
 /// A call of a block with `kRestRegs` that has no compiled code yet: each `JNotRest` expects this call's count from now on, and
 /// the call after it passes that many. (No frame is between the two.)
-void learnRest(CodeBlock* c, std::uint32_t argc) noexcept
+void learnRest(const VM& vm, CodeBlock* c, std::uint32_t argc) noexcept
 {
     const std::uint32_t fixed = restFrom(c), n = argc > fixed ? argc - fixed : 0;
-    if (n > CodeBlock::kRestRoom)
+    if (n > CodeBlock::kRestRoom || helperWrites(vm, c))
         return;
     for (std::size_t i = 0; i + 1 < c->code.size(); ++i)
         // (In a copy with the call after it run in place, that call's count is part of the copy.)
@@ -8754,7 +8754,7 @@ JSValue VM::callInternal(JSValue callee, JSValue thisValue, const JSValue* args,
     if (argsArray)
         setReg(*this, R[capturedAt(c)], toJSValue(argsArray));
     if ((c->flags & CodeBlock::kRestRegs) && !c->tier1)
-        learnRest(c, argc);
+        learnRest(*this, c, argc);
     JSValue* savedTop = stackTop;
     *frameTop++ = Frame{c, f, nullptr, R, 0, 0, argc, construct, true, 0,
                                           construct ? (target.isUndefined() ? callee : target) : JSValue::undefined()};
@@ -9016,15 +9016,17 @@ CodeBlock* stepOf([[maybe_unused]] VM& vm, [[maybe_unused]] CodeBlock* c)
 #if SCRIPT_VM_TIERS
     if (c->gen->stepTried) {
         CodeBlock* step = c->gen->step;
-        if (step && !step->tier1 && !step->tier1Failed && step->callsMature(vm.tier1Threshold))
-            compileTier1(vm, step);  // (its code went cold and was let go of)
+        if (step && !step->tier1 && !step->tier1Failed && step->callsNear(vm.tier1Threshold))
+            compileTier1(vm, step, When::Calls);  // (a helper writes it, or it went cold and was let go of)
         return step;
     }
     if (!c->callsMature(vm.tier1Threshold))
         return nullptr;
     CodeBlock* step = stepBlock(vm, c);
-    if (step)
+    if (step && !writeCopy(vm, step))
         compileTier1(vm, step);
+    else if (step)
+        step->hotness = vm.tier1Threshold - vm.tier1Threshold / 8;  // (runs without its code until a helper has written it)
     return step;
 #else
     return nullptr;
@@ -9232,8 +9234,8 @@ bool VM::resumeRaw(JSValue generator, int mode, JSValue sent, JSValue* out, bool
     *frameTop++ = Frame{c, f, c->code.data() + g->pcIndex, R, 0, 0, 0, false, true, 0, JSValue::undefined(), generator};
     // A body resumed often runs in compiled code from where it stopped (a `yield` or `await` there is one instruction of
     // the interpreter's, which leaves the frame as it does). A resumption that throws starts in the interpreter.
-    if (!c->tier1 && !c->tier1Failed && c->callsMature(tier1Threshold))
-        compileTier1(*this, c);
+    if (!c->tier1 && !c->tier1Failed && c->callsNear(tier1Threshold))
+        compileTier1(*this, c, When::Calls);
     const JSValue result = c->tier1 && !resumeThrow ? enterTier1(*this, c->tier1, g->pcIndex) : run(*this);
     stackTop = savedTop;
     if (frameTop == frameBase)

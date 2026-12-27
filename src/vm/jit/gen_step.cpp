@@ -745,10 +745,14 @@ CodeBlock* startBlock(VM& vm, CodeBlock* c)
     if (const char* e = std::getenv("GENSTEP"); e && *e == '2')
         std::fputs(dump(*d).c_str(), stderr);
 #endif
-    compileTier1(vm, d);
-    if (!d->tier1) {
-        vm.releaseCode(d);
-        return nullptr;
+    if (writeCopy(vm, d)) {
+        d->hotness = vm.tier1Threshold - vm.tier1Threshold / 8;  // (runs without its code until a helper has written it)
+    } else {
+        compileTier1(vm, d);
+        if (!d->tier1) {
+            vm.releaseCode(d);
+            return nullptr;
+        }
     }
     vm.releaseCode(d);  // (no count of its own: `c` and the functions that take it keep it)
     return plan.start = d;

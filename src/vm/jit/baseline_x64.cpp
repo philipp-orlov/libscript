@@ -291,7 +291,10 @@ int compareJump(VM& vm, Op op, JSValue a, JSValue b)
             return -1;
         holds = r != 0;
     } else {
-        return -1;
+        const int r = objectOrder(vm, base, a, b);
+        if (r < 0)
+            return -1;
+        holds = r != 0;
     }
     return holds != negated;
 }
@@ -1453,9 +1456,8 @@ CodeBlock** codeOwner(Frame* fr, CodeBlock* code) noexcept
     return fr->fn ? &fr->fn->code : nullptr;
 }
 
-/// Puts `d`, which merging made from `code`, in the place of `code` where `owner` names it (`codeOwner` of the frame `fr`).
-/// False when `d` could not be compiled; it is gone then.
-bool runCopy(VM& vm, Frame* fr, CodeBlock* code, CodeBlock** owner, CodeBlock* d)
+/// Makes the baseline code of `d`, which merging made from `code`. False when that failed; `d` is gone then.
+bool readyCopy(VM& vm, CodeBlock* code, CodeBlock* d)
 {
     compileTier1(vm, d);
     ++code->refs;    // `d->mergedFrom`
@@ -1466,6 +1468,12 @@ bool runCopy(VM& vm, Frame* fr, CodeBlock* code, CodeBlock** owner, CodeBlock* d
         d->tier1->graphNotes = std::move(vm.copyNotes.notes);
         vm.copyNotes = {};
     }
+    return true;
+}
+
+/// Puts `d`, a copy of `code` that is ready, in the place of `code` where `owner` names it (`codeOwner` of the frame `fr`).
+void useCopy(VM& vm, Frame* fr, CodeBlock* code, CodeBlock** owner, CodeBlock* d)
+{
     if (fr->fn && owner == &fr->fn->code) {
         if (code->only == fr->fn)
             code->only = nullptr;
@@ -1474,6 +1482,14 @@ bool runCopy(VM& vm, Frame* fr, CodeBlock* code, CodeBlock** owner, CodeBlock* d
     code->mergedCopy = d;
     vm.copiesMade = true;
     *owner = d;
+}
+
+/// Both. False when `d` could not be compiled.
+bool runCopy(VM& vm, Frame* fr, CodeBlock* code, CodeBlock** owner, CodeBlock* d)
+{
+    if (!readyCopy(vm, code, d))
+        return false;
+    useCopy(vm, fr, code, owner, d);
     // A small one, with the profile of what was hot already, is optimized soon.
     if (vm.tier2Threshold > 0 && d->code.size() <= 200)
         d->tier2Counter = vm.tier2Threshold / 8 + 1;
@@ -1791,12 +1807,42 @@ bool mayMergeLater(const CodeBlock* code, std::uint32_t index, std::uint64_t uid
     return (t.more || t.later) && t.refused != uid;
 }
 
+/// Puts `code`'s copy that waits (`Tier1Code::copyAhead`) in its place: when `optimized`, once a helper has made its optimized code.
+void takeCopyAhead(VM& vm, Frame* fr, CodeBlock* code, CodeBlock** owner, bool optimized = true)
+{
+    CodeBlock* const d = code->tier1->copyAhead;
+    if (!code->mergedCopy) {
+        bool later = false;
+        if (optimized && !(d->tier2 && !d->tier2->retired))
+            installTier2(&vm, d, {nullptr, ~0u, fr->argc, false}, &later);
+        if (later)
+            return;
+        useCopy(vm, fr, code, owner, d);
+        if (!d->tier2 && vm.tier2Threshold > 0 && d->code.size() <= 200)
+            d->tier2Counter = vm.tier2Threshold / 8 + 1;
+        // Its other functions take the copy at their next call (`scriptVmJitTier2`).
+        code->tier1->entry = code->tier1->ctorEntry = code->tier1->argsEntry = code->tier1->rx;
+        code->tier2Counter = 1;
+    }
+    code->tier1->copyAhead = nullptr;
+}
+
 /// One call in 4096 of compiled code comes through the runtime (`VM::ticks`): the one of instruction `index` of `code`, which
 /// the top frame runs, ran block `uid`. Where most of these are of one block at a site that has met too many for
 /// `mergeInline` to choose, or met this one later, the block takes that callee in: its next calls run a copy (`mergeAgain`).
+///
+/// For a call left for much later, the copy's optimized code is made first, while `code` goes on in its own: the copy has its
+/// profile already. What the call finds here later, when that is done, is `Tier1Code::copyAhead`. Other copies run in
+/// baseline code first and learn from the calls they took in.
 void noteHotCallee(VM& vm, CodeBlock* code, std::uint32_t index, std::uint64_t uid)
 {
-    constexpr unsigned kHits = 12;
+    if (code->tier1 && code->tier1->copyAhead) {
+        Frame* const fr = vm.frameTop - 1;
+        CodeBlock** const owner = codeOwner(fr, code);
+        if (!fr->construct && owner && *owner == code)
+            takeCopyAhead(vm, fr, code, owner);
+        return;
+    }
     if (index >= code->callTargetAt.size() || !code->callTargetAt[index] || !vm.mergeInlining)
         return;
     CodeBlock::CallTargets& t = code->callTargets[code->callTargetAt[index] - 1];
@@ -1805,7 +1851,13 @@ void noteHotCallee(VM& vm, CodeBlock* code, std::uint32_t index, std::uint64_t u
         return;
     }
     t.hot = uid;
-    if (uid == t.refused || ++t.hits < kHits)
+    const bool muchLater = t.later == CodeBlock::CallTargets::kMuchLater;
+    std::size_t enough = 12;
+    if (muchLater) {
+        const CodeBlock* const C = vm.codeByUid(uid);  // (its calls come with it)
+        enough = std::clamp<std::size_t>((code->code.size() + (C ? C->code.size() : 0)) / 8, 12, 250);
+    }
+    if (uid == t.refused || ++t.hits < enough)
         return;
     Frame* fr = vm.frameTop - 1;
     CodeBlock** const owner = codeOwner(fr, code);
@@ -1815,6 +1867,10 @@ void noteHotCallee(VM& vm, CodeBlock* code, std::uint32_t index, std::uint64_t u
         return;
     }
     CodeBlock* d = mergeAgain(vm, code, ~0u);
+    if (!d && !muchLater && code->code.size() > kMergeLarge) {
+        t.later = CodeBlock::CallTargets::kMuchLater;  // (too little for a copy of so much, unless it runs more than this)
+        return;
+    }
     t.hits = 0;
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     if (std::getenv("T2INL") && !d) {
@@ -1822,12 +1878,11 @@ void noteHotCallee(VM& vm, CodeBlock* code, std::uint32_t index, std::uint64_t u
         std::fprintf(stderr, "refused: hot line %u at line %u @%u\n", C ? unsigned(positionLine(C->lines[0])) : 0u, unsigned(positionLine(code->lines[0])), index);
     }
 #endif
-    if (!d || !runCopy(vm, fr, code, owner, d)) {
+    if (!d || !readyCopy(vm, code, d)) {
         t.refused = uid;
     } else {
-        // Its other functions take the copy at their next call (`scriptVmJitTier2`).
-        code->tier1->entry = code->tier1->ctorEntry = code->tier1->argsEntry = code->tier1->rx;
-        code->tier2Counter = 1;
+        code->tier1->copyAhead = d;
+        takeCopyAhead(vm, fr, code, owner, muchLater);
     }
 }
 

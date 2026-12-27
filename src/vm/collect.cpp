@@ -170,6 +170,8 @@ struct VM::Tracer
             // The blocks made from it, which hold a count of it: they live as long as it does.
             if (c->mergedCopy)
                 code(c->mergedCopy);
+            if (c->tier1 && c->tier1->copyAhead)
+                code(c->tier1->copyAhead);
             if (c->gen) {
                 if (c->gen->step)
                     code(c->gen->step);

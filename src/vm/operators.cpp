@@ -371,6 +371,12 @@ JSValue toPrimitive(VM& vm, JSValue v, bool preferString)
     return toPrimitiveHint(vm, v, preferString ? 2 : 1);
 }
 
+/// Whether an object with `plan` becomes the text "[object Object]" by `hint`, with no code run.
+static bool plainText(const TextPlan* plan, int hint) noexcept
+{
+    return plan && plan->untagged && bi::isObjectToString(*plan->toString) && (hint == 2 || bi::isObjectValueOf(*plan->valueOf));
+}
+
 JSValue toPrimitiveHint(VM& vm, JSValue v, int hint)
 {
     if (!isObject(v)) {
@@ -380,7 +386,7 @@ JSValue toPrimitiveHint(VM& vm, JSValue v, int hint)
     if (hint == 2 && bi::arrayTextPristine(vm, v))
         return bi::arrayText(vm, v);
     const TextPlan* plan = textPlanOf(vm, asObject(v));
-    if (plan && plan->untagged && bi::isObjectToString(*plan->toString) && (hint == 2 || bi::isObjectValueOf(*plan->valueOf))) {
+    if (plainText(plan, hint)) {
         const JSValue text = JSValue::cell(vm.atoms.objectObject);
         retain(text);
         return text;
@@ -1133,6 +1139,16 @@ JSValue arithmetic(VM& vm, Op op, JSValue a, JSValue b)
     }
 }
 
+int objectOrder(VM& vm, Op op, JSValue a, JSValue b)
+{
+    const auto plain = [&](JSValue v) { return isObject(v) && plainText(textPlanOf(vm, asObject(v)), 1); };
+    const bool textA = plain(a), textB = plain(b);
+    if (textA && textB)
+        return op == Op::Le || op == Op::Ge;
+    // (That text is no number.)
+    return (textA && !b.isCell()) || (textB && !a.isCell()) ? 0 : -1;
+}
+
 int relational(VM& vm, Op op, JSValue a, JSValue b)
 {
     if (a.isInt32() && b.isInt32()) {
@@ -1148,6 +1164,9 @@ int relational(VM& vm, Op op, JSValue a, JSValue b)
         const int c = b.isInt32() ? bigintOrderInt(a, b.asInt32()) : bigintOrder(a, b);
         return op == Op::Lt ? c < 0 : op == Op::Le ? c <= 0 : op == Op::Gt ? c > 0 : c >= 0;
     }
+    if (isObject(a) || isObject(b))
+        if (const int known = objectOrder(vm, op, a, b); known >= 0)
+            return known;
     JSValue pa = toPrimitive(vm, a, false);
     if (pa.isException())
         return -1;

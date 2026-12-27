@@ -5384,7 +5384,9 @@ struct GraphEmit
     void longWay(std::uint32_t i, Label& slow, Label& end, unsigned dst)
     {
         a.bind(slow);
-        if (code.code[i].opcode() == Op::Call && B.callSite(i, B.exception(i))) {
+        // (Bound functions the template runs itself.)
+        const bool bound = i < code.callTargetAt.size() && code.callTargetAt[i] && code.callTargets[code.callTargetAt[i] - 1].viaBound;
+        if (code.code[i].opcode() == Op::Call && !bound && B.callSite(i, B.exception(i))) {
             a.jmp(end);
             return;
         }

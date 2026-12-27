@@ -427,6 +427,33 @@ TEST(loopsOfGetterAndSetterCallsStillStop)
 #endif
 
 #if SCRIPT_LANG_JAVASCRIPT
+TEST(aStringThatGrowsInAnyPlaceIsNotCopiedForEachPiece)
+{
+    // Long and short pieces in turn: each long one was a rope, which the short one after it joined, all of it.
+    for (const char* body : {"let s = ''; each((i) => { s += long(i); s += '\\n'; }); return s;",
+                             "let s = ''; each((i) => { s += long(i); if (i + 1 < 1000) s += i; }); return s + '\\n999';",
+                             "let s = ''; each((i) => { s += `<${long(i)}>`; s += i; s += ','; }); return s;",
+                             "const o = { s: '' }; each((i) => { o.s += long(i); o.s += '\\n'; }); return o.s;",
+                             "const a = ['']; for (let i = 0; i < 1000; i++) { a[0] += long(i); a[0] += '\\n'; } return a[0];",
+                             "let s = ''; for (let i = 0; i < 1000; i++) { s += long(i); s += '\\n'; if (s === 'x') return; } return s;"}) {
+        Context::Options o;
+        o.language = Language::JavaScript;
+        Context ctx(o);
+        ctx.eval("const text = 'abcdefghij'.repeat(30); const long = (i) => text + i + text;"
+                 "const each = (f) => { for (let i = 0; i < 1000; i++) f(i); };",
+                 "<t>", Language::JavaScript);
+        const std::uint64_t before = ctx.stats().totalAllocated;
+        const std::string code = std::string("(() => {") + body + "})()";
+        const std::string s = ctx.eval(code, "<t>", Language::JavaScript).toString();
+        const std::uint64_t made = ctx.stats().totalAllocated - before;
+        if (made > 40000000) {  // (the text is 1.2 MB; a copy of it for each piece would be 600 MB)
+            std::printf("  %s: %llu bytes\n", body, (unsigned long long)made);
+            CHECK(false);
+        }
+        CHECK(s.size() > 600000 && s.find("j999a") != std::string::npos);
+    }
+}
+
 TEST(aHandlerSetWhileALoopIsCompiledStillStopsIt)
 {
     // A helper thread may be at a loop's code when the host sets a handler: that code does not look at the flag and is not

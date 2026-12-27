@@ -106,7 +106,9 @@ double power(double x, double y) noexcept;
 /// when it has room, and a longer cell with room to spare replaces it otherwise, so that a loop that appends takes linear
 /// time. False when it does not apply and the general `add` must do it.
 bool appendInPlace(VM& vm, JSValue& slot, JSValue y, bool owned);
-/// `s + tail` for a short tail, where `s` is a rope or a slice that ends where its shared append buffer is written: the
+/// Whether `s` is a slice that ends where its shared append buffer is written: a tail goes there without a copy of `s`.
+bool endsBuffer(StringCell* s) noexcept;
+/// `s + tail` for a short tail, or any tail after an `s` that `endsBuffer`, where `s` is a rope or a slice that ends where its shared append buffer is written: the
 /// characters go into that buffer (made from `s` the first time), and the result is a slice of it (owned). A string
 /// built by `+=` somewhere that is no register (a global, a property) then holds one buffer with some room, not a cell
 /// per piece. The hole when it does not apply.

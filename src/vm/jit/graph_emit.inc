@@ -1057,7 +1057,8 @@ struct GraphEmit
         case NOp::CkInt: return n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::Call ? note::NotInt : note::Shape;
         case NOp::WholeTag: case NOp::WholeL: return note::Miss;
         case NOp::AddIO: case NOp::SubIO: case NOp::MulIO: case NOp::DivIO: case NOp::ModIO: case NOp::NonNeg: case NOp::AbsIO: return note::Overflow;
-        case NOp::CkBound: case NOp::CkNotBits: case NOp::CkHoleF: case NOp::CkFill: case NOp::LdChar: case NOp::CharStr: return note::Miss;
+        case NOp::CkHoleF: return n.flag & kFFirst ? note::Ran : note::Miss;
+        case NOp::CkBound: case NOp::CkNotBits: case NOp::CkFill: case NOp::LdChar: case NOp::CharStr: return note::Miss;
         case NOp::StPoly: return n.flag & kFRun ? note::Other : note::Miss;
         case NOp::CallC: case NOp::Join: case NOp::Append: case NOp::StrOrder: return note::Shape | note::Miss;
         case NOp::PutElem: return n.aux & 2 ? note::Shape | note::Miss : note::Shape;

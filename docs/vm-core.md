@@ -408,6 +408,7 @@ They run in this order. A letter in `GRAPH_OFF` turns a pass off in a build with
 | n | `unroll` | two or more rounds for each way back, in small loops without calls |
 | f | `frame` | stores to the frame only where a call or a scan reads them |
 | o | `objects`, `closures` | objects and closures that only a way out wants are made there |
+| a | `holes` | one check for the holes among the doubles that a value is made from; what leaves the code between goes back to the first read |
 | d | `doublesAround` | whole numbers that a loop only uses as doubles stay doubles |
 | i | `combine` | two operations that are one instruction |
 | c | `recurrences` | a double that a loop makes from the last one stays in its register |

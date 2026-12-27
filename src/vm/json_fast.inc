@@ -761,8 +761,13 @@ struct JsonFastWriter
     /// Room for `more` bytes at `p`.
     [[gnu::noinline]] std::uint8_t* grow(std::uint8_t* p, std::size_t more)
     {
-        const std::size_t used = std::size_t(p - data), room = std::max(used + more + kSlack, 2 * cap);
-        std::uint8_t* d = data != small ? static_cast<std::uint8_t*>(payload_cache::regrow(data, cap, room)) : nullptr;
+        const std::size_t used = std::size_t(p - data);
+        std::size_t room = std::max(used + more + kSlack, 2 * cap);
+        // A large text goes on in a new block of 2 MiB, which is one page fault: the block grown in place has one for each 4 KiB.
+        const bool huge = cap >= (std::size_t(512) << 10) && room < (std::size_t(2) << 20);
+        if (huge)
+            room = std::size_t(2) << 20;
+        std::uint8_t* d = data != small && !huge ? static_cast<std::uint8_t*>(payload_cache::regrow(data, cap, room)) : nullptr;
         if (!d) {
             d = PoolAlloc<std::uint8_t>().allocate(room);
             std::memcpy(d, data, used);

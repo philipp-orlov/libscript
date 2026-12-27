@@ -4879,17 +4879,16 @@ struct GraphEmit
             a.rawBranch(have);
         });
     }
-    /// `scriptVmSliceIs` without the call: the usual `text.slice(i, i + 5) === "const"`, a word of up to eight units below 256 and
+    /// `sliceTest` of `slice` and `substring` without the call: the usual `text.slice(i, i + 5) === "const"`, a word of up to eight units below 256 and
     /// a part as long that is all in the text.
     void sliceIs(Id v, const graph::CCallee& c, Label& end)
     {
         using namespace graph;
         const Node& n = nd(v);
-        const std::uint64_t how = std::uint64_t(c.args[3] - CCallee::kImm);
-        const StringView is = asString(JSValue::raw(std::uint64_t(c.args[4] - CCallee::kImm)))->text();
+        const StringView is = asString(JSValue::raw(std::uint64_t(c.args[3] - CCallee::kImm)))->text();
         const std::int32_t k = std::int32_t(is.size());
-        if ((how & 3) != 2 || how >> 2 == 2 || k == 0 || k > 8 || std::any_of(is.begin(), is.end(), [](Char u) { return u > 255; }))
-            return;  // (`substr` has a count)
+        if (nd(n.in[2]).type == ty::Undef || k == 0 || k > 8 || std::any_of(is.begin(), is.end(), [](Char u) { return u > 255; }))
+            return;
         std::uint16_t units[8];
         std::uint8_t bytes[8];
         for (std::int32_t u = 0; u < k; ++u)
@@ -4958,7 +4957,7 @@ struct GraphEmit
         Label end;
         if (c.regexp)
             c.site ? refusesSite(v, c, end) : refuses(v, c, end);
-        if (c.fn == reinterpret_cast<std::uint64_t>(&scriptVmSliceIs))
+        if (c.fn == reinterpret_cast<std::uint64_t>(sliceTest(0)) || c.fn == reinterpret_cast<std::uint64_t>(sliceTest(1)))  // (`substr` has a count)
             sliceIs(v, c, end);
         const std::int32_t room = save(r);
         graph::List<Move> m;

@@ -162,12 +162,12 @@ bool readAbsentIndex(VM& vm, JSObject* start, std::uint32_t index, JSValue* out,
     if (index == 0xFFFFFFFFu)
         return false;
     // (Most: plain objects without such a name, all the way up.)
-    const JSObject* p = start;
-    while (p && p->cls() == ObjClass::Plain && !(p->shapeOf(vm)->flags & (Shape::kIndexNames | Shape::kDictionary)))
-        p = p->proto(vm);
+    const JSObject* o = start;
+    while (o && o->cls() == ObjClass::Plain && !(o->shapeOf(vm)->flags & (Shape::kIndexNames | Shape::kDictionary)))
+        o = o->proto(vm);
     if (found)
-        *found = p != nullptr;
-    if (!p) {
+        *found = o != nullptr;
+    if (!o) {
         *out = JSValue::undefined();
         return true;
     }

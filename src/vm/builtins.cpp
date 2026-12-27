@@ -633,21 +633,16 @@ NATIVE(objectCreate)
 /// A property descriptor object, read the way ToPropertyDescriptor does: in order, noting which fields are there.
 bool readPropDesc(VM& vm, JSObject* d, PropDesc* out)
 {
+    // The usual descriptor, a literal: where its shape has them.
+    const VM::DescriptorSlots* const slots = vm.descriptorSlotsOf(d);
+    std::size_t next = 0;
     auto field = [&](Key key, bool* has, Handle* keep) -> bool {
-        if (d->cls() == ObjClass::Plain) {
-            // The usual descriptor: a literal, whose shape the megamorphic table knows.
-            JSValue v;
-            bool known = megaGet(vm, d, key, &v);
-            if (!known) {
-                (void)vm.megaTable();
-                megaLearnRead(vm, d, key);
-                known = megaGet(vm, d, key, &v);
-            }
-            if (known) {
-                *has = vm.megaOf(d->h.shape, key)->index != VM::kMegaAbsent;
-                *keep = Handle::retained(v);
-                return true;
-            }
+        if (slots) {
+            const std::int32_t at = slots->at[next++];
+            *has = at >= 0;
+            if (at >= 0)
+                *keep = Handle::retained(*d->slotAt(std::uint32_t(at)));
+            return true;
         }
         const bool present = hasProperty(vm, toJSValue(d), key);
         if (present) {

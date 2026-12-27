@@ -12895,6 +12895,8 @@ bool VM::forgetShapeIds() noexcept
         s.withResolversShape = 0;
         s.iterResultShape = 0;
         s.descriptorShapes[0] = s.descriptorShapes[1] = 0;
+        for (VM::DescriptorSlots& d : s.descriptorSlots)
+            d.shape = 0;
     };
     forgetIn(*this);
     for (RealmSlot& r : realms_)

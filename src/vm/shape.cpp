@@ -470,7 +470,7 @@ void VM::hasInstanceGained()
 
 Shape* VM::rootShapeMiss(JSObject* proto, std::uint8_t aux)
 {
-    RootHit& hit = rootHits_[((reinterpret_cast<std::uintptr_t>(proto) >> 4) * 31 + aux) & 31];
+    RootHit& hit = rootHits_[rootHitOf(proto, aux)];
     Shape* const found = rootShapeSlow(proto, aux);
     if (proto)
         hit = RootHit{proto, found, found->id, aux};

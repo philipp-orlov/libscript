@@ -172,6 +172,39 @@ ValidityCell* VM::holeStoreCell()
     return holePlain_ ? holeCell_ : nullptr;
 }
 
+const VM::DescriptorSlots* VM::descriptorSlotsOf(JSObject* o)
+{
+    if (o->cls() != ObjClass::Plain || !protos.object)
+        return nullptr;
+    DescriptorSlots& d = descriptorSlots[o->h.shape % std::size(descriptorSlots)];
+    const bool above = descriptorAbove && descriptorAbove->valid;
+    if (above && d.shape == o->h.shape)
+        return &d;
+    Shape* const s = o->shapeOf(*this);
+    if (s->isDictionary() || s->proto != protos.object || proxyOf(protos.object))
+        return nullptr;
+    if (!above) {
+        for (DescriptorSlots& e : descriptorSlots)
+            e.shape = 0;
+        ValidityCell* const cell = validityOf(protos.object);
+        retainValidity(cell);
+        if (descriptorAbove)
+            releaseValidity(descriptorAbove);
+        descriptorAbove = cell;
+    }
+    d.shape = 0;
+    const Key names[] = {atoms.enumerable, atoms.configurable, atoms.value, atoms.writable, atoms.get, atoms.set};
+    for (std::size_t k = 0; k < std::size(names); ++k) {
+        std::uint8_t attrs = 0;
+        const std::int32_t at = s->indexOf(names[k], &attrs);
+        if (at < 0 ? protos.object->findOwn(*this, names[k]) != nullptr : (attrs & attr::kAccessor) != 0)
+            return nullptr;
+        d.at[k] = std::int16_t(at);
+    }
+    d.shape = o->h.shape;
+    return &d;
+}
+
 bool VM::plainHoleStores()
 {
     if (!holeStoreCell())

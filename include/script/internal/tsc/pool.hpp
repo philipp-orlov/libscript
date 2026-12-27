@@ -320,8 +320,82 @@ struct IdKeyHash
         return std::size_t(h);
     }
 };
+/// Values by such a key: one table and the text of all keys one after the other. A value moves when another is added.
 template <class V>
-using IdMap = std::unordered_map<IdKey, V, IdKeyHash, std::equal_to<IdKey>, PoolAllocator<std::pair<const IdKey, V>>>;
+class IdMap
+{
+public:
+    using PoolOnly = int;  ///< (see Arena::make)
+    struct Entry
+    {
+        std::uint32_t at = 0, size = 0, hash = 0;  ///< the key: from ids_[at - 1]; 0 is a free place
+        V second{};
+    };
+    const Entry* end() const noexcept { return nullptr; }
+    const Entry* find(const IdKey& key) const noexcept
+    {
+        if (count_ == 0)
+            return nullptr;
+        const Entry& e = table_[placeOf(key, std::uint32_t(IdKeyHash()(key)))];
+        return e.at ? &e : nullptr;
+    }
+    V& operator[](const IdKey& key)
+    {
+        if (count_ * 4 >= table_.size() * 3)
+            grow();
+        const std::uint32_t hash = std::uint32_t(IdKeyHash()(key));
+        Entry& e = table_[placeOf(key, hash)];
+        if (!e.at) {
+            e = Entry{std::uint32_t(ids_.size() + 1), std::uint32_t(key.size()), hash, V{}};
+            ids_.insert(ids_.end(), key.begin(), key.end());
+            ++count_;
+        }
+        return e.second;
+    }
+    /// Leaves a value that is there.
+    void emplace(const IdKey& key, V value)
+    {
+        const std::size_t before = count_;
+        V& at = (*this)[key];
+        if (count_ != before)
+            at = value;
+    }
+    std::size_t size() const noexcept { return count_; }
+    void clear() noexcept
+    {
+        if (count_ != 0)
+            std::fill(table_.begin(), table_.end(), Entry());
+        count_ = 0;
+        ids_.clear();
+    }
+
+private:
+    /// Where `key` is, or the free place for it.
+    std::size_t placeOf(const IdKey& key, std::uint32_t hash) const noexcept
+    {
+        const std::size_t mask = table_.size() - 1;
+        for (std::size_t i = hash & mask;; i = (i + 1) & mask) {
+            const Entry& e = table_[i];
+            if (!e.at || (e.hash == hash && e.size == key.size() && std::equal(key.begin(), key.end(), ids_.data() + (e.at - 1))))
+                return i;
+        }
+    }
+    void grow()
+    {
+        PoolVector<Entry> to(std::max<std::size_t>(4, table_.size() * 2));
+        for (const Entry& e : table_)
+            if (e.at) {
+                std::size_t i = e.hash & (to.size() - 1);
+                while (to[i].at)
+                    i = (i + 1) & (to.size() - 1);
+                to[i] = e;
+            }
+        table_ = std::move(to);
+    }
+    PoolVector<Entry> table_;  ///< a power of two of places
+    PoolVector<char32_t> ids_;
+    std::size_t count_ = 0;
+};
 
 /// As std::function, but copies share what the function holds, and that is never destroyed: it must need no destructor.
 template <class F>

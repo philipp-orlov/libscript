@@ -8036,6 +8036,11 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitKeyedRead(VM* vm, std::uint64
     if (!isObject(base) || asObject(base)->cls() != ObjClass::Plain)
         return 0;
     if (k.isInt32() && k.asInt32() >= 0) {
+        // Plain objects without a name that is an index, all the way up: it is not there.
+        JSObject* p = asObject(base);
+        while (p->cls() == ObjClass::Plain && !(p->shapeOf(*vm)->flags & (Shape::kIndexNames | Shape::kDictionary)))
+            if (p = p->proto(*vm); !p)
+                return JSValue::undefined().bits;
         bool known;
         if (const JSValue* const slot = asObject(base)->intSlot(std::uint32_t(k.asInt32()), &known))
             return slot->bits;

@@ -30,7 +30,7 @@ namespace {
 constexpr std::size_t kIdleShare = 4;
 constexpr std::size_t kIdleLeast = 16;
 constexpr std::uint8_t kScribble = 0xDB;
-constexpr std::size_t kSmallSegments = 2;
+constexpr std::size_t kSmallSegments = 1;
 constexpr std::size_t kFirstPart = std::size_t(8) << 10;
 
 void poison([[maybe_unused]] void* p, [[maybe_unused]] std::size_t bytes) noexcept

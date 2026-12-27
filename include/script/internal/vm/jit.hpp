@@ -107,6 +107,8 @@ const ArrayHelper* arrayHelperOf(FastNative native) noexcept;
 /// `Object.prototype.hasOwnProperty`: compiled code asks `scriptVmSsaHasOwn` for a name on a plain object.
 FastNative hasOwnPropertyNative() noexcept;
 FastNative objectKeysNative() noexcept;
+/// What `map` and `filter` make their result with (builtins_array.cpp).
+FastNative arrayFilledNative() noexcept;
 /// `Object.hasOwn`: the same question with the object and the name as its arguments.
 FastNative objectHasOwnNative() noexcept;
 /// `Math.pow`, `Math.atan2`, `Math.hypot`: of two numbers, compiled code works them out itself (no leaves: they convert
@@ -143,7 +145,10 @@ JSValue stringSearchQuick(JSValue self, JSValue needle, JSValue from, int how);
 /// `String.prototype.slice`, `substring` (data 1) and `substr` (2): compiled code compares a short range with a constant
 /// itself (`s.slice(a, b) === 'k'`).
 FastNative stringSliceNative() noexcept;
-extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSliceIs(std::uint64_t self, std::uint64_t first, std::uint64_t second, std::uint64_t howAndCount, std::uint64_t text) noexcept;
+/// The function that compares what the one with data `how` of a string for two places would make with a text: `true` or `false`, or 0
+/// when that takes the call.
+using SliceTest = std::uint64_t(std::uint64_t self, std::uint64_t first, std::uint64_t second, std::uint64_t text) noexcept SCRIPT_JIT_ABI;
+SliceTest* sliceTest(unsigned how) noexcept;
 /// `parseInt`: of a string (and a radix that is a number or absent) it runs no script, so compiled code calls it straight.
 FastNative parseIntNative() noexcept;
 void noteApply(VM& vm, JSValue self) noexcept;  ///< `f.apply` of script function `self`, told to the profile of its call
@@ -255,6 +260,7 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmReflect(VM* vm, std::uint64_t ta
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmReflectSet(VM* vm, std::uint64_t target, std::uint64_t key, std::uint64_t value,
                                                            std::uint64_t receiver) noexcept;
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmHasOwnProperty(VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept;
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmObjectKeys(VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept;
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmObjectToString(VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept;
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaHasOwn(VM* vm, std::uint64_t self, std::uint64_t key) noexcept;
 /// `o[k]` of a dictionary object and an atom or symbol key, for compiled code whose megamorphic table missed: the value's

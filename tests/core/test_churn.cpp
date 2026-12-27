@@ -63,9 +63,12 @@ bool flat(std::uint64_t before, std::uint64_t after, double slack, std::uint64_t
 }
 
 /// Runs `round(r)` of `body` for `rounds` rounds, collecting every fifth; compares what is held after `from` with the end.
-void churn(const char* name, const std::string& body, int rounds = 120, int from = 40, bool runtimeCode = false)
+void churn(const char* name, const std::string& body, int rounds = 120, int from = 40, bool runtimeCode = false, bool helpers = true)
 {
-    Context ctx(vmOptions(runtimeCode));
+    Context::Options options = vmOptions(runtimeCode);
+    if (!helpers)
+        options.helperThreads = 0;
+    Context ctx(options);
     Value fn = ctx.eval("(function (r) {" + body + "})", "<churn>", Language::JavaScript);
     Snapshot a{};
     for (int r = 0; r < rounds; ++r) {
@@ -156,12 +159,29 @@ TEST(churnRegExp)
                     " s += re.test('xa' + i + 'b') ? 1 : 0; } return s;");
 }
 
+/// Twenty runs each of 40 patterns no round before had.
+const char* const kNewLiterals = "var s = 0; for (var i = 0; i < 40; i++) s += new Function('var s = 0; for (var k = 0; k < 20; k++) s += /q' +"
+                                 " (r * 1000 + i) + 'z?/.test(\"q' + (r * 1000 + i) + '\") ? 1 : 0; return s;')(); return s;";
+
 TEST(churnRegExpLiteral)
 {
     // The texts of literals made anew: each RegExp of one holds a count of it.
-    churn("regexpliteral", "var s = 0; for (var i = 0; i < 40; i++) s += new Function('var s = 0; for (var k = 0; k < 20; k++) s += /q' +"
-                           " (r * 1000 + i) + 'z?/.test(\"q' + (r * 1000 + i) + '\") ? 1 : 0; return s;')(); return s;",
-          300, 200, true);  // (the caches of programs are full by round 200)
+    // (The caches of programs are full by round 200. No helpers: how far they are with the matchers is not the same twice.)
+    churn("regexpliteral", kNewLiterals, 300, 200, true, false);
+}
+
+TEST(matchersMadeByHelpersAreFreed)
+{
+    // A pattern takes some 600 bytes of code: 18 MB, were they kept.
+    Context ctx(vmOptions(true));
+    Value fn = ctx.eval(std::string("(function (r) {") + kNewLiterals + "})", "<churn>", Language::JavaScript);
+    for (int r = 0; r < 800; ++r) {
+        (void)fn.call({Value(double(r))});
+        if (r % 5 == 4)
+            ctx.collectGarbage();
+    }
+    const Context::Stats s = ctx.stats();
+    CHECK(s.nativeCodeBytes + s.codeHoleBytes < (6u << 20));
 }
 
 TEST(churnPendingPromises)

@@ -2034,6 +2034,8 @@ struct GraphEmit
             break;
         }
         case NOp::CallF1: case NOp::CallF2: {
+            if (smallPower(v))
+                break;
             const graph::List<int> r = kept(A.across[place_] & ~(1ull << (A.out(v) >= 0 ? A.out(v) : 63)));
             const std::int32_t room = save(r);
             graph::List<Move> m;
@@ -3361,6 +3363,60 @@ struct GraphEmit
         return looseEquals(*vm, l, r, &ok) ? 1 : 0;
     }
     static std::uint64_t graphStrictEquals(std::uint64_t x, std::uint64_t y) noexcept { return strictEquals(JSValue::raw(x), JSValue::raw(y)) ? 1 : 0; }
+    /// `x ** k` for a whole `k` from 3 to 16: the products that `power` makes, which are exact for a whole `x` while they stay
+    /// below 2^53. The rest (and a NaN) is a call.
+    bool smallPower(Id v)
+    {
+        const Node& n = nd(v);
+        if (n.op != graph::NOp::CallF2 || n.imm != reinterpret_cast<std::uint64_t>(&graphPower) || nd(n.in[1]).op != graph::NOp::KF64 || A.out(v) < 32)
+            return false;
+        const std::uint64_t bits = nd(n.in[1]).imm;
+        double y;
+        std::memcpy(&y, &bits, 8);
+        if (!(y >= 3 && y <= 16) || y != int(y))
+            return false;
+        const graph::List<int> r = kept(A.across[place_] & ~(1ull << A.out(v)));
+        const int d = outF(v), x = fpr(n.in[0], d);
+        const auto mul = [&](int to, int a1, int b1) { a.raw(0x1E600800u | unsigned(b1) << 16 | unsigned(a1) << 5 | unsigned(to)); };
+        Label& slow = labels.emplace_back();
+        Label& end = labels.emplace_back();
+        fmovXD(kT2, x);
+        // `d` is the product so far, `kVT` the power of `x` for the next bit.
+        bool some = int(y) & 1;
+        int base = x;
+        if (some)
+            movD(d, x);
+        for (unsigned k = unsigned(y) >> 1; k; k >>= 1) {
+            mul(kVT, base, base);
+            base = kVT;
+            if (k & 1) {
+                if (some)
+                    mul(d, d, kVT);
+                else
+                    movD(d, kVT);
+                some = true;
+            }
+        }
+        fmovXD(kT3, d);
+        a.raw(0xD374F800u | unsigned(kT3) << 5 | unsigned(kT3));  // ubfx x17, x17, #52, #11
+        cmpWI(kT3, 1023 + 53);
+        cond(graph::HS, slow);
+        a.bind(end);
+        later.push_back([this, r, d, bits, &slow, &end] {
+            a.bind(slow);
+            const std::int32_t room = save(r);
+            fmovDX(0, kT2);
+            constDbl(1, bits);
+            a.rawImm(kT3, reinterpret_cast<std::uint64_t>(&graphPower));
+            a.raw(0xAA1E03FBu);  // mov x27, x30
+            a.raw(0xD63F0000u | unsigned(kT3) << 5);
+            a.raw(0xAA1B03FEu);
+            movD(d, 0);
+            restore(r, room);
+            a.rawBranch(end);
+        });
+        return true;
+    }
     /// A C function: arguments in x0..., the result in x8 (and x0).
     void cCall(std::uint64_t f)
     {
@@ -4823,17 +4879,16 @@ struct GraphEmit
             a.rawBranch(have);
         });
     }
-    /// `scriptVmSliceIs` without the call: the usual `text.slice(i, i + 5) === "const"`, a word of up to eight units below 256 and
+    /// `sliceTest` of `slice` and `substring` without the call: the usual `text.slice(i, i + 5) === "const"`, a word of up to eight units below 256 and
     /// a part as long that is all in the text.
     void sliceIs(Id v, const graph::CCallee& c, Label& end)
     {
         using namespace graph;
         const Node& n = nd(v);
-        const std::uint64_t how = std::uint64_t(c.args[3] - CCallee::kImm);
-        const StringView is = asString(JSValue::raw(std::uint64_t(c.args[4] - CCallee::kImm)))->text();
+        const StringView is = asString(JSValue::raw(std::uint64_t(c.args[3] - CCallee::kImm)))->text();
         const std::int32_t k = std::int32_t(is.size());
-        if ((how & 3) != 2 || how >> 2 == 2 || k == 0 || k > 8 || std::any_of(is.begin(), is.end(), [](Char u) { return u > 255; }))
-            return;  // (`substr` has a count)
+        if (nd(n.in[2]).type == ty::Undef || k == 0 || k > 8 || std::any_of(is.begin(), is.end(), [](Char u) { return u > 255; }))
+            return;
         std::uint16_t units[8];
         std::uint8_t bytes[8];
         for (std::int32_t u = 0; u < k; ++u)
@@ -4902,7 +4957,7 @@ struct GraphEmit
         Label end;
         if (c.regexp)
             c.site ? refusesSite(v, c, end) : refuses(v, c, end);
-        if (c.fn == reinterpret_cast<std::uint64_t>(&scriptVmSliceIs))
+        if (c.fn == reinterpret_cast<std::uint64_t>(sliceTest(0)) || c.fn == reinterpret_cast<std::uint64_t>(sliceTest(1)))  // (`substr` has a count)
             sliceIs(v, c, end);
         const std::int32_t room = save(r);
         graph::List<Move> m;

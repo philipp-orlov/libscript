@@ -57,6 +57,7 @@
 #include "graph.hpp"
 #include "ssa.hpp"
 #include "../builtins_util.hpp"
+#include "../parts.hpp"
 
 #if defined(__GNUC__)
 // The compilers bake the offsets of fields of cells, which are not standard layout, into the code they emit.
@@ -13565,7 +13566,6 @@ void compileTier1(VM& vm, CodeBlock* code, When when)
 static void haveTier1(VM& vm, CodeBlock* code, Tier1Code* t)
 {
     code->tier1 = t;
-    ++vm.tier1Made;
     vm.plainCall(code);
     thisSlotsOf(code);
     code->tier1Failed = false;

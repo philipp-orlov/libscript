@@ -117,15 +117,8 @@ void closeOverCase(Ranges& r, bool foldMode)
         addAll(r, more);
     } else {
         Ranges more;
-        for (const std::vector<char32_t>& group : unicode::caseGroups(foldMode)) {
-            bool any = false;
-            for (char32_t member : group)
-                any = any || contains(r, member);
-            if (any) {
-                for (char32_t member : group)
-                    more.emplace_back(member, member);
-            }
-        }
+        for (const auto& [lo, hi] : r)
+            unicode::addCaseEquivalents(lo, hi, foldMode, more);
         addAll(r, more);
     }
     normalize(r);

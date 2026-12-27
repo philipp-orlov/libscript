@@ -12,6 +12,8 @@
 #include <mutex>
 #include <thread>
 
+#include "sys/proc.hpp"
+
 #if !defined(_WIN32)
 #include <pthread.h>
 #include <signal.h>
@@ -168,11 +170,21 @@ static unsigned mostGiven(bool soon) noexcept
 /// How many works may wait for `giveHelper`'s `soon`.
 static constexpr std::size_t kMostSoon = 16;
 
+/// When the first context of the process was made (0: not yet), and how long after that the first thread is worth it.
+static std::atomic<std::uint64_t> began{0};
+static constexpr std::uint64_t kStartNs = 2000000;
+
+void programBegins() noexcept
+{
+    std::uint64_t none = 0;
+    began.compare_exchange_strong(none, sys::monotonicNs(), std::memory_order_relaxed);
+}
+
 bool helperTakes() noexcept
 {
     Pool& p = pool();
     std::lock_guard<std::mutex> lock(p.mutex);
-    return most() && p.soon.size() < kMostSoon;
+    return most() && p.soon.size() < kMostSoon && (p.threads || sys::monotonicNs() - began.load(std::memory_order_relaxed) >= kStartNs);
 }
 
 bool giveHelper(void (*work)(void* context), void* context, bool soon) noexcept

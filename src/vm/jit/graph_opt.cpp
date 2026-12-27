@@ -343,7 +343,7 @@ struct Pass
             work.pop_back();
             if (x == kNo || held_[x])
                 continue;
-            held_[x] = (g.flags(x) & nf::Guard) && onlyValue(g.nodes[x].op) ? 2 : 1;
+            held_[x] = (g.flags(x) & nf::Guard) && onlyValue(g.nodes[x]) ? 2 : 1;
             g.eachIn(g.nodes[x], [&](Id y) { work.push_back(y); });
         }
     }
@@ -1141,7 +1141,11 @@ struct Pass
         default: return {std::uint8_t(n.op), n.in[0], n.in[1], n.imm ^ (std::uint64_t(n.aux) << 48), n.cond};
         }
     }
-    bool fresh1(Id v) const { return g.nodes[v].op == NOp::NewObj || g.nodes[v].op == NOp::NewArr || g.nodes[v].op == NOp::NewClos || g.nodes[v].op == NOp::NewBox; }
+    bool fresh1(Id v) const
+    {
+        const Node& n = g.nodes[v];
+        return n.op == NOp::NewObj || n.op == NOp::NewArr || n.op == NOp::NewClos || n.op == NOp::NewBox || (n.op == NOp::CallC && g.callees[n.aux].made);
+    }
     /// Per node: an object that only the code here sees (`findOwn`).
     List<std::uint8_t> own;
     bool isOwn(Id v) const { return v < own.size() && own[v]; }
@@ -2559,11 +2563,12 @@ struct Pass
 
     // ---- dead ----
     /// A guard that only its value needs: its input is a number (a string) already, so nothing would have run at it.
-    static bool onlyValue(NOp op)
+    static bool onlyValue(const Node& n)
     {
-        switch (op) {
+        switch (n.op) {
         case NOp::AddIO: case NOp::SubIO: case NOp::MulIO: case NOp::DivIO: case NOp::ModIO: case NOp::NonNeg: case NOp::AbsIO:
         case NOp::F2I: case NOp::LdChar: case NOp::CharStr: return true;
+        case NOp::PureC: return n.cond;
         default: return false;
         }
     }
@@ -2580,7 +2585,7 @@ struct Pass
         for (const GBlock& b : g.blocks) {
             for (Id v : b.code) {
                 const std::uint16_t f = g.flags(v);
-                if ((f & (nf::Effect | nf::Term)) || ((f & nf::Guard) && !onlyValue(g.nodes[v].op)))
+                if ((f & (nf::Effect | nf::Term)) || ((f & nf::Guard) && !onlyValue(g.nodes[v])))
                     use(v);
             }
             if (b.state != kNo && !b.gone)
@@ -4808,7 +4813,7 @@ struct Pass
             }
         }
     }
-    /// `text.slice(a, b) === "word"`: a part of a text that is only compared with constants is not made (`scriptVmSliceIs`).
+    /// `text.slice(a, b) === "word"`: a part of a text that is only compared with constants is not made (`sliceTest`).
     void sliceTests()
     {
         List<Id> cuts;
@@ -4849,8 +4854,8 @@ struct Pass
                 g.nodes[is].type = ty::Bool;
                 g.nodes[is].imm = 0;
                 g.nodes[is].aux = std::uint32_t(g.callees.size());
-                g.callees.push_back(CCallee{reinterpret_cast<std::uint64_t>(&scriptVmSliceIs),
-                                            {0, 1, 2, CCallee::kImm + std::int64_t(g.nodes[v].imm - 1), CCallee::kImm + std::int64_t(text)}});
+                g.callees.push_back(CCallee{reinterpret_cast<std::uint64_t>(sliceTest(unsigned(g.nodes[v].imm - 1))),
+                                            {0, 1, 2, CCallee::kImm + std::int64_t(text)}});
                 auto& there = g.blocks[g.nodes[v].block].code;
                 there.insert(std::find(there.begin(), there.end(), v), is);
                 Node& n = g.nodes[x];

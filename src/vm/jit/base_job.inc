@@ -204,7 +204,7 @@ struct BaseJob
     static void give(VM& vm, CodeBlock* code)
     {
         const std::size_t n = code->code.size();
-        code->tries.noHelper = !vm.ctx.options.helperThreads || n < kLeast || vm.tier1Made < VM::kHelpersFrom ||
+        code->tries.noHelper = !vm.ctx.options.helperThreads || n < kLeast ||
                          (code->flags & (CodeBlock::kGenerator | CodeBlock::kPrivate | CodeBlock::kRestRegs)) || !Baseline::sitesReady(vm, code);
         if (code->tries.noHelper || !helperTakes())
             return;

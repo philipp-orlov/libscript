@@ -1691,13 +1691,13 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
             // code is made already.)
             constexpr std::uint8_t kMergeWaits = 8;
             bool elsewhere = false;
-            if (CodeBlock* d = mergeInline(*vm, code, atStop ? 0xFFFFFFFFu : header, brief && code->mergeWaits < kMergeWaits ? &elsewhere : nullptr)) {
+            if (CodeBlock* d = mergeInline(*vm, code, atStop ? 0xFFFFFFFFu : header, brief && code->merges.waits < kMergeWaits ? &elsewhere : nullptr)) {
                 if (runCopy(*vm, fr, code, owner, d) && header == 0xFFFFFFFFu) {
                     code->tier2Counter = vm->tier2Threshold > 0 ? vm->tier2Threshold : 0x40000000;
                     return nullptr;
                 }
             } else if (elsewhere) {
-                ++code->mergeWaits;
+                ++code->merges.waits;
                 code->mergeTried = false;
                 code->tier2Counter = vm->tier2Threshold / 16;
                 return nullptr;
@@ -1705,14 +1705,14 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
         }
         // A loop that turns hot when its block was looked at already, for another loop or before the calls in it had run: its
         // own calls are taken in.
-        if (!active && vm->mergeInlining && header != 0xFFFFFFFFu && code->mergeTried && !code->mergedCopy && code->remerged < kMergeAgain && !code->tier1->graphJob &&
+        if (!active && vm->mergeInlining && header != 0xFFFFFFFFu && code->mergeTried && !code->mergedCopy && code->merges.again < kMergeAgain && !code->tier1->graphJob &&
             ssaTierMode() >= 2 && !fr->construct && owner && *owner == code && !(code->flags & CodeBlock::kGenerator))
             if (CodeBlock* d = mergeAgain(*vm, code, header))
                 runCopy(*vm, fr, code, owner, d);
         // An async function that many calls run at once turns hot from one `await` to the next: the step of its generator takes
         // in the calls that have run since, each time its code is made again.
         if (!active && vm->mergeInlining && header == 0xFFFFFFFFu && code->mergeTried && !code->mergedCopy && code->tier2Matured &&
-            code->gen && code->gen->of && code->remerged < kMergeSteps && ssaTierMode() >= 2 && owner && *owner == code)
+            code->gen && code->gen->of && code->merges.again < kMergeSteps && ssaTierMode() >= 2 && owner && *owner == code)
             if (CodeBlock* d = mergeAgain(*vm, code, ~0u, true); d && runCopy(*vm, fr, code, owner, d)) {
                 if (vm->tier2Threshold > 0)
                     d->tier2Counter = vm->tier2Threshold / 8 + 1;
@@ -1779,7 +1779,7 @@ SCRIPT_JIT_ABI int helperThunk(VM* vm, std::uint32_t index)
 /// block `uid` the hot one: the call counts then, to be looked at.
 bool mayMergeLater(const CodeBlock* code, std::uint32_t index, std::uint64_t uid) noexcept
 {
-    if (index >= code->callTargetAt.size() || !code->callTargetAt[index] || code->remerged >= kMergeAgain || !code->mergeTried)
+    if (index >= code->callTargetAt.size() || !code->callTargetAt[index] || code->merges.again >= kMergeAgain || !code->mergeTried)
         return false;
     const CodeBlock::CallTargets& t = code->callTargets[code->callTargetAt[index] - 1];
     return t.more && t.refused != uid;
@@ -1803,7 +1803,7 @@ void noteHotCallee(VM& vm, CodeBlock* code, std::uint32_t index, std::uint64_t u
         return;
     Frame* fr = vm.frameTop - 1;
     CodeBlock** const owner = codeOwner(fr, code);
-    if (!code->mergeTried || code->mergedCopy || !code->tier1 || code->remerged >= kMergeAgain || fr->construct || !owner || *owner != code ||
+    if (!code->mergeTried || code->mergedCopy || !code->tier1 || code->merges.again >= kMergeAgain || fr->construct || !owner || *owner != code ||
         (code->flags & CodeBlock::kGenerator)) {
         t.hits = 0;
         return;

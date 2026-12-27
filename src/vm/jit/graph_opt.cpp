@@ -818,12 +818,25 @@ struct Pass
             GBlock& bl = g.blocks[b];
             if (bl.gone)
                 continue;
+            // Its ways in are gone, by branches decided just now: so are its ways out (`sweep` does the rest), and what comes after
+            // knows of one value where there was a choice.
+            if (b && bl.preds.empty()) {
+                for (std::uint32_t to : bl.succs)
+                    cutEdge(b, to);
+                bl.succs.clear();
+                continue;
+            }
             cur = b;
             out.clear();
             for (std::size_t at = 0; at < bl.code.size(); ++at) {
                 const Id v = bl.code[at];
                 if (g.nodes[v].op == NOp::Dead)
                     continue;
+                if (g.nodes[v].op == NOp::Phi && bl.preds.size() == 1 && !bl.header)
+                    if (const Id by = g.real(g.lists[g.nodes[v].ext][0]); by != v && standsFor(by, v)) {
+                        replace(v, by);
+                        continue;
+                    }
                 for (Id& x : g.nodes[v].in)
                     x = g.real(x);
                 if (g.nodes[v].ext != kNo && g.nodes[v].op != NOp::Phi)

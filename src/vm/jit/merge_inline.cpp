@@ -710,10 +710,10 @@ std::int64_t closureOf(const CodeBlock& c, const Writers& w, std::uint32_t at, s
 /// `C`, or an older block of it where the calls run in place in `C` have made it too large to take in: those are taken in one by one
 /// then, as far as there is room. Only where the call is found hot (`noteHot`): the functions of a program would take each
 /// other in until nothing is left of the room, and it would wait for their code.
-/// One that loops is left as it is: next to what it does the call is nothing.
+/// One that loops, or is very large by now, is left as it is: next to what it does the call is nothing.
 CodeBlock* smallerBody(CodeBlock* C)
 {
-    if (copySize(C) <= kMergeMaxCallee || runSize(C) <= kMergeMaxCallee)
+    if (copySize(C) <= kMergeMaxCallee || runSize(C) <= kMergeMaxCallee || C->code.size() > kMergeMaxCallee * kMergeMaxRunScale)
         return C;
     for (std::uint32_t j = 0; j < C->code.size(); j = opt::nextOf(*C, j))
         if (const std::int64_t t = opt::jumpTarget(*C, j); t >= 0 && t <= std::int64_t(j))

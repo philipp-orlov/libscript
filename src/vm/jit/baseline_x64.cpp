@@ -1807,17 +1807,19 @@ bool mayMergeLater(const CodeBlock* code, std::uint32_t index, std::uint64_t uid
     return (t.more || t.later) && t.refused != uid;
 }
 
-/// Puts `code`'s copy that waits (`Tier1Code::copyAhead`) in its place, unless a helper is still at the copy's optimized code.
-void takeCopyAhead(VM& vm, Frame* fr, CodeBlock* code, CodeBlock** owner)
+/// Puts `code`'s copy that waits (`Tier1Code::copyAhead`) in its place: when `optimized`, once a helper has made its optimized code.
+void takeCopyAhead(VM& vm, Frame* fr, CodeBlock* code, CodeBlock** owner, bool optimized = true)
 {
     CodeBlock* const d = code->tier1->copyAhead;
     if (!code->mergedCopy) {
         bool later = false;
-        if (!(d->tier2 && !d->tier2->retired))
+        if (optimized && !(d->tier2 && !d->tier2->retired))
             installTier2(&vm, d, {nullptr, ~0u, fr->argc, false}, &later);
         if (later)
             return;
         useCopy(vm, fr, code, owner, d);
+        if (!d->tier2 && vm.tier2Threshold > 0 && d->code.size() <= 200)
+            d->tier2Counter = vm.tier2Threshold / 8 + 1;
         // Its other functions take the copy at their next call (`scriptVmJitTier2`).
         code->tier1->entry = code->tier1->ctorEntry = code->tier1->argsEntry = code->tier1->rx;
         code->tier2Counter = 1;
@@ -1829,8 +1831,9 @@ void takeCopyAhead(VM& vm, Frame* fr, CodeBlock* code, CodeBlock** owner)
 /// the top frame runs, ran block `uid`. Where most of these are of one block at a site that has met too many for
 /// `mergeInline` to choose, or met this one later, the block takes that callee in: its next calls run a copy (`mergeAgain`).
 ///
-/// The copy's optimized code is made first, while `code` goes on in its own: the copy has its profile already. What the
-/// call finds here later, when that is done, is `Tier1Code::copyAhead`.
+/// For a call left for much later, the copy's optimized code is made first, while `code` goes on in its own: the copy has its
+/// profile already. What the call finds here later, when that is done, is `Tier1Code::copyAhead`. Other copies run in
+/// baseline code first and learn from the calls they took in.
 void noteHotCallee(VM& vm, CodeBlock* code, std::uint32_t index, std::uint64_t uid)
 {
     if (code->tier1 && code->tier1->copyAhead) {
@@ -1848,7 +1851,11 @@ void noteHotCallee(VM& vm, CodeBlock* code, std::uint32_t index, std::uint64_t u
         return;
     }
     t.hot = uid;
-    const std::size_t enough = t.later == CodeBlock::CallTargets::kMuchLater ? std::clamp<std::size_t>(code->code.size() / 16, 12, 250) : 12;
+    std::size_t enough = 12;
+    if (t.later == CodeBlock::CallTargets::kMuchLater) {
+        const CodeBlock* const C = vm.codeByUid(uid);  // (its calls come with it)
+        enough = std::clamp<std::size_t>((code->code.size() + (C ? C->code.size() : 0)) / 8, 12, 250);
+    }
     if (uid == t.refused || ++t.hits < enough)
         return;
     Frame* fr = vm.frameTop - 1;
@@ -1870,7 +1877,7 @@ void noteHotCallee(VM& vm, CodeBlock* code, std::uint32_t index, std::uint64_t u
         t.refused = uid;
     } else {
         code->tier1->copyAhead = d;
-        takeCopyAhead(vm, fr, code, owner);
+        takeCopyAhead(vm, fr, code, owner, t.later == CodeBlock::CallTargets::kMuchLater);
     }
 }
 

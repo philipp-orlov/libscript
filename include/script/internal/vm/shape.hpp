@@ -248,6 +248,7 @@ struct Shape
         kListed = 2,
     };
     std::uint8_t marks = 0;
+    std::uint16_t outgrown = 0;  ///< a settled first root's: how many objects had no room left in place while `slotHint` stays
     Shape* base = nullptr;
     Shape* nextAux = nullptr;
     /// A first root's: the ids of the roots for 3, 8, 16 and 24 inline slots (0: none yet), where `new` finds them.

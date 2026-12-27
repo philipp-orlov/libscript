@@ -1143,7 +1143,9 @@ an add with the shape after it and the validity cell of the chain. Compiled code
 which leaves the last count of an old value to the runtime. A constructor that many classes extend is such a site.
 
 The first eight objects of a class are made with 24 inline slots, in a tree of shapes of their own, which shows how many slots
-the class takes (`VM::newThis`, `settleSlots`). A class or function made again from the same code takes the slots of the one
+the class takes (`VM::newThis`, `settleSlots`). When 128 objects have outgrown that number, the next objects get more, in a new
+tree (`JSObject::wantsRoom`). One object is not enough for that: a program may make a pool of objects before it fills them, and
+two trees for one class cost each site that reads them. A class or function made again from the same code takes the slots of the one
 made first (`VM::slotsOfKin`, `CodeHead::kin`) and has no such tree. A class made again also gives its constructor the shape
 with `length`, `name` and `prototype` at once (`makeClass`, `CodeBlock::classShape`). `NewClass`, `DefMethod`, `DefGetter` and
 `DefSetter` have helpers of their own for compiled code. A method keeps its home object only when its code reads it (`usesHome`).

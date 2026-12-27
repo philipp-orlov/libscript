@@ -1155,7 +1155,10 @@ void JSObject::wantsRoom(VM& vm, Shape* s) noexcept
     if (s->count >= h.aux && !isProto() && cls() == ObjClass::Plain) {
         const std::uint32_t want = s->count + 1;
         const std::uint8_t hint = want <= 8 ? 8 : want <= 16 ? 16 : 24;
-        if (s->root && s->root->base && s->root->base->slotHint < hint) {
+        // (Of objects made before they are filled some always outgrow what was settled for them. When `new` gives the next ones more,
+        // those and the first have different shapes from then on: only where many do.)
+        constexpr unsigned kMany = 128;
+        if (Shape* const first = s->root ? s->root->base : nullptr; first && first->slotHint < hint && (!first->settled || ++first->outgrown >= kMany)) {
             s->root->base->slotHint = hint;
             // (And the objects of classes made from the same source later: `slotsOfKin`.)
             std::uint8_t attrs = 0;

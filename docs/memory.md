@@ -69,10 +69,15 @@ A collection runs in an allocation, when one of these is true:
 
 - The heap grew by `Options::gcThreshold` (16 MiB by default) since the last
   collection, and it doubled if it was larger than that. If collections take more
-  than a twentieth of the time, both are twice as much: 32 MiB, and three times
-  the heap. They go back when collections take less than an eightieth. A large
+  than a twentieth of the time, the first is twice as much: 32 MiB at most, or
+  twice the option if that is more. At that limit the heap grows to three times
+  its size. Both go back when collections take less than an eightieth. A large
   buffer that crosses the limit makes the next cell ask for the collection
   (`TraceHeap::cutRuns`).
+- A smaller `gcThreshold` (pechka: 2 MiB) keeps a small program small: its budget
+  is doubled up to the same 32 MiB when its collections are dear. While the budget
+  is below 16 MiB, large buffers count for that part of "the heap doubled" only:
+  no collection walks them, so a program that drops them has few of them left.
 - A second has passed since the last collection, and the last collection took
   less than a thirty-second part of that time. So a program that makes little
   still lets go of its garbage.

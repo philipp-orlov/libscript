@@ -321,6 +321,7 @@ struct ContextImpl
     void collectIfDue();
     void armBudgets() noexcept;
     void paceBudget(std::uint64_t took, std::uint64_t ran) noexcept;
+    bool mostBudget() const noexcept;
     unsigned budgetShare_ = 1;  ///< how many times `Options::gcThreshold` the heap may grow between collections (`paceBudget`)
     void shrinkAfterBurst() noexcept;
     /// Refuse, with `Error(OutOfMemory)`, memory that would take the heap past `Options::memoryLimit`. Call it before

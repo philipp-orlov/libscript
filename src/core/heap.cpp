@@ -455,7 +455,10 @@ constexpr std::uint64_t kCollectShare = 32;
 constexpr std::uint64_t kManualShare = 4;
 /// Collections that take more than one part in this of the time are dear: the heap may grow further between them (`paceBudget`).
 constexpr std::uint64_t kDearShare = 20;
-constexpr unsigned kMaxBudgetShare = 2;  ///< at most by this many times `Options::gcThreshold`
+/// At most this far, or by twice `Options::gcThreshold`.
+constexpr std::uint64_t kMostBudget = 32u << 20;
+/// With this budget and more the heap may double, whatever is in it (`armBudgets`).
+constexpr std::uint64_t kWholeBudget = 16u << 20;
 constexpr std::uint64_t kTimeCheckBytes = 1u << 20;  ///< made between two looks at the time
 /// How much is made between two looks at whether the heap has fallen that far.
 constexpr std::uint64_t kBurstCheckBytes = 1u << 20;
@@ -707,14 +710,20 @@ void ContextImpl::collectIfDue()
         throw Error(ErrorCode::OutOfMemory, "the context exceeded its memory limit");
 }
 
-/// A program that makes a lot and keeps little spends its time collecting a small heap again and again: twice the budget,
-/// and twice the growth of a large heap, halves that. It goes back once collections are rare or cheap.
+/// A program that makes a lot and keeps little spends its time collecting a small heap again and again: twice the budget
+/// halves that. It goes back once collections are rare or cheap.
 void ContextImpl::paceBudget(std::uint64_t took, std::uint64_t ran) noexcept
 {
-    if (took * kDearShare > ran && budgetShare_ < kMaxBudgetShare)
+    if (took * kDearShare > ran && !mostBudget())
         budgetShare_ *= 2;
     else if (took * kDearShare * 4 < ran && budgetShare_ > 1)
         budgetShare_ /= 2;
+}
+
+/// Whether the budget is as large as it gets: then a large heap may grow by twice its size too, not by once.
+bool ContextImpl::mostBudget() const noexcept
+{
+    return budgetShare_ > 1 && options.gcThreshold * budgetShare_ * 2 > kMostBudget;
 }
 
 /// Both budgets are re-armed from the size that survived, so a program that legitimately grows is not punished with ever
@@ -725,7 +734,16 @@ void ContextImpl::armBudgets() noexcept
     if (traced)
         baseBytes *= options.cycles == Context::Options::Cycles::Manual ? kManualShare : budgetShare_;
     // What survived is walked each time, so a small heap waits for a fixed growth: twice a small number comes too soon.
-    nextGcBytes = std::max<std::uint64_t>(heapBytes + baseBytes, heapBytes * (1 + (traced ? budgetShare_ : 1)));
+    std::uint64_t growth = heapBytes;
+    if (traced) {
+        // The large buffers may be bytes that no collection walks. While the budget is small they count for a part: a program
+        // that makes and drops large ones then keeps few of them, and one whose collections are dear has a large budget.
+        const std::uint64_t buffers = heapBytes - std::min(heapBytes, tracedBytes_);
+        growth -= buffers - buffers / kWholeBudget * std::min(baseBytes, kWholeBudget);
+        if (mostBudget())
+            growth *= 2;
+    }
+    nextGcBytes = heapBytes + std::max(baseBytes, growth);
     const std::uint64_t alive = liveObjects + liveStrings;
     nextGcCells = std::max<std::uint64_t>({kMinCellBudget, alive * 2, alive + gcCellRoom()});
     lowGcBytes = heapBytes * 2 >= kBurstBytes ? heapBytes / 8 : 0;

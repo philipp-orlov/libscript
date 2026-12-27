@@ -862,11 +862,12 @@ struct Pass
                     for (Id& x : g.lists[g.nodes[v].ext])
                         x = g.real(x);
                 fresh.clear();
-                if (const Id by = fold(v); by != kNo && standsFor(by, v)) {
+                const Id by = fold(v);
+                out.insert(out.end(), fresh.begin(), fresh.end());  // (`by` may be one of them)
+                if (by != kNo && standsFor(by, v)) {
                     replace(v, g.real(by));
                     continue;
                 }
-                out.insert(out.end(), fresh.begin(), fresh.end());
                 Node& n = g.nodes[v];
                 if (n.op == NOp::Dead)
                     continue;
@@ -3803,6 +3804,7 @@ struct Pass
                     const Range r = sumOf(rangeAt(n.in[0], b), second(n, b), n.op == NOp::SubIO);
                     if ((r.lo >= kLeast && r.hi <= kMost) || ((n.flag & kFImm) && !within_.empty() && besides(partOf(v), kNo, b) == 3)) {
                         n.op = n.op == NOp::AddIO ? NOp::AddI : NOp::SubI;
+                        n.flag |= kFExact;
                         n.state = kNo;
                     }
                     break;
@@ -4919,6 +4921,8 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes, bool early)
         p.wholeSums();
         checked("whole sums");
     }
+    if (on('t'))
+        lowSums(g);
     if (on('r')) {
         p.narrow();
         checked("ranges");
@@ -4981,6 +4985,10 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes, bool early)
     }
     p.functionTests();
     checked("function tests");
+    if (on('t')) {
+        orderSums(g, notes);
+        checked("sums");
+    }
     p.fuse();
     checked("fuse");
     if (on('i')) {
@@ -5071,8 +5079,12 @@ void prepare(Graph& g)
         }
     }
     for (auto& r : g.regs)
-        if (!unmade(r.second))
+        if (!unmade(r.second)) {
             r.second = real(r.second);
+            if (r.second != kNo && g.nodes[r.second].op == NOp::Sum)
+                for (Id& x : g.lists[g.nodes[r.second].ext])
+                    x = real(x);
+        }
     auto& c = g.blocks[0].code;
     std::stable_partition(c.begin(), c.end(), [&](Id v) { return g.nodes[v].op == NOp::Param; });
 }

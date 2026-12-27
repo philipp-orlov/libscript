@@ -6095,12 +6095,17 @@ private:
     /// other code writes them, so a value there stays across calls, helpers and templates (`ssaPlan`).
     bool usesKept_ = false;
     std::int32_t keptSlot_ = 0;
+    bool usesX29_ = false;  ///< the same of x29, which only the graph tier's code has values in
     void ssaKeptSave()
     {
         if (usesKept_) {
             a_.mov(mem(RSP, 8 + 8 * keptSlot_), R21);
             a_.mov(mem(RSP, 16 + 8 * keptSlot_), R22);
         }
+#if defined(__aarch64__)
+        if (usesX29_)
+            a_.rawMem(A64::At::StrX, 29, 28, 24 + 8 * keptSlot_);
+#endif
     }
     void ssaKeptRestore()
     {
@@ -6108,6 +6113,10 @@ private:
             a_.mov(R21, mem(RSP, 8 + 8 * keptSlot_));
             a_.mov(R22, mem(RSP, 16 + 8 * keptSlot_));
         }
+#if defined(__aarch64__)
+        if (usesX29_)
+            a_.rawMem(A64::At::LdrX, 29, 28, 24 + 8 * keptSlot_);
+#endif
     }
     void ssaLoadLoopCache(std::uint32_t h, Label* bad = nullptr);
     /// Per loop header: checks on each way in from before the loop, whose facts hold in all of it (an SSA value's kind

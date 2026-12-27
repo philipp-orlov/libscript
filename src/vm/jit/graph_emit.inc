@@ -3554,20 +3554,6 @@ struct GraphEmit
         });
     }
     /// An element of a plain array, whatever its kind; undefined where it has none.
-    /// The kind of typed array among those the site `bc` has met, or -1 for none or several.
-    int typedAmong(std::uint32_t bc) const
-    {
-        using namespace elemprof;
-        switch (code.elemProf[bc] & (kFloat64 | kInt32 | kUint8 | kOtherTyped)) {
-        case kFloat64: return int(ElemKind::Float64);
-        case kInt32: return int(ElemKind::Int32);
-        case kUint8: return int(ElemKind::Uint8);
-        case kOtherTyped: break;
-        default: return -1;
-        }
-        const std::uint8_t seen = bc < code.elemKinds.size() ? code.elemKinds[bc] : 0;
-        return seen && !(seen & (seen - 1)) ? __builtin_ctz(seen) : -1;
-    }
     /// The class of `o` in x17: on at `bad` unless a typed array of `kind` with an element `i`, whose place comes in x16.
     void typedPlace(int o, int i, int kind, Label& bad)
     {
@@ -3619,7 +3605,8 @@ struct GraphEmit
         }
         if (&typed != &bad) {
             const graph::List<int> r = kept(keptFor(v));
-            const int kind = typedAmong(n.bc);
+            const GraphSeen::Site* const site = seen.at(n.bc);  // (none for a read made before its loop)
+            const int kind = site ? site->typed : -1;
             later.push_back([this, o, i, d, r, kind, &typed, &bad, &end] {
                 a.bind(typed);
                 Label other;
@@ -4223,7 +4210,8 @@ struct GraphEmit
             ld(At::LdrB, kT3, o, kHdrCls);
             cmpWI(kT3, int(cls));
             cond(NE, other);
-            const int kind = typedAmong(n.bc);
+            const GraphSeen::Site* const site = seen.at(n.bc);  // (none for a read made before its loop)
+            const int kind = site ? site->typed : -1;
             later.push_back([this, type, o, i, x, kind, &other, &cold, &bad, &done] {
                 a.bind(other);
                 if (kind >= 0 && ElemKind(kind) != ElemKind::Uint8Clamped && kind != int(ElemKind::Float32) && (type & (kind < int(ElemKind::Float32) ? ty::Int : ty::Num))) {
@@ -6223,6 +6211,20 @@ struct GraphEmit
         a.rawMem(At::StrX, kT3, kSp, stackMark);
     }
     static Tier2Code* compile(VM& vm, CodeBlock* code, const WaitingFrame& frame, const char** why);
+    /// The kind of typed array among those the site `bc` has met, or -1 for none or several.
+    static int typedAmong(const CodeBlock& code, std::uint32_t bc)
+    {
+        using namespace elemprof;
+        switch (bc < code.elemProf.size() ? code.elemProf[bc] & (kFloat64 | kInt32 | kUint8 | kOtherTyped) : 0) {
+        case kFloat64: return int(ElemKind::Float64);
+        case kInt32: return int(ElemKind::Int32);
+        case kUint8: return int(ElemKind::Uint8);
+        case kOtherTyped: break;
+        default: return -1;
+        }
+        const std::uint8_t seen = bc < code.elemKinds.size() ? code.elemKinds[bc] : 0;
+        return seen && !(seen & (seen - 1)) ? __builtin_ctz(seen) : -1;
+    }
     static void look(VM& vm, GraphJob& job);
     static void write(GraphJob& job);
     static Tier2Code* finish(VM& vm, GraphJobPtr job, const char** why);
@@ -6640,6 +6642,7 @@ void GraphEmit::look(VM& vm, GraphJob& job)
             case NOp::CharStr: texts = true; break;
             case NOp::Join: case NOp::Append: case NOp::StrOrder: joins = true; break;
             case NOp::LdPoly: case NOp::StPoly: case NOp::TabFind: case NOp::TabWalk: case NOp::TabStep: case NOp::CkGenIter: tables = true; break;
+            case NOp::LdElemAny: case NOp::PutElem: s.sites.push_back({n.bc, nullptr, 0, 0, 0, 0, typedAmong(*code, n.bc)}); break;
             case NOp::ArrCall: s.sites.push_back({n.bc, vm.holeRecAt(code, n.bc), 0, 0, 0, 0}); break;
             case NOp::NewArr: s.sites.push_back({n.bc, nullptr, vm.arraySiteOf(code, n.bc), 0, 0, 0}); break;
             case NOp::NewClos: {

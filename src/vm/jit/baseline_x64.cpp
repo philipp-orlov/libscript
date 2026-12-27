@@ -1243,6 +1243,7 @@ struct GraphSeen
         std::uint32_t array;      ///< of an array made (`VM::arraySiteOf`)
         std::uint32_t upvals;     ///< of a function made: how many variables it takes
         std::uint32_t fnFlags, fnRoot;
+        int typed = -1;           ///< of an element's place: the kind of typed array it has met, -1 for none or several
     };
     struct Callee
     {

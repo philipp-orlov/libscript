@@ -3900,6 +3900,13 @@ struct GraphLower
                 return true;
             }
         }
+        if (at(v).op == NOp::NewClos) {
+            const bool same = at(v).imm == C->rootUid;
+            if (exits)
+                return same ? true : (never(), true);
+            fork(kint(same));
+            return true;
+        }
         // One of the functions known of the shapes read: it is that very one, or none of this code.
         if (const Node& r = at(v); r.op == NOp::LdPoly) {
             std::uint64_t found = 0;
@@ -4136,6 +4143,7 @@ struct GraphLower
             for (const UpvalDesc& d : child->upvals)
                 boxes.push_back(d.fromParentLocal ? asTag(reg(d.index + in.c)) : make1(NOp::LdUpBox, ty::Box, kNo, d.index));
             const Id v = make(NOp::NewClos, ty::Obj);
+            at(v).imm = child->rootUid;
             at(v).state = here();
             at(v).ext = std::uint32_t(G.lists.size());
             G.lists.push_back(std::move(boxes));

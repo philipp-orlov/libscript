@@ -419,6 +419,8 @@ An object that methods are taken from gets a shape tree of its own (`VM::watchMe
 to it unseen. Of the objects on the way to it only the names matter. A class often has data beside its methods. A write of
 a slot with data that no code took for a constant (`Rare::fields`) is no change, and a site may cache it
 (`Rare::storedFields`). Code takes neither such a slot nor null or undefined for a constant.
+When such a slot holds a method later, the object gets new shapes, which no store has cached, before it is watched on.
+A store of the constant that a prototype holds already (`C.prototype.isC = true` in a constructor) is a check of its shape and no store (`putSame`).
 
 **When code is made again.** An exit teaches its site what it did not know, and the code is retired to be compiled with that
 (`scriptVmOptExit`). A large function has many such sites, and a compile for each would cost more than the exits do. So a

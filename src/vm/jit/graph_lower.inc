@@ -1530,6 +1530,30 @@ struct GraphLower
             made_.push_back({F.real(defAt_), s});
         def(reg(r));
     }
+    /// `C.prototype.isC = true`, as each constructor of a C may say it: a store of the constant that a known object holds, which is
+    /// watched, does nothing while the object keeps its shape.
+    bool putSame(Id o)
+    {
+        const Ins& in = code.code[i_];
+        const JSValue *const to = constant(o), *const v = constant(reg(in.c));
+        if (in.opcode() != Op::PutProp || !to || !v || !isObject(*to) || v->isCell() || noted(i_, graph::note::Shape))
+            return false;
+        const JSValue holder = *to;
+        JSObject* const p = asObject(holder);
+        if (p->cls() != ObjClass::Plain || !p->isProto() || p->isDictionary(B.vm_))
+            return false;
+        std::uint8_t attrs = 0;
+        const JSValue* const slot = p->findOwn(B.vm_, code.atoms[in.b], &attrs);
+        if (!slot || *slot != *v || !(attrs & attr::kWritable) || (attrs & attr::kAccessor))
+            return false;
+        const std::uint32_t at = p->indexOfSlot(slot);
+        if (!B.vm_.watchMethod(p, p) || !B.vm_.watchField(p, at))
+            return false;
+        B.holdValue(holder);
+        ckEpoch();
+        ckShape(o, p->h.shape);
+        return true;
+    }
     /// `o.name = v` of an object made here: over a property it has, or as the one its shape has been seen to gain.
     bool putMade(Id o)
     {
@@ -1648,7 +1672,7 @@ struct GraphLower
             at(v).aux = ++runSlot_;  // (in the object)
             return true;
         }
-        if (putMade(o) || putPoly(o))
+        if (putSame(o) || putMade(o) || putPoly(o))
             return true;
         if (B.ssaPutFast(i_)) {
             const InlineCache& ic = code.caches[code.code[i_ + 1].a];

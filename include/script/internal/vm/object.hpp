@@ -314,7 +314,12 @@ struct JSArray : JSObject
         packed = p;
     }
 
-    bool ownsElems() const noexcept { return store && store != small; }
+    /// Whether the elements are in a buffer. In the cell, `store` is `small`, or past it once `shift` has moved it on (`closeGap`).
+    bool ownsElems() const noexcept
+    {
+        const std::uintptr_t at = reinterpret_cast<std::uintptr_t>(store) - reinterpret_cast<std::uintptr_t>(this);
+        return store && store != small && (at >= bytesFor(kMostSmall) || at >= TraceHeap::slotBytesAt(this));
+    }
     /// An owned buffer has one slot more, before `store`: it holds how many places `shift` has moved `store` on from
     /// the first slot after it. They are free room that `reserve` uses again, and how the start of the buffer is found.
     std::uint32_t front() const noexcept { return std::uint32_t(store[-1].bits); }

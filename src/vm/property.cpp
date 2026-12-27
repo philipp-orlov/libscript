@@ -590,7 +590,8 @@ bool setProperty(VM& vm, JSValue base, Key key, JSValue value, bool strict)
             retain(value);
             const JSValue old = *slot;
             *slot = value;
-            vm.slotWritten(receiver, slot);
+            if (old != value)  // (`C.prototype.isC = true` in every constructor of a C changes nothing)
+                vm.slotWritten(receiver, slot);
             release(old);
             return true;
         }

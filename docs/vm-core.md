@@ -409,6 +409,11 @@ it is. Each such thing it used is in `Tier2Code::rests` (`VM::restOn`: the watch
 other code goes on. A change that is not of one such thing (a global deleted, a buffer detached) names none, and all code
 leaves. On x86-64 and in tier 2 the code compares the epoch, so it leaves for any change.
 
+An object that methods are taken from gets a shape tree of its own (`VM::watchMethod`), so that no store cached before writes
+to it unseen. Of the objects on the way to it only the names matter. A class often has data beside its methods. A write of
+a slot with data that no code took for a constant (`Rare::fields`) is no change, and a site may cache it
+(`Rare::storedFields`). Code takes neither such a slot nor null or undefined for a constant.
+
 **When code is made again.** An exit teaches its site what it did not know, and the code is retired to be compiled with that
 (`scriptVmOptExit`). A large function has many such sites, and a compile for each would cost more than the exits do. So a
 function may leave some times first (`exitsAllowed`, by its length), and one compile then knows all of the sites that left.

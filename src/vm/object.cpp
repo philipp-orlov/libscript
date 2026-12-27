@@ -986,8 +986,11 @@ void VM::protoWritten(const JSObject* o, const JSValue* slot) noexcept
             }
         }
     }
-    if (Rare* r = const_cast<JSObject*>(o)->rare(); r && r->watched)
-        watchedChanged(*r);
+    if (Rare* r = const_cast<JSObject*>(o)->rare(); r && r->watched && r->ownShapes) {
+        const std::uint32_t index = r->fields ? const_cast<JSObject*>(o)->indexOfSlot(slot) : 64;
+        if (index >= 64 || !(r->fields >> index & 1))
+            watchedChanged(*r);
+    }
 }
 
 bool VM::watchGlobal(std::uint32_t index)

@@ -556,7 +556,12 @@ bool VM::watchMethod(JSObject* first, JSObject* holder)
         if (p == holder)
             break;
     }
-    if (!holder->rare()->watched && !ownTree(holder))
+    Rare& h = *holder->rare();
+    const bool fresh = !h.watched || !h.ownShapes;
+    if (fresh && !ownTree(holder))
+        return false;
+    h.ownShapes = true;
+    if (!noteFields(holder, fresh))
         return false;
     for (JSObject* p = first; p; p = p->proto(*this)) {
         Rare& r = p->rareOf(*this);
@@ -569,9 +574,42 @@ bool VM::watchMethod(JSObject* first, JSObject* holder)
     return true;
 }
 
+bool VM::noteFields(JSObject* o, bool fresh)
+{
+    Rare& r = *o->rare();
+    if (fresh)
+        r.fields = r.storedFields = 0;
+    else if (!r.fields)
+        return true;
+    std::uint64_t now = 0;
+    const bool lazy = o->cls() == ObjClass::Function && (static_cast<JSFunction*>(o)->flags & JSFunction::kLazyProps);
+    if (!lazy && !o->isDictionary(*this)) {
+        Shape* const s = o->shapeOf(*this);
+        for (std::uint32_t i = std::min<std::uint32_t>(s->count, 64); i-- > 0;) {
+            const Entry e = s->entryAt(i);
+            // (What a constructor makes and who made an object is asked by code that watches them.)
+            if (e.key->kind == detail::CellKind::String && e.key != atoms.prototype && e.key != atoms.constructor &&
+                (e.attrs & attr::kWritable) && !(e.attrs & attr::kAccessor) && !isFunction(*o->slotAt(i)))
+                now |= std::uint64_t(1) << i;
+        }
+    }
+    r.fields = fresh ? now : r.fields & now;
+    return !(r.storedFields & ~r.fields);
+}
+
+bool VM::watchField(JSObject* holder, std::uint32_t index) noexcept
+{
+    Rare& r = *holder->rare();
+    if (index >= 64)
+        return true;
+    const std::uint64_t bit = std::uint64_t(1) << index;
+    r.fields &= ~bit;
+    return !(r.storedFields & bit);
+}
+
 void VM::watchedChanged(Rare& r) noexcept
 {
-    r.watched = false;
+    r.watched = r.ownShapes = false;
     if (r.watchBroken < 255)
         ++r.watchBroken;
     epochMoved(&r);

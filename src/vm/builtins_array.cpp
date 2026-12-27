@@ -471,9 +471,26 @@ bool finishLength(VM& vm, JSValue a, double n)
 }
 
 /// Where in `kArrayCallbacks` the loops of a proxy and those of `Array.from` begin, and where `sort` is.
-constexpr std::size_t kOfProxy = 12, kFromIterable = 20, kSort = 22;
+constexpr std::size_t kFromLike = 11, kOfProxy = 12, kFromIterable = 20, kSort = 22;
 JSValue scriptCallback(VM& vm, std::size_t index);
 bool worthScript(VM& vm, double length);
+void countRounds(VM& vm, std::uint32_t rounds) noexcept;
+
+/// The length of `items` for `Array.from` with the `this` value `self`, when it is a plain object that is not iterable and has a
+/// whole number up to 2^20 for its own `length` (`{ length: n }`), and a plain array is made; else -1. Runs no script.
+std::int32_t plainLike(VM& vm, JSValue self, JSValue items) noexcept
+{
+    if (self.bits != vm.arrayConstructor.bits || !isObject(items))
+        return -1;
+    std::uint8_t attrs = 0;
+    const JSValue* const length = asObject(items)->cls() == ObjClass::Plain ? asObject(items)->findOwn(vm, vm.atoms.length, &attrs) : nullptr;
+    if (!length || (attrs & attr::kAccessor) || !length->isInt32() || length->asInt32() < 0 || length->asInt32() > 1 << 20)
+        return -1;
+    for (JSObject* o = asObject(items); o; o = o->proto(vm))
+        if (o->cls() != ObjClass::Plain || o->findOwn(vm, vm.atoms.symIterator))
+            return -1;
+    return length->asInt32();
+}
 
 /// `v[key]`, owned: of an object by the table of reads first.
 JSValue readKnown(VM& vm, JSValue v, Key key)
@@ -580,10 +597,9 @@ NATIVE(arrayFrom)
     double len = 0;
     if (!lengthOf(vm, arrayLike.get(), &len))
         return JSValue::exception();
-    if (!viaCtor && thisArg.isUndefined() && !mapFn.isUndefined() && isObject(items) && len <= 1 << 20 &&
-        worthScript(vm, len > 1 ? std::max(len, 8.0) : 0)) {
-        const JSValue given[3] = {items, mapFn, JSValue::int32(std::int32_t(len))};
-        return vm.call(scriptCallback(vm, 11), JSValue::undefined(), given, 3);
+    if (thisArg.isUndefined() && !mapFn.isUndefined() && plainLike(vm, self, items) >= 0 && worthScript(vm, len > 1 ? std::max(len, 8.0) : 0)) {
+        countRounds(vm, std::uint32_t(len));
+        return vm.call(scriptCallback(vm, kFromLike), self, args, 2);
     }
     if (viaCtor) {
         JSValue n = JSValue::boxNumber(len);
@@ -1449,6 +1465,13 @@ NATIVE(scriptZeros)
     return zeros(vm, std::uint32_t(args[0].asInt32()));
 }
 
+/// `plainLike` of `args[1]` and `args[0]`.
+NATIVE(scriptLike)
+{
+    UNUSED();
+    return JSValue::int32(plainLike(vm, args[1], args[0]));
+}
+
 /// The array `args[0]` that `scriptFilledLike` made, cut to `args[1]` elements.
 NATIVE(scriptCutTo)
 {
@@ -1482,11 +1505,21 @@ const ArrayHelper* arrayHelperOf(FastNative native) noexcept
 {
     using namespace bi;
     using W = std::uint64_t;
-    static constexpr ArrayHelper own = {[](VM*, W a, W) noexcept -> W { return JSValue::boolean(isArray(JSValue::raw(a))).bits; }, 1, true, false};
+    static constexpr ArrayHelper own = {[](VM*, W a, W) noexcept -> W { return JSValue::boolean(isArray(JSValue::raw(a))).bits; }, 1, true, false, false};
     static constexpr ArrayHelper filled = {[](VM* vm, W a, W) noexcept -> W {
         const JSValue all[2] = {JSValue::undefined(), JSValue::raw(a)};
         return directFilledLike(vm, all, 1);
-    }, 1, false, false};
+    }, 1, false, false, true};
+    static constexpr ArrayHelper zeroed = {[](VM* vm, W n, W) noexcept -> W {
+        try {
+            return zeros(*vm, std::uint32_t(JSValue::raw(n).asInt32())).bits;
+        } catch (...) {
+            return 0;
+        }
+    }, 1, false, false, true};
+    static constexpr ArrayHelper like = {[](VM* vm, W a, W ctor) noexcept -> W {
+        return JSValue::int32(plainLike(*vm, JSValue::raw(ctor), JSValue::raw(a))).bits;
+    }, 2, false, false, false};
     static constexpr ArrayHelper cut = {[](VM* vm, W a, W n) noexcept -> W {
         try {
             static_cast<JSArray*>(asObject(JSValue::raw(a)))->cutTo(*vm, std::uint32_t(JSValue::raw(n).asInt32()));
@@ -1494,8 +1527,9 @@ const ArrayHelper* arrayHelperOf(FastNative native) noexcept
         } catch (...) {
             return 0;
         }
-    }, 2, false, true};
-    return native == scriptOwnElements ? &own : native == scriptFilledLike ? &filled : native == scriptCutTo ? &cut : nullptr;
+    }, 2, false, true, false};
+    return native == scriptOwnElements ? &own : native == scriptFilledLike ? &filled : native == scriptCutTo ? &cut
+         : native == scriptZeros ? &zeroed : native == scriptLike ? &like : nullptr;
 }
 
 namespace bi {
@@ -1660,6 +1694,13 @@ NATIVE(scriptSortSlow)
     return arraySortLoop(vm, args[0], args + 1, argc - 1, nullptr);
 }
 
+/// `Array.from` with `this` in `args[0]` and its two arguments after it.
+NATIVE(scriptFromSlow)
+{
+    UNUSED();
+    return arrayFrom(vm, args[0], args + 1, 2, nullptr);
+}
+
 /// The methods that call back for each element, in JavaScript, for an array that is worth it (`takesScript`):
 /// compiled code runs the loop and the call of the callback, with no native frame between them (the native loop
 /// pays about 355 instructions for each element). A program never sees these functions: the native methods are what
@@ -1675,7 +1716,7 @@ NATIVE(scriptSortSlow)
 const struct
 {
     const char* name;
-    std::uint16_t helpers;  ///< a bit for each of `kHelpers` that the text names
+    std::uint32_t helpers;  ///< a bit for each of `kHelpers` that the text names
     std::string_view text;
 } kArrayCallbacks[] = {
     {"forEach", 9, R"JS(function (callback, thisArg = void 0) {
@@ -1803,7 +1844,10 @@ const struct
     return acc;
 })JS"},
     // `Array.from` of an object that is not iterable, with a function (`Array.from({ length: n }, f)`).
-    {"from", 64, R"JS(function (items, callback, len) {
+    {"from", 98368, R"JS(function (items, callback) {
+    let len;
+    if (typeof callback !== 'function' || (len = like(items, this)) < 0)
+        return slowFrom(this, items, callback);
     const out = zeros(len);
     for (let k = 0; k < len; k++)
         out[k] = callback(items[k], k);
@@ -1972,11 +2016,12 @@ JSValue scriptCallback(VM& vm, std::size_t index)
 {
     if (vm.scriptCallbacks[index].isUndefined()) {
         static constexpr const char16_t* kNames[] = {u"own",  u"filled", u"cut",  u"slow", u"slowReduce", u"hole",  u"zeros",   u"proxy",
-                                                     u"list", u"size",   u"made", u"put",  u"taken",      u"write", u"slowSort"};
+                                                     u"list", u"size",   u"made", u"put",  u"taken",      u"write", u"slowSort", u"like", u"slowFrom"};
         constexpr int kHelpers = int(std::size(kNames));
         const FastNative natives[kHelpers] = {scriptOwnElements, scriptFilledLike, scriptCutTo, scriptIterateSlow, scriptReduceSlow,
                                               scriptHole,        scriptZeros,      scriptIsProxy, scriptIsList,    scriptToLength,
-                                              scriptMade,        scriptPut,        scriptTaken, scriptWrite,       scriptSortSlow};
+                                              scriptMade,        scriptPut,        scriptTaken, scriptWrite,       scriptSortSlow,
+                                              scriptLike,        scriptFromSlow};
         Box* boxes[kHelpers];
         for (int i = 0; i < kHelpers; ++i)
         {
@@ -1999,7 +2044,7 @@ JSValue scriptCallback(VM& vm, std::size_t index)
                     names.emplace_back(kNames[i]);
                     given[n++] = boxes[i];
                 }
-            const std::uint16_t params = m == 10 || m == kSort ? 1 : m == 11 || m == kFromIterable + 1 ? 3 : 2;
+            const std::uint16_t params = m == 10 || m == kSort ? 1 : m == kFromIterable + 1 ? 3 : 2;
             CodeBlock* code = lazyBuiltin(vm, kArrayCallbacks[m].text, file, kArrayCallbacks[m].name, 1, params, names);
             vm.scriptCallbacks[m] = toJSValue(vm.newFunction(vm.protos.function, code, given, n));
             vm.releaseCode(code);  // the function has its own count
@@ -2059,13 +2104,13 @@ bool takesProxy(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc)
 }
 
 /// The rounds of a loop that stands for a method count for its caller too, whose optimized code runs the loop in place.
-void countRounds(VM& vm, JSValue self) noexcept
+void countRounds(VM& vm, std::uint32_t rounds) noexcept
 {
     if (vm.frameTop == vm.frameBase)
         return;
     CodeBlock* const caller = vm.frameTop[-1].code;
     if (caller->tier1 && !caller->tier2)
-        caller->tier2Counter -= std::min<std::int32_t>(std::max(caller->tier2Counter - 1, 0), std::int32_t(static_cast<JSArray*>(asObject(self))->length));
+        caller->tier2Counter -= std::min<std::int32_t>(std::max(caller->tier2Counter - 1, 0), std::int32_t(rounds));
 }
 
 /// forEach, map, filter, some, every, find, findIndex, findLast, findLastIndex: the kind is in `data`.
@@ -2081,7 +2126,7 @@ NATIVE(arrayIterate)
         return kind == 1 || kind == 2 ? zeros(vm, 0) : none[kind];
     }
     if ((argc < 2 || args[1].isUndefined()) && takesScript(vm, self, args, argc, kind == 1 || kind == 2)) {
-        countRounds(vm, self);
+        countRounds(vm, static_cast<JSArray*>(asObject(self))->length);
         return vm.call(scriptCallback(vm, std::size_t(kind)), self, args, 1);
     }
     return arrayIterateLoop(vm, self, args, argc, data);
@@ -2093,7 +2138,7 @@ NATIVE(arrayReduce)
     if (!data && argc >= 2 && takesProxy(vm, self, args, argc))
         return vm.call(scriptCallback(vm, kOfProxy + 7), self, args, 2);
     if (!data && takesScript(vm, self, args, argc, false)) {
-        countRounds(vm, self);
+        countRounds(vm, static_cast<JSArray*>(asObject(self))->length);
         return argc >= 2 ? vm.call(scriptCallback(vm, 9), self, args, 2) : vm.call(scriptCallback(vm, 10), self, args, 1);
     }
     return arrayReduceLoop(vm, self, args, argc, data);
@@ -2140,11 +2185,6 @@ void installArrayCallbacks(VM& vm)
 }
 
 }  // namespace bi
-
-FastNative arrayFilledNative() noexcept
-{
-    return bi::scriptFilledLike;
-}
 
 FastNative arrayIndexOfNative() noexcept { return bi::arrayIndexOfGeneric; }
 
@@ -2214,6 +2254,8 @@ JSFunction* arrayScriptLoop(VM& vm, JSValue method, unsigned argc)
         index = argc == 2 ? 9 : 10;
     else if (r->native == bi::arraySort && argc == 1)
         index = bi::kSort;
+    else if (r->native == bi::arrayFrom && argc == 2)
+        index = bi::kFromLike;
     return index < std::size(bi::kArrayCallbacks) ? static_cast<JSFunction*>(asObject(bi::scriptCallback(vm, index))) : nullptr;
 }
 

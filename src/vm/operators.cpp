@@ -671,7 +671,7 @@ bool stringIterationIntact(VM& vm, JSValue v)
 {
     if (!isString(v))
         return false;
-    if (vm.stringIterationEpoch == vm.globalEpoch)
+    if (vm.stringIterationEpoch == vm.globalEpoch && !vm.compileRests)  // (as `arrayIterationProtosIntact`)
         return true;
     const JSValue* it = vm.protos.string->findOwn(vm, vm.atoms.symIterator);
     JSObject* const family = vm.protos.iteratorFamilies[bi::kStringIterator];

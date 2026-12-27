@@ -1212,24 +1212,25 @@ void JSObject::addProperty(VM& vm, Key key, JSValue value, std::uint8_t attrs)
         vm.invalidateChain(this);
 }
 
-bool JSObject::takeAllFrom(VM& vm, JSObject* from)
+bool JSObject::takeAllFrom(VM& vm, JSObject* from, const JSArray* but)
 {
     Shape* const mine = shapeOf(vm);
     Shape* const theirs = from->shapeOf(vm);
     // The pair of the last time: the shapes of ids that are alive do not change (`releaseShapeId` forgets the pair).
-    const bool known = vm.takenFrom == theirs->id && vm.takenRoot == mine->id;
+    const bool known = !but && vm.takenFrom == theirs->id && vm.takenRoot == mine->id;
     if (cls() != ObjClass::Plain || from->cls() != ObjClass::Plain || mine->count != 0 || theirs->isDictionary() ||
         (mine->flags & (Shape::kDictionary | Shape::kOwnRoot)) || (h.flags & (cellflags::kFrozen | cellflags::kNotExtensible)) ||
         // (Another name can have the same bit: `keyBits` alone does not tell.)
         (!known && (theirs->keyBits & keyBit(vm.atoms.symHasInstance)) && theirs->indexOf(vm.atoms.symHasInstance) >= 0))
         return false;
     constexpr std::uint32_t kMost = 32;
-    const std::uint32_t count = theirs->count;
+    std::uint32_t count = theirs->count;
     if (count > kMost)
         return false;
     if (count == 0)
         return true;
     Shape* last;
+    std::uint8_t places[kMost];  // (with `but`)
     if (known) {
         last = vm.shapeById(vm.takenTo);
     } else {
@@ -1240,8 +1241,22 @@ bool JSObject::takeAllFrom(VM& vm, JSObject* from)
                 return false;
             keys[k - 1] = s->key;
         }
+        if (but) {
+            std::uint32_t left = 0;
+            for (std::uint32_t k = 0; k < count; ++k) {
+                bool out = false;
+                for (std::uint32_t i = 0; i < but->length; ++i)
+                    out = out || but->get(i).asCell() == keys[k];
+                if (out)
+                    continue;
+                places[left] = std::uint8_t(k);
+                keys[left++] = keys[k];
+            }
+            if ((count = left) == 0)
+                return true;
+        }
         last = theirs;
-        if (s != mine) {
+        if (s != mine || but) {
             // Another tree (another number of slots in place, another prototype): the shape of the same names in this one.
             last = mine;
             for (std::uint32_t k = 0; k < count && last; ++k)
@@ -1255,14 +1270,16 @@ bool JSObject::takeAllFrom(VM& vm, JSObject* from)
                     mine->base->slotHint = hint;
             }
         }
-        vm.takenFrom = theirs->id;
-        vm.takenRoot = mine->id;
-        vm.takenTo = last->id;
+        if (!but) {
+            vm.takenFrom = theirs->id;
+            vm.takenRoot = mine->id;
+            vm.takenTo = last->id;
+        }
     }
     if (count > h.aux)
         reserveSlot(vm, count - 1);
     for (std::uint32_t i = 0; i < count; ++i)
-        *slotAt(i) = *from->slotAt(i);
+        *slotAt(i) = *from->slotAt(but ? places[i] : i);
     h.shape = last->id;
     return true;
 }

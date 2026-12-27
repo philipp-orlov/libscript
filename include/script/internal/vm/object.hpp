@@ -190,8 +190,8 @@ struct JSObject
 
     /// An object with no property yet takes the shape of `from` and a count of each of its values, when both are plain
     /// objects and every property of `from` (32 at most) is an ordinary data property that can be listed. False,
-    /// with nothing done, when not. The caller knows that `from` is no proxy.
-    bool takeAllFrom(VM& vm, JSObject* from);
+    /// with nothing done, when not. The caller knows that `from` is no proxy. The names in `but` are left out.
+    bool takeAllFrom(VM& vm, JSObject* from, const JSArray* but = nullptr);
     /// Make sure the buffer holds `index + 1` slots.
     void reserveSlot(VM& vm, std::uint32_t index);
     /// Function objects make `length`, `name` and `prototype` the first time a property is asked about.

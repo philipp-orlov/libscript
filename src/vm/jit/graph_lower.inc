@@ -49,6 +49,31 @@ static std::uint64_t graphKeyCount(VM* vm, std::uint64_t cell) noexcept
     }
     return JSValue::int32(std::int32_t(static_cast<JSArray*>(asObject(names))->length)).bits;
 }
+/// `{ ...source }` into the new object `cell`: true when it was done in one go (`takeAllFrom`), else 0 and nothing is done.
+static std::uint64_t graphSpread(VM* vm, std::uint64_t cell, std::uint64_t source) noexcept
+{
+    const JSValue from = JSValue::raw(source);
+    try {
+        return isObject(from) && asObject(JSValue::raw(cell))->takeAllFrom(*vm, asObject(from)) ? JSValue::boolean(true).bits : 0;
+    } catch (...) {
+        return 0;
+    }
+}
+/// The character at `index` of a string that is walked, the mark of the end past it, or 0 for one of two units.
+static std::uint64_t graphNextChar(VM* vm, std::uint64_t text, std::uint64_t index) noexcept
+{
+    try {
+        const StringView s = asString(JSValue::raw(text))->text();
+        const std::size_t at = std::size_t(JSValue::raw(index).asInt32());
+        if (at >= s.size())
+            return JSValue::hole().bits;
+        if (s[at] < 256 && !vm->smallStrings[s[at]].isUndefined()) [[likely]]
+            return vm->smallStrings[s[at]].bits;
+        return (s[at] & 0xFC00) == 0xD800 ? 0 : makeString(*vm, s.substr(at, 1)).bits;
+    } catch (...) {
+        return 0;
+    }
+}
 /// `delete o[key]` of a plain object and a name or a symbol: true, or 0 where the runtime has to say.
 static std::uint64_t graphDelete(VM* vm, std::uint64_t cell, std::uint64_t key) noexcept
 {
@@ -291,7 +316,7 @@ struct GraphLower
         case Op::NewObject: case Op::NewArray: case Op::Closure: case Op::New: case Op::LoadCallee: case Op::NewThis: case Op::NewRegExp:
             return op == Op::New && k != 0 ? ty::Any : ty::Obj;
         case Op::NewBox: case Op::CopyBox: case Op::FnBox: return ty::Box;
-        case Op::IterInit: case Op::IterNext: return k == 1 && (alongArray(i) || iterates(i) == elemprof::kTableIter) ? ty::Int : ty::Any;
+        case Op::IterInit: case Op::IterNext: return k == 1 && (alongArray(i) || alongString(i) || iterates(i) == elemprof::kTableIter) ? ty::Int : ty::Any;
         case Op::IterPair: return k == 2 && !noted(i, note::Shape) && (within(g(in.b + 1u), ty::Int) || walksMap(i - 1)) ? ty::Int : ty::Any;
         case Op::GetElem: {
             const std::uint16_t ep = i < code.elemProf.size() ? code.elemProf[i] : 0;
@@ -1859,6 +1884,18 @@ struct GraphLower
             madeNow(in.a, ic.next);
             return true;
         }
+        const std::uint16_t id = code.code[i_ + 1].opcode() == Op::Cache ? code.code[i_ + 1].a : kNoCache;
+        if (init && id != kNoCache && !code.caches[id].shape && !noted(i_, note::Ran | note::Shape | note::Miss)) {
+            // `{ ...o, name: v }` of an `o` that has the name: the place learned no add. By the table.
+            const Id v = make(NOp::StPoly, 0, o, asTag(reg(in.c)), ckType(o, ty::Cell));
+            at(v).aux = std::uint32_t(G.puts.size());
+            at(v).cond = 1;
+            at(v).flag = kFMega;
+            at(v).imm = reinterpret_cast<std::uint64_t>(code.atoms[in.b]);
+            at(v).state = here();
+            G.puts.emplace_back();
+            return true;
+        }
         return false;
     }
 
@@ -1869,6 +1906,13 @@ struct GraphLower
     bool alongArray(std::uint32_t i) const
     {
         return !(i < code.prof.size() && (code.prof[i] & opt::kProfFailed)) &&
+               !noted(i, graph::note::Shape | graph::note::NotInt | graph::note::NotNum | graph::note::Miss | graph::note::Other);
+    }
+    /// Whether it has been a string: no array, and what is neither leaves its kind (`elemProf`).
+    bool alongString(std::uint32_t i) const
+    {
+        return i < code.prof.size() && (code.prof[i] & opt::kProfFailed) && !(i < code.elemProf.size() && code.elemProf[i]) &&
+               B.vm_.stringIterationEpoch == B.vm_.globalEpoch &&
                !noted(i, graph::note::Shape | graph::note::NotInt | graph::note::NotNum | graph::note::Miss | graph::note::Other);
     }
     /// What the iteration at `i` has met, when it is of one kind and no array (`elemprof::kTableIter`, `kGenIter`), else 0.
@@ -1914,6 +1958,19 @@ struct GraphLower
             return true;
         }
         const Id o = asTag(reg(in.b));
+        if (op != Op::GetIteratorObj && alongString(i_) && stringIterationIntact(B.vm_, JSValue::cell(B.vm_.atoms.length)) && (op == Op::IterInit || (!in.c && within(typeReg(in.b + 1u), ty::Int)))) {
+            ckEpoch();
+            ckType(o, ty::Str);
+            if (op == Op::IterInit) {
+                def(o, 0);
+                def(kint(0), 1);
+            } else {
+                const Id at0 = asI32(reg(in.b + 1u), false);
+                def(pureC(ty::Str | ty::Hole, reinterpret_cast<std::uint64_t>(&graphNextChar), {CCallee::kVm, 0, 1}, o, make(NOp::BoxI32, ty::Int, at0)), 0);
+                def(make(NOp::AddI, ty::Int, at0, kint(1)), 1);
+            }
+            return true;
+        }
         if (op == Op::GetIteratorObj || !alongArray(i_)) {
             const std::uint8_t met = iterates(i_);
             if (op == Op::IterNext) {
@@ -2077,6 +2134,41 @@ struct GraphLower
         *tok = ckShape(o, pc.shape);
         return o;
     }
+    /// Whether plain objects of shape `s` have no name that a whole number could be, but on `Object.prototype`.
+    bool noNumbers(const Shape& s) const
+    {
+        if (s.isDictionary() || s.proto != B.vm_.protos.object)
+            return false;
+        for (const Shape* q = &s; q->count; q = q->parent)
+            if (isString(JSValue::cell(q->key)))
+                if (const StringView name = asString(JSValue::cell(q->key))->text(); name.empty() || name[0] < u'A')
+                    return false;
+        return true;
+    }
+    /// What the place `o[k]` in hand found under one symbol or name in objects of one shape (`ElemCache`), while such objects live. Null
+    /// for a place that has met more, and where `k` need not be a symbol.
+    const ElemCache* keyedSite(Id k)
+    {
+        using namespace graph;
+        if (i_ >= code.elemSite.size() || !code.elemSite[i_] || noted(i_, note::NotNum | note::Shape | note::Other | note::Miss))
+            return nullptr;
+        const ElemCache* one = nullptr;
+        const ElemCache* const ways = &code.elemCaches[code.elemSite[i_] - 1];
+        for (const ElemCache* w = ways; w != ways + ElemCache::kWays; ++w)
+            if (w->key) {
+                if (one)
+                    return nullptr;
+                one = w;
+            }
+        if (!one || one->getter || (one->validity && !one->validity->valid) || !B.liveShape(one->shape) || (one->next && !B.liveShape(one->next)))
+            return nullptr;
+        const JSValue key = JSValue::cell(one->key);
+        if (at(k).op == NOp::KTag ? at(k).imm != key.bits : !isSymbol(key))
+            return nullptr;
+        B.holdValue(key);
+        ckBits(k, key.bits);
+        return one;
+    }
     /// `#x = v` of a class body, and a private method: the field added the way the place added it last.
     bool defPrivate()
     {
@@ -2171,6 +2263,24 @@ struct GraphLower
             def(ldSlot(o, pc->shape, pc->index, B.liveShape(pc->shape)->aux, tok));
             return true;
         }
+        if (const ElemCache* const ec = keyedSite(asTag(reg(in.c)))) {
+            const Id o = asTag(reg(in.b)), tok = ckShape(o, ec->shape);
+            if (ec->holder) {
+                const Id ok = ckValid(ec->validity);
+                B.holdValue(toJSValue(ec->holder));
+                def(ldSlot(konst(toJSValue(ec->holder)), 0, ec->index, ec->holder->h.aux, ok));
+            } else {
+                def(ldSlot(o, ec->shape, ec->index, B.liveShape(ec->shape)->aux, tok));
+            }
+            return true;
+        }
+        if (noted(i_, note::Shape) && !noted(i_, note::NotNum | note::Other | note::Miss) && ep == elemprof::kNamed && B.megaTable() &&
+            within(think(in.c), ty::Str | ty::Sym)) {
+            // Objects of several shapes: by the table.
+            const Id o = asTag(reg(in.b));
+            def(readTable(o, asTag(reg(in.c)), ckType(o, ty::Cell), 0));
+            return true;
+        }
         if (noted(i_, note::NotNum | note::Other) || (noted(i_, note::Shape) && !severalClasses()))
             return false;
         const Id o = asTag(reg(in.b));
@@ -2215,6 +2325,12 @@ struct GraphLower
             const bool bare = B.vm_.realms_.empty() && B.vm_.plainHoleStores();
             if (bare)
                 ckValid(B.vm_.holeStoreCell());
+            if (const Shape* const made = bare ? B.liveShape(shapeMade(in.b)) : nullptr; made && noNumbers(*made)) {
+                // (`{ length: n }` made here has none.)
+                ckShape(o, made->id);
+                def(konst(JSValue::undefined()));
+                return true;
+            }
             const Id v = make(NOp::LdInt, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), o, idx, make(NOp::LdDict, 0, o, tok));
             at(v).in[3] = tok;
             at(v).aux = bare;
@@ -2290,9 +2406,27 @@ struct GraphLower
             at(v).aux = inside;
             return true;
         }
-        if (noted(i_, note::NotNum | note::Other) || (noted(i_, note::Shape) && !severalClasses()))
-            return false;
+        if (const ElemCache* const ec = keyedSite(asTag(reg(in.b))); ec && (!ec->next || ec->index < B.liveShape(ec->shape)->aux)) {
+            const Id o = asTag(reg(in.a)), x = asTag(reg(in.c)), tok = ckShape(o, ec->shape);
+            const std::uint32_t inside = B.liveShape(ec->shape)->aux;
+            if (ec->next) {
+                if (ec->validity)
+                    ckValid(ec->validity);
+                make1(NOp::CkFlags, 0, o, 0, cellflags::kIsProto | cellflags::kNotExtensible, tok);
+            }
+            const Id out = !ec->next && ec->index >= inside ? make(NOp::LdOut, 0, o, tok) : kNo;
+            const Id v = make(ec->next ? NOp::StAdd : NOp::StSlot, 0, o, x, tok);
+            at(v).in[3] = out;
+            at(v).imm = std::uint64_t(ec->shape) << 32 | ec->index;
+            at(v).aux = ec->next ? ec->next : inside;
+            if (ec->next)
+                madeNow(in.a, ec->next);
+            return true;
+        }
         const std::uint16_t ep = elemKinds();
+        const bool byName = ep == elemprof::kOther && within(think(in.b), ty::Str | ty::Sym);  // (objects of several shapes: by the table)
+        if (noted(i_, note::NotNum | note::Other) || (noted(i_, note::Shape) && !severalClasses() && !byName))
+            return false;
         const Id o = asTag(reg(in.a));
         ElemKind kind;
         if (B.typedSiteKind(i_, true, &kind)) {
@@ -2322,7 +2456,7 @@ struct GraphLower
                 return true;
             }
             const Id k = asTag(reg(in.b)), x = asTag(reg(in.c));
-            const Id v = make(NOp::StPoly, 0, o, x, ckObj(o));
+            const Id v = make(NOp::StPoly, 0, o, x, byName ? ckType(o, ty::Cell) : ckObj(o));
             at(v).in[3] = k;
             at(v).aux = std::uint32_t(G.puts.size());
             at(v).cond = 1;
@@ -2929,7 +3063,7 @@ struct GraphLower
                 const Id v = callC(ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), reinterpret_cast<std::uint64_t>(h->fn), {kVm, 0, 1}, arg(1),
                                    in.c == 2 ? arg(2) : konst(JSValue::undefined()));
                 at(v).cond = h->writes ? 2 : 0;
-                G.callees.back().made = f->rare()->native == arrayFilledNative();
+                G.callees.back().made = h->makes;
                 def(v);
                 return true;
             }
@@ -4338,6 +4472,13 @@ struct GraphLower
             if (!inObject())
                 generic();
             return;
+        case Op::SpreadObj: {
+            if (noted(i_, note::Shape | note::Miss))
+                return generic();
+            const Id v = callC(ty::Bool, reinterpret_cast<std::uint64_t>(&graphSpread), {CCallee::kVm, 0, 1}, asTag(reg(in.a)), asTag(reg(in.b)));
+            at(v).cond = 2;
+            return;
+        }
         case Op::DelProp: case Op::DelElem: {
             // Of a plain object, by a name.
             if (noted(i_, note::Shape | note::Miss) || (op == Op::DelElem && !(think(in.c) & (ty::Str | ty::Sym))))

@@ -286,6 +286,15 @@ that instruction (an "exit"), and the next compile does not guess there. What it
 - `slice`, `substring` and `substr` with whole numbers go to one C function (`bi::sliceOf`). `s.slice(i, j) === "text"` compares
   the units where they are (`GraphLower::partIs`) and makes no string.
 - `Object.keys(o).length` of a plain object, where nothing else reads the array, is a call that gives the number (`graphKeyCount`).
+- A read or a store by a symbol (`this[kState] += 1`), or by a name that is a constant, uses what the place learned
+  (`ElemCache`, `GraphLower::keyedSite`): a check of the shape, then the slot, as for `o.name`. A place that has met several
+  shapes goes by the megamorphic table.
+- `{ ...o }` is a call that copies the slots (`graphSpread`, `JSObject::takeAllFrom`). A name after it that `o` has goes by the
+  table of stores.
+- `const { id, ...rest } = o` copies the slots of the other names in one go (`takeAllFrom` with the names to leave out).
+- `Array.from({ length: n }, f)` has its loop in JavaScript, which runs in place in the caller when the object is written there
+  (`arrayLoopAt`). `plainLike` says whether the object is one for the loop; else the native does it (`scriptFromSlow`).
+- `for (const c of text)` along a string keeps the index in a register (`GraphLower::alongString`). A character of two units leaves.
 - `x ** k` for a constant whole `k` from 3 to 16 is products in line (`smallPower`). They are what `power` answers while the
   result is below 2^53: exact for a whole `x`, and products there too for others. Else the code calls `power`.
 - A function run in place keeps its own mode, strict or not: `CodeBlock::strictAt` asks the innermost `InlineSite`.

@@ -2238,6 +2238,15 @@ void argStore(VM& vm, JSValue args, std::uint32_t index, JSValue value)
 /// Add the own enumerable properties of `source` to `target`, as `{...source}` does.
 bool copyOwnProperties(VM& vm, JSObject* target, JSValue source, JSArray* excluded)
 {
+    // A plain object (no proxy, no string) of data properties into an empty one: the slots and the names in one go
+    // (`takeAllFrom` looks at the classes and the attributes itself).
+    bool names = true;
+    for (std::uint32_t i = 0; excluded && i < excluded->length; ++i) {
+        const JSValue k = excluded->get(i);
+        names = names && (isSymbol(k) || (isString(k) && asString(k)->interned));
+    }
+    if (names && isObject(source) && target->takeAllFrom(vm, asObject(source), excluded))
+        return true;
     // What a rest element leaves out, as property keys: a name, a symbol, or a computed key of any other type.
     Vec<Handle> excludedKeys;
     for (std::uint32_t i = 0; excluded && i < excluded->length; ++i) {
@@ -2261,10 +2270,6 @@ bool copyOwnProperties(VM& vm, JSObject* target, JSValue source, JSArray* exclud
         retain(v);
         target->putOwn(vm, k, v, attr::kDefault);
     };
-    // A plain object (no proxy, no string) of data properties into an empty one: the slots and the names in one go
-    // (`takeAllFrom` looks at the classes and the attributes itself).
-    if (!excluded && isObject(source) && target->takeAllFrom(vm, asObject(source)))
-        return true;
     if (isObject(source) && asObject(source)->cls() == ObjClass::String)
         source = unwrapped(source, ObjClass::String);
     if (isObject(source)) {

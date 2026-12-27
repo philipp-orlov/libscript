@@ -905,9 +905,9 @@ JSValue reflectGetAt(VM& vm, const CodeBlock& c, std::uint32_t at)
 }
 
 /// A call of an array method that calls back (`a.map(f)`), where the method's read has found the native method on
-/// `Array.prototype`: the loop written in JavaScript that stands for it (builtins_array.cpp), compiled, with the native
-/// function in `native`. Null when the call is not one. The guess is tested where the copy runs: the guard is on that
-/// native function.
+/// `Array.prototype`, or of `Array.from` with an object written there: the loop written in JavaScript that stands for it
+/// (builtins_array.cpp), compiled, with the native function in `native`. Null when the call is not one. The guess is tested
+/// where the copy runs: the guard is on that native function.
 CodeBlock* arrayLoopAt(VM& vm, const CodeBlock& c, std::uint32_t at, JSValue* native)
 {
     const Ins& in = c.code[at];
@@ -919,9 +919,18 @@ CodeBlock* arrayLoopAt(VM& vm, const CodeBlock& c, std::uint32_t at, JSValue* na
         c.code[std::size_t(w) + 1].opcode() != Op::Cache || c.code[std::size_t(w) + 1].a == kNoCache)
         return nullptr;
     const InlineCache& ic = c.caches[c.code[std::size_t(w) + 1].a];
-    if (ic.holder != vm.protos.array || !ic.validity || !ic.validity->valid || ic.shape == 0)
+    // `Array.from({ length: n }, f)`: a property of `Array`, and an object written there.
+    const bool from = in.c == 2 && !ic.holder && isObject(vm.arrayConstructor) && ic.shape == asObject(vm.arrayConstructor)->h.shape && !ic.next;
+    if (from) {
+        std::int64_t made = writerBefore(c, at, in.b + 2u);
+        if (made >= 0 && c.code[std::size_t(made)].opcode() == Op::Mov)
+            made = writerBefore(c, std::uint32_t(made), c.code[std::size_t(made)].b);
+        if (made < 0 || c.code[std::size_t(made)].opcode() != Op::NewObject)
+            return nullptr;
+    } else if (ic.holder != vm.protos.array || !ic.validity || !ic.validity->valid || ic.shape == 0) {
         return nullptr;
-    const JSValue method = *const_cast<JSObject*>(ic.holder)->slotAt(ic.index);
+    }
+    const JSValue method = *(from ? asObject(vm.arrayConstructor) : const_cast<JSObject*>(ic.holder))->slotAt(ic.index);
     JSFunction* loop = arrayScriptLoop(vm, method, in.c);
     if (!loop || !vm.ensureCompiled(loop)) {
         vm.clearException();

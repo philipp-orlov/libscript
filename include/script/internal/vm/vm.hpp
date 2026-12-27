@@ -101,6 +101,17 @@ struct AccessorEntry
     ValidityCell* validity = nullptr;
 };
 
+/// How a plain object of one shape becomes a primitive value (`VM::textPlans`): it has neither method itself, and nothing on
+/// its prototypes under `Symbol.toPrimitive`.
+struct TextPlan
+{
+    std::uint32_t shape = 0;
+    bool untagged = false;              ///< nor under `Symbol.toStringTag`
+    const JSValue* toString = nullptr;  ///< the prototypes' slots of the methods; null: this shape has to be looked at
+    const JSValue* valueOf = nullptr;
+    ValidityCell* validity = nullptr;   ///< holds a count: while it is valid, the prototypes are as they were
+};
+
 /// Where the handlers of one shape have the traps most asked for (`VM::trapSets`).
 struct TrapSet
 {
@@ -175,6 +186,7 @@ struct Atoms
     Key null_ = nullptr;
     Key true_ = nullptr;
     Key false_ = nullptr;
+    Key objectObject = nullptr;  ///< "[object Object]"
     // The well-known symbols; each holds a count.
     Key symIterator = nullptr;
     Key symAsyncIterator = nullptr;
@@ -895,6 +907,23 @@ struct VM : EngineRuntime, RealmState
     /// Times worn-out shape indexes were made new again (`recycleShapeIds`).
     std::uint32_t shapeRecycles = 0;
     std::uint32_t cutShapes = 0;  ///< shapes made because a property went from the middle of an object (`JSObject::deleteOwn`)
+    /// What a plain object of shape `from` that lost its property `key`, the one at `at`, has become.
+    struct Cut
+    {
+        std::uint32_t from = 0, to = 0, at = 0;
+        Key key = nullptr;
+    };
+    Cut cuts[16];
+    /// Where the function of code `uid` was last found as a proxy's trap (`noteTrapOf`): slot `slot`, of `inside` slots in place, of a
+    /// handler of shape `shape`.
+    struct TrapPlace
+    {
+        std::uint64_t uid = 0;
+        std::uint32_t shape = 0;
+        std::uint16_t slot = 0;
+        std::uint8_t inside = 0;
+    };
+    TrapPlace trapPlaces[64];
     /// Dictionary shapes inline caches were let hold: their ids are reused only after every cache forgets them, so there is a budget.
     std::uint32_t cachedDictionaries = 0;
     std::uint32_t shapesAlive() const noexcept
@@ -1457,7 +1486,13 @@ struct VM : EngineRuntime, RealmState
     }
     /// The accessors `accessorOf` found last, by shape and key: forgotten at each collection, which would keep the prototypes.
     AccessorEntry accessors[256];
+    /// How plain objects of the shapes met last become primitive values (`textPlanOf`), by shape: forgotten with `accessors`.
+    TextPlan textPlans[32];
+    std::uint32_t textMissed = 0;  ///< the shape that had no plan the last time
     void forgetAccessors() noexcept;
+    /// The native function whose text was asked for last (`functionToString`), and the text: not counted, forgotten as the accessors.
+    JSObject* textFunction = nullptr;
+    JSValue functionText = JSValue::undefined();
     /// The classes whose `super()` was found to do nothing (`doesNothing`), by the place of the call (`superSlot`): not counted,
     /// forgotten when a function gets another prototype or a class its fields, and at each collection.
     JSObject* emptySupers[64] = {};

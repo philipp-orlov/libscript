@@ -342,7 +342,7 @@ enum : std::uint8_t {
     NotInt = 1,    ///< a value taken for an int32 was another number
     NotNum = 2,    ///< a value taken for a number was something else
     Shape = 4,     ///< a receiver, an array's kind or a function was another
-    Ran = 8,       ///< the path the caches called cold has run
+    Ran = 8,       ///< the path the caches called cold has run; of an element read: a check for several (`kFFirst`) has failed
     NoHoist = 16,  ///< a check made before the loop at this head has failed
     Overflow = 32, ///< an int32 result did not fit
     Miss = 64,     ///< an index out of bounds, a hole
@@ -612,6 +612,9 @@ enum : std::uint16_t {
 };
 }
 
+/// The `cond` of a `CallJs` that is `f.call(that, ...)`: its window begins one register after the instruction's.
+constexpr std::uint8_t kShifted = 2;
+
 /// Conditions, by arm64's numbers.
 /// The registers a function may have that a call of an unknown one runs (`GraphEmit::callAny`): the entry has seen to their room.
 inline constexpr std::uint32_t kAnyCalleeRegs = 256;
@@ -621,7 +624,7 @@ struct Node
 {
     NOp op = NOp::Dead;
     Rep rep = Rep::None;
-    std::uint8_t cond = 0;      ///< a comparison's `Cc`; other small things
+    std::uint8_t cond = 0;      ///< a comparison's `Cc`; of a `CallJs` 1 for `new`, `kShifted`; other small things
     std::uint8_t flag = 0;      ///< `kF...`
     std::uint16_t type = 0;     ///< `ty`: what the value can be
     std::uint16_t uses = 0;     ///< counted when wanted (`countUses`), at most 0xFFFF
@@ -651,6 +654,7 @@ inline constexpr std::uint8_t kFRest = 16;    ///< PutElem: the code rests on `A
 inline constexpr std::uint8_t kFAppends = 128; ///< PutElem: the place has put elements past the end
 inline constexpr std::uint8_t kFLow = 16;     ///< MulIO: only the low 32 bits of the product are wanted
 inline constexpr std::uint8_t kFHoisted = 32; ///< a guard made before the loop it was in
+inline constexpr std::uint8_t kFFirst = 128;  ///< CkHoleF: also the check of what its value is made from; `state` and `bc` are those of the first
 inline constexpr std::uint8_t kFPin = 64;     ///< stays in its block
 
 struct State

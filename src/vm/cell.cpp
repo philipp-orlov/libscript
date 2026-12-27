@@ -131,7 +131,7 @@ std::size_t cellBytesOf(const detail::GCObject* cell) noexcept
                 case ObjClass::Proxy: return sizeof(JSProxy);
                 case ObjClass::RegExpCell: return JSObject::bytesFor(o->h.aux) + JSObject::kRegExpStateBytes;
                 case ObjClass::Generator: case ObjClass::AsyncGenerator: case ObjClass::Iterator: case ObjClass::Map: case ObjClass::Set:
-                case ObjClass::Date: {
+                case ObjClass::WeakMap: case ObjClass::WeakSet: case ObjClass::Date: {
                     const NativeState* st = const_cast<JSObject*>(o)->embeddedState();
                     return JSObject::bytesFor(o->h.aux) + (st ? st->cellBytes() : 0);
                 }

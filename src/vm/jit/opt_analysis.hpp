@@ -152,6 +152,123 @@ private:
     std::uint32_t size_ = 0, cap_ = kInline;
     T inline_[kInline];
 };
+/// The registers of an instruction that its opcode alone tells, one bit each, reads and writes in the order of the bits; `kListed`:
+/// `effectsOf` has to look at more (a call's window, a closure's variables, an instruction that it does not know); `kGuards`:
+/// `ssa::effects` may add registers.
+enum : std::uint16_t {
+    kRdA = 1, kRdA1 = 2, kRdB = 4, kRdB1 = 8, kRdC = 16,
+    kWrA = 32, kWrA1 = 64, kWrA2 = 128, kWrB1 = 256, kWrC = 512, kWrC1 = 1024,
+    kWrites = kWrA | kWrA1 | kWrA2 | kWrB1 | kWrC | kWrC1,
+    kGuards = 0x4000, kListed = 0x8000,
+};
+constexpr std::uint16_t opRegs(Op op)
+{
+    switch (op) {
+    // (a program's `var` and function names made on the global object: no register)
+    case Op::Nop: case Op::Jmp: case Op::ThrowError: case Op::DeclGlobal: case Op::CheckGlobal: case Op::DeclLexical:
+    case Op::AsyncEnter: case Op::AsyncLeave: case Op::JNotArrayIter: case Op::JNotRest:
+        return 0;
+    // (`EnvHas`, `EnvGet`: a name of a direct eval's scope, a look at an ordinary object's own properties)
+    case Op::Mov: case Op::GetBox: case Op::NewThis: case Op::FnBox: case Op::ProxyPart: case Op::AwaitVal:
+    case Op::AsyncRet: case Op::AsyncFail: case Op::GenAt: case Op::GenGet: case Op::GenFn: case Op::AddI: case Op::SubI:
+    case Op::MulI: case Op::ModI: case Op::BitAndI: case Op::BitOrI: case Op::BitXorI: case Op::ShlI: case Op::ShrI:
+    case Op::UShrI: case Op::Neg: case Op::ToNumber: case Op::ToNumeric: case Op::ToString: case Op::Not: case Op::BitNot:
+    case Op::TypeOf: case Op::Inc: case Op::Dec: case Op::GetProp: case Op::DelProp: case Op::ToKey: case Op::ToConcat:
+    case Op::ToObject: case Op::WithHas: case Op::WithStill: case Op::EnvHas: case Op::EnvGet:
+        return kRdB | kWrA;
+    case Op::LoadK: case Op::LoadInt: case Op::LoadUndef: case Op::LoadNull: case Op::LoadTrue: case Op::LoadFalse:
+    case Op::LoadHole: case Op::LoadUninit: case Op::GetGlobal: case Op::GetGlobalOrUndef: case Op::GetUpval:
+    case Op::LoadCallee: case Op::NewObject: case Op::NewArray: case Op::SharedRegExp: case Op::FieldInit: case Op::ArgCount:
+        return kWrA;
+    case Op::CheckInit: case Op::Unshare: case Op::JNotAwaited: case Op::GenRun: case Op::GenStop: case Op::GenEnd:
+    case Op::ArgMap: case Op::JTrue: case Op::JFalse: case Op::JNullish: case Op::JNotNullish: case Op::JUndefined:
+    case Op::JNotUndefined: case Op::JHole: case Op::JNotCallee: case Op::JNotScriptFn:
+    case Op::JNotPlainIter: case Op::JNotPromise: case Op::JNotBuiltin: case Op::JNotArgs: case Op::JNotGetter:
+    case Op::JNotSetter: case Op::JLtI: case Op::JLeI: case Op::JGtI: case Op::JGeI: case Op::JNotLtI: case Op::JNotLeI:
+    case Op::JNotGtI: case Op::JNotGeI: case Op::JStrictNeI: case Op::JStrictEqI: case Op::Throw:
+        return kRdA;
+    case Op::JNotCode: case Op::Ret:
+        return kRdA | kGuards;
+    // (`ArgLoad`: a parameter read through its arguments object, `Op::ArgMap`: the parameter's own value or an element)
+    case Op::Append: case Op::ArgLoad:
+        return kRdA | kRdB | kWrA;
+    case Op::PutGlobal: case Op::DefGlobal: case Op::InitLexical: case Op::PutUpval:
+        return kRdB;
+    case Op::NewBox: case Op::CopyBox:
+        return kRdA | kWrA;
+    case Op::JNotPairs:
+        return kRdA | kRdA1;
+    case Op::JNotGen:
+        return kRdA | kRdA1 | kGuards;
+    case Op::TrapResult: case Op::GenRaw: case Op::PutBox: case Op::PromiseSettle: case Op::JLt: case Op::JLe: case Op::JGt:
+    case Op::JGe: case Op::JNotLt: case Op::JNotLe: case Op::JNotGt: case Op::JNotGe: case Op::JStrictNe: case Op::JStrictEq:
+    case Op::JEq: case Op::JNe: case Op::ArrayPush: case Op::SetProto:
+        return kRdA | kRdB;
+    case Op::GenPut: case Op::ArgStore: case Op::PutProp: case Op::InitProp: case Op::InitGetter: case Op::InitSetter:
+    case Op::DefMethod:
+        return kRdA | kRdC;
+    case Op::AsyncGenNext:
+        return kRdB | kRdB1 | kWrA | kWrC;
+    case Op::GenStep:
+        return kRdB | kRdB1 | kRdC | kWrA | kWrC1;
+    case Op::Add: case Op::Sub: case Op::Mul: case Op::Div: case Op::Mod: case Op::Exp: case Op::BitAnd: case Op::BitOr:
+    case Op::BitXor: case Op::Shl: case Op::Shr: case Op::UShr: case Op::Lt: case Op::Le: case Op::Gt: case Op::Ge:
+    case Op::Eq: case Op::Ne: case Op::StrictEq: case Op::StrictNe: case Op::In: case Op::InstanceOf: case Op::GetElem:
+    case Op::DelElem: case Op::ReflectRead:
+        return kRdB | kRdC | kWrA;
+    case Op::KeysOf:
+        return kRdB | kWrA | kWrC | kWrC1;
+    case Op::ForInHas:
+        return kRdA | kRdB | kRdB1;
+    case Op::GetSuperProp:
+        return kRdC | kWrA;
+    case Op::PromiseNew:
+        return kWrA | kWrA1 | kWrA2;
+    case Op::PutElem: case Op::InitElem: case Op::InitGetterElem: case Op::InitSetterElem: case Op::DefPrivate:
+        return kRdA | kRdB | kRdC;
+    case Op::IterInit:
+        return kRdB | kWrA | kWrA1;
+    case Op::IterNext:
+        return kRdB | kRdB1 | kWrA | kWrB1;
+    case Op::IterPair:
+        return kRdB | kRdB1 | kWrA | kWrA1 | kWrB1;
+    case Op::IterClose:
+        return kRdA | kRdA1 | kWrA1;
+    default:
+        return kListed;
+    }
+}
+struct OpRegs
+{
+    std::uint16_t of[512] = {};
+    constexpr OpRegs()
+    {
+        for (unsigned k = 0; k < 512; ++k)
+            of[k] = opRegs(Op(k));
+    }
+};
+inline constexpr OpRegs kOpRegs;
+inline std::uint16_t opRegsOf(const CodeBlock& code, std::uint32_t i)
+{
+    return kOpRegs.of[std::size_t(code.code[i].opcode())];
+}
+
+/// Each register that `in` reads to `rd`, then each that it writes to `wr`, by its bits `regs`.
+template <class Rd, class Wr>
+inline void eachReg(const Ins& in, std::uint16_t regs, Rd&& rd, Wr&& wr)
+{
+    if (regs & kRdA) rd(in.a);
+    if (regs & kRdA1) rd(std::uint16_t(in.a + 1u));
+    if (regs & kRdB) rd(in.b);
+    if (regs & kRdB1) rd(std::uint16_t(in.b + 1u));
+    if (regs & kRdC) rd(in.c);
+    if (regs & kWrA) wr(in.a);
+    if (regs & kWrA1) wr(std::uint16_t(in.a + 1u));
+    if (regs & kWrA2) wr(std::uint16_t(in.a + 2u));
+    if (regs & kWrB1) wr(std::uint16_t(in.b + 1u));
+    if (regs & kWrC) wr(in.c);
+    if (regs & kWrC1) wr(std::uint16_t(in.c + 1u));
+}
 /// Registers (an instruction reads one to three, a call its window).
 using RegList = SmallList<std::uint16_t, 12>;
 
@@ -163,6 +280,21 @@ struct Effects
 };
 
 Effects effectsOf(const CodeBlock& code, std::uint32_t i);
+/// Whether instruction `i` writes register `reg`, as far as `effectsOf` knows it.
+inline bool writesReg(const CodeBlock& code, std::uint32_t i, unsigned reg)
+{
+    const Ins& in = code.code[i];
+    const std::uint16_t regs = opRegsOf(code, i);
+    bool writes = false;
+    const auto wr = [&](std::uint16_t r) { writes = writes || r == reg; };
+    if (!(regs & kListed)) {
+        eachReg(in, regs & kWrites, wr, wr);
+    } else {
+        for (std::uint16_t r : effectsOf(code, i).wr)
+            wr(r);
+    }
+    return writes;
+}
 /// The registers live before each instruction of any function (`words` words to an instruction), what its handlers find
 /// counted; false when `effects` does not know an instruction.
 bool liveBefore(const CodeBlock& code, Effects (*effects)(const CodeBlock&, std::uint32_t), std::vector<std::uint64_t>& live,

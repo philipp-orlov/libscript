@@ -2263,6 +2263,9 @@ bool Baseline::regDeadAfter(std::uint32_t i, unsigned r)
         } else if (op != Op::Ret && op != Op::Throw && op != Op::ThrowError) {
             work.push_back(nx);
         }
+        for (const Handler& h : code_->handlers)
+            if (j >= h.start && j < h.end)
+                work.push_back(h.target);
     };
     successors(i);
     while (!work.empty()) {

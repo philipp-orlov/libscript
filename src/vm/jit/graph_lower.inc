@@ -66,8 +66,7 @@ static std::uint64_t graphReadNamed(VM* vm, std::uint64_t cell, std::uint64_t na
     if (isString(k) ? asString(k)->interned : isSymbol(k) && !static_cast<ecmascript::SymbolCell*>(k.asCell())->isPrivate) {
         if (const std::uint64_t found = scriptVmJitDictRead(vm, cell, name))
             return found;
-        // (The table learns no name that is an index, and not `length`.)
-        if (const std::uint64_t found = k.asCell() == vm->atoms.length || (isString(k) && startsAsIndex(k.asCell())) ? 0 : graphReadAny(vm, cell, k.asCell()))
+        if (const std::uint64_t found = graphReadAny(vm, cell, k.asCell()))
             return found;
     }
     return scriptVmJitKeyedRead(vm, cell, name);
@@ -840,6 +839,8 @@ struct GraphLower
         const std::uint32_t c = callFrame(window ? in.b : code.nregs);
         const Id v = make(NOp::Generic, 0);
         at(v).aux = c;
+        if (const std::uint32_t regs = B.trapSite(i_))
+            need = std::max(need, code.nregs + regs + 1u);
         results(0);
     }
     /// The same for a template that runs no script here, and changes what `writes` says (`mm`); the first register it writes
@@ -2126,7 +2127,7 @@ struct GraphLower
             return true;
         }
         if ((ep & named) && (ep & plain) && !(ep & ~(named | plain)) && (think(in.c) & (ty::Str | ty::Sym)) && !noted(i_, note::Miss)) {
-            if (think(in.c) == ty::Sym && B.megaTable() && !noted(i_, note::Shape)) {
+            if (B.megaTable() && !noted(i_, note::Shape)) {
                 const Id v = readTable(o, asTag(reg(in.c)), ckObj(o), 0);
                 at(v).cond = kArrays;
                 def(v);
@@ -2795,8 +2796,9 @@ struct GraphLower
         if (in.c >= 3)
             if (JSFunction* f = nativeGuess(); f && f->rare()->native == reflectOpNative() && f->rare()->nativeData == reinterpret_cast<void*>(1)) {
                 callee(f);
+                const Id self = arg(in.c == 4 ? 4 : 1);  // (before the call)
                 const Id v = callC(ty::Bool, reinterpret_cast<std::uint64_t>(&scriptVmReflectSet), {kVm, 0, 1, 2, 3}, arg(1), arg(2), arg(3));
-                at(v).in[3] = arg(in.c == 4 ? 4 : 1);
+                at(v).in[3] = self;
                 at(v).cond = 2;
                 def(v);
                 return true;
@@ -2963,6 +2965,12 @@ struct GraphLower
         if (nat == reflectOpNative() || nat == reflectProtoNative()) {
             callee(f);
             const std::int64_t how = nat == reflectOpNative() ? std::int64_t(data) : 16;
+            if (how == 2 && in.c > 1) {
+                const Id v = hasOwn(arg(1), arg(2));
+                at(v).cond = 1;
+                def(v);
+                return true;
+            }
             def(callC(how == 2 ? ty::Bool : how ? ty::Obj | ty::Null : ty::Any & ~(ty::Hole | ty::Uninit | ty::Box),
                       reinterpret_cast<std::uint64_t>(&scriptVmReflect), {kVm, 0, 1, kImm + how}, arg(1),
                       in.c > 1 ? arg(2) : konst(JSValue::undefined())));
@@ -3167,18 +3175,18 @@ struct GraphLower
     bool call()
     {
         using namespace graph;
-        if (mathCall() || nativeCall() || tameCall() || viaCall())
+        if (mathCall() || nativeCall() || tameCall() || viaCall() || shiftedCall() || directCall())
             return true;
         const Ins& in = code.code[i_];
-        if (i_ < code.callTargetAt.size() && code.callTargetAt[i_] && in.opcode() == Op::Call && !(code.flags & CodeBlock::kBuiltin)) {
-            // More functions than are kept: whichever it is.
+        CodeBlock* C = B.ssaDirectCallee(i_);
+        if (i_ < code.callTargetAt.size() && code.callTargetAt[i_] && in.opcode() == Op::Call) {
+            // More functions than are kept, or none that is likely: whichever it is.
             const CodeBlock::CallTargets& t = code.callTargets[code.callTargetAt[i_] - 1];
-            if (t.more && !t.viaCall && !t.viaApply && !t.viaBound) {
+            if ((t.more || (!C && t.uid[0])) && !t.viaCall && !t.viaApply && !t.viaBound) {
                 def(callJs(nullptr, asTag(reg(in.b)), asTag(reg(in.b + 1u)), ty::Any & ~(ty::Hole | ty::Uninit | ty::Box)));
                 return true;
             }
         }
-        CodeBlock* C = B.ssaDirectCallee(i_);
         if (!C) {
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
             static const bool list = std::getenv("GRAPH_CALLS") != nullptr;
@@ -3200,6 +3208,56 @@ struct GraphLower
             return false;
         }
         def(callJs(C, asTag(reg(in.b)), asTag(reg(in.b + 1u)), ty::Any & ~(ty::Hole | ty::Uninit | ty::Box)));
+        return true;
+    }
+    /// `fn` (a `DirectNative`) of `self` and up to three arguments.
+    static std::uint64_t graphDirect(VM* vm, std::uint64_t self, std::uint64_t a, std::uint64_t b, std::uint64_t c, std::uint64_t fn, std::uint64_t argc) noexcept
+    {
+        const JSValue all[4] = {JSValue::raw(self), JSValue::raw(a), JSValue::raw(b), JSValue::raw(c)};
+        return reinterpret_cast<DirectNative>(fn)(vm, all, std::uint32_t(argc));
+    }
+    /// A native whose usual case runs no script (`Rare::direct`). Where it is another case, the call is made again outside.
+    bool directCall()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        JSFunction* const f = noted(i_, note::Shape | note::Miss) || in.c > 3 ? nullptr : nativeGuess();
+        const Rare* const r = f && !otherRealm(B.vm_, f) ? f->rare() : nullptr;
+        // (`apply` of a native only.)
+        if (!r || !r->direct || (i_ < code.callTargetAt.size() && code.callTargetAt[i_] && code.callTargets[code.callTargetAt[i_] - 1].viaApply))
+            return false;
+        B.holdValue(toJSValue(f));
+        ckBits(asTag(reg(in.b)), toJSValue(f).bits);
+        const auto arg = [&](unsigned k) { return k <= in.c ? asTag(reg(in.b + 1u + k)) : konst(JSValue::undefined()); };
+        const Id last = arg(3);  // (before the call)
+        const Id v = callC(ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), reinterpret_cast<std::uint64_t>(&graphDirect),
+                           {CCallee::kVm, 0, 1, 2, 3, CCallee::kImm + std::int64_t(reinterpret_cast<std::uint64_t>(r->direct)), CCallee::kImm + in.c}, arg(0), arg(1), arg(2));
+        at(v).in[3] = last;
+        at(v).cond = 2;
+        def(v);
+        return true;
+    }
+    /// `f.call(that, ...)` or `f.apply(that)` of functions in JavaScript: the call of `f`, whose window begins one register later.
+    bool shiftedCall()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        if (in.opcode() != Op::Call || in.c < 1 || i_ >= code.callTargetAt.size() || !code.callTargetAt[i_] || noted(i_, note::Shape) || !B.vm_.protos.function)
+            return false;
+        const CodeBlock::CallTargets& t = code.callTargets[code.callTargetAt[i_] - 1];
+        const bool apply = t.viaApply && in.c == 1;
+        if (t.viaCall == apply || t.viaBound || !t.viaUid)
+            return false;
+        const JSValue* const call = B.vm_.protos.function->findOwn(B.vm_, B.vm_.ctx.intern(apply ? StringView(u"apply") : StringView(u"call")));
+        if (!call || !isFunction(*call) || !asObject(*call)->rare() || asObject(*call)->rare()->native != (apply ? B.vm_.functionApplyNative : B.vm_.functionCallNative))
+            return false;
+        const bool one = t.viaUid != ~std::uint64_t(0) && !t.viaMore[0];
+        CodeBlock* C = one ? B.vm_.codeByUid(t.viaUid) : nullptr;
+        if (C && !B.callsPlainly(C, in.c - 1u))
+            C = nullptr;
+        B.holdValue(*call);
+        ckBits(asTag(reg(in.b)), call->bits);
+        def(callJs(C, asTag(reg(in.b + 1u)), asTag(reg(in.b + 2u)), ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), 1));
         return true;
     }
     std::uint32_t need = 0;  ///< registers from the frame's first to past the largest frame a direct call pushes
@@ -3323,21 +3381,23 @@ struct GraphLower
         def(v);
         return true;
     }
-    /// The direct call of code `C` (null: of any that needs nothing special) with the window of the instruction in hand: `f` on `t`.
-    Id callJs(const CodeBlock* C, Id f, Id t, std::uint16_t type)
+    /// The direct call of code `C` (null: of any that needs nothing special) with the window of the instruction in hand, or one
+    /// that begins `shift` registers later: `f` on `t`.
+    Id callJs(const CodeBlock* C, Id f, Id t, std::uint16_t type, unsigned shift = 0)
     {
         using namespace graph;
         const Ins& in = code.code[i_];
         const std::uint32_t c = callFrame(in.b);
         // `this` and two arguments go in registers too.
-        const Id x = in.c >= 1 ? asTag(reg(in.b + 2u)) : konst(JSValue::undefined());
-        const Id y = in.c >= 2 ? asTag(reg(in.b + 3u)) : konst(JSValue::undefined());
+        const Id x = in.c >= 1 + shift ? asTag(reg(in.b + 2u + shift)) : konst(JSValue::undefined());
+        const Id y = in.c >= 2 + shift ? asTag(reg(in.b + 3u + shift)) : konst(JSValue::undefined());
         const Id v = make(NOp::CallJs, type, f, t, x);
         at(v).in[3] = y;
         at(v).aux = c;
+        at(v).cond = shift ? graph::kShifted : 0;
         at(v).imm = C ? C->uid : 0;
         at(v).state = here();
-        need = std::max(need, in.b + 1u + std::max(C ? C->nregs : 0u, kAnyCalleeRegs) + 1u);
+        need = std::max(need, in.b + shift + 1u + std::max(C ? C->nregs : 0u, kAnyCalleeRegs) + 1u);
         return v;
     }
     /// `aux`: the slots in the object, and from bit 8 on a bit for each that is stored just after.
@@ -3388,6 +3448,15 @@ struct GraphLower
             B.holdValue(guess);
             ckBits(asTag(reg(in.b)), guess.bits);
             def(callC(ty::Obj, reinterpret_cast<std::uint64_t>(&scriptVmGraphNewProxy), {CCallee::kVm, 0, 1}, asTag(reg(in.b + 2u)), asTag(reg(in.b + 3u))));
+            return true;
+        }
+        if (const JSValue g = in.c == 1 && !noted(i_, note::Shape | note::Miss) && inPlace() ? B.guessBefore(i_, in.b) : JSValue::undefined();
+            isFunction(g) && (static_cast<JSFunction*>(asObject(g))->flags & JSFunction::kNative) &&
+            static_cast<JSFunction*>(asObject(g))->rare()->native == tableCtorNative() && B.vm_.prototypeAt2(static_cast<JSFunction*>(asObject(g))) &&
+            !otherRealm(B.vm_, static_cast<JSFunction*>(asObject(g)))) {
+            B.holdValue(g);
+            ckBits(asTag(reg(in.b)), g.bits);
+            def(callC(ty::Obj, reinterpret_cast<std::uint64_t>(&scriptVmGraphNewTable), {CCallee::kVm, 0, 1}, asTag(reg(in.b)), asTag(reg(in.b + 2u))));
             return true;
         }
         if (isFunction(f) && !noted(i_, note::Miss) && static_cast<JSFunction*>(asObject(f))->rare()->native == tableCtorNative()) {
@@ -3768,6 +3837,11 @@ struct GraphLower
                 ckNot(v, kUninit);
             return;
         }
+        case Op::CheckObject:
+            if (noted(i_, note::Shape))
+                return generic();
+            ckObj(asTag(reg(in.a)));
+            return;
         case Op::Add: case Op::Sub: case Op::Mul: case Op::Div: case Op::Mod: arithmetic(op, in.b, in.c, false, 0); return;
         case Op::Exp: arithmetic(op, in.b, in.c, false, 0); return;
         case Op::AddI: arithmetic(Op::Add, in.b, 0, true, imm16()); return;

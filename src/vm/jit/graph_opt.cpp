@@ -1639,7 +1639,7 @@ struct Pass
             return true;
         const Node &x = g.nodes[a], &y = g.nodes[b];
         if (x.op == NOp::KTag && y.op == NOp::KTag)
-            return true;
+            return x.imm != y.imm;  // (one constant has a node in each of two branches)
         auto older = [&](const Node& o, const Node& made) {  // o was there before `made` was
             return o.op == NOp::KTag || o.op == NOp::Param || (o.op != NOp::Phi && o.op != NOp::LdSlot && o.op != NOp::LdElem && o.op != NOp::LdBox && o.op != NOp::LdPoly &&
                                                              o.op != NOp::LdFrame && o.op != NOp::CallJs && dominates(o.block, made.block) && o.block != made.block);
@@ -3055,7 +3055,8 @@ struct Pass
                         m.in[0] = x;
                         m.bc = n.bc;
                         m.block = b;
-                        g.nodes[twin[v]].aux &= ~std::uint32_t(elemprof::kNumArray);
+                        // (One kind of plain array is always named, as `getElem` has it: the code asks for that first.)
+                        g.nodes[twin[v]].aux = (n.aux & ~std::uint32_t(elemprof::kNumArray)) | elemprof::kArray;
                     }
                     now.push_back(v);
                 }
@@ -3980,6 +3981,58 @@ struct Pass
                 b.code.erase(std::remove_if(b.code.begin(), b.code.end(), [&](Id v) { return g.nodes[v].op == NOp::Dead; }), b.code.end());
         }
     }
+    /// A hole of an array of doubles is a NaN, and so is a sum with one. The checks of the elements a value is made from are left to
+    /// the check of that value: nothing between them writes or runs anything, and what leaves the code there goes back to the first
+    /// (and teaches its own place).
+    void holes()
+    {
+        List<Id> open, made;
+        List<std::uint32_t> seen(g.states.size(), 0);  // the last block, from 1, with a guard of that state
+        for (std::uint32_t at = 0; at < g.blocks.size(); ++at) {
+            GBlock& b = g.blocks[at];
+            open.clear();
+            std::uint32_t last = kNo;
+            for (Id v : b.code) {
+                Node& n = g.nodes[v];
+                // (A guard with the state of one further up is not of this place.)
+                const bool moved = n.state != kNo && n.state != last && seen[n.state] == at + 1;
+                if (n.state != kNo)
+                    last = n.state, seen[last] = at + 1;
+                if ((n.op != NOp::CkHoleF && n.op != NOp::CkBound) || (n.flag & kFHoisted) || moved) {
+                    if (g.flags(v) & ~(nf::Pure | nf::Load))
+                        open.clear();
+                    continue;
+                }
+                made.clear();
+                if (n.op == NOp::CkHoleF)
+                    made.push_back(n.in[0]);
+                for (std::size_t k = 0; k < made.size() && made.size() < 32; ++k) {
+                    const Node& m = g.nodes[made[k]];
+                    if (m.op == NOp::AddF || m.op == NOp::SubF || m.op == NOp::MulF || m.op == NOp::DivF || m.op == NOp::NegF)
+                        g.eachIn(m, [&](Id x) { made.push_back(x); });
+                }
+                auto covers = [&](Id x) { return g.nodes[x].op == NOp::CkHoleF && std::find(made.begin(), made.end(), g.nodes[x].in[0]) != made.end(); };
+                // (One that found a NaN and no hole, maybe: that place has its own check from then on.)
+                const bool failed = std::any_of(open.begin(), open.end(), [&](Id x) { return covers(x) && noted(g.nodes[x].bc, note::Ran); });
+                const auto first = failed ? open.end() : std::find_if(open.begin(), open.end(), covers);
+                if (first != open.end()) {
+                    const std::uint32_t state = g.nodes[*first].state;
+                    n.bc = g.nodes[*first].bc;
+                    n.flag |= kFFirst;
+                    n.state = state;
+                    for (auto x = first; x != open.end(); ++x)
+                        if (covers(*x))
+                            g.nodes[*x].op = NOp::Dead;
+                        else
+                            g.nodes[*x].state = state;
+                    open.erase(std::remove_if(first, open.end(), [&](Id x) { return g.nodes[x].op == NOp::Dead; }), open.end());
+                }
+                open.push_back(v);
+            }
+            b.code.erase(std::remove_if(b.code.begin(), b.code.end(), [&](Id v) { return g.nodes[v].op == NOp::Dead; }), b.code.end());
+        }
+    }
+
     /// Several tests of what code one function runs become comparisons of the uid of that code, which is read once: a function
     /// changes its block only for a copy of it (`CodeBlock::rootUid` stays).
     void functionTests()
@@ -4919,6 +4972,10 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes, bool early)
     checked("objects");
     p.stores();
     p.dead();
+    if (on('a')) {
+        p.holes();
+        checked("holes");
+    }
     if (on('d')) {
         p.doublesAround();
         checked("doubles around loops");

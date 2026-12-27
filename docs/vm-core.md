@@ -238,6 +238,8 @@ that instruction (an "exit"), and the next compile does not guess there. What it
   (`trapStub`). It finds the trap in the `TrapSet` and pushes the frame, as a call of a getter does. The runtime checks the
   answer (`trapAnswered`) unless the target is known to limit none (`VM::openTargets`).
   Optimized code does both checks in place: the trap it knows (`Op::PxPart`) and the target of the answer (`Op::PxOpen`).
+  A place in the graph tier that has run one trap only (`noteTrap`) calls that trap itself (`Baseline::trapDirect`). `VM::trapPlaces`
+  says where a handler had a trap last. Another handler or trap goes to the routine.
 - The array methods that call back have loops in JavaScript for a proxy too (`kArrayCallbacks` from `kOfProxy`): `k in this`
   and `this[k]` in the order of the language, so that `trapStub` calls the traps.
 - The natives these loops call (is it an array, an array for the results, cut to length) run no script (`arrayHelperOf`).
@@ -391,6 +393,11 @@ variable counts for its other reads. A copy of the bytecode takes the notes with
 with news, for a function of `n` instructions, or after `n / 16` where a path had never run.
 Less made the first iteration 4% to 5% slower, because each compile then learned too little.
 
+**When new code is asked for.** After a number of ways out, by the length of the function, or when they have cost more than a
+compile does: the time from one to the next, at most 50 µs of each, adds up to 1 µs for each instruction (`GraphExits::lost`).
+One way out can send a whole turn of a long loop to the baseline code. The code in use stays until the new code is ready
+(`replaceTier2`).
+
 ### Passes
 
 They run in this order. A letter in `GRAPH_OFF` turns a pass off in a build with `SCRIPT_JIT_ENV_OVERRIDE`.
@@ -408,6 +415,7 @@ They run in this order. A letter in `GRAPH_OFF` turns a pass off in a build with
 | n | `unroll` | two or more rounds for each way back, in small loops without calls |
 | f | `frame` | stores to the frame only where a call or a scan reads them |
 | o | `objects`, `closures` | objects and closures that only a way out wants are made there |
+| a | `holes` | one check for the holes among the doubles that a value is made from; what leaves the code between goes back to the first read |
 | d | `doublesAround` | whole numbers that a loop only uses as doubles stay doubles |
 | i | `combine` | two operations that are one instruction |
 | c | `recurrences` | a double that a loop makes from the last one stays in its register |
@@ -593,6 +601,18 @@ that a guard made for a function takes each copy of it. `filter(fn)(data)` after
 
 Some callees come in this way only (`comesLater`): those that have the body of a getter, a setter or a constructor in place
 themselves. They make copies long, and a program waits in its first rounds for the code of these copies. `mergeInline` marks the call (`CallTargets::later`), and its samples count from then on.
+
+Two more kinds of call wait for longer (`kMuchLater`): one sample for each 8 instructions of the caller and the callee, at
+least 12 and at most 250, because all of them are compiled again for one call. The first kind calls a small function that its own calls in place have made too
+large. The caller then takes in the older block of that function (`smallerBody`), and its calls one by one as far as
+there is room. A function that loops, or has more than 320 instructions, is left as it is: next to its work the call is nothing. The second kind is a call that one more level would take in
+(`mergeLevels`). To take in either kind at once made first rounds up to 40% slower.
+A small callee waits as long where the caller has more than 1000 instructions (`kMergeLarge`): after 12 samples it is too little for a
+copy of so much, after one for each 8 instructions it is not.
+
+A caller of these two kinds goes on in its own code until the copy's optimized code is there. `noteHotCallee` makes the copy and its
+baseline code, and a helper compiles it with the profile it has from its parts. The copy waits in `Tier1Code::copyAhead`, and a later
+sample puts it in place. richards: 2.35 -> 1.87 ms per round, with its first round as before.
 
 A loop may turn hot after its block was looked at for another loop, or before its calls had run. So before the code for a
 loop is made, `mergeAgain` looks once more for calls to take in, when the block has no copy yet. It takes only those between
@@ -835,6 +855,16 @@ The graph tier splits a lookup in two nodes. `TabFind` gives the end of the entr
 comparison of the first with 0, so `has(k)` and a `get(k)` after it search once, as long as nothing between them can change a
 table (`mm::Glob` in `readsOf` and `writesOf`). An int32 or an object is looked for in place. Other keys go to a shared routine
 (`GraphStubs::find`), which also compares the texts of strings that are no atoms. What that leaves goes to `scriptVmTableEntry`.
+The first key of a table makes one block for 2 entries and 8 places of the index (`TableState::takeFirst`). The table keeps this
+block as long as it lives. A table that stays empty has no block, so a walk over many such tables reads less memory. `new Map` and `new Set` without a value to copy from are one C call (`scriptVmGraphNewTable`).
+
+**Calls in the graph tier.** `callJs` calls a function in JavaScript straight. These forms are special:
+
+- `f.call(that, ...)` is the call of `f`, with a window that starts one register later (`shiftedCall`, `kShifted`). So is
+  `f.apply(that)` without a list.
+- A place with more functions than the profile keeps, or with none that is likely, calls whichever it finds (`callAny`).
+- A native with a direct form (`Rare::direct`) is a C call (`directCall`). The direct form runs no script and throws nothing. It
+  answers 0 when the case is not its own. It must have changed nothing then, because the call is made again outside.
 
 **Iteration in the graph tier.** `IterInit` of a Map or a Set (`TabWalk`) and of a generator that iterates as made (`CkGenIter`),
 and each step along a Map or a Set (`TabStep`, with the number of the entry from `TabSeq`), use shared routines of `GraphStubs`.
@@ -1087,7 +1117,11 @@ Stores one after another that give an object new names are one step (`megaPutRun
 the code where a getter answers. Where a function is copied for calls in place, `mergeInline` puts `ReflectRead` before such a call:
 it gives a hole where a getter answers, and the call follows only then. A name read on numbers, strings and truth values goes
 to the table with the object they inherit from (`kAnyValue`).
-The table learns no index names and no `length`. For these, `hasOwnProperty` of a plain object asks `VM::ownNames`, by shape and name.
+Of index names and `length`, the table learns only that a plain object with slots in place lacks them. An object that has elements
+has no slots in place. A String object that does not inherit from `String.prototype` directly is a dictionary, so that no plain
+object has its shape. For names that the table does not hold, `hasOwnProperty` of a plain object asks `VM::ownNames`, by shape
+and name. `Reflect.get`, `Reflect.has` and `a[name]` of an array by one digit or `length` use a shared routine
+(`GraphStubs::named`).
 Every other `LdPoly` never answers for elements or the length of an array, because it does not say that it reads them. Sites that see
 arrays and other objects under names call `graphReadKeyed`, which the optimizer does not move. When the names there are symbols,
 they ask the table first (`kArrays`).

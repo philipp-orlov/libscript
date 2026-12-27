@@ -555,7 +555,7 @@ DIRECT(scriptVmObjectToString)
             return 0;
         tag = o->cls() == ObjClass::Array ? JSValue::boolean(true) : JSValue::undefined();
     }
-    VM::TagText& t = vm->tagTexts[(tag.bits >> 4) % std::size(vm->tagTexts)];
+    VM::TagText& t = vm->tagTexts[(tag.bits >> 4 ^ tag.bits) % std::size(vm->tagTexts)];
     if (t.tag != tag || !vm->deferred) {
         if (!vm->deferred)
             return 0;
@@ -568,6 +568,116 @@ DIRECT(scriptVmObjectToString)
         }
     }
     return t.text.bits;
+}
+
+/// `Array.from(x)` of a Map, a Set or an iterator of one.
+DIRECT(scriptVmArrayFrom)
+{
+    if (argc != 1 || thisAndArgs[0].bits != vm->arrayConstructor.bits || !isObject(thisAndArgs[1]))
+        return 0;
+    const ObjClass cls = asObject(thisAndArgs[1])->cls();
+    if (cls != ObjClass::Iterator && cls != ObjClass::Map && cls != ObjClass::Set)
+        return 0;
+    try {
+        JSArray* const made = arrayOfTable(*vm, thisAndArgs[1]);
+        return made ? handArray(*vm, made) : 0;
+    } catch (...) {
+        return 0;
+    }
+}
+
+/// `Object.getPrototypeOf(o)`.
+DIRECT(scriptVmGetPrototypeOf)
+{
+    return argc < 1 ? 0 : scriptVmReflect(vm, thisAndArgs[1].bits, JSValue::undefined().bits, 16);
+}
+
+/// Whether `v` is a plain object and `key` a name.
+inline bool plainAndName(JSValue v, JSValue key) noexcept
+{
+    return isObject(v) && asObject(v)->cls() == ObjClass::Plain && (isSymbol(key) || (isString(key) && asString(key)->interned));
+}
+
+/// `Object.getOwnPropertyDescriptor(o, name)` once a whole descriptor has been made (`VM::descriptorShapes`).
+DIRECT(scriptVmGetOwnDescriptor)
+{
+    if (argc != 2 || !plainAndName(thisAndArgs[1], thisAndArgs[2]))
+        return 0;
+    std::uint8_t attrs = 0;
+    const JSValue* const slot = asObject(thisAndArgs[1])->findOwn(*vm, thisAndArgs[2].asCell(), &attrs);
+    if (!slot)
+        return JSValue::undefined().bits;
+    const bool accessor = (attrs & attr::kAccessor) != 0;
+    if (!vm->descriptorShapes[accessor])
+        return 0;
+    try {
+        JSObject* const r = vm->newObject(vm->protos.object, 5);
+        const auto* const pair = accessor ? reinterpret_cast<const GetterSetter*>(slot->asCell()) : nullptr;
+        const JSValue all[] = {accessor ? pair->getter : *slot, accessor ? pair->setter : JSValue::boolean((attrs & attr::kWritable) != 0),
+                               JSValue::boolean((attrs & attr::kEnumerable) != 0), JSValue::boolean((attrs & attr::kConfigurable) != 0), JSValue::undefined()};
+        for (unsigned k = 0; k < 5; ++k) {
+            retain(all[k]);
+            r->inl()[k] = all[k];
+        }
+        r->h.shape = vm->descriptorShapes[accessor];
+        return directResult(*vm, toJSValue(r));
+    } catch (...) {
+        return 0;
+    }
+}
+
+/// `Object.defineProperty(o, name, { ... })` of a plain object that has no such property yet; whether it was done.
+bool defineNew(VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
+{
+    if (argc != 3 || !plainAndName(thisAndArgs[1], thisAndArgs[2]) || !isObject(thisAndArgs[3]))
+        return false;
+    JSObject* const o = asObject(thisAndArgs[1]);
+    const Key key = thisAndArgs[2].asCell();
+    if ((o->h.flags & cellflags::kNotExtensible) || vm->isGlobal(o))
+        return false;
+    JSValue all[6];  // enumerable, configurable, value, writable, get, set
+    bool has[6];
+    try {
+        JSObject* const d = asObject(thisAndArgs[3]);
+        const VM::DescriptorSlots* const at = vm->descriptorSlotsOf(d);
+        if (!at || o->findOwn(*vm, key))
+            return false;
+        for (unsigned k = 0; k < 6; ++k) {
+            has[k] = at->at[k] >= 0;
+            all[k] = has[k] ? *d->slotAt(std::uint32_t(at->at[k])) : JSValue::undefined();
+        }
+        const bool accessor = has[4] || has[5];
+        if (accessor && (has[2] || has[3] || !(all[4].isUndefined() || isFunction(all[4])) || !(all[5].isUndefined() || isFunction(all[5]))))
+            return false;
+        std::uint8_t attrs = (toBoolean(all[0]) ? attr::kEnumerable : 0) | (toBoolean(all[1]) ? attr::kConfigurable : 0);
+        JSValue value = all[2];
+        if (accessor) {
+            attrs |= attr::kAccessor;
+            retain(all[4]);
+            retain(all[5]);
+            value = JSValue::cell(reinterpret_cast<CellPtr>(vm->newGetterSetter(all[4], all[5])));
+        } else {
+            if (toBoolean(all[3]))
+                attrs |= attr::kWritable;
+            retain(value);
+        }
+        o->addProperty(*vm, key, value, attrs);
+    } catch (...) {
+        return false;
+    }
+    return true;
+}
+
+DIRECT(scriptVmDefineProperty)
+{
+    return defineNew(vm, thisAndArgs, argc) ? sameValue(*vm, thisAndArgs[1]) : 0;
+}
+DIRECT(scriptVmReflectDefineProperty) { return defineNew(vm, thisAndArgs, argc) ? JSValue::boolean(true).bits : 0; }
+
+/// `f.toString()` of the native function whose text was asked for last.
+DIRECT(scriptVmFunctionToString)
+{
+    return isObject(thisAndArgs[0]) && asObject(thisAndArgs[0]) == vm->textFunction ? sameValue(*vm, vm->functionText) : 0;
 }
 
 }  // namespace
@@ -607,8 +717,20 @@ void installDirect(VM& vm)
     if (ctor && isObject(*ctor))
         give(asObject(*ctor), "fromCharCode", scriptVmFromCharCode);
     const JSValue* const object = vm.protos.object->findOwn(vm, vm.atoms.constructor);
-    if (object && isObject(*object))
+    if (object && isObject(*object)) {
         give(asObject(*object), "keys", scriptVmObjectKeys);
+        give(asObject(*object), "getPrototypeOf", scriptVmGetPrototypeOf);
+        give(asObject(*object), "getOwnPropertyDescriptor", scriptVmGetOwnDescriptor);
+        give(asObject(*object), "defineProperty", scriptVmDefineProperty);
+    }
+    const Key reflect = vm.internKey(std::string_view("Reflect"));
+    if (const JSValue* const slot = vm.global->findOwn(vm, reflect); slot && isObject(*slot)) {
+        give(asObject(*slot), "getOwnPropertyDescriptor", scriptVmGetOwnDescriptor);
+        give(asObject(*slot), "defineProperty", scriptVmReflectDefineProperty);
+    }
+    detail::decRef(reflect);
+    give(asObject(vm.arrayConstructor), "from", scriptVmArrayFrom);
+    give(vm.protos.function, "toString", scriptVmFunctionToString);
 }
 
 }  // namespace bi

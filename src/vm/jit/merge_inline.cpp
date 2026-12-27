@@ -53,7 +53,6 @@ std::unordered_set<std::uint64_t>& refusedNoted()
 #endif
 constexpr std::uint32_t kMergeMaxStep = 200;  ///< a generator's step taken in by the loop that steps it (`stepMergeable`)
 constexpr std::size_t kMergeMaxStepped = 200;  ///< a block that takes steps in (each loop of theirs is there twice)
-constexpr std::uint32_t kMergeLarge = 1000;
 constexpr std::uint32_t kMergeMaxListed = 8;  ///< parameters of a callee run in place of `f(...list)` or `f.apply(t, list)`
 
 /// What instruction `j` reads and writes; those of a derived class's constructor only the graph's builder knows.
@@ -61,6 +60,14 @@ opt::Effects effectsIn(const CodeBlock& c, std::uint32_t j)
 {
     opt::Effects e = opt::effectsOf(c, j);
     return e.ok ? e : ssa::effects(c, j);
+}
+/// Whether instruction `j` writes register `reg`.
+bool writesIn(const CodeBlock& c, std::uint32_t j, unsigned reg)
+{
+    if (!(opt::opRegsOf(c, j) & opt::kListed))
+        return opt::writesReg(c, j, reg);
+    const opt::Effects e = effectsIn(c, j);
+    return std::find(e.wr.begin(), e.wr.end(), std::uint16_t(reg)) != e.wr.end();
 }
 
 /// The instructions a callee run in place may hold: none looks at the frame beyond its registers (the closures and the home
@@ -156,8 +163,8 @@ std::uint32_t runSize(const CodeBlock* C)
         return n;
     std::uint32_t makers = 0, ran = 0;
     for (std::uint32_t q = 0; q < n; q = opt::nextOf(*C, q)) {
-        const opt::Effects e = effectsIn(*C, q);
-        if (e.wr.empty())
+        const std::uint16_t regs = opt::opRegsOf(*C, q);
+        if (regs & opt::kListed ? effectsIn(*C, q).wr.empty() : !(regs & opt::kWrites))
             continue;
         ++makers;
         ran += (C->prof[q] & 0x0B) ? 1u : 0u;
@@ -356,8 +363,7 @@ bool derivedResultIsThis(const CodeBlock& C, std::uint32_t j, const std::vector<
     if (r == 0)
         return true;
     for (std::uint32_t k = 0; k < C.code.size(); k = opt::nextOf(C, k)) {
-        const opt::Effects e = effectsIn(C, k);
-        if (std::find(e.wr.begin(), e.wr.end(), r) == e.wr.end())
+        if (!writesIn(C, k, r))
             continue;
         const Ins& in = C.code[k];
         if (in.opcode() != Op::LoadUndef &&
@@ -510,7 +516,7 @@ bool mergeable(VM& vm, const CodeBlock* C, unsigned argc, bool extraArgs = false
         } else if (needsSelf(op) || (forNew && op == Op::FieldInit) ? !self : !mergeOp(op) && !(startsOther(C) && stepOp(op))) {
             return false;
         }
-        if (op != Op::RestList && op != Op::CallSpread && !effectsIn(*C, j).ok)
+        if (op != Op::RestList && op != Op::CallSpread && (opt::opRegsOf(*C, j) & opt::kListed) && !effectsIn(*C, j).ok)
             return false;
         // A function made in the callee: of its variables only (`Closure`'s base names them in the copy's registers),
         // none of the callee's own, which the copy has no function to take from.
@@ -584,16 +590,20 @@ Writers writersOf(const CodeBlock& c)
     Writers w;
     std::vector<std::pair<std::uint16_t, std::uint32_t>> all;
     for (std::uint32_t j = 0; j < c.code.size(); j = opt::nextOf(c, j)) {
+        const auto wr = [&](std::uint16_t r) { all.emplace_back(r, j); };
+        if (const std::uint16_t regs = opt::opRegsOf(c, j); !(regs & opt::kListed)) {
+            opt::eachReg(c.code[j], regs & opt::kWrites, wr, wr);
+            continue;
+        }
         const opt::Effects e = effectsIn(c, j);
         if (!e.ok)
             return w;
-        for (std::uint16_t r : e.wr) {
-            if (r >= c.nregs)
-                return w;
-            all.emplace_back(r, j);
-        }
+        for (std::uint16_t r : e.wr)
+            wr(r);
     }
     std::sort(all.begin(), all.end());
+    if (!all.empty() && all.back().first >= c.nregs)
+        return w;
     w.first.assign(std::size_t(c.nregs) + 1, 0);
     w.at.reserve(all.size());
     for (const auto& [r, j] : all) {
@@ -705,6 +715,23 @@ std::int64_t closureOf(const CodeBlock& c, const Writers& w, std::uint32_t at, s
         return std::int64_t(k);
     }
     return -1;
+}
+
+/// `C`, or an older block of it where the calls run in place in `C` have made it too large to take in: those are taken in one by one
+/// then, as far as there is room. Only where the call is found hot (`noteHot`): the functions of a program would take each
+/// other in until nothing is left of the room, and it would wait for their code.
+/// One that loops, or is very large by now, is left as it is: next to what it does the call is nothing.
+CodeBlock* smallerBody(CodeBlock* C)
+{
+    if (copySize(C) <= kMergeMaxCallee || runSize(C) <= kMergeMaxCallee || C->code.size() > kMergeMaxCallee * kMergeMaxRunScale)
+        return C;
+    for (std::uint32_t j = 0; j < C->code.size(); j = opt::nextOf(*C, j))
+        if (const std::int64_t t = opt::jumpTarget(*C, j); t >= 0 && t <= std::int64_t(j))
+            return C;
+    for (CodeBlock* b = C; b; b = b->mergedFrom)
+        if (copySize(b) <= kMergeMaxCallee || runSize(b) <= kMergeMaxCallee)
+            return b;
+    return C;
 }
 
 /// The block `uid`, or what runs in its place now: the copy that its one function has, what a call of a generator runs, a
@@ -839,8 +866,7 @@ std::int64_t writerBefore(const CodeBlock& c, std::uint32_t at, unsigned reg)
     for (std::uint32_t q = at; q-- > 0;) {
         if (c.code[q].opcode() == Op::Cache)
             continue;
-        const opt::Effects e = effectsIn(c, q);
-        if (std::find(e.wr.begin(), e.wr.end(), std::uint16_t(reg)) != e.wr.end())
+        if (writesIn(c, q, reg))
             return q;
     }
     return -1;
@@ -1157,7 +1183,8 @@ void forwardFreshArrays(VM& vm, CodeBlock& d, Append&& append, JumpTo&& jumpTo, 
 /// place; with `hot`, only those whose callee was found hot (`noteHot`), anywhere; with `more`, those of the loop at `loop`
 /// (~0: of all the block) that are in no function run in place already. Null when there are none; `elsewhere`: there are, but not
 /// in the loop.
-CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool hot = false, bool more = false, bool* elsewhere = nullptr)
+CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool hot = false, bool more = false, bool* elsewhere = nullptr,
+                     bool onlyMark = false)
 {
     const std::uint32_t n = std::uint32_t(c->code.size());
     // (A block with no call has no call profile yet; its reads of getters may still be taken in. Compiled code holds the
@@ -1457,6 +1484,12 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
             lengths.push_back(0);
         for (CodeBlock* C : hot ? hotCallee(vm, *c, j) : via || apply ? viaCallee(vm, *c, j) : calleesAt(vm, *c, j))
         for (const std::uint8_t length : lengths) {
+            if (CodeBlock* const smaller = ssaTier ? smallerBody(C) : C; smaller != C) {
+                if (hot)
+                    C = smaller;
+                else if (j < c->callTargetAt.size() && c->callTargetAt[j])
+                    c->callTargets[c->callTargetAt[j] - 1].later = CodeBlock::CallTargets::kMuchLater;
+            }
             // (Of a list that `apply` takes: as many as the callee's parameters.)
             const unsigned listed = apply ? C->nparams : (in.c >> 1) + length;
             if (list && (listed > kMergeMaxListed || inEngineLoop))
@@ -1509,7 +1542,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                 continue;
             if (ssaTier && !hot && comesLater(C)) {
                 if (j < c->callTargetAt.size() && c->callTargetAt[j])
-                    c->callTargets[c->callTargetAt[j] - 1].later = true;
+                    c->callTargets[c->callTargetAt[j] - 1].later = CodeBlock::CallTargets::kLater;
                 continue;
             }
             if (deeper || hot) {
@@ -1531,6 +1564,11 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                 // (Its registers would lie past the call's, where the one around it may keep its arguments.)
                 if (readAfterCall(*c, j, in.b + 2u + in.c, in.b + 2u + in.c + C->nregs + 32u, live))
                     continue;
+            }
+            if (onlyMark) {
+                if (j < c->callTargetAt.size() && c->callTargetAt[j])
+                    c->callTargets[c->callTargetAt[j] - 1].later = CodeBlock::CallTargets::kMuchLater;
+                continue;
             }
             const std::uint32_t cost = copySize(C) + C->nregs + 4;
             if (tiny(C)) {
@@ -1570,7 +1608,10 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
         }
     }
     // A large function is not copied, compiled again and warmed up again for little.
-    if (sites.empty() || (n > kMergeLarge && (added + addedTiny) < n / 16))
+    const bool worth = hot && std::any_of(sites.begin(), sites.end(), [&](const Site& s) {
+        return s.at < c->callTargetAt.size() && c->callTargetAt[s.at] && c->callTargets[c->callTargetAt[s.at] - 1].later == CodeBlock::CallTargets::kMuchLater;
+    });
+    if (onlyMark || sites.empty() || (n > kMergeLarge && (added + addedTiny) < n / 16 && !worth))
         return nullptr;
     if (loop != ~0u) {
         // A large function that loops is copied and compiled again for little: only small ones, or (with the SSA tier)
@@ -2293,8 +2334,8 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                         std::uint32_t other;
                         if (apply) {
                             other = put(Ins::make(Op::JNotCode, std::uint16_t(ci.b + inner), std::uint16_t(0), 0), C->lines[m], *C, ~0u);
-                            retain(applyNative);
-                            d->consts.push_back(applyNative);
+                            retain(vm.functionApplyFn);
+                            d->consts.push_back(vm.functionApplyFn);
                             d->code[other].b = std::uint16_t(d->consts.size() - 1);
                             if (d->consts.size() > 0xFFFF)
                                 tooFar = true;
@@ -2746,6 +2787,9 @@ CodeBlock* mergeLevels(VM& vm, CodeBlock* c, CodeBlock* d)
         vm.releaseCode(d);
         d = e;
     }
+    // (The calls that one more level would take in: each when it is found hot.)
+    if (d && ssaTierMode() >= 2)
+        mergeOnce(vm, d, ~0u, true, false, false, nullptr, true);
     if (d) {
         d->mergedFrom = c;
         d->mergeTried = true;

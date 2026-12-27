@@ -520,8 +520,21 @@ Facts factsOf(const CodeBlock& code, const std::vector<std::uint8_t>& notes, Are
     for (std::uint32_t b = 0; b < nb; ++b) {
         const bool reached = f.reached[b] != kNo;
         for (std::uint32_t i = f.bbs[b].start; i < f.bbs[b].end; i = opt::nextOf(code, i)) {
-            const opt::Effects e = ssa::effects(code, i);
             const Op op = code.code[i].opcode();
+            if (const std::uint16_t set = opt::opRegsOf(code, i); !(set & (opt::kListed | opt::kGuards)) && op != Op::EnvGet && op != Op::EnvHas) {
+                std::uint16_t* const regs = arena.make<std::uint16_t>(5);
+                std::uint32_t reads = 0, all = 0;
+                opt::eachReg(code.code[i], set, [&](std::uint16_t r) { regs[all++] = r; reads = all; }, [&](std::uint16_t r) { regs[all++] = r; });
+                eff[i] = {{regs, reads}, {regs + reads, all - reads}};
+                for (std::uint32_t k = 0; k < all; ++k)
+                    if (regs[k] >= nregs) {
+                        if (reached)
+                            return refuse("register", i);
+                        unknown[i] = 1;
+                    }
+                continue;
+            }
+            const opt::Effects e = ssa::effects(code, i);
             unknown[i] = !e.ok;
             if (reached && (!e.ok || ssa::stops(op) || ((op == Op::EnvGet || op == Op::EnvHas) && !code.evalScopes.empty())))
                 return refuse("op", i);

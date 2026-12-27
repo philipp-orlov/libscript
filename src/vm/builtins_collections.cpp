@@ -100,8 +100,9 @@ inline JSValue storedKey(VM& vm, JSValue key)
 }
 
 /// A vector of a table: storage of its object (`VM::allocStorage`), so a small table that dies costs the collector nothing.
-/// Its first two words are its begin and its end (`tableLayout`).
-template <class T>
+/// Its first two words are its begin and its end (`tableLayout`). Up to `N` are in the table's first block, once it has one
+/// (`TableState::takeFirst`).
+template <class T, std::size_t N>
 class TableVec
 {
 public:
@@ -127,15 +128,17 @@ public:
     void move(JSObject* owner, std::size_t n)
     {
         VM& vm = vmOf(owner);
-        auto* fresh = static_cast<T*>(vm.allocStorage(owner, n * sizeof(T)));
+        auto* fresh = own && n <= N ? own : static_cast<T*>(vm.allocStorage(owner, n * sizeof(T)));
+        if (fresh == begin_)
+            return;
         const std::size_t used = size();
         if (used)
             std::memcpy(static_cast<void*>(fresh), begin_, used * sizeof(T));
-        if (begin_)
+        if (begin_ && begin_ != own)
             vm.freeStorage(begin_, room_ * sizeof(T));
         begin_ = fresh;
         end_ = fresh + used;
-        room_ = n;
+        room_ = fresh == own ? N : n;
     }
     /// The first `n`, no more than there are.
     void cut(std::size_t n) noexcept { end_ = begin_ + n; }
@@ -159,7 +162,7 @@ public:
     template <class M>
     void storage(M&& mark) const
     {
-        if (begin_)
+        if (begin_ && begin_ != own)
             mark(begin_, room_ * sizeof(T));
     }
 
@@ -167,6 +170,9 @@ private:
     T* begin_ = nullptr;
     T* end_ = nullptr;
     std::size_t room_ = 0;
+
+public:
+    T* own = nullptr;  ///< the part for this vector in the first block
 };
 
 /// Where the entries of a table are, by key: open addressing over the entries' positions (0 empty, else position + 1). An entry
@@ -188,7 +194,7 @@ struct KeyIndex
         }
         return std::size_t(h * base::kGoldenRatio64 >> 32);
     }
-    TableVec<std::uint32_t> slots;
+    TableVec<std::uint32_t, 8> slots;
     std::size_t used = 0;  ///< slots that are not empty
 
     template <class Entries>
@@ -264,7 +270,7 @@ private:
 struct TableState : NativeState
 {
     JSObject* const owner;
-    TableVec<Entry_> entries;
+    TableVec<Entry_, 2> entries;
     KeyIndex index;
     std::uint64_t nextSeq = 1;
     std::uint32_t dead = 0;
@@ -332,6 +338,15 @@ struct TableState : NativeState
         const int at = position(key);
         return at < 0 ? nullptr : &entries[std::size_t(at)];
     }
+    /// One block with room for the first entries and their index, for as long as the table lives: most tables stay that small. One
+    /// that stays empty, as many do, has none.
+    static constexpr std::size_t kFirstBytes = 2 * sizeof(Entry_) + 8 * sizeof(std::uint32_t);
+    void takeFirst()
+    {
+        if (!entries.own)
+            entries.own = static_cast<Entry_*>(vmOf(owner).allocStorage(owner, kFirstBytes));
+        index.slots.own = reinterpret_cast<std::uint32_t*>(entries.own + 2);
+    }
     /// Take counts of its own on both.
     void set(JSValue key, JSValue value)
     {
@@ -351,6 +366,8 @@ struct TableState : NativeState
             compact();
         retain(key);
         retain(value);
+        if (!entries.begin())
+            takeFirst();
         entries.push_back(owner, Entry_{key, value, nextSeq++, true});
         index.add(owner, entries, std::uint32_t(entries.size() - 1));
     }
@@ -1132,6 +1149,35 @@ bool appendTable(VM& vm, JSArray* to, JSValue src)
     return true;
 }
 
+JSArray* arrayOfTable(VM& vm, JSValue src)
+{
+    // (As large as the whole table: an iterator of it is nearly always a new one.)
+    const JSObject* o = isObject(src) ? asObject(src) : nullptr;
+    if (o && o->cls() == ObjClass::Iterator) {
+        const IteratorState* const state = iteratorStateOf(asObject(src));
+        o = state && (state->family == kMapIterator || state->family == kSetIterator) && isObject(static_cast<const TableIter*>(state)->table)
+                ? asObject(static_cast<const TableIter*>(state)->table)
+                : nullptr;
+    }
+    const bool table = o && (o->cls() == ObjClass::Map || o->cls() == ObjClass::Set);
+    JSArray* const out = vm.newArray(vm.protos.array, 0, table ? tableSizeOf(const_cast<JSObject*>(o)) : 0);
+    Handle keep = Handle::adopt(toJSValue(out));
+    return appendTable(vm, out, src) ? static_cast<JSArray*>(asObject(keep.take())) : nullptr;
+}
+
+/// `values()`, `keys()` or `entries()` of a table of class `cls` from compiled code (`DirectNative`).
+template <ObjClass cls, int kind>
+static std::uint64_t SCRIPT_JIT_ABI directIterator(VM* vm, const JSValue* thisAndArgs, std::uint32_t) noexcept
+{
+    if (!isObject(thisAndArgs[0]) || asObject(thisAndArgs[0])->cls() != cls)
+        return 0;
+    try {
+        return directResult(*vm, newNativeIterator<TableIter>(*vm, cls == ObjClass::Map ? kMapIterator : kSetIterator, thisAndArgs[0], kind));
+    } catch (...) {
+        return 0;
+    }
+}
+
 JSValue tableWalkIterator(VM& vm, JSValue src, JSValue state)
 {
     const bool map = asObject(src)->cls() == ObjClass::Map;
@@ -1508,6 +1554,10 @@ void installCollections(VM& vm)
         JSFunction* entries = method(vm, proto, "entries", tableIterator, 0, packed(2));
         JSFunction* values = method(vm, proto, "values", tableIterator, 0, packed(1));
         JSFunction* keys = k.isMap ? method(vm, proto, "keys", tableIterator, 0, packed(0)) : values;
+        entries->rare()->direct = k.isMap ? directIterator<ObjClass::Map, 2> : directIterator<ObjClass::Set, 2>;
+        values->rare()->direct = k.isMap ? directIterator<ObjClass::Map, 1> : directIterator<ObjClass::Set, 1>;
+        if (k.isMap)
+            keys->rare()->direct = directIterator<ObjClass::Map, 0>;
         if (!k.isMap) {
             const char* const operations[] = {"union", "intersection", "difference", "symmetricDifference", "isSubsetOf",
                                               "isSupersetOf", "isDisjointFrom"};
@@ -1529,21 +1579,13 @@ void installCollections(VM& vm)
 
 namespace {
 
-/// A new, empty table of the kind `k`: a Map or Set keeps its state in its own cell.
+/// A new, empty table of the kind `k`, which keeps its state in its own cell.
 JSObject* newTable(VM& vm, Shape* root, const Kind& k)
 {
-    if (k.weak) {
-        JSObject* o = vm.newObject(root, 3);
-        Handle keep = Handle::adopt(toJSValue(o));
-        auto* t = new TableState(o, k.isMap, k.weak);
-        o->rareOf(vm).ext = t;
-        o->h.cls = std::uint8_t(k.cls);
-        return asObject(keep.take());
-    }
     auto* o = static_cast<JSObject*>(vm.allocCell(JSObject::bytesFor(3) + sizeof(TableState), vm::Kind::Object, k.cls, 3));
     o->h.shape = root->id;
     o->slots = nullptr;
-    ::new (static_cast<void*>(o->embeddedState())) TableState(o, k.isMap, false);
+    ::new (static_cast<void*>(o->embeddedState())) TableState(o, k.isMap, k.weak);
     return o;
 }
 
@@ -1653,6 +1695,8 @@ void tableStorage(NativeState* table, void (*visit)(void* context, const void* a
 {
     const auto* t = static_cast<const bi::TableState*>(table);
     const auto each = [&](const void* at, std::size_t bytes) { visit(context, at, bytes); };
+    if (t->entries.own)
+        each(t->entries.own, bi::TableState::kFirstBytes);
     t->entries.storage(each);
     t->index.slots.storage(each);
 }

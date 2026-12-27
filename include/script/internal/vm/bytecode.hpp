@@ -543,7 +543,10 @@ struct CodeBlock : CodeHead
         std::uint64_t hot = 0;
         std::uint64_t refused = 0;  ///< a block that merging did not take here: not asked for again
         std::uint8_t hits = 0;
-        bool later = false;  ///< merging left the callee for when it is found hot here (`comesLater`)
+        /// Merging left the callee for when it is found hot here (`comesLater`); much later: after more calls the longer the
+        /// block is, all of which is compiled again for it (`smallerBody`, and calls past the last level).
+        enum : std::uint8_t { kLater = 1, kMuchLater = 2 };
+        std::uint8_t later = 0;
     };
     LeanVec<CallTargets> callTargets;
     LeanVec<std::uint32_t> callTargetAt;

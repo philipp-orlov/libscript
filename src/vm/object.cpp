@@ -1084,7 +1084,7 @@ void JSObject::setProto(VM& vm, JSObject* next)
         vm.forgetSupers();
     materialize(vm);
     Shape* s = shapeOf(vm);
-    if (!s->isDictionary() && s->count > kMaxReplayedProperties) {
+    if (!s->isDictionary() && (s->count > kMaxReplayedProperties || cls() == ObjClass::String)) {  // (a String: `megaFindRead`)
         toDictionary(vm);
         s = shapeOf(vm);
     }
@@ -1362,6 +1362,19 @@ bool JSObject::deleteOwn(VM& vm, Key key)
     if (vm.isGlobal(this))
         vm.epochMoved();
     materialize(vm);
+    VM::Cut& cut = vm.cuts[(h.shape ^ reinterpret_cast<std::uintptr_t>(key) >> 4) % std::size(vm.cuts)];
+    if (const Shape* const t = cut.from == h.shape && cut.key == key && cls() == ObjClass::Plain && !vm.isGlobal(this) ? vm.shapeById(cut.to) : nullptr;
+        t && t->id == cut.to) {
+        const JSValue old = *slotAt(cut.at);
+        for (std::uint32_t k = cut.at; k < t->count; ++k)
+            *slotAt(k) = *slotAt(k + 1);
+        *slotAt(t->count) = JSValue::undefined();
+        h.shape = t->id;
+        release(old);
+        if (isProto())
+            vm.invalidateChain(this);
+        return true;
+    }
     Shape* s = shapeOf(vm);
     JSValue removed;
     if (s->isDictionary()) {
@@ -1395,6 +1408,7 @@ bool JSObject::deleteOwn(VM& vm, Key key)
             for (std::uint32_t k = std::uint32_t(i) + 1; k < s->count; ++k)
                 *slotAt(k - 1) = *slotAt(k);
             *slotAt(s->count - 1) = JSValue::undefined();
+            cut = {s->id, t->id, std::uint32_t(i), key};
             h.shape = t->id;
         } else {
             toDictionary(vm);

@@ -42,6 +42,7 @@ struct GraphExits
     std::vector<std::uint8_t> notes;  ///< `Tier1Code::graphNotes` as the code was made
     std::vector<std::unique_ptr<graph::PutRun>> runs;
     std::uint32_t total = 0;
+    std::uint64_t leftAt = 0, lost = 0;  ///< ns: when it was last left, and about how long the baseline code ran after them all
     std::uint32_t news = 0;    ///< those that taught what the code was not made with
     std::uint32_t forgotAt = 0;  ///< `VM::collections` when the code last cleared the registers it leaves stale (`forgetDead`)
 };
@@ -82,11 +83,8 @@ void noteFractions(VM& vm, const CodeBlock& code, const JSValue* R, std::uint32_
 bool replaceTier2(VM& vm, CodeBlock* code, const Frame* fr)
 {
     const auto& heads = code->tier1->graphHeads;
-    // (The first was made when little had run: the baseline code runs a while and learns before the next.)
-    if (!code->tier1->graphJob && code->tier2Matured < 2)
-        return false;
-    // (A loop that turns hot in the baseline code takes in its calls first: `mergeAgain`.)
-    if (!code->tier1->graphJob && !heads.empty() && vm.mergeInlining && code->mergeTried && !code->mergedCopy && code->merges.again < kMergeAgain)
+    // (The step of an async function takes in its calls in the baseline code, before the second is made: `mergeAgain`.)
+    if (!code->tier1->graphJob && code->tier2Matured < 2 && code->gen)
         return false;
     bool later = false;
     const bool done = installTier2(&vm, code, {nullptr, heads.empty() ? ~0u : heads.back(), fr->argc, false}, &later);
@@ -232,7 +230,14 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
         // (A way that had not run is taken from now on, and all that follows it is in the baseline code.)
         const std::uint32_t pay = std::uint32_t(code->code.size() / (note & graph::note::Ran ? 16 : 8));
         table->news += news;
-        const bool enough = news ? table->news >= std::max<std::uint32_t>(fresh ? 2 : 1, pay) : x.taken >= std::max<std::uint32_t>(8, pay);
+        // But one way out may cost a whole turn of a long loop in the baseline code: what they cost is about the time from one to the
+        // next, and a compile the main thread less than a microsecond for each instruction.
+        constexpr std::uint64_t kMostLost = 50000, kCompileNs = 1000;
+        const std::uint64_t now = sys::monotonicNs();
+        table->lost += std::min(now - table->leftAt, kMostLost);
+        table->leftAt = now;
+        const bool dear = table->total > 20 && table->lost > code->code.size() * kCompileNs;
+        const bool enough = dear || (news ? table->news >= std::max<std::uint32_t>(fresh ? 2 : 1, pay) : x.taken >= std::max<std::uint32_t>(8, pay));
         if (current && code->tier2->early) {
             if (code->tier2Budget < 0) {
                 endEarly(*vm, code, true);
@@ -302,6 +307,9 @@ struct GraphStubs
     /// Whether the object x14 has a property x15 (a cell) of its own, by the megamorphic table, with the same registers to use:
     /// x17 is 1, 0, or -1 when the table does not say.
     void* own = nullptr;
+    /// What the array x14, an object, has under the name x15 when that is one digit or `length`, in x17; 0 when it is another case.
+    /// Uses x16.
+    void* named = nullptr;
 };
 
 /// What a key of a Map or a Set is, for the probe of its index (`KeyIndex::find`).
@@ -530,6 +538,54 @@ const GraphStubs& graphStubs()
             a.ret();
             a.bind(ask);
             a.rawImm(kOut, ~std::uint64_t(0));
+            a.ret();
+        }
+        const std::size_t named = a.buf.size();
+        {
+            constexpr int kTag = 23, kNotCell = 24;
+            Label no, name;
+            a.rawMem(At::LdrB, kVal, kObj, kHdrCls);
+            cmpWI(kVal, unsigned(ObjClass::Array));
+            a.rawCond(NE, no);
+            rrr(0xEA000000u, 31, kKey, kNotCell);
+            a.rawCond(NE, no);
+            a.rawMem(At::LdrX, kVal, kVm, std::int32_t(offsetof(VM, atoms.length)));
+            cmpX(kKey, kVal);
+            a.rawCond(NE, name);
+            a.rawMem(At::LdrW, kOut, kObj, kArrayLength);
+            a.raw(0x7201001Fu | unsigned(kOut) << 5);  // tst w17, #0x80000000
+            a.rawCond(NE, no);
+            rrr(0xAA000000u, kOut, kOut, kTag);
+            a.ret();
+            a.bind(name);
+            a.rawMem(At::LdrSB, kVal, kKey, 7);
+            cmpWI(kVal, 0);
+            a.rawCond(11, no);  // (LT: a cell of the VM)
+            a.rawMem(At::LdrB, kVal, kKey, kGcKind);
+            cmpWI(kVal, unsigned(detail::CellKind::String));
+            a.rawCond(NE, no);
+            a.rawMem(At::LdrW, kVal, kKey, kStrLength);
+            cmpWI(kVal, 1);
+            a.rawCond(NE, no);
+            a.rawMem(At::LdrB, kVal, kKey, kStrBits);
+            a.rawImm(kOut, StringCell::kOutOfLine);
+            rrr(0xEA000000u, 31, kVal, kOut);
+            a.rawCond(NE, no);
+            a.rawMem(At::LdrH, kOut, kKey, kStrChars);
+            a.raw(0x51000000u | unsigned('0') << 10 | unsigned(kOut) << 5 | kOut);  // sub w17, w17, #'0'
+            cmpWI(kOut, 10);
+            a.rawCond(HS, no);
+            a.rawMem(At::LdrW, kVal, kObj, kArrayLength);
+            cmpW(kOut, kVal);
+            a.rawCond(HS, no);
+            a.rawMem(At::LdrX, kVal, kObj, kArrayElems);
+            a.rawMemAt(At::LdrX, kOut, kVal, kOut);
+            a.rawImm(kVal, kHole);
+            cmpX(kOut, kVal);
+            a.rawCond(EQ, no);
+            a.ret();
+            a.bind(no);
+            a.rawImm(kOut, 0);
             a.ret();
         }
         // The state of the Map or the Set x14, in x0 (`Baseline::tableState`). Uses x17.
@@ -790,6 +846,7 @@ const GraphStubs& graphStubs()
         st.step = span.rx + step;
         st.gen = span.rx + gen;
         st.own = span.rx + own;
+        st.named = span.rx + named;
         perfMapStub(st.walk, a.buf.size() - std::size_t(walk), "iterate");
         return st;
     }();
@@ -1057,7 +1114,8 @@ struct GraphEmit
         case NOp::CkInt: return n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::Call ? note::NotInt : note::Shape;
         case NOp::WholeTag: case NOp::WholeL: return note::Miss;
         case NOp::AddIO: case NOp::SubIO: case NOp::MulIO: case NOp::DivIO: case NOp::ModIO: case NOp::NonNeg: case NOp::AbsIO: return note::Overflow;
-        case NOp::CkBound: case NOp::CkNotBits: case NOp::CkHoleF: case NOp::CkFill: case NOp::LdChar: case NOp::CharStr: return note::Miss;
+        case NOp::CkHoleF: return n.flag & kFFirst ? note::Ran : note::Miss;
+        case NOp::CkBound: case NOp::CkNotBits: case NOp::CkFill: case NOp::LdChar: case NOp::CharStr: return note::Miss;
         case NOp::StPoly: return n.flag & kFRun ? note::Other : note::Miss;
         case NOp::CallC: case NOp::Join: case NOp::Append: case NOp::StrOrder: return note::Shape | note::Miss;
         case NOp::CallN: return note::NotNum;
@@ -3430,11 +3488,18 @@ struct GraphEmit
                 movX(kT1, key);
             else
                 a.rawImm(kT1, name);
+            const bool reflects = how == graph::kReflects || how == graph::kReflectsOr;
+            if (named && (reflects || how == graph::kArrays)) {
+                Label other;
+                tableCall(graphStubs().named, other);
+                movX(d, kT3);
+                a.rawBranch(end);
+                a.bind(other);
+            }
             const std::int32_t room = save(r);
             movX(0, kVm);
             movX(1, kT0);
             movX(2, kT1);
-            const bool reflects = how == graph::kReflects || how == graph::kReflectsOr;
             if (reflects)
                 movX(3, 31);
             cCall(reflects ? reinterpret_cast<std::uint64_t>(&scriptVmReflect)
@@ -3556,20 +3621,6 @@ struct GraphEmit
         });
     }
     /// An element of a plain array, whatever its kind; undefined where it has none.
-    /// The kind of typed array among those the site `bc` has met, or -1 for none or several.
-    int typedAmong(std::uint32_t bc) const
-    {
-        using namespace elemprof;
-        switch (code.elemProf[bc] & (kFloat64 | kInt32 | kUint8 | kOtherTyped)) {
-        case kFloat64: return int(ElemKind::Float64);
-        case kInt32: return int(ElemKind::Int32);
-        case kUint8: return int(ElemKind::Uint8);
-        case kOtherTyped: break;
-        default: return -1;
-        }
-        const std::uint8_t seen = bc < code.elemKinds.size() ? code.elemKinds[bc] : 0;
-        return seen && !(seen & (seen - 1)) ? __builtin_ctz(seen) : -1;
-    }
     /// The class of `o` in x17: on at `bad` unless a typed array of `kind` with an element `i`, whose place comes in x16.
     void typedPlace(int o, int i, int kind, Label& bad)
     {
@@ -3621,7 +3672,8 @@ struct GraphEmit
         }
         if (&typed != &bad) {
             const graph::List<int> r = kept(keptFor(v));
-            const int kind = typedAmong(n.bc);
+            const GraphSeen::Site* const site = seen.at(n.bc);  // (none for a read made before its loop)
+            const int kind = site ? site->typed : -1;
             later.push_back([this, o, i, d, r, kind, &typed, &bad, &end] {
                 a.bind(typed);
                 Label other;
@@ -4225,7 +4277,8 @@ struct GraphEmit
             ld(At::LdrB, kT3, o, kHdrCls);
             cmpWI(kT3, int(cls));
             cond(NE, other);
-            const int kind = typedAmong(n.bc);
+            const GraphSeen::Site* const site = seen.at(n.bc);  // (none for a read made before its loop)
+            const int kind = site ? site->typed : -1;
             later.push_back([this, type, o, i, x, kind, &other, &cold, &bad, &done] {
                 a.bind(other);
                 if (kind >= 0 && ElemKind(kind) != ElemKind::Uint8Clamped && kind != int(ElemKind::Float32) && (type & (kind < int(ElemKind::Float32) ? ty::Int : ty::Num))) {
@@ -4894,8 +4947,10 @@ struct GraphEmit
             a.rawImm(kT2, cls);
             stub(graphStubs().find);
         };
-        const bool here = l.ok && (number || t == ty::Obj);
+        const bool here = l.ok && (number || (t & ty::Obj));
         if (here) {
+            if (!number && t != ty::Obj)
+                checkType(key, ty::Obj, false, shared);
             Label none, have;
             Label& next = labels.emplace_back();
             Label& other = labels.emplace_back();
@@ -4939,15 +4994,17 @@ struct GraphEmit
             a.rawBranch(end);
         });
     }
-    /// On to `other` unless `o` is an object of the class `cls` (Map, Set) with its state after 3 slots and nothing on the side.
+    /// On to `other` unless `o` is an object of the class `cls` (Map, Set) with its state after its 3 slots (`newTable`): nothing on
+    /// the side.
     void plainTable(int o, std::uint32_t cls, Label& other)
     {
         static_assert(kHdrAux == 4 && kHdrFlags == 5 && kHdrCls == 6);
         ld(At::LdrW, kT3, o, kHdrAux);
-        a.rawImm(kT2, 0xFF0000u | std::uint32_t(cellflags::kHasRare) << 8 | 0xFFu);
-        rrr(0x0A000000u, kT3, kT3, kT2);
-        a.rawImm(kT2, cls << 16 | 3u);
-        cmpW(kT3, kT2);
+        a.raw(0x53105C00u | unsigned(kT3) << 5 | unsigned(kT2));  // ubfx w16, w17, #16, #8
+        cmpWI(kT2, cls);
+        cond(graph::NE, other);
+        static_assert(cellflags::kHasRare == 8);
+        a.raw(0x72150000u | unsigned(kT3) << 5 | 31);  // tst w17, #0x800
         cond(graph::NE, other);
     }
     /// `TabSize`: how many entries a Map or a Set has.
@@ -5118,7 +5175,7 @@ struct GraphEmit
     {
         return scriptVmJitKeyedPut(vm, cell, JSValue::int32(n).bits, v);
     }
-    /// `HasOwn`: by the megamorphic table, or by the runtime.
+    /// `HasOwn`: by the megamorphic table, or by the runtime. With `cond`, `Reflect.has`: an element of an array here.
     void hasOwn(Id v)
     {
         using namespace graph;
@@ -5134,20 +5191,27 @@ struct GraphEmit
             rrr(0xEA000000u, kZ, kT1, kNotCell);
             cond(NE, call);
         }
-        stub(graphStubs().own);
-        a.raw(0xF100001Fu | unsigned(kT3) << 5);  // cmp x17, #0
-        cond(LT, call);
-        a.rawImm(kT2, JSValue::boolean(false).bits);
-        rrr(0xAA000000u, d, kT2, kT3);
+        if (n.cond) {
+            tableCall(graphStubs().named, call);
+            a.rawImm(d, kTrue);
+        } else {
+            stub(graphStubs().own);
+            a.raw(0xF100001Fu | unsigned(kT3) << 5);  // cmp x17, #0
+            cond(LT, call);
+            a.rawImm(kT2, JSValue::boolean(false).bits);
+            rrr(0xAA000000u, d, kT2, kT3);
+        }
         a.bind(end);
         static_assert(JSValue::boolean(true).bits == (JSValue::boolean(false).bits | 1), "");
-        later.push_back([this, r, d, &leave, &call, &end] {
+        later.push_back([this, r, d, has = n.cond != 0, &leave, &call, &end] {
             a.bind(call);
             const std::int32_t room = save(r);
             movX(0, kVm);
             movX(1, kT0);
             movX(2, kT1);
-            cCall(reinterpret_cast<std::uint64_t>(&scriptVmSsaHasOwn));
+            if (has)
+                a.rawImm(3, 2);
+            cCall(has ? reinterpret_cast<std::uint64_t>(&scriptVmReflect) : reinterpret_cast<std::uint64_t>(&scriptVmSsaHasOwn));
             cAnswer(r, room);
             a.rawZero(false, true, kT3, leave);
             movX(d, kT3);
@@ -5550,12 +5614,13 @@ struct GraphEmit
         }
         const GraphSeen::Callee& c = *known;
         CodeBlock* const C = c.code;  // (only its address: the program goes on meanwhile)
-        const unsigned base = in.b, argc = in.c;
+        const bool made = n.cond == 1;
+        const unsigned shift = n.cond == graph::kShifted, base = in.b + shift, argc = in.c - shift;
         Label& slow = labels.emplace_back();
         Label& end = labels.emplace_back();
         // Another function than the likely one (or its code made anew): called as any.
         Label& other = labels.emplace_back();
-        const bool any = !n.cond && in.opcode() == Op::Call;
+        const bool any = !made && in.opcode() == Op::Call;
         B.pollSites_.emplace_back(a.patchSite(), &outWith(v, 0, 2));
         a.nop();
         const bool counts = std::find(seen.counted.begin(), seen.counted.end(), i) != seen.counted.end();
@@ -5605,7 +5670,7 @@ struct GraphEmit
         a.lea(RSI, mem(R13, std::int32_t(sizeof(Frame))));
         a.mov(mem(RSI, kFrameCode), RCX);
         a.mov(mem(RSI, kFrameFn), RAX);
-        if (n.cond)
+        if (made)
             a.mov(mem(RDI, 0), R8);  // (the object made for `new`)
         for (unsigned r = 1 + argc; r <= c.params; ++r)
             a.mov(mem(RDI, std::int32_t(8 * r)), std::int32_t(kUndefined));
@@ -5638,9 +5703,9 @@ struct GraphEmit
         a.mov(mem(RSI, kFrameR), RDI);
         a.movImm(RAX, (std::uint64_t(argc) << 32) | in.a);
         a.mov(mem(RSI, kFrameRetDst), RAX);
-        a.mov(mem(RSI, kFrameEntry - 1), std::int32_t(n.cond ? 0x101 : 0x100));
+        a.mov(mem(RSI, kFrameEntry - 1), std::int32_t(made ? 0x101 : 0x100));
         if (c.newTarget) {
-            if (n.cond) {
+            if (made) {
                 a.movImm(RAX, f.imm);
                 a.mov(mem(RSI, kFrameNewTarget), RAX);
             } else {
@@ -5650,7 +5715,7 @@ struct GraphEmit
         }
         a.mov(RAX, R8);
         a.mov(RCX, R9);
-        a.mov(R9, mem(RDX, n.cond ? kTierCtor : kTierArgsEntry));
+        a.mov(R9, mem(RDX, made ? kTierCtor : kTierArgsEntry));
         a.mov(RDX, R11);
         a.callReg(R9);
         a.test(RAX, RAX);
@@ -5661,7 +5726,7 @@ struct GraphEmit
                 Label& more = labels.emplace_back();
                 Label& filled = labels.emplace_back();
                 a.bind(other);
-                anyScript(v, slow, more, filled, true);
+                anyScript(v, slow, more, filled, nd(v).cond != graph::kShifted);
                 a.jmp(end);
                 fillUp(argc, more, filled);
             });
@@ -5676,7 +5741,7 @@ struct GraphEmit
         const Node& n = nd(v);
         const std::uint32_t i = n.bc;
         const Ins& in = code.code[i];
-        const unsigned base = in.b, argc = in.c;
+        const unsigned argc = in.c - (n.cond == graph::kShifted);
         Label& slow = labels.emplace_back();
         Label& end = labels.emplace_back();
         Label& more = labels.emplace_back();
@@ -5707,7 +5772,7 @@ struct GraphEmit
         const Node& n = nd(v);
         const std::uint32_t i = n.bc;
         const Ins& in = code.code[i];
-        const unsigned base = in.b, argc = in.c;
+        const unsigned shift = n.cond == graph::kShifted, base = in.b + shift, argc = in.c - shift;
         if (nd(n.in[0]).type != ty::Obj)
             B.needObject(RAX, slow);
         a.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Function));
@@ -6324,6 +6389,20 @@ struct GraphEmit
         a.rawMem(At::StrX, kT3, kSp, stackMark);
     }
     static Tier2Code* compile(VM& vm, CodeBlock* code, const WaitingFrame& frame, const char** why);
+    /// The kind of typed array among those the site `bc` has met, or -1 for none or several.
+    static int typedAmong(const CodeBlock& code, std::uint32_t bc)
+    {
+        using namespace elemprof;
+        switch (bc < code.elemProf.size() ? code.elemProf[bc] & (kFloat64 | kInt32 | kUint8 | kOtherTyped) : 0) {
+        case kFloat64: return int(ElemKind::Float64);
+        case kInt32: return int(ElemKind::Int32);
+        case kUint8: return int(ElemKind::Uint8);
+        case kOtherTyped: break;
+        default: return -1;
+        }
+        const std::uint8_t seen = bc < code.elemKinds.size() ? code.elemKinds[bc] : 0;
+        return seen && !(seen & (seen - 1)) ? __builtin_ctz(seen) : -1;
+    }
     static void look(VM& vm, GraphJob& job);
     static void write(GraphJob& job);
     static Tier2Code* finish(VM& vm, GraphJobPtr job, const char** why);
@@ -6741,6 +6820,7 @@ void GraphEmit::look(VM& vm, GraphJob& job)
             case NOp::CharStr: texts = true; break;
             case NOp::Join: case NOp::Append: case NOp::StrOrder: joins = true; break;
             case NOp::LdPoly: case NOp::StPoly: case NOp::TabFind: case NOp::TabWalk: case NOp::TabStep: case NOp::CkGenIter: tables = true; break;
+            case NOp::LdElemAny: case NOp::PutElem: s.sites.push_back({n.bc, nullptr, 0, 0, 0, 0, typedAmong(*code, n.bc)}); break;
             case NOp::ArrCall: s.sites.push_back({n.bc, vm.holeRecAt(code, n.bc), 0, 0, 0, 0}); break;
             case NOp::NewArr: s.sites.push_back({n.bc, nullptr, vm.arraySiteOf(code, n.bc), 0, 0, 0}); break;
             case NOp::NewClos: {
@@ -6752,12 +6832,12 @@ void GraphEmit::look(VM& vm, GraphJob& job)
             case NOp::CallJs: {
                 B.needCallTables();
                 if (!n.imm) {
-                    if (mayMergeLater(code, n.bc, ~std::uint64_t(0)))
+                    if (n.cond != graph::kShifted && mayMergeLater(code, n.bc, ~std::uint64_t(0)))
                         s.counted.push_back(n.bc);
                     break;
                 }
                 CodeBlock* const C = vm.codeByUid(n.imm);
-                if (mayMergeLater(code, n.bc, n.imm))
+                if (n.cond != graph::kShifted && mayMergeLater(code, n.bc, n.imm))
                     s.counted.push_back(n.bc);
                 if (!C || std::any_of(s.callees.begin(), s.callees.end(), [&](const GraphSeen::Callee& c) { return c.uid == n.imm; }))
                     break;

@@ -141,6 +141,7 @@ VM::VM(ContextImpl& context) : ctx(context)
     atoms.null_ = internKey("null");
     atoms.true_ = internKey("true");
     atoms.false_ = internKey("false");
+    atoms.objectObject = internKey("[object Object]");
     wordNames[kNull] = atoms.null_;
     wordNames[kUndefined] = atoms.undefined_;
     wordNames[kTrue] = atoms.true_;
@@ -418,12 +419,18 @@ JSObject* VM::protoInRealmOf(JSValue target, JSObject* own) noexcept
 
 void VM::forgetAccessors() noexcept
 {
+    textFunction = nullptr;
     for (AccessorEntry& e : accessors) {
         if (e.validity)
             releaseValidity(e.validity);
         if (e.key)
             detail::decRef(e.key);
         e = AccessorEntry{};
+    }
+    for (TextPlan& p : textPlans) {
+        if (p.validity)
+            releaseValidity(p.validity);
+        p = TextPlan{};
     }
 }
 

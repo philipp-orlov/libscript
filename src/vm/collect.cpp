@@ -43,7 +43,7 @@ thread_local LocalStorage* localStorage = nullptr;
 namespace {
 
 /// A heap smaller than this is marked by this thread alone: waking others costs as much.
-constexpr std::uint64_t kSharedBytes = 8u << 20;
+constexpr std::uint64_t kSharedBytes = 2u << 20;
 
 }  // namespace
 
@@ -171,12 +171,15 @@ struct VM::Tracer
             // The blocks made from it, which hold a count of it: they live as long as it does.
             if (c->mergedCopy)
                 code(c->mergedCopy);
+            if (c->tier1 && c->tier1->copyAhead)
+                code(c->tier1->copyAhead);
             if (c->gen) {
                 if (c->gen->step)
                     code(c->gen->step);
                 if (c->gen->start)
                     code(c->gen->start);
             }
+            offer();
         }
 
         /// The blocks that `c` holds a count of.
@@ -367,8 +370,7 @@ struct VM::Tracer
                     if constexpr (Shared) {
                         if (--untilLook == 0) {
                             untilLook = 256;
-                            if (t.idle.load(std::memory_order_relaxed) && work.size() > 64)
-                                share();
+                            offer();
                         }
                     }
                 }
@@ -403,6 +405,11 @@ struct VM::Tracer
                     cell(p->asCell());
                 }
             }
+        }
+        void offer()
+        {
+            if (Shared && t.idle.load(std::memory_order_relaxed) && work.size() > 64)
+                share();
         }
         /// Half of what waits here goes to the markers that have nothing. The older half: it leads to more.
         void share()
@@ -661,8 +668,10 @@ struct VM::Tracer
     SCRIPT_NO_ASAN BASE_NOINLINE void mark(bool stack, const void* here)
     {
         listOutside();
+        // (As much as lived the last time; before the first time, what there is.)
+        const std::uint64_t much = heap.markedBytes() ? heap.markedBytes() : ctx.heapBytes;
         heap.beginMark();
-        const unsigned helpers = heap.markedBytes() >= kSharedBytes ? ctx.options.helperThreads : 0;
+        const unsigned helpers = much >= kSharedBytes ? ctx.options.helperThreads : 0;
         if (!helpers) {
             Marker<false> m(*this);
             roots(m);
@@ -671,35 +680,39 @@ struct VM::Tracer
             weak(m);
             return;
         }
-        {
-            Marker<false> m(*this);
-            roots(m);
-            if (stack)
-                machineStack(m, here);
-            shared.swap(m.work);
-            sharedRanges.swap(m.ranges);
-            waiting.store(shared.size() + sharedRanges.size());
-            tables.swap(m.found);
-        }
+        // (The others mark what this thread finds while it goes through the roots.)
+        markers = 1;
         struct Run
         {
-            static void work(void* data, bool)
+            Tracer& t;
+            bool stack;
+            const void* here;
+            static void work(void* data, bool first)
             {
-                auto& t = *static_cast<Tracer*>(data);
-                {
-                    std::lock_guard<std::mutex> lock(t.mutex);
-                    if (t.done.load())
-                        return;
-                    ++t.markers;
-                }
+                const Run& run = *static_cast<Run*>(data);
+                Tracer& t = run.t;
                 Marker<true> m(t);
-                if (t.take(m.work, m.ranges))
+                if (first) {
+                    t.roots(m);
+                    if (run.stack)
+                        t.machineStack(m, run.here);
                     m.drain();
+                } else {
+                    {
+                        std::lock_guard<std::mutex> lock(t.mutex);
+                        if (t.done.load())
+                            return;
+                        ++t.markers;
+                    }
+                    if (t.take(m.work, m.ranges))
+                        m.drain();
+                }
                 std::lock_guard<std::mutex> lock(t.mutex);
                 t.tables.insert(t.tables.end(), m.found.begin(), m.found.end());
             }
         };
-        runWithHelpers(helpers, &Run::work, this);
+        Run run{*this, stack, here};
+        runWithHelpers(helpers, &Run::work, &run);
         Marker<false> m(*this);
         weak(m);
     }

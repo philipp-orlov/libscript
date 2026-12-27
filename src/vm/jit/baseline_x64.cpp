@@ -65,6 +65,7 @@
 
 // An interpreter-only build (SCRIPT_VM_TIERS=0) compiles no back end: the functions at the end of this file stand in.
 #include "script/config.hpp"
+#include "sys/proc.hpp"
 
 #if SCRIPT_VM_TIERS < 1
 #elif defined(__x86_64__) && (defined(__linux__) || defined(_WIN32))
@@ -291,7 +292,10 @@ int compareJump(VM& vm, Op op, JSValue a, JSValue b)
             return -1;
         holds = r != 0;
     } else {
-        return -1;
+        const int r = objectOrder(vm, base, a, b);
+        if (r < 0)
+            return -1;
+        holds = r != 0;
     }
     return holds != negated;
 }
@@ -1096,8 +1100,7 @@ static bool blameWriters(CodeBlock& code, std::uint32_t h, unsigned r, std::uint
             last = i;
     }
     auto writes = [&](std::uint32_t i, unsigned reg) {
-        const opt::Effects e = opt::effectsOf(code, i);
-        return std::find(e.wr.begin(), e.wr.end(), reg) != e.wr.end();
+        return opt::writesReg(code, i, reg);
     };
     bool changed = false;
     auto note = [&](std::size_t k) {
@@ -1241,6 +1244,7 @@ struct GraphSeen
         std::uint32_t array;      ///< of an array made (`VM::arraySiteOf`)
         std::uint32_t upvals;     ///< of a function made: how many variables it takes
         std::uint32_t fnFlags, fnRoot;
+        int typed = -1;           ///< of an element's place: the kind of typed array it has met, -1 for none or several
     };
     struct Callee
     {
@@ -1453,9 +1457,8 @@ CodeBlock** codeOwner(Frame* fr, CodeBlock* code) noexcept
     return fr->fn ? &fr->fn->code : nullptr;
 }
 
-/// Puts `d`, which merging made from `code`, in the place of `code` where `owner` names it (`codeOwner` of the frame `fr`).
-/// False when `d` could not be compiled; it is gone then.
-bool runCopy(VM& vm, Frame* fr, CodeBlock* code, CodeBlock** owner, CodeBlock* d)
+/// Makes the baseline code of `d`, which merging made from `code`. False when that failed; `d` is gone then.
+bool readyCopy(VM& vm, CodeBlock* code, CodeBlock* d)
 {
     compileTier1(vm, d);
     ++code->refs;    // `d->mergedFrom`
@@ -1466,6 +1469,12 @@ bool runCopy(VM& vm, Frame* fr, CodeBlock* code, CodeBlock** owner, CodeBlock* d
         d->tier1->graphNotes = std::move(vm.copyNotes.notes);
         vm.copyNotes = {};
     }
+    return true;
+}
+
+/// Puts `d`, a copy of `code` that is ready, in the place of `code` where `owner` names it (`codeOwner` of the frame `fr`).
+void useCopy(VM& vm, Frame* fr, CodeBlock* code, CodeBlock** owner, CodeBlock* d)
+{
     if (fr->fn && owner == &fr->fn->code) {
         if (code->only == fr->fn)
             code->only = nullptr;
@@ -1474,6 +1483,14 @@ bool runCopy(VM& vm, Frame* fr, CodeBlock* code, CodeBlock** owner, CodeBlock* d
     code->mergedCopy = d;
     vm.copiesMade = true;
     *owner = d;
+}
+
+/// Both. False when `d` could not be compiled.
+bool runCopy(VM& vm, Frame* fr, CodeBlock* code, CodeBlock** owner, CodeBlock* d)
+{
+    if (!readyCopy(vm, code, d))
+        return false;
+    useCopy(vm, fr, code, owner, d);
     // A small one, with the profile of what was hot already, is optimized soon.
     if (vm.tier2Threshold > 0 && d->code.size() <= 200)
         d->tier2Counter = vm.tier2Threshold / 8 + 1;
@@ -1791,12 +1808,42 @@ bool mayMergeLater(const CodeBlock* code, std::uint32_t index, std::uint64_t uid
     return (t.more || t.later) && t.refused != uid;
 }
 
+/// Puts `code`'s copy that waits (`Tier1Code::copyAhead`) in its place: when `optimized`, once a helper has made its optimized code.
+void takeCopyAhead(VM& vm, Frame* fr, CodeBlock* code, CodeBlock** owner, bool optimized = true)
+{
+    CodeBlock* const d = code->tier1->copyAhead;
+    if (!code->mergedCopy) {
+        bool later = false;
+        if (optimized && !(d->tier2 && !d->tier2->retired))
+            installTier2(&vm, d, {nullptr, ~0u, fr->argc, false}, &later);
+        if (later)
+            return;
+        useCopy(vm, fr, code, owner, d);
+        if (!d->tier2 && vm.tier2Threshold > 0 && d->code.size() <= 200)
+            d->tier2Counter = vm.tier2Threshold / 8 + 1;
+        // Its other functions take the copy at their next call (`scriptVmJitTier2`).
+        code->tier1->entry = code->tier1->ctorEntry = code->tier1->argsEntry = code->tier1->rx;
+        code->tier2Counter = 1;
+    }
+    code->tier1->copyAhead = nullptr;
+}
+
 /// One call in 4096 of compiled code comes through the runtime (`VM::ticks`): the one of instruction `index` of `code`, which
 /// the top frame runs, ran block `uid`. Where most of these are of one block at a site that has met too many for
 /// `mergeInline` to choose, or met this one later, the block takes that callee in: its next calls run a copy (`mergeAgain`).
+///
+/// For a call left for much later, the copy's optimized code is made first, while `code` goes on in its own: the copy has its
+/// profile already. What the call finds here later, when that is done, is `Tier1Code::copyAhead`. Other copies run in
+/// baseline code first and learn from the calls they took in.
 void noteHotCallee(VM& vm, CodeBlock* code, std::uint32_t index, std::uint64_t uid)
 {
-    constexpr unsigned kHits = 12;
+    if (code->tier1 && code->tier1->copyAhead) {
+        Frame* const fr = vm.frameTop - 1;
+        CodeBlock** const owner = codeOwner(fr, code);
+        if (!fr->construct && owner && *owner == code)
+            takeCopyAhead(vm, fr, code, owner);
+        return;
+    }
     if (index >= code->callTargetAt.size() || !code->callTargetAt[index] || !vm.mergeInlining)
         return;
     CodeBlock::CallTargets& t = code->callTargets[code->callTargetAt[index] - 1];
@@ -1805,7 +1852,13 @@ void noteHotCallee(VM& vm, CodeBlock* code, std::uint32_t index, std::uint64_t u
         return;
     }
     t.hot = uid;
-    if (uid == t.refused || ++t.hits < kHits)
+    const bool muchLater = t.later == CodeBlock::CallTargets::kMuchLater;
+    std::size_t enough = 12;
+    if (muchLater) {
+        const CodeBlock* const C = vm.codeByUid(uid);  // (its calls come with it)
+        enough = std::clamp<std::size_t>((code->code.size() + (C ? C->code.size() : 0)) / 8, 12, 250);
+    }
+    if (uid == t.refused || ++t.hits < enough)
         return;
     Frame* fr = vm.frameTop - 1;
     CodeBlock** const owner = codeOwner(fr, code);
@@ -1815,6 +1868,10 @@ void noteHotCallee(VM& vm, CodeBlock* code, std::uint32_t index, std::uint64_t u
         return;
     }
     CodeBlock* d = mergeAgain(vm, code, ~0u);
+    if (!d && !muchLater && code->code.size() > kMergeLarge) {
+        t.later = CodeBlock::CallTargets::kMuchLater;  // (too little for a copy of so much, unless it runs more than this)
+        return;
+    }
     t.hits = 0;
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     if (std::getenv("T2INL") && !d) {
@@ -1822,12 +1879,11 @@ void noteHotCallee(VM& vm, CodeBlock* code, std::uint32_t index, std::uint64_t u
         std::fprintf(stderr, "refused: hot line %u at line %u @%u\n", C ? unsigned(positionLine(C->lines[0])) : 0u, unsigned(positionLine(code->lines[0])), index);
     }
 #endif
-    if (!d || !runCopy(vm, fr, code, owner, d)) {
+    if (!d || !readyCopy(vm, code, d)) {
         t.refused = uid;
     } else {
-        // Its other functions take the copy at their next call (`scriptVmJitTier2`).
-        code->tier1->entry = code->tier1->ctorEntry = code->tier1->argsEntry = code->tier1->rx;
-        code->tier2Counter = 1;
+        code->tier1->copyAhead = d;
+        takeCopyAhead(vm, fr, code, owner, muchLater);
     }
 }
 
@@ -2371,11 +2427,15 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmJitCallWith(VM* vm, std::uint32_t i
 /// `Reflect.get(o, k, receiver)`: {the value, 1}, {the getter to call on the receiver, 2}, or {0, 0} where it is not one of these.
 extern "C" SCRIPT_JIT_ABI CallResult scriptVmReflectGet(VM* vm, JSValue target, JSValue key, JSValue receiver) noexcept
 {
-    if (const std::uint64_t v = scriptVmReflect(vm, target.bits, key.bits, 0))
-        return {v, 1};
-    if (!isObject(target) || !(isSymbol(key) || (isString(key) && asString(key)->interned)))
+    const bool named = isObject(target) && (isSymbol(key) || (isString(key) && asString(key)->interned));
+    const GetterSetter* pair = named ? knownAccessor(*vm, asObject(target), key.asCell()) : nullptr;
+    if (!pair)
+        if (const std::uint64_t v = scriptVmReflect(vm, target.bits, key.bits, 0))
+            return {v, 1};
+    if (!named)
         return {0, 0};
-    const GetterSetter* const pair = accessorOf(*vm, asObject(target), key.asCell());
+    if (!pair)
+        pair = accessorOf(*vm, asObject(target), key.asCell());
     if (!pair)
         return {0, 0};
     const JSValue getter = pair->getter;
@@ -2622,6 +2682,12 @@ extern "C" SCRIPT_JIT_ABI JSObject* scriptVmSsaNewTable(VM* vm, JSFunction* f)
     } catch (...) {
         return nullptr;
     }
+}
+
+/// `new Set(init)` (or `Map`, `WeakMap`, `WeakSet`) for the graph tier where `init` is undefined or null: owned, or null.
+extern "C" SCRIPT_JIT_ABI JSObject* scriptVmGraphNewTable(VM* vm, JSFunction* f, std::uint64_t init) noexcept
+{
+    return JSValue::raw(init).isNullish() ? scriptVmSsaNewTable(vm, f) : nullptr;
 }
 
 /// `new Proxy(target, handler)` for the graph tier: owned, or 0 (an argument that is no object, no memory).
@@ -3372,8 +3438,7 @@ private:
             for (std::uint32_t j = i; j-- > 0;) {
                 if (code_->code[j].opcode() == Op::Cache)
                     continue;
-                const opt::Effects e = opt::effectsOf(*code_, j);
-                if (std::find(e.wr.begin(), e.wr.end(), std::uint16_t(reg)) != e.wr.end()) {
+                if (opt::writesReg(*code_, j, reg)) {
                     w.at = j;
                     break;
                 }
@@ -3803,7 +3868,8 @@ private:
             helperOrStep(i, &helperThunk<jitStartStopped>);
             return;
         }
-        Label& bad = slow(i, &helperThunk<jitStartStopped>);
+        Label& bad = slow(i, &helperThunk<jitStartStopped>, true);
+        savePool(i);
         a_.movImm(RDI, reinterpret_cast<std::uint64_t>(vm_.shapeTable()));
         auto shapeOf = [&](Reg id, Reg to) {
             if (to != id)
@@ -3866,6 +3932,7 @@ private:
             a_.mov(mem(RAX, state + gl.regs + std::int32_t(8 * k)), RCX);
         }
         write(in.a, RAX);
+        restorePool(i);
     }
     /// `Op::PromiseNew`: the promise and the functions asked for made here, as `bi::promiseNewInPlace` does, while the
     /// heap's current blocks have room and no collection is due; else the runtime's way for the whole instruction.
@@ -5873,8 +5940,19 @@ private:
     void wordName();
     void slotLoad();
     void cachedWrite(std::uint32_t i, const Ins& in, const InlineCache* ic, Label& done, Label& bad);
-    void megaPut(const Ins& in, Label& bad);
+    void megaPut(std::uint32_t i, const Ins& in, Label& bad);
     void trapCall(std::uint32_t i, Label& join);
+    /// The one trap that instruction `at`, an operation on a proxy, has run: the function by `CodeBlock::rootId`, and where the handler has it.
+    struct TrapSite
+    {
+        std::uint32_t at, root;
+        VM::TrapPlace place;
+        std::uint16_t params;
+        bool newTarget;
+    };
+    std::vector<TrapSite> trapSites_;
+    std::uint32_t trapSite(std::uint32_t i);
+    void trapDirect(std::uint32_t i, const TrapSite& t, unsigned which, Label& other, Label& done);
     void putPropKnown(const Ins& in, std::uint32_t shape, std::uint32_t index, std::uint32_t next, ValidityCell* validity, Label& bad);
     void addSlot(std::uint32_t shape, std::uint32_t index, Label& bad);
     void ret(std::uint32_t i, const Ins& in, bool numberInRax = false, const std::vector<std::uint64_t>* dirty = nullptr);
@@ -6564,6 +6642,7 @@ private:
     void ssaPrivateRead(std::uint32_t i);
     /// The callee a `Call` has always called, by its code's uid (`callProf`), when its frame can be pushed from constants.
     CodeBlock* ssaDirectCallee(std::uint32_t i) const;
+    static bool callsPlainly(const CodeBlock* C, std::uint32_t argc);
     void ssaDirectCall(std::uint32_t i, CodeBlock* C, Label& slow);
     JSObject* ssaInstanceProto(std::uint32_t i) const;
     void ssaInstanceOf(std::uint32_t i, JSObject* want);
@@ -6862,7 +6941,8 @@ void Baseline::emit(std::uint32_t i)
         return;
     }
     case Op::StrCat: {
-        if (!def_ || in.c > kMostRope || !ropeStubs(vm_)[in.c]) {
+        // (The optimizer has operands in registers that only a call the long way puts in the frame.)
+        if (!def_ || optimizing() || in.c > kMostRope || !ropeStubs(vm_)[in.c]) {
             helperOp(i, &helperThunk<jitStrCat>);
             return;
         }
@@ -6870,6 +6950,7 @@ void Baseline::emit(std::uint32_t i)
         if (code_->elemProf.empty())
             code_->elemProf.assign(code_->code.size(), 0);
         vm_.siteHeap = vm_.ctx.traced;
+        vm_.siteContext = &vm_.ctx;
         a_.lea(RSI, R(in.b));
         a_.movImm(RDI, reinterpret_cast<std::uint64_t>(&code_->elemProf[i]));
         a_.movImm(R8, vm_.arraySiteOf(code_, i));
@@ -9411,6 +9492,10 @@ const IterStubs& iterStubs()
     return result;
 }
 
+#if defined(__aarch64__)
+void* flatStub(VM& vm, std::uint32_t n);  // (`TextStubs::flat`)
+#endif
+
 void* const* ropeStubs(VM& vm)
 {
     static const auto result = [&vm] {
@@ -9427,11 +9512,9 @@ void* const* ropeStubs(VM& vm)
         std::int32_t at[kMostRope + 2] = {};
         Asm a;
         for (std::uint32_t n = 2; n <= kMostRope; ++n) {
-            Label no;
+            Label no, small;
             a.align(16);
             at[n] = a.here();
-            a.testI8(mem(RDI, 0), elemprof::kRead);
-            a.jcc(CNE, no);
             a.alu32(6, R9, R9);
             for (std::uint32_t k = 0; k < n; ++k) {
                 a.mov(RAX, mem(RSI, std::int32_t(8 * k)));
@@ -9446,10 +9529,12 @@ void* const* ropeStubs(VM& vm)
                 a.jcc(CE, no);  // (the string beside it, perhaps)
                 a.add(R9, RCX);
             }
+            a.testI8(mem(RDI, 0), elemprof::kRead);
+            a.jcc(CNE, small);
             const std::uint32_t least = std::max(std::uint32_t(ContextImpl::kInternedLength) + 1, 8 * n);
             a.lea(RCX, mem(R9, -std::int32_t(least)));
             a.aluI(7, RCX, std::int32_t(StringCell::kFlatText - least));
-            a.jcc(CAE, no);
+            a.jcc(CAE, small);
             // The cell, as `ContextImpl::newTraced` makes it: what all strings of the VM have in common is copied from the first.
             const std::size_t bytes = sizeof(StringCell) + StringCell::ropeBytes(n);
             TraceHeap& heap = *vm.ctx.traced;
@@ -9480,6 +9565,15 @@ void* const* ropeStubs(VM& vm)
             }
             a.mov32(mem(RAX, kStrChars + std::int32_t(8 * n)), R8);
             a.ret();
+            a.bind(small);
+#if defined(__aarch64__)
+            if (void* const flat = flatStub(vm, n)) {
+                a.aluI(7, R9, std::int32_t(ContextImpl::kRopeLength));
+                a.jcc(CAE, no);
+                a.movImm(RAX, reinterpret_cast<std::uint64_t>(flat));
+                a.jmp(RAX);
+            }
+#endif
             a.bind(no);
             a.movImm(RAX, 0);
             a.ret();
@@ -9751,6 +9845,36 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmTrapAnswered(VM* vm, std::uint64
     }
 }
 
+/// The name that a trap is given for the key in rdx: a string that is an atom, or a symbol; for a small integer the name the VM keeps
+/// for it. (No trap sees a private name.)
+static void trapName(Asm& a, Label& no)
+{
+    Label text, string, known;
+    a.cmp(RDX, R14);
+    a.jcc(CB, text);
+    a.mov32(RDX, RDX);
+    a.aluI32(7, RDX, std::int32_t(VM::kSmallIndexKeys));
+    a.jcc(CAE, no);
+    a.mov(RDX, mem(R12, RDX, 8, std::int32_t(offsetof(VM, smallIndexKeys))));
+    a.test(RDX, RDX);
+    a.jcc(CE, no);
+    a.jmp(known);
+    a.bind(text);
+    a.test(RDX, R15);
+    a.jcc(CNE, no);
+    a.cmpI8(mem(RDX, kGcKind), std::uint8_t(detail::CellKind::Symbol));
+    a.jcc(CNE, string);
+    a.cmpI8(mem(RDX, std::int32_t(offsetof(ecmascript::SymbolCell, isPrivate))), 0);
+    a.jcc(CE, known);
+    a.jmp(no);
+    a.bind(string);
+    a.cmpI8(mem(RDX, kGcKind), std::uint8_t(detail::CellKind::String));
+    a.jcc(CNE, no);
+    a.cmpI8(mem(RDX, kStrInterned), 0);
+    a.jcc(CE, no);
+    a.bind(known);
+}
+
 /// An operation on a proxy (rax) whose handler has a trap in script for it, called from here as a getter is
 /// (`Baseline::accessorCall`): the key in rdx, for a store the value in rcx, the trap's registers at r9 (undefined up to
 /// `VM::stackInit`), the caller's `pc` told. 1 into rdx and into rax what the operation gives (a store: whether it was done), or
@@ -9777,32 +9901,8 @@ void* makeTrapStub(TrapSet::Which which, bool any)
     a.push(R9);
     a.push(R9);
     if (any) {
-        // A string that is an atom, or a symbol; for a small integer the name the VM keeps for it. (No trap sees a private name.)
-        Label text, string;
-        a.cmp(RDX, R14);
-        a.jcc(CB, text);
-        a.mov32(RDX, RDX);
-        a.aluI32(7, RDX, std::int32_t(VM::kSmallIndexKeys));
-        a.jcc(CAE, no);
-        a.mov(RDX, mem(R12, RDX, 8, std::int32_t(offsetof(VM, smallIndexKeys))));
-        a.test(RDX, RDX);
-        a.jcc(CE, no);
+        trapName(a, no);
         a.mov(mem(RSP, 24), RDX);
-        a.jmp(known);
-        a.bind(text);
-        a.test(RDX, R15);
-        a.jcc(CNE, no);
-        a.cmpI8(mem(RDX, kGcKind), std::uint8_t(detail::CellKind::Symbol));
-        a.jcc(CNE, string);
-        a.cmpI8(mem(RDX, std::int32_t(offsetof(ecmascript::SymbolCell, isPrivate))), 0);
-        a.jcc(CE, known);
-        a.jmp(no);
-        a.bind(string);
-        a.cmpI8(mem(RDX, kGcKind), std::uint8_t(detail::CellKind::String));
-        a.jcc(CNE, no);
-        a.cmpI8(mem(RDX, kStrInterned), 0);
-        a.jcc(CE, no);
-        a.bind(known);
     }
     object(RAX, ObjClass::Proxy);
     // The trap, where the handler's `TrapSet` says it is (`quickTrap`).
@@ -9967,6 +10067,133 @@ void* trapStub(TrapSet::Which which, bool any)
     return stubs[which][any];
 }
 
+/// For the graph tier: whether instruction `i` has run one trap so far, which `trapCall` then calls directly: the registers that its
+/// frame may take, else 0.
+std::uint32_t Baseline::trapSite(std::uint32_t i)
+{
+    const Op op = code_->code[i].opcode();
+    if (!(op == Op::GetProp || op == Op::GetElem || op == Op::PutProp || op == Op::PutElem || op == Op::In) || i >= code_->callProf.size() || !code_->callProf[i])
+        return 0;
+    const CodeBlock* const C = vm_.codeByUid(code_->callProf[i]);
+    if (!C)
+        return 0;
+    const VM::TrapPlace& place = vm_.trapPlaces[C->uid % std::size(vm_.trapPlaces)];
+    if (!C->rootId() || place.uid != C->uid || capturesArgs(C, 4) ||
+        (C->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kArgCount | CodeBlock::kClassConstructor)))
+        return 0;
+    const bool newTarget = std::any_of(C->code.begin(), C->code.end(), [](const Ins& in) {
+        return in.opcode() == Op::NewTarget || in.opcode() == Op::SetNewTarget || in.opcode() == Op::SuperCall;
+    });
+    trapSites_.push_back({i, C->rootId(), place, std::uint16_t(C->nparams), newTarget});
+    return graph::kAnyCalleeRegs;
+}
+
+/// The call of `trapStub` for the trap that `t` knows, in a frame past this one's registers: the proxy in rax, the key in rdx, and
+/// this frame's `pc` told. On at `other` where it is not that trap, with both as they were, and at `done` with the answer in rax.
+void Baseline::trapDirect(std::uint32_t i, const TrapSite& t, unsigned which, Label& other, Label& done)
+{
+    const Ins& in = code_->code[i];
+    const bool get = which == TrapSet::kGet, set = which == TrapSet::kSet;
+    const unsigned argc = get ? 3 : set ? 4 : 2;
+    a_.mov(RSI, mem(RAX, kProxyHandler));
+    a_.cmpI(RSI, std::int32_t(kNull));  // (a revoked proxy's)
+    a_.jcc(CE, other);
+    a_.cmpI32(mem(RSI, 0), std::int32_t(t.place.shape));
+    a_.jcc(CNE, other);
+    if (t.place.slot < t.place.inside) {
+        a_.mov(R10, mem(RSI, kObjInline + 8 * t.place.slot));
+    } else {
+        a_.mov(R10, mem(RSI, kObjSlots));
+        a_.mov(R10, mem(R10, 8 * (t.place.slot - t.place.inside)));
+    }
+    needObject(R10, other);
+    a_.cmpI8(mem(R10, kHdrCls), std::uint8_t(ObjClass::Function));
+    a_.jcc(CNE, other);
+    a_.cmpI32(mem(R10, kFnRoot), std::int32_t(t.root));
+    a_.jcc(CNE, other);
+    a_.mov(RCX, mem(R10, kFnCode));
+    a_.mov(R8, mem(RCX, kCbTier1));
+    a_.test(R8, R8);
+    a_.jcc(CE, other);
+    a_.cmpI32(mem(RCX, kCbNregs), std::int32_t(graph::kAnyCalleeRegs));
+    a_.jcc(CAE, other);
+    a_.mov32(RDI, mem(R12, kVmTicks));
+    a_.aluI32(5, RDI, 1);
+    a_.jcc(CBE, other);
+    a_.mov32(mem(R12, kVmTicks), RDI);
+    a_.movI8(mem(RCX, kCbAge), 0);
+    a_.lea(R9, R(code_->nregs));
+    a_.lea(R11, mem(R13, std::int32_t(sizeof(Frame))));
+    a_.mov(mem(R11, kFrameCode), RCX);
+    a_.mov(mem(R11, kFrameFn), R10);
+    a_.mov(mem(R9, 0), RSI);
+    a_.mov(RCX, mem(RAX, kProxyTarget));
+    if (t.params >= 1)
+        a_.mov(mem(R9, 8), RCX);
+    if (t.params >= 2)
+        a_.mov(mem(R9, 16), RDX);
+    if (set && t.params >= 3) {
+        a_.mov(RDI, R(in.c));
+        a_.mov(mem(R9, 24), RDI);
+    }
+    if (which != TrapSet::kHas && t.params >= argc)
+        a_.mov(mem(R9, std::int32_t(8 * argc)), RAX);
+    for (unsigned r = argc + 1; r <= t.params; ++r)
+        a_.mov(mem(R9, std::int32_t(8 * r)), std::int32_t(kUndefined));
+    a_.lea(RDI, mem(R11, std::int32_t(sizeof(Frame))));
+    a_.mov(mem(R12, kVmFrameTop), RDI);
+    a_.mov(mem(R11, kFramePc), 0);
+    a_.mov(mem(R11, kFrameR), R9);
+    a_.movImm(RDI, std::uint64_t(argc) << 32);
+    a_.mov(mem(R11, kFrameRetDst), RDI);
+    a_.mov(mem(R11, kFrameEntry - 1), std::int32_t(0x100));
+    if (t.newTarget) {
+        a_.mov(mem(R11, kFrameNewTarget), std::int32_t(kUndefined));
+        a_.mov(mem(R11, kFrameGen), std::int32_t(kUndefined));
+    }
+    a_.mov(RAX, RSI);
+    a_.mov(RSI, R11);
+    a_.mov(RDI, R9);
+    a_.mov(R9, mem(R8, kTierArgsEntry));
+    a_.callReg(R9);
+    a_.test(RAX, RAX);
+    a_.jcc(CE, exception(i));
+    // What it answered, checked as `trapStub` does. (The registers of this frame are as they were.)
+    Label ask;
+    if (!get) {
+        a_.cmpI(RAX, std::int32_t(kTrue));
+        a_.jcc(CNE, ask);
+    }
+    a_.mov(RSI, R(set ? in.a : get ? in.b : in.c));
+    if (which != TrapSet::kHas) {
+        a_.mov(RDI, mem(RSI, kProxyTarget));
+        a_.mov(RDI, mem(RDI, 0));
+        a_.mov32(RCX, RDI);
+        a_.aluI32(4, RCX, std::int32_t(std::size(static_cast<VM*>(nullptr)->openTargets) - 1));
+        a_.cmp(RDI, mem(R12, RCX, 8, kVmOpenTargets));
+        a_.jcc(CNE, ask);
+    }
+    a_.jmp(done);
+    a_.bind(ask);
+    a_.mov(RCX, RAX);
+    a_.mov(RSI, R(set ? in.a : get ? in.b : in.c));
+    if (in.opcode() == Op::GetProp || in.opcode() == Op::PutProp) {
+        a_.movImm(RDX, reinterpret_cast<std::uint64_t>(code_->atoms[set ? in.b : in.c]));
+    } else {
+        a_.mov(RDX, R(in.opcode() == Op::GetElem ? in.c : in.b));
+        trapName(a_, exception(i));  // (it had one before)
+    }
+    if (set)
+        a_.mov(R8, R(in.c));
+    a_.mov(RDI, R12);
+    a_.movImm(R9, which);
+    a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmTrapAnswered));
+    a_.callC(RAX);
+    a_.test(RAX, RAX);
+    a_.jcc(CE, exception(i));
+    a_.jmp(done);
+}
+
 /// Before the runtime is asked for instruction `i`: the operation of a proxy with a trap (`trapStub`), then on at `join`.
 void Baseline::trapCall(std::uint32_t i, Label& join)
 {
@@ -9995,7 +10222,17 @@ void Baseline::trapCall(std::uint32_t i, Label& join)
         a_.mov(RCX, R(in.c));
     a_.movImm(RDI, reinterpret_cast<std::uint64_t>(&code_->code[i + length(i)]));
     a_.mov(mem(R13, kFramePc), RDI);
+    Label other, answered;
+    const auto direct = std::find_if(trapSites_.begin(), trapSites_.end(), [&](const TrapSite& t) { return t.at == i; });
+    if (direct != trapSites_.end()) {
+        if (elem || has)
+            trapName(a_, no);
+        trapDirect(i, *direct, set ? TrapSet::kSet : has ? TrapSet::kHas : TrapSet::kGet, other, answered);
+        a_.bind(other);
+    }
     a_.lea(R9, R(code_->nregs));
+    if (set && direct != trapSites_.end())
+        a_.mov(RCX, R(in.c));
     a_.movImm(RDI, reinterpret_cast<std::uint64_t>(stub));
     a_.callReg(RDI);
     Label after;
@@ -10004,6 +10241,7 @@ void Baseline::trapCall(std::uint32_t i, Label& join)
     a_.jcc(CE, no);
     a_.test(RAX, RAX);
     a_.jcc(CE, exception(i));
+    a_.bind(answered);
     if (!set) {
         write(in.a, RAX);
         a_.jmp(join);
@@ -10053,19 +10291,21 @@ void Baseline::trapCall(std::uint32_t i, Label& join)
 }
 
 /// `R[in.a].key = R[in.c]`, the object in rax, as `storeStub` does it, else `bad`.
-void Baseline::megaPut(const Ins& in, Label& bad)
+void Baseline::megaPut(std::uint32_t i, const Ins& in, Label& bad)
 {
     void* const stub = storeStub();
     if (!stub) {
         a_.jmp(bad);
         return;
     }
+    savePool(i);
     a_.mov(RCX, R(in.c));
     a_.movImm(RDX, reinterpret_cast<std::uint64_t>(code_->atoms[in.b]));
     a_.movImm(RDI, reinterpret_cast<std::uint64_t>(stub));
     a_.callReg(RDI);
     Label after;
     a_.bind(after);  // (what the assembler knew of the registers the routine uses is gone)
+    restorePool(i);
     a_.test(RDX, RDX);
     a_.jcc(CE, bad);
 }
@@ -10346,7 +10586,7 @@ void Baseline::putProp(std::uint32_t i, const Ins& in)
     a_.mov(RAX, R(in.a));
     needObject(RAX, bad);
     if (ic->flags & InlineCache::kMegaSite) {
-        megaPut(in, bad);
+        megaPut(i, in, bad);
         return;
     }
     // The shapes the site has seen: its inline cache, then the entries of its `PolyCache`.
@@ -10392,7 +10632,7 @@ void Baseline::cachedWrite(std::uint32_t i, const Ins& in, const InlineCache* ic
     Label one;
     a_.testI8(mem(RCX, kIcFlags), InlineCache::kMegaSite);
     a_.jcc(CE, one);
-    megaPut(in, bad);
+    megaPut(i, in, bad);
     a_.jmp(done);
     a_.bind(one);
     a_.mov32(RSI, mem(RCX, kIcShape));
@@ -11061,8 +11301,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
                 if (code_->code[j].opcode() == Op::Cache)
                     continue;
                 ++seen;
-                const opt::Effects e = opt::effectsOf(*code_, j);
-                if (std::find(e.wr.begin(), e.wr.end(), std::uint16_t(reg)) != e.wr.end())
+                if (opt::writesReg(*code_, j, reg))
                     return j;
             }
             return -1;
@@ -11238,8 +11477,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             for (std::uint32_t j = before; j-- > 0;) {
                 if (code_->code[j].opcode() == Op::Cache)
                     continue;
-                const opt::Effects e = opt::effectsOf(*code_, j);
-                if (std::find(e.wr.begin(), e.wr.end(), std::uint16_t(reg)) != e.wr.end())
+                if (opt::writesReg(*code_, j, reg))
                     return j;
             }
             return -1;
@@ -12993,6 +13231,10 @@ bool VM::forgetShapeIds() noexcept
     for (TrapSet& s : trapSets)
         clearTrapSet(s);
     std::fill(std::begin(openTargets), std::end(openTargets), 0);
+    for (Cut& c : cuts)
+        c = Cut{};
+    for (TrapPlace& t : trapPlaces)
+        t = TrapPlace{};
     for (PlainIndexRead& r : plainIndexReads)
         r = PlainIndexRead{};
     for (std::uint32_t& id : noThenShapes)

@@ -454,8 +454,10 @@ constexpr std::uint64_t kManualShare = 4;
 constexpr std::uint64_t kDearShare = 20;
 /// Collections before a larger budget that brought nothing is tried again.
 constexpr unsigned kPaceRest = 256;
+/// A budget that is large enough while collections do not take twice the share that is dear.
+constexpr std::uint64_t kLargeBudget = 32u << 20;
 /// At most this far, or by twice `Options::gcThreshold`.
-constexpr std::uint64_t kMostBudget = 32u << 20;
+constexpr std::uint64_t kMostBudget = 64u << 20;
 /// With this budget and more the heap may double, whatever is in it (`armBudgets`).
 constexpr std::uint64_t kWholeBudget = 16u << 20;
 constexpr std::uint64_t kTimeCheckBytes = 1u << 20;  ///< made between two looks at the time
@@ -710,9 +712,9 @@ void ContextImpl::collectIfDue()
 }
 
 /// A program that makes a lot and keeps little spends its time collecting a small heap again and again: twice the budget
-/// halves that. It goes back once collections are rare or cheap, and when the program made less in the same time with it:
-/// what it makes then no longer fits in the caches, which can cost more than the collections (a loop that makes promises and
-/// keeps none: 6.6 ns each with 8 MiB, 12 with 32).
+/// halves that. Where they still take a tenth of the time, a large budget doubles once more. It goes back once collections are
+/// rare or cheap, and when the program made less in the same time with it: what it makes then no longer fits in the caches,
+/// which can cost more than the collections (a loop that makes promises and keeps none: 6.6 ns each with 8 MiB, 12 with 32).
 void ContextImpl::paceBudget(std::uint64_t took, std::uint64_t ran) noexcept
 {
     const std::uint64_t made = totalAllocated - std::exchange(madeAtCollect_, totalAllocated);
@@ -725,7 +727,8 @@ void ContextImpl::paceBudget(std::uint64_t took, std::uint64_t ran) noexcept
         paceRest_ = kPaceRest;
         return;
     }
-    if (took * kDearShare > ran && !mostBudget() && !paceTrial_ && !paceRest_) {
+    const bool room = budgetShare_ == 1 || options.gcThreshold * budgetShare_ * 2 <= kMostBudget;
+    if (took * (largeBudget() ? kDearShare / 2 : kDearShare) > ran && room && !paceTrial_ && !paceRest_) {
         budgetShare_ *= 2;
         paceTrial_ = 2;
         rateBefore_ = rate;
@@ -733,10 +736,10 @@ void ContextImpl::paceBudget(std::uint64_t took, std::uint64_t ran) noexcept
         budgetShare_ /= 2;
 }
 
-/// Whether the budget is as large as it gets: then a large heap may grow by twice its size too, not by once.
-bool ContextImpl::mostBudget() const noexcept
+/// Whether the budget has grown far: then a large heap may grow by twice its size too, not by once.
+bool ContextImpl::largeBudget() const noexcept
 {
-    return budgetShare_ > 1 && options.gcThreshold * budgetShare_ * 2 > kMostBudget;
+    return budgetShare_ > 1 && options.gcThreshold * budgetShare_ * 2 > kLargeBudget;
 }
 
 /// Both budgets are re-armed from the size that survived, so a program that legitimately grows is not punished with ever
@@ -753,7 +756,7 @@ void ContextImpl::armBudgets() noexcept
         // that makes and drops large ones then keeps few of them, and one whose collections are dear has a large budget.
         const std::uint64_t buffers = heapBytes - std::min(heapBytes, tracedBytes_);
         growth -= buffers - buffers / kWholeBudget * std::min(baseBytes, kWholeBudget);
-        if (mostBudget())
+        if (largeBudget())
             growth *= 2;
     }
     nextGcBytes = heapBytes + std::max(baseBytes, growth);

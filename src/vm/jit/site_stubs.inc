@@ -1457,6 +1457,16 @@ void Baseline::writeSites(void** table)
                 boxNumber0();
             else
                 boxDouble0();
+            // A double goes to the profile (`profBit`): the interpreter has seen the first calls only, and optimized code for
+            // int32s would be left at once.
+            a.cmp(RAX, R14);
+            a.jcc(CAE, store);
+            a.mov(R10, mem(R13, kFrameCode));
+            a.mov(RCX, mem(R10, std::int32_t(offsetof(CodeBlock, prof))));
+            a.test(RCX, RCX);
+            a.jcc(CE, store);
+            a.lea(RCX, mem(RCX, RSI, 1));
+            a.orI8(mem(RCX, 0), 2);
         }
         a.bind(store);
         finished();

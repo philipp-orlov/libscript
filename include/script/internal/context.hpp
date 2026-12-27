@@ -324,7 +324,7 @@ struct ContextImpl
     void collectIfDue();
     void armBudgets() noexcept;
     void paceBudget(std::uint64_t took, std::uint64_t ran) noexcept;
-    bool mostBudget() const noexcept;
+    bool largeBudget() const noexcept;
     std::uint64_t madeAtCollect_ = 0;  ///< `totalAllocated` at the last collection
     std::uint64_t rateBefore_ = 0;     ///< the bytes made in 1024 ns with half the budget, when it was doubled last
     unsigned paceTrial_ = 0;           ///< collections until it shows what the doubled budget brought

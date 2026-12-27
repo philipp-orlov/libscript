@@ -7465,6 +7465,10 @@ void Baseline::emit(std::uint32_t i)
         a_.xorps(0, 1);
         boxDouble0();
         write(in.a, RAX, in.a == in.b);
+        if (!optimizing() && !ssa_ && !graph_ && i < code_->prof.size() && !(code_->prof[i] & 2)) {
+            a_.movImm(RDX, reinterpret_cast<std::uint64_t>(&code_->prof[i]));
+            a_.orI8(mem(RDX, 0), 2);  // (as `Site::Arith` notes it)
+        }
         a_.bind(done);
         return;
     }

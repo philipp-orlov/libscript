@@ -5972,6 +5972,8 @@ void VM::installBuiltins()
 
     // Array.
     JSArray* arrayProtoObject = newArray(objectProto);
+    // (No room: its first element comes through `JSArray::reserve`, which tells the code that rests on there being none.)
+    arrayProtoObject->capacity = 0;
     setIntrinsic(&protos.array, arrayProtoObject);
     release(toJSValue(arrayProtoObject));
     JSObject* ap = arrayProtoObject;

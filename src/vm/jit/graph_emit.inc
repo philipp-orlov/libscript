@@ -1359,7 +1359,7 @@ struct GraphEmit
         cond(NE, bad);
     }
     /// The holes of the array in `arr` read as undefined, as far as the prototypes go; else `bad`.
-    void holes(int arr, std::uint32_t i, Label& bad)
+    void holes(int arr, std::uint32_t i, Label& bad, bool rests = false)
     {
         ValidityCell* const cell = seen.holeCell;
         if (!cell) {
@@ -1375,6 +1375,8 @@ struct GraphEmit
         a.rawImm(kT2, seen.arrayShape);
         cmpW(kT3, kT2);
         cond(graph::NE, other ? of : bad);
+        if (rests && !other)
+            return;  // (the code is left when they change)
         a.rawImm(kT2, reinterpret_cast<std::uint64_t>(cell));
         if (other) {
             a.rawBranch(known);
@@ -4288,52 +4290,72 @@ struct GraphEmit
             cmpX(x, kTag);
             cond(LO, cold);
         }
-        ld(At::LdrW, kT3, o, kArrayLength);
-        cmpW(i, kT3);
-        cond(HS, append);
-        ld(At::LdrX, 2, o, kArrayElems);
-        a.raw(0x8B204C00u | unsigned(i) << 16 | 2u << 5 | 2u);  // add x2, x2, w, uxtw 3
-        ld(At::LdrX, 3, 2, 0);
-        if (dbl) {
-            a.rawImm(kT3, JSArray::kNumHole);
-            cmpX(3, kT3);
-        } else {
-            a.raw(0xF1000000u | unsigned(kHole) << 10 | 3u << 5 | kZ);
-        }
-        cond(EQ, hole);
-        if (!values) {
-            if (dbl)
-                ld(At::StrD, d, 2, 0);
-            else
-                ld(At::StrX, x, 2, 0);
-        } else {
-            Label& other = labels.emplace_back();
-            if (num) {
-                // A number over a number: the count of them stays right.
-                cmpX(3, kOff);
-                cond(LO, other);
-                ld(At::StrX, x, 2, 0);
+        const bool rests = n.flag & kFRest, appends = n.flag & kFAppends;
+        const std::uint32_t bc = n.bc;
+        Label& full = labels.emplace_back();
+        // (The element's place in x2, and what was there in x3.)
+        const auto inside = [this, o, i, x, d, dbl, values, num, type, &hole, &done] {
+            ld(At::LdrX, 2, o, kArrayElems);
+            a.raw(0x8B204C00u | unsigned(i) << 16 | 2u << 5 | 2u);  // add x2, x2, w, uxtw 3
+            ld(At::LdrX, 3, 2, 0);
+            if (dbl) {
+                a.rawImm(kT3, JSArray::kNumHole);
+                cmpX(3, kT3);
             } else {
-                packed(o, i, x, type);
-                ld(At::StrX, x, 2, 0);
+                a.raw(0xF1000000u | unsigned(kHole) << 10 | 3u << 5 | kZ);
             }
-            later.push_back([this, o, i, x, num, type, &other, &done] {
+            cond(EQ, hole);
+            if (!values) {
+                if (dbl)
+                    ld(At::StrD, d, 2, 0);
+                else
+                    ld(At::StrX, x, 2, 0);
+            } else {
+                Label& other = labels.emplace_back();
                 if (num) {
-                    a.bind(other);
+                    // A number over a number: the count of them stays right.
+                    cmpX(3, kOff);
+                    cond(LO, other);
+                    ld(At::StrX, x, 2, 0);
+                } else {
                     packed(o, i, x, type);
                     ld(At::StrX, x, 2, 0);
-                    a.rawBranch(done);
                 }
-            });
-        }
+                later.push_back([this, o, i, x, num, type, &other, &done] {
+                    if (num) {
+                        a.bind(other);
+                        packed(o, i, x, type);
+                        ld(At::StrX, x, 2, 0);
+                        a.rawBranch(done);
+                    }
+                });
+            }
+        };
+        // Past the end by one: the length becomes the index and one.
+        const auto past = [this, o, i, x, d, dbl, values, rests, type, bc, &full, &bad, &cold] {
+            cond(NE, cold);
+            ld(At::LdrW, 3, o, kArrayCapacity);
+            cmpW(i, 3);
+            cond(HS, full);
+            holes(o, bc, bad, rests);
+            if (values)
+                packed(o, i, x, type);
+            ld(At::LdrX, 2, o, kArrayElems);
+            a.rawMemAt(dbl ? At::StrD : At::StrX, dbl ? d : x, 2, i);
+            a.raw(0x11000400u | unsigned(i) << 5 | kT3);  // add w17, w, 1
+            ld(At::StrW, kT3, o, kArrayLength);
+        };
+        ld(At::LdrW, kT3, o, kArrayLength);
+        cmpW(i, kT3);
+        cond(appends ? LO : HS, append);
+        appends ? past() : inside();
         a.bind(done);
         const std::uint64_t live = A.across[place_];
-        const std::uint32_t place = place_, bc = n.bc;
+        const std::uint32_t place = place_;
         const bool stays = !values && !n.aux;
-        later.push_back([this, v, o, i, x, d, stays, values, dbl, type, live, place, bc, &again, &bad, &cold, &hole, &append, &done] {
-            Label full;
+        later.push_back([this, v, o, i, x, d, stays, rests, appends, values, dbl, type, live, place, bc, inside, past, &again, &bad, &cold, &hole, &append, &done, &full] {
             a.bind(hole);
-            holes(o, bc, bad);
+            holes(o, bc, bad, rests);
             if (values) {
                 packed(o, i, x, type);
             }
@@ -4342,21 +4364,8 @@ struct GraphEmit
             else
                 ld(At::StrX, x, 2, 0);
             a.rawBranch(done);
-            // (The length in x17.)
             a.bind(append);
-            cond(NE, cold);
-            ld(At::LdrW, 3, o, kArrayCapacity);
-            cmpW(i, 3);
-            cond(HS, full);
-            holes(o, bc, bad);
-            if (values) {
-                packed(o, i, x, type);
-            }
-            ld(At::LdrX, 2, o, kArrayElems);
-            a.rawMemAt(dbl ? At::StrD : At::StrX, dbl ? d : x, 2, i);
-            ld(At::LdrW, kT3, o, kArrayLength);
-            a.raw(0x11000400u | unsigned(kT3) << 5 | kT3);
-            ld(At::StrW, kT3, o, kArrayLength);
+            appends ? inside() : past();
             a.rawBranch(done);
             const std::uint32_t was = place_;
             place_ = place;
@@ -4374,7 +4383,7 @@ struct GraphEmit
                 cmpW(kT3, kT2);
                 cond(graph::HI, bad);
             }
-            holes(o, bc, bad);
+            holes(o, bc, bad, rests);
             frameOf(v, true);
             place_ = was;
             const graph::List<int> r = kept(live);

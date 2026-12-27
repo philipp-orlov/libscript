@@ -8354,7 +8354,8 @@ int jitPutElem(VM& vm, std::uint32_t index)
         return 1;
     noteElem(c.code, index, base);
     if (k.isInt32() && isObject(base) && index < c.code->prof.size() &&
-        (asObject(base)->h.cls == std::uint8_t(ObjClass::IntArray) || asObject(base)->h.cls == std::uint8_t(ObjClass::NumArray))) {
+        (asObject(base)->cls() == ObjClass::Array || asObject(base)->h.cls == std::uint8_t(ObjClass::IntArray) || asObject(base)->h.cls == std::uint8_t(ObjClass::NumArray))) {
+        // (Of a plain array: when it has to grow, most of the time.)
         const auto* const a = static_cast<JSArray*>(asObject(base));
         const auto at = std::uint32_t(k.asInt32());
         if (at >= a->length)

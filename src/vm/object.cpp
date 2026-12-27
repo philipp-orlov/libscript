@@ -1535,6 +1535,8 @@ void JSArray::reserve(VM& vm, std::uint32_t wanted)
 {
     if (wanted <= capacity)
         return;
+    if (h.flags & cellflags::kIsProto) [[unlikely]]
+        vm.invalidateChain(this);
     // The room `shift` left at the front, when it is enough and the elements fill half of the buffer or less: they
     // move back to its start, and nothing is allocated. (A queue of push and shift stays in one buffer.)
     if (ownsElems()) {

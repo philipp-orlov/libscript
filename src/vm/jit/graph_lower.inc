@@ -740,6 +740,27 @@ struct GraphLower
     Id ckCls(Id o, ObjClass cls) { return make1(NOp::CkCls, 0, o, 0, std::uint32_t(cls), cls == ObjClass::Plain ? ckObj(o) : ckCell(o)); }
     Id ckBits(Id v, std::uint64_t bits) { return make1(NOp::CkBits, 0, v, bits); }
     Id ckEpoch() { return make(NOp::CkEpoch, 0); }
+    /// Before a `PutElem` past the end or into a hole: the code rests on the prototypes of a plain array as they are, and
+    /// need not ask at each element (`GraphEmit::putElem`). The node's flags.
+    std::uint8_t restHoles()
+    {
+        if (rests_ < 0) {
+            VM& vm = B.vm_;
+            JSObject* const ap = vm.protos.array;
+            rests_ = vm.holeStoreCell() && ap->cls() == ObjClass::Array && !static_cast<JSArray*>(ap)->capacity && ap->rareOf(vm).watchBroken < 3 && vm.protos.object->rareOf(vm).watchBroken < 3;
+            if (rests_)
+                for (JSObject* p : {ap, vm.protos.object}) {
+                    p->h.flags |= cellflags::kIsProto;
+                    p->rare()->watched = true;
+                    vm.restOn(p->rare());
+                }
+        }
+        if (!rests_)
+            return 0;
+        ckEpoch();
+        return graph::kFRest | (i_ < code.prof.size() && (code.prof[i_] & opt::kProfAppends) ? graph::kFAppends : 0);
+    }
+    int rests_ = -1;
     Id ckValid(ValidityCell* c)
     {
         B.hold(c);
@@ -1399,7 +1420,20 @@ struct GraphLower
             if (const auto it = propKinds_.find(code.code[at(o).bc].c); it != propKinds_.end())
                 met = it->second;
         const std::uint8_t plain = elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray;
-        if (noted(i_, note::Shape) || failedBeside(note::Shape) || (met & ~plain & ~elemprof::kOther)) {
+        const bool failed = noted(i_, note::Shape) || failedBeside(note::Shape);
+        if (ElemKind kind; !failed && oneTyped(met, &kind)) {
+            // Typed arrays of one kind: what their elements' reads ask too, of the shape of those with the `length` made.
+            VM& vm = B.vm_;
+            JSObject* const p = vm.protos.typedArrays[std::size_t(kind)];
+            if (p && (vm.typedLengthKnown(p) || (vm.typedLengthSlow(p) && vm.typedLengthKnown(p)))) {
+                vm.restOnChain(p);
+                ckEpoch();
+                ckShape(o, vm.rootShapeFor(p, 0)->id);
+                def(make(NOp::LdTyLen, ty::Int, o, make1(NOp::CkTyped, 0, o, 0, std::uint32_t(kind), ckCell(o))));
+                return true;
+            }
+        }
+        if (failed || (met & ~plain & ~elemprof::kOther)) {
             // Typed arrays too, those whose prototype has the `length` made.
             VM& vm = B.vm_;
             std::uint32_t shapes[2] = {0, 0};
@@ -1908,6 +1942,12 @@ struct GraphLower
             return ep;
         return ep & kArray ? kArray : ep & kNumArray ? kNumArray : ep;
     }
+    /// The one kind of typed array that `met` names, and nothing else.
+    static bool oneTyped(std::uint16_t met, ElemKind* kind)
+    {
+        *kind = met == elemprof::kUint8 ? ElemKind::Uint8 : met == elemprof::kInt32 ? ElemKind::Int32 : ElemKind::Float64;
+        return met == elemprof::kUint8 || met == elemprof::kInt32 || met == elemprof::kFloat64;
+    }
     /// The kinds of plain array the site has met: one class of them, or none for several.
     static bool oneClass(std::uint16_t ep, ObjClass* cls)
     {
@@ -2216,7 +2256,9 @@ struct GraphLower
             const Id idx = index(in.b);
             const Id x = asTag(reg(in.c));
             const Id tok = ckCell(o);
+            const std::uint8_t rest = restHoles();
             const Id v = make(NOp::PutElem, 0, o, idx, x);
+            at(v).flag |= rest;
             at(v).in[3] = tok;
             at(v).aux = 3;
             at(v).cond = std::uint8_t(ep & elemprof::kArray ? ObjClass::Array : ep & elemprof::kNumArray ? ObjClass::NumArray : ObjClass::IntArray);
@@ -2253,7 +2295,9 @@ struct GraphLower
         const bool stays = cls == ObjClass::NumArray ? y.rep == Rep::F64 || within(y.type, ty::Num) : cls == ObjClass::IntArray ? y.type == ty::Int : true;
         const Id x = cls == ObjClass::NumArray && stays ? asF64(reg(in.c)) : asTag(reg(in.c));
         const Id tok = ckCls(o, cls);
+        const std::uint8_t rest = restHoles();
         const Id v = make(NOp::PutElem, 0, o, idx, x);
+        at(v).flag |= rest;
         at(v).in[3] = tok;
         at(v).aux = !stays;
         at(v).cond = std::uint8_t(cls);

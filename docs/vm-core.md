@@ -487,6 +487,16 @@ that a guard made for a function takes each copy of it. `filter(fn)(data)` after
 Some callees come in this way only (`comesLater`): those that have the body of a getter, a setter or a constructor in place
 themselves. They make copies long, and a program waits in its first rounds for the code of these copies. `mergeInline` marks the call (`CallTargets::later`), and its samples count from then on.
 
+Two more kinds of call wait for longer (`kMuchLater`): one sample for each 16 instructions of the caller, 12 at least, because all of
+the caller is compiled again for one call. The first kind calls a small function that its own calls in place have made too
+large. The caller then takes in the older block of that function (`smallerBody`), and its calls one by one as far as
+there is room. A function that loops is left as it is. The second kind is a call that one more level would take in
+(`mergeLevels`). To take in either kind at once made first rounds up to 40% slower.
+
+Code found hot in this way goes on until the copy's optimized code is there. `noteHotCallee` makes the copy and its
+baseline code, and a helper compiles it with the profile it has from its parts. The copy waits in `Tier1Code::copyAhead`, and a later
+sample puts it in place. richards: 2.35 -> 1.87 ms per round, with its first round as before.
+
 A loop may turn hot after its block was looked at for another loop, or before its calls had run. So before the code for a
 loop is made, `mergeAgain` looks once more for calls to take in, when the block has no copy yet. It takes only those between
 the head of the loop and its last back edge that are in no function run in place already. These copies count to the same three;

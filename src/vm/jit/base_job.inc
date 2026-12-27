@@ -420,7 +420,7 @@ struct BaseJob
     static bool fits(VM& vm, CodeBlock* code)
     {
         const std::size_t limit = vm.ctx.options.jit.codeCacheLimit;
-        return code->code.size() <= 20000 && entryStub() && !JSFunction::outOfLine(code->upvals.size()) && !(limit && codeInUse() > limit);
+        return code->code.size() <= 10000 && entryStub() && !JSFunction::outOfLine(code->upvals.size()) && !(limit && codeInUse() > limit);
     }
 };
 

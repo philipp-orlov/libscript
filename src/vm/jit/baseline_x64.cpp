@@ -1679,11 +1679,21 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
             *owner == code) {
             const bool atStop = header != 0xFFFFFFFFu && (code->flags & CodeBlock::kGenerator) && header > 0 &&
                                 ssa::stops(code->code[header - 1].opcode());
-            if (CodeBlock* d = mergeInline(*vm, code, atStop || brief ? 0xFFFFFFFFu : header)) {
+            // (A call that soon leaves a loop with no calls: the others are looked at from the function's start, or from another
+            // loop, whichever comes next. One that is seen at neither for long is entered seldom: it keeps its calls, whose
+            // code is made already.)
+            constexpr std::uint8_t kMergeWaits = 8;
+            bool elsewhere = false;
+            if (CodeBlock* d = mergeInline(*vm, code, atStop ? 0xFFFFFFFFu : header, brief && code->mergeWaits < kMergeWaits ? &elsewhere : nullptr)) {
                 if (runCopy(*vm, fr, code, owner, d) && header == 0xFFFFFFFFu) {
                     code->tier2Counter = vm->tier2Threshold > 0 ? vm->tier2Threshold : 0x40000000;
                     return nullptr;
                 }
+            } else if (elsewhere) {
+                ++code->mergeWaits;
+                code->mergeTried = false;
+                code->tier2Counter = vm->tier2Threshold / 16;
+                return nullptr;
             }
         }
         // A loop that turns hot when its block was looked at already, for another loop or before the calls in it had run: its

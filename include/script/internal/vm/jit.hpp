@@ -261,7 +261,7 @@ std::uint32_t tableSizeOf(JSObject* table) noexcept;
 /// Also where optimized code probes the key index (`slots`, its begin and end) and an entry's `key`, `value` and `live`.
 struct TableLayout
 {
-    std::int32_t entries = 0, dead = 0;
+    std::int32_t entries = 0, dead = 0, last = 0;  ///< `last`: the position of the entry found last
     std::int32_t slots = 0, key = 0, value = 0, live = 0, seq = 0;
     std::int32_t nextSeq = 0;  ///< in the state: the number of the next entry to come
     bool ok = false;
@@ -390,7 +390,7 @@ std::vector<std::uint16_t> entryUndefs(const CodeBlock& c, bool* readsThis);
 /// with its own fast paths. `SCRIPT_VM_SSA` sets it; by default it is 2 on every target.
 int ssaTierMode() noexcept;
 /// From a loop that turned hot (`loop`, its header): only when a call in that loop is one to take in.
-CodeBlock* mergeInline(VM& vm, CodeBlock* code, std::uint32_t loop = ~0u);
+CodeBlock* mergeInline(VM& vm, CodeBlock* code, std::uint32_t loop = ~0u, bool* elsewhere = nullptr);
 /// The same in a block looked at already, which may be a copy: for the callees found hot since (`noteHot`), or for the calls of
 /// the loop at `loop`, when it is not ~0u. `all`: for every call that has run by now.
 CodeBlock* mergeAgain(VM& vm, CodeBlock* code, std::uint32_t loop, bool all = false);

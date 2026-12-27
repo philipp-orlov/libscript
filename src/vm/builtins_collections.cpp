@@ -173,20 +173,20 @@ private:
 /// that was deleted stays in its slot until the table is rebuilt, so a probe goes past it.
 struct KeyIndex
 {
-    /// Pointers and small integers differ in few bits, and the low ones are what a mask keeps: mixed first.
+    /// Keys often are in arithmetic progression: objects made one after another, numbers counted by a step. One multiply keeps
+    /// them so, and whole runs of slots collide; a second, of a folded product, does not.
     static std::size_t spread(JSValue key) noexcept
     {
-        // (A small integer, the usual number key: what KeyHash gives for it, without the way through a double. A number's
-        // hash is mixed already, by a multiply: compiled code probes with it as it is.)
-        if (key.isInt32()) {
-            const std::uint64_t h = std::uint64_t(std::int64_t(key.asInt32())) * base::kGoldenRatio64;
-            return std::size_t(h ^ (h >> 32));
+        if (isString(key))
+            return const_cast<StringCell*>(asString(key))->hash();  // (mixed well, and kept by the string)
+        std::uint64_t h;
+        if (key.isNumber() && !key.isInt32()) {
+            h = KeyHash()(KeyBox{key});  // (the first multiply is in it: a double may be the same number as an int32)
+        } else {
+            h = (key.isInt32() ? std::uint64_t(std::int64_t(key.asInt32())) : KeyHash()(KeyBox{key})) * base::kGoldenRatio64;
+            h ^= h >> 32;
         }
-        std::uint64_t h = isString(key) ? const_cast<StringCell*>(asString(key))->hash() : KeyHash()(KeyBox{key});
-        if (key.isNumber())
-            return std::size_t(h);
-        h *= base::kGoldenRatio64;
-        return std::size_t(h ^ (h >> 29));
+        return std::size_t(h * base::kGoldenRatio64 >> 32);
     }
     TableVec<std::uint32_t> slots;
     std::size_t used = 0;  ///< slots that are not empty
@@ -284,7 +284,7 @@ struct TableState : NativeState
     {
         entries.drop(vm);
         index.slots.drop(vm);
-        dead = 0;
+        dead = last = 0;
     }
     void values(Vec<JSValue>& out) const override
     {
@@ -391,7 +391,7 @@ struct TableState : NativeState
         // A table that held many more once (a burst) gives the room back: a quarter or less in use.
         if (entries.capacity() > 16 && to * 4 <= entries.capacity())
             entries.move(owner, std::max<std::size_t>(to, 2));
-        dead = 0;
+        dead = last = 0;
         index.rebuild(owner, entries);
     }
     /// The first live entry after sequence `after`. `hint`: where the entry of `seq` was last (an iterator's), kept up.
@@ -1730,6 +1730,7 @@ TableLayout tableLayout() noexcept
         TableLayout l;
         l.entries = std::int32_t(reinterpret_cast<const char*>(&t.entries) - base);
         l.dead = std::int32_t(reinterpret_cast<const char*>(&t.dead) - base);
+        l.last = std::int32_t(reinterpret_cast<const char*>(&t.last) - base);
         l.slots = std::int32_t(reinterpret_cast<const char*>(&t.index.slots) - base);
         l.key = std::int32_t(offsetof(bi::Entry_, key));
         l.value = std::int32_t(offsetof(bi::Entry_, value));

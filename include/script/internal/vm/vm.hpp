@@ -842,6 +842,10 @@ struct VM : EngineRuntime, RealmState
     };
     static constexpr std::size_t kReplaceHits = 4096;  // (the 53 of `replaceMade` is for half of them)
     std::unique_ptr<ReplaceHit[]> replaceHits;
+    /// What the RegExps of the patterns that the constructor was given last have in common (`RegExpText`), with a count each:
+    /// a pattern given again is not read, checked or copied again. Null, or `kMadeRegExps` places.
+    static constexpr std::size_t kMadeRegExps = 64;
+    std::unique_ptr<void*[]> madeRegExps;
     /// The table of shapes by id; it never moves, so compiled code can name it.
     Shape* const* shapeTable() const noexcept { return shapeTable_; }
     const void* shapeTableAt() const noexcept { return &shapeTable_; }

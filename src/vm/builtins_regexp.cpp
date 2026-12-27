@@ -261,6 +261,16 @@ RegExpText* textFor(VM& vm, StringView pattern, StringView flagText)
         vm.throwError(ErrorCode::SyntaxError, "Invalid regular expression flags");
         return nullptr;
     }
+    void** place = nullptr;
+    if (pattern.size() <= Recent::kLongest) {
+        if (!vm.madeRegExps)
+            vm.madeRegExps = std::make_unique<void*[]>(VM::kMadeRegExps);
+        place = &vm.madeRegExps[(std::hash<StringView>()(pattern) ^ bits * 0x9E3779B1u) % VM::kMadeRegExps];
+        if (auto* made = static_cast<RegExpText*>(*place); made && made->flags == bits && StringView(made->source) == pattern) {
+            ++made->refs;
+            return made;
+        }
+    }
     // A pattern is only checked here, unless its program is there: many are made that nothing is matched with.
     std::string error;
     std::shared_ptr<const regex::Program> program;
@@ -281,6 +291,12 @@ RegExpText* textFor(VM& vm, StringView pattern, StringView flagText)
     text->flags = bits;
     if (program)
         text->setProgram(std::move(program));
+    if (place) {
+        if (*place)
+            static_cast<RegExpText*>(*place)->release();
+        *place = text;
+        ++text->refs;
+    }
     return text;
 }
 
@@ -1190,24 +1206,22 @@ NATIVE(regexpCtor)
         o = asObject(self);
         keep = Handle::retained(self);
     }
-    String source, flagText;
+    StringView source, flagText;
     if (!sourceValue.get().isUndefined()) {
-        JSValue t = toStringValue(vm, sourceValue.get());
-        if (t.isException())
-            return t;
-        source = String(asString(t)->text());
-        release(t);
+        sourceValue = Handle::adopt(toStringValue(vm, sourceValue.get()));
+        if (sourceValue.get().isException())
+            return sourceValue.get();
+        source = asString(sourceValue.get())->text();
     }
     if (!flagValue.get().isUndefined()) {
-        JSValue t = toStringValue(vm, flagValue.get());
-        if (t.isException())
-            return t;
-        flagText = String(asString(t)->text());
-        release(t);
+        flagValue = Handle::adopt(toStringValue(vm, flagValue.get()));
+        if (flagValue.get().isException())
+            return flagValue.get();
+        flagText = asString(flagValue.get())->text();
     }
     if (plain)
-        return newRegExp(vm, StringView(source), StringView(flagText));
-    if (!initialize(vm, o, StringView(source), StringView(flagText)))
+        return newRegExp(vm, source, flagText);
+    if (!initialize(vm, o, source, flagText))
         return JSValue::exception();
     dataOf(keep.get())->legacy = false;
     return keep.take();
@@ -2734,6 +2748,14 @@ JSValue callSymbolMethod(VM& vm, JSValue pattern, Key symbol, JSValue string, co
 bool isRegExpValue(VM& vm, JSValue v, bool* ok)
 {
     return isRegExpArg(vm, v, ok);
+}
+
+void forgetRegExps(VM& vm) noexcept
+{
+    for (std::size_t k = 0; vm.madeRegExps && k < VM::kMadeRegExps; ++k)
+        if (void* const made = vm.madeRegExps[k])
+            static_cast<RegExpText*>(made)->release();
+    vm.madeRegExps.reset();
 }
 
 JSValue newRegExp(VM& vm, StringView pattern, StringView flags)

@@ -2915,6 +2915,19 @@ struct GraphLower
                 return viewCall(f);
             return false;
         }
+        if (JSFunction* f = in.c < 2 ? nativeGuess() : nullptr; f && f->rare() && f->rare()->native == numberTextNative(in.c == 1) && !otherRealm(B.vm_, f)) {
+            // `String(n)` and `n.toString()` of a number, and `String(s)` of a string.
+            const unsigned of = in.b + 1u + in.c;
+            const std::uint16_t t = think(of);
+            const bool text = in.c && (t & (ty::Num | ty::Str)) == ty::Str;
+            if ((text || (t & ty::Num)) && !noted(i_, note::Shape | note::Miss)) {
+                callee(f);
+                const Id v = asTag(reg(of));
+                ckType(v, text ? ty::Str : ty::Num);
+                def(text ? v : pureC(ty::Str, reinterpret_cast<std::uint64_t>(&graphNumberText), {kVm, 0}, v));
+                return true;
+            }
+        }
         if (JSFunction* f = in.c == 1 || in.c == 2 ? nativeGuess() : nullptr) {
             const bool global = f->rare() && tameAnswers(f) == 2;  // (the functions of the global object: of a number the same)
             if (f->rare() && (f->rare()->native == numberIsNative() || (global && (think(in.b + 2u) & ty::Num) && !noted(i_, note::NotNum))) && in.c == 1 &&
@@ -3208,6 +3221,18 @@ struct GraphLower
     {
         const JSValue i = JSValue::raw(at);
         return i.isInt32() ? scriptVmSsaCharAt(vm, asString(JSValue::raw(s)), std::uint32_t(i.asInt32())) : 0;
+    }
+    static std::uint64_t graphNumberText(VM* vm, std::uint64_t n) noexcept
+    {
+        const JSValue v = JSValue::raw(n);
+        // (`toStringValue`: a small number whose atom is there already.)
+        if (const std::uint32_t i = std::uint32_t(v.asInt32()); v.isInt32() && i < VM::kSmallIndexKeys && vm->smallIndexKeys[i])
+            return JSValue::cell(vm->smallIndexKeys[i]).bits;
+        try {
+            return toStringValue(*vm, v).bits;
+        } catch (...) {
+            return 0;
+        }
     }
     static std::uint64_t graphFromCharCode(VM* vm, std::uint64_t c) noexcept
     {

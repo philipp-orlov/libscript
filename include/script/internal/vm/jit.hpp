@@ -309,6 +309,7 @@ FastNative arrayPushNative() noexcept;
 FastNative arrayPopNative() noexcept;
 /// `String.fromCharCode`: compiled code gives a one-argument call of a character below 256 its kept string.
 FastNative stringFromCharCodeNative() noexcept;
+FastNative numberTextNative(bool of) noexcept;
 /// Whether a `Math` native's data is `Math.sqrt`'s, which compiled code does with one instruction.
 bool mathUnaryIsSqrt(const void* data) noexcept;
 

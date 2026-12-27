@@ -4879,6 +4879,75 @@ struct GraphEmit
             a.rawBranch(have);
         });
     }
+    /// `scriptVmSliceIs` without the call: the usual `text.slice(i, i + 5) === "const"`, a word of up to eight units below 256 and
+    /// a part as long that is all in the text.
+    void sliceIs(Id v, const graph::CCallee& c, Label& end)
+    {
+        using namespace graph;
+        const Node& n = nd(v);
+        const std::uint64_t how = std::uint64_t(c.args[3] - CCallee::kImm);
+        const StringView is = asString(JSValue::raw(std::uint64_t(c.args[4] - CCallee::kImm)))->text();
+        const std::int32_t k = std::int32_t(is.size());
+        if ((how & 3) != 2 || how >> 2 == 2 || k == 0 || k > 8 || std::any_of(is.begin(), is.end(), [](Char u) { return u > 255; }))
+            return;  // (`substr` has a count)
+        std::uint16_t units[8];
+        std::uint8_t bytes[8];
+        for (std::int32_t u = 0; u < k; ++u)
+            units[u] = is[std::size_t(u)], bytes[u] = std::uint8_t(is[std::size_t(u)]);
+        Label slow, outside, wide, same;
+        const int s = gpr(n.in[0], kT0), from = value(n.in[1], kT1), to = value(n.in[2], kT2);
+        const auto test = [this](unsigned bits) {  // of kT3
+            a.rawImm(kT2, bits);
+            rrr(0x6A000000u, kZ, kT3, kT2);
+        };
+        const auto compare = [&](const void* want, std::int32_t left) {
+            const auto* p = static_cast<const std::uint8_t*>(want);
+            for (std::int32_t at = 0; left > 0;) {
+                const std::int32_t size = left >= 8 ? 8 : left >= 4 ? 4 : left >= 2 ? 2 : 1;
+                std::uint64_t x = 0;
+                std::memcpy(&x, p, std::size_t(size));
+                ld(size == 8 ? At::LdrX : size == 4 ? At::LdrW : size == 2 ? At::LdrH : At::LdrB, kT1, kT2, at);
+                if (size == 8)
+                    cmpXI(kT1, x);
+                else
+                    cmpWI(kT1, std::int32_t(std::uint32_t(x)));
+                at += size, p += size, left -= size;
+                if (left)
+                    cond(NE, same);
+            }
+        };
+        rrr(0xCB000000u, kT3, to, from);
+        cmpXI(kT3, std::uint64_t(k));
+        cond(NE, slow);
+        rrr(0xCA000000u, kT3, from, kTag);
+        a.raw(0xD35FFC00u | unsigned(kT3) << 5 | unsigned(kT3));  // lsr x17, x17, #31: not zero, no int32 from 0 on
+        a.rawZero(true, true, kT3, slow);
+        ld(At::LdrW, kT2, s, kStrLength);
+        a.raw(0x11000000u | unsigned(k) << 10 | unsigned(from) << 5 | unsigned(kT3));  // add w17, from, #k
+        cmpW(kT3, kT2);
+        cond(HI, slow);
+        ld(At::LdrB, kT3, s, kStrBits);
+        test(StringCell::kOutOfLine);
+        cond(NE, outside);
+        a.rawAdd(kT2, s, kStrChars);
+        a.bind(wide);
+        a.raw(0x8B204400u | unsigned(from) << 16 | unsigned(kT2) << 5 | unsigned(kT2));  // add x16, x16, from, uxtw #1
+        compare(units, 2 * k);
+        a.bind(same);
+        cset(outG(v), EQ);
+        a.raw(0x91001800u | unsigned(outG(v)) << 5 | unsigned(outG(v)));  // add x, x, #6: false or true
+        a.rawBranch(end);
+        a.bind(outside);
+        test(StringCell::kRope);
+        cond(NE, slow);
+        test(StringCell::kLatin1);
+        ld(At::LdrX, kT2, s, kStrChars);
+        cond(EQ, wide);
+        a.raw(0x8B204000u | unsigned(from) << 16 | unsigned(kT2) << 5 | unsigned(kT2));
+        compare(bytes, k);
+        a.rawBranch(same);
+        a.bind(slow);
+    }
     void callC(Id v)
     {
         using namespace graph;
@@ -4889,6 +4958,8 @@ struct GraphEmit
         Label end;
         if (c.regexp)
             c.site ? refusesSite(v, c, end) : refuses(v, c, end);
+        if (c.fn == reinterpret_cast<std::uint64_t>(&scriptVmSliceIs))
+            sliceIs(v, c, end);
         const std::int32_t room = save(r);
         graph::List<Move> m;
         for (std::size_t k = 0; k < c.args.size(); ++k) {

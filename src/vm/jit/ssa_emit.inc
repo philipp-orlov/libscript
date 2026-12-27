@@ -6395,7 +6395,7 @@ JSFunction* Baseline::ssaLeafCallee(std::uint32_t i, std::uint32_t callee)
         if (in.c > kMostLeafArgs)
             return nullptr;
         return (f->flags & JSFunction::kNative) && f->rare() && f->rare()->boundTarget.isUndefined() &&
-                       ((f->flags & JSFunction::kLeaf) || f->rare()->native == arrayIsArrayNative() ||
+                       ((f->flags & JSFunction::kLeaf) || (in.c && f->rare()->native == arrayIsArrayNative()) ||
                         (in.c == 2 && (f->rare()->native == mathPowNative() || f->rare()->native == mathAtan2Native() ||
                                        f->rare()->native == mathHypotNative())) ||
                         (in.c == 1 && f->rare()->native == stringFromCharCodeNative()) ||

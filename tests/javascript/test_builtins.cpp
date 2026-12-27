@@ -2274,10 +2274,13 @@ TEST(intlRelativeTimeFormat)
         f('ru', 3, 'day', { style: 'short' }); f('es', -1234, 'hour', { style: 'short' }); f('hi', 1234567.5, 'second', { style: 'narrow' }); f('ar-EG', -12.25, 'day', { style: 'narrow' });
         const g = new Intl.RelativeTimeFormat('de');
         r.push(JSON.stringify(g.formatToParts(-1234.56, 'days')), JSON.stringify(new Intl.RelativeTimeFormat('de', { numeric: 'auto' }).formatToParts(1, 'day')));
+        // (A word that reads as the number does is one part, and there is none for hours.)
+        const nb = new Intl.RelativeTimeFormat('nb', { numeric: 'auto', style: 'narrow' });
+        r.push([[2, 'day'], [2.004, 'day'], [2.05, 'day'], [2, 'hour'], [-0, 'day']].map(([v, u]) => nb.formatToParts(v, u).map(p => p.value).join('_')).join());
         for (const [v, u] of [[NaN, 'day'], [Infinity, 'day'], [1, 'daily'], [1, 'sday'], [1, '']])
             try { g.format(v, u); r.push('taken'); } catch (e) { r.push(e.name); }
         try { g.format(1, Symbol()); } catch (e) { r.push(e.name); }
         try { g.format.call({}, 1, 'day'); } catch (e) { r.push(e.name); }
         r.join('|').replace(/\s/g, ' '))js"),
-             std::string(R"js(через 1 день|через 21 день|через 3 дня|через 5 дней|через 11 дней|через 1,5 дня|hace 1234 horas|dentro de 12.345 horas|12,34,567.5 सेकंड में|خلال يومين|قبل ١٢٫٢٥ يوم|0 weeks ago|in 0 weeks|in 0 weeks|in 0.002 weeks|in 1 week|100,000,000,000,000,000 years ago|yesterday|this qtr.|in 3 days|tomorrow|in 1.99 days|0.5 days ago|in 4 months|через 3 дн.|hace 1234 h|12,34,567.5 से॰ में|قبل ١٢٫٢٥ يوم|[{"type":"literal","value":"vor "},{"type":"integer","value":"1","unit":"day"},{"type":"group","value":".","unit":"day"},{"type":"integer","value":"234","unit":"day"},{"type":"decimal","value":",","unit":"day"},{"type":"fraction","value":"56","unit":"day"},{"type":"literal","value":" Tagen"}]|[{"type":"literal","value":"morgen"}]|RangeError|RangeError|RangeError|RangeError|RangeError|TypeError|TypeError)js"));
+             std::string(R"js(через 1 день|через 21 день|через 3 дня|через 5 дней|через 11 дней|через 1,5 дня|hace 1234 horas|dentro de 12.345 horas|12,34,567.5 सेकंड में|خلال يومين|قبل ١٢٫٢٥ يوم|0 weeks ago|in 0 weeks|in 0 weeks|in 0.002 weeks|in 1 week|100,000,000,000,000,000 years ago|yesterday|this qtr.|in 3 days|tomorrow|in 1.99 days|0.5 days ago|in 4 months|через 3 дн.|hace 1234 h|12,34,567.5 से॰ में|قبل ١٢٫٢٥ يوم|[{"type":"literal","value":"vor "},{"type":"integer","value":"1","unit":"day"},{"type":"group","value":".","unit":"day"},{"type":"integer","value":"234","unit":"day"},{"type":"decimal","value":",","unit":"day"},{"type":"fraction","value":"56","unit":"day"},{"type":"literal","value":" Tagen"}]|[{"type":"literal","value":"morgen"}]|+2 d.,+2 d.,+_2_,_05_ d.,+_2_ t,i dag|RangeError|RangeError|RangeError|RangeError|RangeError|TypeError|TypeError)js"));
 }

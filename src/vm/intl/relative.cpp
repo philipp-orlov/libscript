@@ -3,9 +3,9 @@
 
 // Intl.RelativeTimeFormat's formatter. ICU formats the first number of each kind (unit, before or after now, plural
 // category), and the text around the number is kept. The numbers that follow are put into that text here: a number of at
-// most three decimals with the locale's digits and separators, its plural category from CLDR's rules. ICU still formats
-// what this does not know: the words for "yesterday" and "now", very large numbers, a locale whose numbers are of another
-// form.
+// most three decimals with the locale's digits and separators, its plural category from CLDR's rules. The words for
+// "yesterday" and "now" are kept too. ICU still formats what this does not know: very large numbers, a locale whose
+// numbers are of another form.
 
 #include <algorithm>
 #include <cmath>
@@ -234,6 +234,7 @@ struct Text
     Span spans[48];
     std::uint32_t count = 0;
 
+    std::u16string_view view() const noexcept { return {units, size}; }
     void put(std::u16string_view s)
     {
         std::memcpy(units + size, s.data(), s.size() * sizeof(char16_t));
@@ -293,7 +294,7 @@ public:
         f->position_ = u.ucfpos_open(st);
         if (failed(*st))
             return nullptr;
-        f->short_ = f->knowNumbers(id);
+        f->short_ = f->knowNumbers(id, number);
         f->makeObjects(vm);
         return f;
     }
@@ -322,24 +323,33 @@ public:
     /// The text, or with `parts` the array of its parts. Owned.
     JSValue format(VM& vm, double value, int unit, bool always, bool parts)
     {
-        // "yesterday": at a whole number of units, at most two. ICU looks at the hundredths.
-        const bool words = !always && std::fabs(value) < 2.1 && std::fabs(value - std::round(value)) < 0.02;
-        if (short_ && !words && std::fabs(value) < 1e15) {
+        // A text with no number in it.
+        const auto literal = [&](Frame& frame) {
+            const Span all{kLiteral, 0, std::uint32_t(frame.before.size())};
+            return parts ? list(vm, frame.before, &all, 1, unit, &frame) : around(vm, frame, 0);
+        };
+        const bool past = std::signbit(value);
+        bool here = short_ && std::fabs(value) < 1e15;
+        // "yesterday": at a whole number of units, at most two, when rounded to the hundredth as ICU does.
+        if (here && !always && std::fabs(value) < 2.1 && int(std::fabs(value) * 100 + 0.5) % 100 == 0) {
+            Frame& word = frames_[unit][past][kPlurals + int(std::fabs(value) + 0.5)];
+            here = word.known || learnWord(word, value, unit);
+            if (here && !word.number)
+                return literal(word);
+        }
+        if (here) {
             Operands x;
             Text text;
-            const bool past = std::signbit(value);
             char digits[24];
             const int whole = decimalOf(std::fabs(value), digits, &x);
             Frame& frame = frames_[unit][past][n_.rules.select(x)];
             if (frame.known || learn(frame, value, unit)) {
-                if (frame.number) {
-                    write(text, frame, digits, whole, x.places);
-                    // (Hardly ever a text that was made before: not looked for in the table of names.)
-                    return parts ? list(vm, StringView(text.units, text.size), text.spans, text.count, unit, &frame)
-                                 : JSValue::cell(vm.ctx.newString(StringView(text.units, text.size)));
-                }
-                const Span all{kLiteral, 0, std::uint32_t(frame.before.size())};
-                return parts ? list(vm, frame.before, &all, 1, unit, &frame) : around(vm, frame, 0);
+                if (!frame.number)
+                    return literal(frame);
+                write(text, frame, digits, whole, x.places);
+                // (Hardly ever a text that was made before: not looked for in the table of names.)
+                return parts ? list(vm, StringView(text.units, text.size), text.spans, text.count, unit, &frame)
+                             : JSValue::cell(vm.ctx.newString(StringView(text.units, text.size)));
             }
         }
         std::u16string_view text;
@@ -493,8 +503,19 @@ private:
         text.put(kLiteral, frame.after);
     }
 
+    /// |value| as it is written here, with nothing around it.
+    Text numberOf(double value) const
+    {
+        Operands x;
+        Text text;
+        char digits[24];
+        const int whole = decimalOf(std::fabs(value), digits, &x);
+        write(text, Frame(), digits, whole, x.places);
+        return text;
+    }
+
     /// The numbers of ICU's locale `id`, learned by the first formatter of it in the process. False when they are not for here.
-    bool knowNumbers(const std::string& id)
+    bool knowNumbers(const std::string& id, const UNumberFormat* number)
     {
         static std::mutex mutex;
         static std::unordered_map<std::string, std::unique_ptr<const Numbers>>& known = *new std::unordered_map<std::string, std::unique_ptr<const Numbers>>;
@@ -506,7 +527,7 @@ private:
                 return it->second != nullptr;
             }
         }
-        const bool good = n_.rules.load(id) && learnNumbers() && agrees();
+        const bool good = n_.rules.load(id) && learnNumbers(number) && agrees();
         const std::lock_guard<std::mutex> lock(mutex);
         if (known.size() >= 100)
             known.clear();
@@ -514,51 +535,43 @@ private:
         return good;
     }
 
-    /// The locale's digits, separators and sizes of groups, from two numbers that ICU formats. False when they are of a
-    /// form that is not for here.
-    bool learnNumbers()
+    /// The locale's digits, separators and sizes of groups. False when they are of a form that is not for here.
+    bool learnNumbers(const UNumberFormat* number)
     {
-        std::u16string_view text;
-        std::vector<Span> spans;
+        const Api& u = api();
         UErrorCode st = U_ZERO_ERROR;
-        // (1234567890.5: the point and all digits.)
-        if (!ask(1234567890.5, 4, true, &text, &spans, &st))
-            return false;
-        int digit = 0;
-        std::vector<int> groups;
-        for (const Span& s : spans) {
-            const std::u16string_view units = text.substr(s.begin, s.end - s.begin);
-            if (s.part == kInteger) {
-                groups.push_back(int(units.size()));
-                for (const char16_t c : units) {
-                    if (digit == 10)
-                        return false;
-                    n_.digits[++digit % 10] = c;
-                }
-            } else if (s.part == kGroup) {
-                n_.group = units;
-            } else if (s.part == kDecimal) {
-                n_.point = units;
-            }
-        }
-        if (digit != 10 || n_.point.empty() || n_.group.size() > 2 || n_.point.size() > 2)
-            return false;
-        if (groups.size() > 1) {
-            n_.primary = groups.back();
-            n_.secondary = groups.size() > 2 ? groups[groups.size() - 2] : n_.primary;
-        }
-        // How many digits there are before the first separator at least.
-        for (double v = 1234; n_.primary && n_.minimum < 4; v *= 10, ++n_.minimum) {
-            spans.clear();
-            if (!ask(v, 4, true, &text, &spans, &st))
+        const auto symbol = [&](int which) {
+            char16_t units[8];
+            const std::int32_t n = u.unum_getSymbol(number, which, reinterpret_cast<UChar*>(units), 8, &st);
+            return failed(st) || n > 2 ? std::u16string() : std::u16string(units, std::size_t(n));
+        };
+        for (int k = 0; k < 10; ++k) {
+            const std::u16string digit = symbol(k ? UNUM_ONE_DIGIT_SYMBOL + k - 1 : UNUM_ZERO_DIGIT_SYMBOL);
+            if (digit.size() != 1)
                 return false;
-            bool separated = false;
-            for (const Span& s : spans)
-                separated = separated || s.part == kGroup;
-            if (separated)
+            n_.digits[k] = digit[0];
+        }
+        n_.point = symbol(UNUM_DECIMAL_SEPARATOR_SYMBOL);
+        n_.group = symbol(UNUM_GROUPING_SEPARATOR_SYMBOL);
+        if (n_.point.empty() || n_.group.empty())
+            return false;
+        if (!u.unum_getAttribute(number, UNUM_GROUPING_USED) || u.unum_getAttribute(number, UNUM_GROUPING_SIZE) <= 0)
+            return true;
+        n_.primary = u.unum_getAttribute(number, UNUM_GROUPING_SIZE);
+        n_.secondary = u.unum_getAttribute(number, UNUM_SECONDARY_GROUPING_SIZE);
+        if (n_.secondary <= 0)
+            n_.secondary = n_.primary;
+        if (n_.primary != 3)
+            return false;
+        // How many digits there are before the first separator at least.
+        for (double v = 1234; n_.minimum < 4; v *= 10, ++n_.minimum) {
+            std::u16string_view text;
+            if (!ask(v, 4, true, &text, nullptr, &st))
+                return false;
+            if (text.find(numberOf(v).view()) != text.npos)
                 break;
         }
-        return !n_.primary || n_.primary == 3;
+        return true;
     }
 
     /// Keep the text around the number of `value`. False when the text written here is not ICU's.
@@ -568,20 +581,16 @@ private:
         UErrorCode st = U_ZERO_ERROR;
         if (!ask(value, unit, true, &text, nullptr, &st))
             return false;
-        Operands x;
-        Text mine;
-        char digits[24];
-        const int whole = decimalOf(std::fabs(value), digits, &x);
-        write(mine, Frame(), digits, whole, x.places);
-        // The number stands in the text as it is written here, once. Else there is none in it, when ICU knows of none.
-        const std::u16string_view number(mine.units, mine.size);
-        std::size_t from = text.find(number), size = number.size();
-        if (from == text.npos || text.find(number, from + 1) != text.npos) {
-            std::vector<Span> spans;
-            if (!ask(value, unit, true, &text, &spans, &st) || spans.size() != 1 || spans[0].part != kLiteral)
+        // The number stands in the text as it is written here, once. Or there is none ("in two days", in Arabic): no digit.
+        const Text mine = numberOf(value);
+        std::size_t from = text.find(mine.view()), size = mine.size;
+        if (from == text.npos) {
+            if (text.find_first_of(std::u16string_view(n_.digits, 10)) != text.npos)
                 return false;
             from = text.size();
             size = 0;
+        } else if (text.find(mine.view(), from + 1) != text.npos) {
+            return false;
         }
         if (text.size() - size > 100)
             return false;
@@ -592,33 +601,41 @@ private:
         return true;
     }
 
+    /// Keep ICU's word for the whole number of units that `value` is near; with `frame.number` there is none. A word is the same
+    /// for all numbers of a hundredth, and a text with a number is not.
+    bool learnWord(Frame& frame, double value, int unit)
+    {
+        const double whole = std::floor(std::fabs(value) + 0.5);
+        std::u16string_view text;
+        UErrorCode st = U_ZERO_ERROR;
+        if (!ask(std::copysign(whole + 0.003, value), unit, false, &text, nullptr, &st))
+            return false;
+        frame.before = text;
+        if (!ask(std::copysign(whole + 0.004, value), unit, false, &text, nullptr, &st))
+            return false;
+        frame.number = text != frame.before;
+        frame.known = true;
+        return true;
+    }
+
     /// Whether what is written here is what ICU writes, for numbers of each plural category and form.
     bool agrees()
     {
-        for (const double v : {0.0, 1.0, 2.0, 3.0, 5.0, 11.0, 12.0, 21.0, 22.0, 100.0, 101.0, 1000.0, 1234.0, 123456.0, 1e6, 12345678.0, 0.1,
-                               1.5, 2.25, 21.1, 3.0005, 3.0015, 10.9996, 1234.0625, 999.99951}) {
+        for (const double v : {0.0, 1.0, 2.0, 3.0, 5.0, 11.0, 12.0, 21.0, 22.0, 100.0, 101.0, 1000.0, 1234.0, 123456.0, 1e6, 12345678.0, 1234567890.5,
+                               0.1, 1.5, 2.25, 21.1, 3.0005, 3.0015, 10.9996, 1234.0625, 999.99951}) {
             std::u16string_view text;
-            std::vector<Span> spans;
             UErrorCode st = U_ZERO_ERROR;
             Operands x;
             char digits[24];
             const int whole = decimalOf(v, digits, &x);
             Frame& frame = frames_[4][0][n_.rules.select(x)];
-            const bool parted = v >= 1000;  // (these have every part there is)
-            if ((!frame.known && !learn(frame, v, 4)) || !ask(v, 4, true, &text, parted ? &spans : nullptr, &st))
+            if ((!frame.known && !learn(frame, v, 4)) || !ask(v, 4, true, &text, nullptr, &st))
                 return false;
-            if (!frame.number) {
-                if (text != frame.before)
-                    return false;
-                continue;
-            }
             Text mine;
-            write(mine, frame, digits, whole, x.places);
-            if (text != std::u16string_view(mine.units, mine.size) || (parted && spans.size() != mine.count))
+            if (frame.number)
+                write(mine, frame, digits, whole, x.places);
+            if (text != (frame.number ? mine.view() : std::u16string_view(frame.before)))
                 return false;
-            for (std::size_t k = 0; k < spans.size(); ++k)
-                if (spans[k].part != mine.spans[k].part || spans[k].end != mine.spans[k].end)
-                    return false;
         }
         return true;
     }
@@ -676,7 +693,7 @@ private:
     UConstrainedFieldPosition* position_ = nullptr;
     bool short_ = false;  ///< numbers are written here
     Numbers n_;
-    Frame frames_[kUnitCount][2][kPlurals];
+    Frame frames_[kUnitCount][2][kPlurals + 3];  ///< by plural category, and the words for 0, 1 and 2
     JSValue objects_[kObjects] = {};
 };
 

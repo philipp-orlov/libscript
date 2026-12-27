@@ -2686,6 +2686,8 @@ struct GraphLower
             return false;
         const FastNative nat = f->rare()->native;
         const auto data = reinterpret_cast<std::uintptr_t>(f->rare()->nativeData);
+        if (!in.c && nat != dateGetTimeNative() && nat != dateGetterNative())
+            return false;  // (what is below looks at the first argument)
         if (nat == reflectOpNative() || nat == reflectProtoNative()) {
             callee(f);
             const std::int64_t how = nat == reflectOpNative() ? std::int64_t(data) : 16;

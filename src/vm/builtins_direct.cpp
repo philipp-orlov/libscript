@@ -50,42 +50,13 @@ inline StringView textOf(JSValue v) noexcept
     return s->text();
 }
 
-inline std::int64_t fromEnd(std::int64_t v, std::int64_t n) noexcept
-{
-    if (v < 0)
-        v = v + n < 0 ? 0 : v + n;
-    return v > n ? n : v;
-}
-
 // ------------------------------------------------------------------- strings ---
 
 /// `slice` (0), `substring` (1) and `substr` (2) with int32 places.
 template <int How>
-[[gnu::always_inline]] inline std::uint64_t sliceString(VM& vm, const JSValue* a, std::uint32_t argc) noexcept
+inline std::uint64_t sliceString(VM& vm, const JSValue* a, std::uint32_t argc) noexcept
 {
-    if (!argc || !a[1].isInt32() || (argc > 1 && !a[2].isInt32() && !a[2].isUndefined()))
-        return 0;
-    const StringView s = textOf(a[0]);
-    if (!s.data())
-        return 0;
-    const std::int64_t n = std::int64_t(s.size());
-    std::int64_t from = a[1].asInt32(), to = argc > 1 && a[2].isInt32() ? a[2].asInt32() : n;
-    if (How == 1) {
-        from = from < 0 ? 0 : from > n ? n : from;
-        to = to < 0 ? 0 : to > n ? n : to;
-        if (to < from)
-            std::swap(from, to);
-    } else {
-        from = fromEnd(from, n);
-        to = How == 0 ? fromEnd(to, n) : to < 0 ? from : to < n - from ? from + to : n;
-        if (to < from)
-            to = from;
-    }
-    try {
-        return directResult(vm, partOf(vm, a[0], s, std::size_t(from), std::size_t(to - from)));
-    } catch (...) {
-        return 0;
-    }
+    return argc ? sliceOf<How>(vm, a[0], a[1], argc > 1 ? a[2] : JSValue::undefined()) : 0;
 }
 
 DIRECT(scriptVmStringSlice) { return sliceString<0>(*vm, thisAndArgs, argc); }

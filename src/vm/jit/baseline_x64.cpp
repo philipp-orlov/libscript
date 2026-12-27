@@ -57,6 +57,7 @@
 #include "graph.hpp"
 #include "ssa.hpp"
 #include "../builtins_util.hpp"
+#include "../parts.hpp"
 
 #if defined(__GNUC__)
 // The compilers bake the offsets of fields of cells, which are not standard layout, into the code they emit.

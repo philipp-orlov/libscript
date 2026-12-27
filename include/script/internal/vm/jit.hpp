@@ -107,6 +107,8 @@ const ArrayHelper* arrayHelperOf(FastNative native) noexcept;
 /// `Object.prototype.hasOwnProperty`: compiled code asks `scriptVmSsaHasOwn` for a name on a plain object.
 FastNative hasOwnPropertyNative() noexcept;
 FastNative objectKeysNative() noexcept;
+/// What `map` and `filter` make their result with (builtins_array.cpp).
+FastNative arrayFilledNative() noexcept;
 /// `Object.hasOwn`: the same question with the object and the name as its arguments.
 FastNative objectHasOwnNative() noexcept;
 /// `Math.pow`, `Math.atan2`, `Math.hypot`: of two numbers, compiled code works them out itself (no leaves: they convert
@@ -254,6 +256,7 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmReflect(VM* vm, std::uint64_t ta
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmReflectSet(VM* vm, std::uint64_t target, std::uint64_t key, std::uint64_t value,
                                                            std::uint64_t receiver) noexcept;
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmHasOwnProperty(VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept;
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmObjectKeys(VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept;
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmObjectToString(VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept;
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaHasOwn(VM* vm, std::uint64_t self, std::uint64_t key) noexcept;
 /// `o[k]` of a dictionary object and an atom or symbol key, for compiled code whose megamorphic table missed: the value's

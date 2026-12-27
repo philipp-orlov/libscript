@@ -408,6 +408,7 @@ They run in this order. A letter in `GRAPH_OFF` turns a pass off in a build with
 | v | `values` | value numbering, constant folding, and types from the checks and branches passed |
 | k | `kinds` | shapes known by the way taken; one test in place of many |
 | m | `memory` | loads and checks that are known already; a store takes away only the places it can change |
+| t | `shortcuts` | a way that decides the next branch itself, by what it stored in an object or chose for a phi, goes on behind that branch |
 | w | `wholeSums` | sums of doubles of which only 32 bits are wanted become sums of int32s |
 | t | `lowSums` | sums of int32s of which only 32 bits are wanted, at most 8 deep, are made without an overflow check |
 | r | `narrow` | ranges of int32s: no overflow checks and no bound checks where the range proves them |

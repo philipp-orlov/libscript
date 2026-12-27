@@ -22,6 +22,7 @@
 #include <cstring>
 #include <functional>
 #include <map>
+#include <numeric>
 #include <tuple>
 #include <unordered_map>
 
@@ -2757,16 +2758,34 @@ struct Pass
         };
         auto ofBody = [&](Id v) { return v != kNo && !unmade(v) && ofLoop(v); };
         // (Each once: of a round is what another made, too.)
-        List<std::uint8_t> done(g.states.size(), 0);
+        // (A state that another block has too stays as it is there: what stands for a value may be another one here.)
+        List<std::pair<std::uint32_t, std::uint32_t>> done(g.states.size(), {kNo, kNo});
         const Id before = Id(g.nodes.size());
         for (std::uint32_t b = 0; b < nb; ++b) {
             if (side[b] || g.blocks[b].gone)
                 continue;
-            auto state = [&](std::uint32_t s) {
-                if (s != kNo && !done[s] && (done[s] = 1))
-                    for (std::uint32_t k = g.states[s].first, e = k + g.states[s].count; k < e; ++k)
-                        if (ofBody(g.regs[k].second))
-                            g.regs[k].second = atStart(g.regs[k].second, b);
+            auto state = [&](const std::uint32_t s) {
+                if (s == kNo)
+                    return s;
+                if (done[s].first != b) {
+                    State t = g.states[s];
+                    const std::uint32_t from = t.first;
+                    bool some = false;
+                    for (std::uint32_t k = from; k < from + t.count; ++k)
+                        some = some || ofBody(g.regs[k].second);
+                    done[s] = {b, s};
+                    if (some) {
+                        t.first = std::uint32_t(g.regs.size());
+                        for (std::uint32_t k = from; k < from + t.count; ++k) {
+                            auto r = g.regs[k];
+                            r.second = ofBody(r.second) ? atStart(r.second, b) : r.second;
+                            g.regs.push_back(r);
+                        }
+                        done[s].second = std::uint32_t(g.states.size());
+                        g.states.push_back(t);
+                    }
+                }
+                return done[s].second;
             };
             const List<Id> code = g.blocks[b].code;
             for (Id v : code) {
@@ -2783,9 +2802,10 @@ struct Pass
                             const Id by = g.nodes[v].op == NOp::Phi ? atEnd(x, g.blocks[b].preds[k]) : atStart(x, b);
                             g.lists[e][k] = by;
                         }
-                state(g.nodes[v].state);
+                const std::uint32_t s = state(g.nodes[v].state);
+                g.nodes[v].state = s;
             }
-            state(g.blocks[b].state);
+            g.blocks[b].state = state(g.blocks[b].state);
         }
     }
     /// The blocks in the order `order`, which has them all.
@@ -2807,6 +2827,173 @@ struct Pass
         g.blocks = std::move(blocks);
         sweep();  // (first: what no loop goes to any more has no dominator)
         shape();
+    }
+    // ---- branches decided by the way taken ----
+    /// What the slot `slot` of `o` holds at the end of block `b`, or (`kShapeOf`) the shape `o` has there. kNo: not known.
+    static constexpr std::uint32_t kShapeOf = kNo;
+    std::uint32_t heldAt(Id o, std::uint32_t slot, std::uint32_t b) const
+    {
+        for (int most = 300;; b = g.blocks[b].preds[0]) {
+            const auto& code = g.blocks[b].code;
+            for (std::size_t k = code.size(); k-- > 0;) {
+                const Node& n = g.nodes[code[k]];
+                if (--most < 0)
+                    return kNo;
+                if (code[k] == o && n.op != NOp::NewObj)
+                    return kNo;
+                if (slot == kShapeOf ? (n.in[0] == o || code[k] == o) && shapeOf(code[k]) : n.in[0] == o && n.op == NOp::StAdd && (n.imm & 0xFFFF) == slot)
+                    return slot == kShapeOf ? std::uint32_t(shapeOf(code[k])) : n.in[1];
+                if (code[k] == o)
+                    return kNo;
+                if (slot != kShapeOf && n.in[0] == o && (n.op == NOp::StSlot || n.op == NOp::LdSlot) && slotIndex(n) == slot)
+                    return n.op == NOp::StSlot ? n.in[1] : code[k];
+                if (!(writesOf(n) & (slot == kShapeOf ? mm::Shape : mm::Slot)))
+                    continue;
+                if (n.op == NOp::StSlot ? slotIndex(n) != slot || distinct(o, n.in[0]) : n.op == NOp::StAdd && distinct(o, n.in[0]))
+                    continue;
+                if (n.op == NOp::StAdd && slot != kShapeOf && (n.imm & 0xFFFF) != slot)
+                    continue;
+                return kNo;
+            }
+            if (g.blocks[b].preds.size() != 1)
+                return kNo;
+        }
+    }
+    /// The way from `p` into `to`, which others go into too, leads through a branch it decides (what was stored in an object, or
+    /// the value of a phi, says so): it goes on behind that branch at once. `order`: where a block made here belongs.
+    bool shortcut(std::uint32_t p, std::uint32_t to, List<std::uint32_t>& order)
+    {
+        const std::size_t nodes = g.nodes.size(), lists = g.lists.size();
+        Map<Id, Id> now;  // what stands for what the blocks passed make
+        const auto of = [&](Id v) {
+            const auto it = now.find(v);
+            return it != now.end() ? it->second : v;
+        };
+        List<Id> made;
+        List<std::uint32_t> passed;
+        struct { std::uint32_t to = kNo; std::size_t passed = 0, made = 0; } best;
+        bool decides = false;
+        int copies = 4;
+        cur = p;
+        for (std::uint32_t from = p, b = to; !g.blocks[b].header;) {
+            const std::uint32_t way = std::uint32_t(std::find(g.blocks[b].preds.begin(), g.blocks[b].preds.end(), from) - g.blocks[b].preds.begin());
+            if (decides)
+                best.to = b, best.passed = passed.size(), best.made = made.size();
+            const Node end = g.nodes[g.blocks[b].code.back()];
+            if (end.op != NOp::Jump && end.op != NOp::Br)
+                break;
+            bool all = true;
+            for (std::size_t k = 0; k + 1 < g.blocks[b].code.size() && all; ++k) {
+                const Id v = g.blocks[b].code[k];
+                Node n = g.nodes[v];
+                if (n.op == NOp::Phi) {
+                    now[v] = of(g.lists[n.ext][way]);
+                    continue;
+                }
+                for (Id& x : n.in)
+                    x = x == kNo ? kNo : of(x);
+                Id by = kNo;
+                if (n.op == NOp::Proof) {
+                    continue;
+                } else if (n.op == NOp::CkShape) {
+                    all = heldAt(n.in[0], kShapeOf, p) == n.imm;
+                    continue;
+                } else if (n.op == NOp::LdSlot) {
+                    by = heldAt(n.in[0], slotIndex(n), p);
+                } else if (n.op == NOp::CkType || (kOps[int(n.op)].flags & nf::Pure)) {
+                    n.block = p;
+                    by = Id(g.nodes.size());
+                    g.nodes.push_back(n);
+                    fresh.clear();
+                    Id x = fold(by);
+                    if (x == kNo && g.nodes[by].op != n.op)
+                        x = fold(by);  // (a truth value that is one)
+                    if (x != kNo)
+                        by = g.real(x);
+                    if (g.nodes[by].op == NOp::Dead)
+                        continue;
+                    made.insert(made.end(), fresh.begin(), fresh.end());
+                    if (by >= nodes && std::find(made.begin(), made.end(), by) == made.end()) {
+                        made.push_back(by);
+                        copies -= !isConst(g.nodes[by].op);
+                    }
+                    all = g.nodes[by].state == kNo && copies >= 0;  // (a check with a way out of its own stays where it is)
+                }
+                all = all && by != kNo && g.nodes[by].rep == g.nodes[v].rep && standsFor(by, v);
+                now[v] = by;
+            }
+            if (!all)
+                break;
+            passed.push_back(b);
+            from = b;
+            if (end.op == NOp::Jump) {
+                b = g.blocks[b].succs[0];
+                continue;
+            }
+            const Node& c = g.nodes[of(end.in[0])];
+            if (c.op != NOp::KI32 || g.blocks[b].succs.size() != 2)
+                break;
+            decides = true;
+            b = g.blocks[b].succs[c.imm ? 0 : 1];
+        }
+        if (best.to == kNo) {
+            g.nodes.resize(nodes);
+            g.lists.resize(lists);
+            return false;
+        }
+        // The way out of the last block passed, where nothing else came in, gets a block of its own.
+        const std::uint32_t nb = std::uint32_t(g.blocks.size()), last = passed[best.passed - 1], t = best.to;
+        List<std::uint8_t> side(nb, 0);
+        for (std::size_t k = 0; k < best.passed; ++k)
+            side[passed[k]] = 1;
+        if (g.blocks[t].preds.size() == 1) {
+            const Id j = newNode(NOp::Jump, nb, g.blocks[t].bc);
+            GBlock w;
+            w.code = {j};
+            w.preds = {last};
+            w.succs = {t};
+            w.bc = g.blocks[t].bc;
+            g.blocks.push_back(std::move(w));
+            side.push_back(0);
+            g.blocks[t].preds[0] = nb;
+            *std::find(g.blocks[last].succs.begin(), g.blocks[last].succs.end(), t) = nb;
+            order.insert(std::find(order.begin(), order.end(), t), nb);
+            for (Id v : g.blocks[t].code)
+                if (g.nodes[v].op == NOp::Phi)
+                    g.lists[g.nodes[v].ext].push_back(of(g.lists[g.nodes[v].ext][0]));
+        } else {
+            const std::size_t way = std::size_t(std::find(g.blocks[t].preds.begin(), g.blocks[t].preds.end(), last) - g.blocks[t].preds.begin());
+            for (Id v : g.blocks[t].code)
+                if (g.nodes[v].op == NOp::Phi)
+                    g.lists[g.nodes[v].ext].push_back(of(g.lists[g.nodes[v].ext][way]));
+        }
+        cutEdge(p, to);
+        g.blocks[p].succs[0] = t;
+        g.blocks[t].preds.push_back(p);
+        auto& code = g.blocks[p].code;
+        code.insert(code.end() - 1, made.begin(), made.begin() + std::ptrdiff_t(best.made));
+        side[p] = 2;
+        const auto ofPassed = [&](Id v) { return g.nodes[v].block < nb && side[g.nodes[v].block] == 1; };
+        afterLoop(std::uint32_t(g.blocks.size()), side, ofPassed, [&](Id v, std::uint32_t copy) { return copy == 1 ? v : of(v); });
+        return true;
+    }
+    bool shortcuts()
+    {
+        findOwn(false);
+        facts.clear();
+        int most = 16;
+        List<std::uint32_t> order(g.blocks.size());
+        std::iota(order.begin(), order.end(), 0u);
+        for (std::uint32_t b = 1; b < g.blocks.size() && most; ++b)
+            for (std::size_t k = 0; k < g.blocks[b].preds.size() && g.blocks[b].preds.size() > 1 && !g.blocks[b].header && most;) {
+                if (g.blocks[g.blocks[b].preds[k]].succs.size() == 1 && shortcut(g.blocks[b].preds[k], b, order))
+                    --most, k = 0;
+                else
+                    ++k;
+            }
+        if (most < 16)
+            arrange(order);
+        return most < 16;
     }
     std::size_t added_ = 0;  ///< nodes copied so far
     bool unswitch()
@@ -4909,13 +5096,17 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes, bool early)
         checked("values");
         const bool more = on('k') && round == 0 && p.kinds();
         checked("shapes known");
-        if ((!on('m') || !p.memory()) && !more)
-            break;
+        const bool found = on('m') && p.memory();
         checked("memory");
-        if (round == 0) {
+        if (round == 0 && (found || more)) {
             p.compact();
             checked("compact");
         }
+        // (Between the rounds: what it leaves to find is what the second is for.)
+        const bool shorter = round == 0 && on('t') && p.shortcuts();
+        checked("shortcuts");
+        if (!found && !more && !shorter)
+            break;
     }
     if (on('w')) {
         p.wholeSums();

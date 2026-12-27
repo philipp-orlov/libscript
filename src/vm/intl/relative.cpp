@@ -312,14 +312,18 @@ public:
     {
         for (const JSValue v : objects_)
             out.push_back(v);
+        for (const auto& unit : frames_)
+            for (const auto& side : unit)
+                for (const Frame& f : side)
+                    out.insert(out.end(), {f.texts[0], f.texts[1]});
     }
     void clear(VM&) noexcept override { clear(); }
 
     /// The text, or with `parts` the array of its parts. Owned.
     JSValue format(VM& vm, double value, int unit, bool always, bool parts)
     {
-        // "yesterday": near a whole number of units, at most two. ICU looks at the hundredths.
-        const bool words = !always && std::fabs(value) < 2.1;
+        // "yesterday": at a whole number of units, at most two. ICU looks at the hundredths.
+        const bool words = !always && std::fabs(value) < 2.1 && std::fabs(value - std::round(value)) < 0.02;
         if (short_ && !words && std::fabs(value) < 1e15) {
             Operands x;
             Text text;
@@ -330,11 +334,12 @@ public:
             if (frame.known || learn(frame, value, unit)) {
                 if (frame.number) {
                     write(text, frame, digits, whole, x.places);
-                    return parts ? list(vm, StringView(text.units, text.size), text.spans, text.count, unit)
-                                 : makeString(vm, StringView(text.units, text.size));
+                    // (Hardly ever a text that was made before: not looked for in the table of names.)
+                    return parts ? list(vm, StringView(text.units, text.size), text.spans, text.count, unit, &frame)
+                                 : JSValue::cell(vm.ctx.newString(StringView(text.units, text.size)));
                 }
                 const Span all{kLiteral, 0, std::uint32_t(frame.before.size())};
-                return parts ? list(vm, frame.before, &all, 1, unit) : makeString(vm, StringView(frame.before));
+                return parts ? list(vm, frame.before, &all, 1, unit, &frame) : around(vm, frame, 0);
             }
         }
         std::u16string_view text;
@@ -342,7 +347,7 @@ public:
         UErrorCode st = U_ZERO_ERROR;
         if (!ask(value, unit, always, &text, parts ? &spans : nullptr, &st))
             return vm.throwError(ErrorCode::RangeError, "ureldatefmt_format failed (ICU error " + std::to_string(st) + ")");
-        return parts ? list(vm, text, spans.data(), spans.size(), unit) : makeString(vm, text);
+        return parts ? list(vm, text, spans.data(), spans.size(), unit, nullptr) : makeString(vm, text);
     }
 
 private:
@@ -352,10 +357,28 @@ private:
         bool known = false;
         bool number = false;  ///< there is a number between `before` and `after`; else `before` is all
         std::u16string before, after;
+        JSValue texts[2] = {JSValue::undefined(), JSValue::undefined()};  ///< those two as strings, once a list of parts had them
     };
+
+    /// `frame.before`, or with `k` 1 `frame.after`. Owned.
+    static JSValue around(VM& vm, Frame& frame, int k)
+    {
+        JSValue& text = frame.texts[k];
+        if (text.isUndefined())
+            text = makeString(vm, StringView(k ? frame.after : frame.before));
+        retain(text);
+        return text;
+    }
 
     void clear() noexcept
     {
+        for (auto& unit : frames_)
+            for (auto& side : unit)
+                for (Frame& f : side)
+                    for (JSValue& v : f.texts) {
+                        release(v);
+                        v = JSValue::undefined();
+                    }
         for (JSValue& v : objects_) {
             release(v);
             v = JSValue::undefined();
@@ -542,30 +565,29 @@ private:
     bool learn(Frame& frame, double value, int unit)
     {
         std::u16string_view text;
-        std::vector<Span> spans;
         UErrorCode st = U_ZERO_ERROR;
-        if (!ask(value, unit, true, &text, &spans, &st))
+        if (!ask(value, unit, true, &text, nullptr, &st))
             return false;
-        std::uint32_t from = std::uint32_t(text.size()), to = from;
-        for (const Span& s : spans)
-            if (s.part != kLiteral) {
-                from = std::min(from, s.begin);
-                to = s.end;
-            }
-        if (text.size() - (to - from) > 100)
-            return false;
-        frame.number = to != from;
-        frame.before = text.substr(0, from);
-        frame.after = text.substr(to);
-        if (frame.number) {
-            Operands x;
-            Text mine;
-            char digits[24];
-            const int whole = decimalOf(std::fabs(value), digits, &x);
-            write(mine, frame, digits, whole, x.places);
-            if (text != std::u16string_view(mine.units, mine.size))
+        Operands x;
+        Text mine;
+        char digits[24];
+        const int whole = decimalOf(std::fabs(value), digits, &x);
+        write(mine, Frame(), digits, whole, x.places);
+        // The number stands in the text as it is written here, once. Else there is none in it, when ICU knows of none.
+        const std::u16string_view number(mine.units, mine.size);
+        std::size_t from = text.find(number), size = number.size();
+        if (from == text.npos || text.find(number, from + 1) != text.npos) {
+            std::vector<Span> spans;
+            if (!ask(value, unit, true, &text, &spans, &st) || spans.size() != 1 || spans[0].part != kLiteral)
                 return false;
+            from = text.size();
+            size = 0;
         }
+        if (text.size() - size > 100)
+            return false;
+        frame.number = size != 0;
+        frame.before = text.substr(0, from);
+        frame.after = text.substr(from + size);
         frame.known = true;
         return true;
     }
@@ -582,7 +604,8 @@ private:
             char digits[24];
             const int whole = decimalOf(v, digits, &x);
             Frame& frame = frames_[4][0][n_.rules.select(x)];
-            if ((!frame.known && !learn(frame, v, 4)) || !ask(v, 4, true, &text, &spans, &st))
+            const bool parted = v >= 1000;  // (these have every part there is)
+            if ((!frame.known && !learn(frame, v, 4)) || !ask(v, 4, true, &text, parted ? &spans : nullptr, &st))
                 return false;
             if (!frame.number) {
                 if (text != frame.before)
@@ -591,7 +614,7 @@ private:
             }
             Text mine;
             write(mine, frame, digits, whole, x.places);
-            if (text != std::u16string_view(mine.units, mine.size) || spans.size() != mine.count)
+            if (text != std::u16string_view(mine.units, mine.size) || (parted && spans.size() != mine.count))
                 return false;
             for (std::size_t k = 0; k < spans.size(); ++k)
                 if (spans[k].part != mine.spans[k].part || spans[k].end != mine.spans[k].end)
@@ -625,14 +648,15 @@ private:
         }
     }
 
-    JSValue list(VM& vm, StringView text, const Span* spans, std::size_t count, int unit)
+    /// `frame`: the one that `text` was written into, or null.
+    JSValue list(VM& vm, StringView text, const Span* spans, std::size_t count, int unit, Frame* frame)
     {
         JSArray* out = vm.newArray(vm.protos.array, 0, std::uint32_t(count));
         Handle keep = Handle::adopt(toJSValue(out));
         for (std::size_t k = 0; k < count; ++k) {
             const Span& s = spans[k];
             const bool bare = s.part == kLiteral;
-            const JSValue piece = makeString(vm, text.substr(s.begin, s.end - s.begin));
+            const JSValue piece = bare && frame ? around(vm, *frame, s.begin != 0) : makeString(vm, text.substr(s.begin, s.end - s.begin));
             auto* o = static_cast<JSObject*>(vm.allocCell(JSObject::bytesFor(kSlots), Kind::Object, ObjClass::Plain, kSlots));
             o->h.shape = asObject(objects_[bare ? kBare : kWithUnit])->h.shape;
             o->slots = nullptr;
@@ -671,6 +695,7 @@ NATIVE(rtfOpen)
     std::int32_t parsed = 0;
     UErrorCode st = U_ZERO_ERROR;
     api().uloc_forLanguageTag(tag.c_str(), id, std::int32_t(sizeof id - 1), &parsed, &st);
+    const VM::NoCollect noCollect(vm.ctx);  // (the formatter's values are in nothing the collector sees until an object has it)
     auto f = failed(st) ? nullptr : RelativeFormat::open(vm, id, style == "short" ? 1 : style == "narrow" ? 2 : 0, &st);
     if (!f)
         return vm.throwError(ErrorCode::RangeError, "ureldatefmt_open failed (ICU error " + std::to_string(st) + ")");

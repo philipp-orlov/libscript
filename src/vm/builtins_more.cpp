@@ -870,7 +870,12 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmReflect(VM* vm, std::uint64_t ta
     try {
         JSValue found;
         if (!megaGet(*vm, o, k.asCell(), &found)) {
-            if ((how && o->cls() == ObjClass::Plain && o->findOwn(*vm, k.asCell())) || accessorOf(*vm, o, k.asCell()))
+            if (how && o->cls() == ObjClass::Plain && o->findOwn(*vm, k.asCell())) {
+                (void)vm->megaTable();
+                megaLearnAgain(*vm, o, k.asCell());  // (compiled code looks there first)
+                return JSValue::boolean(true).bits;
+            }
+            if (accessorOf(*vm, o, k.asCell()))
                 return how ? JSValue::boolean(true).bits : 0;
             (void)vm->megaTable();
             megaLearnRead(*vm, o, k.asCell());

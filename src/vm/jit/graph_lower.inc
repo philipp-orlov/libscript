@@ -3756,11 +3756,11 @@ struct GraphLower
         while (j < code.code.size() && j < i_ + 8 && code.code[j].opcode() != Op::GetElem)
             ++j;
         const std::uint16_t ep = j < code.elemProf.size() && code.code[j].opcode() == Op::GetElem ? code.elemProf[j] : 0;
-        const ObjClass cls = ep == elemprof::kArray ? ObjClass::Array : ep == elemprof::kIntArray ? ObjClass::IntArray : ObjClass::NumArray;
+        ObjClass cls;
         if (!B.vm_.arrayRootShape)
             B.vm_.arrayRootShape = B.vm_.rootShapeFor(B.vm_.protos.array, 0)->id;
         const std::uint32_t root = B.vm_.arrayRootShape;
-        if ((cls == ObjClass::NumArray && ep != elemprof::kNumArray) || ((in.b & 0x8000u) && !arraysWatched()))
+        if (!oneClass(ep, &cls) || ((in.b & 0x8000u) && !arraysWatched()))
             return false;
         if (in.b & 0x8000u)
             ckEpoch();

@@ -393,6 +393,11 @@ variable counts for its other reads. A copy of the bytecode takes the notes with
 with news, for a function of `n` instructions, or after `n / 16` where a path had never run.
 Less made the first iteration 4% to 5% slower, because each compile then learned too little.
 
+**When new code is asked for.** After a number of ways out, by the length of the function, or when they have cost more than a
+compile does: the time from one to the next, at most 50 µs of each, adds up to 1 µs for each instruction (`GraphExits::lost`).
+One way out can send a whole turn of a long loop to the baseline code. The code in use stays until the new code is ready
+(`replaceTier2`).
+
 ### Passes
 
 They run in this order. A letter in `GRAPH_OFF` turns a pass off in a build with `SCRIPT_JIT_ENV_OVERRIDE`.

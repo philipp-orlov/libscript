@@ -1639,7 +1639,7 @@ struct Pass
             return true;
         const Node &x = g.nodes[a], &y = g.nodes[b];
         if (x.op == NOp::KTag && y.op == NOp::KTag)
-            return true;
+            return x.imm != y.imm;  // (one constant has a node in each of two branches)
         auto older = [&](const Node& o, const Node& made) {  // o was there before `made` was
             return o.op == NOp::KTag || o.op == NOp::Param || (o.op != NOp::Phi && o.op != NOp::LdSlot && o.op != NOp::LdElem && o.op != NOp::LdBox && o.op != NOp::LdPoly &&
                                                              o.op != NOp::LdFrame && o.op != NOp::CallJs && dominates(o.block, made.block) && o.block != made.block);
@@ -3501,7 +3501,7 @@ struct Pass
         }
         case NOp::ClzI: return {0, 32};
         case NOp::LdLen: case NOp::LdPacked: case NOp::LdTyLen: case NOp::LdViewLen: case NOp::LdLenAny: case NOp::LdStrLen: case NOp::LdArgc: return {0, kMost};
-        case NOp::LdChar: return {0, 0xFFFF};
+        case NOp::LdChar: return {0, n.aux ? 0x10FFFF : 0xFFFF};  // (`codePointAt`: a pair of halves)
         case NOp::LdTyped: case NOp::LdView:
             switch (ElemKind(n.op == NOp::LdTyped ? n.aux : 99)) {
             case ElemKind::Int8: return {-128, 127};

@@ -2153,7 +2153,9 @@ struct GraphLower
                 const Id in1 = make(NOp::CkBound, 0, idx, make(NOp::LdLen, ty::Int, o, tok));
                 const Id els = make(NOp::LdElems, 0, o, tok);
                 const Id old = make(dbl ? NOp::LdElemF : NOp::LdElem, dbl ? ty::Num : ty::Int | ty::Hole, els, idx, in1);
-                if (dbl)
+                if (i_ < code.prof.size() && (code.prof[i_] & opt::kProfFills))
+                    make1(NOp::CkFill, 0, old, 0, dbl, o);
+                else if (dbl)
                     make(NOp::CkHoleF, 0, old);
                 else
                     ckNot(old, kHole);
@@ -3785,7 +3787,11 @@ struct GraphLower
                     return;
                 }
                 const Id t = asTag(reg(in.b));
-                return def(make(NOp::Append, ty::Str, s, t));
+                // (Of a character its code: the string of it is made only when it is needed.)
+                const bool unit = at(t).op == NOp::CharStr;
+                const Id v = make(NOp::Append, ty::Str, s, unit ? at(t).in[0] : t);
+                at(v).aux = unit;
+                return def(v);
             }
             return !noted(i_, note::Shape) && within(think(in.a), ty::Str) && prim(in.a) && (op == Op::Unshare || prim(in.b)) ? quiet() : generic();
         case Op::ToString: case Op::ToConcat: return prim(in.b) ? quiet(op == Op::ToString ? ty::Str | ty::Num : ty::Any) : generic();

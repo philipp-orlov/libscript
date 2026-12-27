@@ -8,6 +8,7 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <map>
 #include <mutex>
 
@@ -40,6 +41,11 @@ namespace {
 /// What every RegExp a literal makes has in common, and one made any other way has to itself. Counted by this VM's objects.
 struct RegExpText
 {
+    /// Never the number of another one: what is known of a pattern outlives it (`VM::replaceHits`).
+    const std::uint64_t id = [] {
+        static std::atomic<std::uint64_t> last{0};
+        return last.fetch_add(1, std::memory_order_relaxed) + 1;
+    }();
     std::uint32_t refs = 1;
     unsigned flags = 0;
     /// Null until it is first matched (`compile`): the pattern has been checked, and a program makes many at its start that it
@@ -255,6 +261,16 @@ RegExpText* textFor(VM& vm, StringView pattern, StringView flagText)
         vm.throwError(ErrorCode::SyntaxError, "Invalid regular expression flags");
         return nullptr;
     }
+    void** place = nullptr;
+    if (pattern.size() <= Recent::kLongest) {
+        if (!vm.madeRegExps)
+            vm.madeRegExps = std::make_unique<void*[]>(VM::kMadeRegExps);
+        place = &vm.madeRegExps[(std::hash<StringView>()(pattern) ^ bits * 0x9E3779B1u) % VM::kMadeRegExps];
+        if (auto* made = static_cast<RegExpText*>(*place); made && made->flags == bits && StringView(made->source) == pattern) {
+            ++made->refs;
+            return made;
+        }
+    }
     // A pattern is only checked here, unless its program is there: many are made that nothing is matched with.
     std::string error;
     std::shared_ptr<const regex::Program> program;
@@ -275,6 +291,12 @@ RegExpText* textFor(VM& vm, StringView pattern, StringView flagText)
     text->flags = bits;
     if (program)
         text->setProgram(std::move(program));
+    if (place) {
+        if (*place)
+            static_cast<RegExpText*>(*place)->release();
+        *place = text;
+        ++text->refs;
+    }
     return text;
 }
 
@@ -327,8 +349,6 @@ bool initializeWith(VM& vm, JSObject* o, RegExpText* text)
     if (o->cls() == ObjClass::RegExpCell) {
         auto* data = static_cast<RegExpData*>(o->embeddedState());
         // (The last match may have been one of the pattern that goes.)
-        if (vm.replaceHits)
-            std::fill_n(vm.replaceHits.get(), VM::kReplaceHits, VM::ReplaceHit{});
         settleLegacy(vm, vm);
         for (VM::RealmSlot& slot : vm.realms_)
             if (slot.state)
@@ -1186,24 +1206,22 @@ NATIVE(regexpCtor)
         o = asObject(self);
         keep = Handle::retained(self);
     }
-    String source, flagText;
+    StringView source, flagText;
     if (!sourceValue.get().isUndefined()) {
-        JSValue t = toStringValue(vm, sourceValue.get());
-        if (t.isException())
-            return t;
-        source = String(asString(t)->text());
-        release(t);
+        sourceValue = Handle::adopt(toStringValue(vm, sourceValue.get()));
+        if (sourceValue.get().isException())
+            return sourceValue.get();
+        source = asString(sourceValue.get())->text();
     }
     if (!flagValue.get().isUndefined()) {
-        JSValue t = toStringValue(vm, flagValue.get());
-        if (t.isException())
-            return t;
-        flagText = String(asString(t)->text());
-        release(t);
+        flagValue = Handle::adopt(toStringValue(vm, flagValue.get()));
+        if (flagValue.get().isException())
+            return flagValue.get();
+        flagText = asString(flagValue.get())->text();
     }
     if (plain)
-        return newRegExp(vm, StringView(source), StringView(flagText));
-    if (!initialize(vm, o, StringView(source), StringView(flagText)))
+        return newRegExp(vm, source, flagText);
+    if (!initialize(vm, o, source, flagText))
         return JSValue::exception();
     dataOf(keep.get())->legacy = false;
     return keep.take();
@@ -1858,12 +1876,15 @@ std::uint64_t replaceMade(VM& vm, JSValue re, JSValue input, JSValue with, bool 
         vm.replaceHits = std::make_unique<VM::ReplaceHit[]>(VM::kReplaceHits);
     VM::ReplaceHit* hit = nullptr;
     if (vm.replaceHits) {
-        hit = &vm.replaceHits[((input.bits ^ re.bits << 13 ^ with.bits << 27) * base::kGoldenRatio64) >> 53];
-        if (hit->text == input.bits && hit->re == re.bits && hit->with == with.bits) {
+        const std::uint64_t key = (input.bits ^ d->text->id << 13 ^ with.bits << 27) * base::kGoldenRatio64;
+        // (The many short texts do not push out the long ones, which are what costs.)
+        hit = &vm.replaceHits[asString(input)->text().size() < VM::ReplaceHit::kLong ? key >> 53 : VM::kReplaceHits / 2 + (key >> 53)];
+        if (hit->text == input.bits && hit->re == d->text->id && hit->with == with.bits) {
             if (flags & regex::kGlobal)
                 *o->slotAt(0) = JSValue::int32(0);
             if (hit->at != VM::ReplaceHit::kNoMatch)
                 noteLegacyLate(vm, d, re, input, hit->at);
+            hit->again = true;
             return directResult(vm, JSValue::raw(hit->result));
         }
     }
@@ -1879,7 +1900,7 @@ std::uint64_t replaceMade(VM& vm, JSValue re, JSValue input, JSValue with, bool 
             if (result) {
                 // (Making the result may have emptied the table; it is never made anew.)
                 if (hit)
-                    *hit = {input.bits, re.bits, with.bits, result, at};
+                    *hit = {input.bits, d->text->id, with.bits, result, at};
                 return result;
             }
         }
@@ -2727,6 +2748,14 @@ JSValue callSymbolMethod(VM& vm, JSValue pattern, Key symbol, JSValue string, co
 bool isRegExpValue(VM& vm, JSValue v, bool* ok)
 {
     return isRegExpArg(vm, v, ok);
+}
+
+void forgetRegExps(VM& vm) noexcept
+{
+    for (std::size_t k = 0; vm.madeRegExps && k < VM::kMadeRegExps; ++k)
+        if (void* const made = vm.madeRegExps[k])
+            static_cast<RegExpText*>(made)->release();
+    vm.madeRegExps.reset();
 }
 
 JSValue newRegExp(VM& vm, StringView pattern, StringView flags)

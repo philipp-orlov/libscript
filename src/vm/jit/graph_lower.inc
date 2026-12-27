@@ -1631,6 +1631,9 @@ struct GraphLower
         return false;
     }
 
+    /// Whether arrays iterate as made, and a change of that would move the epoch (`CkEpoch`): prototypes changed before may be
+    /// watched no more.
+    bool arraysWatched() { return arrayIterationProtosIntact(B.vm_) && B.vm_.arrayIterationEpoch == B.vm_.globalEpoch; }
     /// Whether what the iterator instruction `i` walks has been a plain array each time.
     bool alongArray(std::uint32_t i) const
     {
@@ -3713,7 +3716,7 @@ struct GraphLower
             return;
         case Op::JNotPairs: {
             // The walk of a Map, while arrays iterate as made; an array's has a number for its state too.
-            if (!(within(typeReg(in.a + 1u), ty::Int) || walksMap(i_)) || noted(i_, note::Shape) || !arrayIterationProtosIntact(B.vm_))
+            if (!(within(typeReg(in.a + 1u), ty::Int) || walksMap(i_)) || noted(i_, note::Shape) || !arraysWatched())
                 return branchGeneric();
             ckEpoch();
             asI32(reg(in.a + 1u), false);
@@ -3734,7 +3737,7 @@ struct GraphLower
             return;
         }
         case Op::JNotArrayIter:
-            if (!arrayIterationProtosIntact(B.vm_))
+            if (!arraysWatched())
                 return branchGeneric();
             ckEpoch();
             branch(kint(1), false);

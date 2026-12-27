@@ -441,6 +441,8 @@ struct ContextImpl
     StringCell* newString(StringView head, StringView tail);
     /// A fresh string cell of `length` units, which the caller writes before anything else sees the cell.
     StringCell* newStringUnset(std::size_t length);
+    /// A fresh string cell of data in UTF-8, which is not entered in the table of names.
+    StringCell* newText(std::string_view utf8);
     /// A string of `length` characters kept as bytes (`StringCell::kLatin1`), which the caller writes (`latin1()`) before
     /// anything reads the string. For a long text only: a short string is interned.
     StringCell* newStringLatin1(std::size_t length);

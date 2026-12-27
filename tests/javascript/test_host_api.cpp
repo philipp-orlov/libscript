@@ -141,6 +141,50 @@ TEST(hostCloneDataCopiesPlainDataAndRefusesTheRest)
     CHECK(!ctx.cloneData(js::Value(1.0), none));
 }
 
+TEST(hostPackedDataIsReadInAnotherContext)
+{
+    js::Context from, to;
+    to.eval("const show = (k, v) => v === undefined ? 'undefined' : Object.is(v, -0) ? '-0' : typeof v === 'number' && !isFinite(v) ? String(v) : v;", "<test>");
+    const auto pass = [&](const char* source) {
+        std::string bytes = "head";
+        if (!from.packData(from.eval(source, "<test>"), bytes)) {
+            CHECK_EQ(bytes, std::string("head"));
+            return std::string("refused");
+        }
+        to.global().set("copy", to.unpackData(std::string_view(bytes).substr(4)));
+        return to.eval("JSON.stringify(copy, show)", "<test>").toString();
+    };
+    for (const char* same : {"1", "null", "true", "\"\"", "\"text\"", "\"\\ud800\"", "[]", "{}", "[1,2,3]", "[1.5,\"a\",null,[false,{\"a\":[]}]]",
+                             "{\"a\":1,\"b\":\"x\",\"\xC3\xA4\xE2\x82\xAC\":\"\xE2\x82\xAC\",\"d\":{\"e\":{\"f\":[{}]}}}"})
+        CHECK_EQ(pass(("(" + std::string(same) + ")").c_str()), std::string(same));
+    CHECK_EQ(pass("({ u: undefined, n: NaN, i: -Infinity, z: -0, big: 2 ** 40, h: 0.1 })"),
+             std::string("{\"u\":\"undefined\",\"n\":\"NaN\",\"i\":\"-Infinity\",\"z\":\"-0\",\"big\":1099511627776,\"h\":0.1}"));
+    // Strings of every form: a rope, a slice, bytes, and a long one that is not bytes.
+    from.global().set("bytes8", from.strFill8(5000, [](std::uint8_t* to, void*) { std::memset(to, 0xE4, 5000); }, nullptr));
+    CHECK_EQ(pass("var l = 'abc'.repeat(3000); [l, l + '\\u20ac' + l, l.slice(5, 4000), bytes8, 'x' + l.length].map((s) => s.length + s.slice(-3))"),
+             from.eval("JSON.stringify([l, l + '\\u20ac' + l, l.slice(5, 4000), bytes8, 'x' + l.length].map((s) => s.length + s.slice(-3)))", "<test>").toString());
+    CHECK_EQ(pass("[l, l + '\\u20ac' + l, l.slice(5, 4000), bytes8]"),
+             from.eval("JSON.stringify([l, l + '\\u20ac' + l, l.slice(5, 4000), bytes8])", "<test>").toString());
+    // An object reached twice is copied once, and a cycle closes on the copy.
+    std::string bytes;
+    from.eval("var s = { v: 1 }, top = { a: s, b: [s, s], n: { s } }; top.self = top; top.b.push(top.b);", "<test>");
+    CHECK(from.packData(from.global().get("top"), bytes));
+    to.global().set("copy", to.unpackData(bytes));
+    CHECK_EQ(to.eval("[copy.self === copy, copy.a === copy.b[0], copy.b[1] === copy.a, copy.n.s === copy.a, copy.b[2] === copy.b, copy.a.v].join()", "<test>").toString(),
+             std::string("true,true,true,true,true,1"));
+    // Many objects, with collections on both sides; the copy is an object as any other.
+    CHECK(pass("var many = []; for (let i = 0; i < 100000; i++) many.push({ i, name: 'n' + i, in: { half: i / 2 } }); many") ==
+          from.eval("JSON.stringify(many)", "<test>").toString());
+    CHECK_EQ(to.eval("copy[7].more = 1; copy[8].i = 'x'; delete copy[9].name; [copy.length, Object.keys(copy[7]).join('+'), copy[8].i, copy[9].name, copy[99999].in.half].join()", "<test>").toString(),
+             std::string("100000,i+name+in+more,x,,49999.5"));
+    for (const char* refused :
+         {"[1, , 3]", "(() => { const a = [1]; a.x = 1; return a; })()", "({ get g() { return 1; } })", "({ [Symbol('s')]: 1 })", "({ 0: 'a', b: 1 })", "Symbol()",
+          "({ s: Symbol('v') })", "({ f() {} })", "(() => 1)", "new Date(0)", "new Map()", "({ s: new Set() })", "[10n]", "/a/", "Object.create(null)",
+          "Object.create({ inherited: 1 })", "Object.freeze({ a: 1 })", "new (class X { constructor() { this.p = 1; } })()", "new Proxy({}, {})",
+          "(function () { return arguments; })(1)", "Math", "new Uint8Array(2)", "(() => { let a = []; for (let i = 0; i < 5000; i++) a = [a]; return a; })()"})
+        CHECK_EQ(pass(refused), std::string("refused"));
+}
+
 TEST(scriptBufferReadInCpp)
 {
     js::Context ctx;

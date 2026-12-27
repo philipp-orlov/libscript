@@ -91,6 +91,7 @@ bool elements(const Value& v, Value* out, std::uint32_t max, std::uint32_t* leng
 std::uint32_t elementBytes(const Value& v, Value::Bytes* out, std::uint32_t max, std::uint32_t from, std::uint32_t* length) noexcept;
 Value makeRecord(ContextImpl& ctx, const Value* keys, const Value* values, std::size_t count);
 Value makeRecordLike(ContextImpl& ctx, const Value& like, const Value* values, std::size_t count);
+bool appendRow(ContextImpl& ctx, const Value& rows, const Value* like, const Context::RowCell* cells, std::size_t count);
 Value makeFunction(ContextImpl& ctx, std::string_view name, NativeFunction fn, int arity);
 Value makeNumberFunction(ContextImpl& ctx, std::string_view name, Context::NumberFunction fn, void* data, int arity,
                          bool returnsValue, void (*release)(void*), bool (*entry)(void*, Context::NumberEntry&));
@@ -132,6 +133,8 @@ Value newUint8Array(ContextImpl& ctx, const Value& buffer, std::size_t offset, s
 /// (`clear`: false leaves the bytes as the allocator gave them.)
 Value newUint8Array(ContextImpl& ctx, std::size_t length, const Value* prototype, bool clear = true);
 bool cloneData(ContextImpl& ctx, const Value& value, Value& copy);
+bool packData(ContextImpl& ctx, const Value& value, std::string& bytes);
+Value unpackData(ContextImpl& ctx, std::string_view bytes);
 void hold(ContextImpl& ctx, const Value& holder, const Value& value);
 void unhold(ContextImpl& ctx, const Value& holder, const Value& value) noexcept;
 std::uint32_t holdAt(ContextImpl& ctx, const Value& holder, const Value& value);

@@ -245,6 +245,40 @@ TEST(rowsTakeTheShapeOfAModelObject)
     CHECK(ctx.objectLike(grown, blank, 3).isUndefined());
 }
 
+TEST(rowsGoStraightIntoAnArray)
+{
+    // Context::appendRow: what push(objectLike(…)) and push(array(…)) give, with collections on the way.
+    using Cell = js::Context::RowCell;
+    js::Context ctx;
+    const js::Value keys[4] = {ctx.str("id"), ctx.str("name"), ctx.str("none"), ctx.str("big")};
+    const js::Value blank[4] = {js::Value::undefined(), js::Value::undefined(), js::Value::undefined(), js::Value::undefined()};
+    const js::Value like = ctx.object(keys, blank, 4);
+    js::Value objects = ctx.array(), arrays = ctx.array();
+    for (int i = 0; i < 200000; ++i) {
+        const std::string name = i % 3 == 0 ? std::string() : i % 3 == 1 ? "name" + std::to_string(i) : "n\xC3\xA4me" + std::to_string(i);
+        const js::Value big = ctx.bigInt64(i);
+        Cell cells[4];
+        cells[0].kind = Cell::Number, cells[0].number = i % 2 ? i : i + 0.5;
+        cells[1].kind = Cell::Text, cells[1].text = name;
+        cells[3].kind = Cell::Held, cells[3].held = &big;
+        CHECK(ctx.appendRow(objects, &like, cells, 4));
+        CHECK(ctx.appendRow(arrays, nullptr, cells, 4));
+    }
+    ctx.global().set("objects", objects);
+    ctx.global().set("arrays", arrays);
+    CHECK_EQ(ctx.eval("let bad = 0; for (let i = 0; i < 200000; i++) { const id = i % 2 ? i : i + 0.5, name = ['', 'name' + i, 'n\\u00e4me' + i][i % 3];"
+                      " for (const [a, b, c, d] of [Object.values(objects[i]), arrays[i]]) if (a !== id || b !== name || c !== null || d !== BigInt(i)) bad++; }"
+                      " [bad, objects.length, arrays.length, Object.keys(objects[9]).join(), arrays[9].length].join(' ')").toString(),
+             std::string("0 200000 200000 id,name,none,big 4"));
+    // No such model, or too wide: nothing is pushed.
+    const std::vector<Cell> wide(40);
+    const js::Value other = ctx.object();
+    CHECK(!ctx.appendRow(arrays, &other, wide.data(), 4));
+    CHECK(!ctx.appendRow(arrays, &like, wide.data(), 3));
+    CHECK(!ctx.appendRow(arrays, nullptr, wide.data(), 40));
+    CHECK_EQ(ctx.eval("arrays.length").toDouble(), 200000.0);
+}
+
 TEST(accessorsBridgeToCppCallbacks)
 {
     js::Context ctx;

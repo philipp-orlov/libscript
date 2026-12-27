@@ -1195,6 +1195,18 @@ StringCell* ContextImpl::newStringUnset(std::size_t length)
     return cell;
 }
 
+StringCell* ContextImpl::newText(std::string_view utf8)
+{
+    for (const char c : utf8)
+        if (static_cast<unsigned char>(c) >= 0x80)
+            return newString(fromUtf8(utf8));
+    StringCell* cell = newStringUnset(utf8.size());
+    char16_t* units = reinterpret_cast<char16_t*>(cell + 1);
+    for (std::size_t i = 0; i < utf8.size(); ++i)
+        units[i] = static_cast<unsigned char>(utf8[i]);
+    return cell;
+}
+
 StringCell* ContextImpl::newStringLatin1(std::size_t length)
 {
     if (length > 0xFFFFFFF0u)

@@ -571,7 +571,8 @@ NATIVE(arrayFrom)
     double len = 0;
     if (!lengthOf(vm, arrayLike.get(), &len))
         return JSValue::exception();
-    if (!viaCtor && thisArg.isUndefined() && !mapFn.isUndefined() && isObject(items) && len <= 1 << 20 && worthScript(vm, len)) {
+    if (!viaCtor && thisArg.isUndefined() && !mapFn.isUndefined() && isObject(items) && len <= 1 << 20 &&
+        worthScript(vm, len > 1 ? std::max(len, 8.0) : 0)) {
         const JSValue given[3] = {items, mapFn, JSValue::int32(std::int32_t(len))};
         return vm.call(scriptCallback(vm, 11), JSValue::undefined(), given, 3);
     }

@@ -494,6 +494,8 @@ int jitPromiseSettle(VM& vm, std::uint32_t index);
 int jitRestSlice(VM& vm, std::uint32_t index);
 int jitSpreadObj(VM& vm, std::uint32_t index);
 int jitSpreadArr(VM& vm, std::uint32_t index);
+/// `IterRest` along an array without holes; 2: a step of the interpreter does it.
+int jitIterRest(VM& vm, std::uint32_t index);
 int jitInitElem(VM& vm, std::uint32_t index);
 int jitToKey(VM& vm, std::uint32_t index);
 int jitSetFnName(VM& vm, std::uint32_t index);

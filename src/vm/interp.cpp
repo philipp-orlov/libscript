@@ -1830,10 +1830,27 @@ bool spreadHoles(const JSArray* list, std::uint32_t n) noexcept
     return false;
 }
 
-/// `[...src]` into the literal `to`: true when `src` is an array, a Map, a Set or an iterator of one that nobody could see
-/// being iterated, copied at once.
+/// The characters of `s` from unit `at` on, each a string, at the end of `to`: a pair of surrogates is one. Gives the length.
+static std::uint32_t appendCharacters(VM& vm, JSArray* to, StringCell* s, std::uint32_t at)
+{
+    const StringView text = s->text();
+    while (at < s->length) {
+        const std::uint32_t n = base::isHighSurrogate(text[at]) && at + 1 < s->length && base::isLowSurrogate(text[at + 1]) ? 2 : 1;
+        to->append(vm, makeString(vm, text.substr(at, n)));
+        at += n;
+    }
+    return at;
+}
+
+/// `[...src]` into the literal `to`: true when `src` is a string, or an array, a Map, a Set or an iterator of one that nobody
+/// could see being iterated, copied at once.
 bool spreadArray(VM& vm, JSArray* to, JSValue src)
 {
+    if (stringIterationIntact(vm, src)) {
+        to->reserve(vm, to->length + asString(src)->length);
+        appendCharacters(vm, to, asString(src), 0);
+        return true;
+    }
     if (!arrayIterationIntact(vm, src))
         return bi::appendTable(vm, to, src);
     auto* list = static_cast<JSArray*>(asObject(src));
@@ -4765,16 +4782,7 @@ L_IterRest: {
             out->append(vm, e);
         }
     } else {
-        StringCell* s = asString(src);
-        const StringView text = s->text();
-        while (std::uint32_t(index) < s->length) {
-            std::size_t n = 1;
-            if (base::isHighSurrogate(text[std::size_t(index)]) && std::size_t(index) + 1 < text.size() &&
-                base::isLowSurrogate(text[std::size_t(index) + 1]))
-                n = 2;
-            out->append(vm, makeString(vm, text.substr(std::size_t(index), n)));
-            index += std::int32_t(n);
-        }
+        index = std::int32_t(appendCharacters(vm, out, asString(src), std::uint32_t(index)));
     }
     R[it + 1] = JSValue::int32(index);
     NEXT();
@@ -5394,7 +5402,7 @@ L_ForInHas: {
 }
 L_IterInit: {
     const JSValue src = R[ins->b];
-    if (!arrayIterationIntact(vm, src) && !isString(src)) {
+    if (!arrayIterationIntact(vm, src) && !stringIterationIntact(vm, src)) {
         fr->pc = pc;
         JSValue iterator, next;
         if (bi::tableWalk(vm, src, &next)) {
@@ -7159,6 +7167,24 @@ int jitSpreadArr(VM& vm, std::uint32_t index)
     return 1;
 }
 
+int jitIterRest(VM& vm, std::uint32_t index)
+{
+    JitCtx c = jitCtx(vm, index, false);
+    JSValue* const R = c.R;
+    const std::uint32_t it = c.ins->b;
+    if (!R[it + 1].isInt32() || !isArray(R[it]))
+        return 2;
+    auto* const a = static_cast<JSArray*>(asObject(R[it]));
+    if (spreadHoles(a, a->length))
+        return 2;
+    const std::uint32_t n = a->length, at = std::min(std::uint32_t(R[it + 1].asInt32()), n);
+    JSArray* const out = vm.newArray(vm.protos.array, 0, n - at);
+    out->appendRange(vm, a, at, n - at);
+    R[it + 1] = JSValue::int32(std::int32_t(std::max(n, std::uint32_t(R[it + 1].asInt32()))));
+    setReg(vm, R[c.ins->a], toJSValue(out));
+    return 1;
+}
+
 int jitInitElem(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
@@ -7441,7 +7467,7 @@ int jitIterInit(VM& vm, std::uint32_t index)
     const bool array = arrayIterationIntact(vm, src);
     if (!array)
         noteNotArray(c.code, index);
-    if (!array && !isString(src)) {
+    if (!array && !stringIterationIntact(vm, src)) {
         // Any other iterable.
         JSValue iterator, next;
         const bool walk = bi::tableWalk(vm, src, &next);

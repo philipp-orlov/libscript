@@ -483,6 +483,8 @@ void installSymbolAndIterators(VM& vm)
         argumentsProto->putOwn(vm, vm.atoms.symIterator, toJSValue(values), attr::kWritable | attr::kConfigurable);
     }
     symbolMethod(vm, vm.protos.string, vm.atoms.symIterator, "[Symbol.iterator]", stringIterator, 0);
+    vm.origStringIterator = *vm.protos.string->findOwn(vm, vm.atoms.symIterator);
+    retain(vm.origStringIterator);
 
     // Symbol.
     JSObject* sp = vm.newObject(objectProto);

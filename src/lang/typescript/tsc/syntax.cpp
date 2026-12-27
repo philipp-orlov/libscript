@@ -86,6 +86,7 @@ bool isReservedMemberName(Atom name)
 // ------------------------------------------------------------------ memory ---
 
 thread_local PoolMemory::Thread PoolMemory::thread_ = {};
+thread_local std::vector<Node*> SourceFile::spareNodes;
 
 PoolMemory::~PoolMemory()
 {

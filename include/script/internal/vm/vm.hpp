@@ -802,8 +802,9 @@ struct VM : EngineRuntime, RealmState
     {
         if (stackInit > stackPeak_) [[unlikely]]
             stackPeak_ = stackInit;
-        if (stackInit > stackTop)
-            stackInit = stackTop;
+        // (What a call from the host uses stays filled for the next one. A collection takes what it names.)
+        if (stackInit > stackTop + kStackStays) [[unlikely]]
+            stackInit = stackTop + kStackStays;
         if (due()) [[unlikely]]
             dueAtHost();
     }
@@ -824,6 +825,8 @@ struct VM : EngineRuntime, RealmState
     bool forgetShapeIds() noexcept;  ///< false, and nothing forgotten, while a frame or a compile is under way
     /// Value stack kept resident when no frame is left (`trimStack`).
     static constexpr std::size_t kStackKeepBytes = std::size_t(256) << 10;
+    /// The registers past the top that stay filled at the host.
+    static constexpr std::size_t kStackStays = 4096;
     /// A block whose optimized code was replaced or taken out of use: the old code is freed at the next `atHost`.
     void noteRetiredCode(CodeBlock* code) noexcept;
     /// Bytes of optimized code taken out of use and not yet freed.

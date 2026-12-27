@@ -536,6 +536,7 @@ enum : std::uint16_t {
     X(LdDict, Ptr, nf::Load)                                      \
     X(LdInt, Tag, nf::Load | nf::Guard | nf::CCall)               \
     X(StInt, None, nf::Effect | nf::Guard | nf::CCall)            \
+    X(HasOwn, Tag, nf::Load | nf::Guard | nf::CCall)              \
     X(PxPart, Tag, nf::Load | nf::CCall)                          \
     X(PxOpen, None, nf::Load | nf::Guard | nf::CCall)             \
     X(IsGen, I32, nf::Effect)                                     \

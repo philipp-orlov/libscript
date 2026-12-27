@@ -2370,6 +2370,11 @@ struct GraphLower
         const JSValue w[1] = {JSValue::raw(self)};
         return scriptVmObjectToString(vm, w, 0);
     }
+    Id hasOwn(Id o, Id key)
+    {
+        const Id tok = ckObj(o);
+        return make(graph::NOp::HasOwn, graph::ty::Bool, o, key, tok);
+    }
     /// `f.call(that, ...)` of a native `f` that is asked in place: `hasOwnProperty` and `toString` of `Object.prototype`.
     bool viaCall()
     {
@@ -2377,7 +2382,8 @@ struct GraphLower
         const Ins& in = code.code[i_];
         if (noted(i_, note::Shape | note::Miss) || in.c < 1 || in.c > 2 || !B.vm_.protos.function)
             return false;
-        const JSValue g = B.guessBefore(i_, in.b + 1u);
+        const Node& fn = at(reg(in.b + 1u));
+        const JSValue g = fn.op == NOp::KTag ? JSValue::raw(fn.imm) : B.guessBefore(i_, in.b + 1u);
         if (!isFunction(g) || !(static_cast<JSFunction*>(asObject(g))->flags & JSFunction::kNative) || otherRealm(B.vm_, static_cast<JSFunction*>(asObject(g))))
             return false;
         const Rare* const r = static_cast<JSFunction*>(asObject(g))->rare();
@@ -2392,7 +2398,7 @@ struct GraphLower
         ckBits(asTag(reg(in.b)), call->bits);
         ckBits(asTag(reg(in.b + 1u)), g.bits);
         const Id self = asTag(reg(in.b + 2u));
-        def(own ? callC(ty::Bool, reinterpret_cast<std::uint64_t>(&scriptVmSsaHasOwn), {CCallee::kVm, 0, 1}, self, asTag(reg(in.b + 3u)))
+        def(own ? hasOwn(self, asTag(reg(in.b + 3u)))
                 : callC(ty::Str, reinterpret_cast<std::uint64_t>(&graphObjectToString), {CCallee::kVm, 0}, self));
         return true;
     }
@@ -2677,7 +2683,7 @@ struct GraphLower
             if (nat == hasOwnPropertyNative() || nat == objectHasOwnNative()) {
                 callee(f);
                 const unsigned from = nat == objectHasOwnNative() ? 1 : 0;
-                def(callC(ty::Bool, reinterpret_cast<std::uint64_t>(&scriptVmSsaHasOwn), {kVm, 0, 1}, arg(from), arg(from + 1)));
+                def(hasOwn(arg(from), arg(from + 1)));
                 return true;
             }
             if (nat == tableSetNative() || nat == tableDeleteNative()) {
@@ -2809,6 +2815,16 @@ struct GraphLower
                 def(make(NOp::CharStr, ty::Str, asI32(arg(1))));
             else
                 def(pureC(ty::Str, reinterpret_cast<std::uint64_t>(&graphFromCharCode), {kVm, 0}, arg(1)));
+            return true;
+        }
+        if (nat == stringIndexOfNative() && (think(in.b + 1u) & think(in.b + 2u) & ty::Str)) {
+            // (Strings do not change: one search for all that are the same.)
+            callee(f);
+            const Id s = arg(0), k = arg(1);
+            ckType(s, ty::Str);
+            ckType(k, ty::Str);
+            def(pureC(data < 2 ? ty::Int : ty::Bool, reinterpret_cast<std::uint64_t>(&scriptVmSsaSearch),
+                      {kVm, 0, 1, 2, kImm + std::int64_t(data)}, s, k, in.c > 1 ? arg(2) : konst(JSValue::undefined())));
             return true;
         }
         if (nat == stringIndexOfNative() || nat == arrayIndexOfNative()) {

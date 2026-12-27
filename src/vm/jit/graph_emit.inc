@@ -276,6 +276,9 @@ struct GraphStubs
     /// is not so simple (`Baseline::tableWalkStart`). `step`: the end of the entry after the one of number w15 in x17, 0 without
     /// one, 1 when it has to be looked for. `gen`: x17 is 1 for a generator that iterates as made (`generatorPristine`), else 0.
     void *walk = nullptr, *step = nullptr, *gen = nullptr;
+    /// Whether the object x14 has a property x15 (a cell) of its own, by the megamorphic table, with the same registers to use:
+    /// x17 is 1, 0, or -1 when the table does not say.
+    void* own = nullptr;
 };
 
 /// What a key of a Map or a Set is, for the probe of its index (`KeyIndex::find`).
@@ -439,6 +442,44 @@ const GraphStubs& graphStubs()
         }
         const auto cmpX = [&](int n, int m) { rrr(0xEB000000u, 31, n, m); };
         const auto cmpWI = [&](int r, unsigned v) { a.raw(0x7100001Fu | v << 10 | unsigned(r) << 5); };
+        const std::size_t own = a.buf.size();
+        {
+            Label ask;
+            a.rawMem(At::LdrW, 16, kObj, 0);
+            a.raw(0xD344FC00u | unsigned(kKey) << 5 | 0);  // lsr x0, x15, #4
+            rrr(0x8B000000u, 1, 16, 0);  // (`VM::megaKeyPart`)
+            rrr(0x8B000000u | 6u << 10, 1, 1, 0);
+            rrr(0x8B400000u | 32u << 10, 1, 1, 0);
+            rrr(0xAA000000u | 32u << 10, 16, 16, 0);
+            a.rawMem(At::LdrX, 2, kVm, std::int32_t(offsetof(VM, megaRead)));
+            a.rawZero(false, true, 2, ask);
+            a.raw(0xD3400000u | (VM::kMegaBits - 1) << 10 | 1u << 5 | 1);  // ubfx x1, x1, #0, #kMegaBits
+            static_assert(sizeof(MegaPlace) == 16, "");
+            rrr(0x8B000000u | 4u << 10, 3, 2, 1);  // add x3, x2, x1, lsl #4
+            a.rawMem(At::LdrX, 3, 3, std::int32_t(offsetof(MegaPlace, tag)));
+            cmpX(3, 16);
+            a.rawCond(NE, ask);
+            a.rawImm(3, sizeof(MegaEntry));
+            rrr(0x9B007C00u, 1, 1, 3);
+            a.rawAdd(2, 2, std::int64_t(offsetof(VM::MegaTable, entry)));
+            rrr(0x8B000000u, 1, 1, 2);
+            Label mine;
+            a.rawMem(At::LdrX, 2, 1, std::int32_t(offsetof(MegaEntry, holder)));
+            a.rawZero(false, true, 2, mine);
+            a.rawImm(kOut, 0);
+            a.ret();
+            a.bind(mine);
+            a.rawMem(At::LdrW, 2, 1, std::int32_t(offsetof(MegaEntry, getter)));
+            a.rawZero(true, false, 2, ask);
+            a.rawMem(At::LdrW, 2, 1, std::int32_t(offsetof(MegaEntry, index)));
+            a.raw(0x3100085Fu);  // cmn w2, #2
+            a.rawCond(HS, ask);  // (`VM::kMegaValue`, `kMegaAbsent`)
+            a.rawImm(kOut, 1);
+            a.ret();
+            a.bind(ask);
+            a.rawImm(kOut, ~std::uint64_t(0));
+            a.ret();
+        }
         // The state of the Map or the Set x14, in x0 (`Baseline::tableState`). Uses x17.
         const auto stateOf = [&](Label& unknown) {
             Label inCell, state;
@@ -696,6 +737,7 @@ const GraphStubs& graphStubs()
         st.walk = span.rx + walk;
         st.step = span.rx + step;
         st.gen = span.rx + gen;
+        st.own = span.rx + own;
         perfMapStub(st.walk, a.buf.size() - std::size_t(walk), "iterate");
         return st;
     }();
@@ -774,7 +816,7 @@ struct GraphEmit
         case NOp::TypeOf: w.outEarly = true; break;
         case NOp::LooseEq: w.outEarly = true; break;  // (its way out is taken after the call: what it was given is still there)
         case NOp::ArrCall: w.early = bit(8) | bit(3) | bit(2) | bit(1) | bit(0) | bit(32) | bit(33); w.outEarly = true; break;
-        case NOp::TabFind: case NOp::TabWalk: case NOp::TabStep: case NOp::CkGenIter: w.early = bit(8) | bit(3) | bit(2) | bit(1) | bit(0); w.outEarly = true; break;
+        case NOp::TabFind: case NOp::TabWalk: case NOp::TabStep: case NOp::CkGenIter: case NOp::HasOwn: w.early = bit(8) | bit(3) | bit(2) | bit(1) | bit(0); w.outEarly = true; break;
         case NOp::Join: case NOp::Append: case NOp::StrOrder: w.early = bit(8) | bit(3) | bit(2) | bit(1) | bit(0); w.outEarly = true; w.regIn = 0; break;
         case NOp::CallC:
             w.outEarly = true;
@@ -2450,6 +2492,7 @@ struct GraphEmit
             movX(outG(v), kT2);
             break;
         }
+        case NOp::HasOwn: hasOwn(v); break;
         case NOp::CkGenIter:
             movX(kT0, gpr(n.in[0], kT0));
             stub(graphStubs().gen);
@@ -4632,6 +4675,42 @@ struct GraphEmit
     static std::uint64_t graphPutInt(VM* vm, std::uint64_t cell, std::int32_t n, std::uint64_t v) noexcept
     {
         return scriptVmJitKeyedPut(vm, cell, JSValue::int32(n).bits, v);
+    }
+    /// `HasOwn`: by the megamorphic table, or by the runtime.
+    void hasOwn(Id v)
+    {
+        using namespace graph;
+        const Node& n = nd(v);
+        const graph::List<int> r = kept(keptFor(v));
+        Label& leave = out(v);
+        Label& call = labels.emplace_back();
+        Label& end = labels.emplace_back();
+        const int d = outG(v);
+        movX(kT1, gpr(n.in[1], kT1));
+        movX(kT0, gpr(n.in[0], kT0));
+        if (nd(n.in[1]).type & ~ty::Cell) {
+            rrr(0xEA000000u, kZ, kT1, kNotCell);
+            cond(NE, call);
+        }
+        stub(graphStubs().own);
+        a.raw(0xF100001Fu | unsigned(kT3) << 5);  // cmp x17, #0
+        cond(LT, call);
+        a.rawImm(kT2, JSValue::boolean(false).bits);
+        rrr(0xAA000000u, d, kT2, kT3);
+        a.bind(end);
+        static_assert(JSValue::boolean(true).bits == (JSValue::boolean(false).bits | 1), "");
+        later.push_back([this, r, d, &leave, &call, &end] {
+            a.bind(call);
+            const std::int32_t room = save(r);
+            movX(0, kVm);
+            movX(1, kT0);
+            movX(2, kT1);
+            cCall(reinterpret_cast<std::uint64_t>(&scriptVmSsaHasOwn));
+            cAnswer(r, room);
+            a.rawZero(false, true, kT3, leave);
+            movX(d, kT3);
+            a.rawBranch(end);
+        });
     }
     /// `TabWalk` and `TabStep`: by the shared code, or by the runtime where numbers are missing.
     void tableStep(Id v)

@@ -6264,11 +6264,26 @@ FastNative hasOwnPropertyNative() noexcept
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaHasOwn(VM* vm, std::uint64_t self, std::uint64_t key) noexcept
 {
     const JSValue o = JSValue::raw(self), k = JSValue::raw(key);
-    if (!isObject(o) || !((isString(k) && asString(k)->interned) || isSymbol(k)))
+    if (!isObject(o))
         return JSValue::exception().bits;
     JSObject* obj = asObject(o);
+    if (obj->cls() == ObjClass::Array && k.isInt32() && k.asInt32() >= 0) {
+        const auto* const a = static_cast<const JSArray*>(obj);
+        const std::uint32_t at = std::uint32_t(k.asInt32());
+        return JSValue::boolean(at < a->length && !a->holeAt(at)).bits;
+    }
+    if (!isString(k) && !isSymbol(k))
+        return JSValue::exception().bits;
     if (hasElems(obj) || obj->cls() == ObjClass::String || obj->cls() == ObjClass::TypedArray || proxyOf(obj))
         return JSValue::exception().bits;
+    if (isString(k) && !asString(k)->interned) {
+        try {
+            StringCell* const name = vm->ctx.findInterned(asString(k)->text());
+            return name ? scriptVmSsaHasOwn(vm, self, JSValue::cell(name).bits) : JSValue::boolean(false).bits;
+        } catch (...) {
+            return JSValue::exception().bits;
+        }
+    }
     // (What reads of the name have learned says where objects of this shape have it. It learns no name that is an index.)
     if (vm->megaRead && !(isString(k) && startsAsIndex(k.asCell()))) {
         if (const MegaEntry* const e = vm->megaOf(obj->h.shape, k.asCell())) {
@@ -6283,6 +6298,11 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaHasOwn(VM* vm, std::uint64_t 
     } catch (...) {
         return JSValue::exception().bits;
     }
+}
+
+FastNative objectKeysNative() noexcept
+{
+    return objectKeys;
 }
 
 FastNative numberIsNative() noexcept

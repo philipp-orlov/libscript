@@ -1392,6 +1392,14 @@ struct VM : EngineRuntime, RealmState
         Key of = nullptr, name = nullptr;
     };
     BoundName boundNames[16];
+    /// What `Object.keys` answers for objects of a shape (`names`, which no program sees), by the low bits of the shape's number.
+    /// It is made for a shape that comes twice in a row there (`missed`).
+    struct ShapeKeys
+    {
+        std::uint32_t shape = 0, missed = 0;
+        JSArray* names = nullptr;
+    };
+    ShapeKeys shapeKeys[64];
     static constexpr std::uint32_t kTrapProbe = 8;
     /// The set for handlers of `shape`; `make`: else a free one, or one made over, which is `shape`'s from now on. Null: none.
     TrapSet* trapSetFor(std::uint32_t shape, bool make) noexcept

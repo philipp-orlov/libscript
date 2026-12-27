@@ -63,6 +63,7 @@ std::uint16_t readsOf(const Node& n) noexcept
     case NOp::LdDict: case NOp::LdShape: case NOp::CkListed: return mm::Shape;
     case NOp::LdNth: return mm::Slot;
     case NOp::LdInt: return mm::Slot | mm::Shape;
+    case NOp::HasOwn: return mm::All;
     case NOp::LdBox: return mm::Box;
     case NOp::LdFrame: return mm::Frame;
     default: return 0;

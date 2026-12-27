@@ -77,6 +77,8 @@ bool stackPrepared(VM& vm, JSValue error);
 /// what the handler threw pending.
 bool shadowRealmMade(VM& vm, std::uint32_t realm);
 Value makeSymbol(ContextImpl& ctx, std::string_view description);
+/// A string for a short text that is data: an atom only when it comes again soon.
+Value shortText(ContextImpl& ctx, StringView text);
 Value makeBigUint64(ContextImpl& ctx, std::uint64_t value);
 Value makeBigInt64(ContextImpl& ctx, std::int64_t value);
 /// The decimal digits of a bigint (`Value::toString`).
@@ -148,6 +150,8 @@ void enqueueMicrotask(ContextImpl& ctx, const Value& fn);
 Value asyncContext(ContextImpl& ctx);
 void setAsyncContext(ContextImpl& ctx, const Value& v);
 Value asyncContextFunction(ContextImpl& ctx);
+Value sameDataFunction(ContextImpl& ctx);
+Value cloneDataFunction(ContextImpl& ctx);
 bool hasPendingJobs(ContextImpl& ctx) noexcept;
 void* nativeHandle(const Value& v, const void* typeKey) noexcept;
 

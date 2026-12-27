@@ -670,6 +670,9 @@ way goes there (`Pass::closures`); an exit before that place makes it.
 **Strings built piece by piece.** `Op::Append` writes into the cell that its register owns (`StringCell::kSole`), up to the
 end of the cell's size class. In the graph tier, a character that is appended by its code needs no string of its own
 (`GraphEmit::appendUnit`).
+A variable that closures share is in a box, so no register owns its string. In the graph tier `Pass::builders` finds
+`s += c` of such a variable with a character. It follows a flag through the code: 1 after such a store, 0 after anything that
+may read the box. While the flag is 1, the slice in the box grows in place; else the addition makes a new slice.
 
 **Patterns and iterators as plain instructions.** The compiler writes these in steps the optimizer knows:
 

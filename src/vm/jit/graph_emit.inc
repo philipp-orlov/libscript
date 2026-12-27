@@ -4274,7 +4274,8 @@ struct GraphEmit
             a.rawBranch(end);
         });
     }
-    /// `Append` of the character with the code in `in[1]`: into the room of a string that is the register's own.
+    /// `Append` of the character with the code in `in[1]`: into the room of a string that is the register's own, or (`aux` 2)
+    /// into the buffer of a slice that is the box's own while `in[2]` is not 0 (`Pass::builders`).
     void appendUnit(Id v)
     {
         using namespace graph;
@@ -4285,28 +4286,57 @@ struct GraphEmit
         Label& other = labels.emplace_back();
         Label& slow = labels.emplace_back();
         Label& end = labels.emplace_back();
+        const bool boxed = n.aux == 2;
         if (const std::uint16_t t = nd(n.in[0]).type; !(t && !(t & ~graph::ty::Str)))
             checkType(s, graph::ty::Str, false, slow);
-        ld(At::LdrB, 0, s, kStrBits);
         std::uint32_t f = 0;
-        A64::rawLogical(StringCell::kSole, false, &f);
-        a.raw(0x72000000u | f | 0u << 5 | kZ);
-        cond(EQ, other);
-        ld(At::LdrW, 0, s, std::int32_t(detail::kCellCountOffset));
-        a.rawZero(true, false, 0, other);
-        ld(At::LdrW, 0, s, kStrLength);
-        ld(At::LdrW, 1, s, std::int32_t(offsetof(detail::GCObject, cellBytes)));
-        a.raw(0x11000000u | unsigned(kStrChars / 2 + 1) << 10 | 0u << 5 | 2u);  // add w2, w0, #: units to the end of the next one
-        a.raw(0x6B000000u | 2u << 16 | 1u << 10 | 1u << 5 | 31u);              // cmp w1, w2, lsl #1
-        cond(LO, other);
-        a.raw(0x8B000400u | unsigned(s) << 5 | 3u);  // add x3, s, x0, lsl #1
-        ld(At::StrH, c, 3, kStrChars);
-        a.raw(0x11000400u);  // add w0, w0, #1
+        if (boxed) {
+            a.rawZero(false, false, gpr(n.in[2], kT2), other);
+            ld(At::LdrB, 0, s, kStrBits);
+            cmpWI(0, StringCell::kSlice);  // (as the join makes it)
+            cond(NE, other);
+            ld(At::LdrX, 3, s, kStrChars + 8);
+            ld(At::LdrW, 0, s, kStrLength);
+            ld(At::LdrB, 1, 3, kStrBits);
+            A64::rawLogical(StringCell::kAppendable, false, &f);
+            a.raw(0x72000000u | f | 1u << 5 | kZ);
+            cond(EQ, other);
+            ld(At::LdrW, 1, 3, kStrLength);
+            cmpW(1, 0);
+            cond(NE, other);
+            ld(At::LdrX, 1, s, kStrChars);
+            a.rawAdd(2, 3, kStrChars);
+            cmpX(1, 2);
+            cond(NE, other);
+            ld(At::LdrW, 1, 3, std::int32_t(offsetof(detail::GCObject, cellBytes)));
+            a.raw(0x11000000u | unsigned(kStrChars / 2 + 1) << 10 | 0u << 5 | 2u);
+            a.raw(0x6B000000u | 2u << 16 | 1u << 10 | 1u << 5 | 31u);
+            cond(LO, other);
+            a.raw(0x8B000400u | 3u << 5 | 1u);  // add x1, x3, x0, lsl #1
+            ld(At::StrH, c, 1, kStrChars);
+            a.raw(0x11000400u);
+            ld(At::StrW, 0, 3, kStrLength);
+        } else {
+            ld(At::LdrB, 0, s, kStrBits);
+            A64::rawLogical(StringCell::kSole, false, &f);
+            a.raw(0x72000000u | f | 0u << 5 | kZ);
+            cond(EQ, other);
+            ld(At::LdrW, 0, s, std::int32_t(detail::kCellCountOffset));
+            a.rawZero(true, false, 0, other);
+            ld(At::LdrW, 0, s, kStrLength);
+            ld(At::LdrW, 1, s, std::int32_t(offsetof(detail::GCObject, cellBytes)));
+            a.raw(0x11000000u | unsigned(kStrChars / 2 + 1) << 10 | 0u << 5 | 2u);  // add w2, w0, #: units to the end of the next one
+            a.raw(0x6B000000u | 2u << 16 | 1u << 10 | 1u << 5 | 31u);              // cmp w1, w2, lsl #1
+            cond(LO, other);
+            a.raw(0x8B000400u | unsigned(s) << 5 | 3u);  // add x3, s, x0, lsl #1
+            ld(At::StrH, c, 3, kStrChars);
+            a.raw(0x11000400u);  // add w0, w0, #1
+        }
         ld(At::StrW, 0, s, kStrLength);
         ld(At::StrX, kZ, s, std::int32_t(offsetof(StringCell, hash_)));
         movX(d, s);
         a.bind(end);
-        later.push_back([this, r, d, s, c, &leave, &other, &slow, &end] {
+        later.push_back([this, r, d, s, c, boxed, &leave, &other, &slow, &end] {
             a.bind(other);
             movX(kT0, s);
             cmpWI(c, 255);
@@ -4318,7 +4348,7 @@ struct GraphEmit
             movX(kT1, 0);
             Label& made = labels.emplace_back();
             Label& call = labels.emplace_back();
-            tableCall(textStubs(B.vm_).append, call);
+            tableCall(boxed ? textStubs(B.vm_).join : textStubs(B.vm_).append, call);
             movX(d, kT3);
             a.rawBranch(end);
             a.bind(slow);
@@ -4329,7 +4359,7 @@ struct GraphEmit
                 movX(0, kVm);
                 movX(1, kT0);
                 movX(2, kT1);
-                cCall(reinterpret_cast<std::uint64_t>(&graphAppendUnit));
+                cCall(boxed ? reinterpret_cast<std::uint64_t>(&graphJoinUnit) : reinterpret_cast<std::uint64_t>(&graphAppendUnit));
                 cAnswer(r, room);
             }
             a.rawBranch(made);
@@ -4339,7 +4369,7 @@ struct GraphEmit
                 movX(0, kVm);
                 movX(1, kT0);
                 movX(2, kT1);
-                cCall(reinterpret_cast<std::uint64_t>(&graphAppend));
+                cCall(boxed ? reinterpret_cast<std::uint64_t>(&graphJoin) : reinterpret_cast<std::uint64_t>(&graphAppend));
                 cAnswer(r, room);
             }
             a.bind(made);

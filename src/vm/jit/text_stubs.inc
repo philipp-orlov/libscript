@@ -39,6 +39,15 @@ static std::uint64_t graphJoin(VM* vm, std::uint64_t x, std::uint64_t y) noexcep
     }
     return 0;
 }
+static std::uint64_t graphJoinUnit(VM* vm, std::uint64_t x, std::uint64_t unit) noexcept
+{
+    const Char c = Char(unit);
+    try {
+        return graphJoin(vm, x, makeString(*vm, StringView(&c, 1)).bits);
+    } catch (...) {
+        return 0;
+    }
+}
 static std::uint64_t graphAppend(VM* vm, std::uint64_t x, std::uint64_t y) noexcept
 {
     JSValue slot = JSValue::raw(x);

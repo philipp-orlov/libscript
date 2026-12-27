@@ -6215,8 +6215,9 @@ bool graphJobDone(const void* job) noexcept { return static_cast<const GraphJob*
 bool graphJobHere(void* job) noexcept
 {
     auto* const j = static_cast<GraphJob*>(job);
-    // (About a microsecond for each instruction.)
-    if (std::chrono::steady_clock::now() - j->givenAt < std::chrono::microseconds(500 + j->code->code.size()) || !takeBack(j))
+    // (About a microsecond for each instruction. When a helper is at another compile, it is this one's turn soon: longer.)
+    const auto waited = std::chrono::steady_clock::now() - j->givenAt, takes = decltype(waited)(std::chrono::microseconds(500 + j->code->code.size()));
+    if (waited < takes || !takeBack(j, waited < 12 * takes))
         return false;
     GraphJob::run(j);
     return true;

@@ -1045,6 +1045,7 @@ struct VM : EngineRuntime, RealmState
     void megaUnlink(std::uint32_t i) noexcept;
     /// `cell` is valid no longer, and the entries that hold while it is are gone.
     void endValidity(ValidityCell* cell) noexcept;
+    std::uint32_t orderSample = 1;  ///< which comparisons of what is no number are noted (`siteOrder`)
     /// The same for stores: what a store site that saw more shapes than its cache holds (`InlineCache::kMegaSite`) does.
     MegaStore* megaStores = nullptr;
     MegaStore* storeTable() noexcept

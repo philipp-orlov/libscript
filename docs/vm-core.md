@@ -409,7 +409,7 @@ They run in this order. A letter in `GRAPH_OFF` turns a pass off in a build with
 | k | `kinds` | shapes known by the way taken; one test in place of many |
 | m | `memory` | loads and checks that are known already; a store takes away only the places it can change |
 | j | `shortcuts` | a way that decides the next branch itself, by what it stored in an object or chose for a phi, goes on behind that branch |
-| y | `lateObjects` | an object that is filled and then wanted on some ways only is made on those |
+| z | `lateObjects` | an object that is filled and then wanted on some ways only is made on those |
 | w | `wholeSums` | sums of doubles of which only 32 bits are wanted become sums of int32s |
 | t | `lowSums` | sums of int32s of which only 32 bits are wanted, at most 8 deep, are made without an overflow check |
 | x | `nearIndexes` | `H[p + 12 >> 2]` is `H[(p >> 2) + 3]`: the fields of a record in a typed array of a known length are one index and numbers |
@@ -418,6 +418,7 @@ They run in this order. A letter in `GRAPH_OFF` turns a pass off in a build with
 | y | `carry` | a variable in a box or a slot that a loop reads and writes is read once before it, and `memory` hands it from round to round |
 | u | `unswitch` | one loop for each answer to a question that does not change in the loop, and one for an array that is one of doubles |
 | n | `unroll` | two or more rounds for each way back, in small loops without calls |
+| e | `births` | a new object is made where it is first seen, with the shape and the slots it has there |
 | f | `frame` | stores to the frame only where a call or a scan reads them |
 | o | `objects`, `closures` | objects and closures that only a way out wants are made there |
 | a | `holes` | one check for the holes among the doubles that a value is made from; what leaves the code between goes back to the first read |

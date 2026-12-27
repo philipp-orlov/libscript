@@ -693,6 +693,15 @@ struct RealmState
     std::uint32_t iterResultShape = 0;
     /// The shapes of a data property's and an accessor's descriptor, their four slots in place (0: none made yet).
     std::uint32_t descriptorShapes[2] = {};
+    /// Where descriptors a program writes have their fields (`enumerable`, `configurable`, `value`, `writable`, `get`, `set`), by
+    /// shape: a slot, or -1 where neither the object nor `Object.prototype` has it, for as long as `descriptorAbove` is valid.
+    struct DescriptorSlots
+    {
+        std::uint32_t shape = 0;
+        std::int16_t at[6] = {};
+    };
+    DescriptorSlots descriptorSlots[8];
+    ValidityCell* descriptorAbove = nullptr;
     /// `VM::holeValidity`: the cell of Array.prototype and Object.prototype with no element, and whether that holds.
     ValidityCell* holeCell_ = nullptr;
     ValidityCell* noProtoCell_ = nullptr;
@@ -827,6 +836,10 @@ struct VM : EngineRuntime, RealmState
         std::uint8_t aux = 0;
     };
     RootHit rootHits_[32];
+    static std::size_t rootHitOf(const JSObject* proto, std::uint8_t aux) noexcept
+    {
+        return std::uint32_t((std::uint32_t(reinterpret_cast<std::uintptr_t>(proto) >> 4) + aux) * 0x9E3779B1u) >> 27;
+    }
     /// What `text.replace(re, with)` gave lately, by the two cells and the number of the pattern, which every RegExp of a
     /// literal has (`RegExpText::id`; `with` without a `$`, `re` as a literal makes it):
     /// programs clean the same texts over and over. Made by optimized code's first such call. A collection takes
@@ -861,7 +874,7 @@ struct VM : EngineRuntime, RealmState
     /// else `rootShapeMiss`.
     Shape* rootShapeFor(JSObject* proto, std::uint8_t aux)
     {
-        const RootHit& hit = rootHits_[((reinterpret_cast<std::uintptr_t>(proto) >> 4) * 31 + aux) & 31];
+        const RootHit& hit = rootHits_[rootHitOf(proto, aux)];
         if (proto && hit.proto == proto && hit.aux == aux && shapeTable_[hit.id & kShapeIndexMask] == hit.shape &&
             hit.shape->id == hit.id && hit.shape->proto == proto && !(hit.shape->flags & Shape::kOwnRoot)) [[likely]]
             return hit.shape;
@@ -967,6 +980,8 @@ struct VM : EngineRuntime, RealmState
     /// cannot be intercepted: neither `Array.prototype` nor `Object.prototype` has a property named by an index. Null when
     /// one has. `Array.prototype`'s own elements do not move the cell: the caller also checks that its length is 0.
     ValidityCell* holeStoreCell();
+    /// `descriptorSlots` for the shape of `o`; null when its fields have to be asked for.
+    const DescriptorSlots* descriptorSlotsOf(JSObject* o);
     /// The cell of objects without a prototype, which is valid as long as the VM lives (what such an object lacks is
     /// `undefined` whatever changes elsewhere).
     ValidityCell* noProtoCell() { return noProtoCell_ ? noProtoCell_ : (noProtoCell_ = allocValidity()); }
@@ -1403,6 +1418,14 @@ struct VM : EngineRuntime, RealmState
         Key of = nullptr, name = nullptr;
     };
     BoundName boundNames[16];
+    /// What `Object.keys` answers for objects of a shape (`names`, which no program sees), by the low bits of the shape's number.
+    /// It is made for a shape that comes twice in a row there (`missed`).
+    struct ShapeKeys
+    {
+        std::uint32_t shape = 0, missed = 0;
+        JSArray* names = nullptr;
+    };
+    ShapeKeys shapeKeys[64];
     static constexpr std::uint32_t kTrapProbe = 8;
     /// The set for handlers of `shape`; `make`: else a free one, or one made over, which is `shape`'s from now on. Null: none.
     TrapSet* trapSetFor(std::uint32_t shape, bool make) noexcept

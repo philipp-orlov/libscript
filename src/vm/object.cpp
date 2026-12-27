@@ -1090,6 +1090,7 @@ void JSObject::setProto(VM& vm, JSObject* next)
         Shape* ds = vm.sharedDictShape(next, h.aux);
         vm.dictionaryGains(*rare()->dict);
         dictionaryChanging(vm);
+        rare()->dict->dropInts();  // (what it inherits is another: `askInts`)
         h.shape = ds->id;
     } else {
         Shape* t = vm.rootShapeFor(next, h.aux);
@@ -1179,7 +1180,10 @@ void JSObject::addProperty(VM& vm, Key key, JSValue value, std::uint8_t attrs)
         detail::incRef(key);  // a dictionary entry holds a count of its key; a shape holds its own
         *slotAt(index) = value;
     } else {
-        Shape* next = s->count < kMaxFastProperties ? s->after(vm, key, attrs) : nullptr;
+        // (A plain object that goes on gaining whole numbers for names is a table: `Dictionary::ints`.)
+        const bool table = s->count >= kTableNames && (s->flags & Shape::kIndexNames) && cls() == ObjClass::Plain && key->kind == detail::CellKind::String &&
+                           startsAsIndex(key) && !isProto() && !vm.isGlobal(this);
+        Shape* next = s->count < kMaxFastProperties && !table ? s->after(vm, key, attrs) : nullptr;
         if (!next) {
             toDictionary(vm);
             addProperty(vm, key, value, attrs);
@@ -1283,6 +1287,8 @@ bool JSObject::setAttrs(VM& vm, Key key, std::uint8_t attrs)
         if (was != attrs && !(vm.isGlobal(this) && was == (attr::kAccessor | attr::kConfigurable) && slotAt(std::uint32_t(i))->isUndefined()))
             dictionaryChanging(vm);
         rare()->dict->entries[i].attrs = attrs;
+        if (rare()->dict->ints && key->kind == detail::CellKind::String && startsAsIndex(key))
+            rare()->dict->indexInts();
     } else {
         const std::int32_t i = s->indexOf(key);
         if (i < 0)
@@ -1319,6 +1325,8 @@ void JSObject::compactDictionary(VM& vm)
         *slotAt(i) = JSValue::undefined();
     d.entries.resize(to);
     d.rebuild();
+    if (d.ints)
+        d.indexInts();
     (void)vm;
 }
 

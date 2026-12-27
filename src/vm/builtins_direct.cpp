@@ -508,6 +508,39 @@ DIRECT(scriptVmHasOwnProperty)
     return scriptVmSsaHasOwn(vm, thisAndArgs[0].bits, name.bits);
 }
 
+/// `Object.keys(o)` of a plain object whose names are all in its shape.
+DIRECT(scriptVmObjectKeys)
+{
+    if (!argc || !isObject(thisAndArgs[1]) || !vm->deferred)
+        return 0;
+    JSObject* const o = asObject(thisAndArgs[1]);
+    const std::uint32_t shape = o->h.shape;
+    VM::ShapeKeys& k = vm->shapeKeys[shape % std::size(vm->shapeKeys)];
+    if (o->cls() != ObjClass::Plain || (k.shape != shape && k.missed != shape)) {
+        k.missed = shape;
+        return 0;
+    }
+    try {
+        if (k.shape != shape) {
+            if (o->shapeOf(*vm)->flags & (Shape::kDictionary | Shape::kIndexNames))
+                return 0;
+            const JSValue names = objectKeysNative()(*vm, JSValue::undefined(), thisAndArgs + 1, 1, nullptr);
+            if (names.isException()) {
+                vm->clearException();
+                return 0;
+            }
+            k.names = static_cast<JSArray*>(asObject(names));
+            k.shape = shape;
+        }
+        const std::uint32_t n = k.names->length;
+        JSArray* const out = vm->newArray(vm->protos.array, 0, n);
+        out->fillFresh(k.names->store, n);
+        return handArray(*vm, out);
+    } catch (...) {
+        return 0;
+    }
+}
+
 /// `Object.prototype.toString` of an object whose `Symbol.toStringTag` the megamorphic table answers for.
 DIRECT(scriptVmObjectToString)
 {
@@ -573,6 +606,9 @@ void installDirect(VM& vm)
     const JSValue* const ctor = sp->findOwn(vm, vm.atoms.constructor);
     if (ctor && isObject(*ctor))
         give(asObject(*ctor), "fromCharCode", scriptVmFromCharCode);
+    const JSValue* const object = vm.protos.object->findOwn(vm, vm.atoms.constructor);
+    if (object && isObject(*object))
+        give(asObject(*object), "keys", scriptVmObjectKeys);
 }
 
 }  // namespace bi

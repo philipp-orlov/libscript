@@ -110,6 +110,23 @@ bool Baseline::spreadSite(std::uint32_t i, Label& exc)
     return true;
 }
 
+/// The same for the call `i`, whose profile has its tables (`needCallTables`).
+bool Baseline::callSite(std::uint32_t i, Label& exc)
+{
+    if (!vm_.siteCode[unsigned(Site::Call)])
+        return false;
+    const Ins& in = code_->code[i];
+    a_.mov(RAX, R(in.b));
+    a_.lea(R9, R(in.b + 1u));
+    a_.movImm(RDI, std::uint64_t(in.c) << 32 | in.a);
+    a_.movImm(RSI, i);
+    siteCall(Site::Call);
+    a_.aluI32(7, RDX, 1);
+    a_.jcc(CE, exc);
+    a_.jcc(CA, tail_);
+    return true;
+}
+
 /// The site of `helper` to `s`; false when it has none.
 bool Baseline::siteOf(HelperFn helper, Site& s)
 {

@@ -43,6 +43,7 @@ struct GraphExits
     std::vector<std::unique_ptr<graph::PutRun>> runs;
     std::uint32_t total = 0;
     std::uint32_t news = 0;    ///< those that taught what the code was not made with
+    std::uint32_t forgotAt = 0;  ///< `VM::collections` when the code last cleared the registers it leaves stale (`forgetDead`)
 };
 
 /// Bytes the exit routine saves below the stack pointer: x0-x30 and v0-v30 by number.
@@ -6004,7 +6005,7 @@ struct GraphEmit
         Label done;
         if (b != 0 && n > 8) {
             // (Many: only the first time after a collection. A register is as good as a dead one until the next.)
-            a.rawImm(kT3, reinterpret_cast<std::uint64_t>(&code.forgotAt));
+            a.rawImm(kT3, reinterpret_cast<std::uint64_t>(&X.forgotAt));
             ld(At::LdrW, kT2, kT3, 0);
             ld(At::LdrW, kT1, kVm, std::int32_t(offsetof(VM, collections)));
             cmpW(kT1, kT2);

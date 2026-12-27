@@ -471,9 +471,8 @@ three times. The copy may be made from a copy: `CodeBlock::rootUid` names the fi
 that a guard made for a function takes each copy of it. `filter(fn)(data)` after six other functions and generators:
 14.3 -> 7.6 ns per element (Bun 6.0).
 
-Some callees come in this way only (`comesLater`): those of 81 to 130 instructions, and those that have the body of a getter,
-a setter or a constructor in place themselves. They make copies long, and a program waits in its first rounds for the code of
-these copies. `mergeInline` marks the call (`CallTargets::later`), and its samples count from then on.
+Some callees come in this way only (`comesLater`): those that have the body of a getter, a setter or a constructor in place
+themselves. They make copies long, and a program waits in its first rounds for the code of these copies. `mergeInline` marks the call (`CallTargets::later`), and its samples count from then on.
 
 A loop may turn hot after its block was looked at for another loop, or before its calls had run. So before the code for a
 loop is made, `mergeAgain` looks once more for calls to take in, when the block has no copy yet. It takes only those between
@@ -807,7 +806,7 @@ reads the frame. The rules:
    Optimized code keeps values in registers of the machine, so it may never write a register that older code wrote. Each call
    has its frame at the same address: one old node there keeps all nodes linked after it. So the graph tier's code makes the registers
    that hold nothing undefined (`GraphEmit::forgetDead`): at its way in from a loop, and else before each outermost loop. Where
-   they are many, it does so only the first time after a collection (`CodeBlock::forgotAt`). Code without a loop does not do it.
+   they are many, it does so only the first time after a collection (`GraphExits::forgotAt`). Code without a loop does not do it.
    A dead local in the C++ frame of the interpreter can keep an old node in the same way; nothing clears that.
 3. Code that hands registers above the frame to C++ covers them with `stackTop` first.
 4. Compiled code does not write `Frame::newTarget` and `Frame::gen` for a function that reads neither. They may be of a frame

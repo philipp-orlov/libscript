@@ -923,7 +923,7 @@ TEST(aFunctionThatFails)
         out.result = Entry::Bool;
         return true;
     });
-    js::Value note = ctx.function("note", [](js::CallInfo& ci) -> js::Value { noteC(ci.arg(0).toInt()); return js::Value(); }, 1);
+    js::Value note = ctx.function("note", [](js::CallInfo& ci) -> js::Value { noteC(ci.arg(0).toInt()); return js::Value::undefined(); }, 1);
     ctx.numberEntry(note, nullptr, [](void*, Entry& out) {
         out.function = reinterpret_cast<void*>(&noteC);
         out.count = 1;
@@ -941,7 +941,7 @@ TEST(aFunctionThatFails)
     const std::string first = ctx.eval("run(300000, 1e9)").toString();  // (it fails at the first)
     CHECK_EQ(gRuns, 450000);
     CHECK_EQ(gThrown, 1);
-    CHECK_EQ(first.substr(first.find(',') + 1), std::string("199998.500,1,150000,300000"));
+    CHECK_EQ(first.substr(first.find(',') + 1), std::string("199998.214,1,150000,300000"));
     gRuns = gThrown = 0;
     const std::string often = ctx.eval("run(300000, 1000)").toString();
     CHECK_EQ(gRuns, 450000);

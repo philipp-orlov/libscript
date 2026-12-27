@@ -254,6 +254,7 @@ bool writeBody(Writer& w, const CodeBlock& b)
     Writer pw{positions, w.vm, w.strings};
     if (!writePositions(pw, b))
         return false;
+    w.var(std::uint32_t(b.lines.size()));
     w.var(std::uint32_t(positions.size()));
     w.raw(positions.data(), positions.size());
     w.var(std::uint32_t(b.caches.size()));
@@ -526,8 +527,12 @@ bool readBody(VM& vm, Reader& r, CodeBlock* b, const std::shared_ptr<const Strin
         h.isCatch = (v & 1) != 0;
         b->handlers.push_back(h);
     }
+    const std::uint8_t* const sizes = r.p;
+    const bool whole = r.var() == b->code.size();
     const std::uint32_t positions = r.count(1);
-    b->lines.leave(r.p, positions, std::uint32_t(b->code.size()));
+    if (!r.ok || !whole)
+        return fail();
+    b->lines.leave(sizes);
     r.p += positions;
     if (!lazy)
         b->lines.size();  // (the bytes go)
@@ -699,23 +704,27 @@ void LineTable::readNow() const
     // (A thread that compiles may ask at the same time.)
     static std::mutex reading;
     std::lock_guard<std::mutex> lock(reading);
-    const std::uint8_t* const image = image_.load(std::memory_order_relaxed);
-    if (!image)
+    const std::uintptr_t word = word_.load(std::memory_order_relaxed);
+    if (!(word & 1))
         return;
-    lines_.resize(count_);
-    Reader r{image, image + bytes_};
+    const auto* const image = reinterpret_cast<const std::uint8_t*>(word >> 1);
+    Reader sizes{image, image + 10};  // (`readBody` has read both)
+    const std::uint32_t count = sizes.var(), bytes = sizes.var();
+    LineTable made;
+    made.lines_.resize(count);
+    Reader r{sizes.p, sizes.p + bytes};
     std::uint32_t line = 0, column = 0;
-    for (std::uint32_t i = 0; i < count_;) {
+    for (std::uint32_t i = 0; i < count;) {
         const std::uint32_t head = r.var(), delta = head >> 1, across = r.var();
         line += (delta >> 1) ^ (0u - (delta & 1));
         column = delta ? across : column + ((across >> 1) ^ (0u - (across & 1)));
-        const std::uint32_t run = std::min((head & 1) ? r.var() + 2 : 1, count_ - i);
+        const std::uint32_t run = std::min((head & 1) ? r.var() + 2 : 1, count - i);
         if (!r.ok)
             break;  // (a damaged image: the rest has no position)
-        std::fill_n(lines_.begin() + i, run, packPosition(line, column));
+        std::fill_n(made.lines_.begin() + i, run, packPosition(line, column));
         i += run;
     }
-    image_.store(nullptr, std::memory_order_release);
+    word_.store(made.word_.exchange(0, std::memory_order_relaxed), std::memory_order_release);
 }
 
 bool writeImage(VM& vm, const CodeBlock& code, std::vector<std::uint8_t>& out)

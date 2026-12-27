@@ -151,6 +151,12 @@ void releaseRegion(Region* region, std::uint32_t count = 1) noexcept
     r.free[r.freeCount++] = std::uint32_t((reinterpret_cast<char*>(region) - r.base) / kRegionBytes);
 }
 
+Region* regionOf(std::uintptr_t regions, void* p) noexcept
+{
+    const std::uintptr_t at = reinterpret_cast<std::uintptr_t>(p);
+    return reinterpret_cast<Region*>(regions + (at - regions) / kRegionBytes * kRegionBytes);
+}
+
 /// The region this thread carves from, and where in it.
 struct Carving
 {
@@ -163,8 +169,20 @@ struct Carving
     std::size_t startLeft = 0;  ///< what `startArena` still takes; 0: it is off
     std::size_t backed = 0;     ///< how much of the region it has asked the pages of
     void retire() noexcept { releaseRegion(region, Region::kCarving - carved); }
+    /// The buffers in `freed` go back to their regions.
+    void giveBack() noexcept
+    {
+        const std::uintptr_t regions = g_regionsBase.load(std::memory_order_relaxed);
+        for (void*& head : freed) {
+            while (void* p = head) {
+                head = *static_cast<void**>(p);
+                releaseRegion(regionOf(regions, p));
+            }
+        }
+    }
     ~Carving()
     {
+        giveBack();
         if (region)
             retire();
     }
@@ -221,26 +239,14 @@ bool inRegion(const void* p) noexcept
 
 }  // namespace
 
-Region* regionOf(std::uintptr_t regions, void* p) noexcept
-{
-    const std::uintptr_t at = reinterpret_cast<std::uintptr_t>(p);
-    return reinterpret_cast<Region*>(regions + (at - regions) / kRegionBytes * kRegionBytes);
-}
-
 void treeArena(bool on) noexcept
 {
     t_cache.arena = on;
     Carving& c = t_carving;
     c.startLeft = 0;
-    if (!on) {
-        for (void*& head : c.freed) {
-            while (void* p = head) {
-                head = *static_cast<void**>(p);
-                releaseRegion(regionOf(g_regionsBase.load(std::memory_order_relaxed), p));
-            }
-        }
+    c.giveBack();
+    if (!on)
         return;
-    }
     // Nothing of the trees before is left in the thread's region (every buffer handed out is freed): this one starts
     // it again.
     if (c.region && c.region->live.load(std::memory_order_acquire) == Region::kCarving - c.carved) {

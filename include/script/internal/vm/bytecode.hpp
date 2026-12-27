@@ -458,10 +458,18 @@ struct GenPlan
 };
 
 /// The positions of a block's instructions. Those of a block from an image that stays are read at the first use: an error's
-/// stack, or an optimizing compile.
+/// stack, or an optimizing compile. One word: a block has it, called or not.
 class LineTable
 {
 public:
+    LineTable() noexcept : word_(0) {}
+    ~LineTable()
+    {
+        if (!(word_.load(std::memory_order_relaxed) & 1))
+            lines_.~LeanVec();
+    }
+    LineTable(const LineTable&) = delete;
+    LineTable& operator=(const LineTable&) = delete;
     std::size_t size() const { return all().size(); }
     bool empty() const { return all().empty(); }
     std::uint32_t operator[](std::size_t i) const { return all()[i]; }
@@ -469,24 +477,22 @@ public:
     void reserve(std::size_t n) { lines_.reserve(n); }
     LeanVec<std::uint32_t>& all() const
     {
-        if (image_.load(std::memory_order_acquire))
+        if (word_.load(std::memory_order_acquire) & 1)
             readNow();
         return lines_;
     }
-    /// The positions of `count` instructions are the `bytes` at `image`, which stay until they are read.
-    void leave(const std::uint8_t* image, std::uint32_t bytes, std::uint32_t count) noexcept
-    {
-        bytes_ = bytes;
-        count_ = count;
-        image_.store(image, std::memory_order_relaxed);
-    }
+    /// The positions are at `image`, after their count and their size in bytes, and stay there until they are read.
+    void leave(const std::uint8_t* image) noexcept { word_.store(reinterpret_cast<std::uintptr_t>(image) << 1 | 1, std::memory_order_relaxed); }
 
 private:
     void readNow() const;
-    mutable LeanVec<std::uint32_t> lines_;
-    mutable std::atomic<const std::uint8_t*> image_{nullptr};
-    std::uint32_t bytes_ = 0, count_ = 0;
+    union
+    {
+        mutable LeanVec<std::uint32_t> lines_;
+        mutable std::atomic<std::uintptr_t> word_;  ///< the vector's pointer, or the place in the image twice, and one
+    };
 };
+static_assert(sizeof(LineTable) == sizeof(void*), "a vector is one pointer");
 
 struct CodeBlock : CodeHead
 {

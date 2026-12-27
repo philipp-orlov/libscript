@@ -8323,9 +8323,14 @@ int jitPutElem(VM& vm, std::uint32_t index)
         return 1;
     noteElem(c.code, index, base);
     if (k.isInt32() && isObject(base) && index < c.code->prof.size() &&
-        (asObject(base)->h.cls == std::uint8_t(ObjClass::IntArray) || asObject(base)->h.cls == std::uint8_t(ObjClass::NumArray)) &&
-        std::uint32_t(k.asInt32()) >= static_cast<JSArray*>(asObject(base))->length)
-        c.code->prof[index] |= opt::kProfAppends;
+        (asObject(base)->h.cls == std::uint8_t(ObjClass::IntArray) || asObject(base)->h.cls == std::uint8_t(ObjClass::NumArray))) {
+        const auto* const a = static_cast<JSArray*>(asObject(base));
+        const auto at = std::uint32_t(k.asInt32());
+        if (at >= a->length)
+            c.code->prof[index] |= opt::kProfAppends;
+        else if (a->get(at).isHole())
+            c.code->prof[index] |= opt::kProfFills;
+    }
     if (named && elemStoreFull(c.code, index) && scriptVmJitKeyedPut(&vm, base.bits, k.bits, R[ins->c].bits))
         return 1;
     if (k.isDouble()) {

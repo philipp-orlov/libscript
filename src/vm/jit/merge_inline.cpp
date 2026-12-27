@@ -652,7 +652,7 @@ std::int64_t soleWriter(const CodeBlock& c, const Writers& w, std::uint16_t reg,
     return -1;
 }
 
-/// The `Closure` of `c` (outside what `c` runs in place of its calls) whose function the call at `at` surely takes from
+/// The `Closure` of `c` whose function the call at `at` surely takes from
 /// register `reg`, or -1: the register's value at the call comes from it (`soleWriter`), or from a `Mov` of a register
 /// whose value comes from it, and so on, and no path from one of those reaches the call without passing the next; and no
 /// path from an instruction that writes the box of one of its variables reaches the call without passing it. The copy
@@ -678,12 +678,13 @@ std::int64_t closureOf(const CodeBlock& c, const Writers& w, std::uint32_t at, s
         }
         if (in.opcode() != Op::Closure || in.a != reg || in.b >= c.children.size() || c.children[in.b] != C)
             return -1;
-        for (const InlineSite& s : c.inlineSites)
-            if (k >= s.start && k < s.end)
-                return -1;
+        const bool within = std::any_of(c.inlineSites.begin(), c.inlineSites.end(), [&](const InlineSite& s) { return k >= s.start && k < s.end; });
         for (const UpvalDesc& d : C->upvals) {
-            if (!d.fromParentLocal)
+            if (!d.fromParentLocal) {
+                if (within)
+                    return -1;  // (a variable around the function that runs in place, not around this one)
                 continue;
+            }
             const std::uint32_t box = std::uint32_t(d.index) + in.c;
             if (box >= c.nregs)
                 return -1;
@@ -730,6 +731,25 @@ std::vector<CodeBlock*> calleesAt(VM& vm, const CodeBlock& c, std::uint32_t at)
     }
     add(c.callProf[at]);
     return out;
+}
+
+/// Whether the call at `at`, left behind functions run in place, is one that `C` is not among; `last`: and that calls no other
+/// than `C` besides those.
+bool leftFor(VM& vm, const CodeBlock& c, std::uint32_t at, const CodeBlock* C, bool last)
+{
+    std::vector<CodeBlock*> left = last ? calleesAt(vm, c, at) : std::vector<CodeBlock*>{};
+    std::uint32_t end = at;
+    for (std::size_t k = c.inlineSites.size(); k-- > 0;) {
+        const InlineSite& s = c.inlineSites[k];
+        if (s.end != end)
+            continue;
+        if (!s.callee || s.callee->rootUid == C->rootUid)
+            return false;
+        left.erase(std::remove_if(left.begin(), left.end(), [&](const CodeBlock* b) { return b->rootUid == s.callee->rootUid; }), left.end());
+        end = s.site;  // (the one before it ends where this one's test begins)
+        k = c.inlineSites.size();
+    }
+    return end == at || left.size() <= 1;
 }
 
 /// The function that most calls at `at` run by now, when there is one (`noteHot`).
@@ -1392,7 +1412,18 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
         if (!c->callProf[j] && !via && !apply) {
             // No script callee seen: a native array method that calls back, whose loop in JavaScript is run in place.
             JSValue native = JSValue::undefined();
-            CodeBlock* C = ssaTier && !deeper && !hot ? arrayLoopAt(vm, *c, j, &native) : nullptr;
+            CodeBlock* C = ssaTier && !hot ? arrayLoopAt(vm, *c, j, &native) : nullptr;
+            if (C && deeper) {
+                // (As for a call of a script function: in one run in place, and not in this loop.)
+                bool within = false, again = false;
+                for (const InlineSite& s : c->inlineSites) {
+                    again = again || s.end == j;
+                    if (j >= s.start && j < s.end)
+                        within = true, again = again || s.callee == C;
+                }
+                if (!within || again || readAfterCall(*c, j, in.b + 2u + in.c, in.b + 2u + in.c + C->nregs + 32u, live))
+                    continue;
+            }
             const std::uint32_t cost = C ? std::uint32_t(C->code.size()) + C->nregs + 4 : 0;
             if (C && sameGlobals(*c, *C) && mergeable(vm, C, in.c, false, false, 0, kMergeMaxLoop) && normal < kMergeMaxSites && added + cost <= kMergeMaxAdded) {
                 added += cost;
@@ -1469,10 +1500,12 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
             if (deeper || hot) {
                 // In a function run in place, and none it is in is that function (whose block may be another by now).
                 auto same = [&](const CodeBlock* b) { return b == C || (b->source == C->source && b->srcStart == C->srcStart && b->srcEnd == C->srcEnd); };
-                bool within = hot, again = same(c);
+                // (A call left behind functions run in place goes when the last function it still calls is taken in. Of several,
+                // taking in more is work that leaves it there.)
+                bool within = hot, again = same(c) || !leftFor(vm, *c, j, C, !hot);
                 for (const InlineSite& s : c->inlineSites) {
-                    // The long way of one run in place (after the literal it makes for itself, when it does).
-                    again = again || (s.end == j && (!s.callee || same(s.callee))) || (s.end + 1 == j && c->code[s.end].opcode() == Op::NewRegExp);
+                    // The long way of one run in place, after the literal it makes for itself.
+                    again = again || (s.end + 1 == j && c->code[s.end].opcode() == Op::NewRegExp);
                     if (j >= s.start && j < s.end) {
                         within = true;
                         again = again || (s.callee && same(s.callee));

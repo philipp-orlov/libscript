@@ -670,6 +670,16 @@ before the way through the code parts, is not made. An exit that finds it alive 
 - A read of a name that a literal made here does not have is the constant undefined (`ssaAbsentConst`), while the
   prototype chain is as it was.
 
+The graph tier does so for objects (`Pass::objects`). A closure moves to the place where all its uses begin, when not every
+way goes there (`Pass::closures`); an exit before that place makes it.
+
+**Strings built piece by piece.** `Op::Append` writes into the cell that its register owns (`StringCell::kSole`), up to the
+end of the cell's size class. In the graph tier, a character that is appended by its code needs no string of its own
+(`GraphEmit::appendUnit`).
+A variable that closures share is in a box, so no register owns its string. In the graph tier `Pass::builders` finds
+`s += c` of such a variable with a character. It follows a flag through the code: 1 after such a store, 0 after anything that
+may read the box. While the flag is 1, the slice in the box grows in place; else the addition makes a new slice.
+
 **Patterns and iterators as plain instructions.** The compiler writes these in steps the optimizer knows:
 
 - `[a, b] = [x, y]` moves the values (`Compiler::bindLiteral`). `JNotArrayIter` before it jumps to the general way when a
@@ -1034,8 +1044,8 @@ keeps what makes the next remainders quick:
   The graph tier does this test in line for `exec` and `test` (`GraphEmit::refuses`, `RegExpPlaces`).
 - The graph tier calls `exec`, `match`, and `replace` with a text, as C functions that run no script (`WholeCall`,
   `regexpCallOf`). Such a function answers 0 for any other call, and the instruction then runs in baseline code.
-- The RegExps that `new RegExp` makes of the same pattern and flags share what a literal's share (`VM::regexpTexts`), until the
-  next collection.
+- The RegExps that `new RegExp` makes of the same pattern and flags share what a literal's share (`VM::madeRegExps`), for
+  the 64 patterns given last.
 - A literal whose site has its one RegExp (below) is a constant in the graph tier (`literalRegExp`, `regexpOfSite`). The code
   then rests on `RegExp.prototype` as made, and a call looks only at the text (`refusesSite`).
 - The groups that `RegExp.$1` and its kin report are found when a program reads them (`settleLegacy`). A match notes only the
@@ -1045,8 +1055,10 @@ keeps what makes the next remainders quick:
 - When every match begins with a unit of a set, or at the start or the end of the input (`^\s+|\s+$`), the search goes
   from one such place to the next (`Program::edges`, `edgeSet`).
 - `s.replace(re, text)` with no `$` in the text makes no match object (`replaceMade`), while the RegExp is as it was made.
-- `VM::replaceHits` keeps what such calls gave, by the three cells. The first call from optimized code makes the table, and each
-  collection empties it. `compile` empties it too.
+- `VM::replaceHits` keeps what such calls gave, by the two strings and the number of the pattern (`RegExpText::id`), which all
+  RegExps of one literal have. The first call from optimized code makes the table. A collection takes out the entries with a
+  cell that goes. A result that was asked for again since the last collection stays for one more. Texts of 256 units and more
+  have half of the table for themselves.
 - A lookaround whose inside only tests runs in place, with a position register of its own (`peekEnd`).
 - With `SCRIPT_JIT_ENV_OVERRIDE`, `SCRIPT_VM_REGEXDUMP=<dir>` writes the code of each matcher to a file.
 - Start search: the first unit by a SIMD scan; without one, a unit that every match has at a fixed distance from its

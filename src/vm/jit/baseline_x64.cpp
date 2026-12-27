@@ -1276,6 +1276,7 @@ void dropGraphJob(void* job, VM* vm) noexcept;
 #if defined(__aarch64__)
 void sweepGraphJobs() noexcept;
 bool graphJobDone(const void* job) noexcept;
+bool graphJobHere(void* job) noexcept;
 #endif
 #if defined(__aarch64__)
 bool graphTierOn() noexcept;
@@ -1594,7 +1595,7 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
         // (Code of the graph tier has a way in at the loops asked for: one more is made for a loop that turns out hot.)
         const bool wanted = code->tier2 && code->tier2->graph && header != 0xFFFFFFFFu && !code->tier2->osrAddress(header);
 #if defined(__aarch64__)
-        const bool madeReady = !copied && code->tier1->graphJob && graphJobDone(code->tier1->graphJob);
+        const bool madeReady = !copied && code->tier1->graphJob && (graphJobDone(code->tier1->graphJob) || graphJobHere(code->tier1->graphJob));
 #else
         constexpr bool madeReady = false;
 #endif
@@ -5908,6 +5909,7 @@ private:
     }
     bool takes(std::uint32_t i, unsigned r) const;
     bool spreadSite(std::uint32_t i, Label& exc);
+    bool callSite(std::uint32_t i, Label& exc);
     bool shortGet(std::uint32_t i, const Ins& in);
     bool shortPut(std::uint32_t i, const Ins& in);
     bool shortElem(std::uint32_t i, const Ins& in);

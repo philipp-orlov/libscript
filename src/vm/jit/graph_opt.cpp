@@ -433,6 +433,10 @@ struct Pass
             if (x->op == NOp::KI32) { toConst(n, NOp::KTag, JSValue::boolean(i != 0).bits, ty::Bool); break; }
             if (x->op == NOp::UntagBool) return x->in[0];
             break;
+        case NOp::TabFind:
+            if (known(b) == ty::Int)
+                n.flag |= kFIntKey;
+            break;
         case NOp::BoxF64:
             if (x->op == NOp::KF64) { toConst(n, NOp::KTag, JSValue::boxDouble(dbl(x->imm)).bits, ty::Dbl); break; }
             if (x->op == NOp::UnboxNum) return x->in[0];
@@ -2898,7 +2902,22 @@ struct Pass
         List<std::uint32_t> body;
         std::size_t size = 0;
         Id test = kNo, elem = kNo;
+        Id into = kNo;  // the one array that all `PutElem` here put numbers into, when it is one
         std::uint16_t clobbers = 0;
+        // A number for an array that has been one of doubles, or one of whole numbers that turned into one.
+        const auto numberInto = [&](const Node& n, Id o) {
+            if (n.op != NOp::PutElem || n.in[0] != o || n.cond != std::uint8_t(ObjClass::NumArray) || !n.aux || (n.flag & kFAppends) || noted(n.bc, note::Miss))
+                return false;
+            const Node& x = g.nodes[n.in[2]];
+            return x.op == NOp::BoxF64 || x.op == NOp::BoxI32 || (x.op == NOp::KTag && JSValue::raw(x.imm).isNumber());
+        };
+        // Whether the loop is the one for an array of another kind already.
+        const auto asked = [&](Id o) {
+            if (g.blocks[pre].preds.size() != 1)
+                return false;
+            const Node& t = g.nodes[g.blocks[g.blocks[pre].preds[0]].code.back()];
+            return t.op == NOp::Br && g.nodes[t.in[0]].op == NOp::IsCls && g.nodes[t.in[0]].in[0] == o;
+        };
         for (std::uint32_t b = h; b < nb; ++b) {
             if (g.blocks[b].gone || !inLoop(b, h))
                 continue;
@@ -2910,7 +2929,10 @@ struct Pass
                 const NOp op = g.nodes[v].op;
                 if (runsCode(op) || (writesFrame(op) && op != NOp::PutElem))
                     return false;
-                clobbers |= writesOf(g.nodes[v]);
+                if (op != NOp::PutElem || !numberInto(g.nodes[v], g.nodes[v].in[0]) || (into != kNo && into != g.nodes[v].in[0]))
+                    clobbers |= writesOf(g.nodes[v]);
+                else
+                    into = g.nodes[v].in[0];
             }
         }
         if (size > 150 || added_ + size > 400)
@@ -2935,8 +2957,9 @@ struct Pass
         };
         for (std::uint32_t b : body)
             for (Id v : g.blocks[b].code)
-                if (const Node& n = g.nodes[v]; test == kNo && elem == kNo && g.blocks[pre].state != kNo && !(clobbers & (mm::Shape | mm::Len)) && ofDoubles(n, n.in[0]) &&
-                                                (n.aux & ~elemprof::kNumArray) && !inLoop(g.nodes[n.in[0]].block, h))
+                if (const Node& n = g.nodes[v]; test == kNo && elem == kNo && g.blocks[pre].state != kNo && !(clobbers & (mm::Shape | mm::Len)) &&
+                                                ((ofDoubles(n, n.in[0]) && (n.aux & ~elemprof::kNumArray)) || numberInto(n, n.in[0])) &&
+                                                (into == kNo || into == n.in[0]) && !inLoop(g.nodes[n.in[0]].block, h) && !asked(n.in[0]))
                     elem = v;
         if (test == kNo && elem == kNo)
             return false;
@@ -3122,7 +3145,41 @@ struct Pass
                         m.bc = n.bc;
                         m.block = b;
                         // (One kind of plain array is always named, as `getElem` has it: the code asks for that first.)
-                        g.nodes[twin[v]].aux = (n.aux & ~std::uint32_t(elemprof::kNumArray)) | elemprof::kArray;
+                        if (into == kNo)
+                            g.nodes[twin[v]].aux = (n.aux & ~std::uint32_t(elemprof::kNumArray)) | elemprof::kArray;
+                    } else if (numberInto(n, array)) {
+                        // (What is no number there, or past the end, is left to the code outside before anything is written.)
+                        const Node x = g.nodes[n.in[2]];
+                        const Id num = x.op == NOp::BoxF64 ? x.in[0] : newNode(x.op == NOp::KTag ? NOp::KF64 : NOp::I2F, b, n.bc);
+                        if (x.op == NOp::KTag)
+                            g.nodes[num].imm = bitsOf(JSValue::raw(x.imm).asNumber());
+                        else if (x.op == NOp::BoxI32)
+                            g.nodes[num].in[0] = x.in[0];
+                        if (x.op != NOp::BoxF64) {
+                            g.nodes[num].rep = Rep::F64;
+                            g.nodes[num].type = ty::Num;
+                            now.push_back(num);
+                        }
+                        const Id in = newNode(NOp::CkBound, b, n.bc), old = newNode(NOp::LdElemF, b, n.bc), hole = newNode(NOp::CkHoleF, b, n.bc);
+                        const Id nan = newNode(NOp::CkHoleF, b, n.bc);
+                        g.nodes[in].in[0] = n.in[1];
+                        g.nodes[in].in[1] = len;
+                        g.nodes[old].in[0] = els;
+                        g.nodes[old].in[1] = n.in[1];
+                        g.nodes[old].in[2] = in;
+                        g.nodes[old].type = ty::Num;
+                        g.nodes[hole].in[0] = old;
+                        g.nodes[nan].in[0] = num;
+                        g.nodes[in].state = g.nodes[hole].state = g.nodes[nan].state = n.state;
+                        now.insert(now.end(), {in, old, hole, nan});
+                        Node& m = g.nodes[v];
+                        m = Node{};
+                        m.op = NOp::StElemF;
+                        m.in[0] = els;
+                        m.in[1] = n.in[1];
+                        m.in[2] = num;
+                        m.bc = n.bc;
+                        m.block = b;
                     }
                     now.push_back(v);
                 }
@@ -5073,9 +5130,11 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes, bool early)
         addresses(g);
         checked("addresses");
     }
-    if (on('t')) {
+    if (on('q')) {
         orderSums(g, notes);
         checked("sums");
+    }
+    if (on('t')) {
         lateSums(g, p.held_);
         checked("sums of ways out");
     }

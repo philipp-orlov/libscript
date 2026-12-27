@@ -3079,7 +3079,7 @@ struct GraphEmit
         ld(At::LdrX, kT4, kVm, std::int32_t(offsetof(VM, megaRead)));
         a.raw(0xD37C0000u | (VM::kMegaBits - 1) << 10 | unsigned(kT3) << 5 | kT3);  // ubfiz x17, x17, #4, #kMegaBits
         rrr(0x8B000000u, kT3, kT4, kT3);
-        if (n.cond == kReflects) {
+        if (n.cond == kReflects || n.cond == kReflectsOr) {
             // (The getter of an entry answered for the object itself, not for the receiver.)
             ld(At::LdrX, kT4, kT3, 0);
             rrr(0xEB000000u, kZ, kT4, kT2);
@@ -3130,14 +3130,22 @@ struct GraphEmit
             movX(0, kVm);
             movX(1, kT0);
             movX(2, kT1);
-            if (how == graph::kReflects)
+            const bool reflects = how == graph::kReflects || how == graph::kReflectsOr;
+            if (reflects)
                 movX(3, 31);
-            cCall(how == graph::kReflects ? reinterpret_cast<std::uint64_t>(&scriptVmReflect)
+            cCall(reflects ? reinterpret_cast<std::uint64_t>(&scriptVmReflect)
                   : how == graph::kAnyValue ? reinterpret_cast<std::uint64_t>(&graphReadValue)
                   : how == graph::kArrays ? reinterpret_cast<std::uint64_t>(&graphReadKeyed)
                   : named ? reinterpret_cast<std::uint64_t>(&graphReadNamed) : reinterpret_cast<std::uint64_t>(&graphReadAny));
             cAnswer(r, room);
-            a.rawZero(false, true, kT3, leave);
+            if (how == graph::kReflectsOr) {
+                Label some;
+                a.rawZero(true, true, kT3, some);
+                a.rawImm(kT3, kHole);
+                a.bind(some);
+            } else {
+                a.rawZero(false, true, kT3, leave);
+            }
             movX(d, kT3);
             a.rawBranch(end);
         });
@@ -3483,7 +3491,7 @@ struct GraphEmit
         const int d = outG(v);
         movX(d, 8);
         a.bind(back);
-        coldHelper(v, slow, reinterpret_cast<std::uint64_t>(&helperThunk<jitNewBox>), back, d);
+        coldHelper(v, slow, reinterpret_cast<std::uint64_t>(code.code[n.bc].opcode() == Op::CopyBox ? &helperThunk<jitCopyBox> : &helperThunk<jitNewBox>), back, d);
     }
     void newArr(Id v)
     {

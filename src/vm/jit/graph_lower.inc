@@ -2634,7 +2634,7 @@ struct GraphLower
             return false;
         const FastNative nat = f->rare()->native;
         const auto data = reinterpret_cast<std::uintptr_t>(f->rare()->nativeData);
-        if (nat == reflectOpNative() && !data && in.c > 1 && B.megaTable()) {
+        if (nat == reflectOpNative() && !data && in.c > 1 && B.megaTable() && !opt::afterReflectRead(code, i_)) {
             callee(f);
             const Id o = arg(1), v = readTable(o, arg(2), ckObj(o), 0);
             at(v).cond = kReflects;
@@ -3596,6 +3596,14 @@ struct GraphLower
             def(v);
             return;
         }
+        case Op::CopyBox: {
+            if (!inPlace())
+                return quiet(ty::Box);
+            const Id v = make(NOp::NewBox, ty::Box, make(NOp::LdBox, ty::Any & ~ty::Box, asTag(reg(in.a))));
+            at(v).state = here();
+            def(v);
+            return;
+        }
         case Op::Closure: {
             const CodeBlock* child = code.children[in.b];
             const std::uint32_t n = std::uint32_t(child->upvals.size());
@@ -3760,6 +3768,16 @@ struct GraphLower
             def(make1(NOp::PxPart, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), asTag(reg(in.b)), 0, in.c));
             return;
         case Op::OwnAccessor: ownAccessor(); return;
+        case Op::ReflectRead: {
+            const Id o = asTag(reg(in.b));
+            if (noted(i_, note::Shape | note::Miss) || !B.megaTable())
+                return def(konst(JSValue::raw(kHole)));
+            const Id v = readTable(o, asTag(reg(in.c)), ckObj(o), 0);
+            at(v).cond = kReflectsOr;
+            at(v).type = ty::Any & ~(ty::Uninit | ty::Box);
+            def(v);
+            return;
+        }
         case Op::TrapResult:
             // (In the block where the trap was found to be known: only there is this a proxy.)
             if (noted(i_, note::Miss))
@@ -3785,7 +3803,7 @@ struct GraphLower
             generatorState();
             return;
         case Op::LoadCallee: def(make(NOp::LdFn, ty::Obj)); return;
-        case Op::GetGlobal:
+        case Op::GetGlobal: case Op::GetGlobalOrUndef:
             if (!getGlobal())
                 generic();
             return;

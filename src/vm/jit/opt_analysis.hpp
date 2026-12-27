@@ -174,6 +174,11 @@ inline std::uint32_t nextOf(const CodeBlock& code, std::uint32_t i)
 {
     return i + ((i + 1 < code.code.size() && code.code[i + 1].opcode() == Op::Cache) ? 2 : 1);
 }
+/// Whether the call at `i` is the long way after an `Op::ReflectRead` (`mergeInline`): that, `JHole`, `Mov`, `Jmp`, the call.
+inline bool afterReflectRead(const CodeBlock& code, std::uint32_t i)
+{
+    return i >= 4 && code.code[i - 4].opcode() == Op::ReflectRead && code.code[i - 1].opcode() == Op::Jmp;
+}
 /// How an instruction names where it jumps: 0: it does not jump; 1: 24 bits; 2: 16 bits.
 constexpr std::uint8_t jumpKind(Op op)
 {

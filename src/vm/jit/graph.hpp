@@ -622,6 +622,7 @@ inline constexpr std::uint8_t kFWhole = 128;  ///< BoxF64: of a place that has m
 inline constexpr std::uint8_t kFTable = 128;  ///< LdPoly: another shape asks the megamorphic table (`imm`: the name)
 inline constexpr std::uint8_t kReflects = 1;  ///< LdPoly's `cond`: `Reflect.get` of the object `in[0]`, where no getter answers
 inline constexpr std::uint8_t kAnyValue = 2;  ///< LdPoly's `cond`: a number, a string or a truth value is read too
+inline constexpr std::uint8_t kReflectsOr = 4;  ///< LdPoly's `cond`: as `kReflects`, and a hole where a getter answers (`Op::ReflectRead`)
 inline constexpr std::uint8_t kArrays = 3;    ///< LdPoly's `cond`: arrays are among the objects, and a key may name an element
 inline constexpr std::uint8_t kFRun = 128;    ///< StPoly: `imm` is a `PutRun`
 inline constexpr std::uint8_t kFAll = 16;     ///< LdPoly, StPoly: the shape is surely one of those listed

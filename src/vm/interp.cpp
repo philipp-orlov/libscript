@@ -3535,6 +3535,9 @@ L_FnBox:
 L_ProxyPart:
     COPY(ins->a, proxyPart(vm, R[ins->b], ins->c));
     NEXT();
+L_ReflectRead:
+    SET(ins->a, JSValue::hole());
+    NEXT();
 L_OwnAccessor:
     COPY(ins->a, ownAccessorOf(code, pc->a, R[ins->b], ins->c != 0));
     ++pc;

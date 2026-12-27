@@ -680,7 +680,8 @@ before the way through the code parts, is not made. An exit that finds it alive 
   Compiled code of every tier copies up to 14 elements itself and goes on as a call does (`Site::CallSpread`). The site notes
   the lengths it meets (`elemProf`); a callee is run in place for one or two of them, behind a test of the length (`JNotArgs`).
 
-**The walk of a Map or a Set** (`bi::tableWalk`): `IterInit` of one that iterates as made makes no iterator. The two registers
+**The walk of a Map or a Set** (`bi::tableWalk`): `IterInit` of one that iterates as made makes no iterator. (It may have properties
+of its own, but no `Symbol.iterator`.) The two registers
 hold the table and, as a number, the sequence of the entry given last. The sequences of a table's entries have no gaps until
 entries move up over deleted ones, so compiled code finds the next entry by a subtraction and checks its number; past a deleted
 entry the runtime searches. A table with gaps gets the iterator, which knows its place. `IterClose` of a walk makes the iterator
@@ -921,8 +922,10 @@ In optimized code, a read (`LdPoly`) or a store (`StPoly`) of more shapes than i
 goes to the table at once (`kFMega`). `o[k]` under names uses the same nodes, with the key from a register.
 Stores one after another that give an object new names are one step (`megaPutRun`).
 `Reflect.get(o, k)` is such a read too (`kReflects`). It takes no answer that a getter gave for the object itself, and it leaves
-the code where a getter answers. A name read on numbers, strings and truth values goes to the table with the object they inherit
-from (`kAnyValue`).
+the code where a getter answers. Where a function is copied for calls in place, `mergeInline` puts `ReflectRead` before such a call:
+it gives a hole where a getter answers, and the call follows only then. A name read on numbers, strings and truth values goes
+to the table with the object they inherit from (`kAnyValue`).
+The table learns no index names and no `length`. For these, `hasOwnProperty` of a plain object asks `VM::ownNames`, by shape and name.
 Every other `LdPoly` never answers for elements or the length of an array, because it does not say that it reads them. Sites that see
 arrays and other objects under names call `graphReadKeyed`, which the optimizer does not move. When the names there are symbols,
 they ask the table first (`kArrays`).

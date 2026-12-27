@@ -235,6 +235,9 @@ OP(JNotSetter, "RKJ")
 // OwnAccessor a b c, followed by a cache word: the getter (c 0) or the setter (c 1) of the object in b that the one own accessor
 // that cache has seen names, else undefined: `mergeInline` runs a function of its code in place (`JNotCode` tests it).
 OP(OwnAccessor, "RRN")
+// ReflectRead a b c: what `Reflect.get(b, c)` reads where that is a data property which the table of reads knows (`VM::megaRead`), or a
+// hole: `mergeInline` puts it before the call. Only the graph tier reads; elsewhere it is always a hole, and the call follows.
+OP(ReflectRead, "RRR")
 // JNotPairs a ->slow: jumps unless registers a and a + 1 hold the walk of a Map (IterInit) or a native iterator of
 // `[key, value]` pairs (a Map's entries, an array's) with its own `next`, while arrays iterate as made (a pair would be iterated to take it apart). IterPair a b: the
 // next pair of that iterator in b (a walk's place in b + 1), its two elements in a and a + 1 with no pair made; done, a hole in a.

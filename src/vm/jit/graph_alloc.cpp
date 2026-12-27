@@ -332,7 +332,7 @@ struct Scan
         back.resize(nn);
         backUses.resize(nn);
         liveIn.resize(g.blocks.size());
-        List<std::uint32_t> mark(nn, kNo), inThere(nn, kNo);
+        List<std::uint32_t> mark(nn, kNo), inThere(nn, kNo), stateMet(g.states.size(), kNo);
         // The last block of each loop, in layout order.
         loopEnd.assign(g.blocks.size(), 0);
         for (std::uint32_t b : live)
@@ -393,13 +393,18 @@ struct Scan
                     if (constant(x) && !reg)
                         return;  // made where it is wanted
                     addRange(x, blockFrom[b], to);
-                    backUses[x].push_back({pos + 1, reg});
+                    if (reg)  // (nothing asks for the others)
+                        backUses[x].push_back({pos + 1, reg});
                     add(x);
                 };
-                g.eachState(n, [&](std::uint16_t, Id x) {
-                    const bool own = w.stateLate && x == n.in[0] && (n.op == NOp::AddIO || n.op == NOp::SubIO) && (n.flag & kFImm);
-                    use(x, false, pos + (w.stateLate && !own ? 4 : 2));
-                });
+                // (A state that a node further down in the block has too: all it names lives from the block's start to there.)
+                if (n.state != kNo && stateMet[n.state] != b) {
+                    stateMet[n.state] = b;
+                    g.eachState(n, [&](std::uint16_t, Id x) {
+                        const bool own = w.stateLate && x == n.in[0] && (n.op == NOp::AddIO || n.op == NOp::SubIO) && (n.flag & kFImm);
+                        use(x, false, pos + (w.stateLate && !own ? 4 : 2));
+                    });
+                }
                 if (n.ext != kNo)
                     for (Id x : g.lists[n.ext])
                         if (x != kNo)

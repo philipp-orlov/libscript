@@ -3401,6 +3401,83 @@ struct Pass
             nameIn(b);
         return true;
     }
+    /// `if (x < 0) x = -x` and its like, of doubles: no branch, which nobody could foretell. (`NegIfF`: -x when `cond` holds of x and
+    /// zero, else x.) Other values chosen by a branch stay: a way that is foretold waits for nothing.
+    void signs()
+    {
+        bool any = false;
+        for (std::uint32_t b = 0; b < g.blocks.size(); ++b) {
+            const GBlock& at = g.blocks[b];
+            if (at.gone || at.succs.size() != 2 || g.nodes[at.code.back()].op != NOp::Br)
+                continue;
+            const Node& c = g.nodes[g.nodes[at.code.back()].in[0]];
+            if (c.op != NOp::CmpF || c.in[1] == kNo || g.nodes[c.in[1]].op != NOp::KF64 || dbl(g.nodes[c.in[1]].imm) != 0)
+                continue;
+            // The ways: each into the join itself, or through a block that has nothing but the other sign.
+            const Id x = c.in[0];
+            std::uint32_t to[2], last[2];
+            Id neg[2] = {kNo, kNo};
+            for (int w = 0; w < 2; ++w) {
+                const std::uint32_t s = at.succs[std::size_t(w)];
+                const auto& code = g.blocks[s].code;
+                const bool only = g.blocks[s].preds.size() == 1 && g.nodes[code.back()].op == NOp::Jump &&
+                                  (code.size() == 1 || (code.size() == 2 && g.nodes[code[0]].op == NOp::NegF && g.nodes[code[0]].in[0] == x));
+                to[w] = only ? g.blocks[s].succs[0] : s;
+                last[w] = only ? s : b;
+                neg[w] = only && code.size() == 2 ? code[0] : kNo;
+            }
+            const std::uint32_t j = to[0];
+            if (j != to[1] || last[0] == last[1] || g.blocks[j].header || (neg[0] == kNo) == (neg[1] == kNo))
+                continue;
+            const int with = neg[0] != kNo ? 0 : 1;
+            const auto wayOf = [&](int w) {
+                return std::size_t(std::find(g.blocks[j].preds.begin(), g.blocks[j].preds.end(), last[w]) - g.blocks[j].preds.begin());
+            };
+            const std::size_t way[2] = {wayOf(0), wayOf(1)};
+            bool all = true;
+            for (Id v : g.blocks[j].code)
+                if (g.nodes[v].op == NOp::Phi) {
+                    const auto& l = g.lists[g.nodes[v].ext];
+                    all = all && (l[way[0]] == l[way[1]] || (l[way[with]] == neg[with] && l[way[1 - with]] == x));
+                }
+            if (!all)
+                continue;
+            const Id v = newNode(NOp::NegIfF, b, c.bc);
+            g.nodes[v].in[0] = x;
+            g.nodes[v].type = g.nodes[neg[with]].type;
+            const Node& is = g.nodes[g.nodes[at.code.back()].in[0]];
+            g.nodes[v].cond = std::uint8_t(with ? is.cond ^ 1 : is.cond);
+            for (Id p : g.blocks[j].code)
+                if (g.nodes[p].op == NOp::Phi)
+                    if (auto& l = g.lists[g.nodes[p].ext]; l[way[0]] != l[way[1]])
+                        l[way[with]] = v;
+            const std::uint32_t kept = last[with], cut = last[1 - with];
+            for (std::uint32_t s : {kept, cut})
+                if (s != b) {
+                    for (Id m : g.blocks[s].code)
+                        g.nodes[m].op = NOp::Dead;
+                    g.blocks[s].code.clear(), g.blocks[s].succs.clear(), g.blocks[s].preds.clear();
+                    g.blocks[s].gone = true;
+                }
+            *std::find(g.blocks[j].preds.begin(), g.blocks[j].preds.end(), kept) = kept == b ? b : nowhere;
+            cutEdge(cut, j);
+            if (kept != b)
+                *std::find(g.blocks[j].preds.begin(), g.blocks[j].preds.end(), nowhere) = b;
+            GBlock& from = g.blocks[b];
+            const std::uint32_t bc = g.nodes[from.code.back()].bc;
+            g.nodes[from.code.back()] = Node{};
+            from.code.back() = v;
+            from.code.push_back(newNode(NOp::Jump, b, bc));
+            from.succs = {j};
+            any = true;
+        }
+        if (any) {
+            shape();
+            phis();
+            dead();
+        }
+    }
+    static constexpr std::uint32_t nowhere = kNo - 1;
     /// A block of its own on the way from the branch at the end of `p` to `to`.
     std::uint32_t between(std::uint32_t p, std::uint32_t to, List<std::uint32_t>& order)
     {
@@ -6333,6 +6410,8 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes)
     }
     p.functionTests();
     checked("function tests");
+    p.signs();
+    checked("signs");
     if (on('x')) {
         addresses(g);
         checked("addresses");

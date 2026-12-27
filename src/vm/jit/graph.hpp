@@ -433,6 +433,7 @@ enum : std::uint16_t {
     X(DivF, F64, nf::Pure)                                        \
     X(CopyF, F64, nf::Pure)                                       \
     X(NegF, F64, nf::Pure)                                        \
+    X(NegIfF, F64, nf::Pure)                                      \
     X(AbsF, F64, nf::Pure)                                        \
     X(SqrtF, F64, nf::Pure)                                       \
     X(FloorF, F64, nf::Pure)                                      \

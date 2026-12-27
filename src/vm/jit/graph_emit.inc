@@ -2043,6 +2043,22 @@ struct GraphEmit
         case NOp::MinF: f3(0x1E605800u); break;
         case NOp::MaxF: f3(0x1E604800u); break;
         case NOp::NegF: f1(0x1E614000u); break;
+        case NOp::NegIfF: {
+            const int x = fpr(n.in[0]), d = outF(v);
+            a.raw(0x1E602008u | unsigned(x) << 5);  // fcmp x, 0.0
+            if (x != kVT) {
+                a.raw(0x1E614000u | unsigned(x) << 5 | kVT);  // fneg v31, x
+                a.raw(0x1E600C00u | unsigned(x) << 16 | unsigned(n.cond) << 12 | unsigned(kVT) << 5 | unsigned(d));  // fcsel d, v31, x, cond
+                break;
+            }
+            Label& end = labels.emplace_back();
+            if (d != x)
+                a.raw(0x1E604000u | unsigned(x) << 5 | unsigned(d));
+            cond(n.cond ^ 1, end);
+            a.raw(0x1E614000u | unsigned(x) << 5 | unsigned(d));
+            a.bind(end);
+            break;
+        }
         case NOp::CopyF: f1(0x1E604000u); break;
         case NOp::AbsF: f1(0x1E60C000u); break;
         case NOp::SqrtF: f1(0x1E61C000u); break;

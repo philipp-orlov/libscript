@@ -9852,6 +9852,15 @@ void* makeTrapStub(TrapSet::Which which, bool any)
         a.mov(R8, mem(RSP, k == argc ? 32 : 16));  // (the receiver last; before it the value)
         a.mov(mem(R9, std::int32_t(8 * k)), R8);
     }
+    // (Those there is no argument for are undefined.)
+    Label more;
+    a.movImm(R8, kUndefined);
+    a.bind(more);
+    a.aluI32(7, RDI, std::int32_t(argc));
+    a.jcc(CBE, args);
+    a.mov(mem(R9, RDI, 8, 0), R8);
+    a.aluI32(5, RDI, 1);
+    a.jmp(more);
     a.bind(args);
     a.dec32(mem(R12, kVmTicks));
     a.lea(RDI, mem(R11, std::int32_t(sizeof(Frame))));

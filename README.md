@@ -6,10 +6,9 @@
   <a href="https://github.com/philipp-orlov/libscript/actions/workflows/ci.yml"><img src="https://github.com/philipp-orlov/libscript/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-3b82f6" alt="License: Apache-2.0"></a>
   <img src="https://img.shields.io/badge/C%2B%2B-17-a855f7" alt="C++17">
-  <img src="https://img.shields.io/badge/first%20run-1.7%C3%97%20faster%20than%20JSC-22c55e" alt="First run: 1.7x faster than JavaScriptCore">
-  <img src="https://img.shields.io/badge/memory-5.5%C3%97%20less%20than%20JSC-14b8a6" alt="Memory: 5.5x less than JavaScriptCore">
+  <img src="https://img.shields.io/badge/JetStream%203%20score-16%25%20above%20JSC-22c55e" alt="JetStream 3 score: 16% above JavaScriptCore">
   <img src="https://img.shields.io/badge/steady--state%20malloc-0-f472b6" alt="Steady-state malloc: 0">
-  <img src="https://img.shields.io/badge/binary-5.5%20MB%2C%20six%20languages-f59e0b" alt="Binary: 5.5 MB with six languages">
+  <img src="https://img.shields.io/badge/binary-17%20MB%2C%20seven%20languages-f59e0b" alt="Binary: 17 MB with seven languages">
 </p>
 
 <p align="center">
@@ -31,63 +30,45 @@ on a heap that looks the same after months of uptime. No .NET, no Node, no CPyth
 
 <table>
 <tr>
-<td align="center" width="25%"><h2>1.7× faster</h2><b>to the first result</b><br>than JavaScriptCore.<br><sub>No warm-up tax: ahead on 37 of 41 workloads.</sub></td>
-<td align="center" width="25%"><h2>5.5× less memory</h2><b>than JavaScriptCore</b>, at peak.<br><sub>Below it on all 41 workloads,<br>and no growth over 1,000 iterations.</sub></td>
+<td align="center" width="25%"><h2>16% faster</h2><b>than JavaScriptCore</b><br>on JetStream 3.<br><sub>Ahead or level on 38 of 48 programs.</sub></td>
+<td align="center" width="25%"><h2>0.74×</h2><b>its slowest iterations</b>, of JSC's.<br><sub>Collections and compiles run<br>on helper threads.</sub></td>
 <td align="center" width="25%"><h2>0 mallocs</h2><b>in steady state</b>, in any language.<br><sub>Nothing to fragment.<br>A test holds it at exactly zero.</sub></td>
-<td align="center" width="25%"><h2>5.5 MB</h2><b>the whole runner</b>, six languages.<br>Lua adds 0.2 MB.<br><sub>JavaScriptCore: 31 MB,<br>plus 37 MB of ICU.</sub></td>
+<td align="center" width="25%"><h2>17 MB</h2><b>the whole runner</b>, seven languages,<br>with Intl and Temporal.<br><sub>No ICU, no other library.</sub></td>
 </tr>
 </table>
 
-<sub>JetStream 3, the 41 JavaScript workloads that run in a plain shell, against JavaScriptCore 2.52.6 with all its tiers,
-on arm64. Numbers and method are <a href="#-against-javascriptcore">below</a>.</sub>
+<sub>The 48 JavaScript programs of JetStream 3 that run in a plain shell, against the JavaScriptCore in Bun 1.5.0 with all its
+tiers, on arm64, 2026-12-27. Numbers and method are <a href="#-against-javascriptcore">below</a>.</sub>
 
 ## 🏁 Against JavaScriptCore
 
 JavaScriptCore is the engine of Apple's Safari and of Bun, Anthropic's JavaScript runtime: four tiers, a concurrent
 compiler, twenty years of tuning. libscript is a library you link into your application. On [JetStream 3](https://github.com/WebKit/JetStream):
 
-| | libscript vs JSC | What it means |
-| --- | :-: | --- |
-| **First iteration** | **0.58×** the time | Scripts are fast from the first call. Ahead on 37 of 41 workloads. |
-| **Later iterations** | 1.12× the time | Within an eighth of JSC's top tier, and ahead on 12 of 41. The gap closes with every release. |
-| **Peak memory** | **0.18×** the size | Less than a fifth of JSC's memory, as a geometric mean. Below JSC on all 41 workloads. |
-| **Binary size** | **0.18×** the size | A 5.5 MB executable against a 30.9 MB library. With the ICU libraries that JSC loads: 0.08×. |
+| | libscript vs JSC | Ahead or level |
+| --- | :-: | :-: |
+| **Score**: the geometric mean of the next three | **0.86×** the time | 38 of 48 |
+| **First iteration** | 0.97× | 23 |
+| **Mean of the other iterations** | 0.90× | 36 |
+| **Worst four iterations** | 0.74× | 45 |
+| **Late iterations**: the median of the last quarter | 0.95× | 27 |
+| **Peak memory** of the process | 0.96× the size | 30 |
 
-The 5.5 MB is the complete `libscript` runner, stripped: six language front ends, the interpreter, the JIT compilers
-and the regular-expression compiler, linked statically. It needs only the C and C++ runtime libraries. The Lua front
-end, added after this measurement, adds 0.23 MB to the stripped runner on arm64 macOS. The retired dynamic engine, also
-in that measurement, took 1.4 MB of it: on arm64 macOS the same build is 7.0 MB with it and 5.6 MB without it.
+Furthest ahead by score: `stanford-crypto-aes` 0.52×, `async-fs` 0.56×, `lazy-collections` 0.58×, `stanford-crypto-sha256` 0.62×, `intl` 0.67×, `bigint-noble-bls12-381` 0.71×, `raytrace-public-class-fields` 0.71×, `js-tokens` 0.72×.
 
-Memory is where the two designs part ways. JSC trades memory for speed and lets garbage wait for a collection.
-libscript frees an object the moment it dies, so a script's footprint is what it holds and little more:
+Behind by score: `Box2D` 1.29×, `FlightPlanner` 1.09×, `proxy-mobx` 1.07×, `gbemu` 1.05×, `regexp-octane` 1.04×, `pdfjs` 1.04×, `mandreel` 1.02×, `richards` 1.02×, `ai-astar` 1.01×, `doxbee-promise` 1.01×.
 
-| Workload | libscript | JavaScriptCore | |
-| --- | --: | --: | --: |
-| `raytrace` | **12 MiB** | 314 MiB | 26× less |
-| `js-tokens` | **9 MiB** | 200 MiB | 21× less |
-| `ML` | **18 MiB** | 329 MiB | 18× less |
-| `cdjs` | **18 MiB** | 239 MiB | 13× less |
-| `regexp-octane` | **26 MiB** | 178 MiB | 7× less |
-| `pdfjs` | **59 MiB** | 379 MiB | 6× less |
-| `pdfjs`, 1,000 iterations | **396 MiB** | 1,246 MiB | 3× less |
+JetStream's `WSL` is not in the table: its first iteration takes 0.99× the time in JSC, a later one 1.22×.
 
-Since this measurement a small heap waits longer for a collection (`Options::gcThreshold`, 16 MiB). A program that makes
-many cycles of objects has a higher peak: `cdjs` and `pdfjs` take 16 MiB
-more, `regexp-octane` 1.5 MiB more, `raytrace`, `js-tokens` and `ML` the same.
+The stripped `libscript` runner has 17 MB: seven language front ends, the interpreter, the JIT compilers, the TypeScript
+checker, and the data of `Intl` and `Temporal`. It needs only the C and C++ runtime libraries.
 
-And it stays there: over 300 and 1,000 iterations of every workload, the resident size after warm-up grows only where
-the program itself keeps data.
+These figures are for arm64, which has the top compiler tier. On x86-64 the tier below it is the highest one, and the
+comparison was not made there.
 
-Some workloads already run faster than in JSC at full speed: `json-stringify-inspector` 0.62×,
-`json-parse-inspector` 0.67×, `Basic` 0.68×, `proxy-mobx` 0.76×, `crypto` 0.79×, `navier-stokes` 0.81×, `gbemu` 0.84×,
-`doxbee-promise` 0.84×, `stanford-crypto-aes` 0.87×, `pdfjs` 0.88×.
-
-<sub>Measured on one core of a 20-core arm64 Linux machine (Cortex-X925), best of two interleaved rounds. The build is Release
-with profile-guided optimization, trained only on the programs in <a href="bench/kernels">bench/kernels</a> and
-<a href="bench/train">bench/train</a>, none of them a JetStream workload (a plain Release build is 2% to 3% slower and 7.2 MB);
-ratios are libscript's time or peak resident size over JSC's. Later iterations are the mean of iterations 2 to 15, so
-they include JSC's own warm-up. The scripts are in <a href="tools/perf">tools/perf</a>; the full table and where the
-time goes are in <a href="docs/vm-core.md">vm-core.md</a>.</sub>
+<sub>Measured on three free cores of a 20-core arm64 Linux machine (Cortex-X925), the better of two runs, a plain Release build.
+The table of all programs and where the time goes are in <a href="docs/vm-core.md">vm-core.md</a>. The scripts are in
+<a href="tools/perf">tools/perf</a>.</sub>
 
 ## ⚡ See it run
 

@@ -1320,87 +1320,86 @@ else (`Context::setShadowRealmHandler`).
 
 ## Speed against JavaScriptCore
 
-State on 2026-12-23, macOS (Apple silicon), against the JavaScriptCore in Bun 1.5.0, no core pinned: 51 programs of
-JetStream 3, best of three rounds. libscript's time over JSC's: later iterations 3.01x, first iteration 2.24x, whole run
-2.74x. In later iterations libscript is ahead in none of the 51, in the first iteration in two.
+State on 2026-12-27 (`ea7f299c`), Linux arm64 (Cortex-X925, three free cores), against the JavaScriptCore in Bun 1.5.0. The programs are
+the 48 JavaScript programs of JetStream 3 that run in a plain shell, with the number of iterations that JetStream gives them.
+Each program ran twice in each engine, and the better figure counts. A figure is libscript's time over JSC's time: below 1.00
+libscript is faster.
 
-The table below says 1.30x. That run pinned both engines to one core. JSC compiles on other threads, so on one core its
-compiler takes time from the program, and on a computer with free cores it does not. This is the probable cause of most of
-the difference; it was not measured apart. The machine, the version of JSC and the number of programs differ too. Use the
-figures above for a computer with free cores.
+- *First* is the first iteration.
+- *Late* is the median of the last quarter of the iterations.
+- *Mean* is the mean of all iterations after the first.
+- *Worst four* is the mean of the four slowest iterations after the first.
+- *Score* is the geometric mean of first, mean and worst four, as JetStream computes it.
 
-State on 2026-11-26 (`92b4f1b`). JetStream 3, the 41 JavaScript workloads that `tools/probes/jetstream.py` writes, release
-build, arm64 (Cortex-X925, core 16), JavaScriptCore 2.52.6, best of two interleaved rounds. The ratio is libscript's time
-over JSC's time; below 1.00 libscript is faster.
+| | Score | First | Mean | Worst four | Late | Peak memory |
+|---|--:|--:|--:|--:|--:|--:|
+| Geometric mean of 48 | 0.86 | 0.97 | 0.90 | 0.74 | 0.95 | 0.96 |
+| Programs behind JSC | 10 | 25 | 12 | 3 | 21 | 18 |
 
-| | Later iterations | First iteration | Peak resident size |
-|---|--:|--:|--:|
-| Geometric mean of 41 | 1.30x | 0.70x | 0.21x |
+JetStream's WSL is not in the table: its first iteration takes 0.99 times that of JSC, a later one 1.22 times. The figures of one program move by about 5% between runs of the same binary, and by up
+to 10% in the first iteration.
 
-- Furthest behind (later iterations): splay 2.58x, Sunspider 2.19x, threejs 1.98x, ML 1.94x, octane-code-load 1.90x, js-tokens 1.87x, OfflineAssembler 1.83x, sync-fs 1.80x, doxbee-async 1.73x, UniPoker 1.62x, WSL 1.61x, async-fs 1.60x.
-- Ahead or level: crypto 0.84x, proxy-mobx 0.86x, stanford-crypto-aes 0.87x, navier-stokes 0.88x, gbemu 0.92x, mandreel 0.98x, pdfjs 0.98x, Basic 1.00x, lazy-collections 1.00x, raytrace-private-class-fields 1.01x, stanford-crypto-pbkdf2 1.01x.
-- JSC's own times move between runs on some workloads (threejs 21.9 ms to 26.8 ms, richards 3.3 ms to 4.2 ms, hash-map
-  6.1 ms to 7.8 ms in runs of the same binary), so one workload's ratio is good to about a tenth, and the mean moved
-  between 1.29x and 1.30x in three runs. libscript's own change is measured with `binab.sh`: from `329a69f` to
-  `3cd948f` the later iterations are 4.0% faster in the geometric mean and the first iterations 0.6%.
-- Memory (`tools/perf/rss.sh`, `tools/perf/soak.sh`): no workload is above JSC's peak by more than 3%
-  (json-stringify-inspector 1.00x to 1.03x). Over 300 iterations octane-code-load, pdfjs and proxy-vue grow, which
-  keep data per iteration (JSC grows more on each of them); Box2D grows 6%, gbemu 7% and hash-map 39% in resident size
-  between iterations 50 and 299, all three also before the arrays of int32s and doubles.
-- First iterations are ahead on most workloads. Behind: json-stringify-inspector 2.58x, octane-code-load 2.08x, regexp-octane 2.06x, threejs 1.36x, WSL 1.22x, OfflineAssembler 1.12x, Box2D 1.08x.
+| Program | Score | First | Mean | Worst four | Late | Late, ms | Peak, MiB |
+|---|--:|--:|--:|--:|--:|--:|--:|
+| Box2D | 1.29 | 1.34 | 1.10 | 1.47 | 1.12 | 2.59 | 61 |
+| FlightPlanner | 1.09 | 1.44 | 1.09 | 0.83 | 1.00 | 1.30 | 348 |
+| proxy-mobx | 1.07 | 0.81 | 1.16 | 1.31 | 1.05 | 1.05 | 62 |
+| gbemu | 1.05 | 1.12 | 1.02 | 1.00 | 1.09 | 7.19 | 73 |
+| regexp-octane | 1.04 | 1.37 | 0.97 | 0.85 | 0.96 | 5.04 | 74 |
+| pdfjs | 1.04 | 1.26 | 0.98 | 0.91 | 1.06 | 8.01 | 204 |
+| mandreel | 1.02 | 1.09 | 1.06 | 0.93 | 1.09 | 13.83 | 136 |
+| richards | 1.02 | 1.09 | 1.08 | 0.91 | 1.09 | 2.36 | 34 |
+| ai-astar | 1.01 | 1.11 | 1.03 | 0.90 | 1.08 | 2.71 | 171 |
+| doxbee-promise | 1.01 | 1.13 | 1.01 | 0.89 | 0.92 | 5.62 | 76 |
+| UniPoker | 1.00 | 1.11 | 1.04 | 0.86 | 1.05 | 2.89 | 37 |
+| proxy-vue | 1.00 | 0.80 | 1.11 | 1.11 | 1.18 | 1.82 | 46 |
+| bigint-noble-ed25519 | 0.99 | 1.13 | 0.93 | 0.92 | 0.95 | 15.57 | 73 |
+| octane-code-load | 0.98 | 1.13 | 0.94 | 0.88 | 1.02 | 2.21 | 57 |
+| crypto | 0.96 | 1.07 | 1.02 | 0.81 | 1.06 | 1.18 | 32 |
+| cdjs | 0.95 | 0.96 | 0.99 | 0.91 | 1.04 | 8.48 | 57 |
+| navier-stokes | 0.95 | 0.99 | 1.04 | 0.83 | 1.06 | 2.69 | 22 |
+| validatorjs | 0.95 | 1.01 | 0.92 | 0.91 | 0.97 | 4.08 | 77 |
+| bigint-paillier | 0.93 | 0.94 | 0.93 | 0.91 | 0.91 | 122.95 | 57 |
+| Basic | 0.93 | 1.03 | 0.93 | 0.83 | 0.93 | 1.56 | 60 |
+| earley-boyer | 0.92 | 0.89 | 0.96 | 0.90 | 0.90 | 2.76 | 60 |
+| OfflineAssembler | 0.91 | 1.07 | 0.81 | 0.88 | 0.89 | 6.97 | 87 |
+| ML | 0.90 | 0.88 | 0.97 | 0.86 | 0.95 | 18.69 | 62 |
+| Air | 0.90 | 1.01 | 0.97 | 0.74 | 1.11 | 1.51 | 74 |
+| bigint-noble-secp256k1 | 0.89 | 0.94 | 0.82 | 0.92 | 0.80 | 12.10 | 84 |
+| delta-blue | 0.88 | 1.22 | 0.84 | 0.67 | 1.00 | 1.13 | 38 |
+| threejs | 0.88 | 1.04 | 0.85 | 0.77 | 0.86 | 16.63 | 300 |
+| bigint-bigdenary | 0.88 | 0.90 | 0.91 | 0.82 | 0.92 | 6.30 | 35 |
+| gaussian-blur | 0.86 | 0.75 | 0.99 | 0.87 | 0.99 | 3.53 | 37 |
+| Sunspider | 0.86 | 1.08 | 0.83 | 0.71 | 0.85 | 6.09 | 55 |
+| doxbee-async | 0.85 | 0.79 | 0.98 | 0.79 | 0.99 | 2.41 | 59 |
+| hash-map | 0.84 | 1.10 | 0.87 | 0.63 | 0.87 | 2.50 | 63 |
+| json-parse-inspector | 0.84 | 0.76 | 1.00 | 0.78 | 1.01 | 2.93 | 181 |
+| typescript-octane | 0.83 | 0.91 | 0.84 | 0.75 | 0.89 | 85.62 | 558 |
+| stanford-crypto-pbkdf2 | 0.78 | 0.80 | 0.86 | 0.69 | 0.86 | 1.85 | 35 |
+| splay | 0.77 | 1.22 | 0.90 | 0.42 | 1.42 | 7.22 | 255 |
+| json-stringify-inspector | 0.75 | 1.03 | 0.87 | 0.47 | 1.11 | 1.59 | 181 |
+| raytrace | 0.75 | 0.98 | 0.95 | 0.45 | 1.05 | 3.14 | 51 |
+| sync-fs | 0.73 | 0.69 | 0.85 | 0.66 | 1.08 | 4.85 | 61 |
+| raytrace-private-class-fields | 0.73 | 1.16 | 0.89 | 0.37 | 1.02 | 3.12 | 58 |
+| js-tokens | 0.72 | 0.63 | 1.00 | 0.60 | 1.04 | 4.48 | 34 |
+| raytrace-public-class-fields | 0.71 | 0.96 | 0.91 | 0.41 | 1.00 | 3.03 | 51 |
+| bigint-noble-bls12-381 | 0.71 | 0.82 | 0.69 | 0.63 | 0.68 | 137.34 | 78 |
+| intl | 0.67 | 1.27 | 0.46 | 0.51 | 0.44 | 5.40 | 49 |
+| stanford-crypto-sha256 | 0.62 | 0.99 | 0.68 | 0.36 | 0.78 | 1.77 | 36 |
+| lazy-collections | 0.58 | 0.52 | 0.77 | 0.49 | 0.78 | 3.98 | 37 |
+| async-fs | 0.56 | 0.61 | 0.51 | 0.56 | 0.51 | 2.61 | 61 |
+| stanford-crypto-aes | 0.52 | 0.62 | 0.56 | 0.41 | 0.91 | 4.43 | 44 |
 
 ### Where the time goes
 
-(The table and the list below are from `4be6b64`, when the mean was 1.44x. Since then: a traced heap took the place of
-counts, scans and the cycle collector; array buffers and the parser's nodes left the general allocator, and in SSA code a
-direct call keeps its result and its first arguments in registers and one value stays in a register across calls.)
-
-The breakdown of 2026-11-25 (`4be6b64`): each workload profiled once by cycles and once by instructions, samples sorted
-into categories by symbol and by the perf map of compiled code. The bound is the geometric mean if a category took no time.
-
-| Category | Mean share | Geomean if it took no time | Geomean if it took half |
-|---|--:|--:|--:|
-| Compiled code (SSA 39%, baseline 5%, stubs and matchers 2%) | 46% | 0.65x | 1.09x |
-| Memory management (allocation 9%, freeing 6%, scans 2%, cycles 2%) | 19% | 1.17x | 1.30x |
-| Runtime glue (property misses, calls, interpreter, arrays, numbers, JSON, other built-ins) | 17% | 1.18x | 1.31x |
-| Strings and regular expressions in C++ | 9% | 1.30x | 1.37x |
-| Generators, promises and their baseline code | 8% | 1.30x | 1.38x |
-| Parser, bytecode compiler, machine-code compilers | 5% | 1.36x | 1.40x |
-
-Against JSC, whole runs counted by `perf stat` on one core (JSC's compiler threads included):
-
-| Geometric mean over 41 | libscript / JSC |
-|---|--:|
-| Instructions | 1.87x |
-| Cycles | 1.42x |
-| Branch misses | 0.65x |
-| L1 data misses | 1.22x |
-
-libscript runs more instructions per cycle than JSC on all 41 workloads (IPC 3.3-8.3 against 2.7-6.4).
-
-Per later iteration in steady state (a run of 45 iterations less a run of 15, 40 workloads), libscript runs 2.94x JSC's
-instructions and 2.60x its cycles. The JetStream later-iteration mean (1.43x) is lower because JSC's iterations 2-15 still
-include its own tier-up compiles. JSC's top-tier code is about 2.6x faster than libscript's SSA code.
-
-What SSA code spends its instructions on (instruction samples, arm64 skid included): spill loads and stores (gaussian-blur
-16%, hash-map 18%, raytrace 10%), register moves (crypto 42%), tagging of doubles (navier-stokes 51%, raytrace 19%, ML 12%),
-and guards. Seen in the hot loops: a value read twice is read and checked twice (`this_array[i]` in crypto's `am3`); a typed
-array's length and data pointer are loaded again at each access; loop-invariant values live in spill slots, because the
-SSA tier allocated from 9 general registers on arm64 (12 since x18, x25 and x26 were added) and keeps any value live across a runtime call in a slot for its whole
-life; products keep their -0 checks when every use truncates.
-
-What this means for the design:
-
-1. The gap is path length: libscript runs about twice JSC's instructions for the same work, and not more slowly per
-   instruction. The share of instructions in each category is the same as its share of cycles.
-2. No one category closes the gap. 1.00x needs about 30% less time on the typical workload, for example: SSA code a
-   third shorter, memory management and runtime glue each half as long.
-3. SSA code leads on most compute workloads (gaussian-blur 95%, navier-stokes 91%, richards 87%, hash-map 83%, crypto 77%,
-   stanford-crypto-aes 74%, raytrace 71%, gbemu 66%, ML 63%, delta-blue 61%).
-4. Memory management is in almost every profile: frees one cell at a time (`destroyFrom`), the zero-count table's scans,
-   and the cycle collector (all memory management: splay 47%, cdjs 33%). The young generation covers only plain objects that compiled code makes.
-5. Compiled code calls the runtime through generic helpers that read the instruction and the frame again.
-6. A resumed generator or async function runs baseline code (lazy-collections 35%, js-tokens 28%, Basic 26%).
+1. First iterations: about a fifth of the time is compiling on the main thread (bytecode, baseline code, and the graph
+   tier's front). The machine code of the graph tier is made on helper threads.
+2. Later iterations: most programs spend 80% or more in code of the graph tier. Programs that use proxies, `Map`, short
+   strings and `Function.prototype.bind` spend a third to a half in the runtime, over many functions of 1% to 4% each.
+3. Slowest iterations: a full collection, or a function that leaves its optimized code and is compiled again. A guess that
+   fails costs about 1 ms for each place, once.
+4. A program that is behind in later iterations runs more instructions than in JSC in most cases. Exceptions are long chains
+   of floating-point operations (Box2D, navier-stokes), where the latency of the chain sets the time in both engines.
 
 ### What held across the work
 

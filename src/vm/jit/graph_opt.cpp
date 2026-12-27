@@ -13,6 +13,7 @@
 
 #include "graph.hpp"
 #include "script/internal/vm/convert.hpp"
+#include "script/internal/vm/jit.hpp"
 #include "script/internal/vm/object.hpp"
 
 #include <algorithm>
@@ -80,7 +81,7 @@ std::uint16_t writesOf(const Node& n) noexcept
     case NOp::StPoly: return n.cond ? mm::Slot | mm::Shape : mm::Slot;  // (`cond`: one of them gains the property)
     case NOp::StAdd: case NOp::StInt: return mm::Slot | mm::Shape;
     case NOp::StBox: return mm::Box | mm::Epoch;  // (a variable taken for a constant is one no more)
-    case NOp::StTyped: case NOp::StTypedAny: case NOp::StView: return mm::Typed;
+    case NOp::StTyped: case NOp::StTypedAny: case NOp::StView: case NOp::MoveB: return mm::Typed;
     case NOp::StElemI: case NOp::StElemF: case NOp::StElemN: return mm::Elem;
     case NOp::PutElem: return mm::Elem | mm::Len | (n.aux ? mm::Shape : 0) | (n.aux & 2 ? mm::Typed : 0);
     case NOp::StLit: return mm::Elem | mm::Len;
@@ -4764,6 +4765,62 @@ struct Pass
             }
         }
     }
+    /// `text.slice(a, b) === "word"`: a part of a text that is only compared with constants is not made (`scriptVmSliceIs`).
+    void sliceTests()
+    {
+        List<Id> cuts;
+        for (const GBlock& b : g.blocks)
+            for (Id v : b.code)
+                if (!b.gone && g.nodes[v].op == NOp::PureC && g.nodes[v].imm)
+                    cuts.push_back(v);
+        for (Id v : cuts) {
+            List<Id> users;
+            bool only = true;
+            const auto word = [&](const Node& n) -> const Node* {
+                const Node& k = g.nodes[n.in[n.in[0] == v]];
+                return n.op == NOp::StrictEq && k.op == NOp::KTag && isString(JSValue::raw(k.imm)) ? &k : nullptr;
+            };
+            for (const GBlock& b : g.blocks) {
+                if (b.gone)
+                    continue;
+                if (b.state != kNo)
+                    for (std::uint32_t k = g.states[b.state].first, e = k + g.states[b.state].count; k < e; ++k)
+                        only = only && g.regs[k].second != v;
+                for (Id x : b.code) {
+                    const Node& n = g.nodes[x];
+                    bool used = false, held = false;
+                    g.eachIn(n, [&](Id i) { used = used || i == v; });
+                    g.eachState(n, [&](std::uint16_t, Id i) { held = held || i == v; });
+                    if (used && word(n))
+                        users.push_back(x);
+                    else
+                        only = only && !used && (!held || x == v);
+                }
+            }
+            if (!only || users.empty() || users.size() > 3)
+                continue;
+            for (Id x : users) {
+                const std::uint64_t text = word(g.nodes[x])->imm;
+                const Id is = newNode(NOp::PureC, g.nodes[v].block, g.nodes[v].bc);
+                g.nodes[is] = g.nodes[v];
+                g.nodes[is].type = ty::Bool;
+                g.nodes[is].imm = 0;
+                g.nodes[is].aux = std::uint32_t(g.callees.size());
+                g.callees.push_back(CCallee{reinterpret_cast<std::uint64_t>(&scriptVmSliceIs),
+                                            {0, 1, 2, CCallee::kImm + std::int64_t(g.nodes[v].imm - 1), CCallee::kImm + std::int64_t(text)}});
+                auto& there = g.blocks[g.nodes[v].block].code;
+                there.insert(std::find(there.begin(), there.end(), v), is);
+                Node& n = g.nodes[x];
+                n.op = NOp::CmpT;
+                n.cond = EQ;
+                n.flag |= kFImm;
+                n.imm = JSValue::boolean(true).bits;
+                n.in[0] = is;
+                n.in[1] = kNo;
+            }
+            g.nodes[v].op = NOp::Dead;
+        }
+    }
     /// A comparison only a branch wants is the branch's.
     void countUses()
     {
@@ -5799,6 +5856,8 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes, bool early)
     }
     matchCounts(g);
     checked("counts of matches");
+    p.sliceTests();
+    checked("tests of parts");
     p.dead();
     if (on('e')) {
         p.births();

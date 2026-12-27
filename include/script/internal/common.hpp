@@ -115,6 +115,10 @@ void* take(std::size_t bytes);
 void give(void* p, std::size_t bytes) noexcept;
 /// Past the cache: straight to `payloadPool`, or the OS beyond its classes.
 void* takeLarge(std::size_t bytes);
+/// Before a mapping of this size is made, the idle blocks of other sizes go back when they are as much: else a program that
+/// makes one large buffer after the other, each of another size, holds twice what it uses.
+constexpr std::size_t kUnmapFirst = std::size_t{8} << 20;
+void unmapIdleFor(std::size_t bytes) noexcept;
 /// The size of the block that a buffer of `bytes` has.
 std::size_t blockBytes(std::size_t bytes) noexcept;
 /// Hand what this thread's cache holds back to `payloadPool`, as a trim does.

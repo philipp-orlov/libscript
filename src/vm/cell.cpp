@@ -102,8 +102,10 @@ void* VM::regrowPayload(void* p, std::size_t oldBytes, std::size_t newBytes)
     ctx.heapBytes -= oldBytes;
     ownedBytes_ += newBytes;
     ownedBytes_ -= oldBytes;
-    if (newBytes > oldBytes)
+    if (newBytes > oldBytes) {
         ctx.totalAllocated += newBytes - oldBytes;
+        ctx.nextGcBytes += std::min<std::uint64_t>(newBytes - oldBytes, std::exchange(ctx.collectedFor_, 0));
+    }
     return q;
 }
 

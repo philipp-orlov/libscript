@@ -350,12 +350,19 @@ bool takeIdle(std::atomic<std::uint32_t>* idle) noexcept
 
 }  // namespace
 
+void unmapIdleFor(std::size_t bytes) noexcept
+{
+    if (mem::SizeClassPool& pool = payloadPool(); bytes >= kUnmapFirst && pool.idleLargeBytes() >= bytes)
+        pool.releaseIdleLarge();
+}
+
 void* takeLarge(std::size_t bytes)
 {
     if (t_cache.arena && t_carving.startLeft && bytes && bytes <= kStartBufferMax)
         if (void* p = carveStart(blockBytes(bytes)))
             return p;
-    takeIdle(idleOf(bytes));
+    if (!takeIdle(idleOf(bytes)))
+        unmapIdleFor(bytes);
     return mem::PoolAllocator<char, &payloadPool>().allocate(bytes);
 }
 

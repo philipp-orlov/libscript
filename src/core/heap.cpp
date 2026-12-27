@@ -645,6 +645,7 @@ void ContextImpl::charge(std::size_t bytes) noexcept
 {
     heapBytes += bytes;
     totalAllocated += bytes;
+    nextGcBytes += std::min<std::uint64_t>(bytes, std::exchange(collectedFor_, 0));
     // A collection is asked for where a cell is made, and a few cells can own a lot: the next one asks.
     if (traced && heapBytes >= nextGcBytes) {
         const std::size_t cut = traced->cutRuns();
@@ -665,7 +666,11 @@ void ContextImpl::recharge(GCObject* cell) noexcept
 void ContextImpl::reserveSlow(std::size_t bytes)
 {
     if (traced) {
-        if (bytes <= options.memoryLimit && usedBytes() + bytes <= options.memoryLimit)
+        if (bytes >= kCollectFirst && heapBytes + bytes >= nextGcBytes && !tearingDown && !noCollect) {
+            collectCycles(false, true);
+            collectedFor_ = bytes;
+        }
+        if (!options.memoryLimit || (bytes <= options.memoryLimit && usedBytes() + bytes <= options.memoryLimit))
             return;
         // Garbage may be what stands in the way.
         if (bytes <= options.memoryLimit && !tearingDown)
@@ -674,6 +679,8 @@ void ContextImpl::reserveSlow(std::size_t bytes)
             throw Error(ErrorCode::OutOfMemory, "the context exceeded its memory limit");
         return;
     }
+    if (!options.memoryLimit || (bytes <= options.memoryLimit && heapBytes + bytes <= options.memoryLimit))
+        return;
     // Garbage in unreachable cycles may be what stands in the way (unless the host collects them itself).
     if (!tearingDown && !destroying && bytes <= options.memoryLimit && options.cycles == Context::Options::Cycles::Auto)
         collectCycles();
@@ -732,6 +739,7 @@ void ContextImpl::paceBudget(std::uint64_t took, std::uint64_t ran) noexcept
         // (What is made between two collections with 16 MiB and more fits in no cache: more of it costs nothing there.)
         paceTrial_ = options.gcThreshold * budgetShare_ < kWholeBudget ? 2 : 0;
         rateBefore_ = rate;
+        budgetShare_ *= 2;
     } else if (took * kDearShare * 4 < ran && budgetShare_ > 1)
         budgetShare_ /= 2;
 }
@@ -739,7 +747,6 @@ void ContextImpl::paceBudget(std::uint64_t took, std::uint64_t ran) noexcept
 /// Whether the budget has grown far: then a large heap may grow by twice its size too, not by once.
 bool ContextImpl::largeBudget() const noexcept
 {
-        budgetShare_ *= 2;
     return budgetShare_ > 1 && options.gcThreshold * budgetShare_ * 2 > kLargeBudget;
 }
 
@@ -835,8 +842,9 @@ void* ContextImpl::allocateTracedSlow(TraceHeap::Space space, std::size_t bytes)
 
 void* ContextImpl::allocateTracedLarge(std::size_t bytes)
 {
-    collectTracedIfDue();
     reserve(bytes);
+    collectTracedIfDue();
+    payload_cache::unmapIdleFor(bytes);
     void* p = heap.allocate(bytes);
     charge(bytes);
     return p;

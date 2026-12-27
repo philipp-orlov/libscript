@@ -334,12 +334,15 @@ struct ContextImpl
     /// Refuse, with `Error(OutOfMemory)`, memory that would take the heap past `Options::memoryLimit`. Call it before
     /// building anything whose size a program chooses -- a cell, an array of a given length, a joined string -- so the
     /// limit holds for what is in flight and not only for what the cells already weigh. Collects cycles once before it
-    /// gives up. Free when no limit is set.
+    /// gives up. Free when no limit is set and the memory is less than `kCollectFirst`: garbage goes before that much is
+    /// taken from the system, when a collection is due with it.
     void reserve(std::size_t bytes)
     {
-        if (options.memoryLimit && (bytes > options.memoryLimit || heapBytes + bytes > options.memoryLimit))
+        if (bytes >= kCollectFirst || (options.memoryLimit && (bytes > options.memoryLimit || heapBytes + bytes > options.memoryLimit)))
             reserveSlow(bytes);
     }
+    static constexpr std::size_t kCollectFirst = 1u << 20;
+    std::uint64_t collectedFor_ = 0;  ///< the bytes that `reserve` has just collected for: they are no garbage when they come
     void reserveSlow(std::size_t bytes);
     void charge(std::size_t bytes) noexcept;
     /// A cell whose trailing storage was filled in after it was linked is

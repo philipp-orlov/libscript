@@ -1822,7 +1822,7 @@ struct VM : EngineRuntime, RealmState
     /// Runs the jobs at the front of the queue that are fulfilled `await`s (their kind is 4) of functions that have a step,
     /// with no frame left; how many. Another job, or one that needs more than its function's step, stays for `runJobs`.
     std::size_t runAwaits();
-    /// The same for the jobs of `then` (kinds 0 and 2) at the front of the queue.
+    /// The same for the jobs of `then`, `queueMicrotask` and Promise.all (kinds 0, 2, 3 and 8) at the front of the queue.
     std::size_t runThens();
     bool resumeRaw(JSValue generator, int mode, JSValue sent, JSValue* out, bool* done, JSValue* rawResult = nullptr);
     /// The `next` that stands for one that cannot be called (`keptNext`): a cell that is no function. Owned.

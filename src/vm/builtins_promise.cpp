@@ -491,6 +491,22 @@ void combinatorValue(VM& vm, JSValue recordValue, std::uint32_t bits, bool fulfi
 
 void finallyJob(VM& vm, const MicroJob& job, bool rejected);
 
+/// The function of a job of `queueMicrotask` threw: the host is told.
+[[gnu::noinline]] void plainCallThrew(VM& vm)
+{
+    JSValue e = takeException(vm);
+    if (vm.ctx.jobError) {
+        const Value thrown = toValue(vm, e);
+        release(e);
+        try {
+            vm.ctx.jobError(thrown);
+        } catch (...) {
+        }
+    } else {
+        release(e);
+    }
+}
+
 void runJob(VM& vm, const MicroJob& job)
 {
     switch (job.kind) {
@@ -594,21 +610,10 @@ void runJob(VM& vm, const MicroJob& job)
             return;
         default: {
             JSValue r = vm.call(job.a, JSValue::undefined(), nullptr, 0);
-            if (r.isException()) {
-                JSValue e = takeException(vm);
-                if (vm.ctx.jobError) {
-                    const Value thrown = toValue(vm, e);
-                    release(e);
-                    try {
-                        vm.ctx.jobError(thrown);
-                    } catch (...) {
-                    }
-                } else {
-                    release(e);
-                }
-            } else {
+            if (r.isException())
+                plainCallThrew(vm);
+            else
                 release(r);
-            }
         }
     }
 }
@@ -1002,7 +1007,8 @@ JSValue settleCapability(VM& vm, JSValue capability, bool reject, JSValue x)
 /// element, and one flag per element (or per pair, for allSettled).
 /// What a value of Promise.all or allSettled does when it is in (`fulfilled` false: its rejection): the steps of the
 /// element function of `combinatorElement`, for an internal reaction (job 8 and 9), which runs once and needs no flag.
-/// `bits`: bit 0 unused, bits 1-2 the mode, the rest the index.
+/// `bits`: bit 0 unused, bits 1-2 the mode, the rest the index. Mode 3: so many (the rest) elements of a Promise.all, whose
+/// values were known at once and are in their places (`promiseCombinator`).
 void combinatorValue(VM& vm, JSValue recordValue, std::uint32_t bits, bool fulfilled, JSValue x)
 {
     auto* record = static_cast<JSArray*>(asObject(recordValue));
@@ -1018,7 +1024,8 @@ void combinatorValue(VM& vm, JSValue recordValue, std::uint32_t bits, bool fulfi
         return;
     }
     auto* values = static_cast<JSArray*>(asObject(record->at(0)));
-    if (mode == 1) {
+    if (mode == 3) {
+    } else if (mode == 1) {
         JSObject* o = vm.newObject(vm.protos.object);
         Handle keep = Handle::adopt(toJSValue(o));
         value(vm, o, "status", makeString(vm, std::string_view(fulfilled ? "fulfilled" : "rejected")), attr::kDefault);
@@ -1030,7 +1037,7 @@ void combinatorValue(VM& vm, JSValue recordValue, std::uint32_t bits, bool fulfi
         retain(x);
         values->setAt(vm, index, x);
     }
-    const double remaining = record->at(1).asNumber() - 1;
+    const double remaining = record->at(1).asNumber() - (mode == 3 ? index : 1);
     record->setAt(vm, 1, JSValue::boxNumber(remaining));
     if (remaining != 0)
         return;
@@ -1144,7 +1151,47 @@ NATIVE(promiseCombinator)
     record->append(vm, capRecord.get());
 
     std::uint32_t index = 0;
+    // Elements of an array for Promise.all whose values are known now: these go to their places, and one job counts all
+    // that follow each other, where one for each would (`together`, before anything else may queue a job).
+    std::uint32_t known = 0, counted = 0;
+    const auto together = [&] {
+        if (known)
+            vm.enqueueJob(8, recordKeep.get(), JSValue::int32(std::int32_t(std::exchange(known, 0) << 3 | 6)), JSValue::undefined());
+        if (counted)
+            record->setAt(vm, 1, JSValue::boxNumber(record->at(1).asNumber() + std::exchange(counted, 0)));
+    };
+    std::uint32_t* at = nullptr;
+    JSArray* const from = mode == 0 && plain && promiseResolve.get().bits == vm.promiseResolveFn.bits
+        ? arrayWalked(vm, iterator.get(), next.get(), &at) : nullptr;
+    if (from)
+        values->reserve(vm, std::min(from->length, 4096u));
     for (;;) {
+        if (from && methodsPristine(vm)) {
+            // (Nothing here runs code of the program.)
+            constexpr std::uint32_t kMost = 1u << 27;
+            const std::uint32_t shape = promiseRootFor(vm, vm.protos.promise)->id;
+            for (; *at < from->length && index < kMost; ++*at, ++index, ++counted) {
+                const JSValue v = from->at(*at);
+                JSValue is = v;
+                if (v.isHole())
+                    break;
+                if (isObject(v)) {
+                    JSPromise* const d = promiseOf(v);
+                    if (!d || d->h.shape != shape || d->state() == JSPromise::Rejected)
+                        break;
+                    if (d->state() == JSPromise::Pending) {
+                        values->append(vm, JSValue::undefined());
+                        addReaction(vm, d, Reaction{JSValue::int32(std::int32_t(index << 3)), recordKeep.get(), JSValue::undefined(), 8});
+                        continue;
+                    }
+                    d->h.own8 |= JSPromise::kHandled;
+                    is = d->result();
+                }
+                values->append(vm, is);
+                ++known;
+            }
+        }
+        together();
         JSValue v;
         const int step = iteratorStep(vm, iterator.get(), next.get(), &v);
         if (step < 0)
@@ -1766,6 +1813,15 @@ JSValue promiseCallQuick(VM& vm, FastNative f, JSValue self, JSValue a, JSValue 
 JSValue promiseThenInPlace(VM& vm, JSValue promise, JSValue onFulfilled, JSValue onRejected)
 {
     JSValue derived = newPromiseObject(vm);
+    JSPromise* const p = static_cast<JSPromise*>(asObject(promise));
+    if ((p->h.own8 & 3) == JSPromise::Pending && !(p->h.own8 & JSPromise::kReaction) && !vm.asyncContextUsed) [[likely]] {
+        // The first reaction, as `performThen` and `addReaction` make it.
+        p->first = derived;
+        p->onFulfilled = isFunction(onFulfilled) ? onFulfilled : JSValue::undefined();
+        p->onRejected = isFunction(onRejected) ? onRejected : JSValue::undefined();
+        p->h.own8 |= JSPromise::kHandled | JSPromise::kReaction;
+        return derived;
+    }
     performThen(vm, promise, onFulfilled, onRejected, derived);
     return derived;
 }
@@ -1873,7 +1929,7 @@ namespace bi {
 namespace {
 
 /// `settle` of a promise that is fulfilled with `value`, whose count goes along.
-void fulfillOwned(VM& vm, JSValue promise, JSValue value)
+inline void fulfillOwned(VM& vm, JSValue promise, JSValue value)
 {
     JSPromise* const p = promiseOf(promise);
     const std::uint8_t was = p->h.own8;
@@ -1883,8 +1939,12 @@ void fulfillOwned(VM& vm, JSValue promise, JSValue value)
     }
     const JSValue derived = p->first, onFulfilled = p->onFulfilled;
     p->settled(JSPromise::Fulfilled, value);
-    if (was & JSPromise::kReaction)
+    if (!(was & JSPromise::kReaction))
+        return;
+    if (vm.asyncContextUsed) [[unlikely]]
         vm.enqueueOwned(JSValue::undefined(), was >> JSPromise::kJobShift, onFulfilled, derived, value);
+    else
+        vm.jobs.push_back(MicroJob{was >> JSPromise::kJobShift, vm.jobRealm(), onFulfilled, derived, value});
 }
 
 }  // namespace
@@ -1896,8 +1956,39 @@ std::size_t VM::runThens()
     if (frameTop != frameBase || !deferred || nativeStackLow())
         return 0;
     JSValue* const R = stackTop;
+    bool entered = false;  // compiled code has run from here
+    // Calls a compiled ordinary function with `value`, the `argc` arguments (`callLight`, which says what goes into its
+    // frame), after the job left the queue. False, with nothing done, for any other.
+    const auto called = [&](JSValue fn, JSValue value, std::uint32_t argc, JSValue* result) __attribute__((always_inline)) {
+        auto* f = static_cast<JSFunction*>(asObject(fn));
+        CodeBlock* c = f->code;
+        if ((f->flags & JSFunction::kNative) || !c || !c->tier1 || !(c->flags & (CodeBlock::kArrow | CodeBlock::kStrict | CodeBlock::kNoThis)) ||
+            (c->flags & (CodeBlock::kClassConstructor | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs)) ||
+            R + c->nregs + 8 > stackEnd)
+            return false;
+        jobs.pop_front();
+        if (R + c->nregs + 1 > stackInit) [[unlikely]]
+            fillStack(R + c->nregs + 1);
+        R[0] = JSValue::undefined();
+        if (c->nparams)
+            R[1] = value;
+        for (std::uint32_t i = 2; i <= c->nparams; ++i)
+            R[i] = JSValue::undefined();
+        *frameTop++ = Frame{c, f, nullptr, R, 0, 0, argc, false, true, 0, JSValue::undefined()};
+        *result = entered ? JSValue::raw(enterTier1Again(*this, frameTop - 1, c->tier1)) : enterTier1(*this, c->tier1, 0);
+        entered = true;
+        stackTop = R;
+        afterJob();
+        return true;
+    };
     while (!jobs.empty() && !asyncContextUsed && realms_.empty()) {
-        const MicroJob job = jobs.front();
+        // (Each part on its own: a copy of the whole waits for the stores that made it.)
+        const MicroJob& front = jobs.front();
+        const struct
+        {
+            int kind;
+            JSValue a, b, c;
+        } job{front.kind, front.a, front.b, front.c};
         // (Of many reactions that wait at once, the cells of a job a few turns away have left the caches.)
         if (jobs.size() > 24) {
             const auto fetch = [](JSValue v, std::size_t at) {
@@ -1922,24 +2013,8 @@ std::size_t VM::runThens()
                 jobs.pop_front();
                 retain(result);
             } else {
-                // A compiled ordinary function (`callLight`, which says what goes into its frame).
-                auto* f = static_cast<JSFunction*>(asObject(job.a));
-                CodeBlock* c = f->code;
-                if ((f->flags & JSFunction::kNative) || !c || !c->tier1 || !(c->flags & (CodeBlock::kArrow | CodeBlock::kStrict | CodeBlock::kNoThis)) ||
-                    (c->flags & (CodeBlock::kClassConstructor | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs)) ||
-                    R + c->nregs + 8 > stackEnd)
+                if (!called(job.a, job.c, 1, &result))
                     break;
-                jobs.pop_front();
-                fillStack(R + c->nregs + 1);
-                R[0] = JSValue::undefined();
-                if (c->nparams)
-                    R[1] = job.c;
-                for (std::uint32_t i = 2; i <= c->nparams; ++i)
-                    R[i] = JSValue::undefined();
-                *frameTop++ = Frame{c, f, nullptr, R, 0, 0, 1, false, true, 0, JSValue::undefined()};
-                result = ran ? JSValue::raw(enterTier1Again(*this, frameTop - 1, c->tier1)) : enterTier1(*this, c->tier1, 0);
-                stackTop = R;
-                afterJob();
             }
             if (result.isException()) [[unlikely]] {
                 const JSValue e = bi::takeException(*this);
@@ -1952,6 +2027,26 @@ std::size_t VM::runThens()
                 release(result);
             }
             release(job.a);
+        } else if (job.kind == 3) {
+            JSValue result;
+            if (!called(job.a, JSValue::undefined(), 0, &result))
+                break;
+            if (result.isException()) [[unlikely]]
+                bi::plainCallThrew(*this);
+        } else if (job.kind == 8) {
+            jobs.pop_front();
+            // An element of Promise.all that is not the last to come in goes to its place.
+            auto* const record = static_cast<JSArray*>(asObject(job.a));
+            const std::uint32_t bits = std::uint32_t(job.b.asInt32());
+            auto* const values = static_cast<JSArray*>(asObject(record->store[0]));
+            const JSValue waiting = record->store[1];
+            if (!(bits & 6) && values->boxed() && waiting.isInt32() && waiting.asInt32() > 1) [[likely]] {
+                values->store[bits >> 3] = job.c;
+                values->noteStore(bits >> 3, job.c);
+                record->store[1] = JSValue::int32(waiting.asInt32() - 1);
+            } else {
+                bi::combinatorValue(*this, job.a, bits, true, job.c);
+            }
         } else {
             break;
         }
@@ -1996,7 +2091,7 @@ std::size_t VM::runJobs()
     for (;;) {
         while (!jobs.empty()) {
             const int kind = jobs.front().kind;
-            if (const std::size_t n = kind == 4 ? runAwaits() : kind <= 2 ? runThens() : 0) {
+            if (const std::size_t n = kind == 4 ? runAwaits() : kind <= 3 || kind == 8 ? runThens() : 0) {
                 ran += n;
                 continue;
             }

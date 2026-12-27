@@ -319,6 +319,9 @@ inline IteratorState* iteratorStateOf(JSObject* o) noexcept
 {
     return static_cast<IteratorState*>(o->embeddedState());
 }
+/// The array that `iterator` gives the values of and the index it goes on at, when it is such an iterator with the `next` it
+/// was made with; else null.
+JSArray* arrayWalked(VM& vm, JSValue iterator, JSValue next, std::uint32_t** index);
 /// See builtins_collections.cpp.
 bool tableIterate(VM& vm, JSValue src, JSValue* iterator, JSValue* next);
 /// The walk of a Map or a Set that iterates as made, with no iterator (`IterInit`): two registers hold the table and, as a

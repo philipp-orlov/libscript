@@ -196,6 +196,77 @@ struct Pass
             b.code.erase(std::remove_if(b.code.begin(), b.code.end(), [&](Id v) { return g.nodes[v].op == NOp::Dead; }), b.code.end());
     }
 
+    /// The nodes numbered anew, in the order they are laid out, without the dead ones (half of all after the first round, and
+    /// each pass goes through them all), and with them the lists and the states of those left. No pass keeps a number over it
+    /// but `held_`.
+    void compact()
+    {
+        settle();
+        List<Id> to(g.nodes.size(), kNo), ext(g.lists.size(), kNo), states(g.states.size(), kNo);
+        std::uint32_t count = 0;
+        for (const GBlock& b : g.blocks)
+            for (Id v : b.code)
+                to[v] = count++;
+        List<Node> nodes;
+        List<List<Id>> lists;
+        List<State> left;
+        List<std::pair<std::uint16_t, Id>> regs;
+        nodes.reserve(count + count / 4);
+        bool whole = g.unmade.empty();
+        const auto moved = [&](Id v) {
+            whole = whole && (v == kNo || to[v] != kNo);
+            return v == kNo ? kNo : to[v];
+        };
+        const auto stateOf = [&](std::uint32_t s) {
+            if (s == kNo || states[s] != kNo)
+                return s == kNo ? kNo : states[s];
+            State x = g.states[s];
+            const std::uint32_t first = std::uint32_t(regs.size());
+            for (std::uint32_t k = x.first; k < x.first + x.count; ++k)
+                regs.push_back({g.regs[k].first, moved(g.regs[k].second)});
+            x.first = first;
+            left.push_back(x);
+            return states[s] = std::uint32_t(left.size() - 1);
+        };
+        for (const GBlock& b : g.blocks)
+            for (Id v : b.code) {
+                Node n = g.nodes[v];
+                for (Id& x : n.in)
+                    x = moved(x);
+                if (n.ext != kNo) {
+                    if (ext[n.ext] == kNo) {
+                        ext[n.ext] = std::uint32_t(lists.size());
+                        lists.push_back(g.lists[n.ext]);
+                        for (Id& x : lists.back())
+                            x = moved(x);
+                    }
+                    n.ext = ext[n.ext];
+                }
+                n.state = stateOf(n.state);
+                nodes.push_back(n);
+            }
+        List<std::uint32_t> ofBlocks;
+        for (const GBlock& b : g.blocks)
+            ofBlocks.push_back(b.gone ? kNo : stateOf(b.state));
+        if (!whole)
+            return;
+        std::vector<std::uint8_t> held(held_.empty() ? 0 : nodes.size(), 0);
+        for (Id v = 0; v < held_.size(); ++v)
+            if (const Id x = held_[v] ? g.real(v) : kNo; x != kNo && to[x] != kNo)
+                held[to[x]] = std::max(held[to[x]], held_[v]);
+        held_ = std::move(held);
+        for (std::size_t k = 0; k < g.blocks.size(); ++k) {
+            GBlock& b = g.blocks[k];
+            b.state = ofBlocks[k];
+            for (Id& v : b.code)
+                v = to[v];
+        }
+        g.nodes = std::move(nodes);
+        g.lists = std::move(lists);
+        g.states = std::move(left);
+        g.regs = std::move(regs);
+    }
+
     // ---- values ----
     static double dbl(std::uint64_t b)
     {
@@ -4603,6 +4674,10 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes, bool early)
         if ((!on('m') || !p.memory()) && !more)
             break;
         checked("memory");
+        if (round == 0) {
+            p.compact();
+            checked("compact");
+        }
     }
     if (on('w')) {
         p.wholeSums();

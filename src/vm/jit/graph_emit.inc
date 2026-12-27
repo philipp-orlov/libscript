@@ -301,7 +301,8 @@ enum class TabKey { Int, Object, Text };
 
 /// The probe itself, for the key in `key`, whose table's state is `off` bytes after `base`: x17 is the end of the entry at
 /// `have`, and 0 at `none`, which are behind it. An entry of another key, which is in x16, goes to `other`, if there is one; the
-/// search goes on at `next`. Uses x1-x3, x8 and x16.
+/// search goes on at `next`. An object is looked for in the entry found last and the one after it first: a program goes through
+/// the same objects in the same order again and again, and the index is all over memory. Uses x1-x3, x8 and x16.
 static void tableProbe(A64& a, TabKey kind, int base, std::int32_t off, int key, const TableLayout& l, Label& next, Label& none, Label& have, Label* other)
 {
     using At = A64::At;
@@ -311,17 +312,37 @@ static void tableProbe(A64& a, TabKey kind, int base, std::int32_t off, int key,
     a.rawMem(At::LdrX, kMask, base, off + l.slots + 8);
     a.rawZero(false, true, kSlots, none);  // (no index yet)
     a.rawMem(At::LdrX, kEntries, base, off + l.entries);
-    // `KeyIndex::spread`
-    a.rawImm(kGot, base::kGoldenRatio64);
-    if (kind == TabKey::Int)
-        a.raw(0x93407C00u | unsigned(key) << 5 | kHash);  // sxtw
-    else if (kind == TabKey::Text)
-        a.rawMem(At::LdrX, kHash, key, kStrHash);
-    rrr(0x9B007C00u, kHash, kind == TabKey::Object ? key : kHash, kGot);
-    rrr(0xCA400000u | (kind == TabKey::Int ? 32u : 29u) << 10, kHash, kHash, kHash);  // eor x1, x1, x1, lsr #n
+    Label found, search;
+    if (kind == TabKey::Object) {
+        constexpr int kEnd = kGot;
+        a.rawMem(At::LdrW, kAt, base, off + l.last);
+        a.rawMem(At::LdrX, kEnd, base, off + l.entries + 8);
+        rrr(0x8B001400u, kAt, kEntries, kAt);  // add x17, x8, x17, lsl #5
+        for (Label* hit : {&have, &found}) {
+            a.rawAdd(kAt, kAt, 32);
+            rrr(0xEB000000u, 31, kAt, kEnd);
+            a.rawCond(8, search);  // hi
+            a.rawMem(At::LdrX, kHash, kAt, l.key - 32);
+            rrr(0xEB000000u, 31, kHash, key);
+            a.rawCond(0, *hit);
+        }
+        a.bind(search);
+    }
     rrr(0xCB000000u, kMask, kMask, kSlots);
     a.rawAdd(kMask, kMask, -4);
-    rrr(0x8A000800u, kHash, kMask, kHash);  // and x1, x2, x1, lsl #2
+    // `KeyIndex::spread`
+    if (kind == TabKey::Text) {
+        a.rawMem(At::LdrX, kHash, key, kStrHash);
+        rrr(0x8A000800u, kHash, kMask, kHash);  // and x1, x2, x1, lsl #2
+    } else {
+        a.rawImm(kGot, base::kGoldenRatio64);
+        if (kind == TabKey::Int)
+            a.raw(0x93407C00u | unsigned(key) << 5 | kHash);  // sxtw
+        rrr(0x9B007C00u, kHash, kind == TabKey::Object ? key : kHash, kGot);
+        rrr(0xCA400000u | 32u << 10, kHash, kHash, kHash);  // eor x1, x1, x1, lsr #32
+        rrr(0x9B007C00u, kHash, kHash, kGot);
+        rrr(0x8A400000u | 30u << 10, kHash, kMask, kHash);  // and x1, x2, x1, lsr #30 (the high half, by four)
+    }
     Label loop;
     a.bind(loop);
     a.raw(0xB8606800u | unsigned(kHash) << 16 | unsigned(kSlots) << 5 | unsigned(kAt));  // ldr w17, [x3, x1]
@@ -329,7 +350,7 @@ static void tableProbe(A64& a, TabKey kind, int base, std::int32_t off, int key,
     rrr(0x8B001400u, kAt, kEntries, kAt);  // add x17, x8, x17, lsl #5
     a.rawMem(At::LdrX, kGot, kAt, l.key - 32);
     rrr(0xEB000000u, 31, kGot, key);
-    a.rawCond(0, have);  // (the key of an entry that was deleted is undefined)
+    a.rawCond(0, kind == TabKey::Object ? found : have);  // (the key of an entry that was deleted is undefined)
     if (other)
         a.rawBranch(*other);
     a.bind(next);
@@ -338,6 +359,14 @@ static void tableProbe(A64& a, TabKey kind, int base, std::int32_t off, int key,
     a.rawBranch(loop);
     a.bind(none);
     a.rawImm(kAt, 0);
+    if (kind == TabKey::Object) {
+        a.rawBranch(have);
+        a.bind(found);
+        rrr(0xCB000000u, kGot, kAt, kEntries);
+        a.raw(0xD345FC00u | unsigned(kGot) << 5 | unsigned(kGot));  // lsr x16, x16, #5
+        a.rawAdd(kGot, kGot, -1);
+        a.rawMem(At::StrW, kGot, base, off + l.last);
+    }
     a.bind(have);
 }
 

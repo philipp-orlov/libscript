@@ -4505,14 +4505,16 @@ struct Pass
                         if (const auto it = proofs.find(x); it != proofs.end())
                             x = it->second;
     }
-    /// A block that only one jump goes to is the end of the one with the jump. (Not after the first block: what `floats` puts at
-    /// its end comes before all that uses it.)
+    /// A block that only one jump goes to is the end of the one with the jump, when that makes an object: the stores to it are
+    /// in one block then. (Not after the first block: what `floats` puts at its end comes before all that uses it.)
     void joins()
     {
         bool any = false;
         for (std::uint32_t b = 1; b < g.blocks.size(); ++b) {
             GBlock& to = g.blocks[b];
-            while (!to.gone && to.succs.size() == 1 && g.nodes[to.code.back()].op == NOp::Jump) {
+            if (std::none_of(to.code.begin(), to.code.end(), [&](Id v) { return g.nodes[v].op == NOp::NewObj; }))
+                continue;
+            while (to.succs.size() == 1 && g.nodes[to.code.back()].op == NOp::Jump) {
                 const std::uint32_t s = to.succs[0];
                 GBlock& from = g.blocks[s];
                 if (s == b || from.header || from.preds.size() != 1 || g.nodes[from.code[0]].op == NOp::Phi || g.nodes[from.code[0]].op == NOp::Proof)

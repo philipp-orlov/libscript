@@ -185,16 +185,20 @@ struct Pass
     /// Every input names the node that stands for it.
     void settle()
     {
+        std::size_t replaced = 0, gone = 0, checks = 0;
+        for (const Node& n : g.nodes) {
+            replaced += n.alias != kNo;
+            gone += n.op == NOp::Dead;
+            checks += n.op == NOp::Dead && n.rep == Rep::None;
+        }
+        // (Half of the calls come with nothing new.)
+        if (replaced == replaced_ && gone == gone_ && g.nodes.size() == nodes_ && g.regs.size() == regs_)
+            return;
         // (By a table: the states name some thousand nodes, each a line of the cache.)
         List<Id> to(g.nodes.size(), kNo);
-        bool any = false, checks = false;
-        for (Id v = 0; v < g.nodes.size(); ++v) {
-            const Node& n = g.nodes[v];
-            to[v] = n.alias == kNo ? v : g.real(n.alias);
-            any = any || n.alias != kNo;
-            checks = checks || (n.op == NOp::Dead && n.rep == Rep::None);
-        }
-        if (any || checks)
+        for (Id v = 0; v < g.nodes.size(); ++v)
+            to[v] = g.real(v);
+        if (replaced || checks)
             for (Node& n : g.nodes)
                 for (Id& v : n.in)
                     if (v != kNo) {
@@ -203,18 +207,25 @@ struct Pass
                         if (checks && g.nodes[v].op == NOp::Dead && g.nodes[v].rep == Rep::None)
                             v = kNo;
                     }
-        if (any) {
+        if (replaced) {
             for (auto& l : g.lists)
                 for (Id& v : l)
                     if (v != kNo)
                         v = to[v];
-            for (auto& r : g.regs)
-                if (r.second != kNo && !unmade(r.second))
-                    r.second = to[r.second];
+            // (Most of the work: the registers looked at before are right until another node is replaced.)
+            for (std::size_t k = replaced == replaced_ ? regs_ : 0; k < g.regs.size(); ++k)
+                if (Id& v = g.regs[k].second; v != kNo && !unmade(v))
+                    v = to[v];
         }
+        replaced_ = replaced;
+        gone_ = gone;
+        nodes_ = g.nodes.size();
+        regs_ = g.regs.size();
         for (GBlock& b : g.blocks)
             b.code.erase(std::remove_if(b.code.begin(), b.code.end(), [&](Id v) { return g.nodes[v].op == NOp::Dead; }), b.code.end());
     }
+
+    std::size_t replaced_ = 0, gone_ = 0, nodes_ = 0, regs_ = 0;  ///< at the last `settle`
 
     /// The nodes numbered anew, in the order they are laid out, without the dead ones (half of all after the first round, and
     /// each pass goes through them all), and with them the lists and the states of those left. No pass keeps a number over it
@@ -285,6 +296,9 @@ struct Pass
         g.lists = std::move(lists);
         g.states = std::move(left);
         g.regs = std::move(regs);
+        replaced_ = gone_ = 0;
+        nodes_ = g.nodes.size();
+        regs_ = g.regs.size();
     }
 
     // ---- values ----
@@ -2568,11 +2582,15 @@ struct Pass
         for (Id v = 0; v < held_.size(); ++v)
             if (const Id x = held_[v] == 2 ? g.real(v) : kNo; x != kNo && g.nodes[x].op != NOp::Dead)
                 use(x);
+        List<std::uint8_t> seen(g.states.size(), 0);  // (many nodes share a state)
         while (!work.empty()) {
             const Node& n = g.nodes[work.back()];
             work.pop_back();
             g.eachIn(n, use);
-            g.eachState(n, [&](std::uint16_t, Id v) { use(v); });
+            if (n.state != kNo && !seen[n.state]) {
+                seen[n.state] = 1;
+                g.eachState(n, [&](std::uint16_t, Id v) { use(v); });
+            }
         }
         for (GBlock& b : g.blocks) {
             for (Id v : b.code)

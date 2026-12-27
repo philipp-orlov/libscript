@@ -2147,7 +2147,8 @@ struct GraphLower
         const JSValue* next = family->findOwn(vm, vm.atoms.next);
         ValidityCell* const ofArray = vm.validityOf(vm.protos.array);
         ValidityCell* const ofNext = vm.validityOf(family);
-        if (!iter || !next || *iter != vm.origArrayValues || *next != vm.origIteratorNext || !ofArray->valid || !ofNext->valid)
+        if (!iter || !next || *iter != vm.origArrayValues || *next != vm.origIteratorNext || !ofArray->valid || !ofNext->valid ||
+            family->findOwn(vm, vm.atoms.return_))
             return false;
         make(NOp::LdLenAny, ty::Int, o, ckShape(o, vm.arrayRootShape));  // (an array of some class: its length is not wanted)
         const auto still = [&](ValidityCell* cell, const JSValue* slot, JSValue value) {

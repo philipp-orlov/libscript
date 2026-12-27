@@ -7405,7 +7405,8 @@ void Baseline::emit(std::uint32_t i)
         const JSValue* next = vm_.protos.iteratorFamilies[bi::kArrayIterator]->findOwn(vm_, vm_.atoms.next, &attrs);
         ValidityCell* const ofArray = vm_.validityOf(vm_.protos.array);
         ValidityCell* const ofNext = vm_.validityOf(vm_.protos.iteratorFamilies[bi::kArrayIterator]);
-        if (!iter || !next || *iter != vm_.origArrayValues || *next != vm_.origIteratorNext || !ofArray->valid || !ofNext->valid) {
+        if (!iter || !next || *iter != vm_.origArrayValues || *next != vm_.origIteratorNext || !ofArray->valid || !ofNext->valid ||
+            vm_.protos.iteratorFamilies[bi::kArrayIterator]->findOwn(vm_, vm_.atoms.return_)) {
             helperOrStep(i, &helperThunk<jitIterInit>);
             return;
         }

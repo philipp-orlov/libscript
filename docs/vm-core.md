@@ -291,7 +291,7 @@ that instruction (an "exit"), and the next compile does not guess there. What it
 - `Object.keys(o).length` of a plain object, where nothing else reads the array, is a call that gives the number (`graphKeyCount`).
 - A read or a store by a symbol (`this[kState] += 1`), or by a name that is a constant, uses what the place learned
   (`ElemCache`, `GraphLower::keyedSite`): a check of the shape, then the slot, as for `o.name`. A place that has met several
-  shapes goes by the megamorphic table.
+  shapes goes by the megamorphic table, arrays among the objects too (`LdPoly` with `kArrays`).
 - `{ ...o }` is a call that copies the slots (`graphSpread`, `JSObject::takeAllFrom`). A name after it that `o` has goes by the
   table of stores.
 - `const { id, ...rest } = o` copies the slots of the other names in one go (`takeAllFrom` with the names to leave out).
@@ -512,7 +512,8 @@ They run in this order. A letter in `GRAPH_OFF` turns a pass off in a build with
 ### Calls
 
 - **In place.** `mergeInline` puts callees of up to 80 instructions in place, in three levels. A callee may have loops,
-  `for...of`, array patterns and handlers: the copy has its handlers before those of the caller. Later rounds (`mergeAgain`) take
+  `for...of`, array patterns and handlers, but then it has 120 instructions at most, with those
+  that never ran: the copy has its handlers before those of the caller. Later rounds (`mergeAgain`) take
   calls that turned hot after the first compile. A generator's step may have 200 instructions.
 - **Callees of 81 to 130 instructions stay calls.** In place, they made the worst four iterations of
   stanford-crypto-pbkdf2 18% slower, and those of UniPoker and Box2D 11%. The mean did not change.
@@ -919,6 +920,10 @@ may read the box. While the flag is 1, the slice in the box grows in place; else
 - `for...of` calls the `next` of a program's iterator itself, as `for await` does: `JNotScriptFn`, `Call`, `CheckObject`,
   then reads of `done` and `value`. The call can run in place. The register of `next` is undefined during these steps, so
   an error there does not close the iterator. A built-in iterator goes the general way (`IterNext`).
+- Along an array, a string or a typed array that iterates as made there is no iterator: the two registers hold the sequence and
+  the next index (`arrayIterationIntact`, `stringIterationIntact`, `typedIterationIntact`). The graph tier steps along a string
+  with `NextChar`. Along a typed array of one kind (`GraphLower::alongTyped`) it compares the index with the length, and reads
+  the element on the way into the body only (`stepTest`, `stepValue`): it needs no value for the end.
 - The start and the early end of an iteration are the same: `iterBegin` calls the `Symbol.iterator` method of an ordinary object
   or a proxy (`JNotPlainIter`), and `iterEnd` calls `return`. An error in the body closes the iterator by `IterClose`.
   `[...a]` and `yield*` take the same steps. `Array.from` does so in a loop in JavaScript (`given`).
@@ -940,6 +945,8 @@ only when something gave its prototypes a `return`.
 It knows the values and the pairs of a plain array and of a table (`IteratorState::How`), and compares `next` with the one the
 iterator was made with. It leaves a hole, another array, a deleted entry and a table whose entries moved to the runtime, and has
 changed nothing then. The first step at a place is the runtime's, which notes what the place walks.
+The entries of a plain array (`for (const [i, x] of a.entries())`) the graph tier steps itself (`alongEntries`): it reads the
+array and the index from the iterator, takes the element, and writes the index back. No pair is made.
 
 **`Map`, `Set` and the weak ones** (`ssaTableCall`): `get` and `has` with an int32, an object or an atom look in the table in
 compiled code. Another key, or an entry whose key could be equal with other bits, goes to `scriptVmSsaTableFind`. `set`, `add`
@@ -1175,12 +1182,14 @@ stay cached. A program that makes more than 512 new shapes in this way gets dict
 objects do.
 
 **Whole numbers as names.** A plain object of 16 properties that gains one more whole number for a name becomes a dictionary.
+One with four names or more, all whole numbers, does so at the next store by a number from compiled code (`tableOfInts`).
 A dictionary that is read or written by such numbers a few times gets `Dictionary::ints`: for each number, the slot that has
 the property, or 0. It has at most 64 places and 8 for each such name, and must reach at least half of the names. An
 object has it only while it inherits from `Object.prototype` or nothing, and all its properties so named are plain data.
 `Dictionary::add` and `erase` keep it, and a change of an attribute or of the prototype drops it. The runtime asks
 `JSObject::intSlot` first. The graph tier reads and writes the slot in place (`LdDict`, `LdInt`, `StInt`). Where
 `Object.prototype` has no number for a name (`VM::holeStoreCell`), it takes a number that is not there for undefined.
+`n in o` is the same read with a hole for what is not there (`LdInt` with 2 in `aux`, `scriptVmJitHasIndex`).
 
 A site that sees more shapes than that is marked megamorphic (`InlineCache::flags`) and reads through one table for the VM
 (4,096 entries, `VM::kMegaBits`), keyed by shape and name. An entry says where the value is: a slot of the object, a slot of

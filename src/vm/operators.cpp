@@ -660,7 +660,7 @@ bool arrayIterationProtosIntact(VM& vm)
         return false;
     JSObject* family = vm.protos.iteratorFamilies[bi::kArrayIterator];
     JSValue* next = family->findOwn(vm, vm.atoms.next);
-    if (!next || *next != vm.origIteratorNext)
+    if (!next || *next != vm.origIteratorNext || family->findOwn(vm, vm.atoms.return_))  // (a `return` is called at an early end)
         return false;
     // Both as made: so they stay while nothing changes either object (a change moves the epoch).
     if (vm.watchMethod(vm.protos.array, vm.protos.array) && vm.watchMethod(family, family))
@@ -682,7 +682,7 @@ bool typedIterationProtosIntact(VM& vm, ElemKind kind)
         return false;
     const JSValue* const it = base->findOwn(vm, vm.atoms.symIterator);
     const JSValue* const next = family->findOwn(vm, vm.atoms.next);
-    if (!it || *it != vm.origTypedValues || !next || *next != vm.origIteratorNext)
+    if (!it || *it != vm.origTypedValues || !next || *next != vm.origIteratorNext || family->findOwn(vm, vm.atoms.return_))
         return false;
     if (vm.watchMethod(proto, base) && vm.watchMethod(family, family)) {
         vm.typedIterationEpoch = vm.globalEpoch;

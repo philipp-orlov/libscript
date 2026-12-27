@@ -1271,10 +1271,12 @@ void roomyHeap()
     mallopt(M_TOP_PAD, int(kRoom));
     mallopt(M_TRIM_THRESHOLD, int(kRoom) * 8);
     mallopt(M_MMAP_THRESHOLD, int(kRoom));  // (large blocks come from there too, not each from a mapping of its own)
-    // What is left of the first huge page's place is passed over: a block nobody uses, never written to.
-    const std::uintptr_t at = reinterpret_cast<std::uintptr_t>(std::malloc(64)), from = (at + kHuge - 1) & ~(kHuge - 1);
+    // What is left of the first huge page's place is passed over but for its last page: a block nobody uses, never written to.
+    // (`malloc` writes past that block, and a small page there would keep the first huge one out.)
+    constexpr std::size_t kPage = 4096;
+    const std::uintptr_t at = reinterpret_cast<std::uintptr_t>(std::malloc(64)), from = (at + kPage + kHuge - 1) & ~(kHuge - 1);
     static void* volatile passed = nullptr;  // (volatile: a compiler leaves out a block that nobody sees)
-    passed = std::malloc(from - at);
+    passed = std::malloc(from - at - kPage);
     sys::vmAdviseHuge(reinterpret_cast<void*>(from), kRoom - kHuge);
 #endif
 }

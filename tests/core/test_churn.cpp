@@ -491,4 +491,23 @@ TEST(aBurstGivesItsBlocksBackToAProgramThatMakesLittle)
     CHECK(peak > before + (16u << 20));
     CHECK(after < before + (4u << 20));
 }
+
+#if !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
+/// A variable that optimized code keeps in a register of the machine leaves what older code wrote to its place in the frame, and the
+/// C++ functions that allocate have holes in theirs. Each call has its frames at these addresses again: one old node there would keep all
+/// that the list gained since. (Not with a sanitizer: the interpreter's frame is some KB there, and keeps the first nodes.)
+TEST(churnStaleRegister)
+{
+    Context::Options options = vmOptions();
+    options.memoryLimit = 96u << 20;  // (the list in all: some 200 MB)
+    Context ctx(options);
+    Value done = ctx.eval(R"(var tail = { next: null, p: null };
+        function add(i) { tail.next = { next: null, p: [i, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] }; tail = tail.next; return i; }
+        function step(n) { if (n === -1) return new.target; var s = 0; for (var i = 0; i < n; i++) { add(i); var last = tail; if (last.p[0] === -1) s++; } return s; }
+        function many(n) { var t = 0; for (var k = 0; k < n; k++) t += step(80); return t; }
+        for (var r = 0; r < 150; r++) many(100);
+        'done')", "<churn>", Language::JavaScript);
+    CHECK_EQ(done.toString(), std::string("done"));
+}
+#endif
 #endif

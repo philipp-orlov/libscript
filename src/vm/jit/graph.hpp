@@ -492,6 +492,7 @@ enum : std::uint16_t {
     X(LdFnId, I32, nf::Pure)                                      \
     X(FnUid, Ptr, nf::Pure)                                       \
     X(IsShape, I32, nf::Load)                                     \
+    /* (`aux`: the class byte, or with 256 the class `JSObject::cls` gives.) */ \
     X(IsCls, I32, nf::Load)                                       \
     X(IsArray, I32, nf::Load | nf::Guard | nf::CCall)             \
     X(IsTest, I32, nf::Load)                                      \

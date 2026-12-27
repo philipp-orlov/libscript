@@ -86,7 +86,7 @@ bool mergeOp(Op op)
     case Op::GetProp: case Op::PutProp: case Op::GetElem: case Op::PutElem: case Op::NewObject: case Op::NewArray:
     case Op::ArrayPush: case Op::InitProp: case Op::InitElem: case Op::Call: case Op::New: case Op::Ret: case Op::Throw:
     case Op::NewBox: case Op::GetBox: case Op::PutBox: case Op::Closure: case Op::FnBox:
-    case Op::ProxyPart: case Op::TrapResult: case Op::ReflectRead: case Op::JHole: case Op::ArgCount:
+    case Op::ProxyPart: case Op::TrapResult: case Op::ReflectRead: case Op::JHole: case Op::ArgCount: case Op::JNotGetter: case Op::JNotSetter: case Op::NewThis:
     // (What a derived class's constructor leaves in a copy that runs it in place.)
     case Op::GetSuperCtorOf: case Op::SetNewTarget: case Op::SuperCall: case Op::FreshThisIfBound: case Op::CheckBound:
     case Op::CheckUnbound: case Op::CheckDerivedRet:
@@ -526,6 +526,16 @@ bool mergeable(VM& vm, const CodeBlock* C, unsigned argc, bool extraArgs = false
             return false;
     }
     return C->code[n - 1].opcode() == Op::Ret || C->code[n - 1].opcode() == Op::Throw;
+}
+
+/// Whether a call takes `C` in only once `C` is found hot there (`noteHot`): one with accessors or a constructor in place
+/// itself makes the first copies long, and a program waits for their code.
+bool comesLater(const CodeBlock* C)
+{
+    for (std::uint32_t j = 0; j < C->code.size(); j = opt::nextOf(*C, j))
+        if (const Op op = C->code[j].opcode(); op == Op::JNotGetter || op == Op::JNotSetter || op == Op::NewThis)
+            return true;
+    return false;
 }
 
 /// Whether `C` can run in a copy of `c`: not when one of them is the host's code (`CodeBlock::kHostScope`), the other the
@@ -1497,6 +1507,11 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
             }
             if (hot && (via || apply))
                 continue;
+            if (ssaTier && !hot && comesLater(C)) {
+                if (j < c->callTargetAt.size() && c->callTargetAt[j])
+                    c->callTargets[c->callTargetAt[j] - 1].later = true;
+                continue;
+            }
             if (deeper || hot) {
                 // In a function run in place, and none it is in is that function (whose block may be another by now).
                 auto same = [&](const CodeBlock* b) { return b == C || (b->source == C->source && b->srcStart == C->srcStart && b->srcEnd == C->srcEnd); };

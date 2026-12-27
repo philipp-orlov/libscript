@@ -91,6 +91,15 @@ FastNative numberIsNative() noexcept;
 FastNative objectIsNative() noexcept;
 /// `Array.isArray`: compiled code answers it itself (it is no leaf: a revoked proxy throws).
 FastNative arrayIsArrayNative() noexcept;
+/// What the array methods written in JavaScript call, for the graph tier: a function of the VM and up to two values that runs no
+/// script and gives 0 when the native has to be called; null for any other native. The first asks whether a value is an array.
+struct ArrayHelper
+{
+    std::uint64_t (*fn)(VM*, std::uint64_t, std::uint64_t) noexcept;
+    std::uint8_t args;
+    bool asks, writes;
+};
+const ArrayHelper* arrayHelperOf(FastNative native) noexcept;
 /// `Object.prototype.hasOwnProperty`: compiled code asks `scriptVmSsaHasOwn` for a name on a plain object.
 FastNative hasOwnPropertyNative() noexcept;
 FastNative objectKeysNative() noexcept;

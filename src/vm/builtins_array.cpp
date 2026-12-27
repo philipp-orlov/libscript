@@ -15,6 +15,7 @@
 
 #include "script/internal/stack_guard.hpp"
 #include "builtins_util.hpp"
+#include "script/internal/vm/jit.hpp"
 #include "script/internal/vm/compiler.hpp"
 
 namespace script {
@@ -1457,6 +1458,32 @@ NATIVE(scriptHole)
     }
     return JSValue::undefined();
 }
+
+}  // namespace
+}  // namespace bi
+
+const ArrayHelper* arrayHelperOf(FastNative native) noexcept
+{
+    using namespace bi;
+    using W = std::uint64_t;
+    static constexpr ArrayHelper own = {[](VM*, W a, W) noexcept -> W { return JSValue::boolean(isArray(JSValue::raw(a))).bits; }, 1, true, false};
+    static constexpr ArrayHelper filled = {[](VM* vm, W a, W) noexcept -> W {
+        const JSValue all[2] = {JSValue::undefined(), JSValue::raw(a)};
+        return directFilledLike(vm, all, 1);
+    }, 1, false, false};
+    static constexpr ArrayHelper cut = {[](VM* vm, W a, W n) noexcept -> W {
+        try {
+            static_cast<JSArray*>(asObject(JSValue::raw(a)))->cutTo(*vm, std::uint32_t(JSValue::raw(n).asInt32()));
+            return a;
+        } catch (...) {
+            return 0;
+        }
+    }, 2, false, true};
+    return native == scriptOwnElements ? &own : native == scriptFilledLike ? &filled : native == scriptCutTo ? &cut : nullptr;
+}
+
+namespace bi {
+namespace {
 
 /// The method of kind `args[0]` as `arrayIterateLoop` does it, for `this` in `args[1]` and the arguments after it.
 NATIVE(scriptIterateSlow)

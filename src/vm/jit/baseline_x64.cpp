@@ -1777,14 +1777,14 @@ SCRIPT_JIT_ABI int helperThunk(VM* vm, std::uint32_t index)
     }
 }
 
-/// Whether the call at `index` of `code` is one `mergeInline` had too many callees to choose from, and `noteHot` may find
+/// Whether the call at `index` of `code` is one `mergeInline` had too many callees to choose from or left for later, and `noteHot` may find
 /// block `uid` the hot one: the call counts then, to be looked at.
 bool mayMergeLater(const CodeBlock* code, std::uint32_t index, std::uint64_t uid) noexcept
 {
     if (index >= code->callTargetAt.size() || !code->callTargetAt[index] || code->merges.again >= kMergeAgain || !code->mergeTried)
         return false;
     const CodeBlock::CallTargets& t = code->callTargets[code->callTargetAt[index] - 1];
-    return t.more && t.refused != uid;
+    return (t.more || t.later) && t.refused != uid;
 }
 
 /// One call in 4096 of compiled code comes through the runtime (`VM::ticks`): the one of instruction `index` of `code`, which

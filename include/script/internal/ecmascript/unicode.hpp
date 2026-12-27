@@ -34,6 +34,8 @@ char32_t legacyCanonical(char32_t c);
 /// Every code point that canonicalizes the way this one does, in either mode, itself included. Null when there are
 /// none but itself.
 const std::vector<char32_t>* caseEquivalents(char32_t c, bool foldMode);
+/// Puts into `out` those of all code points from `lo` to `hi` that are not such a code point themselves.
+void addCaseEquivalents(char32_t lo, char32_t hi, bool foldMode, Ranges& out);
 /// Calls `each` on every set of two or more code points that canonicalize alike.
 template <class Fn>
 void forEachCaseGroup(bool foldMode, Fn&& each);

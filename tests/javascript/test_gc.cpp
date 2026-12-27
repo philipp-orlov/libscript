@@ -201,6 +201,7 @@ TEST(aLargeHeapIsCollectedAlikeWithAndWithoutHelpers)
     const char* setup =
         "var kept = [], weak = new WeakMap(), shared = [], old = null; "
         "for (var i = 0; i < 1000; i++) shared.push({ s: 'shared' + i }); "
+        "var long = []; for (var i = 0; i < 70000; i++) long.push(i % 100 ? shared[i % 1000] : { i: i }); "
         "function group(i) { var a = { i: i, name: 'n' + i, list: [i, 'x' + i, shared[i % 1000]] }, b = { a: a }; a.b = b; "
         "  a.f = function () { return a.i + b.a.i; }; if (i % 7 == 0) { a.m = new Map([[a, b], ['k' + i, shared[i % 1000]]]); } return a; } "
         "function round() { for (var i = 0; i < 40000; i++) { var g = group(i); if (i % 10 == 0) kept.push(g); "
@@ -209,7 +210,8 @@ TEST(aLargeHeapIsCollectedAlikeWithAndWithoutHelpers)
         "var bad = 0; "
         "function check() { for (var g of kept) { if (g.f() !== 2 * g.i || g.list[1] !== 'x' + g.i || g.list[2] !== shared[g.i % 1000] || "
         "  g.list[2].s !== 'shared' + g.i % 1000 || g.b.a !== g || (g.i % 7 == 0 && g.m.get(g) !== g.b) || weak.get(g).v !== 'w' + g.i || "
-        "  weak.get(g).back !== g) bad++; } return kept.length + ':' + bad; } ";
+        "  weak.get(g).back !== g) bad++; } for (var i = 0; i < 70000; i += 100) if (long[i].i !== i) bad++; "
+        "  return kept.length + ':' + bad; } ";
     std::uint64_t alive[2] = {0, 0};
     for (const auto memory : {js::Context::Options::Memory::Counted, js::Context::Options::Memory::Deferred}) {
         for (const unsigned helpers : {0u, 4u}) {

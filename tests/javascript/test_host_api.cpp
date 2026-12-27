@@ -542,6 +542,11 @@ TEST(asyncContextFollowsPromiseJobs)
     ctx.setAsyncContext(ctx.str("host"));
     ctx.runJobs();
     CHECK_EQ(ctx.asyncContext().toString(), std::string("host"));
+    ctx.global().set("context", ctx.asyncContextFunction());
+    CHECK_EQ(ctx.eval("var was = []; for (var i = 0; i < 3000; ++i) was.push(context(i) + ',' + context()); context('host'); "
+                      "[was[0], was[1], was[2999], was.length].join(' ')").toString(),
+             std::string("host,0 0,1 2998,2999 3000"));
+    CHECK_EQ(ctx.asyncContext().toString(), std::string("host"));
     CHECK_EQ(ctx.eval("seen.join(' ')").toString(),
              std::string("a:start=a b:start=b a:after-await=a b:after-await=b then=then micro=undefined "
                          "a:after-pending=a b:after-pending=b"));

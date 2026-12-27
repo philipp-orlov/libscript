@@ -1413,7 +1413,7 @@ JSValue zeros(VM& vm, std::uint32_t n)
     for (std::uint32_t i = 0; i < n; ++i)
         out->store[i] = JSValue::int32(0);
     out->length = n;
-    out->repack();
+    out->packed = n;
     return toJSValue(out);
 }
 

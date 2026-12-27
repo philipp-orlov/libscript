@@ -526,6 +526,8 @@ enum : std::uint16_t {
     X(StBox, None, nf::Effect | nf::Cold)                         \
     X(StTyped, None, nf::Effect)                                  \
     X(StTypedAny, None, nf::Effect | nf::Guard)                   \
+    /* `in[2]` elements of `1 << aux` bytes from `in[1]` to `in[0]`, there from the element `in[3]` on; they may overlap. */ \
+    X(MoveB, None, nf::Effect | nf::Cold)                         \
     X(StView, None, nf::Effect)                                   \
     X(StElemI, None, nf::Effect)                                  \
     X(StElemF, None, nf::Effect)                                  \

@@ -162,10 +162,63 @@ bool roundsUp(std::string_view rest, char lastKept, RoundTies ties)
     return (lastKept - '0') % 2 != 0;
 }
 
+__extension__ typedef unsigned __int128 U128;
+
+/// |d| * 10^fraction rounded to a whole number: |d| is m / 2^s exactly, and m * 10^fraction fits in 128 bits. False when it
+/// does not fit (a long fraction, a very large or a very small number).
+bool scaledExact(double d, int fraction, RoundTies ties, U128& out)
+{
+    int exp = 0;
+    const double f = std::frexp(std::fabs(d), &exp);
+    if (fraction > 22 || exp > 53 || exp < -60)
+        return false;
+    const unsigned s = unsigned(53 - exp);
+    U128 n = std::uint64_t(std::ldexp(f, 53));
+    for (int k = 0; k < fraction; ++k)
+        n *= 10;
+    out = n >> s;
+    if (s > 0) {
+        const U128 rest = n - (out << s), half = static_cast<U128>(1) << (s - 1);
+        if (rest > half || (rest == half && (ties == RoundTies::AwayFromZero || (out & 1))))
+            ++out;
+    }
+    return true;
+}
+
 /// The decimal digits of |d| rounded to `count` significant digits. `exp10` is
 /// the exponent of the first digit.
 std::string significantDigits(double d, int count, int& exp10, RoundTies ties)
 {
+    // By whole numbers, where they fit: the first digit's place is guessed, and is one off at most.
+    if (count <= 17) {
+        std::uint64_t least = 1;  // of `count` digits
+        for (int k = 1; k < count; ++k)
+            least *= 10;
+        int first = int(std::floor(std::log10(std::fabs(d))));
+        U128 q;
+        for (int k = 0; k < 3 && count - 1 - first >= 0 && scaledExact(d, count - 1 - first, ties, q); ++k) {
+            if (q < least) {
+                --first;
+            } else if (q >= static_cast<U128>(least) * 10) {
+                ++first;  // (also when it was rounded up to one digit more)
+            } else {
+                // (A 1 and zeros may be a number below that, rounded up: its digits begin one place later.)
+                U128 finer;
+                if (q == least && !scaledExact(d, count - first, ties, finer))
+                    break;
+                if (q == least && finer < static_cast<U128>(least) * 10) {
+                    q = finer;
+                    --first;
+                }
+                exp10 = first;
+                std::string digits(std::size_t(count), '0');
+                std::uint64_t left = std::uint64_t(q);
+                for (std::size_t at = digits.size(); at-- > 0; left /= 10)
+                    digits[at] = char('0' + int(left % 10));
+                return digits;
+            }
+        }
+    }
     // From the shortest digits that read back as |d|: a cut in them rounds as one in the exact value does, unless what is
     // cut off is a 5 alone (the exact value may be on either side); and 15 digits or fewer that read back are the exact
     // value's, zeros after them.
@@ -218,25 +271,12 @@ String exponentialForm(const std::string& digits, int exp10, bool negative)
     return ascii(out.c_str());
 }
 
-/// |d| with `fraction` digits after the point, by whole numbers: |d| is m / 2^s exactly, and m * 10^fraction fits in
-/// 128 bits. False when it does not fit (a long fraction, a very large or a very small number).
+/// |d| with `fraction` digits after the point, by whole numbers (`scaledExact`). False when it does not fit.
 bool fixedDigitsExact(double d, int fraction, RoundTies ties, std::string& out)
 {
-    int exp = 0;
-    const double f = std::frexp(std::fabs(d), &exp);
-    if (fraction > 22 || exp > 53 || exp < -60)
+    U128 q;
+    if (!scaledExact(d, fraction, ties, q))
         return false;
-    const unsigned s = unsigned(53 - exp);
-    __extension__ typedef unsigned __int128 U128;
-    U128 n = std::uint64_t(std::ldexp(f, 53));
-    for (int k = 0; k < fraction; ++k)
-        n *= 10;
-    U128 q = n >> s;
-    if (s > 0) {
-        const U128 rest = n - (q << s), half = static_cast<U128>(1) << (s - 1);
-        if (rest > half || (rest == half && (ties == RoundTies::AwayFromZero || (q & 1))))
-            ++q;
-    }
     char buf[48];
     char* p = buf + sizeof buf;
     int count = 0;

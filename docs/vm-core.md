@@ -190,6 +190,9 @@ Two ways to compile on more threads were simulated:
 3. Each later call of the block looks for the code, and takes it as soon as it is there (`BaseJob::settles`).
 4. If no helper has begun when the block is due, the main thread takes the job back and compiles the block itself.
 
+In the first two milliseconds of a program no thread is started for this (`helperTakes`, `programBegins`). A program that prints one
+line ends by then, and three helpers cost it 0.4 ms of 2.3 and 0.6 MB.
+
 A template that reads the program must ask `propAt` or `wordsAt`, which have the answers on both threads. An instruction that
 is not in the list of `lookAt` keeps its block on the main thread. So do blocks of less than 24 instructions, generators, and
 blocks with private names, with a rest parameter in registers or with BigInts. `dropBaseJobs` ends the jobs of a block that goes,

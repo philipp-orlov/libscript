@@ -1094,6 +1094,12 @@ struct GraphLower
     /// constants while the epoch stands: what resizes or detaches a buffer moves it.
     Id inTyped(Id o, ElemKind kind, Id idx, bool put, Id* data)
     {
+        const Id len = lengthTyped(o, kind, put, data);
+        return make(graph::NOp::CkBound, 0, idx, len);
+    }
+    /// The length of such an array, and where its elements are.
+    Id lengthTyped(Id o, ElemKind kind, bool put, Id* data)
+    {
         using namespace graph;
         if (const JSValue* const k = constant(o); k && isObject(*k) && asObject(*k)->cls() == ObjClass::TypedArray &&
                                                  !(put && asObject(*k)->h.cls != std::uint8_t(ObjClass::TypedArray))) {  // (one that may not be written)
@@ -1102,14 +1108,12 @@ struct GraphLower
             if (t->kind == kind && t->length && t->length <= 0x7FFFFFFF && t->data && !t->tracking && (!b || !b->resizable)) {
                 B.holdValue(*k);
                 *data = make1(NOp::TyBase, 0, kNo, reinterpret_cast<std::uint64_t>(t->data), 0, ckEpoch());
-                return make(NOp::CkBound, 0, idx, kint(std::int32_t(t->length)));
+                return kint(std::int32_t(t->length));
             }
         }
         const Id tok = make1(NOp::CkTyped, 0, o, 0, std::uint32_t(kind), ckCell(o));
-        const Id len = make(NOp::LdTyLen, ty::Int, o, tok);
-        const Id in = make(NOp::CkBound, 0, idx, len);
         *data = make(NOp::LdTyData, 0, o, tok);
-        return in;
+        return make(NOp::LdTyLen, ty::Int, o, tok);
     }
     /// What a known object has under a name (a static method, `Math.floor`, `Color.RED`), taken for a constant and watched. A
     /// write to any of the object ends the watch: one that holds more than functions gets no second one.
@@ -2571,8 +2575,12 @@ struct GraphLower
         if (!leaf && in.c <= 2) {
             const auto arg = [&](unsigned k) { return k <= in.c ? asTag(reg(in.b + 1u + k)) : konst(JSValue::undefined()); };
             static constexpr std::uint16_t kTypes[] = {ty::Prim, ty::Str, ty::Bool, ty::Num};
-            def(pureC(kTypes[tameAnswers(f)], reinterpret_cast<std::uint64_t>(&graphTame),
-                      {CCallee::kVm, 0, 1, 2, CCallee::kImm + std::int64_t(reinterpret_cast<std::uint64_t>(f)), CCallee::kImm + in.c}, arg(0), arg(1), arg(2)));
+            const Id v = pureC(kTypes[tameAnswers(f)], reinterpret_cast<std::uint64_t>(&graphTame),
+                               {CCallee::kVm, 0, 1, 2, CCallee::kImm + std::int64_t(reinterpret_cast<std::uint64_t>(f)), CCallee::kImm + in.c}, arg(0), arg(1), arg(2));
+            if (f->rare()->native == stringSliceNative() && in.c && (think(in.b + 1u) & ty::Str) && (think(in.b + 2u) & ty::Num) &&
+                (in.c == 1 || (think(in.b + 3u) & (ty::Num | ty::Undef))))
+                at(v).imm = 1 + (std::uint64_t(reinterpret_cast<std::uintptr_t>(f->rare()->nativeData)) << 2 | in.c);  // (`sliceTests`)
+            def(v);
             return true;
         }
         quiet(ty::Prim);
@@ -2912,6 +2920,25 @@ struct GraphLower
             }
             if (nat == typedArraySetNative() && in.c < 3 && !noted(i_, note::Miss)) {
                 callee(f);
+                const JSValue was = B.guessBefore(i_, in.b + 1u);
+                if (isObject(was) && asObject(was)->h.cls == std::uint8_t(ObjClass::TypedArray) && !noted(i_, note::NotInt)) {
+                    // Of the kind it was called on, from one of the same: the bytes (`setBytes`; what is empty may have lost its buffer).
+                    const ElemKind kind = static_cast<const JSTypedArray*>(asObject(was))->kind;
+                    const Id o = arg(0), from = arg(1);
+                    const Id at0 = in.c > 1 ? asI32(reg(in.b + 3u)) : kNo;
+                    Id to, data;
+                    const Id room = lengthTyped(o, kind, true, &to), count = lengthTyped(from, kind, false, &data);
+                    make(NOp::CkBound, 0, kint(0), count);
+                    Id last = make(NOp::SubI, ty::Int, count, kint(1));
+                    if (at0 != kNo)
+                        last = make(NOp::AddIO, ty::Int, make(NOp::NonNeg, ty::Int, at0), last);
+                    make(NOp::CkBound, 0, last, room);
+                    const Id v = make(NOp::MoveB, 0, to, data, count);
+                    at(v).in[3] = at0;
+                    at(v).aux = std::uint32_t(__builtin_ctz(kElemSize[std::size_t(kind)]));
+                    def(konst(JSValue::undefined()));
+                    return true;
+                }
                 const Id v = callC(ty::Undef, reinterpret_cast<std::uint64_t>(&scriptVmTypedSet), {0, 1, 2}, arg(0), arg(1), in.c > 1 ? arg(2) : konst(JSValue::undefined()));
                 at(v).cond = 4;
                 def(v);
@@ -2920,6 +2947,19 @@ struct GraphLower
             if (nat == dataViewAccessNative())
                 return viewCall(f);
             return false;
+        }
+        if (JSFunction* f = in.c < 2 ? nativeGuess() : nullptr; f && f->rare() && f->rare()->native == numberTextNative(in.c == 1) && !otherRealm(B.vm_, f)) {
+            // `String(n)` and `n.toString()` of a number, and `String(s)` of a string.
+            const unsigned of = in.b + 1u + in.c;
+            const std::uint16_t t = think(of);
+            const bool text = in.c && (t & (ty::Num | ty::Str)) == ty::Str;
+            if ((text || (t & ty::Num)) && !noted(i_, note::Shape | note::Miss)) {
+                callee(f);
+                const Id v = asTag(reg(of));
+                ckType(v, text ? ty::Str : ty::Num);
+                def(text ? v : pureC(ty::Str, reinterpret_cast<std::uint64_t>(&graphNumberText), {kVm, 0}, v));
+                return true;
+            }
         }
         if (JSFunction* f = in.c == 1 || in.c == 2 ? nativeGuess() : nullptr) {
             const bool global = f->rare() && tameAnswers(f) == 2;  // (the functions of the global object: of a number the same)
@@ -3214,6 +3254,18 @@ struct GraphLower
     {
         const JSValue i = JSValue::raw(at);
         return i.isInt32() ? scriptVmSsaCharAt(vm, asString(JSValue::raw(s)), std::uint32_t(i.asInt32())) : 0;
+    }
+    static std::uint64_t graphNumberText(VM* vm, std::uint64_t n) noexcept
+    {
+        const JSValue v = JSValue::raw(n);
+        // (`toStringValue`: a small number whose atom is there already.)
+        if (const std::uint32_t i = std::uint32_t(v.asInt32()); v.isInt32() && i < VM::kSmallIndexKeys && vm->smallIndexKeys[i])
+            return JSValue::cell(vm->smallIndexKeys[i]).bits;
+        try {
+            return toStringValue(*vm, v).bits;
+        } catch (...) {
+            return 0;
+        }
     }
     static std::uint64_t graphFromCharCode(VM* vm, std::uint64_t c) noexcept
     {
@@ -3906,6 +3958,13 @@ struct GraphLower
                 return true;
             }
         }
+        if (at(v).op == NOp::NewClos) {
+            const bool same = at(v).imm == C->rootUid;
+            if (exits)
+                return same ? true : (never(), true);
+            fork(kint(same));
+            return true;
+        }
         // One of the functions known of the shapes read: it is that very one, or none of this code.
         if (const Node& r = at(v); r.op == NOp::LdPoly) {
             std::uint64_t found = 0;
@@ -4142,6 +4201,7 @@ struct GraphLower
             for (const UpvalDesc& d : child->upvals)
                 boxes.push_back(d.fromParentLocal ? asTag(reg(d.index + in.c)) : make1(NOp::LdUpBox, ty::Box, kNo, d.index));
             const Id v = make(NOp::NewClos, ty::Obj);
+            at(v).imm = child->rootUid;
             at(v).state = here();
             at(v).ext = std::uint32_t(G.lists.size());
             G.lists.push_back(std::move(boxes));

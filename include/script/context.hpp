@@ -705,7 +705,8 @@ public:
     /// Free what nothing refers to. Values of the dynamic languages wait for a collection, this one or one that the
     /// growth of the heap brings; a C# object goes at its last release, and only a cycle waits.
     void collectGarbage();
-    Stats stats() const;
+    /// `cells`: with the counts of live cells, for which the whole heap is looked at.
+    Stats stats(bool cells = true) const;
     /// The active code generator, e.g. "interpreter" or "arm64".
     const char* jitBackend() const noexcept;
 

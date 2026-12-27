@@ -1506,6 +1506,17 @@ char* Value::putUtf8(char* out) const noexcept
     const StringCell* text = stringCellOf(*this);
     if (!text)
         return out;
+    if (!(text->bits & StringCell::kOutOfLine) && text->length <= 64) {
+        // Short and ASCII, as most of what goes to a host function: done in one pass.
+        const StringView s = text->text();
+        Char all = 0;
+        for (std::size_t i = 0; i < s.size(); ++i) {
+            out[i] = char(s[i]);
+            all |= s[i];
+        }
+        if (all < 0x80)
+            return out + s.size();
+    }
     Utf8Direct to{out};
     walkPieces(text, to);
     to.finish();
@@ -3294,7 +3305,7 @@ void Context::collectGarbage()
     internal::payload_cache::flushThisThread();
 }
 
-Context::Stats Context::stats() const
+Context::Stats Context::stats(bool cells) const
 {
     Guard guard(impl_.get());
     --impl_->hostEntries;  // a look, which is all an interrupt handler may do
@@ -3308,9 +3319,11 @@ Context::Stats Context::stats() const
         const TraceHeap& traced = *impl_->traced;
         out.reservedBytes += traced.reservedBytes();
         out.pendingJobs = vm->jobs.size();
-        out.liveObjects += traced.countCells(TraceHeap::Space::Cells);
-        out.liveStrings += traced.countCells(TraceHeap::Space::Leaves) + traced.countCells(TraceHeap::Space::Links) +
-                           impl_->largeTraced_.size();
+        if (cells) {
+            out.liveObjects += traced.countCells(TraceHeap::Space::Cells);
+            out.liveStrings += traced.countCells(TraceHeap::Space::Leaves) + traced.countCells(TraceHeap::Space::Links) +
+                               impl_->largeTraced_.size();
+        }
         const vm::VM::MemoryFigures f = vm->memoryFigures();
         out.shapesAlive = f.shapesAlive;
         out.shapeIdsUsed = f.shapeIdsUsed;

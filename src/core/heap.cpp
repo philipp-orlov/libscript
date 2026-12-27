@@ -120,7 +120,9 @@ void noteHeld(GCObject* cell) noexcept
     } else
 #endif
     {
-        if (!cell->traced || cell->listed)
+        // (Volatile: a byte is read, not the eight that have it. Those would wait for the ones written into them just now.)
+        const volatile GCObject& c = *cell;
+        if (!c.traced || c.listed)
             return;
         cell->listed = 1;
         rt = cell->rt;

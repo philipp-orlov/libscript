@@ -1848,7 +1848,17 @@ bool spreadHoles(const JSArray* list, std::uint32_t n) noexcept
 static std::uint32_t appendCharacters(VM& vm, JSArray* to, StringCell* s, std::uint32_t at)
 {
     const StringView text = s->text();
+    to->reserve(vm, to->length + (s->length - std::min(at, s->length)));
     while (at < s->length) {
+        // (Those `makeString` keeps, without its call.)
+        if (to->boxed()) {
+            std::uint32_t end = to->length;
+            for (; at < text.size() && text[at] < 256 && !vm.smallStrings[text[at]].isUndefined(); ++at)
+                retain(to->store[end++] = vm.smallStrings[text[at]]);
+            to->length = end;
+            if (at == s->length)
+                break;
+        }
         const std::uint32_t n = base::isHighSurrogate(text[at]) && at + 1 < s->length && base::isLowSurrogate(text[at + 1]) ? 2 : 1;
         to->append(vm, makeString(vm, text.substr(at, n)));
         at += n;
@@ -1861,7 +1871,6 @@ static std::uint32_t appendCharacters(VM& vm, JSArray* to, StringCell* s, std::u
 bool spreadArray(VM& vm, JSArray* to, JSValue src)
 {
     if (stringIterationIntact(vm, src)) {
-        to->reserve(vm, to->length + asString(src)->length);
         appendCharacters(vm, to, asString(src), 0);
         return true;
     }
@@ -2239,6 +2248,15 @@ void argStore(VM& vm, JSValue args, std::uint32_t index, JSValue value)
 /// Add the own enumerable properties of `source` to `target`, as `{...source}` does.
 bool copyOwnProperties(VM& vm, JSObject* target, JSValue source, JSArray* excluded)
 {
+    // A plain object (no proxy, no string) of data properties into an empty one: the slots and the names in one go
+    // (`takeAllFrom` looks at the classes and the attributes itself).
+    bool names = true;
+    for (std::uint32_t i = 0; excluded && i < excluded->length; ++i) {
+        const JSValue k = excluded->get(i);
+        names = names && (isSymbol(k) || (isString(k) && asString(k)->interned));
+    }
+    if (names && isObject(source) && target->takeAllFrom(vm, asObject(source), excluded))
+        return true;
     // What a rest element leaves out, as property keys: a name, a symbol, or a computed key of any other type.
     Vec<Handle> excludedKeys;
     for (std::uint32_t i = 0; excluded && i < excluded->length; ++i) {
@@ -2262,10 +2280,6 @@ bool copyOwnProperties(VM& vm, JSObject* target, JSValue source, JSArray* exclud
         retain(v);
         target->putOwn(vm, k, v, attr::kDefault);
     };
-    // A plain object (no proxy, no string) of data properties into an empty one: the slots and the names in one go
-    // (`takeAllFrom` looks at the classes and the attributes itself).
-    if (!excluded && isObject(source) && target->takeAllFrom(vm, asObject(source)))
-        return true;
     if (isObject(source) && asObject(source)->cls() == ObjClass::String)
         source = unwrapped(source, ObjClass::String);
     if (isObject(source)) {

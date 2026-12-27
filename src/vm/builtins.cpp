@@ -2398,8 +2398,12 @@ NATIVE(arraySortImpl)
         mergeSort(items.data(), items.data() + items.size(), [](JSValue x, JSValue y) { return x.asNumber() - y.asNumber() < 0; });
     else if (numbers)
         mergeSort(items.data(), items.data() + items.size(), [](JSValue x, JSValue y) { return y.asNumber() - x.asNumber() < 0; });
-    else if (compare.isUndefined() ? !sortAsTexts(vm, items) : !sortByParts(vm, items, compare))
-        mergeSort(items.data(), items.data() + items.size(), less);
+    else if (compare.isUndefined() ? !sortAsTexts(vm, items) : !sortByParts(vm, items, compare)) {
+        const int done = compare.isUndefined() ? 0 : bi::mergeInScript(vm, items, compare);
+        failed = done < 0;
+        if (!done)
+            mergeSort(items.data(), items.data() + items.size(), less);
+    }
     if (failed) {
         for (JSValue v : items)
             release(v);

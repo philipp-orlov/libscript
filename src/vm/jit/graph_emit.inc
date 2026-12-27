@@ -99,6 +99,16 @@ bool replaceTier2(VM& vm, CodeBlock* code, const Frame* fr)
 /// The boxes of a closure that a cell of 128 bytes holds.
 constexpr std::uint32_t kMostBoxes = (128 - sizeof(JSFunction)) / 8;
 
+/// An empty array for the literal at `bc`; null when there is no memory.
+JSArray* graphLiteral(VM* vm, CodeBlock* code, std::uint32_t bc) noexcept
+{
+    try {
+        return vm->newArray(vm->protos.array, 0, code->code[bc].b);
+    } catch (...) {
+        return nullptr;
+    }
+}
+
 /// The closure of the instruction at `bc`; null when there is no memory.
 JSFunction* graphClosure(VM* vm, CodeBlock* code, std::uint32_t bc, Box* const* boxes) noexcept
 {
@@ -142,7 +152,7 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
         return JSValue::raw(bits);
     };
     // The objects the code did not make, then what is in them.
-    JSValue made[16];
+    JSValue made[32];
     if (x.makes) {
         const VM::NoCollect noCollect(vm->ctx);
         for (std::uint32_t k = 0; k < x.makes; ++k) {
@@ -153,6 +163,8 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
                 for (std::uint32_t i = 0; i < u.count; ++i)
                     boxes[i] = reinterpret_cast<Box*>(valueOf(table->slots[u.first + i]).asCell());
                 o = graphClosure(vm, code, u.aux, boxes);
+            } else if (u.shape == graph::Unmade::kArray) {
+                o = graphLiteral(vm, code, u.aux);
             } else {
                 o = scriptVmSsaNewObject(vm, u.shape, u.aux);
             }
@@ -166,7 +178,11 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
             const graph::Unmade& u = table->unmade[x.made + k];
             for (std::uint32_t i = 0; i < u.count && u.shape != graph::Unmade::kClosure; ++i) {
                 const GraphSlot& s = table->slots[u.first + i];
-                asObject(made[k])->inl()[i] = s.rep == kGraphMade ? made[s.bits] : valueOf(s);
+                const JSValue v = s.rep == kGraphMade ? made[s.bits] : valueOf(s);
+                if (u.shape == graph::Unmade::kArray)
+                    static_cast<JSArray*>(asObject(made[k]))->append(*vm, v);  // (there is room)
+                else
+                    asObject(made[k])->inl()[i] = v;
             }
         }
     }
@@ -316,6 +332,9 @@ struct GraphStubs
     /// What the array x14, an object, has under the name x15 when that is one digit or `length`, in x17; 0 when it is another case.
     /// Uses x16.
     void* named = nullptr;
+    /// Whether the strings x14 and x15, of one length, have one text: x17 is 1 or 0, or 2 when the characters of one are not in
+    /// its cell. Uses x14 to x16.
+    void* texts = nullptr;
 };
 
 /// What a key of a Map or a Set is, for the probe of its index (`KeyIndex::find`).
@@ -852,6 +871,43 @@ const GraphStubs& graphStubs()
             a.rawImm(kOut, 0);
             a.ret();
         }
+        const std::int32_t texts = a.here();
+        {
+            // (Eight bytes a time: the last ones may be past the text, not past the cell.)
+            Label loop, tail, same, no, out;
+            a.rawMem(At::LdrB, 16, kObj, kStrBits);
+            a.rawMem(At::LdrB, kOut, kKey, kStrBits);
+            rrr(0x2A000000u, 16, 16, kOut);
+            a.rawImm(kOut, StringCell::kOutOfLine);
+            rrr(0x6A000000u, 31, 16, kOut);
+            a.rawImm(kOut, 2);
+            a.rawCond(NE, out);
+            enter();
+            a.rawMem(At::LdrW, 16, kObj, kStrLength);
+            rrr(0x8B000400u, 16, 31, 16);  // add x16, xzr, x16, lsl #1
+            a.rawZero(false, true, 16, same);
+            a.bind(loop);
+            a.rawMem(At::LdrX, 12, kObj, kStrChars);
+            a.rawMem(At::LdrX, 13, kKey, kStrChars);
+            rrr(0xCA000000u, 12, 12, 13);
+            a.raw(0xF1002210u);  // subs x16, x16, #8
+            a.rawCond(9, tail);  // ls
+            a.rawAdd(kObj, kObj, 8);
+            a.rawAdd(kKey, kKey, 8);
+            a.rawZero(false, true, 12, loop);
+            a.bind(no);
+            a.rawImm(kOut, 0);
+            leave();
+            a.bind(tail);
+            rrr(0xCB000C00u, 16, 31, 16);  // neg x16, x16, lsl #3: the bits past the text
+            rrr(0x9AC02000u, 12, 12, 16);    // lsl
+            a.rawZero(true, true, 12, no);
+            a.bind(same);
+            a.rawImm(kOut, 1);
+            leave();
+            a.bind(out);
+            a.ret();
+        }
         const CodeSpan span = allocateCode(a.buf.size());
         if (!span)
             return st;
@@ -866,6 +922,7 @@ const GraphStubs& graphStubs()
         st.own = span.rx + own;
         st.has = span.rx + has;
         st.named = span.rx + named;
+        st.texts = span.rx + texts;
         perfMapStub(st.walk, a.buf.size() - std::size_t(walk), "iterate");
         return st;
     }();
@@ -1130,6 +1187,10 @@ struct GraphEmit
             return op == Op::GetElem || op == Op::PutElem ? note::NotInt | note::Other : note::NotInt;  // (a fraction is no index)
         }
         case NOp::UnboxNum: case NOp::TruncTag: return note::NotNum;
+        case NOp::CkType: {
+            const Op op = n.bc < g.code->code.size() ? g.code->code[n.bc].opcode() : Op::Mov;
+            return n.aux == ty::Str && (op == Op::IterInit || op == Op::IterNext) ? note::Other : note::Shape;  // (`alongString`)
+        }
         case NOp::CkInt: return n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::Call ? note::NotInt : note::Shape;
         case NOp::WholeTag: case NOp::WholeL: return note::Miss;
         case NOp::AddIO: case NOp::SubIO: return n.flag & kFOrdered ? note::Other : note::Overflow;
@@ -1878,6 +1939,28 @@ struct GraphEmit
             if (imm)
                 a.rawImm(kT1, std::uint32_t(ik));
             const int y = imm ? kT1 : gpr(n.in[1], kT1);
+            if (imm && ik > 2) {
+                // The quotient of one that is not negative is the high part of a product: with 2^n the first power that is no less
+                // than the divisor, the factor is off by at most 2^n / 2^(31+n), too little for a number below 2^31 to show.
+                const int bits = 31 + (32 - __builtin_clz(std::uint32_t(ik)));
+                Label& negative = labels.emplace_back();
+                Label& done = labels.emplace_back();
+                cmpWI(x, 0);
+                cond(LT, negative);
+                a.rawImm(kT3, (std::uint64_t(1) << bits) / std::uint32_t(ik) + 1);
+                a.raw(0x9BA07C00u | unsigned(kT3) << 16 | unsigned(x) << 5 | unsigned(kT3));                       // umull x17, x, w17
+                a.raw(0xD340FC00u | unsigned(bits) << 16 | unsigned(kT3) << 5 | unsigned(kT3));                    // lsr x17
+                a.raw(0x1B008000u | unsigned(y) << 16 | unsigned(x) << 10 | unsigned(kT3) << 5 | unsigned(d));  // msub
+                a.bind(done);
+                later.push_back([this, x, y, d, &negative, &done, &bad] {
+                    a.bind(negative);
+                    rrr(0x1AC00C00u, kT3, x, y);
+                    a.raw(0x1B008000u | unsigned(y) << 16 | unsigned(x) << 10 | unsigned(kT3) << 5 | unsigned(d));
+                    a.rawZero(true, false, d, done);
+                    a.rawBranch(bad);  // (minus zero)
+                });
+                break;
+            }
             if (!imm || ik <= 0) {
                 cmpWI(y, 0);
                 cond(LE, bad);
@@ -3262,7 +3345,7 @@ struct GraphEmit
                 cond(NE, call);
                 cmpWI(kT2, int(detail::CellKind::String));
                 cond(NE, call);
-                textsDiffer(x, y, no);
+                texts(x, y, yes, no);
                 a.bind(call);
             }
             // Two cells, neither an object: their contents. (Any two primitives, for `==`.)
@@ -3291,7 +3374,7 @@ struct GraphEmit
                 ld(At::LdrB, kT3, y, kGcKind);
                 cmpWI(kT3, int(detail::CellKind::String));
                 cond(NE, no);
-                textsDiffer(x, y, no);
+                texts(x, y, yes, no);
                 a.bind(call);
             }
             const graph::List<int> r = kept(live & ~(ol >= 0 ? 1ull << ol : 0));
@@ -3326,6 +3409,19 @@ struct GraphEmit
         ld(At::LdrB, kT2, y, kStrInterned);
         rrr(0x6A000000u, kZ, kT3, kT2);
         cond(NE, no);
+    }
+    /// On to `yes` or `no` for two strings that are not one cell, unless a call has to say it (`x` and `y` stay for it).
+    void texts(int x, int y, Label& yes, Label& no)
+    {
+        textsDiffer(x, y, no);
+        if (!graphStubs().texts)
+            return;
+        movX(kT0, x);
+        movX(kT1, y);
+        stub(graphStubs().texts);
+        a.rawZero(false, true, kT3, no);
+        cmpXI(kT3, 1);
+        cond(graph::EQ, yes);
     }
     /// `x == y` of two that differ in their bits, not two numbers. Undefined and null, and two
     /// objects, are done here; an object and another primitive leaves; two primitives go on.

@@ -289,6 +289,15 @@ that instruction (an "exit"), and the next compile does not guess there. What it
 - `slice`, `substring` and `substr` with whole numbers go to one C function (`bi::sliceOf`). `s.slice(i, j) === "text"` compares
   the units where they are (`GraphLower::partIs`) and makes no string.
 - `Object.keys(o).length` of a plain object, where nothing else reads the array, is a call that gives the number (`graphKeyCount`).
+- A read or a store by a symbol (`this[kState] += 1`), or by a name that is a constant, uses what the place learned
+  (`ElemCache`, `GraphLower::keyedSite`): a check of the shape, then the slot, as for `o.name`. A place that has met several
+  shapes goes by the megamorphic table.
+- `{ ...o }` is a call that copies the slots (`graphSpread`, `JSObject::takeAllFrom`). A name after it that `o` has goes by the
+  table of stores.
+- `const { id, ...rest } = o` copies the slots of the other names in one go (`takeAllFrom` with the names to leave out).
+- `Array.from({ length: n }, f)` has its loop in JavaScript, which runs in place in the caller when the object is written there
+  (`arrayLoopAt`). `plainLike` says whether the object is one for the loop; else the native does it (`scriptFromSlow`).
+- `for (const c of text)` along a string keeps the index in a register (`GraphLower::alongString`). A character of two units leaves.
 - `x ** k` for a constant whole `k` from 3 to 16 is products in line (`smallPower`). They are what `power` answers while the
   result is below 2^53: exact for a whole `x`, and products there too for others. Else the code calls `power`.
 - A function run in place keeps its own mode, strict or not: `CodeBlock::strictAt` asks the innermost `InlineSite`.
@@ -431,6 +440,12 @@ doubles. A load of a number goes to the double registers directly in this form.
 Nothing is in the frame unless a node puts it there. An object that no code reads is not made (`Pass::objects`): the way out
 makes it. When a loop leaves the code, the baseline code comes back to it after 60 rounds (`kBackAfter`).
 
+An array literal goes the same way (`Pass::literals`): `[a, b] = [b, a]`, a pair that a merged function gives back,
+`f.apply(null, [a, b])`. After the pass the array is a node `Lit`, which lists the elements it has at that place and which only
+states name. The way out makes it once, for all registers that name it (`graphLiteral`). A read past the end, a hole, a phi, a
+call or a store of the array leaves it as it was. Where a loop with several copies is left, a `Lit` of the joined elements
+stands for the `Lit` of each copy (`afterLoop`).
+
 **What a way out teaches.** `scriptVmGraphExit` writes a note for the instruction (`Tier1Code::graphNotes`): not an int32, not a
 number, another shape, never ran, overflow, or miss. The next compile does not make that guess again. A note at one read of a
 variable counts for its other reads. A copy of the bytecode takes the notes with it. A new compile starts after `n / 8` ways out
@@ -450,6 +465,7 @@ They run in this order. A letter in `GRAPH_OFF` turns a pass off in a build with
 |---|---|---|
 | | `builders` | `s += c` on a variable in a box adds to the string in place |
 | v | `values` | value numbering, constant folding, and types from the checks and branches passed |
+| p | `literals`, `arrays` | a short array literal that only reads at constant places and ways out want is not made: its elements are used as they are, and a way out makes it |
 | k | `kinds` | shapes known by the way taken; one test in place of many |
 | m | `memory` | loads and checks that are known already; a store takes away only the places it can change |
 | j | `shortcuts` | a way that decides the next branch itself, by what it stored in an object or chose for a phi, goes on behind that branch |
@@ -774,6 +790,7 @@ it was three double adds with a conversion for each term.
 **A remainder of numbers.** `a % b` whose place has made a double (`n % 0` is NaN), or whose int32 code has left once,
 is done in place: the integer remainder for two int32s (the first not below zero, the second above it), else the
 remainder of two doubles (in place on arm64, `Asm::modsd`; a call of `remainderOf` on x86-64).
+The optimized code takes the remainder of an int32 by a constant with a multiplication, not a division (`NOp::ModIO`).
 `!x` in place takes doubles too (zero and NaN are false).
 
 **`x >>> 0`.** Where it has made numbers past int32, it is done in place: ToInt32 of the operand, read as unsigned,
@@ -1234,6 +1251,8 @@ A literal `InitProp` (`{a: 1, b: 2}`) in baseline code whose cache was empty at 
   Compiled code makes such a rope of 2 to 5 strings in a routine that all sites share (`ropeStubs`).
 - `localeCompare` asks ICU only where the first unit that differs does not settle the order (`compareLetters`). The
   optimized code compares in a routine of its own (`TextStubs::locale`), which gives up at the same places.
+- In optimized code, two strings of the same length are compared for `===` by a routine that all sites share
+  (`GraphStubs::texts`). `text[i] === "x"` compares the units and makes no string.
 - `s += t` on a local that only strings reach appends in place (`Append`, `Unshare`; "Registers of frames", rule 5).
 - `s += a + b + c` with a string among the pieces is one instruction (`AppendAll`): it writes the pieces at the end of
   `s`, and makes no string of them first. A chain of `+` keeps its numbers as numbers until the text is written
@@ -1246,6 +1265,11 @@ A literal `InitProp` (`{a: 1, b: 2}`) in baseline code whose cache was empty at 
   the first are the same, is not called either (`sort_keys.cpp`). Its bytecode is run on imagined pairs, one for each
   order of the parts, and the sort compares the parts, read once. An item without that part as a plain property of its
   own makes the sort call it.
+- When a comparison must be called for more than `kScriptSort` elements, and the program has sorted enough before
+  (`worthScript`), `mergeInScript` runs the same merge sort in JavaScript. It asks for the same comparisons in the same
+  order, so an array sorts the same way before and after. While only one
+  comparison has been met, it runs in place (`mergeOnce`): 1,000 strings by `localeCompare` take 17 ns an element, not 30.
+  With several comparisons the time is that of the sort in C++.
 
 ## BigInts
 

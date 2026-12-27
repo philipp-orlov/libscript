@@ -470,10 +470,27 @@ bool finishLength(VM& vm, JSValue a, double n)
     return setProperty(vm, a, vm.atoms.length, JSValue::boxNumber(n), true);
 }
 
-/// Where in `kArrayCallbacks` the loops of a proxy and those of `Array.from` begin, and where `sort` is.
-constexpr std::size_t kOfProxy = 12, kFromIterable = 20, kSort = 22;
+/// Where in `kArrayCallbacks` the loops of a proxy and those of `Array.from` begin, and where those of `sort` are.
+constexpr std::size_t kFromLike = 11, kOfProxy = 12, kFromIterable = 20, kSort = 22, kMerge = 23;
 JSValue scriptCallback(VM& vm, std::size_t index);
 bool worthScript(VM& vm, double length);
+void countRounds(VM& vm, std::uint32_t rounds) noexcept;
+
+/// The length of `items` for `Array.from` with the `this` value `self`, when it is a plain object that is not iterable and has a
+/// whole number up to 2^20 for its own `length` (`{ length: n }`), and a plain array is made; else -1. Runs no script.
+std::int32_t plainLike(VM& vm, JSValue self, JSValue items) noexcept
+{
+    if (self.bits != vm.arrayConstructor.bits || !isObject(items))
+        return -1;
+    std::uint8_t attrs = 0;
+    const JSValue* const length = asObject(items)->cls() == ObjClass::Plain ? asObject(items)->findOwn(vm, vm.atoms.length, &attrs) : nullptr;
+    if (!length || (attrs & attr::kAccessor) || !length->isInt32() || length->asInt32() < 0 || length->asInt32() > 1 << 20)
+        return -1;
+    for (JSObject* o = asObject(items); o; o = o->proto(vm))
+        if (o->cls() != ObjClass::Plain || o->findOwn(vm, vm.atoms.symIterator))
+            return -1;
+    return length->asInt32();
+}
 
 /// `v[key]`, owned: of an object by the table of reads first.
 JSValue readKnown(VM& vm, JSValue v, Key key)
@@ -583,10 +600,9 @@ NATIVE(arrayFrom)
     double len = 0;
     if (!lengthOf(vm, arrayLike.get(), &len))
         return JSValue::exception();
-    if (!viaCtor && thisArg.isUndefined() && !mapFn.isUndefined() && isObject(items) && len <= 1 << 20 &&
-        worthScript(vm, len > 1 ? std::max(len, 8.0) : 0)) {
-        const JSValue given[3] = {items, mapFn, JSValue::int32(std::int32_t(len))};
-        return vm.call(scriptCallback(vm, 11), JSValue::undefined(), given, 3);
+    if (thisArg.isUndefined() && !mapFn.isUndefined() && plainLike(vm, self, items) >= 0 && worthScript(vm, len > 1 ? std::max(len, 8.0) : 0)) {
+        countRounds(vm, std::uint32_t(len));
+        return vm.call(scriptCallback(vm, kFromLike), self, args, 2);
     }
     if (viaCtor) {
         JSValue n = JSValue::boxNumber(len);
@@ -1458,6 +1474,13 @@ NATIVE(scriptZeros)
     return zeros(vm, std::uint32_t(args[0].asInt32()));
 }
 
+/// `plainLike` of `args[1]` and `args[0]`.
+NATIVE(scriptLike)
+{
+    UNUSED();
+    return JSValue::int32(plainLike(vm, args[1], args[0]));
+}
+
 /// The array `args[0]` that `scriptFilledLike` made, cut to `args[1]` elements.
 NATIVE(scriptCutTo)
 {
@@ -1491,11 +1514,21 @@ const ArrayHelper* arrayHelperOf(FastNative native) noexcept
 {
     using namespace bi;
     using W = std::uint64_t;
-    static constexpr ArrayHelper own = {[](VM*, W a, W) noexcept -> W { return JSValue::boolean(isArray(JSValue::raw(a))).bits; }, 1, true, false};
+    static constexpr ArrayHelper own = {[](VM*, W a, W) noexcept -> W { return JSValue::boolean(isArray(JSValue::raw(a))).bits; }, 1, true, false, false};
     static constexpr ArrayHelper filled = {[](VM* vm, W a, W) noexcept -> W {
         const JSValue all[2] = {JSValue::undefined(), JSValue::raw(a)};
         return directFilledLike(vm, all, 1);
-    }, 1, false, false};
+    }, 1, false, false, true};
+    static constexpr ArrayHelper zeroed = {[](VM* vm, W n, W) noexcept -> W {
+        try {
+            return zeros(*vm, std::uint32_t(JSValue::raw(n).asInt32())).bits;
+        } catch (...) {
+            return 0;
+        }
+    }, 1, false, false, true};
+    static constexpr ArrayHelper like = {[](VM* vm, W a, W ctor) noexcept -> W {
+        return JSValue::int32(plainLike(*vm, JSValue::raw(ctor), JSValue::raw(a))).bits;
+    }, 2, false, false, false};
     static constexpr ArrayHelper cut = {[](VM* vm, W a, W n) noexcept -> W {
         try {
             static_cast<JSArray*>(asObject(JSValue::raw(a)))->cutTo(*vm, std::uint32_t(JSValue::raw(n).asInt32()));
@@ -1503,8 +1536,9 @@ const ArrayHelper* arrayHelperOf(FastNative native) noexcept
         } catch (...) {
             return 0;
         }
-    }, 2, false, true};
-    return native == scriptOwnElements ? &own : native == scriptFilledLike ? &filled : native == scriptCutTo ? &cut : nullptr;
+    }, 2, false, true, false};
+    return native == scriptOwnElements ? &own : native == scriptFilledLike ? &filled : native == scriptCutTo ? &cut
+         : native == scriptZeros ? &zeroed : native == scriptLike ? &like : nullptr;
 }
 
 namespace bi {
@@ -1669,6 +1703,13 @@ NATIVE(scriptSortSlow)
     return arraySortLoop(vm, args[0], args + 1, argc - 1, nullptr);
 }
 
+/// `Array.from` with `this` in `args[0]` and its two arguments after it.
+NATIVE(scriptFromSlow)
+{
+    UNUSED();
+    return arrayFrom(vm, args[0], args + 1, 2, nullptr);
+}
+
 /// The methods that call back for each element, in JavaScript, for an array that is worth it (`takesScript`):
 /// compiled code runs the loop and the call of the callback, with no native frame between them (the native loop
 /// pays about 355 instructions for each element). A program never sees these functions: the native methods are what
@@ -1684,7 +1725,7 @@ NATIVE(scriptSortSlow)
 const struct
 {
     const char* name;
-    std::uint16_t helpers;  ///< a bit for each of `kHelpers` that the text names
+    std::uint32_t helpers;  ///< a bit for each of `kHelpers` that the text names
     std::string_view text;
 } kArrayCallbacks[] = {
     {"forEach", 9, R"JS(function (callback, thisArg = void 0) {
@@ -1812,7 +1853,10 @@ const struct
     return acc;
 })JS"},
     // `Array.from` of an object that is not iterable, with a function (`Array.from({ length: n }, f)`).
-    {"from", 64, R"JS(function (items, callback, len) {
+    {"from", 98368, R"JS(function (items, callback) {
+    let len;
+    if (typeof callback !== 'function' || (len = like(items, this)) < 0)
+        return slowFrom(this, items, callback);
     const out = zeros(len);
     for (let k = 0; k < len; k++)
         out[k] = callback(items[k], k);
@@ -1979,6 +2023,166 @@ const struct
     }
     return write(this, a);
 })JS"},
+    // (`mergeSort` with `mergeRuns`, comparison for comparison as well, over an array nobody else has: `mergeInScript`. What the
+    // functions share they are given: optimized code knows the arguments of a call, but not what a captured variable holds.)
+    {"sort", 0, R"JS(function (a, compare) {
+    const n = a.length, starts = [], sizes = [], powers = [], scratch = [];
+    function front(compare, t, lo, hi, v, below) {
+        for (let step = 1; lo < hi; step *= 2) {
+            const at = lo + (step < hi - lo ? step : hi - lo) - 1;
+            if (below ? !(+compare(t[at], v) < 0) : +compare(v, t[at]) < 0) {
+                hi = at;
+                break;
+            }
+            lo = at + 1;
+        }
+        while (lo < hi) {
+            const half = lo + (hi - lo >> 1);
+            if (below ? +compare(t[half], v) < 0 : !(+compare(v, t[half]) < 0))
+                lo = half + 1;
+            else
+                hi = half;
+        }
+        return lo;
+    }
+    function back(compare, t, lo, hi, v, above) {
+        for (let step = 1; lo < hi; step *= 2) {
+            const at = hi - (step < hi - lo ? step : hi - lo);
+            if (above ? !(+compare(v, t[at]) < 0) : +compare(t[at], v) < 0) {
+                lo = at + 1;
+                break;
+            }
+            hi = at;
+        }
+        while (lo < hi) {
+            const half = lo + (hi - lo >> 1);
+            if (above ? +compare(v, t[half]) < 0 : !(+compare(t[half], v) < 0))
+                hi = half;
+            else
+                lo = half + 1;
+        }
+        return lo;
+    }
+    function merge(compare, a, scratch, first, mid, last) {
+        first = front(compare, a, first, mid, a[mid], false);
+        if (first === mid)
+            return;
+        last = back(compare, a, mid, last, a[mid - 1], false);
+        const left = mid - first, right = last - mid;
+        let many = 0, was = false;
+        if (left <= right) {
+            for (let i = 0; i < left; i++)
+                scratch[i] = a[first + i];
+            let i = 0, k = mid, to = first;
+            while (i < left && k < last) {
+                const second = +compare(a[k], scratch[i]) < 0;
+                a[to++] = second ? a[k++] : scratch[i++];
+                many = second === was ? many + 1 : 1;
+                was = second;
+                if (many < 7)
+                    continue;
+                many = 0;
+                if (second && k < last) {
+                    const end = front(compare, a, k, last, scratch[i], true);
+                    while (k < end)
+                        a[to++] = a[k++];
+                } else if (!second && i < left) {
+                    const end = front(compare, scratch, i, left, a[k], false);
+                    while (i < end)
+                        a[to++] = scratch[i++];
+                }
+            }
+            while (i < left)
+                a[to++] = scratch[i++];
+        } else {
+            for (let i = 0; i < right; i++)
+                scratch[i] = a[mid + i];
+            let i = mid, k = right, to = last;
+            while (i > first && k > 0) {
+                const before = +compare(scratch[k - 1], a[i - 1]) < 0;
+                a[--to] = before ? a[--i] : scratch[--k];
+                many = before === was ? many + 1 : 1;
+                was = before;
+                if (many < 7)
+                    continue;
+                many = 0;
+                if (before && i > first) {
+                    const from = back(compare, a, first, i, scratch[k - 1], true);
+                    while (i > from)
+                        a[--to] = a[--i];
+                } else if (!before && k > 0) {
+                    const from = back(compare, scratch, 0, k, a[i - 1], false);
+                    while (k > from)
+                        a[--to] = scratch[--k];
+                }
+            }
+            while (k > 0)
+                a[--to] = scratch[--k];
+        }
+    }
+    function mergeLast(compare, a, scratch, starts, sizes, powers) {
+        const start = starts.pop(), size = sizes.pop(), under = starts.length - 1;
+        powers.pop();
+        merge(compare, a, scratch, starts[under], start, start + size);
+        sizes[under] += size;
+    }
+    for (let at = 0; at < n;) {
+        let end = at + 1;
+        if (end < n) {
+            if (+compare(a[end], a[at]) < 0) {
+                while (++end < n && +compare(a[end], a[end - 1]) < 0);
+                for (let i = at, k = end - 1; i < k; i++, k--) {
+                    const v = a[i];
+                    a[i] = a[k];
+                    a[k] = v;
+                }
+            } else {
+                while (++end < n && !(+compare(a[end], a[end - 1]) < 0));
+            }
+        }
+        for (const to = n - at < 24 ? n : at + 24; end < to; end++) {
+            const v = a[end];
+            let low = at, high = end;
+            while (low < high) {
+                const half = low + (high - low >> 1);
+                if (+compare(v, a[half]) < 0)
+                    high = half;
+                else
+                    low = half + 1;
+            }
+            for (let k = end; k > low; k--)
+                a[k] = a[k - 1];
+            a[low] = v;
+        }
+        const size = end - at;
+        let last = starts.length - 1;
+        if (last >= 0) {
+            let power = 0, x = 2 * starts[last] + sizes[last], y = x + sizes[last] + size;
+            for (;;) {
+                ++power;
+                if (x >= n) {
+                    x -= n;
+                    y -= n;
+                } else if (y >= n) {
+                    break;
+                }
+                x *= 2;
+                y *= 2;
+            }
+            while (last > 0 && powers[last - 1] > power) {
+                mergeLast(compare, a, scratch, starts, sizes, powers);
+                last--;
+            }
+            powers[last] = power;
+        }
+        starts.push(at);
+        sizes.push(size);
+        powers.push(0);
+        at = end;
+    }
+    while (starts.length > 1)
+        mergeLast(compare, a, scratch, starts, sizes, powers);
+})JS"},
 };
 static_assert(std::size(kArrayCallbacks) == std::extent_v<decltype(VM::scriptCallbacks)>);
 
@@ -1988,11 +2192,12 @@ JSValue scriptCallback(VM& vm, std::size_t index)
 {
     if (vm.scriptCallbacks[index].isUndefined()) {
         static constexpr const char16_t* kNames[] = {u"own",  u"filled", u"cut",  u"slow", u"slowReduce", u"hole",  u"zeros",   u"proxy",
-                                                     u"list", u"size",   u"made", u"put",  u"taken",      u"write", u"slowSort"};
+                                                     u"list", u"size",   u"made", u"put",  u"taken",      u"write", u"slowSort", u"like", u"slowFrom"};
         constexpr int kHelpers = int(std::size(kNames));
         const FastNative natives[kHelpers] = {scriptOwnElements, scriptFilledLike, scriptCutTo, scriptIterateSlow, scriptReduceSlow,
                                               scriptHole,        scriptZeros,      scriptIsProxy, scriptIsList,    scriptToLength,
-                                              scriptMade,        scriptPut,        scriptTaken, scriptWrite,       scriptSortSlow};
+                                              scriptMade,        scriptPut,        scriptTaken, scriptWrite,       scriptSortSlow,
+                                              scriptLike,        scriptFromSlow};
         Box* boxes[kHelpers];
         for (int i = 0; i < kHelpers; ++i)
         {
@@ -2015,7 +2220,7 @@ JSValue scriptCallback(VM& vm, std::size_t index)
                     names.emplace_back(kNames[i]);
                     given[n++] = boxes[i];
                 }
-            const std::uint16_t params = m == 10 || m == kSort ? 1 : m == 11 || m == kFromIterable || m == kFromIterable + 1 ? 3 : 2;
+            const std::uint16_t params = m == 10 || m == kSort ? 1 : m == kFromIterable || m == kFromIterable + 1 ? 3 : 2;
             CodeBlock* code = lazyBuiltin(vm, kArrayCallbacks[m].text, file, kArrayCallbacks[m].name, 1, params, names);
             vm.scriptCallbacks[m] = toJSValue(vm.newFunction(vm.protos.function, code, given, n));
             vm.releaseCode(code);  // the function has its own count
@@ -2075,13 +2280,13 @@ bool takesProxy(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc)
 }
 
 /// The rounds of a loop that stands for a method count for its caller too, whose optimized code runs the loop in place.
-void countRounds(VM& vm, JSValue self) noexcept
+void countRounds(VM& vm, std::uint32_t rounds) noexcept
 {
     if (vm.frameTop == vm.frameBase)
         return;
     CodeBlock* const caller = vm.frameTop[-1].code;
     if (caller->tier1 && !caller->tier2)
-        caller->tier2Counter -= std::min<std::int32_t>(std::max(caller->tier2Counter - 1, 0), std::int32_t(static_cast<JSArray*>(asObject(self))->length));
+        caller->tier2Counter -= std::min<std::int32_t>(std::max(caller->tier2Counter - 1, 0), std::int32_t(rounds));
 }
 
 /// forEach, map, filter, some, every, find, findIndex, findLast, findLastIndex: the kind is in `data`.
@@ -2097,7 +2302,7 @@ NATIVE(arrayIterate)
         return kind == 1 || kind == 2 ? zeros(vm, 0) : none[kind];
     }
     if ((argc < 2 || args[1].isUndefined()) && takesScript(vm, self, args, argc, kind == 1 || kind == 2)) {
-        countRounds(vm, self);
+        countRounds(vm, static_cast<JSArray*>(asObject(self))->length);
         return vm.call(scriptCallback(vm, std::size_t(kind)), self, args, 1);
     }
     return arrayIterateLoop(vm, self, args, argc, data);
@@ -2109,13 +2314,33 @@ NATIVE(arrayReduce)
     if (!data && argc >= 2 && takesProxy(vm, self, args, argc))
         return vm.call(scriptCallback(vm, kOfProxy + 7), self, args, 2);
     if (!data && takesScript(vm, self, args, argc, false)) {
-        countRounds(vm, self);
+        countRounds(vm, static_cast<JSArray*>(asObject(self))->length);
         return argc >= 2 ? vm.call(scriptCallback(vm, 9), self, args, 2) : vm.call(scriptCallback(vm, 10), self, args, 1);
     }
     return arrayReduceLoop(vm, self, args, argc, data);
 }
 
 }  // namespace
+
+int mergeInScript(VM& vm, Vec<JSValue>& items, JSValue compare)
+{
+    const std::uint32_t n = std::uint32_t(items.size());
+    if (n <= kScriptSort || n > 1u << 26 || !worthScript(vm, 8.0 * n))
+        return 0;
+    JSArray* const list = vm.newArray(vm.protos.array, 0, n);
+    const Handle keep = Handle::adopt(toJSValue(list));
+    for (std::uint32_t i = 0; i < n; ++i)
+        retain(list->store[i] = items[i]);
+    list->length = n;
+    list->repack();
+    const JSValue args[2] = {keep.get(), compare};
+    if (vm.call(scriptCallback(vm, kMerge), JSValue::undefined(), args, 2).isException())
+        return -1;
+    // (The same values in another order: `items` keeps its counts.)
+    for (std::uint32_t i = 0; i < n; ++i)
+        items[i] = list->get(i);
+    return 1;
+}
 
 NATIVE(arraySort)
 {
@@ -2156,11 +2381,6 @@ void installArrayCallbacks(VM& vm)
 }
 
 }  // namespace bi
-
-FastNative arrayFilledNative() noexcept
-{
-    return bi::scriptFilledLike;
-}
 
 FastNative arrayIndexOfNative() noexcept { return bi::arrayIndexOfGeneric; }
 
@@ -2230,6 +2450,8 @@ JSFunction* arrayScriptLoop(VM& vm, JSValue method, unsigned argc)
         index = argc == 2 ? 9 : 10;
     else if (r->native == bi::arraySort && argc == 1)
         index = bi::kSort;
+    else if (r->native == bi::arrayFrom && argc == 2)
+        index = bi::kFromLike;
     return index < std::size(bi::kArrayCallbacks) ? static_cast<JSFunction*>(asObject(bi::scriptCallback(vm, index))) : nullptr;
 }
 

@@ -255,12 +255,14 @@ struct JSArray : JSObject
     /// The place in a program that made it, when it made it with nothing in it (`VM::arraySites_`); else 0. A change of
     /// kind tells that place, which makes its arrays that way from then on (`VM::noteKindChange`).
     std::uint32_t site;
-    /// The first elements of an array that has never had more than its cell was made for: `kSmall`, or as many as its maker
-    /// asked for (`VM::newArray`).
+    /// The first elements of an array that has never had more than its cell was made for: as many as its maker asked for, `kSmall`
+    /// when it did not say (`VM::newArray`).
     static constexpr std::uint32_t kSmall = 6;
     static constexpr std::uint32_t kMostSmall = 58;  ///< a cell of 512 bytes
     JSValue small[kSmall];
     static constexpr std::size_t bytesFor(std::uint32_t places) noexcept { return offsetof(JSArray, small) + 8u * std::size_t(places); }
+    /// For how many elements the cell has room.
+    std::uint32_t cellPlaces() const noexcept { return std::uint32_t((TraceHeap::slotBytesAt(this) - bytesFor(0)) / 8); }
 
     /// A hole among doubles: a NaN that no store leaves there (`rawOf` makes every NaN the canonical one).
     static constexpr std::uint64_t kNumHole = 0x7FF8000000000001ull;
@@ -400,12 +402,12 @@ struct JSArray : JSObject
     void reserve(VM& vm, std::uint32_t wanted);
 };
 
-/// An array of `n` elements, at most `JSArray::kMostSmall`, that the caller stores (`store`, and `packed` after it).
-BASE_ALWAYS_INLINE JSArray* smallArray(VM& vm, std::uint32_t n)
+/// An array of `n` elements, at most `JSArray::kMostSmall`, that the caller stores (`store`, and `packed` after it). One of a few
+/// has room for one more.
+BASE_ALWAYS_INLINE JSArray* smallArray(VM& vm, std::uint32_t n, std::uint32_t inCell)
 {
     if (!vm.arrayRootShape) [[unlikely]]
         vm.arrayRootShape = vm.rootShapeFor(vm.protos.array, 0)->id;
-    const std::uint32_t inCell = n > JSArray::kSmall ? n : JSArray::kSmall;
     auto* const a = static_cast<JSArray*>(vm.allocCell(JSArray::bytesFor(inCell), Kind::Object, ObjClass::Array, 0));
     a->h.shape = vm.arrayRootShape;
     a->slots = nullptr;
@@ -416,6 +418,8 @@ BASE_ALWAYS_INLINE JSArray* smallArray(VM& vm, std::uint32_t n)
     a->capacity = inCell;
     return a;
 }
+
+BASE_ALWAYS_INLINE JSArray* smallArray(VM& vm, std::uint32_t n) { return smallArray(vm, n, n < JSArray::kSmall ? (n + 2) & ~1u : n); }
 
 static_assert(sizeof(JSArray) == 96, "an array's cell stays in its size class");
 

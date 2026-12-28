@@ -4667,8 +4667,7 @@ L_NewObject: {
 }
 L_NewArray: {
     JSArray* a = ins->c == 2 ? newArgumentsRoom(vm, ins->b)
-                 : ins->c    ? vm.newFreshArray(code, std::uint32_t(ins - codeStart))
-                             : vm.newArray(vm.protos.array, 0, ins->b);
+                             : vm.newLiteral(code, std::uint32_t(ins - codeStart));
     SET(ins->a, toJSValue(a));
     NEXT();
 }
@@ -6937,8 +6936,7 @@ int jitNewArray(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
     JSArray* a = c.ins->c == 2 ? newArgumentsRoom(vm, c.ins->b)
-                 : c.ins->c    ? vm.newFreshArray(c.code, index)
-                               : vm.newArray(vm.protos.array, 0, c.ins->b);
+                               : vm.newLiteral(c.code, index);
     setReg(vm, c.R[c.ins->a], toJSValue(a));
     return 1;
 }

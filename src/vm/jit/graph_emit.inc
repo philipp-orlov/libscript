@@ -4342,7 +4342,7 @@ struct GraphEmit
             cmpWI(gpr(n.in[0], kT0), int(JSArray::kSmall));
             cond(graph::HI, slow);
         }
-        const std::uint32_t site = cls == ObjClass::Array || cls == ObjClass::Arguments ? 0 : seen.at(n.bc)->array;
+        const std::uint32_t site = cls == ObjClass::Arguments || (cls == ObjClass::Array && (!literal || n.imm >= JSArray::kSmall)) ? 0 : seen.at(n.bc)->array;
         const std::uint32_t shape = literal ? 0 : std::uint32_t(n.imm >> 32);  // (of a class of arrays)
         const std::uint64_t hole = cls == ObjClass::NumArray ? JSArray::kNumHole : kHole;
         B.allocArray(slow, cls, site, sized || !literal ? JSArray::kSmall : std::uint32_t(n.imm), shape);

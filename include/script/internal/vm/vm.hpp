@@ -984,11 +984,16 @@ struct VM : EngineRuntime, RealmState
     /// known). When `arrayKinds`: one of int32s to start with, unless arrays made at that place turned into doubles or
     /// values before (`noteKindChange`); then it is one of those from the start.
     JSArray* newFreshArray(CodeBlock* code, std::uint32_t index, std::uint32_t length = 0);
+    /// The array that the `NewArray` at `index` of `code` makes, with no element yet.
+    JSArray* newLiteral(CodeBlock* code, std::uint32_t index);
+    /// For how many elements the cell has room of an array that the `NewArray` `in` makes, whose place has learned `met`: for those
+    /// of the literal, until arrays made there have grown.
+    static std::uint32_t literalPlaces(const Ins& in, std::uint16_t met) noexcept;
     /// Array `a` changed its kind (`elemprof::kArray`: to values, `kNumArray`: to doubles) by what a program stored: the
     /// place that made it (`JSArray::site`) makes its arrays that way from now on.
     void noteKindChange(const JSArray* a, std::uint8_t to) noexcept;
     /// `to` in the element profile of place `site` (`arraySiteOf`).
-    void noteSite(std::uint32_t site, std::uint8_t to) noexcept;
+    void noteSite(std::uint32_t site, std::uint16_t to) noexcept;
     /// The number of instruction `index` of `code` as a place that makes arrays (`JSArray::site`) or ropes, given at first use;
     /// 0 when there are too many.
     std::uint32_t arraySiteOf(CodeBlock* code, std::uint32_t index);

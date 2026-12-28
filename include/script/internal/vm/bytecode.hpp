@@ -105,6 +105,9 @@ inline constexpr std::uint16_t kNamed = 1024;  ///< an object without elements r
 /// `GetIteratorObj`: a generator that iterates as made. Of an `IterInit` or an `IterNext`: a typed array, of doubles or of a kind in
 /// `CodeBlock::elemKinds`. Of a `JNotPairs`: the entries of an array.
 inline constexpr std::uint8_t kTableIter = 1, kOtherIter = 2, kGenIter = 4, kTypedIter = 8, kDoublesIter = 16, kArrayEntries = 32;
+/// Of a `NewArray`: an array made there with no place for an element in its cell got one, and one made with a few got more than
+/// those (`VM::literalPlaces`).
+inline constexpr std::uint16_t kGrows = 2048, kGrowsMore = 4096;
 }  // namespace elemprof
 
 /// The index of an array's or a string's iteration whose end a pattern has met (`IterNext` with a c): no element is there, also

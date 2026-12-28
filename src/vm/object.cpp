@@ -1588,6 +1588,35 @@ void JSObject::materialize(VM& vm)
 
 // -------------------------------------------------------------------- arrays ---
 
+std::uint32_t VM::literalPlaces(const Ins& in, std::uint16_t met) noexcept
+{
+    const std::uint32_t n = in.b;
+    if (n >= JSArray::kSmall)
+        return n;
+    if (in.c == 2 || (met & elemprof::kGrowsMore))
+        return JSArray::kSmall;
+    return n ? (n + 1) & ~1u : met & elemprof::kGrows ? 2 : 0;
+}
+
+JSArray* VM::newLiteral(CodeBlock* code, std::uint32_t index)
+{
+    const Ins& in = code->code[index];
+    const std::uint32_t places = literalPlaces(in, index < code->elemProf.size() ? code->elemProf[index] : std::uint16_t(0));
+    if (places > JSArray::kMostSmall)
+        return newArray(protos.array, 0, places);
+    JSArray* const a = smallArray(*this, 0, places);
+    if (places < JSArray::kSmall || (in.c && arrayKinds)) {
+        try {
+            a->site = arraySiteOf(code, index);
+        } catch (...) {
+        }
+    }
+    if (in.c && arrayKinds)
+        if (const std::uint16_t turned = index < code->elemProf.size() ? code->elemProf[index] : 0; !(turned & elemprof::kArray))
+            a->h.cls = std::uint8_t(turned & elemprof::kNumArray ? ObjClass::NumArray : ObjClass::IntArray);
+    return a;
+}
+
 JSArray* VM::newFreshArray(CodeBlock* code, std::uint32_t index, std::uint32_t length)
 {
     if (!arrayKinds)
@@ -1635,7 +1664,7 @@ std::uint32_t VM::arraySiteOf(CodeBlock* code, std::uint32_t index)
 
 void VM::noteKindChange(const JSArray* a, std::uint8_t to) noexcept { noteSite(a->site & ~JSArray::kFronted, to); }
 
-void VM::noteSite(std::uint32_t site, std::uint8_t to) noexcept
+void VM::noteSite(std::uint32_t site, std::uint16_t to) noexcept
 {
     if (!site || site >= arraySites_.size())
         return;
@@ -1660,6 +1689,8 @@ void JSArray::reserve(VM& vm, std::uint32_t wanted)
         return;
     if (h.flags & cellflags::kIsProto) [[unlikely]]
         vm.invalidateChain(this);
+    if (capacity < kSmall && site && h.cls != std::uint8_t(ObjClass::Arguments) && !ownsElems())
+        vm.noteSite(site & ~kFronted, capacity ? elemprof::kGrowsMore : elemprof::kGrows);
     // The room `shift` left at the front, when it is enough and the elements fill half of the buffer or less: they
     // move back to its start, and nothing is allocated. (A queue of push and shift stays in one buffer.)
     if (ownsElems()) {
@@ -1941,11 +1972,11 @@ void JSArray::cutTo(VM& vm, std::uint32_t newLength)
     resize(vm, newLength);
     if (!ownsElems() || capacity / 2 < length)
         return;
-    if (length <= kSmall) {
+    if (const std::uint32_t places = cellPlaces(); length <= places) {
         std::memcpy(small, store, 8u * length);
         freeStore(vm);
         store = small;
-        capacity = kSmall;
+        capacity = places;
         return;
     }
     auto* fresh = static_cast<JSValue*>(vm.allocStorage(this, 8u * (std::size_t(length) + 1)));

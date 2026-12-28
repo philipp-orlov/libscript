@@ -4831,7 +4831,7 @@ struct GraphLower
                                                                  : ObjClass::IntArray;
             const Id v = make(NOp::NewArr, ty::Obj);
             at(v).aux = std::uint32_t(cls);
-            at(v).imm = std::max<std::uint32_t>(in.b, JSArray::kSmall);
+            at(v).imm = VM::literalPlaces(in, ep);
             at(v).state = here();
             def(v);
             if (in.c == 0 || in.c == 2) {

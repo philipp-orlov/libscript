@@ -4107,7 +4107,7 @@ private:
     }
     /// An empty array of `Array.prototype`, its elements in place, made as `VM::newArray` does; else `slow`. The array,
     /// owned, in rax; clobbers rcx, rdx, rsi. False when it cannot be done here at all. `cls`: its kind, and `site`:
-    /// the place that makes it (`JSArray::site`). `places`: for how many elements, `kSmall` to `kMostSmall`. `shape`: of a class
+    /// the place that makes it (`JSArray::site`). `places`: for how many elements, up to `kMostSmall`. `shape`: of a class
     /// of arrays.
     bool allocArray(Label& slow, ObjClass cls = ObjClass::Array, std::uint32_t site = 0, std::uint32_t places = JSArray::kSmall, std::uint32_t shape = 0)
     {
@@ -7965,8 +7965,8 @@ void Baseline::emit(std::uint32_t i)
         return;
     }
     case Op::NewArray: {
-        const std::uint64_t made = *wordsAt(i);
-        const std::uint32_t shape = std::uint32_t(made), place = std::uint32_t(made >> 32);
+        const std::uint64_t made = wordsAt(i)[1];
+        const std::uint32_t places = std::uint32_t(wordsAt(i)[0]), shape = std::uint32_t(made), place = std::uint32_t(made >> 32);
         // A literal of number constants: made with its elements by the runtime.
         if (numberLiteralAt(*code_, i)) {
             helperOp(i, &helperThunk<jitNewArrayFilled>);
@@ -7986,7 +7986,7 @@ void Baseline::emit(std::uint32_t i)
             // of int32s. The place is asked each time: it may learn after this code is made.
             if (code_->elemProf.empty())
                 code_->elemProf.assign(code_->code.size(), 0);
-            allocArray(sl, ObjClass::Array, place, JSArray::kSmall, shape);
+            allocArray(sl, ObjClass::Array, place, places, shape);
             Label made, ints;
             a_.movImm(RDX, reinterpret_cast<std::uint64_t>(&code_->elemProf[i]));
             a_.testI8(mem(RDX, 0), elemprof::kArray);
@@ -7999,7 +7999,7 @@ void Baseline::emit(std::uint32_t i)
             a_.mov8(mem(RAX, kHdrCls), RCX);
             a_.bind(made);
         } else {
-            allocArray(sl, ObjClass::Array, 0, std::max<std::uint32_t>(in.b, JSArray::kSmall), shape);
+            allocArray(sl, ObjClass::Array, place, places, shape);
         }
         write(in.a, RAX);
         break;

@@ -2602,6 +2602,8 @@ struct GraphLower
             return true;
         }
         const std::uint16_t ep = elemKinds();
+        const std::uint16_t plain = elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray;
+        const bool both = (ep & elemprof::kOther) && (ep & plain) && !(ep & ~(elemprof::kOther | plain));  // (`copy[key] = v` of arrays and objects)
         const bool byName = ep == elemprof::kOther && (think(in.b) & (ty::Str | ty::Sym));  // (objects of several shapes: by the table)
         if (noted(i_, note::NotNum | note::Other) || (noted(i_, note::Shape) && !severalClasses() && !byName))
             return false;
@@ -2621,11 +2623,11 @@ struct GraphLower
             at(v).aux = std::uint32_t(kind);
             return true;
         }
-        if (ep == elemprof::kOther) {
+        if (ep == elemprof::kOther || both) {
             // Objects without elements: by the table under the key, or the runtime.
             if (noted(i_, note::Miss))
                 return false;
-            if (within(think(in.b), ty::Int) && !noted(i_, note::Shape)) {
+            if (!both && within(think(in.b), ty::Int) && !noted(i_, note::Shape)) {
                 const Id idx = index(in.b), n = asTag(reg(in.c));
                 const Id d = make(NOp::LdDict, 0, o, ckCls(o, ObjClass::Plain));
                 const Id v = make(NOp::StInt, 0, o, idx, n);
@@ -2637,13 +2639,12 @@ struct GraphLower
             const Id v = make(NOp::StPoly, 0, o, x, byName ? ckType(o, ty::Cell) : ckObj(o));
             at(v).in[3] = k;
             at(v).aux = std::uint32_t(G.puts.size());
-            at(v).cond = 1;
+            at(v).cond = both ? 2 : 1;
             at(v).flag = kFMega;  // (`imm` 0: by the key)
             at(v).state = here();
             G.puts.emplace_back();
             return true;
         }
-        const std::uint16_t plain = elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray;
         ObjClass cls;
         const std::uint16_t numbers = elemprof::kFloat64 | elemprof::kInt32 | elemprof::kUint8 | elemprof::kOtherTyped;
         if (ep == (elemprof::kInt32 | elemprof::kUint8) && !noted(i_, note::Miss) && (think(in.c) & ty::Num)) {

@@ -805,6 +805,9 @@ const struct TextPlan* textPlanOf(VM& vm, JSObject* o) noexcept;
 /// `o.key = v` when that writes a data property of `o`'s own or adds one, with nothing of the program's run: by the megamorphic
 /// table, which learns it. False with nothing done otherwise.
 bool megaPut(VM& vm, JSObject* o, Key key, JSValue v) noexcept;
+/// `a[index] = value` for an element that is there, a hole or the next one; false with nothing done where something else than the array
+/// has a say.
+bool putElement(VM& vm, JSArray* a, std::uint32_t index, JSValue value) noexcept;
 /// Whether the table's answer for `key` on `o` is that of a getter: with another receiver it may be another.
 bool megaByGetter(const VM& vm, const JSObject* o, Key key) noexcept;
 /// The accessor (a `GetterSetter`) that `key` is on `o`, its own or a prototype's, as far as a cache can say

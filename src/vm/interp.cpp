@@ -6596,6 +6596,29 @@ bool megaPut(VM& vm, JSObject* o, Key key, JSValue v) noexcept
     }
 }
 
+bool putElement(VM& vm, JSArray* a, std::uint32_t index, JSValue value) noexcept
+{
+    if ((a->h.flags & cellflags::kFrozen) || a->isProto())
+        return false;
+    try {
+        if (index < a->length && !a->holeAt(index)) {
+            retain(value);
+            a->put(vm, index, value);
+            return true;
+        }
+        if (index > a->length || (a->h.flags & cellflags::kNotExtensible) || !vm.plainHoles(a))
+            return false;
+        retain(value);
+        if (index == a->length)
+            a->append(vm, value);
+        else
+            a->put(vm, index, value);
+        return true;
+    } catch (...) {
+        return false;  // (no memory: nothing was stored)
+    }
+}
+
 JSFunction* constructorToRun(VM& vm, JSFunction* f)
 {
     while (!(f->flags & JSFunction::kNative) && (f->code->flags & CodeBlock::kImplicit)) {
@@ -8334,6 +8357,9 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitKeyedPut(VM* vm, std::uint64_
     JSObject* const o = asObject(base);
     if (o->cls() == ObjClass::Array && isSymbol(JSValue::raw(keyBits)) && !static_cast<ecmascript::SymbolCell*>(JSValue::raw(keyBits).asCell())->isPrivate)
         return !o->isDictionary(*vm) && megaPut(*vm, o, JSValue::raw(keyBits).asCell(), JSValue::raw(v));
+    if (o->cls() == ObjClass::Array)
+        return JSValue::raw(keyBits).isInt32() && JSValue::raw(keyBits).asInt32() >= 0 &&
+               putElement(*vm, static_cast<JSArray*>(o), std::uint32_t(JSValue::raw(keyBits).asInt32()), JSValue::raw(v));
     if (o->cls() != ObjClass::Plain)
         return 0;
     if (const JSValue k = JSValue::raw(keyBits); k.isInt32() && k.asInt32() >= 0) {

@@ -466,6 +466,8 @@ enum : std::uint16_t {
     X(CkCls, None, nf::Load | nf::Guard)                          \
     X(CkBits, None, nf::Pure | nf::Guard)                         \
     X(CkNotBits, None, nf::Pure | nf::Guard)                      \
+    /* The two arrays are not one. */                              \
+    X(CkOther, None, nf::Pure | nf::Guard)                        \
     X(CkFn, None, nf::Load | nf::Guard)                           \
     X(CkPair, None, nf::Load | nf::Guard)                         \
     X(CkValid, None, nf::Load | nf::Guard)                        \

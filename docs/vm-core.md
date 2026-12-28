@@ -508,6 +508,11 @@ They run in this order. A letter in `GRAPH_OFF` turns a pass off in a build with
 | s | `switches` | many tests of one value become one table |
 | l | `floats` | doubles go between memory and the double registers without the others |
 
+- `storesOver` in a loop over rows (`r[i][j] += a[i][k] * b[k][j]`): the array written must not be one of those that hold the
+  rows. `CkOther` checks that two arrays are not one, for at most 4 arrays, and the store (`StElemN`) lists them. `hoist` and
+  `memory` then keep what was read from those arrays (`Pass::apart`). A place with another constant added to the same index, and an
+  array of the other kind (values, doubles), are also apart.
+- A `Proof` with `aux` stands for a range check of `narrow` that rests on other checks (its inputs). `hoist` may move it.
 - `orderSums` moves only the checks of the sum it changes. A way out that has a part sum in a register makes it from the parts
   (`NOp::Sum`, `kGraphSum`). A check of a new order that fails writes the note `Other`: the next compile keeps the old order.
   This made crypto 3.5% faster.

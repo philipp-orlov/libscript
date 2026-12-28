@@ -2209,6 +2209,10 @@ struct GraphEmit
             cmpWI(kT3, std::int32_t(n.aux));
             cond(NE, out(v));
             return;
+        case NOp::CkOther:
+            cmpX(gpr(n.in[0], kT0), gpr(n.in[1], kT1));
+            cond(EQ, out(v));
+            return;
         case NOp::CkBits: case NOp::CkNotBits:
             if (nd(n.in[0]).rep == Rep::Raw) {
                 const int x = fpr(n.in[0]);

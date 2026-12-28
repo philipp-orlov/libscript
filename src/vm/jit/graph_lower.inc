@@ -2181,7 +2181,7 @@ struct GraphLower
     /// Whether it has been a typed array of one kind.
     bool alongTyped(std::uint32_t i, ElemKind* kind) const
     {
-        const std::uint16_t met = i < code.elemProf.size() ? code.elemProf[i] : 0;
+        const std::uint16_t met = i < code.elemProf.size() ? code.elemProf[i] & ~(code.code[i].opcode() == Op::IterInit ? elemprof::kClassIter : 0) : 0;
         const std::uint32_t kinds = met == elemprof::kDoublesIter ? 1u << std::uint32_t(ElemKind::Float64) : met == elemprof::kTypedIter ? code.elemKinds[i] : 0;
         if (!kinds || (kinds & (kinds - 1)) || noted(i, graph::note::Shape | graph::note::NotInt | graph::note::NotNum | graph::note::Miss | graph::note::Other))
             return false;
@@ -2422,7 +2422,12 @@ struct GraphLower
             Id data;
             if (op == Op::IterInit) {
                 ckEpoch();
-                ckShape(o, B.vm_.rootShapeFor(B.vm_.protos.typedArrays[std::size_t(kind)], 0)->id);
+                struct { std::uint32_t shape; } shapes[] = {{B.vm_.rootShapeFor(B.vm_.protos.typedArrays[std::size_t(kind)], 0)->id}, {B.vm_.typedClassShape}};
+                // (The code rests on the prototype of the class too: it gets no iterator of its own.)
+                if (const Shape* const c = (code.elemProf[i_] & elemprof::kClassIter) ? B.liveShape(shapes[1].shape) : nullptr; c && B.vm_.watchMethod(c->proto, B.vm_.protos.typedArray))
+                    ckShapes(o, shapes);
+                else
+                    ckShape(o, shapes[0].shape);
                 // (An empty one may have lost its buffer.)
                 const Id some = make(NOp::CkI, 0, lengthTyped(o, kind, false, &data));
                 at(some).cond = graph::NE;

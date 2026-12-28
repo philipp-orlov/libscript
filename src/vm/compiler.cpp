@@ -281,6 +281,7 @@ struct TryCtx
     const Node* finallyBody = nullptr;
     std::size_t scopeDepth = 0;  ///< the scopes of the try statement: a finally copy sees their names only
     bool closesIterator = false;  ///< a `for...of` loop: leaving it early closes its iterator
+    bool closesAsync = false;     ///< it is a `for await`, which waits for what `return` gives
     bool disposes = false;        ///< a block with `using` declarations: leaving it disposes of `iterReg`'s resources
     bool disposesAsync = false;   ///< ... one of them an `await using`
     std::uint16_t iterReg = 0;  ///< null for the catch part: nothing to run on the way out
@@ -2344,6 +2345,7 @@ private:
     void iterBegin(std::uint16_t it, std::uint16_t src, bool delegate = false);
     void iterStep(std::uint16_t v, std::uint16_t it, Label& end);
     void iterEnd(std::uint16_t it);
+    void asyncIterEnd(std::uint16_t it, bool thrown);
     void whileStatement(const Node& n);
     void doWhile(const Node& n);
     void returnStatement(const Node& n);
@@ -6439,6 +6441,26 @@ void Compiler::iterEnd(std::uint16_t it)
     fn_->top = r;
 }
 
+/// The end of a `for await` before its iterator's: `return` is called and what it gives waited for (AsyncIteratorClose).
+/// After an exception (`thrown`) what comes of that is nothing to the program.
+void Compiler::asyncIterEnd(std::uint16_t it, bool thrown)
+{
+    const std::uint16_t r = temps(2);
+    Label closed;
+    const std::uint32_t start = pc();
+    emitCached(Op::GetProp, r, it, atom(String(u"return")));
+    emitJump(Op::JNullish, r, closed);
+    emit(Op::Mov, r + 1u, it);
+    emit(Op::Call, r, r, 0);
+    emit(Op::Await, r, r);
+    if (!thrown)
+        emit(Op::CheckObject, r, 3);
+    bind(closed);
+    if (thrown)
+        fn_->block->handlers.push_back(Handler{start, pc(), pc(), r, true});
+    fn_->top = r;
+}
+
 void Compiler::forInOf(const Node& n, bool isOf)
 {
     checkNativeStack();
@@ -6556,6 +6578,7 @@ void Compiler::forInOf(const Node& n, bool isOf)
     TryCtx guard;
     if (isOf) {
         guard.closesIterator = true;
+        guard.closesAsync = n.isAsync;
         guard.iterReg = it;
         guard.start = pc();
         fn_->tries.push_back(std::move(guard));
@@ -6619,11 +6642,17 @@ void Compiler::forInOf(const Node& n, bool isOf)
         const std::uint32_t excStart = pc();
         const std::uint16_t exc = temp();
         closeTry(done, bodyEnd, excStart, exc, returnCloses());
-        emit(Op::IterClose, it, 1);
+        if (n.isAsync)
+            asyncIterEnd(it, true);
+        else
+            emit(Op::IterClose, it, 1);
         emit(Op::Throw, exc);
         if (returnCloses()) {
             closeTry(done, bodyEnd, pc(), exc);
-            emit(Op::IterClose, it, 0);
+            if (n.isAsync)
+                asyncIterEnd(it, false);
+            else
+                emit(Op::IterClose, it, 0);
             emit(Op::Throw, exc);
         }
     } else {
@@ -6657,6 +6686,8 @@ void Compiler::emitFinallyFor(std::size_t fromDepth)
                 fn_->scopes.insert(fn_->scopes.end(), std::make_move_iterator(inner.begin()), std::make_move_iterator(inner.end()));
             } else if (saved[i].disposes) {
                 emitDispose(saved[i].iterReg, saved[i].disposesAsync);
+            } else if (saved[i].closesAsync) {
+                asyncIterEnd(saved[i].iterReg, false);
             } else {
                 iterEnd(saved[i].iterReg);
             }

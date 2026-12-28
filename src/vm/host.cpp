@@ -762,28 +762,18 @@ JSValue hostCall(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc, 
 {
     auto* state = static_cast<HostFunction*>(data);
     ContextImpl& ctx = vm.ctx;
-    ContextImpl::ArgBuffer buffer(ctx);
-    std::vector<Value>& values = buffer.args;
-    // Each made at its place, over the undefined that is there (which holds nothing): adding them one by one waits
-    // on the vector's end each time, and assigning looks at what was there first.
-    values.resize(argc);
-    struct Lent
-    {
-        std::vector<Value>& values;
-        ~Lent()
-        {
-            for (Value& v : values)
-                new (static_cast<void*>(&v)) Value();
-        }
-    } const lent{values};
-    Value* const to = values.data();
+    alignas(Value) std::byte few[8 * sizeof(Value)];
+    std::unique_ptr<std::byte[]> more;
+    if (argc > 8)
+        more.reset(new std::byte[argc * sizeof(Value)]);
+    Value* const to = reinterpret_cast<Value*>(more ? more.get() : few);
     for (std::uint32_t i = 0; i < argc; ++i)
         lend(to + i, vm, args[i]);
     alignas(Value) std::byte receiver[sizeof(Value)];
     lend(receiver, vm, self);
     const Value& thisValue = *std::launder(reinterpret_cast<const Value*>(receiver));
     const bool isNew = !vm.newTarget.isUndefined();
-    CallInfo info = detail::Access::makeCallInfo(ctx.owner, &thisValue, &values, isNew);
+    CallInfo info = detail::Access::makeCallInfo(ctx.owner, &thisValue, to, argc, isNew);
     ContextImpl::ActiveEngine active(ctx, EngineKind::Vm);
     try {
         const Value result = state->fn(info);
@@ -1567,15 +1557,15 @@ bool bytes(const Value& v, std::uint8_t** data, std::size_t* size) noexcept
     JSObject* o = objectOf(v);
     if (!o)
         return false;
-    if (BufferState* b = bufferStateOf(o)) {
-        *data = b->data;
-        *size = b->detached ? 0 : b->size;
-        return true;
-    }
     if (o->cls() == ObjClass::TypedArray) {
         auto* t = static_cast<JSTypedArray*>(o);
         *data = t->data;
         *size = std::size_t(t->length) * kElemSize[std::size_t(t->kind)];
+        return true;
+    }
+    if (BufferState* b = bufferStateOf(o)) {
+        *data = b->data;
+        *size = b->detached ? 0 : b->size;
         return true;
     }
     if (o->cls() == ObjClass::DataView) {

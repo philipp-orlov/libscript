@@ -644,7 +644,7 @@ Value invokeNative(Runtime& rt, const MethodInfo* method, Value* args, std::uint
     for (std::uint32_t i = first; i < argc; ++i)
         rest.push_back(args[i]);
 
-    CallInfo info = detail::Access::makeCallInfo(rt.ctx.owner, &self, &rest, false);
+    CallInfo info = detail::Access::makeCallInfo(rt.ctx.owner, &self, rest.data(), rest.size(), false);
     ContextImpl::ActiveEngine active(rt.ctx, EngineKind::Typed);
     try {
         return method->native(info);

@@ -582,18 +582,25 @@ TEST(shortTextAndBytesByFunctionsOfTheEngine)
 {
     js::Context ctx;
     ctx.global().set("B", ctx.bytesFunctions());
-    ctx.eval("class My extends Uint8Array {} var P = My.prototype, show = (v) => v === undefined ? '-' : v instanceof My ? 'My' + [...v] : String(v);"
+    ctx.eval("var ab, gb; class My extends Uint8Array {} var P = My.prototype, show = (v) => v === undefined ? '-' : v instanceof My ? 'My' + [...v] : String(v);"
              "var u = B.encode('hello, hello', P);");
     const auto all = [&](const char* calls) { return ctx.eval(std::string("[") + calls + "].map(show).join(' ')").toString(); };
     CHECK_EQ(all("B.make(3, P), B.make(0, P), B.make(-1, P), B.make(1.5, P), B.make(65537, P), B.make(3), B.make(), B.make('3', P)"),
              std::string("My0,0,0 My - - - - - -"));
     CHECK_EQ(all("B.encode('', P), B.encode('ab', P), B.encode('abcdefghijk', P), B.encode('\\u00e9', P), B.encode('abcdefghijk\\u0100', P), B.encode(1, P), "
-                 "B.encode('x'.repeat(256), P).length, B.encode('x'.repeat(257), P), B.encode('a')"),
+                 "B.encode('x'.repeat(256), P).length, B.encode('x'.repeat(65537), P), B.encode('a')"),
              std::string("My My97,98 My97,98,99,100,101,102,103,104,105,106,107 - - - 256 - -"));
-    CHECK_EQ(all("B.size(''), B.size('abc'), B.size('\\u00e9\\u20acx'), B.size('\\ud800'), B.size({}), B.size('\\u00e9'.repeat(256))"), std::string("0 3 6 - - 512"));
+    // Longer text, kept as units or (from 1,024) as bytes, joined or not yet.
+    CHECK_EQ(all("[257, 1023, 1024, 5000].map((n) => { const s = 'abcdefg'.repeat(n).slice(0, n), b = B.encode(s, P), t = B.text(b, 0, n), c = new Uint8Array(n + 1); const w = B.write(t, c, 1, n);"
+                 "return [B.size(s), b.length, t === s, t.length, w, c[n] === s.charCodeAt(n - 1), B.size(s + '\u20ac') === undefined || B.size(s.slice(1) + '\u00e9'), B.encode((s + '\u00e9').slice(1), P), B.text(b.fill(200, n - 1), 0, n)] })"),
+             std::string("257,257,true,257,257,true,true,,,1023,1023,true,1023,1023,true,true,,,1024,1024,true,1024,1024,true,true,,,5000,5000,true,5000,5000,true,true,,"));
+    CHECK_EQ(all("B.size(''), B.size('abc'), B.size('\\u00e9\\u20acx'), B.size('\\ud800'), B.size({}), B.size('\\u00e9'.repeat(256)), B.size('a\\u20ac'.repeat(20000)), B.size('a'.repeat(30000) + '\\udc00')"), std::string("0 3 6 - - 512 80000 -"));
     CHECK_EQ(all("B.view(u, 1, 3, P), B.view(u, 12, 0, P), B.view(u, 12, 1, P), B.view(u, -1, 1, P), B.view([1], 0, 1, P), B.view(new Int8Array(2), 0, 1, P), "
                  "B.view(B.view(u, 2, 5, P), 1, 2, P), B.view(u, 0, 1)"),
              std::string("My101,108,108 My - - - - My108,111 -"));
+    CHECK_EQ(all("(ab = new ArrayBuffer(4), new Uint8Array(ab).set([1, 2, 3, 4]), B.view(ab, 1, 2, P)), B.view(ab, 4, 0, P), B.view(ab, 2, 3, P), B.view(ab, 0, 1), B.view(ab, 1, 2, P).buffer === ab, "
+                 "B.view(new ArrayBuffer(2, {maxByteLength: 4}), 0, 1, P), (gb = new ArrayBuffer(4), gb.transfer(), B.view(gb, 0, 0, P)), B.view(new SharedArrayBuffer(2), 0, 2, P)"),
+             std::string("My2,3 My - - true - - My0,0"));
     CHECK_EQ(ctx.eval("var v = B.view(u, 0, 5, P); v[0] = 74; [u[0], v.buffer === u.buffer, v.byteOffset, B.view(u, 7, 1, P).byteOffset].join()").toString(),
              std::string("74,true,0,7"));
     CHECK_EQ(all("B.write('ab', u, 1, 2), B.write('ab', u, 1, 1), B.write('ab', u, 11, 1), B.write('ab', u, 13, 0), B.write('\\u0100', u, 0, 9), B.write('ab', {}, 0, 9), B.write('ab', u, 0, 13), B.text(u, 0, 12)"),
@@ -602,10 +609,31 @@ TEST(shortTextAndBytesByFunctionsOfTheEngine)
              std::string(" o - - - A"));
     CHECK_EQ(all("B.find(u, 'lo', 0), B.find(u, 'lo', 4), B.find(u, 'o', 11), B.find(u, 'o', 12), B.find(u, 'o', 13), B.find(u, 'lox', 0), B.find(u, '', 0), B.find(new Uint8Array(1025), 'a', 0)"),
              std::string("3 10 11 -1 - -1 - -"));
+    CHECK_EQ(all("(u = B.encode('hello, hello', P), B.copy(u, 5, u, 0, 4)), B.copy(u, 12, u, 12, 0), B.copy(u, 0, u, 9, 4), B.copy(u, 9, u, 0, 4), B.copy(u, 13, u, 0, 0), "
+                 "B.copy(u, 0, [1], 0, 1), B.copy(u, -1, u, 0, 1), B.copy(u, 0, u, 0), B.text(u, 0, 12)"),
+             std::string("4 0 - - - - - - hellohellllo"));
+    CHECK_EQ(all("B.latin1(new Uint8Array([65, 200]), 0, 2), B.latin1(new Uint8Array(300).fill(233), 0, 300) === '\\u00e9'.repeat(300), B.latin1(new Uint8Array(2000).fill(233), 1, 1999) === '\\u00e9'.repeat(1998)"),
+             std::string("A\u00c8 true true"));
+    CHECK_EQ(all("(u = new Uint8Array(5), B.hex('00fFa1', u, 1, 4)), String(u), B.hex('0102030405', u, 3, 2), String(u), B.hex('01zz', u, 0, 5), B.hex('012', u, 0, 5), B.hex('0', u, 0, 5), B.hex('', u, 5, 0), B.hex('01', u, 5, 1), "
+                 "B.hex(1, u, 0, 1), B.hex('0'.repeat(258), new Uint8Array(200), 0, 200), B.hex('\\u0130\\u0131', u, 0, 5), u[0]"),
+             std::string("3 0,0,255,161,0 2 0,0,255,1,2 1 1 0 0 - - - 1 1"));
+    CHECK_EQ(all("(u = new Uint8Array(9), B.store(u, 0, -2n, false, false)), String(u), B.store(u, 0, 258n, true, true), String(u), B.store(u, 0, -1n, true, true), B.store(u, 0, 2n ** 63n, false, false), B.store(u, 0, -(2n ** 63n), false, true), String(u), "
+                 "B.store(u, 0, 2n ** 64n, true, true), B.store(u, 0, 2n ** 64n - 1n, true, true), u[0], B.store(u, 0, -(2n ** 63n) - 1n, false, true), B.store(u, 1, 0n), u[1], B.store(u, -1, 0n), B.store(u, 2, 0n), B.store(u, 0, 1), B.store({}, 0, 0n)"),
+             std::string("8 254,255,255,255,255,255,255,255,0 8 0,0,0,0,0,0,1,2,0 - - 8 128,0,0,0,0,0,0,0,0 - 8 255 - 9 0 - - - -"));
+    CHECK_EQ(all("(u = new Uint8Array([9, 0, 0, 0, 0, 0, 0, 1, 2]), B.load(u, 1, false, true)), B.load(u, 0, false, false), B.load(u, 2, false, false), B.load(u.fill(255), 0, false, false), B.load(u, 1, true, false), "
+                 "B.load([1], 0, false, false), B.load(new Uint8Array(3), 0, false, false)"),
+             std::string("258 72057594037927945 - -1 18446744073709551615 - -"));
+    CHECK_EQ(all("B.order(new Uint8Array([1, 200]), new Uint8Array([1, 3])), B.order(new Uint8Array([1]), new Uint8Array([1, 0])), B.order(new Uint8Array([2, 0]), new Uint8Array([2])), "
+                 "B.order(u, u), B.order(new Uint8Array(0), new Uint8Array(0)), B.order([1], u), B.same(new Uint8Array([1, 2]), new Uint8Array([1, 2])), B.same(new Uint8Array([1, 2]), new Uint8Array([3, 2])), "
+                 "B.same(new Uint8Array(1), new Uint8Array(2)), B.same(u, [1])"),
+             std::string("1 -1 1 0 0 - true false - -"));
+    CHECK_EQ(all("(u = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]), B.swap(u, 2)), String(u), B.swap(u, 4), String(u), B.swap(u, 8), String(u), B.swap(u, 3), B.swap(new Uint8Array(6), 4), B.swap([1, 2], 2), "
+                 "B.fill(u, 1, 7, 'abc'), String(u), B.fill(u, 0, 2, 'xyz'), String(u), B.fill(u, 0, 9, 'x'), B.fill(u, 3, 2, 'x'), B.fill(u, 0, 8, ''), B.fill(u, 0, 8, '\u00e9'), B.fill(u, 8, 8, 'x')"),
+             std::string("true 2,1,4,3,6,5,8,7 true 3,4,1,2,7,8,5,6 true 6,5,8,7,2,1,4,3 - - - true 6,97,98,99,97,98,99,3 true 120,121,98,99,97,98,99,3 - - - - true"));
     CHECK_EQ(ctx.eval("var gone = new Uint8Array(4), moved = gone.buffer.transfer(); [B.view(gone, 0, 0, P), B.text(gone, 0, 0), B.write('', gone, 0, 0)].map(show).join(' ')").toString(),
              std::string("- - -"));
     CHECK_EQ(ctx.eval("var n = 0; for (let i = 0; i < 30000; i++) { const b = B.encode('key' + i, P), c = B.make(9, P); B.write('ab', c, i % 7, 2);"
-                      "n += B.text(b, 3, b.length) == i && B.view(c, i % 7, 2, P)[1] === 98 && B.size('key') === 3 && B.find(b, 'y', 0) === 2; } n").toInt(), 30000);
+                      "n += B.text(b, 3, b.length) == i && B.view(c, i % 7, 2, P)[1] === 98 && B.size('key') === 3 && B.find(b, 'y', 0) === 2 && B.copy(c, 0, b, 1, 3) === 3 && c[2] === b[3] && B.load(c, 1, true, false) > 0n; } n").toInt(), 30000);
 }
 
 TEST(aClassTheHostMadeCallableIsAnOldConstructorFunction)

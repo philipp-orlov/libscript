@@ -17,6 +17,7 @@
 #include "builtins_util.hpp"
 #include "script/internal/vm/jit.hpp"
 #include "script/internal/vm/compiler.hpp"
+#include "script/internal/vm/typed.hpp"
 
 namespace script {
 namespace internal {
@@ -552,6 +553,19 @@ NATIVE(arrayFrom)
                     return v;
                 made->store[i] = v;
             }
+        return out.take();
+    }
+    if (mapFn.isUndefined() && !viaCtor && typedIterationIntact(vm, items)) {
+        auto* const t = static_cast<JSTypedArray*>(asObject(items));
+        const std::uint32_t length = t->length;
+        JSArray* const made = vm.newArray(vm.protos.array, 0, length);
+        out = Handle::adopt(toJSValue(made));
+        for (std::uint32_t i = 0; i < length; ++i) {
+            const JSValue v = typedGet(vm, t, i);
+            if (v.isException())
+                return v;
+            made->append(vm, v);
+        }
         return out.take();
     }
     if (mapFn.isUndefined() && !viaCtor && isObject(items) &&

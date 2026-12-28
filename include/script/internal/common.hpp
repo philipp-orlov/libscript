@@ -539,13 +539,14 @@ struct Access
         return v;
     }
 
-    static CallInfo makeCallInfo(Context* ctx, const Value* self, const std::vector<Value>* args,
+    static CallInfo makeCallInfo(Context* ctx, const Value* self, const Value* args, std::size_t count,
                                  bool isNew) noexcept
     {
         CallInfo ci;
         ci.ctx_ = ctx;
         ci.this_ = self;
-        ci.args_ = args;
+        ci.args_.data_ = args;
+        ci.args_.size_ = count;
         ci.isNew_ = isNew;
         return ci;
     }

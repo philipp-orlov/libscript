@@ -7839,6 +7839,8 @@ int jitIterInit(VM& vm, std::uint32_t index)
     const bool typed = !array && typedIterationIntact(vm, src);
     if (typed)
         noteTyped(c.code, index, src);
+    if (typed && asObject(src)->h.shape == vm.typedClassShape)
+        noteIter(c.code, index, elemprof::kClassIter);
     if (!array && !typed && !stringIterationIntact(vm, src)) {
         // Any other iterable.
         JSValue iterator, next;

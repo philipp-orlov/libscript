@@ -727,6 +727,8 @@ double toDouble(const BigIntCell* a) noexcept
     const Limbs d = a->digits();
     if (d.empty())
         return 0;
+    if (d.size() == 1)
+        return a->negative ? -double(d[0]) : double(d[0]);
     const std::size_t bitLength = d.size() * kLimbBits - std::size_t(__builtin_clzll(d.back()));
     if (bitLength > 1024)
         return a->negative ? -HUGE_VAL : HUGE_VAL;

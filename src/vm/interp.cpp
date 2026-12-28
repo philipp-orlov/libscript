@@ -6387,6 +6387,15 @@ bool megaReadPlain(VM& vm, JSObject* o, Key key, JSValue* out) noexcept
         return true;
     if (!vm.megaRead)
         return false;
+    // (What a dictionary has itself, which no cache took, the table never says.)
+    if (o->cls() == ObjClass::Plain && o->isDictionary(vm) && !(o->shapeOf(vm)->flags & Shape::kCachedDict)) {
+        std::uint8_t attrs = 0;
+        const JSValue* const own = o->findOwn(vm, key, &attrs);
+        if (!own || (attrs & attr::kAccessor))
+            return false;
+        *out = *own;
+        return true;
+    }
     if (megaMissedAgain(vm, o, key)) {
         megaLearnRead(vm, o, key);
         return megaGet(vm, o, key, out);

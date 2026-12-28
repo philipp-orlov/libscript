@@ -1186,6 +1186,11 @@ struct Pass
         // (The other input is the check before it, no part of the place.)
         case NOp::LdOut: case NOp::LdLen: case NOp::LdElems: case NOp::LdPacked: case NOp::LdTyLen: case NOp::LdTyData:
             return {std::uint8_t(n.op), n.in[0], kNo, n.imm ^ (std::uint64_t(n.aux) << 48)};
+        case NOp::LdPoly:
+            // (By the table, one name is one place, whatever shapes were seen where it is read.)
+            if ((n.flag & kFTable) && n.imm)
+                return {std::uint8_t(n.op), n.in[0], kNo, n.imm, n.cond};
+            [[fallthrough]];
         default: return {std::uint8_t(n.op), n.in[0], n.in[1], n.imm ^ (std::uint64_t(n.aux) << 48), n.cond};
         }
     }

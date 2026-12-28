@@ -52,6 +52,35 @@ TEST(manyHotFunctionsStayUnderTheLimit)
     CHECK(ctx.stats().nativeCodeBytes <= (1u << 20) + (64u << 10));
 }
 
+// The code of a context goes with it, also that of a block made with calls in place out of one that nothing counted any more: that
+// copy had the mark of a block in the list of those to free, was not in it, and stayed.
+TEST(aContextThatEndsLeavesNoCode)
+{
+    const auto left = [](const char* source) {
+        std::size_t used[2] = {};
+        for (std::size_t& after : used) {
+            for (int i = 0; i < 4; ++i) {
+                script::Context::Options o = limited(32u << 20);
+                o.jit.mode = script::JitOptions::Mode::Eager;
+                script::Context ctx(o);
+                ctx.eval(source, "<ends>", script::Language::JavaScript);
+            }
+            script::Context asks(limited(32u << 20));
+            asks.eval("1", "<ends>", script::Language::JavaScript);  // (one that ran nothing has no numbers)
+            after = std::size_t(asks.stats().nativeCodeBytes);
+        }
+        std::printf("  native code %zu bytes, then %zu\n", used[0], used[1]);
+        return used[1] - used[0];
+    };
+    CHECK_EQ(left("var A = { m: function (x) { return x + 1; } }, B = { m: function (x) { return x * 2; } }; var s = 0;"
+                  "for (var i = 0; i < 20000; i++) { s += A.m(i) & 7; } var o = A;"
+                  "for (var i = 0; i < 20000; i++) { if (i == 10000) o = B; s += o.m(i) & 7; } s"),
+             std::size_t(0));
+    CHECK_EQ(left("var out = []; function p(a, b) { return a + b; } var q = p.bind(null, 1, 2), bad = 0;"
+                  "for (var i = 0; i < 20000; i++) { var x = q(5, 6), y = q(); if (x !== 3 || y !== 3) bad++; } bad"),
+             std::size_t(0));
+}
+
 // A server whose hot set moves on: the compiled code of functions nobody calls any more goes (`VM::dropColdCode`), so the
 // new hot set is compiled within the limit, and the old functions still run (in the interpreter, or compiled again).
 TEST(coldCodeMakesRoomForTheNewHotSet)

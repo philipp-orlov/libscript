@@ -1797,7 +1797,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
     }
 
     CodeBlock* d = vm.newCodeBlock(c->name, c->length, c->constructor);
-    d->flags = c->flags;
+    d->flags = c->flags & ~std::uint32_t(CodeBlock::kOrphan);  // (that `c` is in the list, not `d`)
     // A function that names `#x` keeps a `PrivateCache` for each instruction: the copy has those of its instructions,
     // from the block each came from (a cache holds no count).
     bool hasPriv = (c->flags & CodeBlock::kPrivate) != 0;

@@ -5889,19 +5889,28 @@ void VM::attachStack(JSObject* o)
     }
     if (stacksSeen.empty())
         stacksSeen.resize(kStacksSeen);
-    const StackSeen& seen = stacksSeen[hash % kStacksSeen];
-    bool same = !seen.text.isUndefined() && seen.frames.size() == 1 + 2 * n && seen.frames[0] == limit;
-    for (std::size_t k = 0; same && k < n; ++k)
-        same = seen.frames[1 + 2 * k] == frameBase[top - 1 - k].code->uid && seen.frames[2 + 2 * k] == place(k);
+    // (Two places for each: a program that asks what a value is by calls that throw does so at tens of places in turn.)
+    std::size_t at = hash % kStacksSeen;
+    bool same = false;
+    for (const std::size_t to : {(hash >> 8) % kStacksSeen, at}) {
+        const StackSeen& seen = stacksSeen[to];
+        same = !seen.text.isUndefined() && seen.frames.size() == 1 + 2 * n && seen.frames[0] == limit;
+        for (std::size_t k = 0; same && k < n; ++k)
+            same = seen.frames[1 + 2 * k] == frameBase[top - 1 - k].code->uid && seen.frames[2 + 2 * k] == place(k);
+        if (same || seen.text.isUndefined())
+            at = to;
+        if (same)
+            break;
+    }
     // (Held here: a collection, which any string made may start, drops what was seen.)
-    Handle frames = Handle::retained(same ? seen.text : JSValue::undefined());
+    Handle frames = Handle::retained(same ? stacksSeen[at].text : JSValue::undefined());
     if (!same) {
         std::string& lines = stackText();
         appendStack(lines, limit, nullptr);
         frames = Handle::adopt(makeString(*this, std::string_view(lines)));
         if (stacksSeen.empty())
             stacksSeen.resize(kStacksSeen);
-        StackSeen& now = stacksSeen[hash % kStacksSeen];
+        StackSeen& now = stacksSeen[at];
         release(now.text);
         now.text = frames.get();
         retain(now.text);

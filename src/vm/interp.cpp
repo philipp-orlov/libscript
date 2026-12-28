@@ -8639,8 +8639,10 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitKeyedPut(VM* vm, std::uint64_
         std::uint8_t attrs = 0;
         if (JSValue* slot = o->findOwn(*vm, key, &attrs)) {
             done = (attrs & (attr::kWritable | attr::kAccessor)) == attr::kWritable;
-            if (done)
+            if (done) {
+                vm->slotReplaced(o, slot);
                 storeSlot(o, slot, JSValue::raw(v));
+            }
         } else if (plainAdd(*vm, o, key)) {
             try {
                 ContextImpl::NoCollectScope none(vm->ctx);

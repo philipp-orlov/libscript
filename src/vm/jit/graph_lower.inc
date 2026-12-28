@@ -4567,7 +4567,7 @@ struct GraphLower
         const std::uint16_t met = i_ < code.elemProf.size() ? code.elemProf[i_] : 0;  // (of whole numbers only: `jitIn`)
         if (met && !shapes)
             return false;
-        const bool number = shapes && (within(think(in.b), ty::Int) || (met && (think(in.b) & ty::Int)));
+        const bool number = shapes && !noted(i_, note::NotInt | note::NotNum) && (within(think(in.b), ty::Int) || (met && (think(in.b) & ty::Int)));
         for (std::uint32_t j = i_; number && j-- > 0 && i_ - j < 8;)
             if (const Ins& read = code.code[j]; read.opcode() == Op::GetElem && read.b == in.c && read.c == in.b && j < code.elemProf.size() &&
                                                 code.elemProf[j] && oneClass(met ? met : code.elemProf[j], &cls)) {

@@ -254,10 +254,11 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     static const bool trace = std::getenv("GRAPH_EXITS") != nullptr;
     if (trace)
-        std::fprintf(stderr, "%.2f graph exit %s:%u #%u @%u %s kind %d note %d teach @%u %s\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(),
+        std::fprintf(stderr, "%.2f graph exit%s %s:%u #%u @%u %s kind %d note %d teach @%u %s, tries %u\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(),
+                     tier2Current(code) && code->tier2->graph == table ? "" : " (old)",
                      code->name ? toUtf8(static_cast<StringCell*>(code->name)->text()).c_str() : "anon",
                      code->lines.empty() ? 0u : unsigned(positionLine(code->lines[0])), at, x.bc, opName(code->code[x.bc].opcode()), int(x.kind),
-                     int(note), x.teach, x.teach < code->code.size() ? opName(code->code[x.teach].opcode()) : "entry");
+                     int(note), x.teach, x.teach < code->code.size() ? opName(code->code[x.teach].opcode()) : "entry", unsigned(code->tier2Tries));
 #endif
     if (ssa::stops(code->code[x.bc].opcode())) {  // (`Leave`: a generator stops)
         code->tier2Counter = std::min(code->tier2Counter, kBackAfter);
@@ -1348,7 +1349,7 @@ struct GraphEmit
         case NOp::UnboxNum: case NOp::TruncTag: return note::NotNum;
         case NOp::CkType: {
             const Op op = n.bc < g.code->code.size() ? g.code->code[n.bc].opcode() : Op::Mov;
-            return n.aux == ty::Str && (op == Op::IterInit || op == Op::IterNext) ? note::Other : note::Shape;  // (`alongString`)
+            return n.aux == ty::Str && (op == Op::IterInit || op == Op::IterNext) ? note::Other : op == Op::In ? note::Miss : note::Shape;  // (`alongString`, `inObject`)
         }
         case NOp::CkInt: return n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::Call ? note::NotInt : note::Shape;
         case NOp::WholeTag: case NOp::WholeL: return note::Miss;
@@ -1368,6 +1369,7 @@ struct GraphEmit
         case NOp::CallC: case NOp::Join: case NOp::Append: case NOp::StrOrder: return note::Shape | note::Miss;
         case NOp::CallN: return note::NotNum;
         case NOp::PutElem: return n.aux & 2 ? note::Shape | note::Miss : note::Shape;
+        case NOp::HasOwn: return n.cond == 2 ? note::Miss : note::Shape;
         case NOp::LdPoly: return n.flag & kFMega ? note::Shape | note::Miss : note::Shape;
         case NOp::LdElemAny: return note::Miss | note::Overflow;
         case NOp::StTypedAny: return note::Miss;

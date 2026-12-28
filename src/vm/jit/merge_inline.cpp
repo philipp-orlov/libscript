@@ -1665,7 +1665,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
             }
             // One of several functions of its code that reads its variables: through the function the call names. So is one that
             // was handed in, the only one so far: the next call may hand in another.
-            bool viaFn = ssaTier && closureAt < 0 && !inEngineLoop && !list && !apply && bound.isUndefined() && C != c && !anyRest(C) && takesSelf(C);
+            bool viaFn = ssaTier && closureAt < 0 && !inEngineLoop && bound.isUndefined() && C != c && takesSelf(C);
             if (viaFn && C->made == 1 && C->only && C->only->code == C) {
                 if (hasGraphTier() && !writers.ok && !writersTried) {
                     writers = writersOf(*c);

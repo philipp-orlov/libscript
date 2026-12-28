@@ -2708,7 +2708,12 @@ struct GraphLower
         }
         if (const ElemCache* const ec = keyedSite(asTag(reg(in.c)))) {
             const Id o = asTag(reg(in.b)), tok = ckShape(o, ec->shape);
-            if (ec->holder) {
+            if (ec->holder && ec->holder == B.vm_.protos.array && ec->key == B.vm_.atoms.symIterator && B.liveShape(ec->shape)->proto == ec->holder && arraysWatched()) {
+                const JSValue walk = *ec->holder->slotAt(ec->index);
+                B.holdValue(walk);
+                ckEpoch();
+                def(konst(walk));
+            } else if (ec->holder) {
                 const Id ok = ckValid(ec->validity);
                 B.holdValue(toJSValue(ec->holder));
                 def(ldSlot(konst(toJSValue(ec->holder)), 0, ec->index, ec->holder->h.aux, ok));
@@ -3177,7 +3182,28 @@ struct GraphLower
         const Id tok = ckObj(o);
         return make(graph::NOp::HasOwn, graph::ty::Bool, o, key, tok);
     }
-    /// `f.call(that, ...)` of a native `f` that is asked in place: `hasOwnProperty` and `toString` of `Object.prototype`.
+    /// The iterator that the native `f` makes for the array or other object `self`.
+    void arrayIterator(JSFunction* f, Id self)
+    {
+        ckObj(self);
+        def(callC(graph::ty::Obj, reinterpret_cast<std::uint64_t>(&bi::newArrayIterator),
+                  {graph::CCallee::kVm, 0, graph::CCallee::kImm + std::int64_t(reinterpret_cast<std::intptr_t>(f->rare()->nativeData))}, self));
+    }
+    /// The one function known that the ways to a join bring to the register `r`, if there is one.
+    JSValue broughtTo(unsigned r) const
+    {
+        const Id v = F.real(name_[r]);
+        JSValue f = JSValue::undefined();
+        for (const Input& x : inputs_)
+            if (x.phi == v && G.nodes[x.value].op == graph::NOp::KTag && isFunction(JSValue::raw(G.nodes[x.value].imm))) {
+                if (isFunction(f) && f.bits != G.nodes[x.value].imm)
+                    return JSValue::undefined();
+                f = JSValue::raw(G.nodes[x.value].imm);
+            }
+        return f;
+    }
+    /// `f.call(that, ...)` of a native `f` that is asked in place: `hasOwnProperty` and `toString` of `Object.prototype`, and
+    /// the iterators of arrays.
     bool viaCall()
     {
         using namespace graph;
@@ -3185,12 +3211,15 @@ struct GraphLower
         if (noted(i_, note::Shape | note::Miss) || in.c < 1 || in.c > 2 || !B.vm_.protos.function)
             return false;
         const Node& fn = at(reg(in.b + 1u));
-        const JSValue g = fn.op == NOp::KTag ? JSValue::raw(fn.imm) : B.guessBefore(i_, in.b + 1u);
+        JSValue g = fn.op == NOp::KTag ? JSValue::raw(fn.imm) : B.guessBefore(i_, in.b + 1u);
+        if (!isFunction(g))
+            g = broughtTo(in.b + 1u);
         if (!isFunction(g) || !(static_cast<JSFunction*>(asObject(g))->flags & JSFunction::kNative) || otherRealm(B.vm_, static_cast<JSFunction*>(asObject(g))))
             return false;
         const Rare* const r = static_cast<JSFunction*>(asObject(g))->rare();
         const bool own = r && r->direct == scriptVmHasOwnProperty && in.c == 2;
-        if (!own && !(r && r->direct == scriptVmObjectToString && in.c == 1))
+        const bool walk = r && r->native == bi::arrayIteratorNative() && in.c == 1 && (think(in.b + 2u) & ty::Obj);
+        if (!own && !walk && !(r && r->direct == scriptVmObjectToString && in.c == 1))
             return false;
         const JSValue* const call = B.vm_.protos.function->findOwn(B.vm_, B.vm_.ctx.intern(StringView(u"call")));
         if (!call || !isFunction(*call) || !asObject(*call)->rare() || asObject(*call)->rare()->native != B.vm_.functionCallNative)
@@ -3200,6 +3229,8 @@ struct GraphLower
         ckBits(asTag(reg(in.b)), call->bits);
         ckBits(asTag(reg(in.b + 1u)), g.bits);
         const Id self = asTag(reg(in.b + 2u));
+        if (walk)
+            return arrayIterator(static_cast<JSFunction*>(asObject(g)), self), true;
         def(own ? hasOwn(self, asTag(reg(in.b + 3u)))
                 : callC(ty::Str, reinterpret_cast<std::uint64_t>(&graphObjectToString), {CCallee::kVm, 0}, self));
         return true;
@@ -3604,6 +3635,11 @@ struct GraphLower
                 at(s).aux = 2;
                 at(s).flag |= kFNum;
             }
+            return true;
+        }
+        if (JSFunction* const f = !in.c && (think(in.b + 1u) & ty::Obj) ? nativeGuess() : nullptr; f && f->rare() && f->rare()->native == bi::arrayIteratorNative()) {
+            callee(f);
+            arrayIterator(f, arg(0));
             return true;
         }
         // `Array(n)`: as `new Array(n)`.

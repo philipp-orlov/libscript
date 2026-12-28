@@ -328,6 +328,10 @@ inline constexpr std::uint32_t kLimit = 1u << 30, kKeys = 1u << 31, kValues = kK
 }
 namespace bi {
 ArrayIterLayout arrayIterLayout() noexcept;
+/// `Symbol.iterator`, `keys` and `entries` of arrays, and what a call of one makes for the object `self` (0: no memory); `kind`: its
+/// `nativeData`.
+FastNative arrayIteratorNative() noexcept;
+std::uint64_t newArrayIterator(VM* vm, std::uint64_t self, std::int64_t kind) noexcept;
 /// Whether `next` and `Symbol.iterator` of the iterators of Maps (`map`) or Sets are as made.
 bool tableItersIterate(VM& vm, bool map);
 /// Whether no iterator of an array, a Map or a Set has a `return`; when that changes, `globalEpoch` does.

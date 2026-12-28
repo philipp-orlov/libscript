@@ -114,6 +114,13 @@ Key toPropertyKey(VM& vm, JSValue v)
     return s;
 }
 
+void nameSmallNumbers(VM& vm)
+{
+    for (std::int32_t k = 0; k < std::int32_t(VM::kSmallIndexKeys); ++k)
+        if (!vm.smallIndexKeys[k])
+            detail::decRef(toPropertyKey(vm, JSValue::int32(k)));
+}
+
 namespace {
 
 /// The text of `x`, then `y`'s, in a new string.

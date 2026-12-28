@@ -116,11 +116,13 @@ inline bool isBigInt(JSValue v) noexcept
 /// thousand index names. The result is owned. Null, with `vm.exception` set, for what cannot be a key (an object: the
 /// caller converts it to a primitive first).
 Key toPropertyKey(VM& vm, JSValue v);
-/// Compiled code writes a small number by its name (`ropeStubs`, `joinTexts`): a program that writes many gets one of each.
+/// Compiled code writes a small number by its name (`ropeStubs`, `joinTexts`): a program that writes many gets one of each, all
+/// at once.
+void nameSmallNumbers(VM& vm);
 inline void nameSmall(VM& vm, JSValue v)
 {
     if (const std::uint32_t k = std::uint32_t(v.asInt32()); k < VM::kSmallIndexKeys && !vm.smallIndexKeys[k] && ++vm.smallNumberTexts > 256)
-        detail::decRef(toPropertyKey(vm, v));
+        nameSmallNumbers(vm);
 }
 /// `a + b` on strings, owned; a rope when long.
 JSValue concatStrings(VM& vm, JSValue a, JSValue b);

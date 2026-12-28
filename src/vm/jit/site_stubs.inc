@@ -523,14 +523,15 @@ bool Baseline::shortGet(std::uint32_t i, const Ins& in)
 {
     using Prop = CodeLook::Prop;
     const Prop p = propAt(i);
-    if (p.kind == Prop::General || p.kind == Prop::Accessor)
+    if (p.kind == Prop::General || (p.kind == Prop::Accessor && p.mega))
         return false;
+    // (A getter: by the site's cache as it is then. The object of a module gets a shape of its own once optimized code reads it.)
     // Up to five shapes, of which the first is in line and the others are behind the function's code.
     using Way = CodeLook::Way;
     const bool isLength = p.kind == Prop::Length;
     const unsigned n = p.n;
     operands(in.b);
-    if (!isLength && !n) {
+    if ((!isLength && !n) || p.kind == Prop::Accessor) {
         site(Site::GetProp, i);
         result(in.a);
         return true;

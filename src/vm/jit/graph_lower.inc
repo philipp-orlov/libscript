@@ -2150,13 +2150,14 @@ struct GraphLower
         ckShape(o, p->h.shape);
         return true;
     }
-    /// `o.name = v` of an object made here: over a property it has, or as the one its shape has been seen to gain.
+    /// `o.name = v` of an object made here, or a field it gets: over a property it has, or as the one its shape has been seen to gain.
     bool putMade(Id o)
     {
         using namespace graph;
         const Ins& in = code.code[i_];
         Shape* const s = const_cast<Shape*>(B.liveShape(shapeMade(in.a)));
-        if (!s || s->isDictionary() || in.opcode() != Op::PutProp)
+        const bool init = in.opcode() == Op::InitProp;
+        if (!s || s->isDictionary() || (!init && in.opcode() != Op::PutProp))
             return false;
         const Key key = code.atoms[in.b];
         std::uint8_t attrs = 0;
@@ -2167,19 +2168,20 @@ struct GraphLower
             if (!next || !B.liveShape(next->id) || s->count >= s->aux)
                 return false;
             // No prototype has a say in it.
-            for (JSObject* p = s->proto; p; p = p->proto(B.vm_))
+            for (JSObject* p = init ? nullptr : s->proto; p; p = p->proto(B.vm_))
                 if (p->cls() != ObjClass::Plain || p->findOwn(B.vm_, key))
                     return false;
-        } else if (!(attrs & attr::kWritable) || (attrs & attr::kAccessor)) {
+        } else if (init ? attrs != attr::kDefault : !(attrs & attr::kWritable) || (attrs & attr::kAccessor)) {
             return false;
         } else {
             B.vm_.slotReplaced(s, std::uint32_t(index));
         }
         const Id tok = ckShape(o, s->id);
         if (next) {
-            if (s->proto)
+            if (s->proto && !init)
                 ckValid(B.vm_.validityOf(s->proto));
-            make1(NOp::CkFlags, 0, o, 0, cellflags::kIsProto | cellflags::kNotExtensible, tok);
+            if (!init || definesField(code, i_))
+                make1(NOp::CkFlags, 0, o, 0, cellflags::kIsProto | cellflags::kNotExtensible, tok);
         }
         const Id v = make(next ? NOp::StAdd : NOp::StSlot, 0, o, asTag(reg(in.c)), tok);
         if (next) {
@@ -2848,18 +2850,21 @@ struct GraphLower
         def(shape, 2);
         return true;
     }
-    /// `o[k]` where `k` is the name a `for...in` over `o` is at, and `o` has the shape it had when that began.
-    Id listed(Id o, Id k)
+    /// `o[k]` where `k` is the name a `for...in` over `o` is at, and `o` has the shape it had when that began. `own`: only whether `o` has it.
+    Id listed(Id o, Id k, bool own = false)
     {
         using namespace graph;
-        if (at(k).op != NOp::LdElemAny || noted(i_, note::Shape | note::Other))
+        if (at(k).op != NOp::LdElemAny || noted(i_, own ? note::Other : note::Shape | note::Other))
             return kNo;
         for (const Listed& l : lists_)
             if (l.names == at(k).in[0] && l.object == o) {
                 const Id s = make(NOp::LdShape, ty::Int, o, ckObj(o));
                 const Id same = make(NOp::CkI, 0, s, l.shape);
                 at(same).cond = EQ;
+                at(same).flag = own ? kFFirst : 0;  // (`note::Other`)
                 const Id all = make(NOp::CkListed, 0, l.shape);
+                if (own)
+                    return konst(JSValue::boolean(true));
                 const Id v = make(NOp::LdNth, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), o, at(k).in[1], same);
                 at(v).in[3] = all;
                 return v;
@@ -3579,6 +3584,8 @@ struct GraphLower
     }
     Id hasOwn(Id o, Id key)
     {
+        if (const Id yes = listed(o, key, true); yes != graph::kNo)
+            return yes;
         const Id tok = ckObj(o);
         return make(graph::NOp::HasOwn, graph::ty::Bool, o, key, tok);
     }
@@ -5211,7 +5218,8 @@ struct GraphLower
             return false;  // (a symbol came, and leaves at the look below each time)
         ckType(key, ty::Str);
         const Id v = hasOwn(o, key);
-        at(v).cond = 2;
+        if (at(v).op == NOp::HasOwn)
+            at(v).cond = 2;
         def(v);
         return true;
     }

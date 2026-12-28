@@ -1382,7 +1382,7 @@ struct GraphEmit
         case NOp::CkListed: case NOp::NextChar: return note::Other;
         case NOp::CkI: {
             const Op op = n.bc < g.code->code.size() ? g.code->code[n.bc].opcode() : Op::Mov;
-            return op == Op::Neg ? note::Overflow : (op >= Op::Lt && op <= Op::Ge) || (op >= Op::JLt && op <= Op::JNotGeI) ? note::Other : note::Shape;
+            return op == Op::Neg ? note::Overflow : (n.flag & kFFirst) || (op >= Op::Lt && op <= Op::Ge) || (op >= Op::JLt && op <= Op::JNotGeI) ? note::Other : note::Shape;
         }
         case NOp::CkEpoch: case NOp::Jump: case NOp::CallJs: case NOp::NewObj: case NOp::NewBox: case NOp::NewClos: return 0;
         case NOp::LdLenAny: return n.cond ? note::Miss : note::Shape;

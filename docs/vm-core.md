@@ -670,7 +670,8 @@ What a constant object holds is a constant too (`util.foo` of a module, a member
 has a bit for each of the first 64 slots. The bit is set when an object of the shape gets another value there, or when a cache is
 made that may give it one (`VM::slotReplaced`). `VM::constantSlot` says whether code may take such a value. The code then
 rests on the slot of the shape (`VM::slotKey`) and checks the object's shape. While no shape goes on from the object's shape, the code
-rests on that (`VM::endKey`) and on the object, and needs no check. An object that leaves its shape other than by gaining a property
+rests on that (`VM::endKey`) and on the object, and needs no check. When the object gets shapes of its own (`VM::ownTree`), the code
+rests on those from then on (`VM::restsFollow`). An object that leaves its shape other than by gaining a property
 may come back with other values. `VM::shapeLeft` marks the shapes it leaves (`Shape::kLeft`), and no code takes a slot of them.
 Each new way to write a slot, or to change a shape, must call one of these before compiled code runs again.
 The merger finds the callee of a call through such constants too (`calleesNow`), where the call has met many functions.

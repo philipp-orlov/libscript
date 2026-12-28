@@ -5268,7 +5268,7 @@ struct GraphEmit
         a.bind(done);
         const std::uint64_t live = A.across[place_];
         const std::uint32_t place = place_;
-        const bool stays = !values && !n.aux;
+        const bool stays = !n.aux;
         later.push_back([this, v, o, i, x, d, stays, rests, appends, values, dbl, type, live, place, bc, inside, past, &again, &bad, &cold, &hole, &append, &done, &full, &far] {
             a.bind(hole);
             holes(o, bc, bad, rests);

@@ -295,6 +295,10 @@ void VM::releaseRoots() noexcept
             *slot = nullptr;
         }
     codeRoots_.clear();
+    for (KeptFunction& k : keptFunctions)
+        if (k.code)
+            releaseCode(k.code);
+    keptFunctions.clear();
     releaseImageStrings(*this);
     for (Key*& chunk : indexKeyChunks) {
         if (chunk)

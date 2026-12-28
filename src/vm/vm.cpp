@@ -568,6 +568,13 @@ void VM::shrinkIdleBuffers() noexcept
     for (StackSeen& s : stacksSeen)
         release(s.text);
     Vec<StackSeen>().swap(stacksSeen);
+    for (std::size_t i = keptFunctions.size(); i-- > 0;)
+        if (KeptFunction& k = keptFunctions[i]; ++k.idle > 2) {
+            if (k.code)
+                releaseCode(k.code);
+            k = std::move(keptFunctions.back());
+            keptFunctions.pop_back();
+        }
     // (Not `boxScratch`: a collection comes while a closure is made from it.)
     shrinkIfIdle(rejectedUnhandled, 64);
     jobs.shrinkIfIdle(256);

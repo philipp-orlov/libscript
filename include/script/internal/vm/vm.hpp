@@ -1702,6 +1702,20 @@ struct VM : EngineRuntime, RealmState
     LazyLine lazyLines[8];
     /// The functions of large scripts compiled before, for the next one (made by the first large script).
     std::shared_ptr<ecmascript::FunctionTexts> functionTexts;
+    /// The texts `new Function` was given, and the program made of one that came again, for the next time: it is not parsed again, and
+    /// its code stays compiled. One that nothing asked for during two full collections goes (`shrinkIdleBuffers`).
+    struct KeptFunction
+    {
+        std::size_t hash;
+        std::size_t emptyBody;  ///< the length of the text up to the body
+        std::uint32_t realmBits;
+        std::uint8_t idle;
+        CodeBlock* code;  ///< counted; null for a text that came once
+        std::string text;
+    };
+    static constexpr std::size_t kKeptFunctions = 128;
+    std::vector<KeptFunction> keptFunctions;
+    std::size_t keptNext = 0;  ///< the one to go when there is no room
     /// Empty arrays for the code of the functions being compiled, with the memory of those before them (`Compiler::beginCode`).
     struct CodeArrays;
     std::shared_ptr<std::vector<CodeArrays>> spareArrays;

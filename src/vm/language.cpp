@@ -3,6 +3,7 @@
 
 // JavaScript's registration on the vm core: the shared ECMAScript parser, the bytecode compiler, and the VM that runs the
 // result in the global scope.
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <optional>
@@ -332,6 +333,24 @@ JSValue VM::functionFromSource(std::string_view text, std::string_view emptyBody
         ecmascript::Node* fn = tree.list[0]->a.get();
         return fn && fn->kind == ecmascript::NK::FunctionExpr ? fn : nullptr;
     };
+    const auto run = [this](CodeBlock* code) {
+        JSFunction* main = newFunction(protos.function, code, nullptr, 0);
+        Handle keep = Handle::adopt(toJSValue(main));
+        return call(keep.get(), toJSValue(global), nullptr, 0);
+    };
+    // (Not with a template, whose object is one for each text that is compiled.)
+    constexpr std::size_t kMostKept = 65536;
+    const bool keeps = text.size() <= kMostKept && text.find('`') == std::string_view::npos;
+    const std::size_t hash = keeps ? std::hash<std::string_view>()(text) : 0;
+    const auto known = std::find_if(keptFunctions.begin(), keptFunctions.end(), [&](const KeptFunction& k) {
+        return keeps && k.hash == hash && k.emptyBody == emptyBody.size() && k.realmBits == realmBits && (!k.code || k.text == text);
+    });
+    const std::size_t place = std::size_t(known - keptFunctions.begin());
+    if (place < keptFunctions.size()) {
+        keptFunctions[place].idle = 0;
+        if (keptFunctions[place].code)
+            return run(keptFunctions[place].code);
+    }
     CodeBlock* code = nullptr;
     try {
         ecmascript::TreeMemory memory;
@@ -351,15 +370,29 @@ JSValue VM::functionFromSource(std::string_view text, std::string_view emptyBody
             return throwError(ErrorCode::SyntaxError, "the body of the function is not a function body");
         fn->namedExpr = false;  // no binding of `anonymous` inside
         code = compileProgram(*this, *tree, "<function>", ownSource(text), /*lazy=*/true);
+        if (place < keptFunctions.size()) {
+            keptFunctions[place].text = text;
+            keptFunctions[place].code = code;
+            ++code->refs;
+        } else if (keeps) {
+            KeptFunction k{hash, emptyBody.size(), realmBits, 0, nullptr, {}};
+            if (keptFunctions.size() < kKeptFunctions) {
+                keptFunctions.push_back(std::move(k));
+            } else {
+                KeptFunction& old = keptFunctions[keptNext++ % kKeptFunctions];
+                if (old.code)
+                    releaseCode(old.code);
+                old = std::move(k);
+            }
+        }
     } catch (const Error& e) {
         return throwError(e.code() == ErrorCode::CompileError ? ErrorCode::SyntaxError : e.code(), e.what());
     } catch (const std::bad_alloc&) {
         return throwError(ErrorCode::RangeError, "the source is too large to compile");  // (the pool of the parser is full)
     }
-    JSFunction* main = newFunction(protos.function, code, nullptr, 0);
+    const JSValue made = run(code);
     releaseCode(code);  // the function has its own count
-    Handle keep = Handle::adopt(toJSValue(main));
-    return call(keep.get(), toJSValue(global), nullptr, 0);
+    return made;
 }
 
 JSValue VM::evalIndirect(std::string_view source, bool* compiled)

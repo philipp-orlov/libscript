@@ -111,6 +111,9 @@ double power(double x, double y) noexcept;
 /// when it has room, and a longer cell with room to spare replaces it otherwise, so that a loop that appends takes linear
 /// time. False when it does not apply and the general `add` must do it.
 bool appendInPlace(VM& vm, JSValue& slot, JSValue y, bool owned);
+/// The same of the units `tail`, which may be some of the string's own, where `slot` is a register (`owned`). The string in it is no rope
+/// past `kJoinedToAppend`.
+bool appendText(VM& vm, JSValue& slot, StringView tail);
 /// Whether `s` is a slice that ends where its shared append buffer is written: a tail goes there without a copy of `s`.
 bool endsBuffer(StringCell* s) noexcept;
 /// `s + tail` for a short tail, or any tail after an `s` that `endsBuffer`, where `s` is a rope or a slice that ends where its shared append buffer is written: the

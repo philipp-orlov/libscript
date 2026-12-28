@@ -1161,9 +1161,13 @@ bool appendInPlace(VM& vm, JSValue& slot, JSValue y, bool owned)
     } else {
         return false;
     }
+    return owned ? appendText(vm, slot, tail) : appendShared(vm, slot, s, tail, std::size_t(s->length) + tail.size());
+}
+
+bool appendText(VM& vm, JSValue& slot, StringView tail)
+{
+    StringCell* const s = asString(slot);
     const std::size_t length = std::size_t(s->length) + tail.size();
-    if (!owned)
-        return appendShared(vm, slot, s, tail, length);
     if (length > 0xFFFFFFF0u)
         return false;
     const bool sole = (s->bits & StringCell::kSole) && s->rc == 0 && !s->interned;

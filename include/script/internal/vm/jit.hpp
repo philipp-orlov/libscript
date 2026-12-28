@@ -152,6 +152,9 @@ FastNative stringSliceNative() noexcept;
 /// when that takes the call.
 using SliceTest = std::uint64_t(std::uint64_t self, std::uint64_t first, std::uint64_t second, std::uint64_t text) noexcept SCRIPT_JIT_ABI;
 SliceTest* sliceTest(unsigned how) noexcept;
+/// `s += self.slice(a, b)` (or `substring`, 1, or `substr`, 2) with a register that holds a string `s`: 0 where it cannot be made.
+using SliceAppend = std::uint64_t(VM* vm, std::uint64_t s, std::uint64_t self, std::uint64_t a, std::uint64_t b) noexcept SCRIPT_JIT_ABI;
+SliceAppend* sliceAppend(unsigned how) noexcept;
 /// `parseInt`: of a string (and a radix that is a number or absent) it runs no script, so compiled code calls it straight.
 FastNative parseIntNative() noexcept;
 void noteApply(VM& vm, JSValue self) noexcept;  ///< `f.apply` of script function `self`, told to the profile of its call

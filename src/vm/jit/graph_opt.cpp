@@ -5919,6 +5919,52 @@ struct Pass
             g.nodes[v].op = NOp::Dead;
         }
     }
+    /// `s += text.slice(a, b)`: a part that is only appended is not made (`sliceAppend`). Whatever goes wrong is made again from the slice on.
+    void sliceAppends()
+    {
+        countUses();
+        for (GBlock& b : g.blocks)
+            for (std::size_t k = 0; !b.gone && k < b.code.size(); ++k) {
+                const Id v = b.code[k];
+                const Node cut = g.nodes[v];
+                if (cut.op != NOp::PureC || !cut.imm || !cut.cond || cut.state == kNo)
+                    continue;
+                const auto holds = [&](const Node& n) {
+                    unsigned c = 0;
+                    g.eachState(n, [&](std::uint16_t, Id x) { c += x == v; });
+                    return c;
+                };
+                unsigned left = cut.uses;
+                List<Id> between;
+                for (std::size_t j = k + 1; j < b.code.size(); ++j) {
+                    Node& n = g.nodes[b.code[j]];
+                    const unsigned held = holds(n);
+                    const bool here = n.op == NOp::Append && !n.aux && n.in[1] == v && n.in[0] != v;
+                    if (held)
+                        between.push_back(b.code[j]);
+                    left -= held + here;
+                    if (here) {
+                        if (left)
+                            break;
+                        n.op = NOp::CallC;
+                        n.in[1] = cut.in[0];
+                        n.in[2] = cut.in[1];
+                        n.in[3] = cut.in[2];
+                        const std::uint64_t fn = reinterpret_cast<std::uint64_t>(sliceAppend(unsigned(cut.imm - 1)));
+                        const auto same = std::find_if(g.callees.begin(), g.callees.end(), [&](const CCallee& c) { return c.fn == fn; });
+                        n.aux = std::uint32_t(same - g.callees.begin());
+                        if (same == g.callees.end())
+                            g.callees.push_back(CCallee{fn, {CCallee::kVm, 0, 1, 2, 3}});
+                        for (Id x : between)
+                            g.nodes[x].state = cut.state;
+                        g.nodes[v].op = NOp::Dead;
+                        break;
+                    }
+                    if ((kOps[int(n.op)].flags & nf::Effect) || (held && !(kOps[int(n.op)].flags & nf::Guard)))
+                        break;
+                }
+            }
+    }
     /// A comparison only a branch wants is the branch's.
     void countUses()
     {
@@ -7210,6 +7256,8 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes)
         p.wordsAround();
         checked("words around loops");
     }
+    p.sliceAppends();
+    checked("parts appended");
     p.holeTests();
     checked("tests of holes");
     p.functionTests();

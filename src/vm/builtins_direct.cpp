@@ -93,6 +93,31 @@ static SCRIPT_JIT_ABI std::uint64_t sliceIs(std::uint64_t self, std::uint64_t fi
     return JSValue::boolean(k == is.size()).bits;
 }
 
+/// `sliceAppend`: the units go from the one text to the end of the other, and the part is no string of its own.
+template <int How>
+static SCRIPT_JIT_ABI std::uint64_t appendSlice(VM* vm, std::uint64_t s, std::uint64_t self, std::uint64_t a, std::uint64_t b) noexcept
+{
+    JSValue to = JSValue::raw(s);
+    const JSValue whole = JSValue::raw(self);
+    std::int64_t from, end;
+    try {
+        if (isString(to) && !(asString(to)->isRope() && asString(to)->length > kJoinedToAppend) &&
+            sliceRange<How>(whole, JSValue::raw(a), JSValue::raw(b), &from, &end) && !asString(whole)->isRope()) {
+            if (from == end)
+                return s;
+            if (appendText(*vm, to, asString(whole)->text().substr(std::size_t(from), std::size_t(end - from))))
+                return to.bits;
+        }
+        const std::uint64_t part = sliceOf<How>(*vm, whole, JSValue::raw(a), JSValue::raw(b));
+        const JSValue sum = part ? add(*vm, to, JSValue::raw(part)) : JSValue::raw(0);
+        if (!sum.isException())
+            return sum.bits;
+        vm->clearException();
+    } catch (...) {
+    }
+    return 0;
+}
+
 /// `trim` (3), `trimStart` (1) and `trimEnd` (2) of a text whose ends are ASCII.
 template <int Ends>
 [[gnu::always_inline]] inline std::uint64_t trimString(VM& vm, const JSValue* a) noexcept
@@ -834,6 +859,7 @@ void installDirect(VM& vm)
 
 }  // namespace bi
 
+SliceAppend* sliceAppend(unsigned how) noexcept { return how == 0 ? &bi::appendSlice<0> : how == 1 ? &bi::appendSlice<1> : &bi::appendSlice<2>; }
 SliceTest* sliceTest(unsigned how) noexcept { return how == 0 ? &bi::sliceIs<0> : how == 1 ? &bi::sliceIs<1> : &bi::sliceIs<2>; }
 
 }  // namespace vm

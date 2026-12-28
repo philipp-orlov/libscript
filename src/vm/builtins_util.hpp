@@ -563,6 +563,10 @@ JSValue sortDenseArray(VM& vm, JSValue array, JSValue compare);
 /// `forEach` to `findLastIndex` (`kind` 0 to 8), `reduce` and `reduceRight` (9, 10) of a typed array by a loop in JavaScript; the
 /// hole: the native one does it.
 JSValue typedInScript(VM& vm, std::intptr_t kind, JSValue self, const JSValue* args, std::uint32_t argc);
+/// Whether a loop over `length` elements is long enough for JavaScript, and the native loops have done enough before.
+bool worthScript(VM& vm, double length);
+/// `out[k] = callback(items[k], k)` for the `length` elements of an array of numbers (`from` of typed arrays).
+JSValue typedFromInScript(VM& vm, JSValue out, JSValue items, JSValue callback, JSValue length);
 /// What those loops call, and the methods they stand for (builtins_typedarray.cpp). `typedSizeOf`: the length of a typed array, -1 of
 /// what is none or is out of bounds. `typedAlike`: a new one of `n` elements as the species of `v` makes it, or undefined when
 /// that may run script.

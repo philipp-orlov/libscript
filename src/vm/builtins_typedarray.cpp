@@ -384,6 +384,15 @@ NATIVE(typedReduceLoop)
     return acc.take();
 }
 
+/// `at` of a whole number.
+SCRIPT_JIT_ABI std::uint64_t directAt(VM*, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
+{
+    const JSTypedArray* const t = typedArrayOf(thisAndArgs[0]);
+    if (!t || argc != 1 || !thisAndArgs[1].isInt32() || isBigKind(t->kind) || typedArrayOutOfBounds(t))
+        return 0;
+    const std::int64_t i = thisAndArgs[1].asInt32(), k = i < 0 ? i + t->length : i;
+    return k < 0 || k >= t->length ? JSValue::undefined().bits : loadNumber(t->kind, t->data + std::size_t(k) * kElemSize[std::size_t(t->kind)]).bits;
+}
 NATIVE(typedAt)
 {
     UNUSED();
@@ -1157,6 +1166,14 @@ NATIVE(typedSet_)
         convertElements(src->kind, from, target->kind, to, n);
         return JSValue::undefined();
     }
+    if (isArray(source) && hasElems(source) && !isBigKind(target->kind)) {
+        // An array of numbers: no code runs. (One that is too long throws below.)
+        const auto* const from = static_cast<const JSArray*>(asObject(source));
+        if (from->length + offset <= targetLength && allNumbers(from)) {
+            storeNumbers(target->kind, target->data + std::size_t(offset) * kElemSize[std::size_t(target->kind)], from);
+            return JSValue::undefined();
+        }
+    }
     Handle object = Handle::adopt(toObject(vm, source));
     if (object.get().isException())
         return object.get();
@@ -1257,6 +1274,20 @@ NATIVE(typedFrom)
                     return JSValue::exception();
             }
             return target.take();
+        }
+    }
+    if (isFunction(mapFn) && thisArg.isUndefined() && arrayIterationIntact(vm, source) && static_cast<JSArray*>(asObject(source))->length <= 1u << 20 &&
+        std::any_of(std::begin(vm.typedCtors), std::end(vm.typedCtors), [&](JSValue c) { return c.bits == self.bits; })) {
+        // An array of numbers: the function gets them from a copy, as it can change the array.
+        auto* const from = static_cast<JSArray*>(asObject(source));
+        const std::uint32_t n = from->length;
+        if (allNumbers(from) && worthScript(vm, n)) {
+            JSArray* const copy = vm.newArray(vm.protos.array, 0, n);
+            const Handle keep = Handle::adopt(toJSValue(copy));
+            copy->appendRange(vm, from, 0, n);
+            const JSValue countArg = JSValue::int32(std::int32_t(n));
+            const Handle target = Handle::adopt(createFrom(vm, self, &countArg, 1, double(n)));
+            return target.get().isException() ? JSValue::exception() : typedFromInScript(vm, target.get(), keep.get(), mapFn, countArg);
         }
     }
     Vec<Handle> values;
@@ -1523,7 +1554,7 @@ void installTypedArrayMethods(VM& vm, JSObject* taProto, JSObject* taCtor)
     method(vm, taProto, "join", typedJoin, 1);
     method(vm, taProto, "reverse", typedReverse, 0);
     method(vm, taProto, "sort", typedSort, 1);
-    method(vm, taProto, "at", typedAt, 1)->rare()->direct = typedDirect<typedAt, 0>;
+    method(vm, taProto, "at", typedAt, 1)->rare()->direct = directAt;
     method(vm, taProto, "toLocaleString", typedToLocaleString, 0);
     method(vm, taProto, "toReversed", typedToReversed, 0);
     method(vm, taProto, "toSorted", typedToSorted, 1);

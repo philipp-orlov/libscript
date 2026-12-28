@@ -472,9 +472,8 @@ bool finishLength(VM& vm, JSValue a, double n)
 }
 
 /// Where in `kArrayCallbacks` the loops of a proxy, of `Array.from`, of typed arrays and of tables begin, and where those of `sort` are.
-constexpr std::size_t kFromLike = 11, kOfProxy = 12, kFromIterable = 20, kSort = 22, kMerge = 23, kReduceRight = 24, kAt = 26, kFlatMap = 27, kOfTyped = 28, kTypedReduce = kOfTyped + 9, kOfTable = kTypedReduce + 4;
+constexpr std::size_t kFromLike = 11, kOfProxy = 12, kFromIterable = 20, kSort = 22, kMerge = 23, kReduceRight = 24, kAt = 26, kFlatMap = 27, kOfTyped = 28, kTypedReduce = kOfTyped + 9, kOfTable = kTypedReduce + 4, kTypedFrom = kOfTable + 2;
 JSValue scriptCallback(VM& vm, std::size_t index);
-bool worthScript(VM& vm, double length);
 void countRounds(VM& vm, std::uint32_t rounds) noexcept;
 
 /// The length of `items` for `Array.from` with the `this` value `self`, when it is a plain object that is not iterable and has a
@@ -2503,6 +2502,12 @@ const struct
     for (const v of this)
         callback(v[1], v[0], this);
 })JS"},
+    // (`from` of a typed array, `out`, with a function.)
+    {"from", 0, R"JS(function (out, items, callback, len) {
+    for (let k = 0; k < len; k++)
+        out[k] = callback(items[k], k);
+    return out;
+})JS"},
 };
 static_assert(std::size(kArrayCallbacks) == std::extent_v<decltype(VM::scriptCallbacks)>);
 
@@ -2544,7 +2549,7 @@ JSValue scriptCallback(VM& vm, std::size_t index)
                     names.emplace_back(kNames[i]);
                     given[n++] = boxes[i];
                 }
-            const std::uint16_t params = m == 10 || m == kSort || m == kReduceRight + 1 || m == kAt || m == kTypedReduce + 1 || m == kTypedReduce + 3 ? 1 : m == kFromIterable || m == kFromIterable + 1 ? 3 : 2;
+            const std::uint16_t params = m == 10 || m == kSort || m == kReduceRight + 1 || m == kAt || m == kTypedReduce + 1 || m == kTypedReduce + 3 ? 1 : m == kFromIterable || m == kFromIterable + 1 ? 3 : m == kTypedFrom ? 4 : 2;
             CodeBlock* code = lazyBuiltin(vm, kArrayCallbacks[m].text, file, kArrayCallbacks[m].name, 1, params, names);
             vm.scriptCallbacks[m] = toJSValue(vm.newFunction(vm.protos.function, code, given, n));
             vm.releaseCode(code);  // the function has its own count
@@ -2570,7 +2575,8 @@ int scriptLoopMode()
 #endif
 }
 
-/// Whether a loop over `length` elements is long enough for JavaScript, and the native loops have done enough before.
+}  // namespace
+
 bool worthScript(VM& vm, double length)
 {
     constexpr std::uint32_t kScriptFrom = 8, kScriptAfter = 4096;
@@ -2582,6 +2588,8 @@ bool worthScript(VM& vm, double length)
     }
     return length >= kScriptFrom;
 }
+
+namespace {
 
 /// Whether the JavaScript loop takes a call: `self` is an array of `kScriptFrom` elements or more, `args[0]` is a
 /// function, and the native loops of this VM have done `kScriptAfter` elements before (`worthScript`: a program that
@@ -2658,6 +2666,13 @@ NATIVE(arrayFlatGeneric)
 }
 
 }  // namespace
+
+JSValue typedFromInScript(VM& vm, JSValue out, JSValue items, JSValue callback, JSValue length)
+{
+    countRounds(vm, std::uint32_t(length.asInt32()));
+    const JSValue given[4] = {out, items, callback, length};
+    return vm.call(scriptCallback(vm, kTypedFrom), JSValue::undefined(), given, 4);
+}
 
 JSValue tableInScript(VM& vm, bool isMap, std::uint32_t entries, JSValue self, const JSValue* args)
 {

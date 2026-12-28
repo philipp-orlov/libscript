@@ -61,6 +61,12 @@ struct Ins
     }
 };
 
+/// Of a `Closure`: where the registers its captured variables name start, and the register with the function whose own variables it
+/// takes besides (-1: the one that runs), which is the register before those in a function run in place.
+constexpr std::uint16_t kClosureOfFn = 0x8000;
+inline unsigned closureBase(const Ins& in) noexcept { return in.c & ~unsigned(kClosureOfFn); }
+inline int closureFn(const Ins& in) noexcept { return in.c & kClosureOfFn ? int(closureBase(in)) - 1 : -1; }
+
 /// Whether the `NewRegExp` at `in` makes the first argument of the call that follows it (`s.match(/a/)`), with nothing but
 /// loads of the other arguments between them (`s.replace(/a/g, "b")`): the literal is then made by `bi::argRegExpLiteral`,
 /// which looks at the callee and at `this`. (No `NewRegExp` ends a function, and neither does a load.)

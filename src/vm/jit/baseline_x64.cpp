@@ -7918,10 +7918,10 @@ void Baseline::emit(std::uint32_t i)
         for (std::uint32_t k = 0; k < n; ++k) {
             const std::uint32_t index = std::uint32_t(child[3 + k]);
             if (child[3 + k] >> 32) {
-                a_.mov(RCX, R(index + in.c));
+                a_.mov(RCX, R(index + closureBase(in)));
             } else {
                 if (!outer)
-                    a_.mov(RDX, mem(R13, kFrameFn));
+                    a_.mov(RDX, closureFn(in) >= 0 ? R(unsigned(closureFn(in))) : mem(R13, kFrameFn));
                 outer = true;
                 a_.mov(RCX, mem(RDX, std::int32_t(sizeof(JSFunction) + 8 * index)));
             }

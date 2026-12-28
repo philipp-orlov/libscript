@@ -149,7 +149,7 @@ bool stepMergeable(const CodeBlock* C)
     for (std::uint32_t j = 0; j < C->code.size(); j = opt::nextOf(*C, j)) {
         const Op op = C->code[j].opcode();
         if (mergeOp(op) || needsSelf(op)) {
-            if (op == Op::Closure)
+            if (op == Op::Closure && closureFn(C->code[j]) < 0)
                 for (const UpvalDesc& d : C->children[C->code[j].b]->upvals)
                     if (!d.fromParentLocal)
                         return false;
@@ -457,9 +457,9 @@ bool plainConstructor(const CodeBlock& C)
 /// `upvals`: its variables are read and written through the boxes the caller's `Closure` took (`closureOf`), so a function
 /// made anew for each call is run in place all the same; 2: through the function in the call's register (`FnBox`), so
 /// one of several functions of the code is. `most`: the most instructions it may have, or have run. `self`: the function it is,
-/// where that is known (the parent of a class).
+/// where that is known (the parent of a class). `fnThere`: the register before the callee's first has the function (`closureFn`).
 bool mergeable(VM& vm, const CodeBlock* C, unsigned argc, bool extraArgs = false, bool forNew = false, int upvals = 0,
-               std::uint32_t most = kMergeMaxCallee, JSFunction* self = nullptr)
+               std::uint32_t most = kMergeMaxCallee, JSFunction* self = nullptr, bool fnThere = false)
 {
     const std::uint32_t n = std::uint32_t(C->code.size());
     if (forNew && !C->constructor)
@@ -530,9 +530,9 @@ bool mergeable(VM& vm, const CodeBlock* C, unsigned argc, bool extraArgs = false
         }
         if (op != Op::RestList && op != Op::CallSpread && (opt::opRegsOf(*C, j) & opt::kListed) && !effectsIn(*C, j).ok)
             return false;
-        // A function made in the callee: of its variables only (`Closure`'s base names them in the copy's registers),
-        // none of the callee's own, which the copy has no function to take from.
-        if (op == Op::Closure) {
+        // A function made in the callee: of its variables (`Closure`'s base names them in the copy's registers), and with
+        // `fnThere` of the callee's own too.
+        if (op == Op::Closure && closureFn(C->code[j]) < 0 && !fnThere) {
             const CodeBlock* child = C->children[C->code[j].b];
             for (const UpvalDesc& d : child->upvals)
                 if (!d.fromParentLocal)
@@ -717,7 +717,7 @@ std::int64_t closureOf(const CodeBlock& c, const Writers& w, std::uint32_t at, s
                     return -1;  // (a variable around the function that runs in place, not around this one)
                 continue;
             }
-            const std::uint32_t box = std::uint32_t(d.index) + in.c;
+            const std::uint32_t box = d.index + closureBase(in);
             if (box >= c.nregs)
                 return -1;
             for (std::uint32_t q = w.first[box]; q < w.first[box + 1]; ++q)
@@ -1562,7 +1562,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
             const bool viaFn = ssaTier && closureAt < 0 && !inEngineLoop && !list && !apply && bound.isUndefined() && C != c &&
                                (C->made != 1 || !C->only || C->only->code != C) && !anyRest(C) && takesSelf(C);
             if (C == c || !sameGlobals(*c, *C) || (writesNewTarget(C) && readsNewTarget(c)) || !mergeable(vm, C, list ? listed : in.c - (via ? 1u : 0u) + nbound, ssaTier, false,
-                                     closureAt >= 0 ? 1 : viaFn ? 2 : 0)) {
+                                     closureAt >= 0 ? 1 : viaFn ? 2 : 0, kMergeMaxCallee, nullptr, !list && bound.isUndefined() && !anyRest(C))) {
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
                 // The audit of callees too large to run in place (docs/jit.md, "Inlining"): each named once.
                 if (C != c && runSize(C) > kMergeMaxCallee && std::getenv("T2INL") && refusedNoted().insert(C->uid).second) {
@@ -2555,7 +2555,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                         const bool store = op == Op::PutUpval;
                         const UpvalDesc& ud = C->upvals[store ? ci.a : ci.b];
                         if (ud.fromParentLocal) {
-                            const auto box = std::uint16_t(ud.index + made.c);
+                            const auto box = std::uint16_t(ud.index + closureBase(made));
                             put(store ? Ins::make(Op::PutBox, box, std::uint16_t(ci.b + inner))
                                       : Ins::make(Op::GetBox, std::uint16_t(ci.a + inner), box),
                                 C->lines[m], *C, m);
@@ -2619,8 +2619,11 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                     } else if (op == Op::Closure) {
                         ci.a = std::uint16_t(ci.a + inner);
                         ci.b = childFor(*C, ci.b);
+                        const auto& up = d->children[ci.b]->upvals;
+                        if (std::any_of(up.begin(), up.end(), [](const UpvalDesc& u) { return !u.fromParentLocal; }))
+                            ci.c |= kClosureOfFn;
                         ci.c = std::uint16_t(ci.c + inner);
-                        if (d->children.size() > 0xFFFF)
+                        if (d->children.size() > 0xFFFF || inner + C->nregs >= kClosureOfFn)
                             tooFar = true;
                     } else {
                         const char* kinds = opKinds(op);

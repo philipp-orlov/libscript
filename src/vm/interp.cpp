@@ -387,6 +387,14 @@ void addOwn(VM& vm, JSObject* o, Key key, JSValue v, std::uint8_t attrs)
     o->h.shape = next->id;
 }
 
+/// The box that a function made at `in` (a `Closure`) takes for `d`, in a frame of `fn`.
+inline Box* closureBox(const JSValue* R, const Ins& in, const UpvalDesc& d, JSFunction* fn) noexcept
+{
+    if (d.fromParentLocal)
+        return reinterpret_cast<Box*>(R[d.index + closureBase(in)].asCell());
+    return (closureFn(in) >= 0 ? static_cast<JSFunction*>(asObject(R[closureFn(in)])) : fn)->upvals()[d.index];
+}
+
 /// `DefMethod`, `DefGetter` and `DefSetter`: a member of a class, or a method of an object literal that uses `super`.
 void defineMember(VM& vm, JSObject* target, Key key, JSValue fnv, Op op)
 {
@@ -5138,7 +5146,7 @@ L_Closure: {
     }
     for (std::uint32_t i = 0; i < n; ++i) {
         const UpvalDesc& d = child->upvals[i];
-        boxes[i] = d.fromParentLocal ? reinterpret_cast<Box*>(R[d.index + ins->c].asCell()) : fn->upvals()[d.index];
+        boxes[i] = closureBox(R, *ins, d, fn);
     }
     JSFunction* f = vm.newFunction(vm.protos.function, child, boxes, n);
     SET(ins->a, toJSValue(f));
@@ -8802,7 +8810,7 @@ int jitClosure(VM& vm, std::uint32_t index)
     }
     for (std::uint32_t i = 0; i < n; ++i) {
         const UpvalDesc& d = child->upvals[i];
-        boxes[i] = d.fromParentLocal ? reinterpret_cast<Box*>(R[d.index + ins->c].asCell()) : c.fr->fn->upvals()[d.index];
+        boxes[i] = closureBox(R, *ins, d, c.fr->fn);
     }
     JSFunction* f = vm.newFunction(vm.protos.function, child, boxes, n);
     setReg(vm, R[ins->a], toJSValue(f));

@@ -129,7 +129,8 @@ OP(CheckBound, "R--")
 OP(CheckUnbound, "R--")
 OP(FreshThisIfBound, "RR-")
 OP(CheckDerivedRet, "RR-")
-// Closure: c is where the registers its captured variables name start (0 but in a callee run in place).
+// Closure: c is where the registers its captured variables name start (0 but in a callee run in place), with `kClosureOfFn` when
+// the register before that has the function whose own variables it takes.
 OP(Closure, "RNN")
 OP(CallSpread, "RRN")
 OP(NewSpread, "RRN")

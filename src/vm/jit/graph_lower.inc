@@ -4738,9 +4738,11 @@ struct GraphLower
                 return quiet(ty::Obj);
             graph::List<Id> boxes;
             for (const UpvalDesc& d : child->upvals)
-                boxes.push_back(d.fromParentLocal ? asTag(reg(d.index + in.c)) : make1(NOp::LdUpBox, ty::Box, kNo, d.index));
+                boxes.push_back(d.fromParentLocal ? asTag(reg(d.index + closureBase(in)))
+                                : closureFn(in) >= 0 ? fnBox(unsigned(closureFn(in)), d.index) : make1(NOp::LdUpBox, ty::Box, kNo, d.index));
             const Id v = make(NOp::NewClos, ty::Obj);
             at(v).imm = child->rootUid;
+            at(v).aux = closureFn(in) >= 0;  // (the frame may not hold that function, one never made)
             at(v).state = here();
             at(v).ext = std::uint32_t(G.lists.size());
             G.lists.push_back(std::move(boxes));

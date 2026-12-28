@@ -3124,7 +3124,7 @@ bool Baseline::ssaLoadElim(ssa::Graph& g)
                 const CodeBlock* child = code_->children[in.b];
                 for (std::size_t u = 0; u < child->upvals.size() && u < 8; ++u) {
                     const UpvalDesc& ud = child->upvals[u];
-                    const unsigned r = unsigned(ud.index) + in.c;
+                    const unsigned r = ud.index + closureBase(in);
                     if (ud.fromParentLocal && r < names.size() && names[r] != ssa::kNone)
                         k.push_back({g.defBase[i], kFnBox, std::uint32_t(u), names[r]});
                 }
@@ -5228,7 +5228,7 @@ bool Baseline::ssaPlanVirtualClosures(const ssa::Graph& g, const std::vector<std
             std::size_t firstAt = k;
             for (std::size_t u = 0; u < n && ok; ++u) {
                 const UpvalDesc& ud = child->upvals[u];
-                const std::uint32_t vb = ud.fromParentLocal ? ssaValueBefore(i, unsigned(ud.index) + in.c) : ssa::kNone;
+                const std::uint32_t vb = ud.fromParentLocal ? ssaValueBefore(i, ud.index + closureBase(in)) : ssa::kNone;
                 ok = vb != ssa::kNone && !sval_[vb].isConst && g.values[vb].kind == ssa::Value::Def &&
                      !(vb < virt_.size() && virt_[vb]);
                 if (!ok)

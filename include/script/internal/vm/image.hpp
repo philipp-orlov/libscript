@@ -46,6 +46,7 @@ bool builtinModuleImage(VM& vm, std::string_view text, std::string_view file, st
 /// at its first use. The VM keeps it (`VM::imageStrings`) for the stubs.
 struct ImageStrings
 {
+    const std::uint8_t* image = nullptr;  ///< the image from its start: its bodies are between this and `table`
     const std::uint8_t* table = nullptr;  ///< in the image: where each string starts, then the strings; and where it ends
     const std::uint8_t* end = nullptr;
     internal::Vec<Key> keys;  ///< null until asked for

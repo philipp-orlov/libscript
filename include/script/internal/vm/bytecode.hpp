@@ -422,7 +422,6 @@ struct CodeHead
     std::uint8_t tier2Tries = 0;
     std::uint8_t tier2Matured = 0;  ///< optimized codes made so far that make way once sites that knew nothing have run
     bool tier1Failed = false;  ///< the compiler declined this function: never ask again
-    struct ImageStrings* imageStrings = nullptr;  ///< the image's strings, which the body names by number (the VM's)
     /// The block a function of this one runs instead (`mergeInline`), or null. This one keeps the copy in use, with no count
     /// of it, so that the copy outlives the functions that run it (closures, each made for one call): `VM::dropCopies` cuts it off.
     CodeBlock* mergedCopy = nullptr;

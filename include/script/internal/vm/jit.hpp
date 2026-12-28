@@ -50,7 +50,7 @@ struct Tier1Code
     /// `CodeBlock::mergedCopy` is.
     CodeBlock* copyAhead = nullptr;
     std::uint8_t copyLooks = 0;  ///< how often the block has looked for the copy's baseline code, which a helper writes
-    std::uint8_t graphDrops = 0;        ///< how many of them came too late: what they had taken for constant had moved
+    std::uint8_t graphDrops = 0;        ///< how many of them came too late: what they had taken for constant had moved, or nothing asked for them for long
     // One per compiled function, freed when its code is: from the payload pool, as are its tables (`Vec`).
     static void* operator new(std::size_t bytes) { return PoolAlloc<char>().allocate(bytes); }
     static void operator delete(void* p, std::size_t bytes) noexcept { PoolAlloc<char>().deallocate(static_cast<char*>(p), bytes); }
@@ -107,6 +107,9 @@ const ArrayHelper* arrayHelperOf(FastNative native) noexcept;
 /// `Object.prototype.hasOwnProperty`: compiled code asks `scriptVmSsaHasOwn` for a name on a plain object.
 FastNative hasOwnPropertyNative() noexcept;
 FastNative objectKeysNative() noexcept;
+/// `Object`, and what `Object.getOwnPropertyNames` and `Object.getOwnPropertySymbols` (`nativeData` 1) are.
+FastNative objectNative() noexcept;
+FastNative ownNamesNative() noexcept;
 /// `Object.hasOwn`: the same question with the object and the name as its arguments.
 FastNative objectHasOwnNative() noexcept;
 /// `Math.pow`, `Math.atan2`, `Math.hypot`: of two numbers, compiled code works them out itself (no leaves: they convert
@@ -269,6 +272,8 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaHasOwn(VM* vm, std::uint64_t 
 /// `o[k]` of a dictionary object and an atom or symbol key, for compiled code whose megamorphic table missed: the value's
 /// bits, or 0 (not that case, or no data property: the general read runs).
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitDictRead(VM* vm, std::uint64_t objectBits, std::uint64_t keyBits) noexcept;
+/// `v.length` for any value: borrowed, and 0 when that is no plain read.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitLength(VM* vm, std::uint64_t bits) noexcept;
 /// What the plain object `object` has under `key`, a value of any kind but an object: borrowed, undefined for nothing, and 0 when
 /// that is no plain read.
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitKeyedRead(VM* vm, std::uint64_t objectBits, std::uint64_t keyBits) noexcept;

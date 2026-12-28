@@ -26,6 +26,21 @@ static std::uint64_t graphReadValue(VM* vm, std::uint64_t value, Key key) noexce
     JSObject* const proto = v.isNumber() ? vm->protos.number : isString(v) ? vm->protos.string : v.isBool() ? vm->protos.boolean : nullptr;
     return proto ? graphReadAny(vm, toJSValue(proto).bits, key) : graphReadAny(vm, value, key);
 }
+/// The symbols that name properties of `value`, where there are none: a new array; else 0.
+static std::uint64_t graphNoSymbols(VM* vm, std::uint64_t value) noexcept
+{
+    if (!isObject(JSValue::raw(value)))
+        return 0;
+    JSObject* const o = asObject(JSValue::raw(value));
+    const Shape* const s = o->shapeOf(*vm);
+    if ((o->cls() != ObjClass::Plain && o->cls() != ObjClass::Array) || s->isDictionary() || (s->marks & Shape::kSymbolNames))
+        return 0;
+    try {
+        return toJSValue(vm->newArray(vm->protos.array, 0)).bits;
+    } catch (...) {
+        return 0;
+    }
+}
 /// How many names `Object.keys` finds in the plain object `cell`: a number, or 0 for what is not that.
 static std::uint64_t graphKeyCount(VM* vm, std::uint64_t cell) noexcept
 {
@@ -341,12 +356,24 @@ struct GraphLower
             return fromProf(i);
         }
         case Op::GetProp:
+            if (manyLengths(i))
+                return ty::Any;
             if (in.c < code.atoms.size() && code.atoms[in.c] == B.vm_.atoms.length && B.ssaReadEntries(i).empty())
-                return noted(i, note::NotInt) ? ty::Any : ty::Int;
+                return noted(i, note::NotInt | note::NotNum) ? ty::Any : ty::Int;
             return fromProf(i);
         case Op::GetUpval: case Op::GetBox: case Op::GetGlobal: case Op::Call: return fromProf(i);
         default: return ty::Any;
         }
+    }
+
+    /// Whether the read at `i` is one of `length` that has met more than arrays and strings, and more shapes than its cache holds.
+    bool manyLengths(std::uint32_t i) const
+    {
+        const Ins& in = code.code[i];
+        if (in.c >= code.atoms.size() || code.atoms[in.c] != B.vm_.atoms.length || !B.megaTable() || (i < code.prof.size() && (code.prof[i] & opt::kProfFailed)))
+            return false;
+        const std::uint16_t id = code.code[i + 1].opcode() == Op::Cache ? code.code[i + 1].a : kNoCache;
+        return id != kNoCache && (noted(i, graph::note::Miss) || (code.caches[id].flags & (InlineCache::kMegaSite | InlineCache::kPrimitive)));
     }
 
     /// What makes a test of what kind of value it is given.
@@ -1014,6 +1041,19 @@ struct GraphLower
         return x.isNumber() ? v : x.isUndefined() ? JSValue::boxDouble(std::nan("")).bits : x.isNull() ? JSValue::int32(0).bits
              : x.isBool() ? JSValue::int32(x.asBool()).bits : 0;
     }
+    /// Whether x < y (`op` 0), x <= y, x > y or x >= y, for two strings or two of numbers, undefined, null and truth values: 1 or 0;
+    /// 2 for others.
+    static std::uint64_t graphOrder(std::uint64_t x, std::uint64_t y, std::uint64_t op) noexcept
+    {
+        const JSValue a = JSValue::raw(x), b = JSValue::raw(y);
+        if (isString(a) && isString(b))
+            return JSValue::int32(0b110'100'011'001 >> (3 * int(op) + compareStrings(a, b) + 1) & 1).bits;
+        const JSValue m = JSValue::raw(graphPlainNumber(x)), n = JSValue::raw(graphPlainNumber(y));
+        if (!m.bits || !n.bits)
+            return JSValue::int32(2).bits;
+        const double p = m.asNumber(), q = n.asNumber();
+        return JSValue::int32(op == 0 ? p < q : op == 1 ? p <= q : op == 2 ? p > q : p >= q).bits;
+    }
     /// The test a comparison makes of two registers (or a register and `k`): a truth value, or kNo when the runtime has to say.
     /// `op`: Lt, Le, Gt, Ge, Eq, Ne, StrictEq, StrictNe; for the last three the caller turns the answer round.
     Id compare(Op op, unsigned ra, unsigned rb, bool imm, std::int32_t k)
@@ -1062,6 +1102,12 @@ struct GraphLower
             const bool sure = within(fa, easy) && within(fb, easy);
             if (!sure && (failed || !(ta & ty::Num) || !(tb & ty::Num))) {
                 // (Of two that nothing is known of: strings, once.)
+                // (Of strings here and numbers there: whatever they are, but for objects.)
+                if (!big && noted(i_, note::Shape) && !noted(i_, note::Other)) {
+                    const Id r = asI32(pureC(ty::Int, reinterpret_cast<std::uint64_t>(&graphOrder), {0, 1, CCallee::kImm + int(op) - int(Op::Lt)}, asTag(a()), asTag(b())));
+                    at(make(NOp::CkI, 0, r, kint(2))).cond = NE;
+                    return cmp(NOp::CmpI, NE, r, kint(0));
+                }
                 if (imm || big || !(ta & ty::Str) || !(tb & ty::Str) || noted(i_, note::Shape))
                     return kNo;
                 ckType(asTag(a()), ty::Str);
@@ -1359,6 +1405,12 @@ struct GraphLower
         const Ins& in = code.code[i_];
         if (i_ == counted_) {
             def(reg(in.b));
+            return true;
+        }
+        if (manyLengths(i_)) {
+            const Id v = readTable(asTag(reg(in.b)), kNo, kNo, reinterpret_cast<std::uint64_t>(code.atoms[in.c]));
+            at(v).cond = kLengths;
+            def(v);
             return true;
         }
         if (B.ssaLengthSite(i_))
@@ -3184,6 +3236,29 @@ struct GraphLower
             }
         if (in.c > 3)
             return false;
+        // `Array(n)`: as `new Array(n)`.
+        if (in.c <= 1 && !noted(i_, note::NotInt | note::NotNum) && (!in.c || (think(in.b + 2u) & ty::Int)) && inPlace())
+            if (JSFunction* const f = nativeGuess(); f && toJSValue(f).bits == B.vm_.arrayConstructor.bits) {
+                callee(f);
+                newArray();
+                return true;
+            }
+        if (JSFunction* const f = in.c == 1 && (think(in.b + 2u) & ty::Obj) ? nativeGuess() : nullptr; f && f->rare() && !otherRealm(B.vm_, f)) {
+            if (f->rare()->native == objectNative()) {
+                // `Object(o)` of an object: that one.
+                callee(f);
+                const Id o = arg(1);
+                ckObj(o);
+                def(o);
+                return true;
+            }
+            if (f->rare()->native == ownNamesNative() && f->rare()->nativeData) {
+                callee(f);
+                def(callC(ty::Obj, reinterpret_cast<std::uint64_t>(&graphNoSymbols), {kVm, 0}, arg(1)));
+                G.callees.back().made = true;
+                return true;
+            }
+        }
         if (JSFunction* f = in.c == 1 || in.c == 2 ? nativeGuess() : nullptr; f && f->rare())
             if (const ArrayHelper* const h = arrayHelperOf(f->rare()->native); h && h->args == in.c) {
                 callee(f);
@@ -4192,6 +4267,47 @@ struct GraphLower
         }
         return false;
     }
+    /// The object of a getter's or a setter's test may have another shape since the test's cache was made (`VM::ownTree`). Then the access
+    /// on the other way has learned it: the first entry of its cache that the test's cache does not have becomes the
+    /// first of that. (Of an own accessor the code made looks at the function itself.) Whether there was one.
+    bool learnPair()
+    {
+        const Ins& in = code.code[i_];
+        const bool set = in.opcode() == Op::JNotSetter;
+        const std::uint32_t j = i_ + 1 + std::uint32_t(std::int32_t(in.jump16()));
+        if (j + 1 >= code.code.size() || code.code[j].opcode() != (set ? Op::PutProp : Op::GetProp) || code.code[j + 1].opcode() != Op::Cache)
+            return false;
+        const auto polyOf = [&](std::uint32_t at) -> PolyCache* {
+            const std::uint16_t id = code.code[at].a;
+            const InlineCache* const ic = id < code.caches.size() ? &code.caches[id] : nullptr;
+            return ic && !ic->shape && ic->pad && ic->pad <= code.poly.size() ? const_cast<PolyCache*>(&code.poly[ic->pad - 1]) : nullptr;
+        };
+        PolyCache *const to = polyOf(i_ + 1), *const from = polyOf(j + 1);
+        for (std::uint8_t k = 0; to && from && k < from->n; ++k) {
+            const PolyEntry e = from->e[k];
+            if (e.kind == PolyEntry::ProtoAccessor) {
+                if (!e.validity || !e.validity->valid)
+                    continue;
+                const auto* const pair = reinterpret_cast<const GetterSetter*>(e.holder->slotAt(e.index)->asCell());
+                if ((set ? pair->setter : pair->getter).bits != code.consts[in.b].bits)
+                    continue;
+            } else if (e.kind != PolyEntry::OwnAccessor || !B.vm_.shapeById(e.shape) || B.vm_.shapeById(e.shape)->id != e.shape) {
+                continue;
+            }
+            if (std::any_of(to->e, to->e + to->n, [&](const PolyEntry& x) { return x.shape == e.shape; }))
+                continue;
+            if (e.validity)
+                B.vm_.retainValidity(e.validity);
+            if (to->n < std::size(to->e))
+                ++to->n;
+            else if (to->e[to->n - 1].validity)
+                B.vm_.releaseValidity(to->e[to->n - 1].validity);
+            std::copy_backward(to->e, to->e + to->n - 1, to->e + to->n);
+            to->e[0] = e;
+            return true;
+        }
+        return false;
+    }
     /// The list of `f.apply(that, list)` or `f(...list)`: checked to be a plain array of the kind its elements were read from here,
     /// as long as the call was merged for. (The call the long way is then no way through the loop it is in.)
     bool listAsSeen(Id v)
@@ -4228,6 +4344,7 @@ struct GraphLower
         if (kind == 0 && constantGetter(v))
             return;
         if (kind == 0) {
+            const bool learned = learnPair();
             List<PolyEntry> es;
             for (std::uint32_t k = 0; k < std::size(PolyCache{}.e); ++k)
                 if (const PolyEntry* const e = B.getterEntry(i_, k))
@@ -4243,7 +4360,7 @@ struct GraphLower
                 branch(cmpBits(EQ, is, JSValue::boolean(true).bits), false);
                 return;
             }
-            if (!noted(i_, note::Shape) && !mega && !es.empty()) {
+            if ((learned || !noted(i_, note::Shape)) && !mega && !es.empty()) {
                 // Guards the getter's body gains from too.
                 const PolyEntry* const e = &es[0];
                 if (e->kind == PolyEntry::OwnAccessor) {

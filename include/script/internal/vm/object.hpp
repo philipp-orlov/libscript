@@ -156,6 +156,9 @@ struct JSObject
     /// Change the attributes of an own property: false when there is none.
     bool setAttrs(VM& vm, Key key, std::uint8_t attrs);
     void toDictionary(VM& vm);
+    /// A dictionary that becomes a prototype: into the shape tree again, when it lost no property and has no more than
+    /// `kMaxPrototypeProperties`.
+    void leaveDictionary(VM& vm);
     /// A dictionary about to move, drop or change a key: a shape an inline cache holds is given up for a new one.
     void dictionaryChanging(VM& vm);
     /// Where the property named by the whole number `n` is in a dictionary that has `Dictionary::ints` up to there: null when there is

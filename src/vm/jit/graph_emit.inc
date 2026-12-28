@@ -1207,7 +1207,10 @@ struct GraphEmit
         case NOp::StTypedAny: return note::Miss;
         case NOp::CkShapes: return note::Shape | (n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::PutProp ? note::Other : note::Miss);
         case NOp::CkListed: case NOp::NextChar: return note::Other;
-        case NOp::CkI: return n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::Neg ? note::Overflow : note::Shape;
+        case NOp::CkI: {
+            const Op op = n.bc < g.code->code.size() ? g.code->code[n.bc].opcode() : Op::Mov;
+            return op == Op::Neg ? note::Overflow : (op >= Op::Lt && op <= Op::Ge) || (op >= Op::JLt && op <= Op::JNotGeI) ? note::Other : note::Shape;
+        }
         case NOp::CkEpoch: case NOp::Jump: case NOp::CallJs: case NOp::NewObj: case NOp::NewBox: case NOp::NewClos: return 0;
         case NOp::LdLenAny: return n.cond ? note::Miss : note::Shape;
         case NOp::PxOpen: case NOp::TabSize: return note::Miss;
@@ -3775,8 +3778,8 @@ struct GraphEmit
             const int key = n.imm ? -1 : value(n.in[1], kT1);
             if (!n.imm && !(nd(n.in[1]).type & ty::Cell))
                 a.rawBranch(slow);
-            else if (n.cond == kAnyValue)
-                readTable(v, d, readFrom(o, slow), key, slow, end);
+            else if (n.cond == kAnyValue || n.cond == kLengths)
+                readTable(v, d, readFrom(n.cond == kLengths ? lengthOf(o, d, slow, end) : o, slow), key, slow, end);
             else
                 readTable(v, d, o, key, slow, end);
             a.bind(end);
@@ -3826,6 +3829,32 @@ struct GraphEmit
             a.rawBranch(end);
         });
         askTable(v, d, o, -1, labels.back(), end);
+    }
+    /// The `length` of `o` into `d`, and on at `end`, for an array and a string; behind it for the rest.
+    int lengthOf(int o, int d, Label& slow, Label& end)
+    {
+        using namespace graph;
+        Label rest, array;
+        tstX(o, kNotCell);
+        cond(NE, rest);
+        ld(At::LdrB, kT3, o, kHdrCls);
+        std::uint32_t f = 0;
+        A64::rawLogical(0x3F, false, &f);
+        a.raw(0x12000000u | f | unsigned(kT3) << 5 | kT2);
+        cmpWI(kT2, int(ObjClass::Array));
+        cond(EQ, array);
+        checkType(o, ty::Str, true, rest);
+        ld(At::LdrW, kT3, o, kStrLength);
+        a.raw(0x8B204000u | unsigned(kT3) << 16 | unsigned(kTag) << 5 | unsigned(d));  // add x, tag, w, uxtw
+        a.rawBranch(end);
+        a.bind(array);
+        ld(At::LdrW, kT3, o, kArrayLength);
+        cmpWI(kT3, 0);
+        cond(LT, slow);
+        a.raw(0x8B204000u | unsigned(kT3) << 16 | unsigned(kTag) << 5 | unsigned(d));
+        a.rawBranch(end);
+        a.bind(rest);
+        return o;
     }
     /// Into x15 the object that has the properties of `x`: itself, or what a number, a string and a truth value inherit from.
     int readFrom(int x, Label& slow)
@@ -3943,6 +3972,7 @@ struct GraphEmit
             cCall(reflects ? reinterpret_cast<std::uint64_t>(&scriptVmReflect)
                   : how == graph::kAnyValue ? reinterpret_cast<std::uint64_t>(&graphReadValue)
                   : how == graph::kArrays ? reinterpret_cast<std::uint64_t>(&graphReadKeyed)
+                  : how == graph::kLengths ? reinterpret_cast<std::uint64_t>(&scriptVmJitLength)
                   : named ? reinterpret_cast<std::uint64_t>(&graphReadNamed) : reinterpret_cast<std::uint64_t>(&graphReadAny));
             cAnswer(r, room);
             if (how == graph::kReflectsOr) {
@@ -5147,6 +5177,24 @@ struct GraphEmit
         a.rawBranch(same);
         a.bind(slow);
     }
+    /// `graphOrder` of two int32s without the call.
+    void orderInts(Id v, const graph::CCallee& c, Label& end)
+    {
+        using namespace graph;
+        static constexpr Cc how[4] = {LT, LE, GT, GE};
+        const Node& n = nd(v);
+        const int x = value(n.in[0], kT0), y = value(n.in[1], kT1), d = outG(v);
+        Label other;
+        cmpX(x, kTag);
+        cond(LO, other);
+        cmpX(y, kTag);
+        cond(LO, other);
+        cmpW(x, y);
+        cset(d, how[c.args[2] - CCallee::kImm]);
+        a.raw(0x8B204000u | unsigned(d) << 16 | unsigned(kTag) << 5 | unsigned(d));  // add x, tag, w, uxtw
+        a.rawBranch(end);
+        a.bind(other);
+    }
     void callC(Id v)
     {
         using namespace graph;
@@ -5159,6 +5207,8 @@ struct GraphEmit
             c.site ? refusesSite(v, c, end) : refuses(v, c, end);
         if (c.fn == reinterpret_cast<std::uint64_t>(sliceTest(0)) || c.fn == reinterpret_cast<std::uint64_t>(sliceTest(1)))  // (`substr` has a count)
             sliceIs(v, c, end);
+        if (c.fn == reinterpret_cast<std::uint64_t>(&GraphLower::graphOrder))
+            orderInts(v, c, end);
         const std::int32_t room = save(r);
         graph::List<Move> m;
         for (std::size_t k = 0; k < c.args.size(); ++k) {

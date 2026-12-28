@@ -1043,6 +1043,28 @@ void JSObject::toDictionary(VM& vm)
     h.shape = ds->id;
 }
 
+void JSObject::leaveDictionary(VM& vm)
+{
+    Shape* const s = shapeOf(vm);
+    if (!s->isDictionary() || cls() != ObjClass::Plain || vm.isGlobal(this))
+        return;
+    Dictionary* const d = rare()->dict;
+    if (d->live != d->entries.size() || d->live > kMaxPrototypeProperties)
+        return;
+    Shape* t = vm.rootShapeFor(s->proto, h.aux);
+    for (std::size_t i = 0; t && i < d->entries.size(); ++i)
+        t = t->after(vm, d->entries[i].key, d->entries[i].attrs);
+    if (!t)
+        return;
+    vm.dictionaryGains(*d);
+    h.shape = t->id;
+    rare()->dict = nullptr;
+    d->~Dictionary();
+    PoolAlloc<Dictionary>().deallocate(d, 1);
+    if (s->flags & Shape::kCachedDict)
+        vm.freeShape(s);
+}
+
 void JSObject::dictionaryChanging(VM& vm)
 {
     Shape* s = shapeOf(vm);
@@ -1092,7 +1114,7 @@ void JSObject::setProto(VM& vm, JSObject* next)
         vm.forgetSupers();
     materialize(vm);
     Shape* s = shapeOf(vm);
-    if (!s->isDictionary() && (s->count > kMaxReplayedProperties || cls() == ObjClass::String)) {  // (a String: `megaFindRead`)
+    if (!s->isDictionary() && (s->count > (isProto() ? kMaxPrototypeProperties : kMaxReplayedProperties) || cls() == ObjClass::String)) {  // (a String: `megaFindRead`)
         toDictionary(vm);
         s = shapeOf(vm);
     }
@@ -1198,7 +1220,8 @@ void JSObject::addProperty(VM& vm, Key key, JSValue value, std::uint8_t attrs)
         // (A plain object that goes on gaining whole numbers for names is a table: `Dictionary::ints`.)
         const bool table = s->count >= kTableNames && (s->flags & Shape::kIndexNames) && cls() == ObjClass::Plain && key->kind == detail::CellKind::String &&
                            startsAsIndex(key) && !isProto() && !vm.isGlobal(this);
-        Shape* next = s->count < kMaxFastProperties && !table ? s->after(vm, key, attrs) : nullptr;
+        const std::uint32_t most = isProto() && !vm.isGlobal(this) ? kMaxPrototypeProperties : kMaxFastProperties;
+        Shape* next = s->count < most && !table ? s->after(vm, key, attrs) : nullptr;
         if (!next) {
             toDictionary(vm);
             addProperty(vm, key, value, attrs);

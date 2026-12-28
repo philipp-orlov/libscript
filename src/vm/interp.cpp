@@ -818,27 +818,44 @@ JSValue forInKeysNow(VM& vm, JSValue value, bool* own)
         }
         remember(level);
     };
-    if (isObject(value) && asObject(value)->cls() == ObjClass::Plain && !asObject(value)->isDictionary(vm)) {
-        // A plain object under prototypes with no name to list: its own names, in order.
+    if (isObject(value) && (asObject(value)->cls() == ObjClass::Plain || hasElems(asObject(value))) && !asObject(value)->isDictionary(vm)) {
+        // A plain object or an array under prototypes with no name to list: its own names, in order.
         JSObject* o = asObject(value);
         bool clean = true;
+        const auto noNames = [&](JSObject* p) {
+            p->forEachOwn(vm, [&](Key k, std::uint8_t attrs, JSValue) {
+                clean = clean && !(k->kind == detail::CellKind::String && (attrs & attr::kEnumerable));
+            });
+        };
         for (JSObject* p = o->proto(vm); p && clean; p = p->proto(vm)) {
             VM::ForInProto& known = vm.forInProtos[(reinterpret_cast<std::uintptr_t>(p) >> 5) % VM::kForInProtos];
-            if (known.object == p && known.shape == p->h.shape && p->cls() == ObjClass::Plain)
+            clean = (p->cls() == ObjClass::Plain && !proxyOf(p)) || (p->cls() == ObjClass::Array && !static_cast<JSArray*>(p)->length);
+            if (!clean || (known.object == p && known.shape == p->h.shape))
                 continue;
-            clean = p->cls() == ObjClass::Plain && !proxyOf(p);
-            if (clean)
-                p->forEachOwn(vm, [&](Key k, std::uint8_t attrs, JSValue) {
-                    clean = clean && !(k->kind == detail::CellKind::String && (attrs & attr::kEnumerable));
-                });
-            if (clean) {
+            noNames(p);
+            if (clean && !p->isDictionary(vm)) {  // (a dictionary keeps its id when a name is added)
                 known.object = p;
                 known.shape = p->h.shape;
             }
         }
+        if (hasElems(o)) {
+            if (clean)
+                noNames(o);
+            if (clean) {
+                const auto* a = static_cast<JSArray*>(o);
+                for (std::uint32_t i = 0; i < a->length; ++i) {
+                    if (a->holeAt(i))
+                        continue;
+                    const Key k = toPropertyKey(vm, JSValue::boxNumber(double(i)));
+                    add(k);
+                    release(JSValue::cell(k));
+                }
+                return keep.take();
+            }
+        }
         Shape* shape = o->shapeOf(vm);
         const std::uint32_t count = shape->count;
-        if (clean) {
+        if (clean && !hasElems(o)) {
             result->reserve(vm, count);
             for (std::uint32_t i = 0; i < count && clean; ++i) {
                 const Entry e = shape->entryAt(i);
@@ -6174,9 +6191,9 @@ static bool megaFindRead(VM& vm, JSObject* o, Key key, bool lasting, MegaEntry* 
     if (!vm.megaRead || o->cls() == ObjClass::Arguments)
         return false;
     // A name that is an index, or a typed array's, and `length` may be answered by elements: only that a plain object has none is
-    // kept. What has elements has no slots in place, or it is a String, whose shape no plain object has (`setProto`, `stringCtor`).
+    // kept, and where it has a `length`. What has elements has no slots in place, or it is a String, whose shape no plain object has (`setProto`, `stringCtor`).
     double numeric;
-    const bool element = key == vm.atoms.length || (key->kind == detail::CellKind::String && canonicalNumericIndex(key, &numeric));
+    const bool isLength = key == vm.atoms.length, element = isLength || (key->kind == detail::CellKind::String && canonicalNumericIndex(key, &numeric));
     if (element && (o->cls() != ObjClass::Plain || !o->h.aux || o->isDictionary(vm)))
         return false;
     // A dictionary only once a site's cache took it (the table does not count its reads: a dictionary marked cached gives
@@ -6188,7 +6205,7 @@ static bool megaFindRead(VM& vm, JSObject* o, Key key, bool lasting, MegaEntry* 
     JSObject* holder = nullptr;
     ValidityCell* cell = nullptr;
     ValidityCell* absent = nullptr;
-    if (element && index >= 0)
+    if (element && index >= 0 && !isLength)
         return false;
     if (index < 0) {
         // A dictionary receiver (one a site's cache took) that lacks the key: while it gains none, the prototypes answer.
@@ -6196,6 +6213,8 @@ static bool megaFindRead(VM& vm, JSObject* o, Key key, bool lasting, MegaEntry* 
         if (!cacheable(vm, o) && !dict)
             return false;
         for (JSObject* p = o->proto(vm); p; p = p->proto(vm)) {
+            if (isLength && answersForKeys(p))
+                return false;
             // A prototype that is a dictionary (one with very many methods) keeps a key's slot while the chain's
             // validity holds: its changes invalidate it.
             const bool dictProto = p->isDictionary(vm) && !proxyOf(p) &&
@@ -6215,7 +6234,7 @@ static bool megaFindRead(VM& vm, JSObject* o, Key key, bool lasting, MegaEntry* 
                 break;
             }
         }
-        if (element && holder)
+        if (element && holder && !isLength)
             return false;
         if (!holder) {
             // Nowhere: undefined, as long as the prototypes stay as they are.
@@ -6709,6 +6728,11 @@ int jitGetProp(VM& vm, std::uint32_t index)
         if (key == vm.atoms.length && o->cls() == ObjClass::TypedArray && typedLengthPlain(vm, o)) {
             const std::uint32_t n = static_cast<JSTypedArray*>(o)->length;
             setReg(vm, R[ins->a], n <= 0x7FFFFFFFu ? JSValue::int32(std::int32_t(n)) : JSValue::boxDouble(double(n)));
+            return 1;
+        }
+        // (Compiled code asks the table for the other names itself.)
+        if (JSValue found; key == vm.atoms.length && (ic.flags & InlineCache::kMegaSite) && megaGet(vm, o, key, &found)) {
+            copyReg(vm, R[ins->a], found);
             return 1;
         }
         // A getter may let go of the object (writing the register it came from): it is held until it is learned from.
@@ -8147,6 +8171,34 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitDictRead(VM* vm, std::uint64_
     return JSValue::undefined().bits;
 }
 
+/// What `length` is of a value, by the megamorphic table where nothing else says it: 0 when that is no plain read.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitLength(VM* vm, std::uint64_t bits) noexcept
+{
+    const JSValue v = JSValue::raw(bits);
+    if (isString(v))
+        return JSValue::int32(std::int32_t(asString(v)->length)).bits;
+    JSObject* const o = v.isNumber() ? vm->protos.number : v.isBool() ? vm->protos.boolean : isObject(v) ? asObject(v) : nullptr;
+    if (!o)
+        return 0;
+    if (hasElems(o))
+        return JSValue::boxNumber(double(static_cast<JSArray*>(o)->length)).bits;
+    if (o->cls() == ObjClass::TypedArray)
+        return typedLengthPlain(*vm, o) ? JSValue::boxNumber(double(static_cast<JSTypedArray*>(o)->length)).bits : 0;
+    if (o->cls() == ObjClass::Function && !proxyOf(o)) {
+        auto* const f = static_cast<JSFunction*>(o);
+        if (!(f->flags & JSFunction::kLazyProps)) {
+            std::uint8_t attrs = 0;
+            const JSValue* const slot = f->findOwn(*vm, vm->atoms.length, &attrs);
+            return slot && !(attrs & attr::kAccessor) ? slot->bits : 0;
+        }
+        const Rare* const r = f->rare();
+        return !(f->flags & JSFunction::kNative) ? JSValue::int32(std::int32_t(f->code->length)).bits : r ? JSValue::int32(std::int32_t(r->fnLength)).bits : 0;
+    }
+    if (JSValue found; megaReadPlain(*vm, o, vm->atoms.length, &found))
+        return found.bits;
+    return scriptVmJitDictRead(vm, toJSValue(o).bits, JSValue::cell(vm->atoms.length).bits);
+}
+
 /// The property a value names, with a count of its own: null for an object, a BigInt, a private name and where there is no memory.
 static Key nameOf(VM& vm, JSValue k) noexcept
 {
@@ -8166,8 +8218,22 @@ static Key nameOf(VM& vm, JSValue k) noexcept
 [[gnu::noinline]] static void askInts(VM& vm, JSObject* o) noexcept
 {
     constexpr std::uint8_t kAsks = 8;
-    if (o->cls() != ObjClass::Plain || !o->isDictionary(vm) || o->isProto() || vm.isGlobal(o))
+    if (o->cls() != ObjClass::Plain || o->isProto() || vm.isGlobal(o))
         return;
+    if (Shape* const s = o->shapeOf(vm); !s->isDictionary()) {
+        // A small object with whole numbers for names, asked again and again: a table too. (Its shape counts; what objects made
+        // over and over cost that way is little against the questions.)
+        constexpr std::uint8_t kSmallAsks = 32;
+        if (!(s->flags & Shape::kIndexNames) || s->proto != vm.protos.object || ++s->intAsks < kSmallAsks)
+            return;
+        s->intAsks = 0;
+        try {
+            o->toDictionary(vm);
+        } catch (...) {
+            return;
+        }
+        o->rare()->dict->intAsks = kAsks - 1;
+    }
     Dictionary& d = *o->rare()->dict;
     if (d.ints || d.live / 2 < d.intTried || ++d.intAsks < kAsks)
         return;

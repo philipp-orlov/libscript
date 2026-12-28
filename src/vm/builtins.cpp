@@ -1488,6 +1488,14 @@ NATIVE(functionBind)
             given = nullptr;
         const std::uint32_t own = native ? (r ? r->fnLength : 0) : target->code->length;
         length = given && own > bound ? own - bound : 0;
+    } else if (!(target->flags & JSFunction::kLazyProps) && !proxyOf(target)) {
+        // Touched, but the two are data still.
+        std::uint8_t a = 0, b = 0;
+        const JSValue *const name = target->findOwn(vm, vm.atoms.name, &a), *const len = target->findOwn(vm, vm.atoms.length, &b);
+        if (name && len && !((a | b) & attr::kAccessor) && isString(*name) && asString(*name)->interned && len->isInt32() && len->asInt32() >= 0) {
+            given = name->asCell();
+            length = std::uint32_t(len->asInt32()) > bound ? std::uint32_t(len->asInt32()) - bound : 0;
+        }
     }
     VM::BoundName* const known = given ? &vm.boundNames[(reinterpret_cast<std::uintptr_t>(given) >> 4) % std::size(vm.boundNames)] : nullptr;
     // The bound function has the prototype of its target, which a proxy is asked for first.
@@ -6342,6 +6350,11 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaHasOwn(VM* vm, std::uint64_t 
     } catch (...) {
         return JSValue::exception().bits;
     }
+}
+
+FastNative objectNative() noexcept
+{
+    return objectCtor;
 }
 
 FastNative objectKeysNative() noexcept

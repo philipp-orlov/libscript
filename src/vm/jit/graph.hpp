@@ -665,6 +665,7 @@ inline constexpr std::uint8_t kReflects = 1;  ///< LdPoly's `cond`: `Reflect.get
 inline constexpr std::uint8_t kAnyValue = 2;  ///< LdPoly's `cond`: a number, a string or a truth value is read too
 inline constexpr std::uint8_t kReflectsOr = 4;  ///< LdPoly's `cond`: as `kReflects`, and a hole where a getter answers (`Op::ReflectRead`)
 inline constexpr std::uint8_t kArrays = 3;    ///< LdPoly's `cond`: arrays are among the objects, and a key may name an element
+inline constexpr std::uint8_t kLengths = 5;   ///< LdPoly's `cond`: `length` of any value: an array's, a string's, or by the table (`scriptVmJitLength`)
 inline constexpr std::uint8_t kFRun = 128;    ///< StPoly: `imm` is a `PutRun`
 inline constexpr std::uint8_t kFAll = 16;     ///< LdPoly, StPoly: the shape is surely one of those listed
 inline constexpr std::uint8_t kFMega = 8;     ///< LdPoly, StPoly without `kFAll`: a place of more shapes than are listed: the table at once

@@ -240,6 +240,8 @@ Shape* Shape::after(VM& vm, Key k, std::uint8_t a)
         n->flags |= kIndexNames;
     if ((marks & kPinned) || (!(a & attr::kConfigurable) && (a & (attr::kAccessor | attr::kWritable)) != attr::kWritable))
         n->marks = kPinned;
+    if ((marks & kSymbolNames) || k->kind != detail::CellKind::String)
+        n->marks |= kSymbolNames;
     detail::incRef(k);
 
     try {
@@ -524,6 +526,7 @@ Shape* VM::rootShapeSlow(JSObject* proto, std::uint8_t aux)
         root->slotHint = Shape::kUnsettled;
         if (proto) {
             proto->h.flags |= cellflags::kIsProto;
+            proto->leaveDictionary(*this);
             noteProtoChain(proto->proto(*this));  // a proxy as `proto` itself is met by the walks that fill the cache
             first = &proto->rareOf(*this).childRoot;
         }

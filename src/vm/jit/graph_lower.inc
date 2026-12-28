@@ -399,7 +399,7 @@ struct GraphLower
                 return ty::Str;
             ElemKind kind;
             if (B.typedSiteKind(i, false, &kind))
-                return kind == ElemKind::Float32 || kind == ElemKind::Float64 || kind == ElemKind::Uint32 ? ty::Num
+                return kind == ElemKind::Float32 || kind == ElemKind::Float64 || (kind == ElemKind::Uint32 && !smallWords(i)) ? ty::Num
                        : kind == ElemKind::BigInt64 || kind == ElemKind::BigUint64                       ? ty::Big
                        : kind == ElemKind::Float16                                                       ? ty::Num
                                                                                                          : ty::Int;
@@ -1314,8 +1314,10 @@ struct GraphLower
         const Id len = lengthTyped(o, kind, put, data);
         return make(graph::NOp::CkBound, 0, idx, len);
     }
-    /// The element `idx` of a typed array with its elements at `data`; `in1`: the check that it has one.
-    Id ldTyped(Id data, Id idx, ElemKind kind, Id in1)
+    /// Whether the elements that `i` has read from a `Uint32Array` were int32s each time.
+    bool smallWords(std::uint32_t i) const { return (F.wants[i] & graph::want::Exact) && !(prof(i) & 2) && !noted(i, graph::note::Overflow); }
+    /// The element `idx` of a typed array with its elements at `data`; `in1`: the check that it has one. `small`: see `smallWords`.
+    Id ldTyped(Id data, Id idx, ElemKind kind, Id in1, bool small = false)
     {
         using namespace graph;
         Node n;
@@ -1329,7 +1331,7 @@ struct GraphLower
         n.in[1] = idx;
         n.in[2] = in1;
         const Id v = put(n);
-        return kind == ElemKind::Uint32 ? make(NOp::U2F, ty::Num, v) : v;
+        return kind != ElemKind::Uint32 ? v : small ? make(NOp::NonNeg, ty::Int, v) : make(NOp::U2F, ty::Num, v);
     }
     /// The length of such an array, and where its elements are.
     Id lengthTyped(Id o, ElemKind kind, bool put, Id* data)
@@ -3005,7 +3007,7 @@ struct GraphLower
             const Id idx = index(in.c);
             Id data;
             const Id in1 = inTyped(o, kind, idx, false, &data);
-            def(ldTyped(data, idx, kind, in1));
+            def(ldTyped(data, idx, kind, in1, smallWords(i_)));
             return true;
         }
         if (const Id nth = listed(o, asTag(reg(in.c))); nth != kNo) {

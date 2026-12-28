@@ -11040,9 +11040,9 @@ void Baseline::getElem(std::uint32_t i, const Ins& in)
     a_.jcc(CAE, bad);
     a_.movzx8(RDX, mem(RAX, kTypedKind));
     a_.mov(RSI, mem(RAX, kTypedData));
-    Label f64, i32, u8, s8, i16, u16, f32;
+    Label f64, i32, u32, u8, s8, i16, u16, f32;
     using namespace elemprof;
-    kindDispatch(i, {{E::Float64, kFloat64, &f64}, {E::Int32, kInt32, &i32}, {E::Uint8, kUint8, &u8},
+    kindDispatch(i, {{E::Float64, kFloat64, &f64}, {E::Int32, kInt32, &i32}, {E::Uint32, kOtherTyped, &u32}, {E::Uint8, kUint8, &u8},
                      {E::Uint8Clamped, kOtherTyped, &u8}, {E::Int8, kOtherTyped, &s8}, {E::Int16, kOtherTyped, &i16},
                      {E::Uint16, kOtherTyped, &u16}, {E::Float32, kOtherTyped, &f32}}, bad);
     Label intResult;
@@ -11058,6 +11058,11 @@ void Baseline::getElem(std::uint32_t i, const Ins& in)
     a_.jmp(done);
     a_.bind(i32);
     a_.mov32(RAX, mem(RSI, RCX, 4));
+    a_.jmp(intResult);
+    a_.bind(u32);
+    a_.mov32(RAX, mem(RSI, RCX, 4));
+    a_.test32(RAX, RAX);
+    a_.jcc(CS, bad);  // (no int32: `jitGetElem` takes note)
     a_.jmp(intResult);
     a_.bind(u8);
     a_.movzx8(RAX, mem(RSI, RCX, 1));

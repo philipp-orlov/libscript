@@ -8697,7 +8697,10 @@ int jitGetElem(VM& vm, std::uint32_t index)
             auto* t = static_cast<JSTypedArray*>(asObject(base));
             const std::uint32_t i = std::uint32_t(k.asInt32());
             if (i < t->length && !isBigKind(t->kind)) {
-                setReg(vm, R[ins->a], loadNumber(t->kind, t->data + std::size_t(i) * kElemSize[std::size_t(t->kind)]));
+                const JSValue v = loadNumber(t->kind, t->data + std::size_t(i) * kElemSize[std::size_t(t->kind)]);
+                if (t->kind == ElemKind::Uint32 && v.isDouble() && index < c.code->prof.size())
+                    c.code->prof[index] |= 2;  // (for the graph tier: not each is an int32)
+                setReg(vm, R[ins->a], v);
                 return 1;
             }
         } else if (isString(base)) {

@@ -6695,6 +6695,12 @@ bool megaPutRun(VM& vm, JSObject* o, Key key, const Key* names, std::uint32_t n,
         Shape* s = o->cls() == ObjClass::Plain && !o->isProto() && cacheable(vm, o) ? o->shapeOf(vm) : nullptr;
         if (!vm.storeTable() || !s || s->count != first || first + n > o->h.aux)
             return false;
+        // (The code looks at the first place only: an entry in the second one is found here.)
+        if (const MegaStore* const known = vm.storeOf(o->h.shape, key); known && (!known->validity || known->validity->valid) && !(o->h.flags & cellflags::kNotExtensible)) {
+            o->inl()[first] = v;
+            o->h.shape = known->next;
+            return true;
+        }
         for (std::uint32_t k = 0; k < n; ++k)
             if (s->indexOf(names[k]) >= 0 || !plainAdd(vm, o, names[k]))
                 return false;

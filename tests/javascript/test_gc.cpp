@@ -10,6 +10,20 @@
 #include "lang.hpp"
 #include "tests/test_util.hpp"
 
+// The table of a Map or a Set that `construct` of a proxy made is on the side. Such objects die together, and the memory they were in
+// goes back before their tables do: these do not ask the objects whose they are.
+TEST(tablesThatOutliveTheMemoryOfTheirObjects)
+{
+    js::Context ctx;
+    ctx.eval("var M = new Proxy(Map, {}), S = new Proxy(WeakSet, {}), hold = [];"
+             "for (var i = 0; i < 200000; i++) hold.push(i & 1 ? new M([[i, i]]) : new S());");
+    CHECK_EQ(ctx.eval("hold[1].get(1) + hold[199999].size").toString(), std::string("2"));
+    ctx.eval("hold = null");
+    for (int i = 0; i < 3; ++i)
+        ctx.collectGarbage();
+    CHECK_EQ(ctx.eval("new M([[5, 6]]).get(5)").toString(), std::string("6"));
+}
+
 TEST(garbageGoesOnceEnoughOfItIsMade)
 {
     // The engine collects when the heap has grown by its budget: garbage does not pile up past that.

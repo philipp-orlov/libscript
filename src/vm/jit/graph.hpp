@@ -820,9 +820,15 @@ struct Graph
     template <class F>
     void eachState(const Node& n, F&& f) const
     {
+        eachState(n, f, [](Id) { return false; });
+    }
+    /// (`had`: whether a value needs no look: states near each other name the same ones, each a line of the cache.)
+    template <class F, class Had>
+    void eachState(const Node& n, F&& f, Had&& had) const
+    {
         if (n.state != kNo)
             for (std::uint32_t k = states[n.state].first, e = k + states[n.state].count; k < e; ++k)
-                if (const Id x = regs[k].second; !graph::unmade(x)) {
+                if (const Id x = regs[k].second; !graph::unmade(x) && !had(x)) {
                     if (nodes[x].op != NOp::Sum)
                         f(regs[k].first, x);
                     else

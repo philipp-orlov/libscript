@@ -26,6 +26,7 @@
 #include <numeric>
 #include <tuple>
 #include <unordered_map>
+#include <utility>
 
 namespace script {
 namespace internal {
@@ -151,6 +152,20 @@ std::string Graph::dump() const
 namespace {
 
 bool isConst(NOp op) { return op == NOp::KTag || op == NOp::KI32 || op == NOp::KF64 || op == NOp::KPtr; }
+
+/// For a walk over the blocks until nothing changes: a block is due again when one it is made from has changed since.
+struct Due
+{
+    List<std::uint32_t> changedAt, walkedAt;
+    std::uint32_t now = 1;
+    explicit Due(std::size_t blocks) : changedAt(blocks, 1), walkedAt(blocks, 0) {}
+    bool walk(std::uint32_t b, const List<std::uint32_t>& from)
+    {
+        const std::uint32_t last = std::exchange(walkedAt[b], now);
+        return !last || std::any_of(from.begin(), from.end(), [&](std::uint32_t q) { return changedAt[q] > last; });
+    }
+    void changed(std::uint32_t b) { changedAt[b] = ++now; }
+};
 
 struct Pass
 {
@@ -1027,8 +1042,10 @@ struct Pass
             for (GBlock& b : g.blocks)
                 for (Id v : b.code) {
                     Node& n = g.nodes[v];
-                    if (n.op != NOp::Phi || n.alias != kNo)
+                    if (n.op == NOp::Dead)
                         continue;
+                    if (n.op != NOp::Phi)
+                        break;  // (a block's phis are at its start)
                     Id one = kNo;
                     bool many = false;
                     for (Id x : g.lists[n.ext]) {
@@ -2173,10 +2190,11 @@ struct Pass
             }
             std::sort(effect[b].begin(), effect[b].end());
         }
+        Due due(nb);
         for (bool changed = true; changed;) {
             changed = false;
             for (std::uint32_t b = 0; b < nb; ++b) {
-                if (g.blocks[b].gone)
+                if (g.blocks[b].gone || !due.walk(b, g.blocks[b].preds))
                     continue;
                 for (std::size_t w = 0; w < words; ++w) {
                     std::uint64_t a = b != 0 ? ~0ull : 0;
@@ -2186,6 +2204,7 @@ struct Pass
                     in[b * words + w] = a;
                     if (o != outA[b * words + w]) {
                         outA[b * words + w] = o;
+                        due.changed(b);
                         changed = true;
                     }
                 }
@@ -2582,10 +2601,11 @@ struct Pass
         const std::uint32_t nb = std::uint32_t(g.blocks.size());
         List<Shapes> in(nb), out(nb);
         List<std::uint8_t> done(nb, 0);
+        Due due(nb);
         for (bool changed = true; changed;) {
             changed = false;
             for (std::uint32_t b = 0; b < nb; ++b) {
-                if (g.blocks[b].gone)
+                if (g.blocks[b].gone || !due.walk(b, g.blocks[b].preds))
                     continue;
                 Shapes f;
                 bool first = true;
@@ -2628,6 +2648,7 @@ struct Pass
                 if (!done[b] || !(f == out[b])) {
                     done[b] = 1;
                     out[b] = std::move(f);
+                    due.changed(b);
                     changed = true;
                 }
             }
@@ -2898,7 +2919,7 @@ struct Pass
             g.eachIn(n, use);
             if (n.state != kNo && !seen[n.state]) {
                 seen[n.state] = 1;
-                g.eachState(n, [&](std::uint16_t, Id v) { use(v); });
+                g.eachState(n, [&](std::uint16_t, Id v) { use(v); }, [&](Id v) { return live[v] != 0; });
             }
         }
         for (GBlock& b : g.blocks) {
@@ -6054,16 +6075,18 @@ struct Pass
                 });
             }
         };
+        Due due(nb);
         for (bool changed = true; changed;) {
             changed = false;
             for (std::uint32_t b = 0; b < nb; ++b) {
-                if (g.blocks[b].gone)
+                if (g.blocks[b].gone || !due.walk(b, g.blocks[b].preds))
                     continue;
                 start(b);
                 for (Id v : g.blocks[b].code)
                     step(g.nodes[v], v);
                 if (cur != out[b]) {
                     out[b] = cur;
+                    due.changed(b);
                     changed = true;
                 }
             }
@@ -6084,11 +6107,12 @@ struct Pass
         // Stores no call reads.
         List<List<std::uint8_t>> need(nb, List<std::uint8_t>(nr, 0));
         List<std::uint8_t> now(nr);
+        Due again(nb);
         for (int round = 0; round < 2; ++round)
             for (bool changed = true; changed;) {
                 changed = false;
                 for (std::uint32_t b = nb; b-- > 0;) {
-                    if (g.blocks[b].gone)
+                    if (g.blocks[b].gone || (!again.walk(b, g.blocks[b].succs) && round == 0))
                         continue;
                     std::fill(now.begin(), now.end(), 0);
                     for (std::uint32_t s : g.blocks[b].succs)
@@ -6112,6 +6136,7 @@ struct Pass
                     }
                     if (now != need[b]) {
                         need[b] = now;
+                        again.changed(b);
                         changed = round == 0;
                     }
                 }

@@ -120,12 +120,15 @@ struct Interval
     bool first = false;         // starts where the value is made
     std::uint32_t from() const { return ranges.front().from; }
     std::uint32_t to() const { return ranges.back().to; }
-    bool covers(std::uint32_t p) const
+    std::uint32_t asked = 0, next = 0;  // of `covers`: the last place, and the first range that ends after it
+    bool covers(std::uint32_t p)
     {
-        for (const Range& r : ranges)
-            if (r.from <= p && p < r.to)
-                return true;
-        return false;
+        if (p < asked)  // (the places come in order, almost always)
+            next = 0;
+        asked = p;
+        while (next < ranges.size() && ranges[next].to <= p)
+            ++next;
+        return next < ranges.size() && ranges[next].from <= p;
     }
     std::uint32_t nextReg(std::uint32_t p) const
     {
@@ -170,7 +173,13 @@ struct Scan
     Allocation out;
     List<std::uint32_t> blockFrom, blockTo, live;  // positions; `live`: the blocks that are there, in order
     List<List<Id>> liveIn;
-    List<List<Range>> fixed{64};
+    /// Where the nodes themselves take registers, for each set of registers that are taken at the same places (most: at calls).
+    struct Fixed
+    {
+        std::uint64_t regs;
+        List<Range> ranges;
+    };
+    List<Fixed> fixed;
     List<Interval> all;
     List<Loc> home;     // per value: where it is stored when it has no register
     List<std::uint8_t> stored;  // per value: it needs that
@@ -200,6 +209,7 @@ struct Scan
                     for (std::uint32_t h = g.blocks[b].loop; h != kNo; h = g.blocks[g.blocks[h].idom].loop)
                         calls[h] = 1;
         Map<std::pair<std::uint8_t, std::uint64_t>, Id> one;
+        List<Id> same(g.nodes.size(), kNo);  // per constant: the one of `one`
         List<std::uint32_t> target(g.nodes.size(), kNo);
         List<Id> found;
         for (std::uint32_t b = 0; b < nb; ++b) {
@@ -207,14 +217,19 @@ struct Scan
                 Node& n = g.nodes[v];
                 if (n.op == NOp::Phi || isConst(n.op))
                     continue;
-                const Wants w = wantsOf(g, n);
+                std::uint32_t regIn = 0, some = 0;
+                for (int k = 0; k < 4; ++k)
+                    some |= std::uint32_t(n.in[k] != kNo && constant(n.in[k])) << k;
+                if (some)
+                    regIn = wantsOf(g, n).regIn;
                 for (int k = 0; k < 4; ++k) {
-                    if (n.in[k] == kNo || !constant(n.in[k]))
+                    if (!(some >> k & 1))
                         continue;
-                    const Node& c = g.nodes[n.in[k]];
-                    const Id v1 = one.emplace(std::make_pair(std::uint8_t(c.op), c.imm), n.in[k]).first->second;
+                    Id& v1 = same[n.in[k]];
+                    if (v1 == kNo)
+                        v1 = one.emplace(std::make_pair(std::uint8_t(g.nodes[n.in[k]].op), g.nodes[n.in[k]].imm), n.in[k]).first->second;
                     n.in[k] = v1;
-                    if (!(w.regIn >> k & 1))
+                    if (!(regIn >> k & 1))
                         continue;
                     if (target[v1] == kNo) {
                         target[v1] = b;
@@ -319,6 +334,8 @@ struct Scan
     void addRange(Id v, std::uint32_t from, std::uint32_t to)
     {
         List<Range>& r = back[v];
+        if (!r.empty() && r.back().from <= from && r.back().to >= to)
+            return;
         while (!r.empty() && r.back().from <= to) {
             to = std::max(to, r.back().to);
             from = std::min(from, r.back().from);
@@ -403,7 +420,7 @@ struct Scan
                     g.eachState(n, [&](std::uint16_t, Id x) {
                         const bool own = w.stateLate && x == n.in[0] && (n.op == NOp::AddIO || n.op == NOp::SubIO) && (n.flag & kFImm);
                         use(x, false, pos + (w.stateLate && !own ? 4 : 2));
-                    });
+                    }, [&](Id x) { return mark[x] == b; });  // (from the block's start to a node further down already)
                 }
                 if (n.ext != kNo)
                     for (Id x : g.lists[n.ext])
@@ -437,15 +454,22 @@ struct Scan
                 }
             }
         }
+        fixed.push_back({registers, {}});
+        for (const Wants& w : wants)
+            for (const std::uint64_t m : {w.early, w.late})
+                for (std::size_t k = m ? fixed.size() : 0; k-- > 0;)
+                    if (const std::uint64_t in = fixed[k].regs & m; in && in != fixed[k].regs) {
+                        fixed[k].regs &= ~m;
+                        fixed.push_back({in, {}});
+                    }
         for (std::size_t k = 0; k < out.order.size(); ++k) {
             const Wants& w = wants[k];
             const std::uint32_t pos = std::uint32_t(4 * k);
-            for (int r = 0; r < 64; ++r) {
-                const bool e = w.early >> r & 1, l = w.late >> r & 1;
-                if (!e && !l)
-                    continue;
-                const Range x{e ? pos : pos + 2, l ? pos + 3 : pos + 2};
-                fixed[std::size_t(r)].push_back(x);
+            for (std::uint64_t left = (w.early | w.late) & registers; left;) {
+                const std::size_t s = std::size_t(std::find_if(fixed.begin(), fixed.end(), [&](const Fixed& f) { return f.regs & left; }) - fixed.begin());
+                left &= ~fixed[s].regs;
+                const bool e = w.early & fixed[s].regs, l = w.late & fixed[s].regs;
+                fixed[s].ranges.push_back({e ? pos : pos + 2, l ? pos + 3 : pos + 2});
             }
         }
         // What a loop makes for its next round is wanted at the round's end. (Rather than it, something the loop only reads goes:
@@ -475,7 +499,9 @@ struct Scan
             i.first = true;
             i.ranges.assign(back[v].rbegin(), back[v].rend());
             i.uses.assign(backUses[v].rbegin(), backUses[v].rend());
-            std::stable_sort(i.uses.begin(), i.uses.end(), [](const Use& a, const Use& b2) { return a.pos < b2.pos; });
+            const auto before = [](const Use& a, const Use& b2) { return a.pos < b2.pos; };
+            if (!std::is_sorted(i.uses.begin(), i.uses.end(), before))
+                std::stable_sort(i.uses.begin(), i.uses.end(), before);
             all.push_back(std::move(i));
         }
     }
@@ -628,7 +654,7 @@ struct Scan
             queue.pop_back();
             const std::uint32_t pos = all[cur].from();
             for (std::size_t k = 0; k < active.size();) {
-                const Interval& a = all[active[k]];
+                Interval& a = all[active[k]];
                 if (a.to() <= pos) {
                     active[k] = active.back();
                     active.pop_back();
@@ -641,7 +667,7 @@ struct Scan
                 }
             }
             for (std::size_t k = 0; k < inactive.size();) {
-                const Interval& a = all[inactive[k]];
+                Interval& a = all[inactive[k]];
                 if (a.to() <= pos) {
                     inactive[k] = inactive.back();
                     inactive.pop_back();
@@ -704,9 +730,15 @@ struct Scan
         for (std::uint32_t a : inactive)
             if (until[all[a].loc])
                 until[all[a].loc] = std::min(until[all[a].loc], meets(all[cur].ranges, all[a].ranges));
-        for (int r = 0; r < 64; ++r)
-            if (until[r])
-                until[r] = std::min(until[r], meets(all[cur].ranges, fixed[std::size_t(r)]));
+        for (const Fixed& f : fixed) {
+            std::uint32_t at = 0;
+            for (std::uint64_t m = f.regs & cls; m; m &= m - 1)
+                if (const int r = __builtin_ctzll(m); until[r]) {
+                    if (!at)
+                        at = meets(all[cur].ranges, f.ranges);
+                    until[r] = std::min(until[r], at);
+                }
+        }
         const std::uint32_t from = all[cur].from(), to = all[cur].to();
         int best = -1;
         if (const Loc h = hintOf(all[cur]); isReg(h) && (cls >> h & 1) && until[h] >= to)
@@ -716,9 +748,8 @@ struct Scan
             auto later = [&](int r) {
                 return until[r] >= to && std::any_of(asked[std::size_t(r)].begin(), asked[std::size_t(r)].end(), [&](std::uint32_t p) { return p > from && p < to; });
             };
-            for (int r = 0; r < 64; ++r) {
-                if (!(cls >> r & 1))
-                    continue;
+            for (std::uint64_t m = cls; m; m &= m - 1) {
+                const int r = __builtin_ctzll(m);
                 if (best < 0)
                     best = r;
                 else if (until[best] >= to && until[r] >= to) {
@@ -768,10 +799,14 @@ struct Scan
         for (std::uint32_t a : inactive)
             if (cls >> all[a].loc & 1 && meets(all[cur].ranges, all[a].ranges) != kNo)
                 note(a);
-        for (int r = 0; r < 64; ++r)
-            if (cls >> r & 1) {
-                block[r] = meets(all[cur].ranges, fixed[std::size_t(r)]);
-                use[r] = std::min(use[r], block[r]);
+        for (const Fixed& f : fixed)
+            if (f.regs & cls) {
+                const std::uint32_t at = meets(all[cur].ranges, f.ranges);
+                for (std::uint64_t m = f.regs & cls; m; m &= m - 1) {
+                    const int r = __builtin_ctzll(m);
+                    block[r] = at;
+                    use[r] = std::min(use[r], at);
+                }
             }
         int best = -1;
         for (int r = 0; r < 64; ++r)
@@ -901,6 +936,8 @@ struct Scan
             for (std::uint32_t s : g.blocks[b].succs) {
                 List<Move> moves;
                 for (Id v : liveIn[s]) {
+                    if (out.pieces[v].size() == 1)
+                        continue;  // (in one place all its life)
                     const Loc from = out.at(v, blockTo[b] - 1), to = out.at(v, blockFrom[s]);
                     if (from != to && isReg(to))
                         moves.push_back({from, to, v});
@@ -974,7 +1011,7 @@ struct Scan
 
 Allocation allocate(Graph& g, WantsFn wants, std::uint64_t registers)
 {
-    Scan s{g, wants, registers, {}, {}, {}, {}, {}, List<List<Range>>(64), {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}};
+    Scan s{g, wants, registers, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}};
     s.asked.resize(64);
     s.run();
     return std::move(s.out);

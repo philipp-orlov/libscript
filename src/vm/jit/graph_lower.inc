@@ -1410,6 +1410,148 @@ struct GraphLower
         }
         return false;
     }
+    /// The one way in which the read with the cache of instruction `i` of `c` has gone, or a `kind` of none.
+    PolyEntry oneWay(const CodeBlock& c, std::uint32_t i) const
+    {
+        PolyEntry e{};
+        e.kind = PolyEntry::Absent;
+        const std::uint16_t id = i + 1 < c.code.size() && c.code[i + 1].opcode() == Op::Cache ? c.code[i + 1].a : kNoCache;
+        if (id == kNoCache || id >= c.caches.size())
+            return e;
+        const InlineCache& ic = c.caches[id];
+        const PolyCache* const pc = ic.pad && ic.pad <= c.poly.size() ? &c.poly[ic.pad - 1] : nullptr;
+        if (ic.next || (ic.flags & (InlineCache::kPrimitive | InlineCache::kMegaSite)) || (ic.shape != 0) + (pc ? pc->n : 0) != 1)
+            return e;
+        if (pc && pc->n) {
+            e = pc->e[0];
+        } else {
+            e.shape = ic.shape;
+            e.index = ic.index;
+            e.holder = ic.holder;
+            e.validity = ic.validity;
+            e.kind = ic.holder ? PolyEntry::ProtoData : PolyEntry::OwnData;
+        }
+        const Shape* const s = B.liveShape(e.shape);
+        if (!s || s->isDictionary() || (e.holder && !(e.validity && e.validity->valid)))
+            e.kind = PolyEntry::Absent;
+        return e;
+    }
+    /// What the getter that `e` has found on a prototype reads on `o`, when it does nothing but read (`return this.reader.index`, where
+    /// `index` may be such a getter too): the checks leave for the place of the first read, which then calls the getter. Without
+    /// `out` it only looks whether that is so. `depth`: how many getters down.
+    bool readByGetter(const PolyEntry& e, Id o, Id* out, unsigned depth)
+    {
+        using namespace graph;
+        struct Reg
+        {
+            Id v = kNo;
+            std::uint32_t shape = 0;  ///< the one it was checked to have
+            JSValue k = JSValue::hole();
+        };
+        VM& vm = B.vm_;
+        if (e.kind != PolyEntry::ProtoAccessor || depth > 3)
+            return false;
+        const auto getterOf = [&](const PolyEntry& x) -> JSFunction* {
+            const JSValue pair = *x.holder->slotAt(x.index);
+            const JSValue g = pair.isCell() && !isObject(pair) && isVmCell(pair.asCell()) && kindOf(pair.asCell()) == Kind::GetterSetter
+                                  ? reinterpret_cast<const GetterSetter*>(pair.asCell())->getter
+                                  : JSValue::undefined();
+            JSFunction* const f = isFunction(g) ? static_cast<JSFunction*>(asObject(g)) : nullptr;
+            return !f || (f->flags & JSFunction::kNative) || otherRealm(vm, f) || !B.liveShape(x.shape)->proto ? nullptr : f;
+        };
+        JSFunction* const f = getterOf(e);
+        const CodeBlock* const c = f ? f->code : nullptr;
+        Reg regs[24];
+        if (!c || c->code.empty() || c->code.size() > 64 || c->nregs > std::size(regs) || !c->handlers.empty() ||
+            (c->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync)) || (!out && !vm.watchMethod(B.liveShape(e.shape)->proto, e.holder)))
+            return false;
+        if (out) {
+            ckEpoch();
+            ckShape(o, e.shape);
+        }
+        regs[0] = {o, e.shape, JSValue::hole()};
+        const auto known = [&](JSValue v) { return Reg{out ? konst(v) : 0, 0, v}; };
+        for (std::uint32_t i = 0; i < c->code.size();) {
+            const Ins& in = c->code[i];
+            switch (in.opcode()) {
+            case Op::Cache: case Op::Nop: break;
+            case Op::Mov: regs[in.a] = regs[in.b]; break;
+            case Op::LoadUndef: regs[in.a] = known(JSValue::undefined()); break;
+            case Op::LoadUninit: regs[in.a] = Reg{}; break;
+            case Op::LoadNull: regs[in.a] = known(JSValue::null()); break;
+            case Op::LoadTrue: case Op::LoadFalse: regs[in.a] = known(JSValue::boolean(in.opcode() == Op::LoadTrue)); break;
+            case Op::LoadInt: regs[in.a] = known(JSValue::int32(in.imm())); break;
+            case Op::Jmp: {
+                const std::int64_t to = opt::jumpTarget(*c, i);
+                if (to <= std::int64_t(i) || to >= std::int64_t(c->code.size()))
+                    return false;
+                i = std::uint32_t(to);
+                continue;
+            }
+            case Op::JNotGetter: {
+                // (Its body is in place: the test of it.)
+                const PolyEntry x = oneWay(*c, i);
+                Reg& r = regs[in.a];
+                if (r.v == kNo || (r.shape && r.shape != x.shape) || x.kind != PolyEntry::ProtoAccessor)
+                    return false;
+                const JSFunction* const g = getterOf(x);
+                if (!g || toJSValue(g).bits != c->consts[in.b].bits || (!out && !vm.watchMethod(B.liveShape(x.shape)->proto, x.holder)))
+                    return false;
+                r.shape = x.shape;
+                if (out)
+                    ckShape(r.v, r.shape);
+                break;
+            }
+            case Op::GetUpval: {
+                // The name of a private field.
+                Box* const box = in.b < f->nUpvals() ? f->upvals()[in.b] : nullptr;
+                if (!box || !isSymbol(box->value) || (box->h.aux & Box::kNotConstant) || (box->h.aux & Box::kWrites) == Box::kWrites)
+                    return false;
+                vm.watchBox(box);
+                regs[in.a] = known(box->value);
+                break;
+            }
+            case Op::GetProp: case Op::GetElem: {
+                Reg r = regs[in.b];
+                const bool elem = in.opcode() == Op::GetElem;
+                if (r.v == kNo || (elem && (!isSymbol(regs[in.c].k) || !r.shape)))
+                    return false;
+                const Key key = elem ? static_cast<Key>(regs[in.c].k.asCell()) : c->atoms[in.c];
+                std::uint8_t attrs = 0;
+                PolyEntry x = elem ? PolyEntry{} : oneWay(*c, i);
+                if (r.shape) {
+                    if (const std::int32_t at = const_cast<Shape*>(B.liveShape(r.shape))->indexOf(key, &attrs); at >= 0) {
+                        x.kind = PolyEntry::OwnData;
+                        x.shape = r.shape;
+                        x.index = std::uint32_t(at);
+                    } else if (elem || x.shape != r.shape) {
+                        return false;
+                    }
+                }
+                if ((attrs & attr::kAccessor) || (x.kind != PolyEntry::OwnData && x.kind != PolyEntry::ProtoAccessor))
+                    return false;
+                Reg& to = regs[in.a];
+                to = Reg{0, 0, JSValue::hole()};
+                if (x.kind == PolyEntry::ProtoAccessor) {
+                    if (!readByGetter(x, r.v, out ? &to.v : nullptr, depth + 1))
+                        return false;
+                } else if (out) {
+                    to.v = ldSlot(r.v, x.shape, x.index, B.liveShape(x.shape)->aux, ckShape(r.v, x.shape));
+                }
+                break;
+            }
+            case Op::Ret:
+                if (regs[in.a].v == kNo)
+                    return false;
+                if (out)
+                    *out = regs[in.a].v;
+                return true;
+            default: return false;
+            }
+            i = opt::nextOf(*c, i);
+        }
+        return false;
+    }
     /// See `constantRead`: what `o` has under `key`, now watched.
     bool constantOf(JSObject* const o, const Key key, std::int32_t atom, JSValue* out, unsigned depth = 0)
     {
@@ -1581,6 +1723,14 @@ struct GraphLower
         const Id o = asTag(reg(in.b));
         if (!(at(o).type & ty::Cell))
             return false;
+        if (es.empty() && !noted(i_, note::Shape) && !failedBeside(note::Shape))
+            if (const PolyEntry e = oneWay(code, i_); readByGetter(e, o, nullptr, 0)) {
+                Id v = kNo;
+                if (readByGetter(e, o, &v, 0)) {
+                    def(v);
+                    return true;
+                }
+            }
         const bool mega = id != kNoCache && (code.caches[id].flags & InlineCache::kMegaSite) && B.megaTable();
         if (mega && noted(i_, note::Miss))
             return false;  // (the table could not say either)

@@ -99,11 +99,11 @@ bool replaceTier2(VM& vm, CodeBlock* code, const Frame* fr)
 /// The boxes of a closure that a cell of 512 bytes holds.
 constexpr std::uint32_t kMostBoxes = (512 - sizeof(JSFunction)) / 8;
 
-/// An empty array for the literal at `bc`; null when there is no memory.
+/// An empty array for the literal at `bc`, or for the entry of a Map that is given there; null when there is no memory.
 JSArray* graphLiteral(VM* vm, CodeBlock* code, std::uint32_t bc) noexcept
 {
     try {
-        return vm->newArray(vm->protos.array, 0, code->code[bc].b);
+        return vm->newArray(vm->protos.array, 0, code->code[bc].opcode() == Op::NewArray ? code->code[bc].b : 2);
     } catch (...) {
         return nullptr;
     }
@@ -939,6 +939,8 @@ const GraphStubs& graphStubs()
             }
             a.bind(pristine);
             stateOf(bad);
+            a.rawImm(16, 1);
+            a.rawMem(At::StrB, 16, 0, t.walked);
             a.rawMem(At::LdrX, 2, 0, t.entries);
             a.rawMem(At::LdrX, 3, 0, t.entries + 8);
             a.rawMem(At::LdrX, kOut, 0, t.nextSeq);
@@ -3118,13 +3120,26 @@ struct GraphEmit
         case NOp::TabSize: tabSize(v); break;
         case NOp::TabWalk: case NOp::TabStep: tableStep(v); break;
         case NOp::TabSeq: {
-            const int e = gpr(n.in[0], kT3);
-            Label none;
-            a.raw(0x2A0003E0u | unsigned(gpr(n.in[1], kT2)) << 16 | unsigned(kT2));  // mov w16, w
+            // As a rule one more than the last: a guess, so that no round waits for the number that the round before read.
+            const int e = gpr(n.in[0], kT3), w = gpr(n.in[1], kT1);
+            Label& none = labels.emplace_back();
+            Label& other = labels.emplace_back();
+            Label& end = labels.emplace_back();
             a.rawZero(false, true, e, none);
             ld(At::LdrW, kT2, e, tableLayout().seq - 32);
-            a.bind(none);
-            movX(outG(v), kT2);
+            a.raw(0x11000400u | unsigned(w) << 5 | unsigned(kT3));  // add w17, w, #1
+            cmpW(kT2, kT3);
+            a.rawCond(NE, other);
+            a.bind(end);
+            movX(outG(v), kT3);
+            later.push_back([this, w, &none, &other, &end] {
+                a.bind(none);
+                a.raw(0x2A0003E0u | unsigned(w) << 16 | unsigned(kT3));  // mov w17, w
+                a.rawBranch(end);
+                a.bind(other);
+                movX(kT3, kT2);
+                a.rawBranch(end);
+            });
             break;
         }
         case NOp::HasOwn: hasOwn(v); break;
@@ -3876,8 +3891,10 @@ struct GraphEmit
         const Node& n = nd(v);
         const int s = gpr(n.in[0], kT0), i = gpr(n.in[1], kT1), d = outG(v);
         Label& bad = out(v);
+        const graph::List<int> r = kept(keptFor(v));
         Label& outside = labels.emplace_back();
         Label& have = labels.emplace_back();
+        Label& done = labels.emplace_back();
         ld(At::LdrW, kT3, s, kStrLength);
         cmpW(i, kT3);
         cond(HS, bad);
@@ -3896,11 +3913,9 @@ struct GraphEmit
             };
             const auto below1024 = [this](int r) { a.raw(0x7100001Fu | 0x400u << 10 | unsigned(r) << 5); };
             Label& first = labels.emplace_back();
-            Label& done = labels.emplace_back();
             less(kT3, d, 0xD800);
             below1024(kT3);
             cond(LO, first);
-            a.bind(done);
             later.push_back([this, s, i, d, less, below1024, &first, &done] {
                 Label inside, chars;
                 a.bind(first);
@@ -3928,12 +3943,13 @@ struct GraphEmit
                 a.rawBranch(done);
             });
         }
-        later.push_back([this, s, i, d, &bad, &outside, &have] {
-            Label narrow;
+        a.bind(done);
+        later.push_back([this, r, s, i, d, pair = n.aux, &bad, &outside, &have, &done] {
+            Label narrow, pieces;
             a.bind(outside);
             a.rawImm(kT2, StringCell::kRope);
             rrr(0x6A000000u, kZ, kT3, kT2);
-            cond(NE, bad);  // (the instruction run once more joins it)
+            cond(NE, pieces);
             a.rawImm(kT2, StringCell::kLatin1);
             rrr(0x6A000000u, kZ, kT3, kT2);
             ld(At::LdrX, kT2, s, kStrChars);
@@ -3943,6 +3959,20 @@ struct GraphEmit
             a.bind(narrow);
             a.rawMemAt(At::LdrB, d, kT2, i);
             a.rawBranch(have);
+            // A text still in pieces is joined, once.
+            a.bind(pieces);
+            movX(kT0, s);
+            movX(kT1, i);
+            const std::int32_t room = save(r);
+            movX(0, kVm);
+            movX(1, kT0);
+            movX(2, kT1);
+            a.rawImm(3, pair);
+            cCall(reinterpret_cast<std::uint64_t>(&graphCharCode));
+            cAnswer(r, room);
+            a.rawZero(false, true, kT3, bad);
+            a.raw(0x51000400u | unsigned(kT3) << 5 | unsigned(d));  // sub d, answer, 1
+            a.rawBranch(done);
         });
     }
     void hasText(Id v)
@@ -5111,6 +5141,45 @@ struct GraphEmit
                 (void)gpr(n.in[k], k == 0 ? kT0 : k == 1 ? kT1 : 1);  // (what was in no register of its own, as `putElem` has it)
         a.rawBranch(cold);
     }
+    /// The number `x`, a double, at place `i` of the array of int32s `o`, over an element or right after the last where there is
+    /// room, when it is whole. Goes on where it is not.
+    void wholeNumber(int o, int i, int x, std::uint32_t bc, bool rests, Label& bad, Label& done)
+    {
+        using namespace graph;
+        Label no, last;
+        cmpX(x, kTag);
+        a.rawCond(HS, no);  // (an int32, which has no room)
+        rrr(0xCB000000u, kT3, x, kOff);  // sub x17, x, offset of doubles
+        fmovDX(kVT, kT3);
+        a.raw(0x1E780000u | unsigned(kVT) << 5 | 2u);  // fcvtzs w2, d
+        a.raw(0x1E620000u | 2u << 5 | unsigned(kVT));  // scvtf d, w2
+        fmovXD(kT2, kVT);
+        cmpX(kT2, kT3);
+        a.rawCond(NE, no);                                                 // (-0 too)
+        a.raw(0x8B204000u | 2u << 16 | unsigned(kTag) << 5 | 2u);  // add x2, x23, w2, uxtw
+        ld(At::LdrW, kT3, o, kArrayLength);
+        cmpW(i, kT3);
+        a.rawCond(HS, last);
+        ld(At::LdrX, 3, o, kArrayElems);
+        a.raw(0x8B204C00u | unsigned(i) << 16 | 3u << 5 | 3u);  // add x3, x3, w, uxtw 3
+        ld(At::LdrX, kT3, 3, 0);
+        cmpXI(kT3, kHole);
+        a.rawCond(EQ, no);
+        ld(At::StrX, 2, 3, 0);
+        a.rawBranch(done);
+        a.bind(last);
+        a.rawCond(NE, no);
+        ld(At::LdrW, kT3, o, kArrayCapacity);
+        cmpW(i, kT3);
+        a.rawCond(HS, no);
+        holes(o, bc, bad, rests);
+        ld(At::LdrX, 3, o, kArrayElems);
+        a.rawMemAt(At::StrX, 2, 3, i);
+        a.raw(0x11000400u | unsigned(i) << 5 | kT3);  // add w17, w, 1
+        ld(At::StrW, kT3, o, kArrayLength);
+        a.rawBranch(done);
+        a.bind(no);
+    }
     void putElem(Id v)
     {
         using namespace graph;
@@ -5269,7 +5338,7 @@ struct GraphEmit
         const std::uint64_t live = A.across[place_];
         const std::uint32_t place = place_;
         const bool stays = !n.aux;
-        later.push_back([this, v, o, i, x, d, stays, rests, appends, values, dbl, type, live, place, bc, inside, past, &again, &bad, &cold, &hole, &append, &done, &full, &far] {
+        later.push_back([this, v, o, i, x, d, stays, rests, appends, values, dbl, flt, num, type, live, place, bc, inside, past, &again, &bad, &cold, &hole, &append, &done, &full, &far] {
             a.bind(hole);
             holes(o, bc, bad, rests);
             if (values) {
@@ -5289,8 +5358,10 @@ struct GraphEmit
             moreRoom(v, again, cold);
             a.bind(far);
             moreRoom(v, again, cold, true);
-            // The runtime's: nothing it does there runs script, with the prototypes as they are.
             a.bind(cold);
+            if (!values && !dbl && !flt && num && type != ty::Int)
+                wholeNumber(o, i, x, bc, rests, bad, done);
+            // The runtime's: nothing it does there runs script, with the prototypes as they are.
             cmpWI(i, 0);
             cond(LT, bad);
             if (stays) {
@@ -5349,9 +5420,29 @@ struct GraphEmit
             a.rawZero(true, true, d, end);
             a.bind(text);
         }
-        for (int k = 0; k < 2; ++k)
-            if (const std::uint16_t t = nd(n.in[k]).type; !(t && !(t & ~graph::ty::Str)))
-                checkType(k ? kT1 : kT0, graph::ty::Str, false, slow);
+        const auto text = [&](int k) {
+            const std::uint16_t t = nd(n.in[k]).type;
+            return t && !(t & ~graph::ty::Str);
+        };
+        for (int k = 0; k < 2; ++k) {
+            if (text(k))
+                continue;
+            Label other, named;
+            if (text(1 - k)) {
+                // A small number beside a string: its name.
+                rrr(0xCB000000u, kT2, kT0 + k, kTag);
+                cmpXI(kT2, std::int32_t(VM::kSmallIndexKeys));
+                cond(graph::HS, other);
+                rrr(0x8B000C00u, kT2, kVm, kT2);  // add x16, x21, x16, lsl 3
+                ld(At::LdrX, kT2, kT2, std::int32_t(offsetof(VM, smallIndexKeys)));
+                a.rawZero(false, true, kT2, slow);
+                movX(kT0 + k, kT2);
+                a.rawBranch(named);
+                a.bind(other);
+            }
+            checkType(k ? kT1 : kT0, graph::ty::Str, false, slow);
+            a.bind(named);
+        }
         tableCall(append ? textStubs(B.vm_).append : textStubs(B.vm_).join, slow);
         movX(d, kT3);
         a.bind(end);
@@ -5592,6 +5683,46 @@ struct GraphEmit
         a.rawBranch(end);
         a.bind(other);
     }
+    /// `getTime`, or a getter in local time of a Date with the time value that `VM::dateParts` has. Goes on where it is another.
+    void dateQuick(Id v, const graph::CCallee& c, Label& end)
+    {
+        using namespace graph;
+        const bool time = c.fn == reinterpret_cast<std::uint64_t>(&scriptVmSsaDateTime);
+        const std::int64_t part = c.args[1] - CCallee::kImm;
+        if (!time && !(part & 1))
+            return;
+        const std::int32_t parts = std::int32_t(offsetof(VM, dateParts)), at = dateTimeOffset();
+        const int o = gpr(nd(v).in[0], kT0), d = outG(v);
+        Label slow;
+        ld(At::LdrB, kT3, o, kHdrCls);
+        cmpWI(kT3, int(ObjClass::Date));
+        a.rawCond(NE, slow);
+        ld(At::LdrB, kT3, o, kHdrFlags);
+        a.raw(0x72000000u | unsigned(32 - __builtin_ctz(cellflags::kHasRare)) % 32 << 16 | unsigned(kT3) << 5 | kZ);  // tst w17, #kHasRare
+        a.rawCond(NE, slow);
+        if (time) {
+            ld(At::LdrD, kVT, o, at);
+            boxF64(d, kVT, true);
+        } else {
+            ld(At::LdrX, kT1, o, at);
+            ld(At::LdrX, kT2, kVm, parts + std::int32_t(offsetof(VM::DateParts, time)));
+            cmpX(kT1, kT2);
+            a.rawCond(NE, slow);
+            a.rawImm(kT1, reinterpret_cast<std::uint64_t>(&ecmascript::datecalc::zoneEpoch()));
+            ld(At::LdrW, kT1, kT1, 0);
+            ld(At::LdrW, kT2, kVm, parts + std::int32_t(offsetof(VM::DateParts, epoch)));
+            cmpW(kT1, kT2);
+            a.rawCond(NE, slow);
+            ld(At::LdrW, kT1, kVm, parts + std::int32_t(offsetof(VM::DateParts, uses)));
+            a.raw(0x71000400u | unsigned(kT1) << 5 | kT1);  // subs w15, w15, #1
+            a.rawCond(LO, slow);
+            ld(At::StrW, kT1, kVm, parts + std::int32_t(offsetof(VM::DateParts, uses)));
+            ld(At::LdrW, kT1, kVm, parts + std::int32_t(offsetof(VM::DateParts, at) + 4 * std::size_t(part >> 1)));
+            a.raw(0x8B204000u | unsigned(kT1) << 16 | unsigned(kTag) << 5 | unsigned(d));  // add d, x23, w15, uxtw
+        }
+        a.rawBranch(end);
+        a.bind(slow);
+    }
     void callC(Id v)
     {
         using namespace graph;
@@ -5606,6 +5737,8 @@ struct GraphEmit
             sliceIs(v, c, end);
         if (c.fn == reinterpret_cast<std::uint64_t>(&GraphLower::graphOrder))
             orderInts(v, c, end);
+        if (c.fn == reinterpret_cast<std::uint64_t>(&scriptVmSsaDateTime) || c.fn == reinterpret_cast<std::uint64_t>(&scriptVmSsaDatePart))
+            dateQuick(v, c, end);
         if (putsInTable(c)) {
             // (What the table has no room for, or is no plain key, is the runtime's.)
             const std::uint64_t none = kUndefined;
@@ -6218,11 +6351,56 @@ struct GraphEmit
             a.raw(0xF100001Fu | (walk ? 0u : 1u << 10) | unsigned(kT3) << 5);  // cmp x17, #0 or #1
             cond(walk ? LT : EQ, to);
         };
-        if (!walk)
-            movX(kT1, gpr(n.in[1], kT1));
-        movX(kT0, gpr(n.in[0], kT0));
-        stub(walk ? graphStubs().walk : graphStubs().step);
-        failed(call);
+        if (walk) {
+            movX(kT0, gpr(n.in[0], kT0));
+            stub(graphStubs().walk);
+            failed(call);
+        } else {
+            // The entry after number w is there, at w + 1 less the number of the first: of a table whose state is in its cell.
+            const TableLayout t = tableLayout();
+            const int o = gpr(n.in[0], kT0), w = gpr(n.in[1], kT1);
+            const std::int32_t state = std::int32_t(JSObject::bytesFor(3));
+            Label& other = labels.emplace_back();
+            Label& past = labels.emplace_back();
+            static_assert(cellflags::kHasRare && !(cellflags::kHasRare & (cellflags::kHasRare - 1)));
+            ld(At::LdrB, 0, o, kHdrFlags);
+            a.raw(0x72000000u | unsigned(32 - __builtin_ctz(cellflags::kHasRare)) % 32 << 16 | 0u << 5 | kZ);  // tst w0, #kHasRare
+            cond(NE, other);
+            ld(At::LdrB, 0, o, kHdrAux);
+            cmpWI(0, 3);
+            cond(NE, other);
+            ld(At::LdrX, 2, o, state + t.entries);
+            ld(At::LdrX, 3, o, state + t.entries + 8);
+            cmpX(2, 3);
+            cond(EQ, other);
+            a.raw(0x31000400u | unsigned(w) << 5 | 1u);  // adds w1, w, #1
+            cond(MI, other);  // (a state is an int32)
+            ld(At::LdrX, 0, 2, t.seq);
+            rrr(0xEB000000u, 0, 1, 0);  // subs x0, x1, x0
+            cond(LO, other);
+            rrr(0x8B001400u, 2, 2, 0);  // add x2, x2, x0, lsl #5
+            cmpX(2, 3);
+            cond(HS, past);
+            ld(At::LdrX, 0, 2, t.seq);
+            cmpX(0, 1);
+            cond(NE, other);
+            ld(At::LdrB, 0, 2, t.live);
+            a.rawZero(false, false, 0, other);
+            a.rawAdd(kT3, 2, 32);
+            later.push_back([this, o, w, t, failed, &call, &end, &other, &past] {
+                a.bind(past);
+                ld(At::LdrX, 0, 3, t.seq - 32);
+                cmpX(1, 0);
+                a.rawImm(kT3, 0);
+                a.rawCond(HI, end);
+                a.bind(other);
+                movX(kT1, w);
+                movX(kT0, o);
+                stub(graphStubs().step);
+                failed(call);
+                a.rawBranch(end);
+            });
+        }
         a.bind(end);
         movX(outG(v), kT3);
         later.push_back([this, r, walk, failed, &leave, &call, &end] {
@@ -7556,7 +7734,7 @@ struct GraphJob
 
     GraphJob(VM& vm, CodeBlock* c)
         : code(c), notes(c->tier1->graphNotes.begin(), c->tier1->graphNotes.end()),
-          B((Asm::longBranchDefault() = c->code.size() > 4000, vm), c)
+          B((Asm::longBranchDefault() = c->code.size() > 16000, vm), c)  // (some 10 bytes for an instruction: a conditional branch reaches a megabyte)
     {
         Asm::longBranchDefault() = false;
     }

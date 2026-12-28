@@ -226,12 +226,16 @@ JSObject* newNativeThis(VM& vm, JSFunction* f, Shape* root);
 /// for another argument.
 FastNative dateCtorNative() noexcept;
 JSObject* newDateQuick(VM& vm, JSValue from, std::uint32_t argc);
+/// `new Date(y, m, ...)` of numbers, null when one is something else.
+JSObject* newDateOf(VM& vm, const JSValue* args, std::uint32_t argc);
 /// `Date.prototype.getTime` (and `valueOf`), and its answer for `self`: false when that is no Date.
 FastNative dateGetTimeNative() noexcept;
 FastNative dateGetterNative() noexcept;
 bool dateTimeQuick(JSValue self, JSValue* out) noexcept;
 /// Part `part` of `self` (the native data of `getHours` and its kind) into `out`; false when `self` is no Date.
 bool datePartQuick(JSValue self, std::uintptr_t part, JSValue* out);
+/// Where in its cell a Date with no `Rare` has its time value.
+std::int32_t dateTimeOffset() noexcept;
 /// `DataView.prototype.getInt8` and the others: data is the element kind, and 256 for a set.
 FastNative dataViewAccessNative() noexcept;
 /// `%TypedArray%.prototype.set`, which optimized code does in place between two arrays of bytes.
@@ -309,6 +313,7 @@ struct TableLayout
     std::int32_t slots = 0, key = 0, value = 0, live = 0, seq = 0;
     std::int32_t used = 0;  ///< in the state: the slots of the index that are not empty
     std::int32_t nextSeq = 0;  ///< in the state: the number of the next entry to come
+    std::int32_t walked = 0;  ///< in the state, a byte: a walk has begun
     bool ok = false;
 };
 TableLayout tableLayout() noexcept;

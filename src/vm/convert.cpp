@@ -114,6 +114,13 @@ Key toPropertyKey(VM& vm, JSValue v)
     return s;
 }
 
+void nameSmallNumbers(VM& vm)
+{
+    for (std::int32_t k = 0; k < std::int32_t(VM::kSmallIndexKeys); ++k)
+        if (!vm.smallIndexKeys[k])
+            detail::decRef(toPropertyKey(vm, JSValue::int32(k)));
+}
+
 namespace {
 
 /// The text of `x`, then `y`'s, in a new string.
@@ -146,9 +153,10 @@ JSValue concatStrings(VM& vm, JSValue a, JSValue b)
     if (total <= ContextImpl::kInternedLength) {
         if (x->interned && y->interned && !vm.tearingDown) {
             // Two atoms: most often a name made the same way again and again. The join is kept as an atom too.
-            VM::JoinSeen& seen =
-                vm.joinsSeen[((reinterpret_cast<std::uintptr_t>(x) >> 4) * 31 + (reinterpret_cast<std::uintptr_t>(y) >> 4)) %
-                             VM::kJoinsSeen];
+            // (Two places for a pair.)
+            VM::JoinSeen* const place = &vm.joinsSeen[((reinterpret_cast<std::uintptr_t>(x) >> 4) * 31 + (reinterpret_cast<std::uintptr_t>(y) >> 4)) %
+                                                      VM::kJoinsSeen & ~std::size_t(1)];
+            VM::JoinSeen& seen = place[place[1].head == x && place[1].tail == y];
             if (seen.head == x && seen.tail == y && seen.joined) {
                 const JSValue atom = JSValue::cell(seen.joined);
                 retain(atom);
@@ -156,12 +164,13 @@ JSValue concatStrings(VM& vm, JSValue a, JSValue b)
             }
             if (seen.head != x || seen.tail != y) {
                 // Met once: noted, and made as any other join (which may yet be appended to in place).
-                if (seen.joined) {
-                    detail::decRef(seen.head);
-                    detail::decRef(seen.tail);
-                    detail::decRef(seen.joined);
+                if (const VM::JoinSeen& old = place[1]; old.joined) {
+                    detail::decRef(old.head);
+                    detail::decRef(old.tail);
+                    detail::decRef(old.joined);
                 }
-                seen = VM::JoinSeen{x, y, nullptr};
+                place[1] = place[0];
+                place[0] = VM::JoinSeen{x, y, nullptr};
                 return joined(vm, x, y);
             }
             const JSValue atom = fromValue(vm, vm.ctx.concat(x->text(), y->text()));  // interned, being short
@@ -389,6 +398,7 @@ struct Pieces
             writeDigits(k, to, digits);
             to += digits;
             number = true;
+            nameSmall(vm, v[i]);
         } else if (isString(v[i])) {
             const StringCell* const c = asString(v[i]);
             if ((c->bits & (StringCell::kRope | StringCell::kLatin1)) || c->length > std::size_t(text + kRoom - to))
@@ -416,12 +426,29 @@ struct Pieces
 
 JSValue concatAll(VM& vm, const JSValue* v, std::uint32_t n, CodeBlock* code, std::uint32_t index)
 {
-    // (Two names are perhaps one: `VM::joinsSeen`.)
-    if (n == 2 && isString(v[0]) && isString(v[1]) && asString(v[0])->interned && asString(v[1])->interned)
-        return concatStrings(vm, v[0], v[1]);
     if (n == 1 && isString(v[0])) {
         retain(v[0]);
         return v[0];
+    }
+    // (Names are perhaps one, `VM::joinsSeen`; the empty ones do not count. As compiled code has it: what that leaves for want of room
+    // has to make a string here, which finds some.)
+    std::size_t length = 0;
+    std::uint32_t names = 0, first = n;
+    for (; names < n && isString(v[names]) && asString(v[names])->interned; ++names)
+        if (asString(v[names])->length) {
+            length += asString(v[names])->length;
+            first = std::min(first, names);
+        }
+    if (names == n && first < n && length <= ContextImpl::kInternedLength) {
+        retain(v[first]);
+        JSValue sum = v[first];
+        for (std::uint32_t i = first + 1; i < n; ++i) {
+            if (!asString(v[i])->length)
+                continue;
+            const Handle head = Handle::adopt(sum);
+            sum = concatStrings(vm, sum, v[i]);
+        }
+        return sum;
     }
     if (StringCell* const made = joinShort(vm, v, n))
         return JSValue::cell(made);
@@ -453,6 +480,14 @@ JSValue concatAll(VM& vm, const JSValue* v, std::uint32_t n, CodeBlock* code, st
         pieces.write(cell->mutableChars());
         return JSValue::cell(cell);
     }
+    if (n > 2 && isString(v[0]) && asString(v[0])->length >= kSharedLength) {
+        // (Pieces at the end of a long text: joined first, they go there as one.)
+        const JSValue tail = concatAll(vm, v + 1, n - 1);
+        if (tail.isException())
+            return tail;
+        const Handle keep = Handle::adopt(tail);
+        return concatStrings(vm, v[0], tail);
+    }
     // (A template may begin with a number.)
     JSValue sum = n ? toStringValue(vm, v[0]) : makeString(vm, StringView());
     for (std::uint32_t i = 1; i < n; ++i) {
@@ -470,19 +505,21 @@ JSValue appendAll(VM& vm, JSValue& slot, const JSValue* v, std::uint32_t n)
     Pieces pieces;
     if (vm.deferred && isString(slot) && pieces.look(v, n)) {
         // As `appendInPlace` with a register that owns its string: written after its text, or after a copy with room.
+        pieces.reach(v);
+        if (Char* const to = roomAtEnd(vm, slot, pieces.total)) {
+            pieces.write(to);
+            return JSValue::undefined();
+        }
         StringCell* s = asString(slot);
         const std::size_t length = std::size_t(s->length) + pieces.total;
         const bool sole = (s->bits & StringCell::kSole) && s->rc == 0 && !s->interned;
-        const bool fits = sole && s->capacity() >= length;
-        if (fits || (length >= 32 && length <= 0xFFFFFFF0u && (sole || length < kSharedLength) && !s->isRope())) {
-            pieces.reach(v);
-            if (!fits) {
-                vm.ctx.reserve(appendRoom(length) * sizeof(Char));
-                StringCell* const old = s;
-                s = vm.ctx.newStringRoom(old->text(), StringView(), appendRoom(length));
-                s->bits |= StringCell::kSole;
-                slot = JSValue::cell(s);
-            }
+        if (length <= 0xFFFFFFF0u && (sole || length < kSharedLength)) {
+            const std::size_t room = ownRoom(length);
+            vm.ctx.reserve(room * sizeof(Char));
+            StringCell* const old = s;
+            s = vm.ctx.newStringRoom(old->text(), StringView(), room);
+            s->bits |= StringCell::kSole;
+            slot = JSValue::cell(s);
             pieces.write(s->mutableChars() + (length - pieces.total));
             s->length = std::uint32_t(length);
             s->hash_ = 0;

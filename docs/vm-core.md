@@ -293,6 +293,14 @@ that instruction (an "exit"), and the next compile does not guess there. What it
   says where a handler had a trap last. Another handler or trap goes to the routine.
 - The array methods that call back have loops in JavaScript for a proxy too (`kArrayCallbacks` from `kOfProxy`): `k in this`
   and `this[k]` in the order of the language, so that `trapStub` calls the traps.
+- The methods of typed arrays that call back have such loops too (`kArrayCallbacks` from `kOfTyped`, `typedInScript`). They read `this[k]`
+  up to the length at the start (`sized`). A species that may run script and a value for `this` take the way in C++. `from` with a function
+  has one over an array of numbers (`typedFromInScript`). `forEach` of a Set and of a Map are two more (`tableInScript`): each walks its
+  table while that iterates as made. The array that such a walk of a Map gives for an entry is not made where only its elements are read
+  (`Pass::literals`). `indexOf`, `lastIndexOf` and `includes` of a number compare the elements as they lie in the buffer (`placeOf`).
+- A Date is a number at once (`+date`, `a - b`, `a < b`) while its prototype turns it into one as made (`dateNumber`). The parts of the local
+  time asked for last stay in `VM::dateParts`, made by one split of the time (`localParts`). A getter in the graph tier reads them there while the time value, the zone and the count of
+  uses are the same (`GraphEmit::dateQuick`). `new Date` of up to 3 numbers is one C call (`scriptVmGraphNewDate`), by any name of the function.
 - The natives these loops call (is it an array, an array for the results, cut to length) run no script (`arrayHelperOf`).
   Optimized code tests the class in place and calls the others as C functions. `Array.isArray` is a test in place too (`IsArray`).
   The rounds of such a loop count for its caller too (`countRounds`): the caller's optimized code runs the loop in place.
@@ -1018,7 +1026,7 @@ may read the box. While the flag is 1, the slice in the box grows in place; else
   the element on the way into the body only (`stepTest`, `stepValue`): it needs no value for the end.
 - The start and the early end of an iteration are the same: `iterBegin` calls the `Symbol.iterator` method of an ordinary object
   or a proxy (`JNotPlainIter`), and `iterEnd` calls `return`. An error in the body closes the iterator by `IterClose`.
-  `[...a]` and `yield*` take the same steps. `Array.from` does so in a loop in JavaScript (`given`).
+  `[...a]` and `yield*` take the same steps (`genStepOp`: a value, no result object). `Array.from` does so in a loop in JavaScript (`given`).
 - A call `f(a, b, ...list)` with one spread, the last, makes no array: `CallSpread` finds `a`, `b` and the list in the registers
   after `this` (its count is odd: 1, and 2 for each argument before the list). A plain array goes over the registers as it is;
   of anything else the runtime makes an array first. Other spread calls collect their arguments in an array (count 0).
@@ -1059,10 +1067,13 @@ has found to be an int32 (`kFIntKey`): the code tests its tag again, so a pass m
 adds an entry where the entries and the index have room. The first entry of a table, one that needs more room, and any other key
 are `scriptVmTablePut`'s. A table takes room for 4 entries and an index of 8 slots at its first one (`TableState::kFirst`).
 `TableState::front` is the first entry that may be live. `remove` moves it on, so a table used as a queue does not look at its deleted
-entries again at each step.
+entries again at each step. An entry that was added last and is removed leaves nothing behind (a search tries a value and takes it
+back), and its number is given again. This ends with the first walk of the table (`TableState::walked`): a walk knows its place by
+the number.
 
 The first key of a table makes one block for 2 entries and 8 places of the index (`TableState::takeFirst`). The table keeps this
 block as long as it lives. A table that stays empty has no block, so a walk over many such tables reads less memory. `new Map` and `new Set` without a value to copy from are one C call (`scriptVmGraphNewTable`).
+`new Map(map)` and `new Set(set)` copy the entries and the index as they are (`TableState::copy`), while such a table iterates as made.
 
 **Calls in the graph tier.** `callJs` calls a function in JavaScript straight. These forms are special:
 
@@ -1073,11 +1084,18 @@ block as long as it lives. A table that stays empty has no block, so a walk over
   call of what it is bound to, on the object that it is bound to (`bareCall`). The code compares the function first. While the
   instruction is lowered, `told_` has the two registers of the window. An exit finds the registers as the program left them.
 - A place with more functions than the profile keeps, or with none that is likely, calls whichever it finds (`callAny`).
+- A getter on a prototype that only reads (`return this.reader.index`, where `index` may be such a getter too) is read in place in the graph
+  tier, with one way through it (`readByGetter`). The checks leave for the place of the first read, which then calls the getter.
+- An element of a `Uint32Array` is an int32 in the graph tier while the place has met no other (`smallWords`); an exit takes the rest.
 - A native with a direct form (`Rare::direct`) is a C call (`directCall`). The direct form runs no script and throws nothing. It
   answers 0 when the case is not its own. It must have changed nothing then, because the call is made again outside.
 
-**Iteration in the graph tier.** `IterInit` of a Map or a Set (`TabWalk`) and of a generator that iterates as made (`CkGenIter`),
+**Iteration in the graph tier.** An array has the shape that arrays start with, or that of a match with its three properties (`noteWalk`
+says which): `const [, name] = s.match(re)` reads the elements in place.
+`IterInit` of a Map or a Set (`TabWalk`) and of a generator that iterates as made (`CkGenIter`),
 and each step along a Map or a Set (`TabStep`, with the number of the entry from `TabSeq`), use shared routines of `GraphStubs`.
+A step looks in place first at the entry whose number is one more: it is at that number less the number of the first entry while no
+entry before it was dropped. `TabSeq` guesses the same number, so that no round of a loop waits for a read of the round before.
 A table with missing numbers goes to the runtime (`scriptVmTableWalk`, `scriptVmTableStep`). The profile says what an `IterInit`
 has met (`elemprof::kTableIter`, `kGenIter`). It also says whether an array was one of int32s or doubles (`noteWalk`). Where none
 was, the walk checks the class once and reads elements as an index loop does (`walksValues`, `walked`). An array of another kind,
@@ -1089,8 +1107,11 @@ A `for...in` over a plain object whose names are all its own gets them from one 
 comparison of the shape id (`LdShape`) with that of the start, which costs nothing in a loop that writes no shape. `o[k]` of the
 name the loop is at reads the slot with the number of the name (`LdNth`), where the shape is marked `Shape::kListed`.
 
-**Templates.** A template (`StrCat`) of 2 or 3 pieces that are strings or numbers is one C call (`graphJoin2`, `graphJoin3`). Of short
-strings and int32s `joinShort` writes the characters in one step.
+**Templates.** A string and a number make a `Join`: its routine takes the name of a small number (`VM::smallIndexKeys`), once a
+program has written 256 of them, and leaves the others to C. A template (`StrCat`) of more pieces is one of `ropeStubs`, which
+takes such names too, and an empty piece. Of short strings and int32s `joinShort` writes the characters in one step.
+Short pieces that are all names make a name, as `x + y` of two names does: pair by pair from `VM::joinsSeen`, or in one step where a pair
+is new. So a key like `type + '-' + name` is not looked up in the table of names again.
 
 **Spread.** `[...a, x]` adds `x` to the end of the new list with `PushLit`. `Math.max(...list)` reads the list in one C call
 (`spreadCall`).
@@ -1308,7 +1329,7 @@ prototype gets a shape again if it never lost a property (`JSObject::leaveDictio
 `{ a, ...o }` and `Object.assign(t, o)` of plain objects of up to 256 plain properties find the place of each first, then copy the values
 (`takeAllFrom` onto an empty object, `mergeFrom` onto another).
 
-`text.split(separator)` of two cells that came before gives a copy of the pieces kept then (`VM::splitHits`, 64 places, 256 pieces at
+`text.split(separator)` of a text and a separator (a string, or the number of a RegExp's pattern) that came before gives a copy of the pieces kept then (`VM::splitHits`, 512 places, two for a hash, 256 pieces at
 most). A collection takes out what was not asked for since the one before.
 
 A name made at run time makes at most 128 children of one shape, and 8 once the program has 65,536 shapes. The next one makes the
@@ -1419,8 +1440,12 @@ give back another one than the `new` made.
   (`GraphStubs::texts`). `text[i] === "x"` compares the units and makes no string.
 - `s += t` on a local that only strings reach appends in place (`Append`, `Unshare`; "Registers of frames", rule 5).
 - `s += a + b + c` with a string among the pieces is one instruction (`AppendAll`): it writes the pieces at the end of
-  `s`, and makes no string of them first. A chain of `+` keeps its numbers as numbers until the text is written
-  (`ToConcat`, `concatAll`).
+  `s`, and makes no string of them first. A piece of `kLinkedLength` units or more is not copied, nor is an `s` as long that
+  came from elsewhere: `s` becomes a rope that has `kSole`, and what comes next goes to the end of its last piece
+  (`roomAtEnd`, `TextStubs::append` and `appendAll`, with cells of the same sizes). So text that is built in levels, as
+  markup is, is copied once. A chain of `+` keeps its numbers as numbers until the text is written
+  (`ToConcat`, `concatAll`), from the value before its first literal on. `s = s + '<' + x` is an `AppendAll` too
+  (`Compiler::growsAt`).
 - An atom cannot be appended in place, so a change that interns more strings must leave out strings that will grow.
 - `sort` with a comparison is a merge sort of the runs that are there (`mergeSort`: powersort, with galloping). The
   comparison is called through `VM::callRepeated`, which keeps what its checks found. A comparison that is only
@@ -1428,7 +1453,8 @@ give back another one than the `new` made.
 - A comparison that only compares one part of each side (`a.x - b.x`, `a.name < b.name ? -1 : 1`), or a second one when
   the first are the same, is not called either (`sort_keys.cpp`). Its bytecode is run on imagined pairs, one for each
   order of the parts, and the sort compares the parts, read once. An item without that part as a plain property of its
-  own makes the sort call it.
+  own makes the sort call it. What the last such comparison does is kept (`VM::comparison`), so a sort of few items by
+  the same one again does not run its bytecode again.
 - When a comparison must be called for more than `kScriptSort` elements, and the program has sorted enough before
   (`worthScript`), `mergeInScript` runs the same merge sort in JavaScript. It asks for the same comparisons in the same
   order, so an array sorts the same way before and after. The first

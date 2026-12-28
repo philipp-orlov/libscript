@@ -318,17 +318,40 @@ DIRECT(scriptVmArrayConcat)
     std::uint64_t room = 0;
     if (vm->concatSpreadEpoch != vm->globalEpoch)
         return 0;  // (the native looks at Symbol.isConcatSpreadable, and notes what it found)
+    const JSArray* first = nullptr;
+    bool alike = true, numbers = true;  // (all as the first array that is not empty holds them; all numbers)
     for (std::uint32_t i = 0; i <= argc; ++i) {
         const JSValue v = thisAndArgs[i];
         const JSArray* const a = !i || isObject(v) ? plainArray(*vm, v) : nullptr;
         if ((!i || isObject(v)) && (!a || a->h.shape != vm->concatSpreadShape))
             return 0;
+        first = a && !room ? a : first;
+        alike = alike && (a ? !a->length || a->h.cls == first->h.cls : fits(first, v));
+        numbers = numbers && (a ? !a->boxed() || a->packed == a->length : v.isNumber());
         room += a ? a->length : 1;
     }
     if (room > (1u << 20))
         return 0;
     JSArray* out = nullptr;
     try {
+        if (alike && room <= JSArray::kMostSmall) {
+            // A few elements: moved as they are.
+            out = smallArray(*vm, std::uint32_t(room));
+            out->h.cls = first->h.cls;
+            JSValue* to = out->store;
+            for (std::uint32_t i = 0; i <= argc; ++i) {
+                const JSValue v = thisAndArgs[i];
+                if (!isObject(v)) {
+                    *to++ = stored(first, v);
+                    continue;
+                }
+                const auto* const a = static_cast<const JSArray*>(asObject(v));
+                for (std::uint32_t k = 0; k < a->length; ++k)
+                    *to++ = a->store[k];
+            }
+            out->packed = numbers && first->boxed() ? out->length : 0;
+            return handArray(*vm, out);
+        }
         if (room <= JSArray::kMostSmall) {
             out = smallArray(*vm, std::uint32_t(room));
             out->length = 0;
@@ -424,11 +447,15 @@ DIRECT(scriptVmArrayShift)
     if (!a->length)
         return JSValue::undefined().bits;
     const JSValue v = a->get(0);  // (its count goes with it)
-    const std::uint32_t old = a->length;
-    a->closeGap(*vm, 0, 1);
+    if (const std::uint32_t old = a->length; a->store == a->small && old <= JSArray::kSmall + 1) {
+        for (std::uint32_t i = 1; i < old; ++i)
+            a->store[i - 1] = a->store[i];
+        a->length = old - 1;
+    } else {
+        a->closeGap(*vm, 0, 1);
+    }
     if (a->packed)
         --a->packed;
-    a->shrinkIfIdle(*vm, old);
     return v.isHole() ? JSValue::undefined().bits : directResult(*vm, v);
 }
 
@@ -468,6 +495,21 @@ DIRECT(scriptVmArrayUnshift)
     for (std::uint32_t i = 0; i < argc; ++i)
         if (!fits(a, thisAndArgs[1 + i]))
             return 0;
+    // (One before a few in the cell: they move up here. Or into the room at the front.)
+    const std::uint32_t n = a->length;
+    const bool few = a->store == a->small && n < a->capacity && n <= JSArray::kSmall;
+    if (argc == 1 && (few || (a->ownsElems() && a->front()))) {
+        if (few) {
+            for (std::uint32_t i = n; i; --i)
+                a->store[i] = a->store[i - 1];
+        } else {
+            a->moveStart(-1);
+        }
+        a->store[0] = stored(a, thisAndArgs[1]);
+        a->length = n + 1;
+        a->packed = a->boxed() && thisAndArgs[1].isNumber() ? a->packed + 1 : 0;
+        return JSValue::int32(std::int32_t(n + 1)).bits;
+    }
     try {
         a->insertGap(*vm, 0, argc);
     } catch (...) {
@@ -753,7 +795,16 @@ bool defineNew(VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
     try {
         JSObject* const d = asObject(thisAndArgs[3]);
         const VM::DescriptorSlots* const at = vm->descriptorSlotsOf(d);
-        if (!at || o->findOwn(*vm, key))
+        if (!at)
+            return false;
+        // (The shape that the last such object got: alive, it is of this name after that shape.)
+        const std::uint32_t from = o->h.shape;
+        std::uint32_t& hit = vm->defineHits[(from ^ reinterpret_cast<std::uintptr_t>(key) >> 4) % std::size(vm->defineHits)];
+        const auto known = [&]() -> const Shape* {
+            const Shape* const next = hit && !o->isProto() ? vm->shapeById(hit) : nullptr;
+            return next && next->id == hit && next->key == key && next->parent && next->parent->id == from ? next : nullptr;
+        };
+        if (!known() && o->findOwn(*vm, key))
             return false;
         for (unsigned k = 0; k < 6; ++k) {
             has[k] = at->at[k] >= 0;
@@ -774,7 +825,14 @@ bool defineNew(VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
                 attrs |= attr::kWritable;
             retain(value);
         }
+        if (const Shape* const next = known(); next && next->attrs == attrs && next->count <= o->h.aux) {
+            *o->slotAt(next->count - 1) = value;
+            o->h.shape = hit;
+            return true;
+        }
         o->addProperty(*vm, key, value, attrs);
+        if (!o->isProto() && !o->isDictionary(*vm) && key != vm->atoms.symHasInstance)
+            hit = o->h.shape;
     } catch (...) {
         return false;
     }

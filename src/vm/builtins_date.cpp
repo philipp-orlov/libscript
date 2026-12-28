@@ -477,13 +477,47 @@ JSObject* newDateQuick(VM& vm, JSValue from, std::uint32_t argc)
     return o;
 }
 
+JSObject* newDateOf(VM& vm, const JSValue* args, std::uint32_t argc)
+{
+    for (std::uint32_t i = 0; i < argc; ++i)
+        if (!args[i].isNumber())
+            return nullptr;
+    double local;
+    bi::fromComponents(vm, args, argc, &local);
+    JSObject* const o = bi::newDateCell(vm, vm.rootShapeFor(vm.protos.date, 3));
+    static_cast<bi::DateState*>(o->embeddedState())->tv = bi::dc::timeClip(bi::dc::utcOf(local));
+    return o;
+}
+
 bool datePartQuick(JSValue self, std::uintptr_t part, JSValue* out)
 {
     const bi::DateState* d = bi::stateOf(self);
     if (!d)
         return false;
-    *out = JSValue::boxNumber(std::isnan(d->tv) ? bi::dc::kNaN : bi::dc::partOf(d->tv, part & 1, unsigned(part >> 1)));
+    if (std::isnan(d->tv)) {
+        *out = JSValue::boxNumber(bi::dc::kNaN);
+        return true;
+    }
+    if (part & 1) {
+        VM::DateParts& p = vmOf(asObject(self)).dateParts;
+        std::uint64_t time;
+        std::memcpy(&time, &d->tv, sizeof time);
+        if (p.asked == time) {
+            bi::dc::localParts(d->tv, p.at);
+            p.time = time;
+            p.epoch = bi::dc::zoneEpoch().load(std::memory_order_relaxed);
+            p.uses = 500;
+        }
+        p.asked = time;
+    }
+    *out = JSValue::boxNumber(bi::dc::partOf(d->tv, part & 1, unsigned(part >> 1)));
     return true;
+}
+
+std::int32_t dateTimeOffset() noexcept
+{
+    static const bi::DateState state;
+    return std::int32_t(JSObject::bytesFor(3)) + std::int32_t(reinterpret_cast<const char*>(&state.tv) - reinterpret_cast<const char*>(&state));
 }
 
 bool dateTimeQuick(JSValue self, JSValue* out) noexcept
@@ -492,6 +526,31 @@ bool dateTimeQuick(JSValue self, JSValue* out) noexcept
     if (d)
         *out = JSValue::boxNumber(d->tv);
     return d != nullptr;
+}
+
+bool dateNumber(VM& vm, JSObject* o, double* out)
+{
+    const bi::DateState* const d = bi::stateOf(toJSValue(o));
+    if (!d)
+        return false;
+    const Shape* const shape = o->shapeOf(vm);
+    JSObject* const proto = vm.protos.date;
+    if (shape->count || shape->isDictionary() || shape->proto != proto || !proto)
+        return false;
+    if (vm.dateEpoch != vm.globalEpoch || vm.dateProto != proto) {
+        const auto has = [&](Key name, auto made) {
+            std::uint8_t attrs = 0;
+            const JSValue* const slot = proto->findOwn(vm, name, &attrs);
+            const Rare* const r = slot && !(attrs & attr::kAccessor) && isFunction(*slot) ? asObject(*slot)->rare() : nullptr;
+            return r && r->native == made;
+        };
+        if (!has(vm.atoms.symToPrimitive, bi::dateToPrimitive) || !has(vm.atoms.valueOf_, bi::dateGetTime) || !vm.watchMethod(proto, proto))
+            return false;
+        vm.dateEpoch = vm.globalEpoch;
+        vm.dateProto = proto;
+    }
+    *out = d->tv;
+    return true;
 }
 
 }  // namespace vm

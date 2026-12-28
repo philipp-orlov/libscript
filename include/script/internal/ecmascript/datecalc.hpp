@@ -4,6 +4,7 @@
 // Time values (milliseconds since 1970 in UTC) and the calendar over them, shared by the engines' Date.
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -39,11 +40,15 @@ double msFromTime(double t);
 /// Part `part` (0 the year, then month, date, day of the week, hours, minutes, seconds, milliseconds) of the finite time value
 /// `t`, in local time or UTC.
 double partOf(double t, bool local, unsigned part);
+/// All eight in local time, at once.
+void localParts(double t, std::int32_t* parts);
 double makeTime(double hour, double min, double sec, double ms);
 double makeDay(double year, double month, double date);
 double makeDate(double dayCount, double time);
 double timeClip(double time);
 double offsetAt(double utc);
+/// Counts the changes of the local zone (`localZoneChanged`, `setLocalZone`).
+const std::atomic<std::uint32_t>& zoneEpoch() noexcept;
 double localTime(double t);
 double utcOf(double local);
 std::string zoneName(double utc);

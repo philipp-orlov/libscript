@@ -471,10 +471,9 @@ bool finishLength(VM& vm, JSValue a, double n)
     return setProperty(vm, a, vm.atoms.length, JSValue::boxNumber(n), true);
 }
 
-/// Where in `kArrayCallbacks` the loops of a proxy and those of `Array.from` begin, and where those of `sort` are.
-constexpr std::size_t kFromLike = 11, kOfProxy = 12, kFromIterable = 20, kSort = 22, kMerge = 23, kReduceRight = 24, kAt = 26, kFlatMap = 27, kOfTyped = 28, kTypedReduce = kOfTyped + 9;
+/// Where in `kArrayCallbacks` the loops of a proxy, of `Array.from`, of typed arrays and of tables begin, and where those of `sort` are.
+constexpr std::size_t kFromLike = 11, kOfProxy = 12, kFromIterable = 20, kSort = 22, kMerge = 23, kReduceRight = 24, kAt = 26, kFlatMap = 27, kOfTyped = 28, kTypedReduce = kOfTyped + 9, kOfTable = kTypedReduce + 4, kTypedFrom = kOfTable + 2;
 JSValue scriptCallback(VM& vm, std::size_t index);
-bool worthScript(VM& vm, double length);
 void countRounds(VM& vm, std::uint32_t rounds) noexcept;
 
 /// The length of `items` for `Array.from` with the `this` value `self`, when it is a plain object that is not iterable and has a
@@ -579,6 +578,8 @@ NATIVE(arrayFrom)
         (asObject(items)->cls() == ObjClass::Set || asObject(items)->cls() == ObjClass::Map || asObject(items)->cls() == ObjClass::Iterator))
         if (JSArray* const made = arrayOfTable(vm, items))
             return toJSValue(made);
+    if (mapFn.isUndefined() && !viaCtor && typedIterationIntact(vm, items) && !isBigKind(static_cast<JSTypedArray*>(asObject(items))->kind))
+        return toJSValue(numbersOf(vm, static_cast<JSTypedArray*>(asObject(items))));
     const bool plain = !viaCtor && thisArg.isUndefined() && worthScript(vm, 8);
     Handle characters;
     if (!viaCtor && (plain || mapFn.isUndefined()) && stringIterationIntact(vm, items) && asString(items)->length <= 1 << 20) {
@@ -591,8 +592,11 @@ NATIVE(arrayFrom)
         if (made && arrayIterationIntact(vm, characters.get()))
             items = characters.get();
     }
-    if (JSValue state; plain && !mapFn.isUndefined() && (arrayIterationIntact(vm, items) || tableWalk(vm, items, &state))) {
-        const std::uint32_t size = hasElems(items) ? static_cast<JSArray*>(asObject(items))->length : tableSizeOf(asObject(items));
+    if (JSValue state; plain && !mapFn.isUndefined() && (arrayIterationIntact(vm, items) || tableWalk(vm, items, &state) || typedIterationIntact(vm, items))) {
+        const JSObject* const list = asObject(items);
+        const std::uint32_t size = hasElems(items)                          ? static_cast<const JSArray*>(list)->length
+                                   : list->cls() == ObjClass::TypedArray ? static_cast<const JSTypedArray*>(list)->length
+                                                                            : tableSizeOf(asObject(items));
         if (size <= 1 << 20) {
             const JSValue given[3] = {items, mapFn, JSValue::int32(std::int32_t(size))};
             return vm.call(scriptCallback(vm, kFromIterable), JSValue::undefined(), given, 3);
@@ -2485,23 +2489,43 @@ const struct
         acc = callback(acc, this[k], k, this);
     return acc;
 })JS"},
+    // (From here on: of a Set and a Map. The bits: 67108864 walks, which says that the loop goes along the table itself, 134217728 slowEach.)
+    {"forEach", 201326592, R"JS(function (callback, thisArg = void 0) {
+    if (thisArg !== void 0 || typeof callback !== 'function' || !walks(false, this))
+        return slowEach(false, this, callback, thisArg);
+    for (const v of this)
+        callback(v, v, this);
+})JS"},
+    {"forEach", 201326592, R"JS(function (callback, thisArg = void 0) {
+    if (thisArg !== void 0 || typeof callback !== 'function' || !walks(true, this))
+        return slowEach(true, this, callback, thisArg);
+    for (const v of this)
+        callback(v[1], v[0], this);
+})JS"},
+    // (`from` of a typed array, `out`, with a function.)
+    {"from", 0, R"JS(function (out, items, callback, len) {
+    for (let k = 0; k < len; k++)
+        out[k] = callback(items[k], k);
+    return out;
+})JS"},
 };
 static_assert(std::size(kArrayCallbacks) == std::extent_v<decltype(VM::scriptCallbacks)>);
 
 /// Method `index` of `kArrayCallbacks` as a function the VM keeps. All are made at the first use of one, as stubs:
-/// nothing is parsed until a stub is called (`lazyBuiltin`).
+/// nothing is parsed until a stub is called (`lazyBuiltin`). Those of typed arrays and tables are made apart.
 JSValue scriptCallback(VM& vm, std::size_t index)
 {
     if (vm.scriptCallbacks[index].isUndefined()) {
         static constexpr const char16_t* kNames[] = {u"own",  u"filled", u"cut",  u"slow", u"slowReduce", u"hole",  u"zeros",   u"proxy",
                                                      u"list", u"size",   u"made", u"put",  u"taken",      u"write", u"slowSort", u"like", u"slowFrom", u"slowReduceRight",
-                                                     u"slowAt", u"slowFlatMap", u"flat", u"sized", u"alike", u"shorter", u"slowTyped", u"slowTypedReduce"};
+                                                     u"slowAt", u"slowFlatMap", u"flat", u"sized", u"alike", u"shorter", u"slowTyped", u"slowTypedReduce", u"walks", u"slowEach"};
         constexpr int kHelpers = int(std::size(kNames));
         const FastNative natives[kHelpers] = {scriptOwnElements, scriptFilledLike, scriptCutTo, scriptIterateSlow, scriptReduceSlow,
                                               scriptHole,        scriptZeros,      scriptIsProxy, scriptIsList,    scriptToLength,
                                               scriptMade,        scriptPut,        scriptTaken, scriptWrite,       scriptSortSlow,
                                               scriptLike,        scriptFromSlow,   scriptReduceRightSlow, scriptAtSlow, scriptFlatMapSlow, scriptFlat,
-                                              scriptTypedSize,   scriptTypedAlike, scriptTypedShorter, scriptTypedSlow,  scriptTypedReduceSlow};
+                                              scriptTypedSize,   scriptTypedAlike, scriptTypedShorter, scriptTypedSlow,  scriptTypedReduceSlow,
+                                              kTableHelpers[0],  kTableHelpers[1]};
         Box* boxes[kHelpers];
         for (int i = 0; i < kHelpers; ++i)
         {
@@ -2515,7 +2539,8 @@ JSValue scriptCallback(VM& vm, std::size_t index)
             boxes[i] = vm.newBox(toJSValue(f));
         }
         const auto file = std::make_shared<const String>(u"<array>");
-        for (std::size_t m = 0; m < std::size(kArrayCallbacks); ++m) {
+        const bool typed = index >= kOfTyped;
+        for (std::size_t m = typed ? kOfTyped : 0; m < (typed ? std::size(kArrayCallbacks) : kOfTyped); ++m) {
             std::vector<std::u16string> names;
             Box* given[kHelpers];
             std::uint32_t n = 0;
@@ -2524,7 +2549,7 @@ JSValue scriptCallback(VM& vm, std::size_t index)
                     names.emplace_back(kNames[i]);
                     given[n++] = boxes[i];
                 }
-            const std::uint16_t params = m == 10 || m == kSort || m == kReduceRight + 1 || m == kAt || m == kTypedReduce + 1 || m == kTypedReduce + 3 ? 1 : m == kFromIterable || m == kFromIterable + 1 ? 3 : 2;
+            const std::uint16_t params = m == 10 || m == kSort || m == kReduceRight + 1 || m == kAt || m == kTypedReduce + 1 || m == kTypedReduce + 3 ? 1 : m == kFromIterable || m == kFromIterable + 1 ? 3 : m == kTypedFrom ? 4 : 2;
             CodeBlock* code = lazyBuiltin(vm, kArrayCallbacks[m].text, file, kArrayCallbacks[m].name, 1, params, names);
             vm.scriptCallbacks[m] = toJSValue(vm.newFunction(vm.protos.function, code, given, n));
             vm.releaseCode(code);  // the function has its own count
@@ -2550,7 +2575,8 @@ int scriptLoopMode()
 #endif
 }
 
-/// Whether a loop over `length` elements is long enough for JavaScript, and the native loops have done enough before.
+}  // namespace
+
 bool worthScript(VM& vm, double length)
 {
     constexpr std::uint32_t kScriptFrom = 8, kScriptAfter = 4096;
@@ -2562,6 +2588,8 @@ bool worthScript(VM& vm, double length)
     }
     return length >= kScriptFrom;
 }
+
+namespace {
 
 /// Whether the JavaScript loop takes a call: `self` is an array of `kScriptFrom` elements or more, `args[0]` is a
 /// function, and the native loops of this VM have done `kScriptAfter` elements before (`worthScript`: a program that
@@ -2638,6 +2666,21 @@ NATIVE(arrayFlatGeneric)
 }
 
 }  // namespace
+
+JSValue typedFromInScript(VM& vm, JSValue out, JSValue items, JSValue callback, JSValue length)
+{
+    countRounds(vm, std::uint32_t(length.asInt32()));
+    const JSValue given[4] = {out, items, callback, length};
+    return vm.call(scriptCallback(vm, kTypedFrom), JSValue::undefined(), given, 4);
+}
+
+JSValue tableInScript(VM& vm, bool isMap, std::uint32_t entries, JSValue self, const JSValue* args)
+{
+    if (!worthScript(vm, entries))
+        return JSValue::hole();
+    countRounds(vm, entries);
+    return vm.call(scriptCallback(vm, kOfTable + isMap), self, args, 1);
+}
 
 JSValue typedInScript(VM& vm, std::intptr_t kind, JSValue self, const JSValue* args, std::uint32_t argc)
 {
@@ -2741,6 +2784,18 @@ bool arraySearchQuick(VM& vm, JSValue self, JSValue needle, JSValue from, bool i
             return true;
         }
     }
+    if (n - at <= 16 && needle.isInt32() && !a->nums()) {
+        // The same of a whole number, which an element may hold as a double.
+        const double d = needle.asInt32();
+        std::int64_t k = at;
+        for (; k < n && a->store[k] != needle && !a->store[k].isHole(); ++k)
+            if (a->store[k].isDouble() && a->store[k].asNumber() == d)
+                break;
+        if (k >= n || !a->store[k].isHole()) {
+            *out = includes ? JSValue::boolean(k < n) : JSValue::int32(k < n ? std::int32_t(k) : -1);
+            return true;
+        }
+    }
     if (at < n && isString(needle) && a->boxed()) {
         // (Two interned strings are equal as the same cell only, and those of a program's text all are: one with other
         // characters is seldom looked into.)
@@ -2818,6 +2873,8 @@ JSFunction* arrayScriptLoop(VM& vm, JSValue method, unsigned argc)
         index = bi::kOfTyped + std::size_t(reinterpret_cast<std::intptr_t>(r->nativeData));
     else if (r->native == bi::typedReduce && (argc == 1 || argc == 2))
         index = bi::kTypedReduce + (r->nativeData ? 2 : 0) + (argc == 1);
+    else if (const int kind = argc == 1 ? bi::tableLoopKind(r) : -1; kind >= 0)
+        index = bi::kOfTable + std::size_t(kind);
     return index < std::size(bi::kArrayCallbacks) ? static_cast<JSFunction*>(asObject(bi::scriptCallback(vm, index))) : nullptr;
 }
 

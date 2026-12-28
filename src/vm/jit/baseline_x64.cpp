@@ -10,6 +10,7 @@
 // Every instruction either has a template with the interpreter's fast path in machine code, whose failure cases jump to
 // a stub that runs the whole instruction in the interpreter (`stepInstruction`), or is run that way from the start.
 // A template changes nothing before it knows it will not fall back.
+#include "script/internal/ecmascript/datecalc.hpp"
 #include "script/internal/ecmascript/object.hpp"
 #include "script/internal/ecmascript/regexp_program.hpp"
 #include "script/internal/vm/jit.hpp"
@@ -2731,6 +2732,20 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmGraphNewProxy(VM* vm, std::uint6
     }
 }
 
+/// `new Date(y, m)` and `new Date(y, m, d)`: null when one of them is no number, and when it cannot be made.
+extern "C" SCRIPT_JIT_ABI JSObject* scriptVmGraphNewDate(VM* vm, std::uint64_t y, std::uint64_t m, std::uint64_t d, std::uint32_t argc)
+{
+    const JSValue args[3] = {JSValue::raw(y), JSValue::raw(m), JSValue::raw(d)};
+    try {
+        JSObject* const made = newDateOf(*vm, args, argc);
+        if (made)
+            handOver(*vm, toJSValue(made).bits);
+        return made;
+    } catch (...) {
+        return nullptr;
+    }
+}
+
 /// `new Date()`, `new Date(number)` or `new Uint8Array(length)` (and the other kinds), by the constructor `f`, for the SSA
 /// tier: owned, or null for another argument and when it cannot be made (the instruction runs again in the interpreter).
 extern "C" SCRIPT_JIT_ABI JSObject* scriptVmSsaNewNative(VM* vm, JSFunction* f, std::uint64_t arg, std::uint32_t argc)
@@ -3261,10 +3276,13 @@ struct IterStubs
 
 const IterStubs& iterStubs();
 
-/// `ropeStubs(vm)[n]` makes the string of the `n` strings at rsi as `concatAll` makes a rope: in rax, or 0 where that is not what it
-/// makes. In rdi where the profile of the place is, in r8 its `VM::arraySiteOf`. Null where there is none.
-constexpr std::uint32_t kMostRope = 5;
+/// `ropeStubs(vm)[n]` makes the string of the `n` strings or small numbers at rsi as `concatAll` makes a rope: in rax, or 0 where
+/// that is not what it makes. In rdi where the profile of the place is, in r8 its `VM::arraySiteOf`. Null where there is none.
+constexpr std::uint32_t kMostRope = 8;
 void* const* ropeStubs(VM& vm);
+#if defined(__aarch64__)
+void* appendAllStub(VM& vm);  // (`TextStubs::appendAll`)
+#endif
 
 /// A std::deque that takes no memory before something goes in: most of those a compile has stay empty.
 template <class T>
@@ -3809,6 +3827,7 @@ private:
         a_.bind(pristine);
         a_.mov(RDI, RSI);
         tableState(RDI, RCX, cold);
+        a_.orI8(mem(RDI, T.walked), 1);
         a_.mov(RDX, mem(RDI, T.entries));
         a_.mov(RAX, mem(RDI, T.entries + 8));
         a_.mov(RCX, mem(RDI, T.nextSeq));
@@ -7147,7 +7166,31 @@ void Baseline::emit(std::uint32_t i)
         write(in.a, RAX);
         return;
     }
-    case Op::AppendAll: helperOp(i, &helperThunk<jitAppendAll>); return;
+    case Op::AppendAll: {
+#if defined(__aarch64__)
+        if (void* const stub = def_ && !optimizing() ? appendAllStub(vm_) : nullptr) {
+            Label& other = slow(i, &helperThunk<jitAppendAll>);
+            if (!look_) {
+                vm_.siteHeap = vm_.ctx.traced;
+                vm_.siteContext = &vm_.ctx;
+            }
+            a_.mov(RAX, R(in.a));
+            needString(RAX, other);
+            a_.lea(RSI, R(in.b));
+            a_.movImm(RDX, in.c);
+            a_.movImm(R9, reinterpret_cast<std::uint64_t>(stub));
+            a_.callReg(R9);
+            Label after;
+            a_.bind(after);  // (what the assembler knew of the registers the routine uses is gone)
+            a_.test(RAX, RAX);
+            a_.jcc(CE, other);
+            write(in.a, RAX);
+            return;
+        }
+#endif
+        helperOp(i, &helperThunk<jitAppendAll>);
+        return;
+    }
     case Op::ToNumber: helperOp(i, &helperThunk<jitToNumber>); return;
     case Op::Exp: {
         Label& bad = slow(i, &helperThunk<jitArith>);
@@ -9711,21 +9754,33 @@ void* const* ropeStubs(VM& vm)
         Asm a;
         for (std::uint32_t n = 2; n <= kMostRope; ++n) {
             Label no, small;
-            a.align(16);
-            at[n] = a.here();
-            a.alu32(6, R9, R9);
-            for (std::uint32_t k = 0; k < n; ++k) {
-                a.mov(RAX, mem(RSI, std::int32_t(8 * k)));
-                a.test(RAX, R15);
-                a.jcc(CNE, no);
+            const auto isText = [&] {
                 a.testI8(mem(RAX, 7), 0x80);
                 a.jcc(CNE, no);
                 a.cmpI8(mem(RAX, kGcKind), std::uint8_t(detail::CellKind::String));
                 a.jcc(CNE, no);
+            };
+            a.align(16);
+            at[n] = a.here();
+            a.alu32(6, R9, R9);
+            a.alu32(6, RDX, RDX);  // (the empty pieces)
+            Label number[kMostRope], text[kMostRope], empty[kMostRope], next[kMostRope], some, few;
+            for (std::uint32_t k = 0; k < n; ++k) {
+                a.mov(RAX, mem(RSI, std::int32_t(8 * k)));
+                a.test(RAX, R15);
+                a.jcc(CNE, number[k]);
+                isText();
+                a.bind(text[k]);
                 a.mov32(RCX, mem(RAX, kStrLength));
                 a.test32(RCX, RCX);
-                a.jcc(CE, no);  // (the string beside it, perhaps)
+                a.jcc(CE, empty[k]);
                 a.add(R9, RCX);
+                a.bind(next[k]);
+            }
+            if (n > 2) {
+                a.test32(RDX, RDX);
+                a.jcc(CNE, some);
+                a.bind(few);
             }
             a.testI8(mem(RDI, 0), elemprof::kRead);
             a.jcc(CNE, small);
@@ -9772,6 +9827,39 @@ void* const* ropeStubs(VM& vm)
                 a.jmp(RAX);
             }
 #endif
+            // A small number is the string that is its name, once there is one (`joinShort`).
+            for (std::uint32_t k = 0; k < n; ++k) {
+                a.bind(number[k]);
+                a.sub(RAX, R14);
+                a.aluI(7, RAX, std::int32_t(VM::kSmallIndexKeys));
+                a.jcc(CAE, no);
+                a.mov(RAX, mem(R12, RAX, 8, std::int32_t(offsetof(VM, smallIndexKeys))));
+                a.test(RAX, RAX);
+                a.jcc(CE, no);
+                a.mov(mem(RSI, std::int32_t(8 * k)), RAX);
+                a.jmp(text[k]);
+            }
+            // Of two, the other one is the text. Of more, two at least have some.
+            for (std::uint32_t k = 0; k < n; ++k) {
+                a.bind(empty[k]);
+                if (n > 2) {
+                    a.aluI32(0, RDX, 1);
+                    a.jmp(next[k]);
+                    continue;
+                }
+                a.mov(RAX, mem(RSI, std::int32_t(8 * (1 - k))));
+                if (k == 0) {
+                    a.test(RAX, R15);
+                    a.jcc(CNE, no);
+                    isText();
+                }
+                a.ret();
+            }
+            if (n > 2) {
+                a.bind(some);
+                a.aluI32(7, RDX, std::int32_t(n - 1));
+                a.jcc(CB, few);
+            }
             a.bind(no);
             a.movImm(RAX, 0);
             a.ret();
@@ -10968,9 +11056,9 @@ void Baseline::getElem(std::uint32_t i, const Ins& in)
     a_.jcc(CAE, bad);
     a_.movzx8(RDX, mem(RAX, kTypedKind));
     a_.mov(RSI, mem(RAX, kTypedData));
-    Label f64, i32, u8, s8, i16, u16, f32;
+    Label f64, i32, u32, u8, s8, i16, u16, f32;
     using namespace elemprof;
-    kindDispatch(i, {{E::Float64, kFloat64, &f64}, {E::Int32, kInt32, &i32}, {E::Uint8, kUint8, &u8},
+    kindDispatch(i, {{E::Float64, kFloat64, &f64}, {E::Int32, kInt32, &i32}, {E::Uint32, kOtherTyped, &u32}, {E::Uint8, kUint8, &u8},
                      {E::Uint8Clamped, kOtherTyped, &u8}, {E::Int8, kOtherTyped, &s8}, {E::Int16, kOtherTyped, &i16},
                      {E::Uint16, kOtherTyped, &u16}, {E::Float32, kOtherTyped, &f32}}, bad);
     Label intResult;
@@ -10986,6 +11074,11 @@ void Baseline::getElem(std::uint32_t i, const Ins& in)
     a_.jmp(done);
     a_.bind(i32);
     a_.mov32(RAX, mem(RSI, RCX, 4));
+    a_.jmp(intResult);
+    a_.bind(u32);
+    a_.mov32(RAX, mem(RSI, RCX, 4));
+    a_.test32(RAX, RAX);
+    a_.jcc(CS, bad);  // (no int32: `jitGetElem` takes note)
     a_.jmp(intResult);
     a_.bind(u8);
     a_.movzx8(RAX, mem(RSI, RCX, 1));
@@ -13460,6 +13553,7 @@ bool VM::forgetShapeIds() noexcept
         p = PlainIndexPut{};
     for (ShapeKeys& k : shapeKeys)
         k = ShapeKeys{};
+    withoutLength = 0;
     for (std::uint32_t& id : noThenShapes)
         id = 0;
     for (ForInProto& p : forInProtos)

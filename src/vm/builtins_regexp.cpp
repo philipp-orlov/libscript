@@ -54,6 +54,7 @@ struct RegExpText
     /// `program`, when it is there and has no flag d.
     const regex::Program* plain = nullptr;
     bool moves = false;  ///< with `plain`: whether `lastIndex` counts (flag g or y)
+    bool asWritten = false;  ///< whether `source` is what the property `source` gives, once that was asked for (`shownSource`)
     String source;
     /// Of a RegExp the constructor made: what its program may take outside the heap, charged to `vm`, so that a collection
     /// comes before many of them wait for one.
@@ -886,6 +887,19 @@ String escapeSource(const String& source)
     return out;
 }
 
+/// What the property `source` of `d` gives: its own text, or that with some of it escaped in `room`.
+StringView shownSource(const RegExpData* d, String& room)
+{
+    RegExpText& text = *d->text;
+    if (!text.asWritten) {
+        room = escapeSource(text.source);
+        text.asWritten = room == text.source;
+        if (!text.asWritten)
+            return room;
+    }
+    return text.source;
+}
+
 String flagString(unsigned f)
 {
     String out;
@@ -1500,6 +1514,12 @@ NATIVE(regexpToString)
     Handle srcText = Handle::adopt(toStringValue(vm, src.get()));
     if (srcText.get().isException())
         return srcText.get();
+    if (pristine(vm, self)) {
+        const StringView source = asString(srcText.get())->text();
+        String text;
+        text.reserve(source.size() + 16);
+        return makeString(vm, StringView(text.append(1, u'/').append(source).append(1, u'/').append(flagLetters(dataOf(self)->flags()))));
+    }
     Handle fl = Handle::adopt(getProperty(vm, self, flags.key));
     if (fl.get().isException())
         return fl.get();
@@ -1539,13 +1559,14 @@ NATIVE(regexpFlagGetter)
         return makeString(vm, StringView(out));
     }
     RegExpData* d = dataOf(self);
+    String room;
     if (!d) {
         if (asObject(self) == vm.protos.regexp)
             return which == 0 ? makeString(vm, std::string_view("(?:)")) : JSValue::undefined();
         return typeError(vm, "RegExp.prototype getter requires that 'this' be a RegExp object");
     }
     if (which == 0)
-        return makeString(vm, StringView(escapeSource(d->source())));
+        return makeString(vm, shownSource(d, room));
     return JSValue::boolean((d->flags() & unsigned(which)) != 0);
 }
 
@@ -1786,9 +1807,12 @@ JSValue fastReplace(VM& vm, JSValue self, RegExpData* d, JSValue textValue, JSVa
         }
         at = me == ms ? advance(s, me, unicode) : me;
     }
+    if (!count) {
+        retain(textValue);
+        return textValue;
+    }
     const std::int32_t* const all = more.empty() ? few : more.data();
-    if (count)
-        noteLegacyBounds(vm, d, textValue, all + (count - 1) * width, groups);
+    noteLegacyBounds(vm, d, textValue, all + (count - 1) * width, groups);
     String out;
     out.reserve(s.size());
     std::size_t copied = 0;
@@ -2526,7 +2550,15 @@ NATIVE(regexpSplit)
                 return JSValue::exception();
             limit = double(toUint32(l));
         }
-        return fastSplit(vm, dataOf(self), text.get(), limit);
+        // (`VM::splitHits`)
+        VM::SplitHit* const hit = limit == 4294967295.0 ? vm.splitHit(text.get(), JSValue::raw(dataOf(self)->text->id)) : nullptr;
+        if (hit && hit->pieces)
+            return toJSValue(arrayOfCells(vm, hit->pieces->store, hit->pieces->length));
+        const JSValue made = fastSplit(vm, dataOf(self), text.get(), limit);
+        if (hit && isObject(made))
+            if (const JSArray* const a = static_cast<JSArray*>(asObject(made)); a->length <= VM::kSplitPieces)
+                hit->pieces = arrayOfCells(vm, a->store, a->length);
+        return made;
     }
     beforeSeen(vm, self);
     Handle ctor = Handle::adopt(speciesConstructor(vm, self, vm.regexpCtor));

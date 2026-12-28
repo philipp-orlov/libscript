@@ -120,11 +120,12 @@ public:
     const T& front() const noexcept { return *begin_; }
     const T& back() const noexcept { return end_[-1]; }
 
-    void push_back(JSObject* owner, const T& v)
+    /// The place of one more, for the caller to fill.
+    T& push(JSObject* owner)
     {
         if (size() == room_)
             move(owner, room_ ? room_ * 2 : 2);
-        *end_++ = v;
+        return *end_++;
     }
     /// Room for `n` or more; `n` places and no more when it is less than there is.
     void move(JSObject* owner, std::size_t n)
@@ -148,6 +149,13 @@ public:
         begin_ = own;
         end_ = own + n;
         room_ = N;
+    }
+    /// What `from` holds, into an empty one.
+    void copy(JSObject* owner, const TableVec& from)
+    {
+        move(owner, from.size());
+        std::memcpy(static_cast<void*>(begin_), from.begin_, from.size() * sizeof(T));
+        end_ = begin_ + from.size();
     }
     /// The first `n`, no more than there are.
     void cut(std::size_t n) noexcept { end_ = begin_ + n; }
@@ -255,6 +263,19 @@ struct KeyIndex
         slots[hash & 7] = 1;
         used = 1;
     }
+    /// Forget the entry at `position`, whose key has this `hash`: false when a probe for another key may go past its slot.
+    bool forget(std::size_t hash, std::uint32_t position) noexcept
+    {
+        const std::size_t mask = slots.size() - 1;
+        std::size_t at = hash & mask;
+        while (slots[at] != position + 1)
+            at = (at + 1) & mask;
+        if (slots[(at + 1) & mask])
+            return false;
+        slots[at] = 0;
+        --used;
+        return true;
+    }
     /// `more`: how many entries are about to be added.
     template <class Entries>
     void rebuild(JSObject* owner, const Entries& entries, std::size_t more = 0)
@@ -298,6 +319,7 @@ struct TableState : NativeState
     std::uint32_t front = 0;  ///< no entry before this one is live
     bool isMap;
     bool weak;
+    mutable bool walked = false;  ///< a walk has begun, so a number is not given twice
 
     TableState(JSObject* o, bool map, bool w) : owner(o), isMap(map), weak(w) {}
     std::size_t cellBytes() const override { return sizeof *this; }  // (in its object's cell: `newTable`)
@@ -410,7 +432,7 @@ struct TableState : NativeState
             compact();
         retain(key);
         retain(value);
-        entries.push_back(owner, Entry_{key, value, nextSeq++, true});
+        add(key, value);
         index.add(owner, entries, std::uint32_t(entries.size() - 1), hash);
     }
     /// Room for `n` entries in an empty table.
@@ -421,6 +443,46 @@ struct TableState : NativeState
             index.rebuild(owner, entries, n);
         }
     }
+    /// An entry at the end, which the index does not have yet. (Field by field: GCC makes a whole one on the stack and reads it
+    /// back in other sizes than it was written in, which costs 12 cycles.)
+    void add(JSValue key, JSValue value)
+    {
+        Entry_& e = entries.push(owner);
+        e.key = key;
+        e.value = value;
+        e.seq = nextSeq++;
+        e.live = true;
+    }
+    /// The entries of `from` into an empty table. With none missing, each has the place it has there, and so the index is the same.
+    void copy(const TableState& from)
+    {
+        const std::size_t n = from.size();
+        if (n <= kFirst) {
+            for (const Entry_& e : from.entries)
+                if (e.live)
+                    set(e.key, e.value);
+            return;
+        }
+        if (from.dead) {
+            entries.move(owner, n);
+            for (const Entry_& e : from.entries)
+                if (e.live) {
+                    retain(e.key);
+                    retain(e.value);
+                    add(e.key, e.value);
+                }
+            index.rebuild(owner, entries);
+            return;
+        }
+        entries.copy(owner, from.entries);
+        nextSeq = from.nextSeq;
+        for (std::size_t i = vmOf(owner).ctx.traced ? n : 0; i < n; ++i) {
+            retain(entries[i].key);
+            retain(entries[i].value);
+        }
+        index.slots.copy(owner, from.index.slots);
+        index.used = from.index.used;
+    }
     bool remove(JSValue key)
     {
         const int at = position(key);
@@ -430,7 +492,13 @@ struct TableState : NativeState
         const JSValue k = e.key, v = e.value;
         e.live = false;
         e.key = e.value = JSValue::undefined();
-        ++dead;
+        // (The one added last leaves nothing behind, as where a search tries a value and takes it back.)
+        if (!walked && e.seq + 1 == nextSeq && index.forget(KeyIndex::spread(k), std::uint32_t(at))) {
+            entries.cut(std::size_t(at));
+            --nextSeq;
+        } else {
+            ++dead;
+        }
         release(k);
         release(v);
         if (dead > 32 && dead > entries.size() / 2)
@@ -468,6 +536,7 @@ struct TableState : NativeState
     /// The first live entry after sequence `after`. `hint`: where the entry of `seq` was last (an iterator's), kept up.
     const Entry_* after(std::uint64_t seq, std::uint32_t* hint = nullptr) const
     {
+        walked = true;
         auto it = hint && *hint < entries.size() && entries[*hint].seq == seq
                       ? entries.begin() + std::ptrdiff_t(*hint) + 1
                       : std::upper_bound(entries.begin(), entries.end(), seq,
@@ -506,6 +575,7 @@ struct TableIter : IteratorState
         how = kind == 2 ? kTablePairs : kTableValues;
         second = std::uint32_t(state->isMap ? offsetof(Entry_, value) : offsetof(Entry_, key));
         first = kind == 1 ? second : std::uint32_t(offsetof(Entry_, key));
+        state->walked = true;
     }
     ~TableIter() override { release(table); }
     std::size_t cellBytes() const override { return sizeof *this; }
@@ -638,11 +708,7 @@ static bool fillPlain(VM& vm, JSObject* o, const Kind& k, JSValue init)
         // (Of the other kind only a Set of pairs could be meant: seldom.)
         if (asObject(init)->cls() != k.cls || !tablePristine(vm, asObject(init)))
             return false;
-        const TableState& from = *tableOf(asObject(init));
-        t.reserve(from.size());
-        for (const Entry_& e : from.entries)
-            if (e.live)
-                t.set(e.key, e.value);
+        t.copy(*tableOf(asObject(init)));
         return true;
     }
     const auto* const a = static_cast<const JSArray*>(asObject(init));
@@ -839,24 +905,22 @@ NATIVE(tableSize)
     return JSValue::boxNumber(double(t->size()));
 }
 
-NATIVE(tableForEach)
+/// `forEach` of a Map or a Set by calls.
+JSValue forEachByCalls(VM& vm, bool isMap, JSValue self, JSValue callback, JSValue thisArg)
 {
-    UNUSED();
-    const Kind& k = kindOf(data);
-    TableState* t = thisTable(vm, self, k.cls, "forEach");
+    TableState* t = thisTable(vm, self, isMap ? ObjClass::Map : ObjClass::Set, "forEach");
     if (!t)
         return JSValue::exception();
-    const JSValue callback = arg(args, argc, 0);
     if (!isFunction(callback))
         return typeError(vm, describe(vm, callback) + " is not a function");
     Handle keep = Handle::retained(self);
     std::uint64_t last = 0;
     std::uint32_t at = ~0u;
-    const VM::RepeatedCall call = vm.prepareCall(callback, arg(args, argc, 1));
+    const VM::RepeatedCall call = vm.prepareCall(callback, thisArg);
     while (const Entry_* e = t->after(last, &at)) {
         last = e->seq;
         Handle key = Handle::retained(e->key);
-        Handle value = Handle::retained(k.isMap ? e->value : e->key);
+        Handle value = Handle::retained(isMap ? e->value : e->key);
         JSValue callArgs[3] = {value.get(), key.get(), self};
         JSValue r = vm.callRepeated(call, callArgs, 3);
         if (r.isException())
@@ -864,6 +928,35 @@ NATIVE(tableForEach)
         release(r);
     }
     return JSValue::undefined();
+}
+
+/// Whether the loop in JavaScript for `forEach` of a Map or a Set walks `v`: one that iterates as made, with nothing to close.
+bool walksEach(VM& vm, bool isMap, JSValue v)
+{
+    JSValue state;
+    return isObject(v) && asObject(v)->cls() == (isMap ? ObjClass::Map : ObjClass::Set) && tableWalk(vm, v, &state) && nothingCloses(vm);
+}
+
+NATIVE(tableForEach)
+{
+    UNUSED();
+    const bool isMap = kindOf(data).isMap;
+    if (isFunction(arg(args, argc, 0)) && arg(args, argc, 1).isUndefined() && walksEach(vm, isMap, self))
+        if (const JSValue r = tableInScript(vm, isMap, tableSizeOf(asObject(self)), self, args); !r.isHole())
+            return r;
+    return forEachByCalls(vm, isMap, self, arg(args, argc, 0), arg(args, argc, 1));
+}
+
+// What those loops call, with whether the method is a Map's first.
+NATIVE(scriptWalks)
+{
+    UNUSED();
+    return JSValue::boolean(walksEach(vm, args[0] == JSValue::boolean(true), args[1]));
+}
+NATIVE(scriptEachSlow)
+{
+    UNUSED();
+    return forEachByCalls(vm, args[0] == JSValue::boolean(true), args[1], args[2], args[3]);
 }
 
 NATIVE(tableIterator)
@@ -1133,6 +1226,7 @@ bool tableWalk(VM& vm, JSValue src, JSValue* state)
     // where it has more than a few.)
     if (t->entries.size() > 8 && t->entries.back().seq - first != t->entries.size() - 1)
         return false;
+    t->walked = true;
     *state = JSValue::boxNumber(double(first - 1));
     const bool map = o->cls() == ObjClass::Map;
     std::uint32_t(&shapes)[2] = vm.tableShapes[map];
@@ -1252,12 +1346,18 @@ bool familyIterates(VM& vm, int family)
 
 bool tableItersIterate(VM& vm, bool map) { return familyIterates(vm, map ? kMapIterator : kSetIterator); }
 
+const FastNative kTableHelpers[2] = {scriptWalks, scriptEachSlow};
+int tableLoopKind(const Rare* r) noexcept { return r->native == tableForEach ? int(kindOf(r->nativeData).isMap) : -1; }
+
 bool nothingCloses(VM& vm)
 {
+    if (vm.noCloseEpoch == vm.globalEpoch && !vm.compileRests)  // (a compile notes what it rests on, below)
+        return true;
     for (JSObject* const p : {vm.protos.iteratorFamilies[kArrayIterator], vm.protos.iteratorFamilies[kMapIterator], vm.protos.iteratorFamilies[kSetIterator],
                               vm.protos.iterator, vm.protos.object})
         if (p->findOwn(vm, vm.atoms.return_) || !vm.watchMethod(p, p))
             return false;
+    vm.noCloseEpoch = vm.globalEpoch;
     return true;
 }
 
@@ -1863,6 +1963,18 @@ JSObject* newMapOrSet(VM& vm, bool map)
     return newTable(vm, vm.rootShapeFor(map ? vm.protos.map : vm.protos.set, 3), kKinds[map ? 0 : 1]);
 }
 
+JSArray* groupInMap(VM& vm, JSValue map, JSValue key)
+{
+    TableState& t = *tableOf(asObject(map));
+    if (key.isDouble() && key.asDouble() == 0)
+        key = JSValue::int32(0);
+    if (const Entry_* const e = t.find(key))
+        return static_cast<JSArray*>(asObject(e->value));
+    JSArray* const group = vm.newArray(vm.protos.array);
+    t.set(storedKey(vm, key), toJSValue(group));
+    return group;
+}
+
 bool cloneEntries(JSObject* from, JSObject* to, JSValue (*copy)(void* context, JSValue v), void* context)
 {
     const TableState& source = *tableOf(from);
@@ -1879,7 +1991,7 @@ bool cloneEntries(JSObject* from, JSObject* to, JSValue (*copy)(void* context, J
         Handle value = Handle::adopt(copy(context, e.value));
         if (value.get().isHole())
             return false;
-        t.entries.push_back(to, Entry_{key.take(), value.take(), t.nextSeq++, true});
+        t.add(key.take(), value.take());
     }
     if (!t.entries.empty())
         t.index.rebuild(to, t.entries);
@@ -2079,6 +2191,7 @@ TableLayout tableLayout() noexcept
         l.live = std::int32_t(offsetof(bi::Entry_, live));
         l.seq = std::int32_t(offsetof(bi::Entry_, seq));
         l.nextSeq = std::int32_t(reinterpret_cast<const char*>(&t.nextSeq) - base);
+        l.walked = std::int32_t(reinterpret_cast<const char*>(&t.walked) - base);
         l.ok = sizeof(bi::Entry_) == 32 && sizeof(bool) == 1;
         return l;
     }();

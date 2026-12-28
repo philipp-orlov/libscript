@@ -641,6 +641,16 @@ bool forInShapes(VM& vm, JSObject* o, std::uint32_t* ids, std::uint32_t* depth)
 /// `forInKeys` when the entry for the object's shape does not answer with the array it keeps.
 [[gnu::noinline]] JSValue forInKeysSlow(VM& vm, JSValue value, VM::ForInNames& entry, bool hit, bool* own);
 
+/// Whether `entry` is of the shapes of `o` and of the objects it inherits from, all plain ones: most loops meet the same shapes as last time.
+inline bool forInHit(VM& vm, JSObject* o, const VM::ForInNames& entry) noexcept
+{
+    std::uint32_t n = 0;
+    for (; o; o = o->proto(vm), ++n)
+        if (n >= entry.depth || entry.shapes[n] != o->h.shape || o->cls() != ObjClass::Plain)
+            return false;
+    return n == entry.depth;
+}
+
 /// The enumerable string keys `for (k in value)` visits: integer-like names in ascending order, then the others in
 /// the order they were added, own properties first and then the prototype chain's, a name once. `own` is set when they
 /// are all the object's own (a plain object under prototypes with no name to list).
@@ -650,12 +660,7 @@ JSValue forInKeys(VM& vm, JSValue value, bool* own)
     if (!isObject(value))
         return forInKeysNow(vm, value);
     VM::ForInNames& entry = vm.forInNames[asObject(value)->h.shape % VM::kForInNames];
-    // The chain compared with the entry while it is walked: most loops meet the same shapes as last time.
-    bool hit = true;
-    std::uint32_t n = 0;
-    for (JSObject* o = asObject(value); o && hit; o = o->proto(vm), ++n)
-        hit = n < entry.depth && entry.shapes[n] == o->h.shape && o->cls() == ObjClass::Plain;
-    hit = hit && n == entry.depth;
+    const bool hit = forInHit(vm, asObject(value), entry);
     // The loop reads the array by index and no program sees it: one array serves every loop.
     if (hit && !entry.keys.isUndefined()) {
         retain(entry.keys);
@@ -1921,6 +1926,8 @@ void learnElemStore(VM& vm, CodeBlock* code, std::size_t at, JSObject* o, std::u
 /// The array of what `src` iterates, for `f(...src)`: owned, or the exception sentinel.
 JSValue spreadSource(VM& vm, JSValue src)
 {
+    if (typedIterationIntact(vm, src) && !isBigKind(static_cast<JSTypedArray*>(asObject(src))->kind))
+        return toJSValue(numbersOf(vm, static_cast<JSTypedArray*>(asObject(src))));
     Handle out = Handle::adopt(toJSValue(vm.newArray(vm.protos.array)));
     auto* a = static_cast<JSArray*>(asObject(out.get()));
     if (bi::appendTable(vm, a, src))
@@ -2160,7 +2167,7 @@ JSArray* captureArgumentsFor(VM& vm, const CodeBlock* c, const JSValue* args, st
     }
     const std::uint32_t fixed = (c->flags & CodeBlock::kRestRegs) ? restFrom(c) : c->nparams;
     const std::uint32_t n = argc > fixed ? argc - fixed : 0;
-    JSArray* rest = vm.newArray(vm.protos.array, 0, n);
+    JSArray* const rest = n <= JSArray::kMostSmall ? smallArray(vm, 0, std::max(n, JSArray::kSmall)) : vm.newArray(vm.protos.array, 0, n);
     rest->fillFresh(args + fixed, n);
     return rest;
 }
@@ -2188,7 +2195,7 @@ bool restList(VM& vm, Frame* fr, const Ins* ins)
         n = fr->argc > fixed ? fr->argc - fixed : 0;
         if (!plain) {
             // What the program iterates is the rest parameter's one array: the frame has it from now on.
-            JSArray* rest = vm.newArray(vm.protos.array, 0, n);
+            JSArray* const rest = n <= JSArray::kMostSmall ? smallArray(vm, 0, std::max(n, JSArray::kSmall)) : vm.newArray(vm.protos.array, 0, n);
             rest->fillFresh(from, n);
             setReg(vm, own, toJSValue(rest));
             fr->argc = fr->code->nparams;
@@ -3109,6 +3116,13 @@ bool genStepOp(VM& vm, JSValue* R, const Ins& in)
         if (!vm.resumeRaw(iterator, 0, sent, &out, &done, &raw))
             return false;
         what = isObject(raw) ? delegated(vm, raw, &out) : done ? 1 : 0;
+    } else if (const bi::IteratorState* const state = isObject(iterator) && asObject(iterator)->cls() == ObjClass::Iterator ? bi::iteratorStateOf(asObject(iterator)) : nullptr;
+               state && nextFn.bits == vm.origNativeNext[state->family].bits) {
+        // An iterator of an array, a string or a table: its step, without the result object, which nobody else sees.
+        const int step = bi::iteratorStep(vm, iterator, nextFn, &out);
+        if (step == 0)
+            out = JSValue::undefined();
+        what = step < 0 ? -1 : step == 0 ? 1 : 0;
     } else {
         const JSValue res = vm.call(nextFn, iterator, &sent, 1);
         if (res.isException())
@@ -7663,6 +7677,11 @@ int jitKeysOf(VM& vm, std::uint32_t index)
 std::uint64_t graphOwnNames(VM* vm, std::uint64_t cell) noexcept
 {
     const JSValue value = JSValue::raw(cell);
+    if (const VM::ForInNames& entry = vm->forInNames[asObject(value)->h.shape % VM::kForInNames];
+        !entry.keys.isUndefined() && forInHit(*vm, asObject(value), entry)) {
+        retain(entry.keys);
+        return entry.own ? entry.keys.bits : 0;
+    }
     for (JSObject* o = asObject(value); o; o = o->proto(*vm))
         if (o->cls() != ObjClass::Plain || proxyOf(o))
             return 0;
@@ -7862,11 +7881,11 @@ static void noteNotArray(CodeBlock* code, std::uint32_t index)
         code->prof[index] |= opt::kProfFailed;
 }
 
-/// What an `IterInit` notes of the plain array it met: 1 for one of int32s, 2 for one of doubles.
-static std::uint8_t noteWalk(JSValue array)
+/// What an `IterInit` notes of the plain array it met: 1 for one of int32s, 2 for one of doubles, 4 for a match's.
+static std::uint8_t noteWalk(const VM& vm, JSValue array)
 {
     const auto* const a = static_cast<const JSArray*>(asObject(array));
-    return a->ints() ? 1 : a->nums() ? 2 : 0;
+    return a->ints() ? 1 : a->nums() ? 2 : a->h.shape == vm.matchShape ? 4 : 0;
 }
 
 int jitIterInit(VM& vm, std::uint32_t index)
@@ -7879,7 +7898,7 @@ int jitIterInit(VM& vm, std::uint32_t index)
     if (!array)
         noteNotArray(c.code, index);
     else if (index < c.code->prof.size())
-        c.code->prof[index] |= noteWalk(src);
+        c.code->prof[index] |= noteWalk(vm, src);
     const bool typed = !array && typedIterationIntact(vm, src);
     if (typed)
         noteTyped(c.code, index, src);
@@ -8380,7 +8399,11 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitLength(VM* vm, std::uint64_t 
         return !(f->flags & JSFunction::kNative) ? JSValue::int32(std::int32_t(f->code->length)).bits : r ? JSValue::int32(std::int32_t(r->fnLength)).bits : 0;
     }
     if (!isObject(v)) {
-        // (A number has none, which the table does not say.)
+        // (A number has none, which the table does not say. Of the last two objects asked, by their shapes, that is known.)
+        JSObject* const top = o->proto(*vm);
+        const std::uint64_t shapes = top ? std::uint64_t(o->h.shape) << 32 | top->h.shape : 0;
+        if (shapes && shapes == vm->withoutLength && !top->proto(*vm))
+            return JSValue::undefined().bits;
         for (JSObject* p = o; p; p = p->proto(*vm)) {
             std::uint8_t attrs = 0;
             if (proxyOf(p) || p->cls() == ObjClass::TypedArray)
@@ -8388,6 +8411,8 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitLength(VM* vm, std::uint64_t 
             if (const JSValue* const slot = p->findOwn(*vm, vm->atoms.length, &attrs))
                 return attrs & attr::kAccessor ? 0 : slot->bits;
         }
+        if (shapes && !o->isDictionary(*vm) && !top->isDictionary(*vm))
+            vm->withoutLength = shapes;
         return JSValue::undefined().bits;
     }
     if (JSValue found; megaReadPlain(*vm, o, vm->atoms.length, &found))
@@ -8736,7 +8761,10 @@ int jitGetElem(VM& vm, std::uint32_t index)
             auto* t = static_cast<JSTypedArray*>(asObject(base));
             const std::uint32_t i = std::uint32_t(k.asInt32());
             if (i < t->length && !isBigKind(t->kind)) {
-                setReg(vm, R[ins->a], loadNumber(t->kind, t->data + std::size_t(i) * kElemSize[std::size_t(t->kind)]));
+                const JSValue v = loadNumber(t->kind, t->data + std::size_t(i) * kElemSize[std::size_t(t->kind)]);
+                if (t->kind == ElemKind::Uint32 && v.isDouble() && index < c.code->prof.size())
+                    c.code->prof[index] |= 2;  // (for the graph tier: not each is an int32)
+                setReg(vm, R[ins->a], v);
                 return 1;
             }
         } else if (isString(base)) {

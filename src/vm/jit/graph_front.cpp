@@ -345,6 +345,7 @@ std::uint8_t* wantsOf(const Facts& f, const std::uint32_t* target, const std::ui
                         at[w] |= want::Exact;
                     break;
                 case Op::GetElem:
+                    out[i] = r & want::All;
                     at[x.b] |= want::All;
                     at[x.c] |= want::Exact;
                     break;

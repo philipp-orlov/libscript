@@ -100,6 +100,17 @@ static std::uint64_t graphNextChar(VM* vm, std::uint64_t text, std::uint64_t ind
         return 0;
     }
 }
+/// The unit at `index` of a string that is still in pieces (they are joined), or with `pair` the code point there, and 1; 0 where it cannot be made.
+static std::uint64_t graphCharCode(VM*, std::uint64_t text, std::uint32_t index, std::uint32_t pair) noexcept
+{
+    try {
+        const StringView s = asString(JSValue::raw(text))->text();
+        const std::uint32_t c = s[index], next = pair && index + 1 < s.size() ? s[index + 1] : 0;
+        return 1 + ((c & 0xFC00) == 0xD800 && (next & 0xFC00) == 0xDC00 ? 0x10000 + ((c - 0xD800) << 10) + (next - 0xDC00) : c);
+    } catch (...) {
+        return 0;
+    }
+}
 /// `delete o[key]` of a plain object and a name or a symbol: true, or 0 where the runtime has to say.
 static std::uint64_t graphDelete(VM* vm, std::uint64_t cell, std::uint64_t key) noexcept
 {
@@ -374,6 +385,10 @@ struct GraphLower
         case Op::InstanceOf: case Op::Not: case Op::DelProp: case Op::DelElem: case Op::WithHas: case Op::WithStill: case Op::EnvHas:
             return ty::Bool;
         case Op::TypeOf: case Op::ToString: case Op::StrCat: return ty::Str;
+        case Op::ToConcat: {
+            const std::uint16_t a = g(in.b);
+            return !a || within(a, ty::Str | ty::Num) ? a : std::uint16_t(ty::Str | ty::Num);
+        }
         case Op::NewObject: case Op::NewArray: case Op::Closure: case Op::New: case Op::LoadCallee: case Op::NewThis: case Op::NewRegExp:
             return op == Op::New && k != 0 ? ty::Any : ty::Obj;
         case Op::NewBox: case Op::CopyBox: case Op::FnBox: return ty::Box;
@@ -395,7 +410,7 @@ struct GraphLower
                 return ty::Str;
             ElemKind kind;
             if (B.typedSiteKind(i, false, &kind))
-                return kind == ElemKind::Float32 || kind == ElemKind::Float64 || kind == ElemKind::Uint32 ? ty::Num
+                return kind == ElemKind::Float32 || kind == ElemKind::Float64 || (kind == ElemKind::Uint32 && !smallWords(i)) ? ty::Num
                        : kind == ElemKind::BigInt64 || kind == ElemKind::BigUint64                       ? ty::Big
                        : kind == ElemKind::Float16                                                       ? ty::Num
                                                                                                          : ty::Int;
@@ -1319,8 +1334,10 @@ struct GraphLower
         const Id len = lengthTyped(o, kind, put, data);
         return make(graph::NOp::CkBound, 0, idx, len);
     }
-    /// The element `idx` of a typed array with its elements at `data`; `in1`: the check that it has one.
-    Id ldTyped(Id data, Id idx, ElemKind kind, Id in1)
+    /// Whether the elements that `i` has read from a `Uint32Array` were int32s each time.
+    bool smallWords(std::uint32_t i) const { return (F.wants[i] & graph::want::Exact) && !(prof(i) & 2) && !noted(i, graph::note::Overflow); }
+    /// The element `idx` of a typed array with its elements at `data`; `in1`: the check that it has one. `small`: see `smallWords`.
+    Id ldTyped(Id data, Id idx, ElemKind kind, Id in1, bool small = false)
     {
         using namespace graph;
         Node n;
@@ -1334,7 +1351,7 @@ struct GraphLower
         n.in[1] = idx;
         n.in[2] = in1;
         const Id v = put(n);
-        return kind == ElemKind::Uint32 ? make(NOp::U2F, ty::Num, v) : v;
+        return kind != ElemKind::Uint32 ? v : small ? make(NOp::NonNeg, ty::Int, v) : make(NOp::U2F, ty::Num, v);
     }
     /// The length of such an array, and where its elements are.
     Id lengthTyped(Id o, ElemKind kind, bool put, Id* data)
@@ -1410,6 +1427,148 @@ struct GraphLower
                 break;
             }
             case Op::Ret: *out = regs[in.a]; return out->bits != 0;  // (0: a parameter)
+            default: return false;
+            }
+            i = opt::nextOf(*c, i);
+        }
+        return false;
+    }
+    /// The one way in which the read with the cache of instruction `i` of `c` has gone, or a `kind` of none.
+    PolyEntry oneWay(const CodeBlock& c, std::uint32_t i) const
+    {
+        PolyEntry e{};
+        e.kind = PolyEntry::Absent;
+        const std::uint16_t id = i + 1 < c.code.size() && c.code[i + 1].opcode() == Op::Cache ? c.code[i + 1].a : kNoCache;
+        if (id == kNoCache || id >= c.caches.size())
+            return e;
+        const InlineCache& ic = c.caches[id];
+        const PolyCache* const pc = ic.pad && ic.pad <= c.poly.size() ? &c.poly[ic.pad - 1] : nullptr;
+        if (ic.next || (ic.flags & (InlineCache::kPrimitive | InlineCache::kMegaSite)) || (ic.shape != 0) + (pc ? pc->n : 0) != 1)
+            return e;
+        if (pc && pc->n) {
+            e = pc->e[0];
+        } else {
+            e.shape = ic.shape;
+            e.index = ic.index;
+            e.holder = ic.holder;
+            e.validity = ic.validity;
+            e.kind = ic.holder ? PolyEntry::ProtoData : PolyEntry::OwnData;
+        }
+        const Shape* const s = B.liveShape(e.shape);
+        if (!s || s->isDictionary() || (e.holder && !(e.validity && e.validity->valid)))
+            e.kind = PolyEntry::Absent;
+        return e;
+    }
+    /// What the getter that `e` has found on a prototype reads on `o`, when it does nothing but read (`return this.reader.index`, where
+    /// `index` may be such a getter too): the checks leave for the place of the first read, which then calls the getter. Without
+    /// `out` it only looks whether that is so. `depth`: how many getters down.
+    bool readByGetter(const PolyEntry& e, Id o, Id* out, unsigned depth)
+    {
+        using namespace graph;
+        struct Reg
+        {
+            Id v = kNo;
+            std::uint32_t shape = 0;  ///< the one it was checked to have
+            JSValue k = JSValue::hole();
+        };
+        VM& vm = B.vm_;
+        if (e.kind != PolyEntry::ProtoAccessor || depth > 3)
+            return false;
+        const auto getterOf = [&](const PolyEntry& x) -> JSFunction* {
+            const JSValue pair = *x.holder->slotAt(x.index);
+            const JSValue g = pair.isCell() && !isObject(pair) && isVmCell(pair.asCell()) && kindOf(pair.asCell()) == Kind::GetterSetter
+                                  ? reinterpret_cast<const GetterSetter*>(pair.asCell())->getter
+                                  : JSValue::undefined();
+            JSFunction* const f = isFunction(g) ? static_cast<JSFunction*>(asObject(g)) : nullptr;
+            return !f || (f->flags & JSFunction::kNative) || otherRealm(vm, f) || !B.liveShape(x.shape)->proto ? nullptr : f;
+        };
+        JSFunction* const f = getterOf(e);
+        const CodeBlock* const c = f ? f->code : nullptr;
+        Reg regs[24];
+        if (!c || c->code.empty() || c->code.size() > 64 || c->nregs > std::size(regs) || !c->handlers.empty() ||
+            (c->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync)) || (!out && !vm.watchMethod(B.liveShape(e.shape)->proto, e.holder)))
+            return false;
+        if (out) {
+            ckEpoch();
+            ckShape(o, e.shape);
+        }
+        regs[0] = {o, e.shape, JSValue::hole()};
+        const auto known = [&](JSValue v) { return Reg{out ? konst(v) : 0, 0, v}; };
+        for (std::uint32_t i = 0; i < c->code.size();) {
+            const Ins& in = c->code[i];
+            switch (in.opcode()) {
+            case Op::Cache: case Op::Nop: break;
+            case Op::Mov: regs[in.a] = regs[in.b]; break;
+            case Op::LoadUndef: regs[in.a] = known(JSValue::undefined()); break;
+            case Op::LoadUninit: regs[in.a] = Reg{}; break;
+            case Op::LoadNull: regs[in.a] = known(JSValue::null()); break;
+            case Op::LoadTrue: case Op::LoadFalse: regs[in.a] = known(JSValue::boolean(in.opcode() == Op::LoadTrue)); break;
+            case Op::LoadInt: regs[in.a] = known(JSValue::int32(in.imm())); break;
+            case Op::Jmp: {
+                const std::int64_t to = opt::jumpTarget(*c, i);
+                if (to <= std::int64_t(i) || to >= std::int64_t(c->code.size()))
+                    return false;
+                i = std::uint32_t(to);
+                continue;
+            }
+            case Op::JNotGetter: {
+                // (Its body is in place: the test of it.)
+                const PolyEntry x = oneWay(*c, i);
+                Reg& r = regs[in.a];
+                if (r.v == kNo || (r.shape && r.shape != x.shape) || x.kind != PolyEntry::ProtoAccessor)
+                    return false;
+                const JSFunction* const g = getterOf(x);
+                if (!g || toJSValue(g).bits != c->consts[in.b].bits || (!out && !vm.watchMethod(B.liveShape(x.shape)->proto, x.holder)))
+                    return false;
+                r.shape = x.shape;
+                if (out)
+                    ckShape(r.v, r.shape);
+                break;
+            }
+            case Op::GetUpval: {
+                // The name of a private field.
+                Box* const box = in.b < f->nUpvals() ? f->upvals()[in.b] : nullptr;
+                if (!box || !isSymbol(box->value) || (box->h.aux & Box::kNotConstant) || (box->h.aux & Box::kWrites) == Box::kWrites)
+                    return false;
+                vm.watchBox(box);
+                regs[in.a] = known(box->value);
+                break;
+            }
+            case Op::GetProp: case Op::GetElem: {
+                Reg r = regs[in.b];
+                const bool elem = in.opcode() == Op::GetElem;
+                if (r.v == kNo || (elem && (!isSymbol(regs[in.c].k) || !r.shape)))
+                    return false;
+                const Key key = elem ? static_cast<Key>(regs[in.c].k.asCell()) : c->atoms[in.c];
+                std::uint8_t attrs = 0;
+                PolyEntry x = elem ? PolyEntry{} : oneWay(*c, i);
+                if (r.shape) {
+                    if (const std::int32_t at = const_cast<Shape*>(B.liveShape(r.shape))->indexOf(key, &attrs); at >= 0) {
+                        x.kind = PolyEntry::OwnData;
+                        x.shape = r.shape;
+                        x.index = std::uint32_t(at);
+                    } else if (elem || x.shape != r.shape) {
+                        return false;
+                    }
+                }
+                if ((attrs & attr::kAccessor) || (x.kind != PolyEntry::OwnData && x.kind != PolyEntry::ProtoAccessor))
+                    return false;
+                Reg& to = regs[in.a];
+                to = Reg{0, 0, JSValue::hole()};
+                if (x.kind == PolyEntry::ProtoAccessor) {
+                    if (!readByGetter(x, r.v, out ? &to.v : nullptr, depth + 1))
+                        return false;
+                } else if (out) {
+                    to.v = ldSlot(r.v, x.shape, x.index, B.liveShape(x.shape)->aux, ckShape(r.v, x.shape));
+                }
+                break;
+            }
+            case Op::Ret:
+                if (regs[in.a].v == kNo)
+                    return false;
+                if (out)
+                    *out = regs[in.a].v;
+                return true;
             default: return false;
             }
             i = opt::nextOf(*c, i);
@@ -1587,6 +1746,14 @@ struct GraphLower
         const Id o = asTag(reg(in.b));
         if (!(at(o).type & ty::Cell))
             return false;
+        if (es.empty() && !noted(i_, note::Shape) && !failedBeside(note::Shape))
+            if (const PolyEntry e = oneWay(code, i_); readByGetter(e, o, nullptr, 0)) {
+                Id v = kNo;
+                if (readByGetter(e, o, &v, 0)) {
+                    def(v);
+                    return true;
+                }
+            }
         const bool mega = id != kNoCache && (code.caches[id].flags & InlineCache::kMegaSite) && B.megaTable();
         if (mega && noted(i_, note::Miss))
             return false;  // (the table could not say either)
@@ -2634,7 +2801,7 @@ struct GraphLower
             def(make(NOp::OrI, ty::Int, make(NOp::AddI, ty::Int, at0, one), ended), 1);
             return true;
         }
-        // A plain array of the shape arrays start with, while arrays iterate as made.
+        // A plain array of the shape arrays start with, or a match's, while arrays iterate as made.
         VM& vm = B.vm_;
         if (!vm.arrayRootShape)
             vm.arrayRootShape = vm.rootShapeFor(vm.protos.array, 0)->id;
@@ -2646,7 +2813,7 @@ struct GraphLower
         if (!iter || !next || *iter != vm.origArrayValues || *next != vm.origIteratorNext || !ofArray->valid || !ofNext->valid ||
             family->findOwn(vm, vm.atoms.return_))
             return false;
-        const Id shape = ckShape(o, vm.arrayRootShape);
+        const Id shape = ckShape(o, i_ < code.prof.size() && (code.prof[i_] & 4) && vm.matchShape ? vm.matchShape : vm.arrayRootShape);
         if (i_ < code.prof.size() && !(code.prof[i_] & 3) && !noted(i_, note::Ran))
             ckCls(o, ObjClass::Array);
         else
@@ -2958,7 +3125,7 @@ struct GraphLower
             const Id idx = index(in.c);
             Id data;
             const Id in1 = inTyped(o, kind, idx, false, &data);
-            def(ldTyped(data, idx, kind, in1));
+            def(ldTyped(data, idx, kind, in1, smallWords(i_)));
             return true;
         }
         if (const Id nth = listed(o, asTag(reg(in.c))); nth != kNo) {
@@ -3596,7 +3763,7 @@ struct GraphLower
         using namespace graph;
         const Ins& in = code.code[i_];
         JSFunction* f = noted(i_, note::Shape | note::NotNum) ? nullptr : B.ssaMathCallee(i_, ssa::kNone);
-        if (!f && in.c == 1 && !noted(i_, note::Shape | note::NotNum)) {
+        if (!f && in.c && in.c <= 3 && !noted(i_, note::Shape | note::NotNum)) {
             f = nativeGuess();
             const MathOp m = f ? mathOp(f->rare()->native, f->rare()->nativeData) : MathOp::None;
             if (m == MathOp::None || m >= MathOp::Min || m == MathOp::Imul)
@@ -3638,7 +3805,8 @@ struct GraphLower
         const MathOp m = mathOp(f->rare()->native, f->rare()->nativeData);
         if (m == MathOp::None)
             return false;
-        for (unsigned k = 0; k < in.c; ++k)
+        const unsigned given = m == MathOp::Min || m == MathOp::Max || m == MathOp::Imul ? in.c : 1u;  // (what it looks at)
+        for (unsigned k = 0; k < given; ++k)
             if (!(think(in.b + 2u + k) & (ty::Num | ty::Bool)))
                 return false;
         B.holdValue(toJSValue(f));
@@ -3653,7 +3821,7 @@ struct GraphLower
             return true;
         }
         bool ints = !noted(i_, note::NotInt | note::Overflow);
-        for (unsigned k = 0; k < in.c; ++k)
+        for (unsigned k = 0; k < given; ++k)
             ints = ints && within(think(r + k), ty::Int);
         if (m == MathOp::Min || m == MathOp::Max) {
             const bool less = m == MathOp::Min;
@@ -3821,18 +3989,6 @@ struct GraphLower
     }
     static constexpr std::uint64_t (*kSlices[])(VM*, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t) noexcept = {
         &graphSlice<0>, &graphSlice<1>, &graphSlice<2>};
-    /// The pieces of a template, strings and numbers, as one string; 0 where it cannot be made.
-    static std::uint64_t graphJoin(VM* vm, const JSValue* v, std::uint32_t n) noexcept
-    {
-        try {
-            const JSValue made = concatAll(*vm, v, n);
-            if (!made.isException())
-                return handOver(*vm, made.bits);
-            vm->clearException();
-        } catch (...) {
-        }
-        return 0;
-    }
     /// A primitive value as a piece of a template: a name, but for a string and a number.
     static std::uint64_t graphPiece(VM* vm, std::uint64_t a) noexcept
     {
@@ -3862,16 +4018,6 @@ struct GraphLower
         } catch (...) {
             return 0;
         }
-    }
-    static std::uint64_t graphJoin2(VM* vm, std::uint64_t a, std::uint64_t b) noexcept
-    {
-        const JSValue v[2] = {JSValue::raw(a), JSValue::raw(b)};
-        return graphJoin(vm, v, 2);
-    }
-    static std::uint64_t graphJoin3(VM* vm, std::uint64_t a, std::uint64_t b, std::uint64_t c) noexcept
-    {
-        const JSValue v[3] = {JSValue::raw(a), JSValue::raw(b), JSValue::raw(c)};
-        return graphJoin(vm, v, 3);
     }
     /// `Math.max` (`max`) or `Math.min` of the elements of a plain array: a number, or 0 for a list that is not one of numbers.
     static std::uint64_t graphMostOf(VM* vm, std::uint64_t list, std::uint64_t max) noexcept
@@ -4177,7 +4323,8 @@ struct GraphLower
             def(pureC(ty::Str, reinterpret_cast<std::uint64_t>(&graphFromCodePoint), {kVm, 0}, arg(1)));
             return true;
         }
-        if (JSFunction* f = in.c == 1 ? nativeGuess() : nullptr; f && f->rare() && !otherRealm(B.vm_, f)) {
+        // (`list.map(Number)` gives them more, which they do not look at.)
+        if (JSFunction* f = in.c ? nativeGuess() : nullptr; f && f->rare() && !otherRealm(B.vm_, f)) {
             if (f->rare()->native == booleanCtorNative()) {
                 callee(f);
                 def(asBool(reg(in.b + 2u)));
@@ -4198,9 +4345,9 @@ struct GraphLower
                 return true;
             }
         }
-        if (JSFunction* f = in.c < 2 ? nativeGuess() : nullptr; f && f->rare() && f->rare()->native == numberTextNative(in.c == 1) && !otherRealm(B.vm_, f)) {
+        if (JSFunction* f = nativeGuess(); f && f->rare() && f->rare()->native == numberTextNative(in.c != 0) && !otherRealm(B.vm_, f)) {
             // `String(n)` and `n.toString()` of a number, and `String(s)` of a string.
-            const unsigned of = in.b + 1u + in.c;
+            const unsigned of = in.b + (in.c ? 2u : 1u);
             const std::uint16_t t = think(of);
             const bool text = in.c && (t & (ty::Num | ty::Str)) == ty::Str;
             if ((text || (t & ty::Num)) && !noted(i_, note::Shape | note::Miss)) {
@@ -4279,6 +4426,8 @@ struct GraphLower
             }
         }
         JSFunction* f = B.ssaLeafCallee(i_, ssa::kNone);
+        if (JSFunction* const g = f || !in.c ? nullptr : nativeGuess(); g && g->rare()->native == arrayIsArrayNative())
+            f = g;  // (`list.some(Array.isArray)`)
         if (!f)
             return false;
         const FastNative nat = f->rare()->native;
@@ -4876,7 +5025,7 @@ struct GraphLower
     {
         using namespace graph;
         const Ins& in = code.code[i_];
-        const JSValue f = noted(i_, note::Shape | note::NotInt | note::NotNum) || !inPlace() ? JSValue::undefined() : B.ssaNewArrayPlan(i_);
+        JSValue f = noted(i_, note::Shape | note::NotInt | note::NotNum) || !inPlace() ? JSValue::undefined() : B.ssaNewArrayPlan(i_);
         const JSValue guess = in.c == 2 && !noted(i_, note::Shape | note::Miss) && inPlace() ? B.guessBefore(i_, in.b) : JSValue::undefined();
         if (isFunction(guess) && (static_cast<JSFunction*>(asObject(guess))->flags & JSFunction::kNative) &&
             static_cast<JSFunction*>(asObject(guess))->rare()->native == proxyCtorNative() &&
@@ -4894,6 +5043,19 @@ struct GraphLower
             ckBits(asTag(reg(in.b)), g.bits);
             def(callC(ty::Obj, reinterpret_cast<std::uint64_t>(&scriptVmGraphNewTable), {CCallee::kVm, 0, 1}, asTag(reg(in.b)), asTag(reg(in.b + 2u))));
             return true;
+        }
+        // (`new date.constructor(value)` too, whose function is no global.)
+        if (const JSValue g = in.c <= 3 && f.isUndefined() && !noted(i_, note::Shape | note::Miss) && inPlace() ? (at(reg(in.b)).op == NOp::KTag ? JSValue::raw(at(reg(in.b)).imm) : B.guessBefore(i_, in.b)) : JSValue::undefined();
+            isFunction(g) && (static_cast<JSFunction*>(asObject(g))->flags & JSFunction::kNative) &&
+            static_cast<JSFunction*>(asObject(g))->rare()->native == dateCtorNative() && !otherRealm(B.vm_, static_cast<JSFunction*>(asObject(g)))) {
+            if (in.c > 1) {
+                B.holdValue(g);
+                ckBits(asTag(reg(in.b)), g.bits);
+                def(callC(ty::Obj, reinterpret_cast<std::uint64_t>(&scriptVmGraphNewDate), {CCallee::kVm, 0, 1, 2, CCallee::kImm + in.c}, asTag(reg(in.b + 2u)),
+                          asTag(reg(in.b + 3u)), in.c > 2 ? asTag(reg(in.b + 4u)) : konst(JSValue::undefined())));
+                return true;
+            }
+            f = g;
         }
         if (isFunction(f) && !noted(i_, note::Miss) && static_cast<JSFunction*>(asObject(f))->rare()->native == tableCtorNative()) {
             B.holdValue(f);
@@ -5775,7 +5937,7 @@ struct GraphLower
                 return def(v);
             }
             return !noted(i_, note::Shape) && within(think(in.a), ty::Str) && prim(in.a) && (op == Op::Unshare || prim(in.b)) ? quiet() : generic();
-        case Op::ToString:
+        case Op::ToString: case Op::ToConcat:
             // (A number stays one: `StrCat` writes its digits.)
             if (const std::uint16_t t = think(in.b); within(t, ty::Prim & ~(ty::Sym | ty::Big)) && !noted(i_, note::Shape)) {
                 const bool text = within(t, ty::Str | ty::Num);
@@ -5783,29 +5945,21 @@ struct GraphLower
                 ckType(v, text ? ty::Str | ty::Num : ty::Prim & ~(ty::Sym | ty::Big));
                 return def(text ? v : pureC(ty::Str | ty::Num, reinterpret_cast<std::uint64_t>(&graphPiece), {CCallee::kVm, 0}, v));
             }
-            [[fallthrough]];
-        case Op::ToConcat: return prim(in.b) ? quiet(op == Op::ToString ? ty::Str | ty::Num : ty::Any) : generic();
+            return prim(in.b) ? quiet(op == Op::ToString ? ty::Str | ty::Num : ty::Any) : generic();
         case Op::StrCat: {
-            // (Of strings only the runtime may make a rope, by what the place has seen.)
-            std::uint16_t t = 0;
-            for (std::uint32_t k = 0; k < in.c && k < 3; ++k)
-                t |= think(in.b + k);
-            if (in.c == 1 && within(t, ty::Str) && !noted(i_, note::Shape)) {
+            if (in.c == 1 && within(think(in.b), ty::Str) && !noted(i_, note::Shape)) {
                 const Id v = asTag(reg(in.b));
                 ckType(v, ty::Str);
                 return def(v);
             }
-            if (in.c < 2 || in.c > 3 || !within(t, ty::Str | ty::Num) || !(t & ty::Num) || noted(i_, note::Shape))
+            // (More pieces, and a rope by what the place has seen, are `ropeStubs`'.)
+            const std::uint16_t x = in.c == 2 ? think(in.b) : 0, y = in.c == 2 ? think(in.b + 1u) : 0;
+            if (noted(i_, note::Shape) || !(within(x, ty::Str) ? within(y, ty::Num) : within(x, ty::Num) && within(y, ty::Str)))
                 return quiet(ty::Str);
-            const auto piece = [&](std::uint32_t k) {
-                const Id v = asTag(reg(in.b + k));
-                ckType(v, ty::Str | ty::Num);
-                return v;
-            };
-            const Id x = piece(0), y = piece(1);
-            if (in.c == 2)
-                return def(pureC(ty::Str, reinterpret_cast<std::uint64_t>(&graphJoin2), {CCallee::kVm, 0, 1}, x, y));
-            return def(pureC(ty::Str, reinterpret_cast<std::uint64_t>(&graphJoin3), {CCallee::kVm, 0, 1, 2}, x, y, piece(2)));
+            const Id v = asTag(reg(in.b)), w = asTag(reg(in.b + 1u));
+            ckType(v, x);
+            ckType(w, y);
+            return def(make(NOp::Join, ty::Str, v, w));
         }
         case Op::NewRegExp: case Op::SharedRegExp: return literalRegExp() ? void() : quiet(ty::Obj);
         case Op::InstanceOf:

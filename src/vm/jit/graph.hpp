@@ -515,7 +515,7 @@ enum : std::uint16_t {
     X(IsTest, I32, nf::Load)                                      \
     X(LdStrLen, I32, nf::Pure)                                    \
     X(BigSign, I32, nf::Pure)                                     \
-    X(LdChar, I32, nf::Pure | nf::Guard)                          \
+    X(LdChar, I32, nf::Pure | nf::Guard | nf::Cold)               \
     /* Whether a string begins (`aux` & 1: ends) with the `aux` >> 1 units below 256 that are the bytes of `imm`. */ \
     X(HasText, I32, nf::Pure | nf::Guard)                         \
     X(CharStr, Tag, nf::Pure | nf::Guard)                         \

@@ -907,8 +907,10 @@ void appendedNames(const Node& n, IdSet& added, IdSet& strings)
     checkNativeStack();
     if (n.kind == NK::Assign && n.a->kind == NK::Identifier) {
         const bool plain = n.op == Tok::Assign;
-        if (n.op == Tok::PlusAssign ||
-            (plain && n.b->kind == NK::Binary && n.b->op == Tok::Plus && n.b->a->kind == NK::Identifier && n.b->a->text == n.a->text))
+        const Node* sum = plain && n.b->kind == NK::Binary && n.b->op == Tok::Plus ? n.b.get() : nullptr;
+        while (sum && sum->a->kind == NK::Binary && sum->a->op == Tok::Plus)  // (`s = s + '-' + x`)
+            sum = sum->a.get();
+        if (n.op == Tok::PlusAssign || (sum && sum->a->kind == NK::Identifier && sum->a->text == n.a->text))
             added.insert(n.a->text);
         if ((plain || n.op == Tok::PlusAssign) && makesString(*n.b))
             strings.insert(n.a->text);
@@ -2307,6 +2309,7 @@ private:
     std::uint16_t unary(const Node& n, int dst);
     std::uint16_t update(const Node& n, int dst, bool discard);
     std::uint16_t binary(const Node& n, int dst);
+    bool growsAt(const Node& n, int reg);
     std::uint16_t binaryStep(const Node& n, int dst, int left);
     std::uint16_t logical(const Node& n, int dst);
     std::uint16_t assign(const Node& n, int dst, bool unused = false);
@@ -4425,13 +4428,29 @@ std::uint16_t Compiler::binary(const Node& n, int dst)
     const std::size_t m = spine.size();
     const auto operand = [&](std::size_t k) -> const Node& { return k == 0 ? *spine[m - 1]->a : *spine[m - k]->b; };
     const auto plus = [&](std::size_t k) { return spine[m - k]->op == Tok::Plus; };
+    // Operands `first` to `last`, each made a string, in the next registers.
+    const auto pieces = [&](std::size_t first, std::size_t last) {
+        for (std::size_t k = first; k <= last; ++k) {
+            if (spine[m - k]->line)
+                line_ = spine[m - k]->line;
+            const Node& piece = operand(k);
+            const std::uint16_t r = temp();
+            expr(piece, r);
+            fn_->top = std::uint16_t(r + 1);
+            if (!makesString(piece))
+                emit(Op::ToConcat, r, r);
+        }
+    };
     std::size_t from = 0, to = 0;
+    bool convert = false;  // (`x + '-' + y`: x is made a string first, since the literal beside it does nothing)
     if (plus(1) && makesString(operand(0))) {
         from = 1;
     } else {
         for (std::size_t k = 1; k < m && !from; ++k)
-            if (plus(k) && makesString(operand(k)))
-                from = k + 1;
+            if (plus(k) && makesString(operand(k))) {
+                convert = operand(k).kind == NK::StringLit;
+                from = convert ? k : k + 1;
+            }
     }
     if (from) {
         to = from;
@@ -4448,6 +4467,23 @@ std::uint16_t Compiler::binary(const Node& n, int dst)
         line_ = savedLine;
         return std::uint16_t(result);
     }
+    static constexpr std::uint32_t kWindow = 16;  // (as many as `concatAll` joins at once)
+    if (convert && from == 1 && to == m && m <= kWindow && dst >= 0 && growsAt(operand(0), dst)) {
+        bool stable = true;
+        for (std::size_t k = 2; k <= m && stable; ++k)
+            stable = stableAcross(operand(0), operand(k));
+        if (stable) {
+            // `s = s + '-' + x`: s as a string, and the rest goes to its end.
+            const std::uint16_t s = temp();
+            emit(Op::ToConcat, s, std::uint16_t(dst));
+            pieces(1, m);
+            emit(Op::Mov, std::uint16_t(dst), s);
+            emit(Op::AppendAll, std::uint16_t(dst), std::uint16_t(s + 1), std::uint16_t(m));
+            fn_->top = s;
+            line_ = savedLine;
+            return std::uint16_t(dst);
+        }
+    }
     // The sum up to the run, in a temporary of its own (the first register of the window).
     if (from == 1) {
         result = temp();
@@ -4461,22 +4497,16 @@ std::uint16_t Compiler::binary(const Node& n, int dst)
     }
     const std::uint16_t base = std::uint16_t(result);
     fn_->top = std::uint16_t(base + 1);
+    if (convert)
+        emit(Op::ToConcat, base, base);
     std::uint32_t count = 1;
-    static constexpr std::uint32_t kWindow = 16;  // (as many as `concatAll` joins at once)
     for (std::size_t k = from; k <= to; ++k) {
-        if (spine[m - k]->line)
-            line_ = spine[m - k]->line;
         if (count == kWindow) {
             emit(Op::StrCat, base, base, std::uint16_t(count));
             fn_->top = std::uint16_t(base + 1);
             count = 1;
         }
-        const Node& piece = operand(k);
-        const std::uint16_t r = temp();
-        expr(piece, r);
-        fn_->top = std::uint16_t(r + 1);
-        if (!makesString(piece))
-            emit(Op::ToConcat, r, r);
+        pieces(k, k);
         ++count;
     }
     fn_->top = base;
@@ -4496,6 +4526,15 @@ std::uint16_t Compiler::binary(const Node& n, int dst)
     }
     line_ = savedLine;
     return std::uint16_t(result);
+}
+
+/// Whether `n` names a variable that builds a string (`appendedNames`) and is in register `reg`.
+bool Compiler::growsAt(const Node& n, int reg)
+{
+    if (n.kind != NK::Identifier || !fn_->appended.count(n.text))
+        return false;
+    const Ref r = resolve(n.text);
+    return r.kind == Ref::Local && !r.binding->boxed && !r.checked && !r.isConst && r.binding->reg == reg && !viaWith(n.text);
 }
 
 /// One binary operator; `left`, when not -1, is the register that already holds the left operand.
@@ -4529,15 +4568,12 @@ std::uint16_t Compiler::binaryStep(const Node& n, int dst, int left)
         return d;
     }
     const bool stable = stableAcross(*n.a, *n.b);
-    if (op == Op::Add && dst >= 0 && left < 0 && stable && n.a->kind == NK::Identifier && fn_->appended.count(n.a->text)) {
+    if (op == Op::Add && dst >= 0 && left < 0 && stable && growsAt(*n.a, dst)) {
         // `s = s + x`
-        const Ref r = resolve(n.a->text);
-        if (r.kind == Ref::Local && !r.binding->boxed && !r.checked && !r.isConst && r.binding->reg == dst && !viaWith(n.a->text)) {
-            const std::uint16_t v = exprAny(*n.b);
-            fn_->top = mark;
-            append(std::uint16_t(dst), v, mark);
-            return std::uint16_t(dst);
-        }
+        const std::uint16_t v = exprAny(*n.b);
+        fn_->top = mark;
+        append(std::uint16_t(dst), v, mark);
+        return std::uint16_t(dst);
     }
     // A comparison takes no value anywhere; a sum with an empty string is the other operand.
     const bool looks = op == Op::Lt || op == Op::Le || op == Op::Gt || op == Op::Ge || op == Op::Eq || op == Op::Ne ||

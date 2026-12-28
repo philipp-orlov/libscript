@@ -365,8 +365,10 @@ namespace {
 /// too deep.
 StringCell* cutOf(VM& vm, StringCell* s, std::size_t start, std::size_t count, unsigned depth)
 {
-    if (count == s->length)
+    if (count == s->length) {
+        s->bits &= std::uint8_t(~StringCell::kSole);  // (a piece that grew in a rope: `roomAtEnd`)
         return s;
+    }
     if (!s->isRope())
         return asString(makeSubstring(vm, JSValue::cell(s), start, count));
     constexpr std::uint32_t kMost = 4;
@@ -476,6 +478,8 @@ JSValue toPrimitiveHint(VM& vm, JSValue v, int hint)
     }
     if (hint == 2 && bi::arrayTextPristine(vm, v))
         return bi::arrayText(vm, v);
+    if (double time; hint == 1 && asObject(v)->cls() == ObjClass::Date && dateNumber(vm, asObject(v), &time))
+        return JSValue::boxNumber(time);
     const TextPlan* plan = textPlanOf(vm, asObject(v));
     if (plainText(plan, hint)) {
         const JSValue text = JSValue::cell(vm.atoms.objectObject);
@@ -1013,6 +1017,7 @@ JSValue add(VM& vm, JSValue a, JSValue b)
     // made for the number alone.
     if ((isString(a) && b.isInt32()) || (a.isInt32() && isString(b))) {
         const bool numberLast = b.isInt32();
+        nameSmall(vm, numberLast ? b : a);
         StringCell* text = asString(numberLast ? a : b);
         if (!text->length)
             return toStringValue(vm, numberLast ? b : a);
@@ -1129,11 +1134,104 @@ JSValue appendShort(VM& vm, StringCell* s, StringView tail)
     return JSValue::cell(slice);
 }
 
+/// A rope of `s` and `tail`, which the register `slot` alone holds.
+static void linkToEnd(VM& vm, JSValue& slot, StringCell* s, StringCell* tail)
+{
+    StringCell* const rope = vm.ctx.newCellSized<StringCell>(StringCell::kRopeBytes, s, tail);
+    rope->bits |= StringCell::kSole;
+    slot = JSValue::cell(rope);
+}
+
+/// An empty string of `room` units that will grow in the register that holds it.
+static StringCell* ownString(VM& vm, StringView text, std::size_t room)
+{
+    vm.ctx.reserve(room * sizeof(Char));
+    StringCell* const made = vm.ctx.newStringRoom(text, StringView(), room);
+    made->bits |= StringCell::kSole;
+    return made;
+}
+
+/// The string at whose end `count` more units have a place when they go to the string in `slot`, whose register alone holds it: that
+/// string, or the last piece of a rope, perhaps a new one. Null where the string is to be copied, or (`*link`) gets one more piece.
+static StringCell* endFor(VM& vm, JSValue& slot, std::size_t count, bool* link)
+{
+    StringCell* const s = asString(slot);
+    const bool sole = (s->bits & StringCell::kSole) && s->rc == 0 && !s->interned;
+    if (!s->isRope()) {
+        *link = !sole && s->length >= kLinkedLength && !(s->bits & StringCell::kOutOfLine);
+        return sole && s->capacity() >= std::size_t(s->length) + count ? s : nullptr;
+    }
+    *link = true;
+    if (!sole)
+        return nullptr;
+    StringCell*& last = s->part(s->parts() - 1);
+    const std::size_t length = std::size_t(last->length) + count;
+    if ((last->bits & StringCell::kSole) && last->capacity() >= length)
+        return last;
+    if (last->bits & StringCell::kOutOfLine)
+        return nullptr;
+    if (last->length < kLinkedLength && length <= kOwnUnits)
+        return last = ownString(vm, last->text(), ownRoom(length));
+    if (last->bits & StringCell::kSole && count <= kOwnUnits) {
+        // One that grew to its full size: the next.
+        StringCell* const next = ownString(vm, StringView(), std::max(std::min((s->length + count) / 4, kOwnUnits), count));
+        linkToEnd(vm, slot, s, next);
+        return next;
+    }
+    return nullptr;
+}
+
+static Char* growBy(StringCell* s, StringCell* end, std::size_t count) noexcept
+{
+    Char* const at = end->mutableChars() + end->length;
+    end->length += std::uint32_t(count);
+    end->hash_ = 0;
+    if (s != end) {
+        s->length += std::uint32_t(count);
+        s->hash_ = 0;
+    }
+    return at;
+}
+
+Char* roomAtEnd(VM& vm, JSValue& slot, std::size_t count)
+{
+    if (std::size_t(asString(slot)->length) + count > ContextImpl::kMaxStringLength)
+        return nullptr;
+    bool link;
+    StringCell* end = endFor(vm, slot, count, &link);
+    if (!end) {
+        if (!link)
+            return nullptr;
+        end = ownString(vm, StringView(), count);
+        linkToEnd(vm, slot, asString(slot), end);
+    }
+    return growBy(asString(slot), end, count);
+}
+
 bool appendInPlace(VM& vm, JSValue& slot, JSValue y, bool owned)
 {
     if (slot == y)
         return false;
     StringCell* s = asString(slot);
+    if (owned && isString(y) && std::size_t(s->length) + asString(y)->length <= ContextImpl::kMaxStringLength) {
+        StringCell* const tail = asString(y);
+        if (tail->length < kLinkedLength && !tail->isRope()) {
+            const StringView text = tail->text();
+            bool link;
+            if (StringCell* const end = endFor(vm, slot, text.size(), &link)) {
+                std::memcpy(growBy(asString(slot), end, text.size()), text.data(), text.size() * sizeof(Char));
+                return true;
+            }
+            if (link) {
+                linkToEnd(vm, slot, s, tail);
+                return true;
+            }
+        } else if (tail->length >= kLinkedLength && !(s->bits & (StringCell::kSlice | StringCell::kFlattened)) &&
+                   (s->isRope() || tail->isRope() || s->capacity() < std::size_t(s->length) + tail->length)) {
+            linkToEnd(vm, slot, s, tail);
+            return true;
+        }
+    }
     if (s->isRope() && s->length > kJoinedToAppend)
         return false;
     Char digits[kMaxNumberText];
@@ -1183,8 +1281,8 @@ bool appendText(VM& vm, JSValue& slot, StringView tail)
         return appendShared(vm, slot, s, tail, length);
     if (length < 32)
         return false;
-    vm.ctx.reserve(appendRoom(length) * sizeof(Char));
-    StringCell* grown = vm.ctx.newStringRoom(s->text(), tail, appendRoom(length));
+    vm.ctx.reserve(ownRoom(length) * sizeof(Char));
+    StringCell* grown = vm.ctx.newStringRoom(s->text(), tail, ownRoom(length));
     grown->bits |= StringCell::kSole;
     slot = JSValue::cell(grown);
     return true;

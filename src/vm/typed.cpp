@@ -133,6 +133,49 @@ void readInts(ElemKind kind, const std::uint8_t* p, N* to, std::size_t n) noexce
 
 }  // namespace
 
+JSArray* numbersOf(VM& vm, const JSTypedArray* t)
+{
+    const std::uint32_t n = t->length, size = kElemSize[std::size_t(t->kind)];
+    JSArray* const made = vm.newArray(vm.protos.array, 0, n);
+    for (std::uint32_t i = 0; i < n; ++i)
+        made->store[i] = loadNumber(t->kind, t->data + std::size_t(i) * size);
+    made->length = n;
+    made->repack();
+    return made;
+}
+
+bool allNumbers(const JSArray* from) noexcept
+{
+    const std::uint32_t n = from->length;
+    if (from->packed == n)
+        return true;
+    const std::uint64_t hole = from->nums() ? JSArray::kNumHole : kHole;
+    for (std::uint32_t i = 0; i < n; ++i)
+        if (from->store[i].bits == hole || (from->boxed() && !from->store[i].isNumber()))
+            return false;
+    return true;
+}
+
+void storeNumbers(ElemKind kind, std::uint8_t* target, const JSArray* from) noexcept
+{
+    const std::uint32_t n = from->length, size = kElemSize[std::size_t(kind)];
+    if (from->nums() && kind == ElemKind::Float64) {
+        if (n)
+            std::memcpy(target, from->store, std::size_t(n) * 8);
+        return;
+    }
+    const bool words = size == 4 && kind != ElemKind::Float32;
+    for (std::uint32_t i = 0; i < n; ++i) {
+        const JSValue v = from->nums() ? from->get(i) : from->store[i];
+        if (v.isInt32() && words)
+            reinterpret_cast<std::uint32_t*>(target)[i] = std::uint32_t(v.asInt32());
+        else if (v.isInt32() && kind == ElemKind::Uint8)
+            target[i] = std::uint8_t(v.asInt32());
+        else
+            storeNumber(kind, target + std::size_t(i) * size, v.asNumber());
+    }
+}
+
 void convertElements(ElemKind from, const std::uint8_t* source, ElemKind to, std::uint8_t* target, std::size_t n) noexcept
 {
     const std::size_t size = kElemSize[std::size_t(from)], out = kElemSize[std::size_t(to)];

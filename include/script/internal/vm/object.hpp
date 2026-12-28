@@ -358,6 +358,14 @@ struct JSArray : JSObject
     /// An owned buffer has one slot more, before `store`: it holds how many places `shift` has moved `store` on from
     /// the first slot after it. They are free room that `reserve` uses again, and how the start of the buffer is found.
     std::uint32_t front() const noexcept { return std::uint32_t(store[-1].bits); }
+    /// Moves the start of an owned buffer on by `by` places, or back into the room in front.
+    void moveStart(std::int32_t by) noexcept
+    {
+        const std::uint32_t f = front();
+        store += by;
+        capacity -= std::uint32_t(by);
+        store[-1] = JSValue::raw(f + std::uint32_t(by));
+    }
     /// Bit 31 of `site` of an array (not of an `Arguments`, whose `site` holds other things): `shift` has moved
     /// `store` on at some time, so `front` may be above zero. Without it nothing is in front, and `freeStore` does not
     /// read the buffer, which is seldom in the cache when an old array dies.

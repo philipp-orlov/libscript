@@ -1395,6 +1395,27 @@ NATIVE(functionApply)
             release(values[i]);
         return result;
     }
+    // More of them, or numbers of a typed array: from a copy that nothing else has.
+    JSArray* copy = nullptr;
+    if (isArray(list) && hasElems(list)) {
+        const auto* const a = static_cast<JSArray*>(asObject(list));
+        bool holes = false;
+        for (std::uint32_t i = 0; i < a->length && !holes; ++i)
+            holes = a->holeAt(i);
+        if (!holes) {
+            copy = vm.newArray(vm.protos.array, 0, a->length);
+            copy->appendRange(vm, a, 0, a->length);
+        }
+    } else if (isObject(list) && asObject(list)->cls() == ObjClass::TypedArray) {
+        auto* const t = static_cast<JSTypedArray*>(asObject(list));
+        JSObject* const proto = t->proto(vm);
+        if (!isBigKind(t->kind) && !t->findOwn(vm, vm.atoms.length) && (vm.typedLengthKnown(proto) || vm.typedLengthSlow(proto)))
+            copy = numbersOf(vm, t);
+    }
+    if (copy) {
+        const Handle keep = Handle::adopt(toJSValue(copy));
+        return vm.call(self, arg(args, argc, 0), copy->vals(), copy->length);
+    }
     Vec<Handle> held;
     if (!list.isNullish() && !listFromArrayLike(vm, list, held))
         return JSValue::exception();
@@ -1533,7 +1554,10 @@ NATIVE(functionBind)
             length = std::uint32_t(len->asInt32()) > bound ? std::uint32_t(len->asInt32()) - bound : 0;
         }
     }
-    VM::BoundName* const known = given ? &vm.boundNames[(reinterpret_cast<std::uintptr_t>(given) >> 4) % std::size(vm.boundNames)] : nullptr;
+    // (Two places for a name, the one asked for last first.)
+    VM::BoundName* const known = given ? &vm.boundNames[(reinterpret_cast<std::uintptr_t>(given) >> 4) % (std::size(vm.boundNames) / 2) * 2] : nullptr;
+    if (known && known->of != given)
+        std::swap(known[0], known[1]);
     // The bound function has the prototype of its target, which a proxy is asked for first.
     Handle proto;
     if (given)
@@ -2742,7 +2766,12 @@ NATIVE(stringFromCharCode)
         return makeString(vm, StringView(&c, 1));
     }
     String out;
+    out.reserve(argc);
     for (std::uint32_t i = 0; i < argc; ++i) {
+        if (args[i].isInt32()) {
+            out += char16_t(std::uint32_t(args[i].asInt32()) & 0xFFFF);
+            continue;
+        }
         double d;
         if (!toNumber(vm, args[i], &d))
             return JSValue::exception();
@@ -3354,31 +3383,14 @@ NATIVE(stringTrim)
     return stringTrimSlow(vm, self, how);
 }
 
-/// A new array of `n` values, no numbers.
-static JSArray* arrayOfCells(VM& vm, const JSValue* from, std::uint32_t n)
-{
-    JSArray* const out = vm.newArray(vm.protos.array, 0, n);
-    for (std::uint32_t i = 0; i < n; ++i)
-        retain(out->store[i] = from[i]);
-    out->length = n;
-    return out;
-}
-
 NATIVE(stringSplit)
 {
     UNUSED();
     // (`VM::splitHits`)
     VM::SplitHit* hit = nullptr;
-    if (argc && isString(self) && isString(args[0]) && (argc < 2 || args[1].isUndefined())) {
-        hit = &vm.splitHits[((self.bits >> 4) * 31 + (args[0].bits >> 4)) % VM::kSplitHits];
-        if (hit->text != self || hit->separator != args[0]) {
-            *hit = {self, args[0], nullptr, true};
-            hit = nullptr;
-        } else if (hit->pieces) {
-            hit->again = true;
+    if (argc && isString(self) && isString(args[0]) && (argc < 2 || args[1].isUndefined()))
+        if ((hit = vm.splitHit(self, args[0])) && hit->pieces)
             return toJSValue(arrayOfCells(vm, hit->pieces->store, hit->pieces->length));
-        }
-    }
     if (self.isNullish())
         return typeError(vm, "String.prototype.split called on null or undefined");
     {
@@ -5685,7 +5697,14 @@ NATIVE(mathMinMax)
     const bool isMax = data != nullptr;
     double result = isMax ? -std::numeric_limits<double>::infinity() : std::numeric_limits<double>::infinity();
     bool nan = false;
-    for (std::uint32_t i = 0; i < argc; ++i) {
+    std::uint32_t i = 0;
+    if (argc && args[0].isInt32()) {
+        std::int32_t best = args[0].asInt32();
+        for (; i < argc && args[i].isInt32(); ++i)
+            best = isMax ? std::max(best, args[i].asInt32()) : std::min(best, args[i].asInt32());
+        result = best;
+    }
+    for (; i < argc; ++i) {
         double d;
         if (!toNumber(vm, args[i], &d))
             return JSValue::exception();
@@ -5912,19 +5931,28 @@ void VM::attachStack(JSObject* o)
     }
     if (stacksSeen.empty())
         stacksSeen.resize(kStacksSeen);
-    const StackSeen& seen = stacksSeen[hash % kStacksSeen];
-    bool same = !seen.text.isUndefined() && seen.frames.size() == 1 + 2 * n && seen.frames[0] == limit;
-    for (std::size_t k = 0; same && k < n; ++k)
-        same = seen.frames[1 + 2 * k] == frameBase[top - 1 - k].code->uid && seen.frames[2 + 2 * k] == place(k);
+    // (Two places for each: a program that asks what a value is by calls that throw does so at tens of places in turn.)
+    std::size_t at = hash % kStacksSeen;
+    bool same = false;
+    for (const std::size_t to : {(hash >> 8) % kStacksSeen, at}) {
+        const StackSeen& seen = stacksSeen[to];
+        same = !seen.text.isUndefined() && seen.frames.size() == 1 + 2 * n && seen.frames[0] == limit;
+        for (std::size_t k = 0; same && k < n; ++k)
+            same = seen.frames[1 + 2 * k] == frameBase[top - 1 - k].code->uid && seen.frames[2 + 2 * k] == place(k);
+        if (same || seen.text.isUndefined())
+            at = to;
+        if (same)
+            break;
+    }
     // (Held here: a collection, which any string made may start, drops what was seen.)
-    Handle frames = Handle::retained(same ? seen.text : JSValue::undefined());
+    Handle frames = Handle::retained(same ? stacksSeen[at].text : JSValue::undefined());
     if (!same) {
         std::string& lines = stackText();
         appendStack(lines, limit, nullptr);
         frames = Handle::adopt(makeString(*this, std::string_view(lines)));
         if (stacksSeen.empty())
             stacksSeen.resize(kStacksSeen);
-        StackSeen& now = stacksSeen[hash % kStacksSeen];
+        StackSeen& now = stacksSeen[at];
         release(now.text);
         now.text = frames.get();
         retain(now.text);

@@ -159,6 +159,12 @@ bool typedConvert(VM& vm, ElemKind kind, JSValue v, JSValue* out);
 /// `n` elements of kind `from` as elements of kind `to`: both of numbers, or both of BigInts. Of one kind the two may overlap.
 void convertElements(ElemKind from, const std::uint8_t* source, ElemKind to, std::uint8_t* target, std::size_t n) noexcept;
 
+/// The elements of `t`, which are numbers, in a plain array.
+JSArray* numbersOf(VM& vm, const JSTypedArray* t);
+/// Whether the elements of `from` are all there and numbers: then `storeNumbers` puts them all in, and no code runs.
+bool allNumbers(const JSArray* from) noexcept;
+void storeNumbers(ElemKind kind, std::uint8_t* target, const JSArray* from) noexcept;
+
 }  // namespace vm
 }  // namespace internal
 }  // namespace script

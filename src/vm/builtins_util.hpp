@@ -239,6 +239,13 @@ inline JSFunction* method(VM& vm, JSObject* target, const char* name, FastNative
     return f;
 }
 
+/// `forEach` of a Set or a Map of `entries` entries by its loop in JavaScript, when that is worth it (`worthScript`); else the hole.
+JSValue tableInScript(VM& vm, bool isMap, std::uint32_t entries, JSValue self, const JSValue* args);
+/// What those loops call (`kArrayCallbacks`).
+extern const FastNative kTableHelpers[2];
+/// Whether the native method `r` is `forEach` of a Set (0) or of a Map (1); -1: neither.
+int tableLoopKind(const Rare* r) noexcept;
+
 /// Sorts `items` as the comparison `compare` says, without calling it, when it only compares one part of each side
 /// (`a.x - b.x`) and every item has that part, numbers all or strings all. False, with nothing changed, when not.
 bool sortByParts(VM& vm, Vec<JSValue>& items, JSValue compare);
@@ -556,6 +563,10 @@ JSValue sortDenseArray(VM& vm, JSValue array, JSValue compare);
 /// `forEach` to `findLastIndex` (`kind` 0 to 8), `reduce` and `reduceRight` (9, 10) of a typed array by a loop in JavaScript; the
 /// hole: the native one does it.
 JSValue typedInScript(VM& vm, std::intptr_t kind, JSValue self, const JSValue* args, std::uint32_t argc);
+/// Whether a loop over `length` elements is long enough for JavaScript, and the native loops have done enough before.
+bool worthScript(VM& vm, double length);
+/// `out[k] = callback(items[k], k)` for the `length` elements of an array of numbers (`from` of typed arrays).
+JSValue typedFromInScript(VM& vm, JSValue out, JSValue items, JSValue callback, JSValue length);
 /// What those loops call, and the methods they stand for (builtins_typedarray.cpp). `typedSizeOf`: the length of a typed array, -1 of
 /// what is none or is out of bounds. `typedAlike`: a new one of `n` elements as the species of `v` makes it, or undefined when
 /// that may run script.
@@ -594,6 +605,16 @@ JSValue speciesConstructor(VM& vm, JSValue object, JSValue fallback);
 /// the constructor called with `self`. Another new target (`JSFunction::kLateThis`) gives its `prototype`, read after the
 /// text is parsed. Owned, or the exception sentinel.
 JSValue functionFromParts(VM& vm, JSValue self, const String& head, const String& params, const String& body);
+/// A new array of `n` values, no numbers.
+inline JSArray* arrayOfCells(VM& vm, const JSValue* from, std::uint32_t n)
+{
+    JSArray* const out = vm.newArray(vm.protos.array, 0, n);
+    for (std::uint32_t i = 0; i < n; ++i)
+        retain(out->store[i] = from[i]);
+    out->length = n;
+    return out;
+}
+
 /// If `pattern` is an object with a `Symbol.<which>` method, call it with (string, extra) and say so in `*handled`.
 JSValue callSymbolMethod(VM& vm, JSValue pattern, Key symbol, JSValue string, const JSValue* extra, std::uint32_t extraCount,
                          bool* handled);
@@ -636,6 +657,8 @@ void installPromise(VM& vm);
 /// For `Context::cloneData`: a new Date with the time value of the Date `from`, and a new, empty Map or Set. Owned.
 JSObject* cloneDate(VM& vm, JSObject* from);
 JSObject* newMapOrSet(VM& vm, bool map);
+/// The array that the Map `map` has for `key`, or a new one put there (`Map.groupBy`).
+JSArray* groupInMap(VM& vm, JSValue map, JSValue key);
 /// Fills the new Map or Set `to` with what `copy` makes of each key and value of `from`: false when that was a hole.
 /// `copy` gives an owned value and runs no script.
 bool cloneEntries(JSObject* from, JSObject* to, JSValue (*copy)(void* context, JSValue v), void* context);

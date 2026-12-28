@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <memory>
 #include <utility>
 
 #include "builtins_util.hpp"
@@ -46,7 +47,7 @@ struct Comparison
     Path paths[kParts];
     unsigned parts = 0;
     bool numbers[kParts] = {};  ///< the answer is right for numbers only (it subtracts)
-    bool less[kOrders][kOrders];  ///< whether the answer is below 0, by the order of the first parts and of the second
+    bool less[kOrders][kOrders] = {};  ///< whether the answer is below 0, by the order of the first parts and of the second
     bool second[kOrders] = {};    ///< whether the second parts are asked for
 };
 
@@ -219,6 +220,14 @@ bool comparisonOf(VM& vm, JSValue compare, Comparison* out)
         return false;
     }
     const CodeBlock& c = *f->code;
+    // (A program sorts by the same comparison again and again: what the last one does is kept.)
+    if (const auto* const known = static_cast<const Comparison*>(vm.comparison.get()); known && vm.comparisonUid == c.uid) {
+        *out = *known;
+        return out->parts != 0;
+    }
+    vm.comparisonUid = c.uid;
+    auto kept = std::make_shared<Comparison>();
+    vm.comparison = kept;
     if (c.nparams != 2 || (c.flags & (CodeBlock::kNeedsArgs | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kLazy |
                                       CodeBlock::kAsyncGen | CodeBlock::kClassConstructor)))
         return false;
@@ -230,11 +239,18 @@ bool comparisonOf(VM& vm, JSValue compare, Comparison* out)
                 break;
         }
     }
+    *kept = *out;
     return out->parts != 0;
 }
 
+/// Where the last object asked for the name of a step had it: most items are of one shape.
+struct Place
+{
+    std::uint32_t shape = 0, slot = 0;
+};
+
 /// The part of `v` at `path`, held by `v`: a hole when a step is no plain property or element of its own.
-JSValue partAt(VM& vm, JSValue v, const Path& path)
+JSValue partAt(VM& vm, JSValue v, const Path& path, Place (&places)[Path::kMost])
 {
     for (unsigned i = 0; i < path.size; ++i) {
         const Path::Step& step = path.steps[i];
@@ -259,10 +275,16 @@ JSValue partAt(VM& vm, JSValue v, const Path& path)
         }
         if (!step.name || o->cls() != ObjClass::Plain)
             return JSValue::hole();
+        if (o->h.shape == places[i].shape) {
+            v = *o->slotAt(places[i].slot);
+            continue;
+        }
         std::uint8_t attrs = 0;
-        const JSValue* const at = o->findOwn(vm, step.name, &attrs);
+        JSValue* const at = o->findOwn(vm, step.name, &attrs);
         if (!at || (attrs & attr::kAccessor))
             return JSValue::hole();
+        if (!o->isDictionary(vm))
+            places[i] = Place{o->h.shape, o->indexOfSlot(at)};
         v = *at;
     }
     return v;
@@ -328,8 +350,9 @@ bool columnOf(VM& vm, const Vec<JSValue>& items, const Path& path, bool numbersO
 {
     out->parts.resize(items.size());
     bool numbers = true, texts = !numbersOnly, truths = true;
+    Place places[Path::kMost];
     for (std::size_t i = 0; i < items.size(); ++i) {
-        const JSValue part = partAt(vm, items[i], path);
+        const JSValue part = partAt(vm, items[i], path, places);
         numbers = numbers && part.isNumber();
         texts = texts && isString(part);
         truths = truths && part.isBool();

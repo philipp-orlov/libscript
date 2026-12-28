@@ -1689,12 +1689,22 @@ void JSObject::materialize(VM& vm)
         Handle keep = Handle::adopt(toJSValue(prototype));
         // The one cycle a function makes, and only for a function that is asked about its properties.
         detail::incRef(reinterpret_cast<CellPtr>(f));
-        prototype->putOwn(vm, vm.atoms.constructor, JSValue::cell(reinterpret_cast<CellPtr>(f)),
-                          attr::kWritable | attr::kConfigurable);
+        const JSValue self = JSValue::cell(reinterpret_cast<CellPtr>(f));
+        const std::uint32_t root = prototype->h.shape;
+        if (shapes.root == root) {
+            *prototype->slotAt(0) = self;
+            prototype->h.shape = shapes.holder;
+        } else {
+            prototype->putOwn(vm, vm.atoms.constructor, self, attr::kWritable | attr::kConfigurable);
+            shapes.root = root;
+            shapes.holder = prototype->h.shape;
+        }
         putPrototype(keep.take());
     }
-    if (const Shape* const s = known || isProto() ? nullptr : shapeOf(vm); s && !s->isDictionary() && s->count == (generator || constructs ? 3u : 2u))
-        shapes = {from, s->id};
+    if (const Shape* const s = known || isProto() ? nullptr : shapeOf(vm); s && !s->isDictionary() && s->count == (generator || constructs ? 3u : 2u)) {
+        shapes.from = from;
+        shapes.to = s->id;
+    }
 }
 
 // -------------------------------------------------------------------- arrays ---
@@ -2119,11 +2129,9 @@ void JSArray::closeGap(VM& vm, std::uint32_t from, std::uint32_t count) noexcept
         return;
     }
     // From the front of an owned buffer (`shift`): `store` moves on, and no element moves.
-    const std::uint32_t f = front() + count;
-    store += count;
-    capacity -= count;
+    moveStart(std::int32_t(count));
     length -= count;
-    store[-1] = JSValue::raw(f);
+    const std::uint32_t f = front();
     if (h.cls != std::uint8_t(ObjClass::Arguments))
         site |= kFronted;
     // Much free room at the front and few elements: a smaller buffer, so that a long queue that empties gives its
@@ -2187,13 +2195,20 @@ void JSArray::insertGap(VM& vm, std::uint32_t at, std::uint32_t count)
         return;
     if (at == 0 && ownsElems() && front() >= count) {
         // `unshift` into the room `shift` left at the front: the start moves back, no element moves.
-        const std::uint32_t f = front();
-        store -= count;
-        store[-1] = JSValue::raw(f - count);
-        capacity += count;
+        moveStart(-std::int32_t(count));
     } else {
-        reserve(vm, length + count);
-        std::memmove(store + at + count, store + at, 8u * (length - at));
+        // Before more than a few: room at the front for half as many, so that a list built by `unshift` does not move each time.
+        std::uint32_t lead = at == 0 && length >= 8 && length < (1u << 24) && h.cls != std::uint8_t(ObjClass::Arguments) ? length / 2 : 0;
+        if (capacity >= length + count)
+            lead = std::min(lead, capacity - length - count);
+        reserve(vm, length + count + lead);
+        if (!ownsElems())
+            lead = 0;
+        std::memmove(store + at + count + lead, store + at, 8u * (length - at));
+        if (lead) {
+            moveStart(std::int32_t(lead));
+            site |= kFronted;
+        }
     }
     const JSValue hole = JSValue::raw(nums() ? kNumHole : kHole);
     for (std::uint32_t i = 0; i < count; ++i)

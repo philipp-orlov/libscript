@@ -618,7 +618,7 @@ struct RealmState
     /// The array methods that call back, written in JavaScript (builtins_array.cpp): made at the first use, undefined
     /// before. `callbackElements`: the elements the native loops of those methods have done, up to where the
     /// JavaScript loops take over.
-    JSValue scriptCallbacks[41];
+    JSValue scriptCallbacks[44];
     /// The built-in functions written in JavaScript (builtins_script.cpp): made at the first use, undefined before.
     JSValue scriptBuiltins[16];
     /// What intl.js exports (builtins_intl.cpp): undefined before the first use of Intl, null with no ICU on the system.
@@ -655,8 +655,11 @@ struct RealmState
     /// While it is `globalEpoch`: the prototype in `adderProto` has the `set` or `add` a Map, a Set, a WeakMap or a WeakSet was made with.
     std::uint32_t adderEpoch[4] = {~0u, ~0u, ~0u, ~0u};
     const JSObject* adderProto[4] = {};
+    std::uint32_t dateEpoch = ~0u;  ///< the same for the prototype in `dateProto`, by which a Date becomes a number as at the start (`dateNumber`)
+    const JSObject* dateProto = nullptr;
     std::uint32_t collections = 1;  ///< how many there were (`GraphExits::forgotAt`)
     std::uint32_t nativeIterEpoch[6] = {~0u, ~0u, ~0u, ~0u, ~0u, ~0u};  ///< the same for the families of iterators (`bi::familyIterates`)
+    std::uint32_t noCloseEpoch = ~0u;  ///< the same for what `bi::nothingCloses` asks
     std::uint32_t tableShapes[2][2] = {};  ///< the shapes of such tables, for compiled code (`bi::tableWalk`)
     /// The slot of `Array[Symbol.species]` as made, and where `globalEpoch` was when arrays were found to make plain arrays.
     JSValue arraySpecies = JSValue::undefined();
@@ -916,14 +919,30 @@ struct VM : EngineRuntime, RealmState
     static constexpr std::size_t kReplaceHits = 4096;  // (the 55 of `replaceMade` is for half of them, by `kWays`)
     std::unique_ptr<ReplaceHit[]> replaceHits;
     /// What `text.split(separator)` gave for two cells that came again, for the next time (a path, a list of classes): a copy of the pieces,
-    /// which no program sees. A collection takes out what was not asked for since the one before.
+    /// which no program sees. A collection takes out what was not asked for since the one before. A RegExp is named by `RegExpText::id`.
     struct SplitHit
     {
         JSValue text = JSValue::undefined(), separator = JSValue::undefined();
         JSArray* pieces = nullptr;  ///< null: they came once
         bool again = false;
     };
-    static constexpr std::size_t kSplitHits = 64, kSplitPieces = 256;
+    static constexpr std::size_t kSplitHits = 512, kSplitPieces = 256;
+    /// The place of a text and a separator that came before (`pieces`: what it gave, or null), or null: they are noted.
+    SplitHit* splitHit(JSValue text, JSValue separator)
+    {
+        SplitHit* hit = &splitHits[((text.bits >> 4) * 31 + (separator.bits >> 4) + separator.bits) % (kSplitHits / 2) * 2];
+        if (hit->text != text || hit->separator != separator) {
+            // (Two places for a pair: the older one goes.)
+            if (hit[1].text != text || hit[1].separator != separator) {
+                hit[1] = hit[0];
+                hit[0] = {text, separator, nullptr, true};
+                return nullptr;
+            }
+            ++hit;
+        }
+        hit->again = true;
+        return hit;
+    }
     unsigned replaceTurn = 0;  ///< which of `ReplaceHit::kWays` is taken next, when none is free
     /// What the RegExps of the patterns that the constructor was given last have in common (`RegExpText`), with a count each:
     /// a pattern given again is not read, checked or copied again. Null, or `kMadeRegExps` places.
@@ -2011,8 +2030,11 @@ struct VM : EngineRuntime, RealmState
         std::uint64_t pattern = 0;
         std::uint32_t root = 0, shape = 0;
     } groupsShapes[8];
-    /// The shape of a function that nothing was asked of yet, and the one that its `length` and `name` give it (1: and its `prototype`).
-    struct FunctionShapes { std::uint32_t from = 0, to = 0; } functionShapes[2];
+    /// The shape of a function that nothing was asked of yet, and the one that its `length` and `name` give it (1: and its `prototype`,
+    /// an object of shape `root` that its `constructor` makes one of shape `holder`).
+    struct FunctionShapes { std::uint32_t from = 0, to = 0, root = 0, holder = 0; } functionShapes[2];
+    /// The shapes that `Object.defineProperty` gave last, by the shape before and the key (`defineNew`).
+    std::uint32_t defineHits[16] = {};
     /// Set by `SetEvalScope` just before a call that may be a direct `eval`.
     const CodeBlock* evalCode = nullptr;
     std::uint32_t evalIndex = 0;
@@ -2218,6 +2240,17 @@ public:
     TextPlan textPlans[32];
     OwnName ownNames[256] = {};
     PlainIndexPut plainIndexPuts[64];
+    /// The parts in local time of the Date time value whose bits are `time`, once two of them were asked for one after the other, for
+    /// compiled code (`GraphEmit::dateQuick`): in this `datecalc::zoneEpoch`, and `uses` times more.
+    struct DateParts
+    {
+        std::uint64_t time = ~std::uint64_t{0}, asked = ~std::uint64_t{0};
+        std::uint32_t epoch = 0, uses = 0;
+        std::int32_t at[8] = {};
+    } dateParts;
+    std::shared_ptr<void> comparison;  ///< what the comparison of code `comparisonUid` does (`sortByParts`)
+    std::uint64_t comparisonUid = 0;
+    std::uint64_t withoutLength = 0;  ///< the shapes of two objects, one the prototype of the other, that have no `length` (`scriptVmJitLength`)
     /// By the low bits of its shape, the first eight bytes of the header (shape, class, flags) of an object that limits no answer
     /// of a `get` or `set` trap as the target of a proxy: what compiled code that called one looks at (`trapStub`).
     std::uint64_t openTargets[256] = {};

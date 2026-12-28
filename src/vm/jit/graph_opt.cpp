@@ -6037,11 +6037,12 @@ struct Pass
                     t.state = c.state;
                     t.block = c.block;
                     in->code.erase(in->code.begin() + std::ptrdiff_t(j));
-                    g.nodes[b.code[k]].op = NOp::Dead;
+                    replace(b.code[k], v);
                     b.code[k] = v;
                     break;
                 }
             }
+        settle();
     }
     void fuse()
     {

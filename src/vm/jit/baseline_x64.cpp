@@ -7419,7 +7419,16 @@ void Baseline::emit(std::uint32_t i)
         Label bad, done;
         a_.mov(RAX, R(in.b));
         needObject(RAX, bad);
-        needBoxedArray(RAX, bad);
+        Label values;
+        a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Array));
+        a_.jcc(CE, values);
+        a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::IntArray));
+        a_.jcc(CNE, bad);
+        if (i < code_->prof.size()) {
+            a_.movImm(RDX, reinterpret_cast<std::uint64_t>(&code_->prof[i]));
+            a_.orI8(mem(RDX, 0), 1);  // (as `noteWalk` has it)
+        }
+        a_.bind(values);
         a_.cmpI32(mem(RAX, 0), std::int32_t(seen[0]));
         a_.jcc(CNE, bad);
         // `Array.prototype` and the prototype of its iterators: valid, and the method as made.

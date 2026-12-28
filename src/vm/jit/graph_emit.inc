@@ -1197,7 +1197,14 @@ struct GraphEmit
         case NOp::MulIO: case NOp::DivIO: case NOp::ModIO: case NOp::NonNeg: case NOp::AbsIO: return note::Overflow;
         case NOp::CkHoleF: return n.flag & kFFirst ? note::Ran : note::Miss;
         case NOp::CkTyped: return n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::Call ? note::NotInt : note::Shape;
-        case NOp::CkBound: case NOp::CkNotBits: case NOp::CkFill: case NOp::StElemN: case NOp::LdChar: case NOp::CharStr: case NOp::HasText: return note::Miss;
+        // (An array walked is not of values, has a hole, or in a pattern no element there: `GraphLower::walked`.)
+        case NOp::CkCls: case NOp::CkBound: case NOp::CkNotBits: {
+            const Op op = n.bc < g.code->code.size() ? g.code->code[n.bc].opcode() : Op::Mov;
+            return (op == Op::IterInit || op == Op::IterNext) && !(n.op == NOp::CkCls && n.aux != std::uint32_t(ObjClass::Array)) ? note::Ran
+                   : n.op == NOp::CkCls                                                                                           ? note::Shape
+                                                                                                                                  : note::Miss;
+        }
+        case NOp::CkOther: case NOp::CkFill: case NOp::StElemN: case NOp::LdChar: case NOp::CharStr: case NOp::HasText: return note::Miss;
         case NOp::StPoly: return n.flag & kFRun ? note::Other : note::Miss;
         case NOp::CallC: case NOp::Join: case NOp::Append: case NOp::StrOrder: return note::Shape | note::Miss;
         case NOp::CallN: return note::NotNum;

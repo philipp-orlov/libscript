@@ -1957,6 +1957,18 @@ struct GraphLower
         return !(i < code.prof.size() && (code.prof[i] & opt::kProfFailed)) &&
                !noted(i, graph::note::Shape | graph::note::NotInt | graph::note::NotNum | graph::note::Miss | graph::note::Other);
     }
+    /// Whether the array the iterator instruction at hand walks, in register `r`, is one of values: its `IterInit` has met no other kind
+    /// (`prof`: 1 of int32s, 2 of doubles), or the loop that waits for this code has it there.
+    bool walksValues(unsigned r) const
+    {
+        if (noted(i_, graph::note::Ran))
+            return false;
+        const graph::FVal& x = F.vals[F.real(name_[r])];
+        if (x.kind == graph::FVal::Def)
+            return code.code[x.at].opcode() == Op::IterInit && !noted(x.at, graph::note::Ran) && x.at < code.prof.size() && !(code.prof[x.at] & 3);
+        return x.kind == graph::FVal::Entry && F.root && waiting.at == F.root && waiting.R && isObject(waiting.R[x.reg]) &&
+               asObject(waiting.R[x.reg])->cls() == ObjClass::Array;
+    }
     /// Whether it has been a string: no array (which the first code may have taken it for), and what is neither leaves its kind
     /// (`elemProf`). `known`: it is one.
     bool alongString(std::uint32_t i, bool known = false) const
@@ -1992,7 +2004,7 @@ struct GraphLower
     }
     /// The test that ends a loop, of an iterator instruction before it that knows more than that its `JHole` finds no hole: `none`
     /// (a truth value) says that there was no element. `v` of the step is a value the way on makes itself (`stepValue`).
-    struct Step { std::uint32_t block, test, on; Id none, v, data, at, length; ElemKind kind; };
+    struct Step { std::uint32_t block, test, on; Id none, v, data, at, length; ElemKind kind; std::uint32_t state = kNo; };  // (`state`: along an array)
     graph::List<Step> steps_;
     /// The `JHole` of the step at `i_`, which writes `a` and `n - 1` registers after it: ~0 unless it is the next instruction, and nothing
     /// reads those registers where it jumps to.
@@ -2008,12 +2020,25 @@ struct GraphLower
                 return ~0u;
         return j;
     }
-    /// At the start of block `b_`: the element of a typed array whose step came here.
+    /// At the start of block `b_`: the element of an array of values or a typed array whose step came here.
     void stepValue()
     {
         for (const Step& s : steps_)
             if (s.on == b_ && s.v != kNo)
-                nodeOf_[s.v] = ldTyped(s.data, s.at, s.kind, make(NOp::CkBound, 0, s.at, s.length));
+                nodeOf_[s.v] = s.state != kNo ? walked(s.data, s.at, s.length, s.state) : ldTyped(s.data, s.at, s.kind, make(NOp::CkBound, 0, s.at, s.length));
+    }
+    /// The element `at0` of an array of values that is walked, of `len` at `els`: no hole, which would be undefined. (What is
+    /// otherwise makes the step again outside, in the state `s`, and leaves `note::Ran` there.)
+    Id walked(Id els, Id at0, Id len, std::uint32_t s)
+    {
+        using namespace graph;
+        const std::uint32_t was = std::exchange(state_, s);
+        const std::uint32_t i = std::exchange(i_, G.states[s].bc);
+        const Id v = make(NOp::LdElem, ty::Any & ~(ty::Uninit | ty::Box), els, at0, make(NOp::CkBound, 0, at0, len));
+        make1(NOp::CkNotBits, 0, v, kHole);
+        state_ = was;
+        i_ = i;
+        return v;
     }
     /// What the iteration at `i` has met, when it is of one kind and no array (`elemprof::kTableIter`, `kGenIter`), else 0.
     std::uint8_t iterates(std::uint32_t i) const
@@ -2124,6 +2149,16 @@ struct GraphLower
         }
         if (op == Op::IterNext) {
             const Id at0 = asI32(reg(in.b + 1u), false);
+            const std::uint32_t test = in.c ? ~0u : stepTest(in.a, 1);
+            if ((in.c || test != ~0u) && walksValues(in.b)) {
+                const Id tok = ckCls(o, ObjClass::Array), len = make(NOp::LdLen, ty::Int, o, tok), els = make(NOp::LdElems, 0, o, tok);
+                if (in.c)
+                    def(walked(els, at0, len, here()), 0);
+                else
+                    steps_.push_back({b_, test, G.blocks[b_].succs[0], cmp(NOp::CmpI, GE, at0, len), F.real(defAt_), els, at0, len, ElemKind::Int8, here()});
+                def(make(NOp::AddI, ty::Int, at0, kint(1)), 1);
+                return true;
+            }
             const Id v = make(NOp::LdElemAny, ty::Any & ~(ty::Uninit | ty::Box | (in.c ? ty::Hole : 0)), o, at0, ckCell(o));
             at(v).aux = elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray;
             at(v).cond = in.c ? 2 : 1;  // (past the end: undefined, or the mark of the end)
@@ -2150,7 +2185,11 @@ struct GraphLower
         if (!iter || !next || *iter != vm.origArrayValues || *next != vm.origIteratorNext || !ofArray->valid || !ofNext->valid ||
             family->findOwn(vm, vm.atoms.return_))
             return false;
-        make(NOp::LdLenAny, ty::Int, o, ckShape(o, vm.arrayRootShape));  // (an array of some class: its length is not wanted)
+        const Id shape = ckShape(o, vm.arrayRootShape);
+        if (i_ < code.prof.size() && !(code.prof[i_] & 3) && !noted(i_, note::Ran))
+            ckCls(o, ObjClass::Array);
+        else
+            make(NOp::LdLenAny, ty::Int, o, shape);  // (an array of some class: its length is not wanted)
         const auto still = [&](ValidityCell* cell, const JSValue* slot, JSValue value) {
             const Id v = make(NOp::CkMem, 0, ckValid(cell));
             at(v).imm = reinterpret_cast<std::uint64_t>(slot);

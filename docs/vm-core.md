@@ -988,7 +988,10 @@ block as long as it lives. A table that stays empty has no block, so a walk over
 **Iteration in the graph tier.** `IterInit` of a Map or a Set (`TabWalk`) and of a generator that iterates as made (`CkGenIter`),
 and each step along a Map or a Set (`TabStep`, with the number of the entry from `TabSeq`), use shared routines of `GraphStubs`.
 A table with missing numbers goes to the runtime (`scriptVmTableWalk`, `scriptVmTableStep`). The profile says what an `IterInit`
-has met (`elemprof::kTableIter`, `kGenIter`). `JNotArrayIter` is a check of the epoch, which costs no instruction (`CkEpoch`).
+has met (`elemprof::kTableIter`, `kGenIter`). It also says whether an array was one of int32s or doubles (`noteWalk`). Where none
+was, the walk checks the class once and reads elements as an index loop does (`walksValues`, `walked`). An array of another kind,
+a hole, or in a pattern the end, leaves the code with the note `Ran`, and the next compile takes any kind.
+`JNotArrayIter` is a check of the epoch, which costs no instruction (`CkEpoch`).
 A `for...in` over a plain object whose names are all its own gets them from one call (`graphOwnNames`). `ForInHas` is then a
 comparison of the shape id (`LdShape`) with that of the start, which costs nothing in a loop that writes no shape. `o[k]` of the
 name the loop is at reads the slot with the number of the name (`LdNth`), where the shape is marked `Shape::kListed`.

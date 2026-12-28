@@ -2572,6 +2572,9 @@ struct Pass
                 return at[key] = atEnd(bl.preds[0], p);
             const Id phi = newNode(info[p].rep == Rep::None ? NOp::Proof : NOp::Phi, b, bl.bc);
             g.nodes[phi].rep = info[p].rep;
+            // (Where every check of the object asks for one shape, that is what this says, also to a loop inside while it is made.)
+            if (g.nodes[phi].op == NOp::Proof)
+                g.nodes[phi].imm = info[p].shape;
             at[key] = phi;
             List<Id> from2;
             for (std::uint32_t q : bl.preds)

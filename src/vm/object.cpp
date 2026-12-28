@@ -35,6 +35,14 @@ JSObject* VM::newObject(JSObject* proto, std::uint8_t aux)
     return newObject(rootShapeFor(proto, aux), aux);
 }
 
+JSObject* VM::createObject(JSObject* proto)
+{
+    if (!proto || proto == protos.object)
+        return newObject(proto);  // (all kinds of objects have these)
+    Shape* const root = rootShapeFor(proto, 3);
+    return newObject(root, std::max<std::uint8_t>(3, root->base ? root->base->slotHint : 0));
+}
+
 BufferState::~BufferState() { dropBytes(); }
 
 void BufferState::dropBytes() noexcept
@@ -1294,8 +1302,9 @@ bool JSObject::takeAllFrom(VM& vm, JSObject* from, const JSArray* but)
 {
     Shape* const mine = shapeOf(vm);
     Shape* const theirs = from->shapeOf(vm);
-    // The pair of the last time: the shapes of ids that are alive do not change (`releaseShapeId` forgets the pair).
-    const bool known = !but && vm.takenFrom == theirs->id && vm.takenRoot == mine->id;
+    // A pair met before: the shapes of ids that are alive do not change (`releaseShapeId` forgets the pairs).
+    VM::Taken& pair = vm.taken[(theirs->id + mine->id * 5) * 0x9E3779B1u >> 26];
+    const bool known = !but && pair.from == theirs->id && pair.root == mine->id;
     if (cls() != ObjClass::Plain || from->cls() != ObjClass::Plain || mine->count != 0 || theirs->isDictionary() ||
         (mine->flags & (Shape::kDictionary | Shape::kOwnRoot)) || (h.flags & (cellflags::kFrozen | cellflags::kNotExtensible)) ||
         // (Another name can have the same bit: `keyBits` alone does not tell.)
@@ -1310,7 +1319,7 @@ bool JSObject::takeAllFrom(VM& vm, JSObject* from, const JSArray* but)
     Shape* last;
     std::uint8_t places[kMost];  // (with `but`)
     if (known) {
-        last = vm.shapeById(vm.takenTo);
+        last = vm.shapeById(pair.to);
     } else {
         Key keys[kMost];
         Shape* s = theirs;
@@ -1351,9 +1360,8 @@ bool JSObject::takeAllFrom(VM& vm, JSObject* from, const JSArray* but)
             }
         }
         if (!but) {
-            vm.takenFrom = theirs->id;
-            vm.takenRoot = mine->id;
-            vm.takenTo = last->id;
+            pair = {theirs->id, mine->id, last->id};
+            vm.takenIds |= std::uint64_t(1) << (theirs->id & 63) | std::uint64_t(1) << (mine->id & 63) | std::uint64_t(1) << (last->id & 63);
         }
     }
     if (count > h.aux)

@@ -1240,13 +1240,48 @@ NATIVE(regexpExec)
     return builtinExec(vm, self, arg(args, argc, 0));
 }
 
+[[gnu::noinline]] bool readTried(VM::TriedText& t, StringView s) noexcept
+{
+    constexpr std::size_t kLongest = 4096;
+    if (s.size() > kLongest || ++t.times * 32 < s.size() + 64)
+        return false;
+    try {
+        if (!t.pairs)
+            t.pairs = std::make_shared<regex::TextPairs>();
+    } catch (...) {
+        return false;
+    }
+    t.pairs->read(s);
+    return t.read = true;
+}
+
+/// Whether no match of `program` can be in the text `s` of `input`, by the pairs of units in it. A program that tries many patterns on
+/// one text (what browser, what language) finds most of them not there: from the time that as many were tried as the reading costs.
+[[gnu::always_inline]] inline bool textLacks(VM& vm, const regex::Program& program, JSValue input, StringView s) noexcept
+{
+    if (!program.needed.ways)
+        return false;
+    VM::TriedText& t = vm.tried;
+    if (t.text != input.bits || t.length != s.size() || t.collections != vm.collections) {
+        t.text = input.bits;  // (an address is another string's only after a collection)
+        t.length = std::uint32_t(s.size());
+        t.collections = vm.collections;
+        t.times = 0;
+        t.read = false;
+        return false;
+    }
+    if (!t.read && !readTried(t, s)) [[unlikely]]
+        return false;
+    return !program.needed.in(*t.pairs);
+}
+
 /// The match itself, for `execDirect` and `execKnown`. `looked`: the first unit at `at` was found to fit.
 template <bool TestOnly>
 [[gnu::always_inline]] inline std::uint64_t matchDirect(VM& vm, JSValue re, const RegExpData* d, const regex::Program* program,
                                                        JSValue* lastIndex, JSValue input, StringView s, std::uint32_t at, bool useIndex, bool looked) noexcept
 {
     regex::Matcher& matcher = *scratchNow;
-    const int found = at > s.size() ? 0 : looked ? jit::regexRunAt(*program, s, at, matcher) : jit::regexRun(*program, s, at, matcher);
+    const int found = at > s.size() || (!useIndex && textLacks(vm, *program, input, s)) ? 0 : looked ? jit::regexRunAt(*program, s, at, matcher) : jit::regexRun(*program, s, at, matcher);
     if (found <= 0) {
         if (found < 0) [[unlikely]]
             return 0;

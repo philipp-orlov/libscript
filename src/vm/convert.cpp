@@ -381,6 +381,7 @@ struct Pieces
     Char text[kRoom + kNumber];
     Char* to = text;
     bool number = false;
+    std::uint32_t texts = 0;  // (strings with something in them)
     for (std::uint32_t i = 0; i < n; ++i) {
         if (v[i].isInt32() && std::uint32_t(v[i].asInt32()) < 100000000) {
             const std::uint64_t k = std::uint32_t(v[i].asInt32());
@@ -394,16 +395,17 @@ struct Pieces
                 return nullptr;
             copyUnits(to, c->text().data(), c->length);
             to += c->length;
+            texts += c->length != 0;
         } else {
             return nullptr;
         }
         if (to > text + kRoom)
             return nullptr;
     }
-    // (Of strings only it may be one of them, or a rope.)
-    if (!number || !vm.ctx.traced)
-        return nullptr;
     const std::size_t length = std::size_t(to - text);
+    // (Of strings only it may be one of them, or a rope.)
+    if ((!number && (texts < 2 || (length > ContextImpl::kInternedLength && length >= 8 * n))) || !vm.ctx.traced)
+        return nullptr;
     StringCell* const made = vm.ctx.newTraced<StringCell>(TraceHeap::Space::Leaves, sizeof(StringCell) + length * sizeof(Char), StringView());
     made->length = std::uint32_t(length);
     copyUnits(made->mutableChars(), text, length);

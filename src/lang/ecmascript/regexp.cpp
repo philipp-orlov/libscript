@@ -12,6 +12,7 @@
 #include <bitset>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <type_traits>
 #include <unordered_set>
 
@@ -1320,6 +1321,7 @@ public:
         gen(*root, false);
         p_.code.push_back(OpMatch);
         findStart(*root);
+        findNeeded(*root);
     }
 
     /// `Program::lead`, of the pattern's tree.
@@ -1724,6 +1726,76 @@ private:
             default: break;
         }
         return std::uint32_t(std::min(units, kMost));
+    }
+    /// Texts of which every match of `n` has one (or none are known): the longest there are, of two units or more.
+    std::vector<std::u16string> neededOf(const Node& n) const
+    {
+        std::vector<std::u16string> best;
+        std::u16string run;  // (what stands side by side so far)
+        const auto offer = [&](std::vector<std::u16string> ways) {
+            const auto shortest = [](const std::vector<std::u16string>& all) {
+                std::size_t least = 0;
+                for (const std::u16string& s : all)
+                    least = least ? std::min(least, s.size()) : s.size();
+                return least;
+            };
+            if (shortest(ways) > shortest(best) && ways.size() <= NeededPairs::kWays)
+                best = std::move(ways);
+        };
+        const auto stop = [&] {
+            if (run.size() > 1)
+                offer({run});
+            run.clear();
+        };
+        const std::function<void(const Node&)> walk = [&](const Node& at) {
+            switch (at.kind) {
+                case Kind::Char:
+                    // (With `iu` a small k is a sign for kelvin too, and an s a long one.)
+                    if (at.code < 128 && !(at.flag && unicode_ && ((at.code | 32) == 'k' || (at.code | 32) == 's')))
+                        run += char16_t(at.code);
+                    else
+                        stop();
+                    break;
+                case Kind::Seq:
+                    for (const Node* kid : at.kids)
+                        walk(*kid);
+                    break;
+                case Kind::Capture: walk(*at.kids[0]); break;
+                case Kind::Empty: case Kind::LineStart: case Kind::LineEnd: case Kind::WordBoundary: case Kind::Look: break;  // (no unit)
+                case Kind::Alt: {
+                    stop();
+                    std::vector<std::u16string> all;
+                    for (const Node* kid : at.kids) {
+                        std::vector<std::u16string> ways = neededOf(*kid);
+                        if (ways.empty())
+                            return;
+                        all.insert(all.end(), ways.begin(), ways.end());
+                    }
+                    offer(std::move(all));
+                    break;
+                }
+                case Kind::Repeat:
+                    stop();
+                    if (at.min)
+                        offer(neededOf(*at.kids[0]));
+                    break;
+                default: stop(); break;
+            }
+        };
+        walk(n);
+        stop();
+        return best;
+    }
+    void findNeeded(const Node& root)
+    {
+        for (const std::u16string& s : neededOf(root)) {
+            const std::size_t last = s.size() - 2;
+            for (unsigned k = 0; k < NeededPairs::kPairs; ++k) {
+                const std::size_t i = last * k / (NeededPairs::kPairs - 1);
+                p_.needed.pairs[p_.needed.ways][k] = std::uint16_t(TextPairs::of(s[i], s[i + 1]));
+            }
+            ++p_.needed.ways;
+        }
     }
     /// A way for a match to begin: the units its first places can have, each 256 bits (255: that unit or any past it), and
     /// whether what follows them is what follows the node.

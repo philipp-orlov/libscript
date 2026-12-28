@@ -407,8 +407,8 @@ void VM::releaseShapeId(std::uint32_t id) noexcept
         if (id == r.state->argumentsCalleeShape)
             r.state->argumentsCalleeShape = 0;
     }
-    if (id == takenFrom || id == takenRoot || id == takenTo)
-        takenFrom = takenRoot = takenTo = 0;  // (`JSObject::takeAllFrom` trusts the pair while its ids are alive)
+    if (takenIds >> (id & 63) & 1) [[unlikely]]
+        forgetTaken();  // (`JSObject::takeAllFrom` trusts the table while its ids are alive)
     if ((id >> kShapeIndexBits) + 1 >= shapeGenerations) {
         // Worn out: kept aside until everything that may hold one of its ids has forgotten them (`recycleShapeIds`).
         ++retiredShapes_;

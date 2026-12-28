@@ -603,7 +603,7 @@ NATIVE(objectCreate)
     JSValue p = arg(args, argc, 0);
     if (!isObject(p) && !p.isNull())
         return typeError(vm, "Object prototype may only be an Object or null");
-    JSValue made = toJSValue(newPlain(vm, isObject(p) ? asObject(p) : nullptr));
+    JSValue made = toJSValue(vm.createObject(isObject(p) ? asObject(p) : nullptr));
     const JSValue props = arg(args, argc, 1);
     if (props.isUndefined())
         return made;
@@ -2784,6 +2784,24 @@ std::size_t bi::findUnits(StringView text, StringView sub, std::size_t start) no
     const Char* const end = text.data() + text.size() - sub.size() + 1;
     const Char first = sub[0];
     const std::size_t restBytes = (sub.size() - 1) * sizeof(Char);
+#if defined(__aarch64__)
+    if (restBytes == 0 && text.size() >= 8) {
+        // One unit, most often near: eight places at a time, the last eight again where fewer are left.
+        const uint16x8_t f = vdupq_n_u16(first);
+        const auto bits = [&](const Char* q) noexcept {
+            return vget_lane_u64(vreinterpret_u64_u8(vmovn_u16(vceqq_u16(vld1q_u16(reinterpret_cast<const std::uint16_t*>(q)), f))), 0);
+        };
+        for (int k = 0; k < 6 && end - p >= 8; ++k, p += 8)
+            if (const std::uint64_t m = bits(p))
+                return std::size_t(p - text.data()) + (unsigned(__builtin_ctzll(m)) >> 3);
+        if (p == end)
+            return StringView::npos;
+        if (end - p < 8) {
+            const std::uint64_t m = bits(end - 8) >> (8 * (8 - (end - p)));
+            return m ? std::size_t(p - text.data()) + (unsigned(__builtin_ctzll(m)) >> 3) : StringView::npos;
+        }
+    }
+#endif
 #if defined(__x86_64__) || defined(__aarch64__)
     if (end - p >= 8) {
         // Eight places at a time: where the first unit of `sub` is, and its last one at the distance it has in `sub`. Few

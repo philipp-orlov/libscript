@@ -6017,6 +6017,12 @@ struct JitCtx
     InlineCache* ic(InlineCache& scratch) const { return cacheId == kNoCache ? &scratch : &code->caches[cacheId]; }
 };
 
+/// The kind of an array, as `noteElem` keeps it.
+std::uint16_t arrayBit(const JSObject* list) noexcept
+{
+    return list->h.cls == std::uint8_t(ObjClass::IntArray) ? elemprof::kIntArray : list->h.cls == std::uint8_t(ObjClass::NumArray) ? elemprof::kNumArray : elemprof::kArray;
+}
+
 /// What an element access the baseline code did not finish found as its base, for the optimizing compiler.
 void noteElem(CodeBlock* code, std::uint32_t index, JSValue base)
 {
@@ -6026,8 +6032,7 @@ void noteElem(CodeBlock* code, std::uint32_t index, JSValue base)
     if (isObject(base)) {
         JSObject* o = asObject(base);
         if (o->cls() == ObjClass::Array) {
-            bit = o->h.cls == std::uint8_t(ObjClass::IntArray) ? elemprof::kIntArray
-                  : o->h.cls == std::uint8_t(ObjClass::NumArray) ? elemprof::kNumArray : elemprof::kArray;
+            bit = arrayBit(o);
         } else if (o->cls() == ObjClass::Arguments) {
             bit = elemprof::kArguments;
         } else if (o->cls() == ObjClass::TypedArray) {
@@ -7926,7 +7931,7 @@ int jitIterNext(VM& vm, std::uint32_t index)
     if (!R[it + 1].isInt32() || !isArray(R[it]))
         noteNotArray(c.code, index);
     if (bi::walksTable(R[it], R[it + 1])) {
-        noteIter(c.code, index, asObject(R[it])->cls() == ObjClass::Set || R[it + 1].asNumber() < 0 ? elemprof::kTableIter : elemprof::kOtherIter);
+        noteIter(c.code, index, asObject(R[it])->cls() == ObjClass::Set || R[it + 1].asNumber() < 0 ? elemprof::kTableIter : elemprof::kMapIter);
         JSValue item = bi::tableWalkItem(vm, R[it], &R[it + 1]);
         if (item.isHole()) {
             R[it + 1] = JSValue::undefined();
@@ -7946,9 +7951,9 @@ int jitIterNext(VM& vm, std::uint32_t index)
             return 1;
         }
         const JSObject* o = isObject(R[it]) ? asObject(R[it]) : nullptr;
-        const bool table = o && o->cls() == ObjClass::Iterator && bi::iteratorStateOf(asObject(R[it])) &&
-                           bi::iteratorStateOf(asObject(R[it]))->how == bi::IteratorState::kTableValues;
-        noteIter(c.code, index, table ? elemprof::kTableIter : elemprof::kOtherIter);
+        const bi::IteratorState* const state = o && o->cls() == ObjClass::Iterator ? bi::iteratorStateOf(asObject(R[it])) : nullptr;
+        const auto how = state ? state->how : bi::IteratorState::kAny;
+        noteIter(c.code, index, how == bi::IteratorState::kTableValues ? elemprof::kTableIter : how == bi::IteratorState::kTablePairs ? elemprof::kMapIter : elemprof::kOtherIter);
 #if SCRIPT_VM_TIERS
         if (vm.ticks <= 1 && o && o->cls() == ObjClass::Generator)
             if (const GenPlan* plan = genStateOf(asObject(R[it]))->resumeCode->gen; plan && plan->step)
@@ -8285,6 +8290,17 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitLength(VM* vm, std::uint64_t 
         const Rare* const r = f->rare();
         return !(f->flags & JSFunction::kNative) ? JSValue::int32(std::int32_t(f->code->length)).bits : r ? JSValue::int32(std::int32_t(r->fnLength)).bits : 0;
     }
+    if (!isObject(v)) {
+        // (A number has none, which the table does not say.)
+        for (JSObject* p = o; p; p = p->proto(*vm)) {
+            std::uint8_t attrs = 0;
+            if (proxyOf(p) || p->cls() == ObjClass::TypedArray)
+                return 0;
+            if (const JSValue* const slot = p->findOwn(*vm, vm->atoms.length, &attrs))
+                return attrs & attr::kAccessor ? 0 : slot->bits;
+        }
+        return JSValue::undefined().bits;
+    }
     if (JSValue found; megaReadPlain(*vm, o, vm->atoms.length, &found))
         return found.bits;
     return scriptVmJitDictRead(vm, toJSValue(o).bits, JSValue::cell(vm->atoms.length).bits);
@@ -8430,6 +8446,10 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitKeyedRead(VM* vm, std::uint64
     const Key key = name ? k.asCell() : nameOf(*vm, k);
     if (!key)
         return 0;
+    if (JSValue known; !name && isString(k) && megaReadPlain(*vm, asObject(base), key, &known)) {
+        detail::decRef(key);
+        return known.bits;
+    }
     std::uint64_t found = JSValue::undefined().bits;
     for (JSObject* o = asObject(base); o; o = o->proto(*vm)) {
         std::uint8_t attrs = 0;
@@ -8781,6 +8801,12 @@ int jitPutElem(VM& vm, std::uint32_t index)
     const Ins* ins = c.ins;
     JSValue* R = c.R;
     const JSValue base = R[ins->a];
+    // An array of a kind known here that grows, as others did: there is nothing to learn.
+    if (index < c.code->prof.size() && (c.code->prof[index] & opt::kProfAppends) && R[ins->b].isInt32() && isObject(base) && asObject(base)->cls() == ObjClass::Array &&
+        index < c.code->elemProf.size() && (c.code->elemProf[index] & arrayBit(asObject(base))) &&
+        std::uint32_t(R[ins->b].asInt32()) == static_cast<JSArray*>(asObject(base))->length &&
+        putElement(vm, static_cast<JSArray*>(asObject(base)), std::uint32_t(R[ins->b].asInt32()), R[ins->c]))
+        return 1;
     JSValue k = indexOfElems(base, R[ins->b]);
     noteTrapOf(vm, c.code, index, base, TrapSet::kSet);
     if (k.isInt32() && k.asInt32() >= 0 && isObject(base) && asObject(base)->cls() == ObjClass::Plain && !asObject(base)->isProto()) {

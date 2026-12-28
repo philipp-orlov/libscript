@@ -13446,7 +13446,7 @@ bool VM::forgetShapeIds() noexcept
         f = JsonFinal{};
     for (RootHit& h : rootHits_)
         h = RootHit{};
-    takenFrom = takenRoot = takenTo = 0;
+    forgetTaken();
     return true;
 }
 

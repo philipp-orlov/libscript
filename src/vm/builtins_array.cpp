@@ -505,7 +505,8 @@ JSValue readKnown(VM& vm, JSValue v, Key key)
 NATIVE(arrayFrom)
 {
     UNUSED();
-    const JSValue items = arg(args, argc, 0), mapFn = arg(args, argc, 1), thisArg = arg(args, argc, 2);
+    JSValue items = arg(args, argc, 0);
+    const JSValue mapFn = arg(args, argc, 1), thisArg = arg(args, argc, 2);
     if (!mapFn.isUndefined() && !isFunction(mapFn))
         return typeError(vm, describe(vm, mapFn) + " is not a function");
     const bool viaCtor = generic(vm, self);
@@ -558,6 +559,17 @@ NATIVE(arrayFrom)
         if (JSArray* const made = arrayOfTable(vm, items))
             return toJSValue(made);
     const bool plain = !viaCtor && thisArg.isUndefined() && worthScript(vm, 8);
+    Handle characters;
+    if (!viaCtor && (plain || mapFn.isUndefined()) && stringIterationIntact(vm, items) && asString(items)->length <= 1 << 20) {
+        // A text does not change: its characters first, then as of an array.
+        JSArray* const list = vm.newArray(vm.protos.array);
+        characters = Handle::adopt(toJSValue(list));
+        const bool made = scriptVmSpreadArray(&vm, characters.get().bits, items.bits) != 0;
+        if (made && mapFn.isUndefined())
+            return characters.take();
+        if (made && arrayIterationIntact(vm, characters.get()))
+            items = characters.get();
+    }
     if (JSValue state; plain && !mapFn.isUndefined() && (arrayIterationIntact(vm, items) || tableWalk(vm, items, &state))) {
         const std::uint32_t size = hasElems(items) ? static_cast<JSArray*>(asObject(items))->length : tableSizeOf(asObject(items));
         if (size <= 1 << 20) {

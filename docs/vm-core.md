@@ -310,6 +310,9 @@ that instruction (an "exit"), and the next compile does not guess there. What it
 - `{ ...o }` is a call that copies the slots (`graphSpread`, `JSObject::takeAllFrom`). A name after it that `o` has goes by the
   table of stores.
 - `const { id, ...rest } = o` copies the slots of the other names in one go (`takeAllFrom` with the names to leave out).
+- `VM::taken` keeps the shapes that `takeAllFrom` made last, 64 of them by the source's shape and the prototype's.
+- `Object.create(p)` makes an object with the slots that objects of that prototype had use for (`VM::createObject`).
+- `length` of what is a number, a text, a list or an object in turn is one read by the megamorphic table (`manyLengths`).
 - `Array.from({ length: n }, f)` has its loop in JavaScript, which runs in place in the caller when the object is written there
   (`arrayLoopAt`). `plainLike` says whether the object is one for the loop; else the native does it (`scriptFromSlow`).
 - The array that the loops of `map`, `filter` and `Array.from` fill is made in place, full of zeros, in the graph tier
@@ -1033,6 +1036,8 @@ A table with missing numbers goes to the runtime (`scriptVmTableWalk`, `scriptVm
 has met (`elemprof::kTableIter`, `kGenIter`). It also says whether an array was one of int32s or doubles (`noteWalk`). Where none
 was, the walk checks the class once and reads elements as an index loop does (`walksValues`, `walked`). An array of another kind,
 a hole, or in a pattern the end, leaves the code with the note `Ran`, and the next compile takes any kind.
+An entry of a Map that the loop takes as one value (`elemprof::kMapIter`) is an array of two, made in place where the loop goes
+on (`pairOf`).
 `JNotArrayIter` is a check of the epoch, which costs no instruction (`CkEpoch`).
 A `for...in` over a plain object whose names are all its own gets them from one call (`graphOwnNames`). `ForInHas` is then a
 comparison of the shape id (`LdShape`) with that of the start, which costs nothing in a loop that writes no shape. `o[k]` of the
@@ -1421,6 +1426,9 @@ keeps what makes the next remainders quick:
   then rests on `RegExp.prototype` as made, and a call looks only at the text (`refusesSite`).
 - The groups that `RegExp.$1` and its kin report are found when a program reads them (`settleLegacy`). A match notes only the
   RegExp, the text and where it began to look.
+- A program knows two-unit pieces that each match has (`NeededPairs`, `findNeeded`). When many RegExps are tried on one text, the
+  pairs of units in the text are read once (`TextPairs`, `VM::tried`). A RegExp whose pieces are not there is not run
+  (`textLacks`).
 - The array of a match has its first four properties in its own cell (`matchArrayPlain`, `SlotsHeader::pad` 2). More of them, or
   a `Rare`, get storage of their own (`growSlots`, `leafRareOf`). This made js-tokens 4% faster, and it needs no more memory.
 - A short text that a match cuts out is an atom only when it was cut out a little while ago too (`textOnce`). Until then it

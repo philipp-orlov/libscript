@@ -32,7 +32,7 @@ static std::uint64_t graphCreate(VM* vm, std::uint64_t proto) noexcept
     if (!isObject(JSValue::raw(proto)))
         return 0;
     try {
-        return toJSValue(vm->newObject(asObject(JSValue::raw(proto)))).bits;
+        return toJSValue(vm->createObject(asObject(JSValue::raw(proto)))).bits;
     } catch (...) {
         return 0;
     }
@@ -332,7 +332,9 @@ struct GraphLower
             const std::uint16_t a = g(in.b);
             if (!a || within(a, ty::Num))
                 return a;
-            return typeOfArith(arith(i, op, a, ty::Int));
+            if (const Arith how = arith(i, op, a, ty::Int); how != kGeneric)
+                return typeOfArith(how);
+            return (a & ty::Str) && !noted(i, note::Shape | note::Miss) ? ty::Num : ty::Any;
         }
         case Op::BitAnd: case Op::BitOr: case Op::BitXor: case Op::Shl: case Op::Shr: case Op::BitAndI: case Op::BitOrI: case Op::BitXorI:
         case Op::ShlI: case Op::ShrI: case Op::BitNot:
@@ -348,7 +350,7 @@ struct GraphLower
         case Op::NewObject: case Op::NewArray: case Op::Closure: case Op::New: case Op::LoadCallee: case Op::NewThis: case Op::NewRegExp:
             return op == Op::New && k != 0 ? ty::Any : ty::Obj;
         case Op::NewBox: case Op::CopyBox: case Op::FnBox: return ty::Box;
-        case Op::IterInit: case Op::IterNext: return k == 1 && ((op == Op::IterInit && walkMade(i)) || alongArray(i) || alongString(i) || iterates(i) == elemprof::kTableIter || alongTyped(i, nullptr)) ? ty::Int : ty::Any;
+        case Op::IterInit: case Op::IterNext: return k == 1 && ((op == Op::IterInit && walkMade(i)) || alongArray(i) || alongString(i) || (iterates(i) & (elemprof::kTableIter | elemprof::kMapIter)) || alongTyped(i, nullptr)) ? ty::Int : ty::Any;
         case Op::IterPair: return k == 0 && alongEntries(i - 1) ? ty::Int : k == 2 && !noted(i, note::Shape) && (within(g(in.b + 1u), ty::Int) || walksMap(i - 1)) ? ty::Int : ty::Any;
         case Op::GetElem: {
             const std::uint16_t ep = i < code.elemProf.size() ? code.elemProf[i] : 0;
@@ -385,7 +387,7 @@ struct GraphLower
     bool manyLengths(std::uint32_t i) const
     {
         const Ins& in = code.code[i];
-        if (in.c >= code.atoms.size() || code.atoms[in.c] != B.vm_.atoms.length || !B.megaTable() || (i < code.prof.size() && (code.prof[i] & opt::kProfFailed)))
+        if (in.c >= code.atoms.size() || code.atoms[in.c] != B.vm_.atoms.length || !B.megaTable() || noted(i, graph::note::Other))
             return false;
         const std::uint16_t id = code.code[i + 1].opcode() == Op::Cache ? code.code[i + 1].a : kNoCache;
         return id != kNoCache && (noted(i, graph::note::Miss) || (code.caches[id].flags & (InlineCache::kMegaSite | InlineCache::kPrimitive)));
@@ -1501,7 +1503,7 @@ struct GraphLower
             const Baseline::ReadEntry& e = es[0];
             const std::uint32_t aux = B.liveShape(e.shape)->aux;
             if (e.view) {
-                if (noted(i_, note::Shape) || (e.view != 1 && e.view != 2 && (e.view < 5 || e.view > 7)))
+                if (noted(i_, note::Shape))
                     return false;
                 if (e.validity)
                     ckValid(e.validity);
@@ -1521,11 +1523,14 @@ struct GraphLower
                 std::uint64_t fn = 0;
                 switch (e.view) {
                 case 2: fn = reinterpret_cast<std::uint64_t>(&graphViewGet<2>); break;
+                case 3: fn = reinterpret_cast<std::uint64_t>(&graphViewGet<3>); break;
+                case 4: fn = reinterpret_cast<std::uint64_t>(&graphViewGet<4>); break;
+                case 8: fn = reinterpret_cast<std::uint64_t>(&graphViewGet<8>); break;
                 case 5: fn = reinterpret_cast<std::uint64_t>(&graphViewGet<5>); break;
                 case 6: fn = reinterpret_cast<std::uint64_t>(&graphViewGet<6>); break;
                 default: fn = reinterpret_cast<std::uint64_t>(&graphViewGet<7>); break;
                 }
-                def(callC(ty::Num, fn, {CCallee::kVm, 0}, o));
+                def(callC(e.view == 8 ? ty::Obj : ty::Num, fn, {CCallee::kVm, 0}, o));
                 return true;
             }
             if (e.absent) {
@@ -2101,7 +2106,7 @@ struct GraphLower
     }
     /// The test that ends a loop, of an iterator instruction before it that knows more than that its `JHole` finds no hole: `none`
     /// (a truth value) says that there was no element. `v` of the step is a value the way on makes itself (`stepValue`).
-    struct Step { std::uint32_t block, test, on; Id none, v, data, at, length; ElemKind kind; std::uint32_t state = kNo; };  // (`state`: along an array)
+    struct Step { std::uint32_t block, test, on; Id none, v, data, at, length; ElemKind kind; std::uint32_t state = kNo; bool pair = false; };  // (`state`: along an array or a Map)
     graph::List<Step> steps_;
     /// The `JHole` of the step at `i_`, which writes `a` and `n - 1` registers after it: ~0 unless it is the next instruction, and nothing
     /// reads those registers where it jumps to.
@@ -2121,7 +2126,9 @@ struct GraphLower
     void stepValue()
     {
         for (const Step& s : steps_)
-            if (s.on == b_ && s.v != kNo)
+            if (s.on == b_ && s.v != kNo && s.pair)
+                nodeOf_[s.v] = pairOf(s.data, s.at, s.length, s.state);
+            else if (s.on == b_ && s.v != kNo)
                 nodeOf_[s.v] = s.state != kNo ? walked(s.data, s.at, s.length, s.state) : ldTyped(s.data, s.at, s.kind, make(NOp::CkBound, 0, s.at, s.length));
     }
     /// The element `at0` of an array of values that is walked, of `len` at `els`: no hole, which would be undefined. (What is
@@ -2137,11 +2144,31 @@ struct GraphLower
         i_ = i;
         return v;
     }
+    /// The array of the entry that ends at `e` of the Map `o`, whose key is `key`. (`s` as for `walked`.)
+    Id pairOf(Id e, Id o, Id key, std::uint32_t s)
+    {
+        using namespace graph;
+        const std::uint32_t was = std::exchange(state_, s);
+        const std::uint32_t i = std::exchange(i_, G.states[s].bc);
+        const Id parts[2] = {key, ofEntry(e, o, false)};
+        const Id v = make(NOp::NewArr, ty::Obj);
+        at(v).aux = std::uint32_t(ObjClass::Array);
+        at(v).cond = 2;
+        at(v).state = s;
+        for (std::uint32_t k = 0; k < 2; ++k) {
+            const Id put = make(NOp::StLit, 0, v, parts[k]);
+            at(put).aux = k;
+            at(put).imm = 1;
+        }
+        state_ = was;
+        i_ = i;
+        return v;
+    }
     /// What the iteration at `i` has met, when it is of one kind and no array (`elemprof::kTableIter`, `kGenIter`), else 0.
     std::uint8_t iterates(std::uint32_t i) const
     {
         const std::uint16_t met = i < code.elemProf.size() ? code.elemProf[i] : 0;
-        return (met == elemprof::kTableIter || met == elemprof::kGenIter || met == elemprof::kNativeIter) && !noted(i, graph::note::Shape) && tableLayout().ok ? std::uint8_t(met) : 0;
+        return (met == elemprof::kTableIter || met == elemprof::kGenIter || met == elemprof::kNativeIter || met == elemprof::kMapIter) && !noted(i, graph::note::Shape) && tableLayout().ok ? std::uint8_t(met) : 0;
     }
     /// Whether the `JNotPairs` at `i` has met pairs only. Its state is taken for the number of a Map's walk, where nothing says
     /// so (it comes out of a generator), until it is not.
@@ -2326,7 +2353,18 @@ struct GraphLower
         if (op == Op::GetIteratorObj || !alongArray(i_)) {
             const std::uint8_t met = iterates(i_);
             if (op == Op::IterNext) {
-                // (The entry of a Map would be an array. In a pattern an iterator that came to its end stays there.)
+                if (const std::uint32_t test = met == elemprof::kMapIter && !in.c && within(typeReg(in.b + 1u), ty::Int) ? stepTest(in.a, 1) : ~0u; test != ~0u) {
+                    ckCls(o, ObjClass::Map);
+                    if (walkGives(in.b) != 1)  // (a walk of its keys or values)
+                        at(make(NOp::CkI, 0, asI32(reg(in.b + 1u), false), kint(0))).cond = graph::GE;
+                    Id state;
+                    const Id e = walkStep(in.b, &state), key = ofEntry(e, o, true);
+                    steps_.push_back({b_, test, G.blocks[b_].succs[0], cmpBits(EQ, key, kHole), F.real(defAt_), e, o, key, ElemKind::Int8, here(), true});
+                    def(konst(JSValue::hole()), 0);
+                    def(state, 1);
+                    return true;
+                }
+                // (In a pattern an iterator that came to its end stays there.)
                 if (met != elemprof::kTableIter || in.c || !within(typeReg(in.b + 1u), ty::Int))
                     return false;
                 Id state;
@@ -3526,6 +3564,21 @@ struct GraphLower
         const JSValue v = JSValue::raw(a);
         return v.isNumber() || v.isCell() ? a : toStringValue(*vm, v).bits;
     }
+    /// `Number(a)`: 0 for a symbol, a BigInt and an object.
+    static std::uint64_t graphToNumber(VM* vm, std::uint64_t a) noexcept
+    {
+        const JSValue v = JSValue::raw(a);
+        double d;
+        if (v.isNumber())
+            return a;
+        if (v.isCell() && !isString(v))
+            return 0;
+        try {
+            return toNumber(*vm, v, &d) ? JSValue::boxNumber(d).bits : 0;
+        } catch (...) {
+            return 0;
+        }
+    }
     static std::uint64_t graphJoin2(VM* vm, std::uint64_t a, std::uint64_t b) noexcept
     {
         const JSValue v[2] = {JSValue::raw(a), JSValue::raw(b)};
@@ -3842,6 +3895,12 @@ struct GraphLower
                 def(mode == 1 ? make(NOp::NotB, ty::Bool, is) : is);
                 return true;
             }
+            if (global && in.c == 1 && !noted(i_, note::Shape | note::Miss) && !otherRealm(B.vm_, f)) {
+                // The same of undefined or a text, as a number.
+                callee(f);
+                def(pureC(ty::Bool, reinterpret_cast<std::uint64_t>(&graphGlobalIs), {kVm, 0, kImm + std::int64_t(1 + globalIsFinite(f))}, asTag(reg(in.b + 2u))));
+                return true;
+            }
             if (f->rare() && f->rare()->native == parseIntNative() && !otherRealm(B.vm_, f) && !noted(i_, note::NotInt | note::NotNum) &&
                 (think(in.b + 2u) & (ty::Int | ty::Str)) == ty::Int && (in.c == 1 || (constant(reg(in.b + 3u)) && constant(reg(in.b + 3u))->bits == JSValue::int32(10).bits))) {
                 // Of a whole number: that number.
@@ -4065,6 +4124,17 @@ struct GraphLower
             const auto* b = s && !s->tracking && s->buffer.isCell() ? static_cast<const BufferState*>(asObject(s->buffer)->rare()->ext) : nullptr;
             return b && !b->detached && std::size_t(s->offset) + s->length <= b->size ? JSValue::boxNumber(double(s->offset)).bits : 0;
         }
+        if (view == 3 || view == 4 || view == 8) {
+            const auto* t = static_cast<const JSTypedArray*>(o);
+            if (cls != ObjClass::TypedArray)
+                return 0;
+            if (view == 3)  // (none when it is out of bounds)
+                return JSValue::boxNumber(double(t->length) * kElemSize[std::size_t(t->kind)]).bits;
+            if (view == 8)  // (the runtime makes it)
+                return vm->deferred && !t->buffer.isUndefined() ? t->buffer.bits : 0;
+            // In bounds when it has elements or its bytes are its own; else the runtime says.
+            return t->length || t->buffer.isUndefined() ? JSValue::boxNumber(double(t->byteOffset)).bits : 0;
+        }
         if (view == 7 && cls == ObjClass::ArrayBuffer) {
             const auto* b = (o->h.flags & cellflags::kHasRare) ? static_cast<const BufferState*>(o->rare()->ext) : nullptr;
             return b && !b->shared ? JSValue::boxNumber(double(b->size)).bits : 0;
@@ -4107,6 +4177,12 @@ struct GraphLower
                                                  : mode == 2 ? std::isfinite(d)
                                                              : std::isfinite(d) && std::trunc(d) == d && (!mode || std::fabs(d) <= 9007199254740991.0)))
             .bits;
+    }
+    /// `isNaN(x)` (1) and `isFinite(x)` (2): 0 for a symbol, a BigInt and an object.
+    static std::uint64_t graphGlobalIs(VM* vm, std::uint64_t x, std::uint64_t mode) noexcept
+    {
+        const std::uint64_t n = graphToNumber(vm, x);
+        return n ? graphNumberIs(n, mode) : 0;
     }
     static std::uint64_t graphCharAt(VM* vm, std::uint64_t s, std::uint64_t at) noexcept
     {
@@ -5041,6 +5117,8 @@ struct GraphLower
                     ckType(asTag(reg(in.b)), ty::Big);
                     return def(reg(in.b));
                 }
+                if ((think(in.b) & ty::Str) && !noted(i_, note::Shape | note::Miss))
+                    return def(pureC(ty::Num, reinterpret_cast<std::uint64_t>(&graphToNumber), {CCallee::kVm, 0}, asTag(reg(in.b))));
                 return operatorOf(Op::Sub, in.b, code.nregs);
             }
             def(how == kInt ? asI32(reg(in.b), false) : asF64(reg(in.b)));

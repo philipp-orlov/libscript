@@ -25,6 +25,9 @@ namespace internal {
 namespace ecmascript {
 class FunctionTexts;
 struct ProgramFunctions;
+namespace regex {
+struct TextPairs;
+}
 }
 namespace vm {
 
@@ -636,6 +639,14 @@ struct RealmState
     /// Where `globalEpoch` was when all of them were found as they were made, and watched; nothing has changed while it stands
     /// there.
     std::uint32_t regexpEpoch = ~0u;
+    /// The text that a RegExp was last tried on, and the pairs of units in it once `times` more were (`textLacks`).
+    struct TriedText
+    {
+        std::uint64_t text = 0;
+        std::uint32_t length = 0, collections = 0, times = 0;
+        bool read = false;
+        std::shared_ptr<ecmascript::regex::TextPairs> pairs;
+    } tried;
     /// `[Symbol.iterator]` of Set's and Map's prototypes as made, and where `globalEpoch` was when they were found so.
     JSValue tableIterators[2] = {JSValue::undefined(), JSValue::undefined()};
     std::uint32_t tableEpoch[2] = {~0u, ~0u};
@@ -985,6 +996,8 @@ struct VM : EngineRuntime, RealmState
     /// A plain object with `aux` inline slots, with the shapes of `root`.
     JSObject* newObject(Shape* root, std::uint8_t aux = 3);
     JSObject* newObject(JSObject* proto, std::uint8_t aux = 3);
+    /// What `Object.create(proto)` makes: with as many slots in place as objects of that prototype were seen to want.
+    JSObject* createObject(JSObject* proto);
     /// `this` for `new f`, whose prototype has the root `root`.
     JSObject* newThis(JSFunction* f, Shape* root);
     /// Give the first objects made under the prototype of the first root `base`, and all to come, the slots those had use for.
@@ -1914,9 +1927,19 @@ struct VM : EngineRuntime, RealmState
     std::vector<NumberText> numberNames;
     NumberText& numberNameOf(JSValue v) noexcept { return numberNames[(v.bits * base::kGoldenRatio64) >> 54]; }
     std::uint32_t smallNumberTexts = 0;  ///< texts made of numbers below `kSmallIndexKeys`
-    /// The last shape `JSObject::takeAllFrom` made in another tree: the ids of the source's shape, of the empty one and
-    /// of the result. Looked at again before it is used.
-    std::uint32_t takenFrom = 0, takenRoot = 0, takenTo = 0;
+    /// The shapes `JSObject::takeAllFrom` made last in other trees: the ids of the source's shape, of the empty one and of the
+    /// result. `takenIds` has a bit for each id in the table.
+    struct Taken
+    {
+        std::uint32_t from = 0, root = 0, to = 0;
+    };
+    Taken taken[64];
+    std::uint64_t takenIds = 0;
+    void forgetTaken() noexcept
+    {
+        std::fill(std::begin(taken), std::end(taken), Taken{});
+        takenIds = 0;
+    }
     /// Set by `SetEvalScope` just before a call that may be a direct `eval`.
     const CodeBlock* evalCode = nullptr;
     std::uint32_t evalIndex = 0;

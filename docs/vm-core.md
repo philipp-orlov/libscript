@@ -974,6 +974,9 @@ comparison of the first with 0, so `has(k)` and a `get(k)` after it search once,
 table (`mm::Glob` in `readsOf` and `writesOf`). An int32 or an object is looked for in place. So is a key that a check before
 has found to be an int32 (`kFIntKey`): the code tests its tag again, so a pass may move the node. Other keys go to a shared routine
 (`GraphStubs::find`), which also compares the texts of strings that are no atoms. What that leaves goes to `scriptVmTableEntry`.
+`TableState::front` is the first entry that may be live. `remove` moves it on, so a table used as a queue does not look at its deleted
+entries again at each step.
+
 The first key of a table makes one block for 2 entries and 8 places of the index (`TableState::takeFirst`). The table keeps this
 block as long as it lives. A table that stays empty has no block, so a walk over many such tables reads less memory. `new Map` and `new Set` without a value to copy from are one C call (`scriptVmGraphNewTable`).
 

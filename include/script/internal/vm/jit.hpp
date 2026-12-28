@@ -207,6 +207,8 @@ FastNative tableCtorNative() noexcept;
 /// `new f()` of such a constructor `f`, owned: a Map or Set keeps its state in its own cell. `root`: the root shape of its
 /// prototype, when the caller has it.
 JSObject* newTableObject(VM& vm, JSFunction* f, Shape* root = nullptr);
+/// `new Map(init)` and its kin where no code of the program runs (a plain array, a table of the same kind), or null.
+JSObject* newTableFrom(VM& vm, JSFunction* f, JSValue init);
 /// Calls `visit` with the storage of the Map, Set, WeakMap or WeakSet that `table` is the state of, for the collector.
 void tableStorage(NativeState* table, void (*visit)(void* context, const void* at, std::size_t bytes), void* context) noexcept;
 /// `this` for `new f(...)` of a native constructor `f` whose prototype's root shape (of three slots in place) is `root`,

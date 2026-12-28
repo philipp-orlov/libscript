@@ -2677,10 +2677,18 @@ extern "C" SCRIPT_JIT_ABI JSObject* scriptVmSsaNewTable(VM* vm, JSFunction* f)
     }
 }
 
-/// `new Set(init)` (or `Map`, `WeakMap`, `WeakSet`) for the graph tier where `init` is undefined or null: owned, or null.
+/// `new Set(init)` (or `Map`, `WeakMap`, `WeakSet`) for the graph tier where it runs no code of the program (`newTableFrom`): owned,
+/// or null.
 extern "C" SCRIPT_JIT_ABI JSObject* scriptVmGraphNewTable(VM* vm, JSFunction* f, std::uint64_t init) noexcept
 {
-    return JSValue::raw(init).isNullish() ? scriptVmSsaNewTable(vm, f) : nullptr;
+    try {
+        JSObject* const made = newTableFrom(*vm, f, JSValue::raw(init));
+        if (made)
+            handOver(*vm, toJSValue(made).bits);
+        return made;
+    } catch (...) {
+        return nullptr;
+    }
 }
 
 /// `new Proxy(target, handler)` for the graph tier: owned, or 0 (an argument that is no object, no memory).

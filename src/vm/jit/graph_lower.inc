@@ -3107,7 +3107,7 @@ struct GraphLower
             if (noted(i_, note::Miss))
                 return false;
             const Id s = ckType(o, ty::Str);
-            const Id c = make(NOp::LdChar, ty::Int, o, index(in.c), s);
+            const Id c = unitAt(o, index(in.c), s);
             def(make(NOp::CharStr, ty::Str, c));
             return true;
         }
@@ -3996,6 +3996,15 @@ struct GraphLower
     }
     static constexpr std::uint64_t (*kSlices[])(VM*, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t) noexcept = {
         &graphSlice<0>, &graphSlice<1>, &graphSlice<2>};
+    /// The unit of the string `s` at `at`, inside it (`tok` says that it is a string): its length and the place of its text are values
+    /// of their own, which a loop has before it and the next read has already.
+    Id unitAt(Id s, Id at, Id tok)
+    {
+        const Id in1 = make(NOp::CkBound, 0, at, make(NOp::LdStrLen, graph::ty::Int, s, tok));
+        const Id v = make(NOp::LdUnit, graph::ty::Int, make(NOp::LdText, 0, s, tok), at, in1);
+        this->at(v).in[3] = s;
+        return v;
+    }
     /// A primitive value as a piece of a template: a name, but for a string and a number.
     static std::uint64_t graphPiece(VM* vm, std::uint64_t a) noexcept
     {
@@ -4250,7 +4259,7 @@ struct GraphLower
                 callee(f);
                 const Id s = arg(0);
                 const Id tok = ckType(s, ty::Str);
-                def(make(NOp::LdChar, ty::Int, s, index(in.b + 2u), tok));
+                def(unitAt(s, index(in.b + 2u), tok));
                 return true;
             }
             if (nat == stringCodePointNative()) {
@@ -4497,7 +4506,7 @@ struct GraphLower
             const Id tok = ckType(s, ty::Str);
             if ((think(in.b + 2u) & ty::Int) && !noted(i_, note::Miss | note::NotInt | note::NotNum))
                 // (Past the end it is left once: the answer there is no character.)
-                def(make(NOp::CharStr, ty::Str, make(NOp::LdChar, ty::Int, s, index(in.b + 2u), tok)));
+                def(make(NOp::CharStr, ty::Str, unitAt(s, index(in.b + 2u), tok)));
             else
                 def(pureC(ty::Str, reinterpret_cast<std::uint64_t>(&graphCharAt), {kVm, 0, 1}, s, arg(1)));
             return true;

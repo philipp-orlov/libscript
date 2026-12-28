@@ -1369,7 +1369,7 @@ struct GraphEmit
                    : n.op == NOp::CkCls                                                                                           ? note::Shape
                                                                                                                                   : note::Miss;
         }
-        case NOp::CkOther: case NOp::CkFill: case NOp::StElemN: case NOp::LdChar: case NOp::CharStr: case NOp::HasText: return note::Miss;
+        case NOp::CkOther: case NOp::CkFill: case NOp::StElemN: case NOp::LdChar: case NOp::LdText: case NOp::CharStr: case NOp::HasText: return note::Miss;
         case NOp::StPoly: return n.flag & kFRun ? note::Other : note::Miss;
         case NOp::CallC: case NOp::Join: case NOp::Append: case NOp::StrOrder: return note::Shape | note::Miss;
         case NOp::CallN: return note::NotNum;
@@ -2885,6 +2885,8 @@ struct GraphEmit
             a.raw(0x4B000400u | unsigned(kT2) << 16 | unsigned(kT3) << 5 | unsigned(d));  // sub d, kT3, kT2, lsl #1
             break;
         }
+        case NOp::LdText: loadText(v); break;
+        case NOp::LdUnit: a.rawMemAt(At::LdrH, outG(v), gpr(n.in[0], kT0), gpr(n.in[1], kT1)); break;
         case NOp::LdChar: loadChar(v); break;
         case NOp::NextChar: nextChar(v); break;
         case NOp::HasText: hasText(v); break;
@@ -3884,6 +3886,48 @@ struct GraphEmit
             movX(1, kT0);
             movX(2, kT1);
             cCall(reinterpret_cast<std::uint64_t>(&graphNextChar));
+            cAnswer(r, room);
+            a.rawZero(false, true, kT3, bad);
+            movX(d, kT3);
+            a.rawBranch(done);
+        });
+    }
+    static std::uint64_t graphText(VM*, std::uint64_t s) noexcept
+    {
+        try {
+            return reinterpret_cast<std::uint64_t>(asString(JSValue::raw(s))->text().data());
+        } catch (...) {
+            return 0;
+        }
+    }
+    void loadText(Id v)
+    {
+        using namespace graph;
+        const graph::List<int> r = kept(keptFor(v));
+        const int s = gpr(nd(v).in[0], kT0), d = outG(v);
+        Label& bad = out(v);
+        Label& outside = labels.emplace_back();
+        Label& done = labels.emplace_back();
+        ld(At::LdrB, kT3, s, kStrBits);
+        a.rawImm(kT2, StringCell::kOutOfLine);
+        rrr(0x6A000000u, kZ, kT3, kT2);
+        cond(NE, outside);
+        a.rawAdd(d, s, kStrChars);
+        a.bind(done);
+        later.push_back([this, r, s, d, &bad, &outside, &done] {
+            Label call;
+            a.bind(outside);
+            movX(kT0, s);
+            a.rawImm(kT2, StringCell::kRope | StringCell::kLatin1);
+            rrr(0x6A000000u, kZ, kT3, kT2);
+            cond(NE, call);
+            ld(At::LdrX, d, s, kStrChars);
+            a.rawBranch(done);
+            a.bind(call);
+            const std::int32_t room = save(r);
+            movX(0, kVm);
+            movX(1, kT0);
+            cCall(reinterpret_cast<std::uint64_t>(&graphText));
             cAnswer(r, room);
             a.rawZero(false, true, kT3, bad);
             movX(d, kT3);

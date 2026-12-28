@@ -517,6 +517,10 @@ enum : std::uint16_t {
     X(IsTest, I32, nf::Load)                                      \
     X(LdStrLen, I32, nf::Pure)                                    \
     X(BigSign, I32, nf::Pure)                                     \
+    /* Where the units of a string are, which stays so (a rope is joined for it, bytes are made units), and one of them: */ \
+    /* `in[2]` says that it is inside; `in[3]` is the string, which must live as long as its text is read. */ \
+    X(LdText, Ptr, nf::Pure | nf::Guard | nf::Cold)               \
+    X(LdUnit, I32, nf::Pure)                                      \
     X(LdChar, I32, nf::Pure | nf::Guard | nf::Cold)               \
     /* Whether a string begins (`aux` & 1: ends) with the `aux` >> 1 units below 256 that are the bytes of `imm`. */ \
     X(HasText, I32, nf::Pure | nf::Guard)                         \

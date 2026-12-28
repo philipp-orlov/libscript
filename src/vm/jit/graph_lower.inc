@@ -75,12 +75,13 @@ static std::uint64_t graphKeyCount(VM* vm, std::uint64_t cell) noexcept
     }
     return JSValue::int32(std::int32_t(static_cast<JSArray*>(asObject(names))->length)).bits;
 }
-/// `{ ...source }` into the new object `cell`: true when it was done in one go (`takeAllFrom`), else 0 and nothing is done.
+/// `{ ...source }` into the new object `cell`: true when it was done in one go (`takeAllFrom`, `mergeFrom`), else 0 and nothing is done.
 static std::uint64_t graphSpread(VM* vm, std::uint64_t cell, std::uint64_t source) noexcept
 {
     const JSValue from = JSValue::raw(source);
+    JSObject* const into = asObject(JSValue::raw(cell));
     try {
-        return isObject(from) && asObject(JSValue::raw(cell))->takeAllFrom(*vm, asObject(from)) ? JSValue::boolean(true).bits : 0;
+        return isObject(from) && (into->takeAllFrom(*vm, asObject(from)) || into->mergeFrom(*vm, asObject(from))) ? JSValue::boolean(true).bits : 0;
     } catch (...) {
         return 0;
     }

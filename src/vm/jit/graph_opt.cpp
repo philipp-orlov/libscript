@@ -4715,7 +4715,7 @@ struct Pass
             for (Id v : g.blocks[b].code) {
                 const Node& n = g.nodes[v];
                 // (With `StElemN` the copies took more time to make than they saved: heaps and sorts, whose loops do few rounds.)
-                if (runsCode(n.op) || writesFrame(n.op) || (!whole && n.op == NOp::StElemN) || (!whole && (g.flags(v) & (nf::Call | nf::Cold | nf::JsCall))))
+                if (runsCode(n.op) || writesFrame(n.op) || (!whole && n.op == NOp::StElemN) || (!whole && n.op != NOp::LdChar && (g.flags(v) & (nf::Call | nf::Cold | nf::JsCall))))
                     return 0;
                 size += !isConst(n.op);
                 phis += b == h && n.op == NOp::Phi;

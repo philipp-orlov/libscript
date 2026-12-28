@@ -100,6 +100,17 @@ static std::uint64_t graphNextChar(VM* vm, std::uint64_t text, std::uint64_t ind
         return 0;
     }
 }
+/// The unit at `index` of a string that is still in pieces (they are joined), or with `pair` the code point there, and 1; 0 where it cannot be made.
+static std::uint64_t graphCharCode(VM*, std::uint64_t text, std::uint32_t index, std::uint32_t pair) noexcept
+{
+    try {
+        const StringView s = asString(JSValue::raw(text))->text();
+        const std::uint32_t c = s[index], next = pair && index + 1 < s.size() ? s[index + 1] : 0;
+        return 1 + ((c & 0xFC00) == 0xD800 && (next & 0xFC00) == 0xDC00 ? 0x10000 + ((c - 0xD800) << 10) + (next - 0xDC00) : c);
+    } catch (...) {
+        return 0;
+    }
+}
 /// `delete o[key]` of a plain object and a name or a symbol: true, or 0 where the runtime has to say.
 static std::uint64_t graphDelete(VM* vm, std::uint64_t cell, std::uint64_t key) noexcept
 {

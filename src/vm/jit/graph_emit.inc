@@ -3886,8 +3886,10 @@ struct GraphEmit
         const Node& n = nd(v);
         const int s = gpr(n.in[0], kT0), i = gpr(n.in[1], kT1), d = outG(v);
         Label& bad = out(v);
+        const graph::List<int> r = kept(keptFor(v));
         Label& outside = labels.emplace_back();
         Label& have = labels.emplace_back();
+        Label& done = labels.emplace_back();
         ld(At::LdrW, kT3, s, kStrLength);
         cmpW(i, kT3);
         cond(HS, bad);
@@ -3906,11 +3908,9 @@ struct GraphEmit
             };
             const auto below1024 = [this](int r) { a.raw(0x7100001Fu | 0x400u << 10 | unsigned(r) << 5); };
             Label& first = labels.emplace_back();
-            Label& done = labels.emplace_back();
             less(kT3, d, 0xD800);
             below1024(kT3);
             cond(LO, first);
-            a.bind(done);
             later.push_back([this, s, i, d, less, below1024, &first, &done] {
                 Label inside, chars;
                 a.bind(first);
@@ -3938,12 +3938,13 @@ struct GraphEmit
                 a.rawBranch(done);
             });
         }
-        later.push_back([this, s, i, d, &bad, &outside, &have] {
-            Label narrow;
+        a.bind(done);
+        later.push_back([this, r, s, i, d, pair = n.aux, &bad, &outside, &have, &done] {
+            Label narrow, pieces;
             a.bind(outside);
             a.rawImm(kT2, StringCell::kRope);
             rrr(0x6A000000u, kZ, kT3, kT2);
-            cond(NE, bad);  // (the instruction run once more joins it)
+            cond(NE, pieces);
             a.rawImm(kT2, StringCell::kLatin1);
             rrr(0x6A000000u, kZ, kT3, kT2);
             ld(At::LdrX, kT2, s, kStrChars);
@@ -3953,6 +3954,20 @@ struct GraphEmit
             a.bind(narrow);
             a.rawMemAt(At::LdrB, d, kT2, i);
             a.rawBranch(have);
+            // A text still in pieces is joined, once.
+            a.bind(pieces);
+            movX(kT0, s);
+            movX(kT1, i);
+            const std::int32_t room = save(r);
+            movX(0, kVm);
+            movX(1, kT0);
+            movX(2, kT1);
+            a.rawImm(3, pair);
+            cCall(reinterpret_cast<std::uint64_t>(&graphCharCode));
+            cAnswer(r, room);
+            a.rawZero(false, true, kT3, bad);
+            a.raw(0x51000400u | unsigned(kT3) << 5 | unsigned(d));  // sub d, answer, 1
+            a.rawBranch(done);
         });
     }
     void hasText(Id v)

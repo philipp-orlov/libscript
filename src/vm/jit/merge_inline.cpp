@@ -2788,6 +2788,8 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
         if (s.callee)
             ++s.callee->refs;
     }
+    for (const InlineSite& s : d->inlineSites)
+        d->mixedStrict = d->mixedStrict || (s.callee && ((s.callee->flags ^ d->flags) & CodeBlock::kStrict));
     // The loop heads of the first block, where they are now (`CodeBlock::loopHeads` of a copy): through `c`'s own pairs
     // when `c` is a copy already.
     if (!c->inlineSites.empty()) {

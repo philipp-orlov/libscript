@@ -8239,7 +8239,7 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitKeyedPut(VM* vm, std::uint64_
         } else if (plainAdd(*vm, o, key)) {
             try {
                 ContextImpl::NoCollectScope none(vm->ctx);
-                o->putOwn(*vm, key, JSValue::raw(v), attr::kDefault);
+                o->addProperty(*vm, key, JSValue::raw(v), attr::kDefault);
                 retain(JSValue::raw(v));
                 done = true;
             } catch (...) {  // (no memory: nothing was stored)
@@ -8247,7 +8247,8 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitKeyedPut(VM* vm, std::uint64_
         }
     }
     detail::decRef(key);
-    if (done && JSValue::raw(keyBits).isInt32())
+    // (A number far past how many names it has: `Dictionary::ints` would not reach it.)
+    if (done && JSValue::raw(keyBits).isInt32() && JSValue::raw(keyBits).asInt32() < 1024)
         tableOfInts(*vm, o);
     return done;
 }
@@ -8604,6 +8605,8 @@ int jitPutElem(VM& vm, std::uint32_t index)
         learnPrivate(vm, pc, base, k, true);
         return 1;
     }
+    if (!named && !isObject(k) && scriptVmJitKeyedPut(&vm, base.bits, k.bits, R[ins->c].bits))
+        return 1;
     Key key = isObject(k) ? takeKeyOnce(vm, c.fr, c.code, index, k) : nullptr;
     if (!key) {
         JSValue prim = toPrimitive(vm, k, true);

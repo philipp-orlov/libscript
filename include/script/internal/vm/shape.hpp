@@ -137,7 +137,8 @@ struct Entry
 struct Dictionary
 {
     Vec<Entry> entries;  ///< index = slot index; a null key is a hole
-    IndexTable table;
+    IndexTable table;    ///< empty up to `kScanLimit` entries
+    std::uint64_t keyBits = 0;  ///< the `keyBit` of every key it has, and maybe of some it had
     std::uint32_t live = 0;
     /// Cleared when it gains a key: the megamorphic table's entries that read a prototype's property through it hold it.
     struct ValidityCell* absent = nullptr;
@@ -173,6 +174,16 @@ struct Dictionary
                 last = i;
                 return std::int32_t(i);
             }
+        if (!(keyBits & keyBit(key)))
+            return -1;
+        if (table.empty()) {
+            for (std::uint32_t i = 0; i < entries.size(); ++i)
+                if (entries[i].key == key) {
+                    last = i;
+                    return std::int32_t(i);
+                }
+            return -1;
+        }
         const std::uint32_t slot = table.find(base::hashPointer(key), [&](std::uint32_t i) { return entries[i].key == key; });
         if (!slot)
             return -1;

@@ -25,8 +25,11 @@ static bool wholeName(Key key, std::uint32_t* n) noexcept
 std::uint32_t Dictionary::add(Key key, std::uint8_t attrs)
 {
     const std::uint32_t index = std::uint32_t(entries.size());
+    if (entries.capacity() == 0)
+        entries.reserve(kScanLimit);
     entries.push_back(Entry{key, attrs});
-    if (!table.insert(base::hashPointer(key), index))
+    keyBits |= keyBit(key);
+    if (index >= kScanLimit && !table.insert(base::hashPointer(key), index))
         rebuild();
     ++live;
     if (std::uint32_t n; ints && wholeName(key, &n)) {
@@ -99,10 +102,18 @@ void Dictionary::erase(std::uint32_t index) noexcept
 
 void Dictionary::rebuild()
 {
-    table.reset(entries.size() + 1);
+    const bool scan = entries.size() <= kScanLimit;
+    if (scan)
+        table.clear();
+    else
+        table.reset(entries.size() + 1);
+    keyBits = 0;
     for (std::uint32_t i = 0; i < entries.size(); ++i)
-        if (entries[i].key)
-            table.insert(base::hashPointer(entries[i].key), i);
+        if (const Key key = entries[i].key) {
+            keyBits |= keyBit(key);
+            if (!scan)
+                table.insert(base::hashPointer(key), i);
+        }
 }
 
 // --------------------------------------------------------------------- shape ---

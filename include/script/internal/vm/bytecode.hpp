@@ -370,6 +370,7 @@ struct CodeHead
     JSValue sourceText = JSValue::undefined();  ///< what `Function.prototype.toString` gave, made once; holds a count
     // (The one-byte members are next to each other in the gaps of the wider ones: a block is 48 bytes smaller.)
     bool constructor = false;
+    bool mixedStrict = false;  ///< a function run in place is strict and this one is not, or the other way round (`strictAt`)
     bool selfInlineTried = false;  ///< see `selfInlined`
     bool mergeTried = false;       ///< see `mergedFrom`
     bool constructed = false;      ///< a frame `new` made of it has turned hot
@@ -607,7 +608,7 @@ struct CodeBlock : CodeHead
     /// Whether the code of instruction `index` is strict: that of the function run in place there, or the block's own.
     bool strictAt(std::size_t index) const noexcept
     {
-        const InlineSite* const in = siteAt(index);
+        const InlineSite* const in = mixedStrict ? siteAt(index) : nullptr;
         return ((in && in->callee ? in->callee->flags : flags) & kStrict) != 0;
     }
     struct GenPlan* gen = nullptr;  ///< what a suspended frame of a generator keeps (`planSuspends`); owned

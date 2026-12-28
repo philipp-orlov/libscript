@@ -1652,6 +1652,17 @@ private:
         else
             emitLoadK(dst, (JSValue::boxNumber(d)));
     }
+    /// The name of the member `n` as the text gives it: `o.name`, and `o["name"]` for a name that is no number. Else null: the
+    /// key is a value.
+    static const ecmascript::NameRef* memberName(const Node& n) noexcept
+    {
+        if (!n.computed)
+            return &n.text;
+        if (n.a->kind == NK::SuperExpr || n.b->kind != NK::StringLit || n.b->text.empty())
+            return nullptr;
+        const char16_t c = StringView(n.b->text)[0];
+        return (c >= u'a' && c <= u'z') || (c >= u'A' && c <= u'Z') || c == u'_' || c == u'$' ? &n.b->text : nullptr;
+    }
     /// `o.name = value` or `o[k] = value` for the member `target`; through `super`, `o` is `this` and the store starts at
     /// the prototype of the home object.
     void emitMemberPut(const Node& target, std::uint16_t o, std::uint16_t k, std::uint16_t value)
@@ -1664,10 +1675,10 @@ private:
             }
             emit(Op::PutSuperElem, k, value, o);
             fn_->top = mark;
-        } else if (target.computed) {
-            emit(Op::PutElem, o, k, value);
+        } else if (const ecmascript::NameRef* name = memberName(target)) {
+            emitCached(Op::PutProp, o, atom(*name), value);
         } else {
-            emitCached(Op::PutProp, o, atom(target.text), value);
+            emit(Op::PutElem, o, k, value);
         }
     }
     /// After the read (at `read`) and the store of one member by one expression: its key is made once (`keyPairs`).
@@ -1687,10 +1698,10 @@ private:
                 emit(Op::GetSuperElem, into, k, o);
             else
                 emit(Op::GetSuperProp, into, atom(target.text), o);
-        } else if (target.computed) {
-            emit(Op::GetElem, into, o, k);
+        } else if (const ecmascript::NameRef* name = memberName(target)) {
+            emitCached(Op::GetProp, into, o, atom(*name));
         } else {
-            emitCached(Op::GetProp, into, o, atom(target.text));
+            emit(Op::GetElem, into, o, k);
         }
     }
     void loadString(std::uint16_t dst, const String& text)
@@ -4664,9 +4675,10 @@ std::uint16_t Compiler::update(const Node& n, int dst, bool discard)
     if (target.kind == NK::Member) {
         // Nothing after the key's evaluation can assign a local: the object and the key need no copies unless the key
         // assigns the object's name.
-        const std::uint16_t o = !target.computed || stableAcross(*target.a, *target.b) ? exprAny(*target.a) : exprTemp(*target.a);
+        const bool named = memberName(target) != nullptr;
+        const std::uint16_t o = named || stableAcross(*target.a, *target.b) ? exprAny(*target.a) : exprTemp(*target.a);
         std::uint16_t k = 0;
-        if (target.computed)
+        if (!named)
             k = exprAny(*target.b);
         const std::uint16_t old = temp();
         emitMemberGet(target, old, o, k);
@@ -4834,7 +4846,7 @@ std::uint16_t Compiler::assign(const Node& n, int dst, bool unused)
 
     if (target.kind == NK::Member) {
         // A local the right side cannot assign needs no copy.
-        const bool computed = target.computed;
+        const bool computed = !memberName(target);
         const bool objectStable = stableAcross(*target.a, *n.b) && (!computed || stableAcross(*target.a, *target.b));
         const bool keyStable = !computed || stableAcross(*target.b, *n.b);
         const bool stable = objectStable && keyStable;
@@ -5328,15 +5340,15 @@ std::uint16_t Compiler::call(const Node& n, int dst, bool isNew)
             emitJump(Op::JNullish, base + 1, *chain_);
             chainUsed_ = true;
         }
-        if (callee.computed) {
+        if (const ecmascript::NameRef* name = memberName(callee)) {
+            emitCached(Op::GetProp, base, base + 1, atom(*name));
+        } else {
             Label* savedChain = chain_;
             chain_ = nullptr;
             const std::uint16_t k = exprAny(*callee.b);
             chain_ = savedChain;
             emit(Op::GetElem, base, base + 1, k);
             fn_->top = base + 2;
-        } else {
-            emitCached(Op::GetProp, base, base + 1, atom(callee.text));
         }
     } else {
         Label* savedChain = chain_;
@@ -5874,7 +5886,7 @@ bool Compiler::targetRef(const Node& element, std::uint16_t ref[2])
     if (t.kind != NK::Member)
         return false;
     ref[0] = exprTemp(*t.a);
-    if (t.computed)
+    if (!memberName(t))
         ref[1] = exprTemp(*t.b);
     return true;
 }
@@ -5893,7 +5905,7 @@ void Compiler::bindTarget(const Node& target, std::uint16_t value, bool init, Va
     } else if (target.kind == NK::Member) {
         const std::uint16_t mark = fn_->top;
         const std::uint16_t o = exprTemp(*target.a);
-        const std::uint16_t k = target.computed ? exprAny(*target.b) : std::uint16_t(0);
+        const std::uint16_t k = memberName(target) ? std::uint16_t(0) : exprAny(*target.b);
         emitMemberPut(target, o, k, value);
         fn_->top = mark;
     } else {

@@ -13405,6 +13405,16 @@ bool VM::forgetShapeIds() noexcept
 
 #if defined(SCRIPT_VM_BASELINE)
 
+void makeAgain(VM& vm, CodeBlock* code) noexcept
+{
+    if (!tier2Current(code))
+        return;
+    retireTier2(vm, code);
+    code->tier2->frameless = false;  // (the frame on top may be in it)
+    --code->tier2Tries;
+    code->tier2Counter = std::min(code->tier2Counter, kBackAfter);
+}
+
 void releaseTier2(Tier2Code* code, VM* vm) noexcept
 {
     while (code) {
@@ -13611,6 +13621,7 @@ void dropBaseJobs(VM&, CodeBlock*) noexcept {}
 void releaseTier1(Tier1Code*, VM*) noexcept {}
 void dropGraphJobOf(Tier1Code*, VM*) noexcept {}
 void releaseTier2(Tier2Code*, VM*) noexcept {}
+void makeAgain(VM&, CodeBlock*) noexcept {}
 void noteObject(CodeBlock&, std::size_t) noexcept {}
 // (No optimized code is made without the baseline compiler: nothing is ever retired.)
 void VM::noteRetiredCode(CodeBlock*) noexcept {}

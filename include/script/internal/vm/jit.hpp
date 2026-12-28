@@ -387,6 +387,8 @@ struct Tier2Code
     }
 };
 void releaseTier2(Tier2Code* code, VM* vm) noexcept;
+/// The optimized code of `code`, which may be running, goes out of use for what the block's profile says now.
+void makeAgain(VM& vm, CodeBlock* code) noexcept;
 
 /// Whether this build and host can run compiled code at all.
 bool tier1Available() noexcept;

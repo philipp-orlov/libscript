@@ -1586,7 +1586,7 @@ void VM::noteSite(std::uint32_t site, std::uint8_t to) noexcept
 {
     if (!site || site >= arraySites_.size())
         return;
-    const ArraySite& s = arraySites_[site];
+    ArraySite& s = arraySites_[site];
     CodeBlock* code = s.uid ? codeByUid(s.uid) : nullptr;
     if (!code)
         return;
@@ -1599,6 +1599,9 @@ void VM::noteSite(std::uint32_t site, std::uint8_t to) noexcept
     }
     if (s.index < code->elemProf.size())
         code->elemProf[s.index] |= to;
+    // Told so often, it is optimized code that makes them, from before the place knew.
+    if (++s.told == 64 || s.told == 4096)
+        makeAgain(*this, code);
 }
 
 void JSArray::reserve(VM& vm, std::uint32_t wanted)

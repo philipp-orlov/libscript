@@ -322,7 +322,7 @@ struct Pieces
         written = later = 0;
         total = 0;
         anyNumber = false;
-        if (n < 2 || n > kMost)
+        if (n > kMost)
             return false;
         for (std::uint32_t i = 0; i < n; ++i) {
             if (v[i].isNumber()) {
@@ -419,6 +419,10 @@ JSValue concatAll(VM& vm, const JSValue* v, std::uint32_t n, CodeBlock* code, st
     // (Two names are perhaps one: `VM::joinsSeen`.)
     if (n == 2 && isString(v[0]) && isString(v[1]) && asString(v[0])->interned && asString(v[1])->interned)
         return concatStrings(vm, v[0], v[1]);
+    if (n == 1 && isString(v[0])) {
+        retain(v[0]);
+        return v[0];
+    }
     if (StringCell* const made = joinShort(vm, v, n))
         return JSValue::cell(made);
     // Up to `kFlat` units in one new string; more, and the pieces are joined in pairs as `+` joins them.

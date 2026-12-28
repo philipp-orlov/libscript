@@ -377,7 +377,7 @@ struct GraphLower
         case Op::NewObject: case Op::NewArray: case Op::Closure: case Op::New: case Op::LoadCallee: case Op::NewThis: case Op::NewRegExp:
             return op == Op::New && k != 0 ? ty::Any : ty::Obj;
         case Op::NewBox: case Op::CopyBox: case Op::FnBox: return ty::Box;
-        case Op::IterInit: case Op::IterNext: return k == 1 && ((op == Op::IterInit && walkMade(i)) || alongArray(i) || alongString(i) || (iterates(i) & (elemprof::kTableIter | elemprof::kMapIter)) || alongTyped(i, nullptr)) ? ty::Int : ty::Any;
+        case Op::IterInit: case Op::IterNext: return k == 1 && ((op == Op::IterInit && walkMade(i)) || alongArray(i) || alongString(i) || (iterates(i) & (elemprof::kTableIter | elemprof::kMapIter)) || alongTyped(i, nullptr)) ? ty::Int : op == Op::IterNext && !k && !in.c && iterates(i) == kArrayKeys ? ty::Int : ty::Any;
         case Op::IterPair: return k == 0 && alongEntries(i - 1) ? ty::Int : k == 2 && !noted(i, note::Shape) && (within(g(in.b + 1u), ty::Int) || walksMap(i - 1)) ? ty::Int : ty::Any;
         case Op::GetElem: {
             const std::uint16_t ep = i < code.elemProf.size() ? code.elemProf[i] : 0;
@@ -1606,6 +1606,10 @@ struct GraphLower
                     def(len);
                     return true;
                 }
+                if (e.view == 8) {
+                    def(callC(ty::Obj, reinterpret_cast<std::uint64_t>(&graphBufferOf), {CCallee::kVm, 0}, o));
+                    return true;
+                }
                 if ((e.view == 5 || e.view == 6) && tableLayout().ok && !noted(i_, note::Miss)) {
                     def(make1(NOp::TabSize, ty::Int, o, 0, std::uint32_t(e.view == 5 ? ObjClass::Map : ObjClass::Set), tok));
                     return true;
@@ -1615,12 +1619,11 @@ struct GraphLower
                 case 2: fn = reinterpret_cast<std::uint64_t>(&graphViewGet<2>); break;
                 case 3: fn = reinterpret_cast<std::uint64_t>(&graphViewGet<3>); break;
                 case 4: fn = reinterpret_cast<std::uint64_t>(&graphViewGet<4>); break;
-                case 8: fn = reinterpret_cast<std::uint64_t>(&graphViewGet<8>); break;
                 case 5: fn = reinterpret_cast<std::uint64_t>(&graphViewGet<5>); break;
                 case 6: fn = reinterpret_cast<std::uint64_t>(&graphViewGet<6>); break;
                 default: fn = reinterpret_cast<std::uint64_t>(&graphViewGet<7>); break;
                 }
-                def(callC(e.view == 8 ? ty::Obj : ty::Num, fn, {CCallee::kVm, 0}, o));
+                def(callC(ty::Num, fn, {CCallee::kVm, 0}, o));
                 return true;
             }
             if (e.absent) {
@@ -2144,6 +2147,13 @@ struct GraphLower
 
     /// Whether arrays iterate as made, and a change of that would move the epoch (`CkEpoch`): prototypes changed before may be
     /// watched no more.
+    /// The same of `constructor` of the prototype of arrays and the species of Array.
+    bool speciesWatched()
+    {
+        VM& vm = B.vm_;
+        return vm.arraySpeciesEpoch == vm.globalEpoch && vm.watchMethod(vm.protos.array, vm.protos.array) && vm.watchMethod(asObject(vm.arrayConstructor), asObject(vm.arrayConstructor)) &&
+               vm.arraySpeciesEpoch == vm.globalEpoch;
+    }
     bool arraysWatched() { return arrayIterationProtosIntact(B.vm_) && B.vm_.arrayIterationEpoch == B.vm_.globalEpoch; }
     /// Whether what the iterator instruction `i` walks has been a plain array each time.
     bool alongArray(std::uint32_t i) const
@@ -2189,6 +2199,12 @@ struct GraphLower
         if (kind)
             *kind = k;
         return typedIterationProtosIntact(B.vm_, k) && B.vm_.typedIterationEpoch == B.vm_.globalEpoch;
+    }
+    /// The same of any entries of arrays, where those were of typed arrays: the iterator makes the step.
+    bool alongTypedEntries(std::uint32_t i) const
+    {
+        return i < code.elemProf.size() && code.code[i].opcode() == Op::JNotPairs && code.elemProf[i] == elemprof::kArrayEntries && code.prof[i] == kPairsSeen &&
+               !noted(i, graph::note::Shape) && noted(i + 1, graph::note::Shape) != noted(i + 1, graph::note::Miss);  // (both: the step was left)
     }
     /// Whether the `JNotPairs` at `i` has met the entries of plain arrays only (`a.entries()`), and the code after it is a loop's.
     bool alongEntries(std::uint32_t i) const
@@ -2256,11 +2272,12 @@ struct GraphLower
         i_ = i;
         return v;
     }
+    static constexpr std::uint8_t kArrayKeys = elemprof::kArrayEntries | elemprof::kNativeIter;
     /// What the iteration at `i` has met, when it is of one kind and no array (`elemprof::kTableIter`, `kGenIter`), else 0.
     std::uint8_t iterates(std::uint32_t i) const
     {
         const std::uint16_t met = i < code.elemProf.size() ? code.elemProf[i] : 0;
-        return (met == elemprof::kTableIter || met == elemprof::kGenIter || met == elemprof::kNativeIter || met == elemprof::kMapIter) && !noted(i, graph::note::Shape) && tableLayout().ok ? std::uint8_t(met) : 0;
+        return (met == elemprof::kTableIter || met == elemprof::kGenIter || met == elemprof::kNativeIter || met == elemprof::kMapIter || met == elemprof::kArrayEntries || met == kArrayKeys) && !noted(i, graph::note::Shape) && tableLayout().ok ? std::uint8_t(met) : 0;
     }
     /// Whether the `JNotPairs` at `i` has met pairs only. Its state is taken for the number of a Map's walk, where nothing says
     /// so (it comes out of a generator), until it is not.
@@ -2384,6 +2401,69 @@ struct GraphLower
         const JSValue it = JSValue::raw(o);
         return isObject(it) && bi::nativeIterates(*vm, asObject(it)) ? vm->origNativeNext[bi::iteratorStateOf(asObject(it))->family].bits : 0;
     }
+    /// One step of the iterator `o` of a plain array, by its own index: whether there was no element more, which it keeps.
+    Id arrayStep(Id o, bool keys, Id* at0, Id* v)
+    {
+        using namespace graph;
+        const ArrayIterLayout A = bi::arrayIterLayout();
+        ckBits(iterField(o, A.finished, 2), JSValue::int32(0).bits);
+        const Id a = iterField(o, A.target, 0);
+        *at0 = asI32(iterField(o, A.index, 1));
+        Id none;
+        if (keys) {
+            none = cmp(NOp::CmpI, GE, *at0, make(NOp::LdLenAny, ty::Int, a, ckCell(a)));
+            *v = *at0;
+        } else {
+            *v = make(NOp::LdElemAny, ty::Any & ~(ty::Uninit | ty::Box), a, *at0, ckCell(a));
+            at(*v).aux = elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray;
+            at(*v).cond = 1;
+            none = cmpBits(EQ, *v, kHole);
+        }
+        at(make1(NOp::StGen, 0, o, 0, std::uint32_t(A.index), make(NOp::AddI, ty::Int, *at0, kint(1)))).cond = 4;
+        at(make1(NOp::StGen, 0, o, 0, std::uint32_t(A.finished), none)).cond = 1;
+        return none;
+    }
+    /// That `o` is an iterator of an array with the `next` it was made with, and `how` it gives what it gives.
+    void ckArrayIter(Id o, Id next, std::uint8_t how)
+    {
+        using namespace graph;
+        ckCls(o, ObjClass::Iterator);
+        make1(NOp::CkFlags, 0, o, 0, cellflags::kHasRare);  // (its state is in its cell)
+        B.holdValue(B.vm_.origNativeNext[bi::kArrayIterator]);
+        ckBits(next, B.vm_.origNativeNext[bi::kArrayIterator].bits);
+        ckBits(iterField(o, iterLayout().how, 2), JSValue::int32(how).bits);
+    }
+    /// One step of a native iterator: what it gives, the mark of the end, or 0 where a step may run script.
+    static std::uint64_t graphNativeStep(VM* vm, std::uint64_t o, std::uint64_t next) noexcept
+    {
+        const JSValue it = JSValue::raw(o);
+        if (!isObject(it) || asObject(it)->cls() != ObjClass::Iterator)
+            return 0;
+        bi::IteratorState* const state = bi::iteratorStateOf(asObject(it));
+        if (!state || vm->origNativeNext[state->family].bits != next || !state->tame())
+            return 0;
+        try {
+            JSValue v;
+            const int step = state->step(*vm, &v);
+            return step > 0 ? v.bits : step == 0 ? kHole : 0;
+        } catch (...) {
+            return 0;
+        }
+    }
+    /// The same of the entries of an array or a typed array, without the pair: the element. (The iterator has its index.)
+    static std::uint64_t graphPairStep(VM* vm, std::uint64_t o) noexcept
+    {
+        bi::IteratorState* const state = bi::iteratorStateOf(asObject(JSValue::raw(o)));
+        if (!state->tame())
+            return 0;
+        try {
+            JSValue at, v;
+            const int step = state->stepPair(*vm, &at, &v);
+            return step > 0 ? v.bits : step == 0 ? kHole : 0;
+        } catch (...) {
+            return 0;
+        }
+    }
     /// `for...of` and patterns along an array: the array and the index of the next element, in two registers. Along a Map or a
     /// Set, the number of the entry given last stands there instead of the index (`bi::tableWalk`).
     bool iterate(Op op)
@@ -2449,6 +2529,23 @@ struct GraphLower
         }
         if (op == Op::GetIteratorObj || !alongArray(i_)) {
             const std::uint8_t met = iterates(i_);
+            if (op == Op::IterNext && (met == elemprof::kNativeIter || met == elemprof::kArrayEntries || met == kArrayKeys)) {
+                const std::uint32_t test = in.c ? ~0u : stepTest(in.a, 1);
+                if (test == ~0u)
+                    return false;
+                const Id next = asTag(reg(in.b + 1u));
+                if (met != elemprof::kNativeIter && !noted(i_, note::Miss)) {  // (a hole: the iterator makes the step)
+                    Id at0, v;
+                    ckArrayIter(o, next, met == kArrayKeys ? bi::arrayIterLayout().arrayKeys : bi::arrayIterLayout().arrayValues);
+                    steps_.push_back({b_, test, 0, arrayStep(o, met == kArrayKeys, &at0, &v), kNo, kNo, kNo, kNo, ElemKind::Int8});
+                    def(v, 0);
+                    def(next, 1);
+                    return true;
+                }
+                def(callC(ty::Any & ~(ty::Uninit | ty::Box), reinterpret_cast<std::uint64_t>(&graphNativeStep), {CCallee::kVm, 0, 1}, o, next), 0);
+                def(next, 1);
+                return true;
+            }
             if (op == Op::IterNext) {
                 if (const std::uint32_t test = met == elemprof::kMapIter && !in.c && within(typeReg(in.b + 1u), ty::Int) ? stepTest(in.a, 1) : ~0u; test != ~0u) {
                     ckCls(o, ObjClass::Map);
@@ -3917,7 +4014,7 @@ struct GraphLower
                     def(make1(NOp::IsCls, ty::Bool, o, 0, 256 | std::uint32_t(ObjClass::Array), ckObj(o)));
                     return true;
                 }
-                if (h->zeros == 1 || (h->zeros == 2 && B.vm_.arraySpeciesEpoch == B.vm_.globalEpoch && !noted(i_, note::Shape))) {
+                if (h->zeros == 1 || (h->zeros == 2 && !noted(i_, note::Shape) && speciesWatched())) {
                     Id n = h->zeros == 1 ? asI32(reg(in.b + 2u)) : kNo;
                     if (n == kNo) {
                         // (Of an array that has the shape and the species of all, as `arraySpeciesPristine` asks.)
@@ -4362,16 +4459,14 @@ struct GraphLower
             const auto* b = s && !s->tracking && s->buffer.isCell() ? static_cast<const BufferState*>(asObject(s->buffer)->rare()->ext) : nullptr;
             return b && !b->detached && std::size_t(s->offset) + s->length <= b->size ? JSValue::boxNumber(double(s->offset)).bits : 0;
         }
-        if (view == 3 || view == 4 || view == 8) {
+        if ((view == 3 || view == 4) && (cls == ObjClass::TypedArray || cls == ObjClass::FixedTypedArray)) {
             const auto* t = static_cast<const JSTypedArray*>(o);
-            if (cls != ObjClass::TypedArray)
-                return 0;
-            if (view == 3)  // (none when it is out of bounds)
+            if (view == 3)
                 return JSValue::boxNumber(double(t->length) * kElemSize[std::size_t(t->kind)]).bits;
-            if (view == 8)  // (the runtime makes it)
-                return vm->deferred && !t->buffer.isUndefined() ? t->buffer.bits : 0;
-            // In bounds when it has elements or its bytes are its own; else the runtime says.
-            return t->length || t->buffer.isUndefined() ? JSValue::boxNumber(double(t->byteOffset)).bits : 0;
+            if (t->length || t->ownsBytes())
+                return JSValue::boxNumber(double(t->byteOffset)).bits;
+            const auto* b = isObject(t->buffer) ? static_cast<const BufferState*>(asObject(t->buffer)->rare()->ext) : nullptr;
+            return b && !b->detached && !b->resizable ? JSValue::boxNumber(double(t->byteOffset)).bits : 0;
         }
         if (view == 7 && cls == ObjClass::ArrayBuffer) {
             const auto* b = (o->h.flags & cellflags::kHasRare) ? static_cast<const BufferState*>(o->rare()->ext) : nullptr;
@@ -4381,6 +4476,19 @@ struct GraphLower
             return JSValue::boxNumber(double(tableSizeOf(o))).bits;
         (void)vm;
         return 0;
+    }
+    /// The `buffer` of a typed array, made when it has none yet; 0 for another object, or without the memory.
+    static std::uint64_t graphBufferOf(VM* vm, std::uint64_t cell) noexcept
+    {
+        JSObject* const o = asObject(JSValue::raw(cell));
+        if (o->cls() != ObjClass::TypedArray && o->cls() != ObjClass::FixedTypedArray)
+            return 0;
+        try {
+            JSObject* const b = vm->bufferOfTyped(static_cast<JSTypedArray*>(o));
+            return b ? toJSValue(b).bits : 0;
+        } catch (...) {
+            return 0;
+        }
     }
     static std::uint64_t graphIsArray(std::uint64_t x) noexcept
     {
@@ -5670,6 +5778,11 @@ struct GraphLower
             std::uint16_t t = 0;
             for (std::uint32_t k = 0; k < in.c && k < 3; ++k)
                 t |= think(in.b + k);
+            if (in.c == 1 && within(t, ty::Str) && !noted(i_, note::Shape)) {
+                const Id v = asTag(reg(in.b));
+                ckType(v, ty::Str);
+                return def(v);
+            }
             if (in.c < 2 || in.c > 3 || !within(t, ty::Str | ty::Num) || !(t & ty::Num) || noted(i_, note::Shape))
                 return quiet(ty::Str);
             const auto piece = [&](std::uint32_t k) {
@@ -5859,14 +5972,10 @@ struct GraphLower
                 generic();
             return;
         case Op::JNotPairs: {
-            if (alongEntries(i_) && arraysWatched()) {
+            if ((alongEntries(i_) || alongTypedEntries(i_)) && arraysWatched()) {
                 const Id o = asTag(reg(in.a)), next = asTag(reg(in.a + 1u));
                 ckEpoch();
-                ckCls(o, ObjClass::Iterator);
-                make1(NOp::CkFlags, 0, o, 0, cellflags::kHasRare);  // (its state is in its cell)
-                B.holdValue(B.vm_.origNativeNext[bi::kArrayIterator]);
-                ckBits(next, B.vm_.origNativeNext[bi::kArrayIterator].bits);
-                ckBits(iterField(o, iterLayout().how, 2), JSValue::int32(bi::arrayIterLayout().arrayPairs).bits);
+                ckArrayIter(o, next, bi::arrayIterLayout().arrayPairs);
                 branch(kint(1), false);
                 return;
             }
@@ -5885,18 +5994,18 @@ struct GraphLower
         }
         case Op::IterPair: {
             if (const std::uint32_t test = alongEntries(i_ - 1) && arraysWatched() ? stepTest(in.a, 2) : ~0u; test != ~0u) {
-                // Along an array: the iterator's own index, and its end, which it keeps.
-                const ArrayIterLayout A = bi::arrayIterLayout();
                 const Id o = asTag(reg(in.b));
-                ckBits(iterField(o, A.finished, 2), JSValue::int32(0).bits);
-                const Id a = iterField(o, A.target, 0), at0 = asI32(iterField(o, A.index, 1));
-                const Id v = make(NOp::LdElemAny, ty::Any & ~(ty::Uninit | ty::Box), a, at0, ckCell(a));
-                at(v).aux = elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray;
-                at(v).cond = 1;
-                const Id after = make(NOp::AddI, ty::Int, at0, kint(1)), none = cmpBits(EQ, v, kHole);
-                at(make1(NOp::StGen, 0, o, 0, std::uint32_t(A.index), after)).cond = 4;
-                at(make1(NOp::StGen, 0, o, 0, std::uint32_t(A.finished), none)).cond = 1;
-                steps_.push_back({b_, test, 0, none, kNo, kNo, kNo, kNo, ElemKind::Int8});
+                Id at0, v;
+                steps_.push_back({b_, test, 0, arrayStep(o, false, &at0, &v), kNo, kNo, kNo, kNo, ElemKind::Int8});
+                def(at0, 0);
+                def(v, 1);
+                def(reg(in.b + 1u), 2);
+                return;
+            }
+            if (const std::uint32_t test = alongTypedEntries(i_ - 1) && arraysWatched() ? stepTest(in.a, 2) : ~0u; test != ~0u) {
+                const Id o = asTag(reg(in.b)), at0 = asI32(iterField(o, bi::arrayIterLayout().index, 1));
+                const Id v = callC(ty::Any & ~(ty::Uninit | ty::Box), reinterpret_cast<std::uint64_t>(&graphPairStep), {CCallee::kVm, 0}, o);
+                steps_.push_back({b_, test, 0, cmpBits(EQ, v, kHole), kNo, kNo, kNo, kNo, ElemKind::Int8});
                 def(at0, 0);
                 def(v, 1);
                 def(reg(in.b + 1u), 2);

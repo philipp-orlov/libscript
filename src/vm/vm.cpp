@@ -574,6 +574,7 @@ void VM::shrinkIdleBuffers() noexcept
         if (hostArgs[i]->capacity() > 256)
             internal::Vec<JSValue>().swap(*hostArgs[i]);
     shrinkIfIdle(finalizable_, 64);
+    shrinkIfIdle(viewed_, 64);
     shrinkIfIdle(ctx.held, 64);
     shrinkIfIdle(arraySitesFree_, 64);
     shrinkIfIdle(epochCodes, 64);

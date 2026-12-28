@@ -322,7 +322,7 @@ IterLayout iterLayout() noexcept;
 struct ArrayIterLayout
 {
     std::int32_t target, index, finished;
-    std::uint8_t arrayValues, arrayPairs;
+    std::uint8_t arrayValues, arrayPairs, arrayKeys;
 };
 /// The state of a walk of a Map's keys or values: these bits over the number of the entry given last. (In a double, past the
 /// limit: `bi::walkState`.)

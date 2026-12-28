@@ -857,6 +857,12 @@ struct DateParser
                     hasZone = true;
                     continue;
                 }
+                // The zones of North America that RFC 822 names: `est`, `edt`, ... `pdt`.
+                if (const size_t zone = std::string_view("ecmp").find(word[0]); zone != std::string_view::npos && (word.compare(1, 2, "st") == 0 || word.compare(1, 2, "dt") == 0) && word.size() == 3) {
+                    offset = -double(5 + zone - (word[1] == 'd')) * kMsPerHour;
+                    hasZone = true;
+                    continue;
+                }
                 bool known = false;
                 for (int m = 0; m < 12; ++m) {
                     std::string name = kMonths[m];

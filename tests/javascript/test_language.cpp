@@ -1675,6 +1675,146 @@ TEST(aTypedArrayIsFilledBetweenPlaces)
              std::string("0 0,1,1,1 1,1,1,1 0,1,0 "));
 }
 
+TEST(theViewsOfABufferFollowItWhicheverDied)
+{
+    js::Context ctx;
+    // Thousands of views die between the ones that stay: what stays has the size and the bytes that the buffer has.
+    CHECK_EQ(ctx.eval("const b = new ArrayBuffer(64, { maxByteLength: 4096 }), other = new ArrayBuffer(32), keep = []; let sum = 0;"
+                      "for (let i = 0; i < 60000; i++) { const v = new Uint8Array(b, i % 60, 2), w = i % 3 ? new Uint8Array(other) : new Uint16Array(b); sum += v.length + w.byteLength;"
+                      " if (i % 9001 === 0) keep.push(v, w); }"
+                      "b.resize(40); const small = keep.map((v) => v.length).join(); b.resize(4096); const large = keep.map((v) => v.length).join();"
+                      "keep[0][0] = 7; const moved = b.transfer(), gone = keep.map((v) => v.byteLength + v.byteOffset).join();"
+                      "[sum, small, large, new Uint8Array(moved)[0], gone].join('|')").toString(),
+             std::string("2680000|2,20,2,32,2,32,2,20,2,32,2,32,2,20|2,2048,2,32,2,32,2,2048,2,32,2,32,2,2048|7|0,0,0,32,0,32,0,0,0,32,0,32,0,0"));
+}
+
+TEST(theGettersOfATypedArrayAreReadInOptimizedCode)
+{
+    js::Context ctx;
+    CHECK_EQ(ctx.eval("class Sub extends Uint8Array {} const r = new ArrayBuffer(16, { maxByteLength: 32 }), f = new Float64Array(new ArrayBuffer(48), 8, 3), d = new Uint8Array(new ArrayBuffer(8), 3), e = new Uint8Array(new ArrayBuffer(8), 5, 0);"
+                      "const of = (t) => t.byteLength * 100 + t.byteOffset; const whose = (t) => t.buffer; let bad = 0, fresh = 0;"
+                      "for (let i = 0; i < 30000; i++) { if (of(f) !== 2408 || of(d) !== 503 || of(e) !== 5 || whose(f).byteLength !== 48) bad++; const s = new Sub(i % 5); if (whose(s) !== s.buffer || whose(s).byteLength !== i % 5) bad++; }"
+                      "const t = new Uint8Array(r, 4), two = (t) => t.byteLength * 100 + t.byteOffset; for (let i = 0; i < 30000; i++) { if (i === 20000) r.resize(8); if (i === 25000) r.resize(2); if (two(t) !== (i < 20000 ? 1204 : i < 25000 ? 404 : 0)) bad++; }"
+                      "for (let i = 0; i < 30000; i++) { if (i === 20000) structuredCloneLike(d.buffer); if (of(d) !== (i < 20000 ? 503 : 0)) bad++; } function structuredCloneLike(b) { b.transfer(); }"
+                      "for (const x of [{}, new DataView(r), Uint8Array.prototype]) for (const g of [of, whose]) try { if (g(x) !== undefined) fresh++; } catch (e) { fresh += e instanceof TypeError ? 100 : 1000; }"
+                      "[bad, fresh].join()").toString(),
+             std::string("0,203"));
+}
+
+TEST(anEvalOrAScriptThatComesAgainIsAsNew)
+{
+    js::Context::Options options;
+    options.runtimeCode = true;  // (`eval`)
+    js::Context ctx(options);
+    ctx.eval("globalThis.out = []; const again = (n, f) => { for (let i = 0; i < n; i++) out.push(f(i)); };");
+    ctx.eval("again(5, () => (0, eval)('1 + 1')); again(4, () => (0, eval)('var made = (globalThis.made || 0) + 1; made'));"
+             "again(4, () => (0, eval)('let own = 0; own++; (() => ++own)')()); again(3, () => (0, eval)('({})') === (0, eval)('({})'));"
+             "again(3, () => { try { (0, eval)('let y = 1; throw new Error(y)'); } catch (e) { return e.message + /<eval>:1:22/.test(e.stack); } });"
+             "again(3, () => { try { (0, eval)('1 +'); } catch (e) { return e.name; } }); again(3, (i) => { globalThis.v = i; return (0, eval)('v * 2'); });"
+             "again(3, () => { const a = (0, eval)('(t => t`x`)'), b = (0, eval)('(t => t`x`)'); return a((s) => s) === b((s) => s); }); again(3, () => (0, eval)('/a/g').lastIndex++);"
+             "again(3, () => (0, eval)('function fresh() {} fresh') === (0, eval)('function fresh() {} fresh'));");
+    CHECK_EQ(ctx.eval("out.splice(0).join()").toString(),
+             std::string("2,2,2,2,2,1,2,3,4,2,2,2,2,false,false,false,1true,1true,1true,SyntaxError,SyntaxError,SyntaxError,0,2,4,false,false,false,0,0,0,false,false,false"));
+    // A direct eval sees the variables of the call it is in, and what it declares goes with that call.
+    CHECK_EQ(ctx.eval("const at = (a, text) => { let b = a * 2; return (() => eval(text))(); }; function args(p) { eval('p = 7; var q = p + 1'); return [arguments[0], q].join('/'); }"
+                      "class Base { who() { return 'base'; } } class Sub extends Base { who() { return eval('super.who() + this.n'); } constructor(n) { super(); this.n = n; } }"
+                      "function count(n) { return n ? eval('var d = n; count(n - 1) + d') : 0; } const strict = (function () { 'use strict'; return () => { eval('var hidden = 1'); return typeof hidden; }; })();"
+                      "again(4, (i) => at(i, 'b + a')); again(3, (i) => at(i, 'b - a')); again(3, args); again(3, (i) => new Sub(i).who()); again(3, () => count(4)); again(3, strict);"
+                      "again(3, (i) => { const f = eval('() => i++'); f(); return f() + i; }); again(3, () => { try { return at(1, 'c'); } catch (e) { return e.name; } });"
+                      "again(3, (i) => { let s = 0; for (const w of [1, 2, 3]) s += eval('w * i'); return s; }); again(3, () => eval('var z = 5; delete z') + typeof z); again(3, () => eval('eval(\"1 + 2\")'));"
+                      "again(3, () => eval('(s => s`x`)')((s) => s) === eval('(s => s`x`)')((s) => s)); out.splice(0).join()").toString(),
+             std::string("0,3,6,9,0,1,2,7/8,7/8,7/8,base0,base1,base2,10,10,10,undefined,undefined,undefined,3,5,7,ReferenceError,ReferenceError,ReferenceError,0,6,12,trueundefined,trueundefined,trueundefined,3,3,3,false,false,false"));
+    ctx.eval("again(40000, (i) => (0, eval)('var s = 0; for (let k = 0; k < 5; k++) s += k; s')); out = [out.length, new Set(out).size, out[39999]];");
+    CHECK_EQ(ctx.eval("out.join()").toString(), std::string("40000,1,10"));
+}
+
+TEST(codeMadeForAsWasPrototypesSeesTheirChange)
+{
+    // Each in a context of its own: a function made hot, then a change of a prototype, then the answer.
+    const auto after = [](const char* f, const char* change) {
+        js::Context ctx;
+        ctx.eval("class K extends Uint8Array {} const k = new K(5), u = new Uint8Array(new ArrayBuffer(16), 4, 4), a = [1, 2, 3], m = new Map([[1, 2]]), TA = Object.getPrototypeOf(Uint8Array.prototype); let closed = 0;"
+                 "const Arrays = Object.getPrototypeOf([].values()), Maps = Object.getPrototypeOf(m.keys()), All = Object.getPrototypeOf(Arrays);"
+                 "const get = (o, k) => Object.defineProperty(o, k, { get: () => 77 }), nine = function () { return { done: this.was, value: this.was = 9 }; }, own = function* () { yield 9; }; class Other extends Array {}"
+                 "const walk = (it) => { let s = 0; for (const v of it) s = s * 10 + v; return s; }, pairs = (it) => { let s = 0; for (const [i, v] of it) s = s * 100 + i * 10 + v; return s; };");
+        ctx.eval((std::string("const f = () => ") + f + "; for (let i = 0; i < 20000; i++) f(); " + change).c_str());
+        return ctx.eval("f() + ' ' + closed").toString();
+    };
+    for (const char* read : {"u.byteLength", "u.byteOffset", "u.length", "u.buffer"}) {
+        const std::string change = std::string(", '") + (read + 2) + "')";
+        CHECK_EQ(after(read, ("get(TA" + change).c_str()), std::string("77 0"));
+        CHECK_EQ(after(read, ("get(Uint8Array.prototype" + change).c_str()), std::string("77 0"));
+    }
+    CHECK_EQ(after("k.byteLength", "get(K.prototype, 'byteLength')"), std::string("77 0"));
+    CHECK_EQ(after("walk(k)", "K.prototype[Symbol.iterator] = own"), std::string("9 0"));
+    CHECK_EQ(after("walk(u)", "TA[Symbol.iterator] = own"), std::string("9 0"));
+    for (const char* walk : {"walk(a.keys())", "walk(a.values())", "walk(u.values())"}) {
+        CHECK_EQ(after(walk, "Arrays.next = nine"), std::string("9 0"));
+        CHECK_EQ(after(walk, "All[Symbol.iterator] = own"), std::string("9 0"));
+    }
+    CHECK_EQ(after("walk(m.keys())", "Maps.next = nine"), std::string("9 0"));
+    CHECK_EQ(after("walk(m.values())", "All[Symbol.iterator] = own"), std::string("9 0"));
+    CHECK_EQ(after("pairs(a.entries())", "a.__proto__.entries = function* () { yield [1, 2]; }"), std::string("12 0"));
+    CHECK_EQ(after("pairs(a.entries())", "a.__proto__[Symbol.iterator] = function* () { yield 1; yield 2; }"), std::string("121212 0"));
+    CHECK_EQ(after("a.map((x) => x) instanceof Other", "Object.defineProperty(Array, Symbol.species, { value: Other })"), std::string("true 0"));
+    // (The pattern reads two of what iterates and closes it.)
+    CHECK_EQ(after("pairs(u.entries())", "All.return = () => { closed++; return {}; }"), std::string("102030 4"));
+}
+
+TEST(theIteratorsOfArraysStepInOptimizedCode)
+{
+    js::Context ctx;
+    // Keys, values and entries of arrays, typed arrays, tables and strings, by iterators that the loop is given.
+    CHECK_EQ(ctx.eval("const sum = (it) => { let s = 0; for (const v of it) s = s * 31 + v | 0; return s; }, pairs = (it) => { let s = 0; for (const [k, v] of it) s = s * 31 + k * 7 + Number(v) | 0; return s; };"
+                      "const text = (it) => { let s = ''; for (const v of it) s += v; return s; }, whole = (it) => { let s = 0; for (const e of it) s += e.length * 10 + e[0]; return s; };"
+                      "const a = [5, 6, 7, 8], u = new Uint8Array([1, 2, 3]), f = new Float64Array([1.5, 2.5]), b = new BigInt64Array([4n, 5n]), m = new Map([[1, 2], [3, 4]]), holes = [1, , 3]; let bad = 0, first;"
+                      "for (let i = 0; i < 20000; i++) { const got = [sum(a.keys()), sum(a.values()), sum(u.keys()), sum(u.values()), sum(f.values()), sum(m.keys()), sum(m.values()), pairs(a.entries()), pairs(u.entries()), pairs(f.entries()),"
+                      "pairs(b.entries()), pairs(m.entries()), text('a\\u{1f600}b'[Symbol.iterator]()), whole(a.entries()), whole(u.entries()), sum([].values()), sum(holes.keys()), text(holes.values())].join(); if (first === undefined) first = got; if (got !== first) bad++; }"
+                      "[bad, first].join('|')").toString(),
+             std::string("0|1026,154946,33,1026,33,34,66,162128,1257,40,136,304,a\xF0\x9F\x98\x80" "b,86,63,0,33,1undefined3"));
+    // A loop left in the middle goes on where it was; a length that changes, a buffer that goes, a `next` of the program's own.
+    CHECK_EQ(ctx.eval("const some = (it, n) => { let s = 0; for (const v of it) { s += v; if (--n === 0) break; } return s; }; for (let i = 0; i < 20000; i++) some(u.values(), 2);"
+                      "const it = [1, 2, 3, 4, 5].values(), out = [some(it, 2), some(it, 1), some(it, 9), some(it, 9)]; const grows = [1, 2]; let c = 0; for (const v of grows.values()) { if (c++ < 5) grows.push(v); } out.push(c);"
+                      "const r = new ArrayBuffer(8, { maxByteLength: 16 }), w = new Uint8Array(r); w.fill(1); const walk = (n, how) => { let s = 0, k = 0; for (const [i, v] of w.entries()) { s += v * 10 + i; if (k++ === n) how(); } return s; };"
+                      "for (let i = 0; i < 20000; i++) walk(-1); out.push(walk(3, () => r.resize(6)), walk(3, () => r.resize(16)), walk(-1)); try { walk(3, () => r.transfer()); } catch (e) { out.push(e.name); }"
+                      "const own = u.values(); own.next = () => ({ done: true }); out.push(sum(own)); const proto = Object.getPrototypeOf([].values()), was = proto.next; proto.next = function () { const r = was.call(this); if (!r.done) r.value = 9; return r; };"
+                      "out.push(sum(u.values()), sum(a.keys())); proto.next = was; out.push(sum(u.values())); out.join()").toString(),
+             std::string("3,3,9,0,7,75,180,180,TypeError,0,8937,277056,1026"));
+}
+
+TEST(aDateTextNamesItsZone)
+{
+    js::Context ctx;
+    CHECK_EQ(ctx.eval("['GMT', 'EST', 'edt', 'CST', 'CDT', 'MST', 'MDT', 'PST', 'PDT', 'XST', 'ESTX']"
+                      ".map((zone) => (Date.parse('Wed, 21 Oct 2015 07:28:00 ' + zone) - Date.UTC(2015, 9, 21, 7, 28)) / 36e5).join()").toString(),
+             std::string("0,5,4,6,5,7,6,8,7,NaN,NaN"));
+}
+
+TEST(aTemplateOfOnePieceIsItsText)
+{
+    js::Context ctx;
+    CHECK_EQ(ctx.eval("const one = (x) => `${x}`, first = (x, y) => `${x}-${y}`, two = (x, y) => `${x}${y}`, last = (x) => `a${x}`; let bad = 0;"
+                      "const o = { toString: () => 'O', valueOf: () => 7 }, all = [1, -5, 1.5, NaN, 1e21, 2 ** 31, 'x', '', 'a long text of more than a few characters', o, null, undefined, true, 12n, [1, 2]];"
+                      "for (let i = 0; i < 40000; i++) { const x = i < 20000 ? 't' + i % 3 : all[i % all.length], y = i < 30000 ? 'u' : all[i % 7], s = String(x);"
+                      " if (one(x) !== s || typeof one(x) !== 'string' || first(x, y) !== s + '-' + String(y) || two(x, y) !== s.concat(String(y)) || last(x) !== 'a'.concat(s)) bad++; }"
+                      "let log = ''; const say = (n) => ({ toString() { log += n; return n; } }); `${say('1')}${(log += '(', say('2'))}${say('3')}`;"
+                      "let threw = 0; for (const f of [() => `${Symbol('x')}`, () => `a${Symbol('x')}`]) try { f(); } catch (e) { threw += e instanceof TypeError; }"
+                      "const many = `${1}${2}${3}${4}${5}${6}${7}${8}${9}${10}${11}${12}${13}${14}${15}${16}${17}${18}x${19}`;"
+                      "[bad, log, threw, many, ``, `${''}`, `${'q'}` + `${`${5}`}`].join('|')").toString(),
+             std::string("0|1(23|2|123456789101112131415161718x19|||q5"));
+}
+
+TEST(theLastPlaceOfAStringIsFoundWhereverItIs)
+{
+    js::Context ctx;
+    CHECK_EQ(ctx.eval("const plain = (s, w, at) => { for (let i = Math.min(at, s.length - w.length); i >= 0; i--) if (s.slice(i, i + w.length) === w) return i; return -1; };"
+                      "let bad = 0, r = 1; const rnd = (n) => (r = Math.imul(r, 48271) >>> 0) % n;"
+                      "for (let i = 0; i < 20000; i++) { let s = '', w = ''; for (let n = rnd(40); n > 0; n--) s += 'ab\\u4e2d'[rnd(3)]; for (let n = rnd(5); n > 0; n--) w += 'ab\\u4e2d'[rnd(3)];"
+                      " const at = rnd(45); if (s.lastIndexOf(w) !== plain(s, w, s.length) || s.lastIndexOf(w, at) !== plain(s, w, at)) bad++; }"
+                      "[bad, 'abc'.lastIndexOf(''), 'abc'.lastIndexOf('', 1), ''.lastIndexOf(''), ''.lastIndexOf('a'), 'abcabcabcabc'.lastIndexOf('abc', -3), 'xbcabcabcabc'.lastIndexOf('abc', -3)].join()").toString(),
+             std::string("0,3,1,0,-1,0,-1"));
+}
+
 TEST(anISODateIsParsedToTheMillisecondOrNotAtAll)
 {
     js::Context ctx;

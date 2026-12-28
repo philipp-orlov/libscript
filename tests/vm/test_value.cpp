@@ -210,23 +210,26 @@ TEST(aHandleGivesUpWhatItHolds)
 
 TEST(aBufferListsEachViewOnce)
 {
-    // The list of an ArrayBuffer's views: two kept in place, more in a vector. A view that comes after one left takes
-    // the last place (a vector that kept the one that left put the new view behind it).
+    // The list of an ArrayBuffer's views: two kept in place, more in a vector. What stays keeps its order, and what comes after a
+    // view left takes the last place, on both sides of the change from one to the other.
     JSTypedArray cells[6];
     ViewList views;
+    const auto holds = [&](std::initializer_list<int> which) {
+        return std::size_t(views.end() - views.begin()) == which.size() &&
+               std::equal(which.begin(), which.end(), views.begin(), [&](int i, JSTypedArray* v) { return v == &cells[i]; });
+    };
+    CHECK(views.empty());
     for (int i = 0; i < 5; ++i)
         views.push_back(&cells[i]);
-    views.pop_back();
-    views.pop_back();
+    CHECK(holds({0, 1, 2, 3, 4}));
+    CHECK(views.keep([&](JSTypedArray* v) { return v != &cells[1] && v != &cells[4]; }));
+    CHECK(holds({0, 2, 3}));
     views.push_back(&cells[5]);
-    CHECK_EQ(views.size(), std::size_t(4));
-    CHECK(&views.back() == &views[3]);
-    CHECK(views.back() == &cells[5]);
-    CHECK(views[2] == &cells[2]);
-    views.pop_back();
-    views.pop_back();
-    CHECK_EQ(views.size(), std::size_t(2));
-    CHECK(views[0] == &cells[0] && views[1] == &cells[1]);
+    CHECK(holds({0, 2, 3, 5}));
+    CHECK(views.keep([&](JSTypedArray* v) { return v == &cells[2] || v == &cells[5]; }));
+    CHECK(holds({2, 5}));
     views.push_back(&cells[4]);
-    CHECK(views.back() == &cells[4] && views[1] == &cells[1]);
+    CHECK(holds({2, 5, 4}));
+    CHECK(!views.keep([](JSTypedArray*) { return false; }));
+    CHECK(views.empty());
 }

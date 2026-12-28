@@ -180,9 +180,7 @@ void finalize(VM& vm, JSObject* o) noexcept
         }
         case ObjClass::TypedArray: {
             auto* t = static_cast<JSTypedArray*>(o);
-            if (!t->ownsBytes())
-                forgetView(vm, t);
-            else if (t->ownBytes() > TraceHeap::kMaxSmall)
+            if (t->ownsBytes() && t->ownBytes() > TraceHeap::kMaxSmall)
                 vm.freePayload(t->data, t->ownBytes());
             break;
         }
@@ -276,9 +274,6 @@ void VM::releaseRoots() noexcept
     megaClear();
     for (TrapSet& s : trapSets)
         clearTrapSet(s);
-    // (Views go without leaving their lists from here on.)
-    std::fill(std::begin(freshViews), std::end(freshViews), nullptr);
-    freshViewLive = 0;
     jobContexts.clear();
     jobs.clear();
     // What the host gave goes first: a finalizer of its may still ask about other cells, which are all there.

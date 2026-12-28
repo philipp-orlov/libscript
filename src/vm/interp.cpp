@@ -7995,7 +7995,8 @@ int jitIterNext(VM& vm, std::uint32_t index)
         const JSObject* o = isObject(R[it]) ? asObject(R[it]) : nullptr;
         const bi::IteratorState* const state = o && o->cls() == ObjClass::Iterator ? bi::iteratorStateOf(asObject(R[it])) : nullptr;
         const auto how = state ? state->how : bi::IteratorState::kAny;
-        noteIter(c.code, index, how == bi::IteratorState::kTableValues ? elemprof::kTableIter : how == bi::IteratorState::kTablePairs ? elemprof::kMapIter : elemprof::kOtherIter);
+        noteIter(c.code, index, how == bi::IteratorState::kTableValues ? elemprof::kTableIter : how == bi::IteratorState::kTablePairs ? elemprof::kMapIter :
+                                state && R[it + 1] == vm.origNativeNext[state->family] ? bi::arrayWalkOf(state) : elemprof::kOtherIter);
 #if SCRIPT_VM_TIERS
         if (vm.ticks <= 1 && o && o->cls() == ObjClass::Generator)
             if (const GenPlan* plan = genStateOf(asObject(R[it]))->resumeCode->gen; plan && plan->step)

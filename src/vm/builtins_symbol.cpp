@@ -10,6 +10,7 @@
 #include "script/internal/ecmascript/object.hpp"
 #include "script/internal/vm/jit.hpp"
 #include "script/internal/vm/object.hpp"
+#include "script/internal/vm/typed.hpp"
 #include "builtins_util.hpp"
 
 namespace script {
@@ -164,7 +165,7 @@ struct ArrayIter : IteratorState
     ArrayIter(JSValue t, int k) : target(t), kind(k)
     {
         retain(target);
-        how = kind == 2 ? kArrayPairs : kind == 1 ? kArrayValues : kAny;
+        how = kind == 2 ? kArrayPairs : kind == 1 ? kArrayValues : kArrayKeys;
     }
     ~ArrayIter() override { release(target); }
     std::size_t cellBytes() const override { return sizeof *this; }
@@ -174,6 +175,14 @@ struct ArrayIter : IteratorState
         release(target);
         target = JSValue::undefined();
     }
+    bool tame() const override
+    {
+        if (finished)
+            return true;
+        if (const JSTypedArray* const ta = typedArrayOf(target))
+            return !typedArrayOutOfBounds(ta);
+        return isArray(target) && (index >= static_cast<JSArray*>(asObject(target))->length || !static_cast<JSArray*>(asObject(target))->holeAt(index));
+    }
     int step(VM& vm, JSValue* out) override
     {
         if (finished)
@@ -181,7 +190,8 @@ struct ArrayIter : IteratorState
         // The index is read before the length, as the language has it: reading the length can run script that steps this.
         const std::uint32_t i = index;
         std::uint32_t length;
-        if (JSTypedArray* ta = typedArrayOf(target)) {
+        JSTypedArray* const ta = typedArrayOf(target);
+        if (ta) {
             if (typedArrayOutOfBounds(ta)) {
                 vm.throwError(ErrorCode::TypeError, "the typed array's buffer is detached or too short for it");
                 return -1;
@@ -215,6 +225,8 @@ struct ArrayIter : IteratorState
         if (isArray(target) && !static_cast<JSArray*>(asObject(target))->at(i).isHole()) {
             element = static_cast<JSArray*>(asObject(target))->at(i);
             retain(element);
+        } else if (ta) {
+            element = typedGet(vm, ta, i);
         } else {
             Key k = toPropertyKey(vm, JSValue::boxNumber(double(i)));
             if (!k)
@@ -259,7 +271,14 @@ ArrayIterLayout arrayIterLayout() noexcept
     const ArrayIter t(JSValue::undefined(), 1);
     const char* const base = reinterpret_cast<const char*>(static_cast<const NativeState*>(&t));
     auto at = [&](const auto& field) { return std::int32_t(reinterpret_cast<const char*>(&field) - base); };
-    return ArrayIterLayout{at(t.target), at(t.index), at(t.finished), IteratorState::kArrayValues, IteratorState::kArrayPairs};
+    return ArrayIterLayout{at(t.target), at(t.index), at(t.finished), IteratorState::kArrayValues, IteratorState::kArrayPairs, IteratorState::kArrayKeys};
+}
+
+std::uint8_t arrayWalkOf(const IteratorState* it) noexcept
+{
+    if ((it->how != IteratorState::kArrayValues && it->how != IteratorState::kArrayKeys) || !isArray(static_cast<const ArrayIter*>(it)->target))
+        return elemprof::kNativeIter;
+    return it->how == IteratorState::kArrayValues ? elemprof::kArrayEntries : elemprof::kArrayEntries | elemprof::kNativeIter;
 }
 
 bool appendArrayWalk(VM& vm, JSArray* to, IteratorState* walk)
@@ -332,6 +351,7 @@ struct StringIter : IteratorState
         release(text);
         text = JSValue::undefined();
     }
+    bool tame() const override { return true; }
     int step(VM& vm, JSValue* out) override
     {
         if (!isString(text))

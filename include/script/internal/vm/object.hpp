@@ -479,10 +479,6 @@ struct JSTypedArray : JSObject
     std::uint32_t byteOffset;
     std::uint32_t fixedLength;  ///< the length it was made with
     bool tracking;              ///< made without a length on a resizable buffer: it follows the buffer's size
-    /// Its place in the buffer's `views`, so that it leaves the list in one step; with `kFresh`, its place in
-    /// `VM::freshViews` instead: the buffer's list does not have it yet.
-    std::uint32_t viewIndex;
-    static constexpr std::uint32_t kFresh = 1u << 31;
 
     /// Whether the bytes are its own: no ArrayBuffer object was made for them yet.
     bool ownsBytes() const noexcept { return data && buffer.isUndefined(); }
@@ -578,11 +574,9 @@ inline ProxyState* proxyOf(JSObject* o) noexcept
 class ViewList
 {
 public:
-    std::size_t size() const noexcept { return n_; }
+    bool empty() const noexcept { return !n_; }
     JSTypedArray** begin() noexcept { return data(); }
     JSTypedArray** end() noexcept { return data() + n_; }
-    JSTypedArray*& operator[](std::size_t i) noexcept { return data()[i]; }
-    JSTypedArray*& back() noexcept { return data()[n_ - 1]; }
     void push_back(JSTypedArray* v)
     {
         if (n_ < 2) {
@@ -594,16 +588,27 @@ public:
             ++n_;
         }
     }
-    void pop_back() noexcept
+    /// Keeps those that `lives` is true of; whether there are any.
+    template <class F>
+    bool keep(F lives) noexcept
     {
-        if (n_ > 2)
-            heap_.pop_back();
-        --n_;
-        if (n_ == 2) {
-            inline_[0] = heap_[0];
-            inline_[1] = heap_[1];
-            heap_.clear();
+        JSTypedArray** const from = data();
+        std::size_t kept = 0;
+        for (std::size_t i = 0; i < n_; ++i)
+            if (lives(from[i]))
+                from[kept++] = from[i];
+        if (n_ > 2) {
+            if (kept <= 2) {
+                std::copy(from, from + kept, inline_);
+                heap_.clear();
+            } else {
+                heap_.resize(kept);
+            }
+            if (heap_.capacity() > 64 && heap_.capacity() > 4 * kept)
+                heap_.shrink_to_fit();
         }
+        n_ = kept;
+        return kept != 0;
     }
 
 private:
@@ -627,12 +632,13 @@ struct BufferState : NativeState
     /// when the buffer dies or is detached, not to the payload pool.
     void (*release)(void* data, void* owner) = nullptr;
     void* owner = nullptr;
-    ViewList views;  ///< the typed arrays on this buffer, to follow a resize or a detach
+    /// The typed arrays on this buffer, to follow a resize or a detach. Those that die leave it at the next collection
+    /// (`VM::viewed_`).
+    ViewList views;
     ~BufferState() override;
     /// Give the bytes back, to the pool or to their host owner; the buffer has none afterwards.
     void dropBytes() noexcept;
     /// Give each view the length the current size leaves it (none when it no longer fits, or the buffer is detached).
-    /// (Those in `views`, and those made lately that are still in `VM::freshViews`.)
     void refreshViews() noexcept;
 };
 
@@ -651,9 +657,6 @@ struct ViewState : NativeState
     }
     void values(Vec<JSValue>& out) const override { out.push_back(buffer); }
 };
-
-/// Take a typed array off its buffer's list of views, or out of the VM's ring of the views made lately.
-void forgetView(VM& vm, JSTypedArray* view) noexcept;
 
 struct Box
 {

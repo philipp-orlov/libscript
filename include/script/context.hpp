@@ -671,10 +671,11 @@ public:
     void setAsyncContext(const Value& value);
     /// Both as one function of the engine: `f()` gives the value; `f(value)` makes `value` current and gives the one before.
     Value asyncContextFunction();
-    /// A function of the engine that compares plain data: `f(a, b, strict)` is 1 when the two are the same value or have the
-    /// same elements and properties all the way down, 0 when they have not, and -1 when it cannot tell and the caller has to
-    /// look: at an object of a class, a getter, a hole, a symbol, or without `strict` (`Object.is`) at two primitives of
-    /// different types. No code of the program runs in it.
+    /// A function of the engine that compares data: `f(a, b, how)` is 1 when the two are the same value or have the same
+    /// elements, entries, bytes and properties all the way down, 0 when they have not, and -1 when it cannot tell and the caller
+    /// has to look: at a getter, a hole, a name that is a symbol, an object that has a `Symbol.toStringTag` of its own or is a
+    /// key of a Map. `how`: `true`, where prototypes and `Object.is` count; `false`, -1 at two primitives of different types; 2,
+    /// where a property that is undefined is as none and `Object.is` counts. No code of the program runs in it.
     Value sameDataFunction();
     /// An object of functions of the engine for text and bytes, for a host's `Buffer`, `TextEncoder` and the like. Each does
     /// the usual case and gives undefined, with nothing done, for any other: text that is not ASCII or longer than 64 K

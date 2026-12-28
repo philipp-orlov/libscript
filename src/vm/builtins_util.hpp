@@ -294,12 +294,14 @@ struct IteratorState : NativeState
 {
     int family = 0;  ///< an `IteratorFamily`, set by `newNativeIterator`
     /// What compiled code knows of its steps (`iterLayout`): nothing, or the values of an array or a table, or their pairs.
-    enum How : std::uint8_t { kAny, kArrayValues, kTableValues, kTablePairs, kArrayPairs };
+    enum How : std::uint8_t { kAny, kArrayValues, kTableValues, kTablePairs, kArrayPairs, kArrayKeys };
     How how = kAny;
     /// 1: `*out` is the next value; 0: finished; -1: an exception is pending.
     virtual int step(VM& vm, JSValue* out) = 0;
     /// As `step` for an iterator of `[key, value]` pairs (`how` says so): the two elements, owned, with no pair made.
     virtual int stepPair(VM&, JSValue*, JSValue*) { return 0; }
+    /// Whether the next step runs no script and does not throw (but for the memory).
+    virtual bool tame() const { return false; }
 };
 /// Which prototype a native iterator has: its own for each of these, `next` checking the receiver is of its kind.
 enum IteratorFamily : int { kPlainIterator = 0, kArrayIterator, kStringIterator, kMapIterator, kSetIterator, kRegExpStringIterator, kIteratorFamilies };
@@ -329,6 +331,8 @@ JSValue tableIteratorRest(VM& vm, JSObject* o);
 /// The array that `iterator` gives the values of and the index it goes on at, when it is such an iterator with the `next` it
 /// was made with; else null.
 JSArray* arrayWalked(VM& vm, JSValue iterator, JSValue next, std::uint32_t** index);
+/// What an `IterNext` notes of a native iterator (`elemprof`): the values or the indices of an array, or any other.
+std::uint8_t arrayWalkOf(const IteratorState* it) noexcept;
 /// See builtins_collections.cpp.
 bool tableIterate(VM& vm, JSValue src, JSValue* iterator, JSValue* next);
 /// Whether the iterators of `family` have their `next` and `Symbol.iterator` as made, and whether `o` is such an iterator.
@@ -765,6 +769,11 @@ bool objOwnKeysFiltered(VM& vm, JSObject* o, bool strings, bool symbols, bool on
 int ordinaryOwnProperty(VM& vm, JSObject* o, Key key, PropDesc* out);
 /// A descriptor object for an own property of an ordinary object, or undefined.
 JSValue ownDescriptorObject(VM& vm, JSObject* o, Key key);
+/// The time value of a Date.
+double dateTime(JSObject* date) noexcept;
+/// Whether two Maps or two Sets have the same keys, with the same values by `same`: 1, 0, or -1 when a key is an object, a value of a
+/// Set is not there and `how` is 0, or `same` says so.
+int sameTables(VM& vm, JSObject* a, JSObject* b, std::uint8_t how, std::uint32_t depth, int (*same)(VM&, JSValue, JSValue, std::uint8_t, std::uint32_t));
 /// A global property, taking the count of `v`.
 inline void defineGlobal(VM& vm, const char* name, JSValue v)
 {

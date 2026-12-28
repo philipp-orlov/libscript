@@ -1211,6 +1211,10 @@ the id of its code (`PolyEntry::next`), and the call is guarded by that code. Ot
 stay cached. A program that makes more than 512 new shapes in this way gets dictionaries (`VM::cutShapes`), as larger
 objects do.
 
+`Object.freeze`, `Object.seal` and a change of attributes keep a plain object out of dictionary mode too: it gets the shape that has
+the same names in the same slots with the new attributes (`shapeWithAttrs`, under the same limit). `VM::hardened` keeps the last 16
+pairs of a shape and its frozen or sealed one (`JSObject::harden`).
+
 **Whole numbers as names.** A plain object of 16 properties that gains one more whole number for a name becomes a dictionary.
 One with four names or more, all whole numbers, does so at the next store by a number from compiled code (`tableOfInts`).
 A dictionary that is read or written by such numbers a few times gets `Dictionary::ints`: for each number, the slot that has

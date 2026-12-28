@@ -936,6 +936,13 @@ struct VM : EngineRuntime, RealmState
         Key key = nullptr;
     };
     Cut cuts[16];
+    /// What `JSObject::harden` has made of the shape `from`.
+    struct Hardened
+    {
+        std::uint32_t from = 0, to = 0;
+        bool frozen = false;
+    };
+    Hardened hardened[16];
     /// Where the function of code `uid` was last found as a proxy's trap (`noteTrapOf`): slot `slot`, of `inside` slots in place, of a
     /// handler of shape `shape`.
     struct TrapPlace

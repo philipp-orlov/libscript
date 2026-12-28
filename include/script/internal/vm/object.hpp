@@ -155,6 +155,9 @@ struct JSObject
     bool deleteOwn(VM& vm, Key key);
     /// Change the attributes of an own property: false when there is none.
     bool setAttrs(VM& vm, Key key, std::uint8_t attrs);
+    /// No property of a plain object can be configured any more, nor written with `freeze`, its private names aside: in one go, and the
+    /// object keeps a shape that others have. False with nothing done for a dictionary and what is to become one.
+    bool harden(VM& vm, bool freeze);
     void toDictionary(VM& vm);
     /// A dictionary about to move, drop or change a key: a shape an inline cache holds is given up for a new one.
     void dictionaryChanging(VM& vm);

@@ -13367,6 +13367,8 @@ bool VM::forgetShapeIds() noexcept
     std::fill(std::begin(openTargets), std::end(openTargets), 0);
     for (Cut& c : cuts)
         c = Cut{};
+    for (Hardened& h : hardened)
+        h = Hardened{};
     for (TrapPlace& t : trapPlaces)
         t = TrapPlace{};
     for (PlainIndexRead& r : plainIndexReads)

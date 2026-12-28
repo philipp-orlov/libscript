@@ -1062,6 +1062,10 @@ NATIVE(objectFreeze)
         r->lengthFixed = false;  // the elements too, now
     if (hasElems(o))
         static_cast<JSArray*>(o)->packed = 0;
+    if (o->harden(vm, true)) {
+        retain(v);
+        return v;
+    }
     Vec<Key> keys;
     o->forEachOwn(vm, [&](Key k, std::uint8_t, JSValue) {
         if (k->kind != detail::CellKind::Symbol || !static_cast<ecmascript::SymbolCell*>(k)->isPrivate)

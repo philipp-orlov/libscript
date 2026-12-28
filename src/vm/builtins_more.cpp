@@ -434,6 +434,11 @@ NATIVE(objectExtensibility)
         return v;
     }
     o->materialize(vm);
+    if (o->harden(vm, false)) {
+        o->h.flags |= cellflags::kNotExtensible;
+        retain(v);
+        return v;
+    }
     Vec<Key> keys;
     o->forEachOwn(vm, [&](Key k, std::uint8_t, JSValue) { keys.push_back(k); });
     if (hasElems(o))

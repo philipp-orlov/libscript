@@ -4561,6 +4561,11 @@ struct GraphLower
                     return true;
                 }
             }
+            if (const JSValue* const c = constant(k); c && !data && isString(*c) && asString(*c)->length == 1) {
+                def(pureC(ty::Int, reinterpret_cast<std::uint64_t>(&findUnitFrom), {0, kImm + std::int64_t(asString(*c)->text()[0]), 1}, s,
+                          in.c > 1 ? arg(2) : konst(JSValue::undefined())));
+                return true;
+            }
             ckType(k, ty::Str);
             def(pureC(data < 2 ? ty::Int : ty::Bool, reinterpret_cast<std::uint64_t>(&scriptVmSsaSearch),
                       {kVm, 0, 1, 2, kImm + std::int64_t(data)}, s, k, in.c > 1 ? arg(2) : konst(JSValue::undefined())));

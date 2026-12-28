@@ -3022,6 +3022,28 @@ static inline JSValue searchString(JSValue self, JSValue needle, bool at, std::i
     }
 }
 
+}  // namespace
+
+std::uint64_t findUnitFrom(std::uint64_t self, std::uint64_t unit, std::uint64_t from) noexcept
+{
+    const StringView text = asString(JSValue::raw(self))->text();
+    const JSValue at = JSValue::raw(from);
+    if (!at.isInt32() && !at.isUndefined())
+        return 0;
+    const std::size_t start = at.isInt32() ? std::min<std::size_t>(std::size_t(std::max(at.asInt32(), 0)), text.size()) : 0;
+    const Char sought = Char(unit);
+#if defined(__aarch64__)
+    // (Most often it is near.)
+    if (text.size() - start >= 8)
+        if (const std::uint64_t m = vget_lane_u64(vreinterpret_u64_u8(vmovn_u16(vceqq_u16(vld1q_u16(reinterpret_cast<const std::uint16_t*>(text.data() + start)), vdupq_n_u16(sought)))), 0))
+            return JSValue::int32(std::int32_t(start + (unsigned(__builtin_ctzll(m)) >> 3))).bits;
+#endif
+    const std::size_t found = bi::findUnits(text, StringView(&sought, 1), start);
+    return JSValue::int32(found == StringView::npos ? -1 : std::int32_t(found)).bits;
+}
+
+namespace {
+
 NATIVE(stringIndexOf)
 {
     UNUSED();

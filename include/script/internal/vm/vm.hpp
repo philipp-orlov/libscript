@@ -892,6 +892,16 @@ struct VM : EngineRuntime, RealmState
     };
     static constexpr std::size_t kReplaceHits = 4096;  // (the 55 of `replaceMade` is for half of them, by `kWays`)
     std::unique_ptr<ReplaceHit[]> replaceHits;
+    /// What `text.split(separator)` gave for two cells that came again, for the next time (a path, a list of classes): a copy of the pieces,
+    /// which no program sees. A collection takes out what was not asked for since the one before.
+    struct SplitHit
+    {
+        JSValue text = JSValue::undefined(), separator = JSValue::undefined();
+        JSArray* pieces = nullptr;  ///< null: they came once
+        bool again = false;
+    };
+    static constexpr std::size_t kSplitHits = 64, kSplitPieces = 256;
+    SplitHit splitHits[kSplitHits];
     unsigned replaceTurn = 0;  ///< which of `ReplaceHit::kWays` is taken next, when none is free
     /// What the RegExps of the patterns that the constructor was given last have in common (`RegExpText`), with a count each:
     /// a pattern given again is not read, checked or copied again. Null, or `kMadeRegExps` places.

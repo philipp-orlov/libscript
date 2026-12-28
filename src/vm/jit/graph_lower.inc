@@ -3259,6 +3259,12 @@ struct GraphLower
         }
         return 0;
     }
+    /// A primitive value as a piece of a template: a name, but for a string and a number.
+    static std::uint64_t graphPiece(VM* vm, std::uint64_t a) noexcept
+    {
+        const JSValue v = JSValue::raw(a);
+        return v.isNumber() || v.isCell() ? a : toStringValue(*vm, v).bits;
+    }
     static std::uint64_t graphJoin2(VM* vm, std::uint64_t a, std::uint64_t b) noexcept
     {
         const JSValue v[2] = {JSValue::raw(a), JSValue::raw(b)};
@@ -3481,6 +3487,13 @@ struct GraphLower
             if (nat == dataViewAccessNative())
                 return viewCall(f);
             return false;
+        }
+        if (JSFunction* f = in.c == 1 ? nativeGuess() : nullptr; f && f->rare() && f->rare()->native == stringFromCodePointNative() && !otherRealm(B.vm_, f)) {
+            // (A character that has no kept string leaves the code, and the place is the runtime's from then on.)
+            callee(f);
+            B.ssaSmallStrings();
+            def(pureC(ty::Str, reinterpret_cast<std::uint64_t>(&graphFromCodePoint), {kVm, 0}, arg(1)));
+            return true;
         }
         if (JSFunction* f = in.c < 2 ? nativeGuess() : nullptr; f && f->rare() && f->rare()->native == numberTextNative(in.c == 1) && !otherRealm(B.vm_, f)) {
             // `String(n)` and `n.toString()` of a number, and `String(s)` of a string.
@@ -3801,6 +3814,11 @@ struct GraphLower
             return 0;
         }
     }
+    static std::uint64_t graphFromCodePoint(VM* vm, std::uint64_t c) noexcept
+    {
+        const JSValue i = JSValue::raw(c);
+        return i.isInt32() && std::uint32_t(i.asInt32()) < 256 ? vm->smallStrings[std::uint32_t(i.asInt32())].bits : 0;
+    }
     static std::uint64_t graphFromCharCode(VM* vm, std::uint64_t c) noexcept
     {
         const JSValue i = JSValue::raw(c);
@@ -3809,7 +3827,7 @@ struct GraphLower
     bool call()
     {
         using namespace graph;
-        if (mathCall() || nativeCall() || tameCall() || viaCall() || shiftedCall() || directCall())
+        if (mathCall() || walkCall() || nativeCall() || tameCall() || viaCall() || shiftedCall() || directCall())
             return true;
         const Ins& in = code.code[i_];
         CodeBlock* C = B.ssaDirectCallee(i_);
@@ -4893,7 +4911,16 @@ struct GraphLower
                 return def(v);
             }
             return !noted(i_, note::Shape) && within(think(in.a), ty::Str) && prim(in.a) && (op == Op::Unshare || prim(in.b)) ? quiet() : generic();
-        case Op::ToString: case Op::ToConcat: return prim(in.b) ? quiet(op == Op::ToString ? ty::Str | ty::Num : ty::Any) : generic();
+        case Op::ToString:
+            // (A number stays one: `StrCat` writes its digits.)
+            if (const std::uint16_t t = think(in.b); within(t, ty::Prim & ~(ty::Sym | ty::Big)) && !noted(i_, note::Shape)) {
+                const bool text = within(t, ty::Str | ty::Num);
+                const Id v = asTag(reg(in.b));
+                ckType(v, text ? ty::Str | ty::Num : ty::Prim & ~(ty::Sym | ty::Big));
+                return def(text ? v : pureC(ty::Str | ty::Num, reinterpret_cast<std::uint64_t>(&graphPiece), {CCallee::kVm, 0}, v));
+            }
+            [[fallthrough]];
+        case Op::ToConcat: return prim(in.b) ? quiet(op == Op::ToString ? ty::Str | ty::Num : ty::Any) : generic();
         case Op::StrCat: {
             // (Of strings only the runtime may make a rope, by what the place has seen.)
             std::uint16_t t = 0;

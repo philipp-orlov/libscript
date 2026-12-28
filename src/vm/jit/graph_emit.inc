@@ -1499,6 +1499,22 @@ struct GraphEmit
             a.bind(fine);
             return;
         }
+        if (set == (ty::Str | ty::Num) || set == (ty::Prim & ~(ty::Sym | ty::Big))) {
+            // A piece of a template: a string, or a number or any value but a cell.
+            Label fine;
+            if (!cellKnown) {
+                if (set & ty::Undef) {
+                    tstX(r, kNotCell);
+                    cond(NE, fine);
+                } else {
+                    cmpX(r, kOff);
+                    cond(HS, fine);
+                }
+            }
+            checkType(r, ty::Str, cellKnown || (set & ty::Undef), bad);
+            a.bind(fine);
+            return;
+        }
         if (set != ty::Obj && set != ty::Str && set != ty::Big && set != ty::Cell) {
             why = "a check of a type it has no code for";
             return;

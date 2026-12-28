@@ -13,6 +13,7 @@
 #include "parts.hpp"
 
 #include "script/internal/vm/convert.hpp"
+#include "script/internal/vm/image.hpp"
 #include "script/internal/vm/jit.hpp"
 #include "script/internal/vm/object.hpp"
 #include "script/internal/vm/vm.hpp"
@@ -783,9 +784,43 @@ DIRECT(scriptVmGetOwnDescriptor)
     }
 }
 
+/// `Object.defineProperty(f, "name", { value: text, configurable: true })` of a function whose properties are not made yet, as bundlers
+/// have it for each function whose name is to stay: the name that it gets once they are. Whether it was that.
+bool nameUnmade(VM* vm, const JSValue* thisAndArgs) noexcept
+{
+    if (!isFunction(thisAndArgs[1]) || thisAndArgs[2].bits != JSValue::cell(vm->atoms.name).bits || !isObject(thisAndArgs[3]))
+        return false;
+    auto* const f = static_cast<JSFunction*>(asObject(thisAndArgs[1]));
+    if (!(f->flags & JSFunction::kLazyProps) || (f->flags & JSFunction::kNative))
+        return false;
+    try {
+        JSObject* const d = asObject(thisAndArgs[3]);
+        const VM::DescriptorSlots* const at = vm->descriptorSlotsOf(d);
+        if (!at || at->at[4] >= 0 || at->at[5] >= 0)
+            return false;
+        // (What is not given stays as it is: it can be configured, and no more.)
+        const auto given = [&](unsigned k, JSValue other) { return at->at[k] >= 0 ? *d->slotAt(std::uint32_t(at->at[k])) : other; };
+        const JSValue text = given(2, JSValue::undefined());
+        if (!isString(text) || toBoolean(given(0, JSValue::boolean(false))) || !toBoolean(given(1, JSValue::boolean(true))) ||
+            toBoolean(given(3, JSValue::boolean(false))))
+            return false;
+        readImageName(*vm, f->code);
+        const Rare* const r = f->rare();
+        if (text.asCell() != (r && r->fnName ? r->fnName : f->code->name)) {
+            const Key name = vm->internKey(asString(text)->text());
+            f->leafRareOf(*vm).fnName = name;
+        }
+    } catch (...) {
+        return false;
+    }
+    return true;
+}
+
 /// `Object.defineProperty(o, name, { ... })` of a plain object that has no such property yet; whether it was done.
 bool defineNew(VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
 {
+    if (argc == 3 && nameUnmade(vm, thisAndArgs))
+        return true;
     if (argc != 3 || !plainAndName(thisAndArgs[1], thisAndArgs[2]) || !isObject(thisAndArgs[3]))
         return false;
     JSObject* const o = asObject(thisAndArgs[1]);

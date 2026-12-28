@@ -515,6 +515,7 @@ struct TableIter : IteratorState
         release(table);
         table = JSValue::undefined();
     }
+    bool tame() const override { return true; }
     int step(VM& vm, JSValue* out) override
     {
         if (!isObject(table))
@@ -1232,7 +1233,7 @@ bool nativeIterates(VM& vm, JSObject* o)
 bool familyIterates(VM& vm, int family)
 {
     std::uint32_t& epoch = vm.nativeIterEpoch[family];
-    if (epoch == vm.globalEpoch)
+    if (epoch == vm.globalEpoch && !vm.compileRests)  // (as `arrayIterationProtosIntact`)
         return true;
     JSObject* const proto = vm.protos.iteratorFamilies[family];
     std::uint8_t attrs = 0;
@@ -1924,6 +1925,25 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmTableEntry(std::uint64_t self, s
         return 1;
     const bi::Entry_* e = t->find(k);
     return e ? reinterpret_cast<std::uint64_t>(e + 1) : 0;
+}
+
+int bi::sameTables(VM& vm, JSObject* a, JSObject* b, std::uint8_t how, std::uint32_t depth, int (*same)(VM&, JSValue, JSValue, std::uint8_t, std::uint32_t))
+{
+    TableState *const t = tableOf(a), *const u = tableOf(b);
+    if (t->size() != u->size())
+        return 0;
+    for (const Entry_& e : t->entries) {
+        if (!e.live)
+            continue;
+        if (isObject(e.key))
+            return -1;
+        const Entry_* const other = u->find(e.key);
+        if (!other)
+            return how || t->isMap ? 0 : -1;  // (`a == b` may be so of two that are not the same)
+        if (const int r = t->isMap ? same(vm, e.value, other->value, how, depth) : 1; r != 1)
+            return r;
+    }
+    return 1;
 }
 
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmTableWalk(VM* vm, std::uint64_t self) noexcept

@@ -374,7 +374,7 @@ NATIVE(typedCtor)
         double offset, length = -1;
         if (!toIndex(vm, arg(args, argc, 1), "offset", &offset))
             return JSValue::exception();
-        if (size > 1 && std::fmod(offset, size) != 0)
+        if (std::uint64_t(offset) & (size - 1))
             return vm.throwError(ErrorCode::RangeError, std::string("start offset of ") + kNames[std::size_t(kind)] +
                                                               " should be a multiple of " + std::to_string(size));
         if (!arg(args, argc, 2).isUndefined() && !toIndex(vm, args[2], "typed array length", &length))
@@ -385,7 +385,7 @@ NATIVE(typedCtor)
         double count;
         const bool follows = length < 0 && b->resizable;
         if (length < 0) {
-            if (!b->resizable && std::fmod(double(b->size), size) != 0)
+            if (!b->resizable && (b->size & (size - 1)))
                 return vm.throwError(ErrorCode::RangeError, std::string("byte length of ") + kNames[std::size_t(kind)] +
                                                                   " should be a multiple of " + std::to_string(size));
             if (offset > double(b->size))
@@ -1091,9 +1091,11 @@ NATIVE(bytesToHex)
     const std::uint8_t* b = t->data;
     const std::size_t n = t->length;
     return asciiString(vm, n * 2, [&](auto* out) {
+        // (Reckoned, not looked up: so many at a time.)
+        const auto digit = [](std::uint8_t v) { return std::uint8_t(v + (v > 9 ? 'a' - 10 : '0')); };
         for (std::size_t i = 0; i < n; ++i) {
-            out[2 * i] = "0123456789abcdef"[b[i] >> 4];
-            out[2 * i + 1] = "0123456789abcdef"[b[i] & 15];
+            out[2 * i] = digit(b[i] >> 4);
+            out[2 * i + 1] = digit(b[i] & 15);
         }
     });
 }

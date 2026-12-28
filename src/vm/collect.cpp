@@ -616,7 +616,7 @@ struct VM::Tracer
         for (detail::GCObject* c : ctx.held)
             m.cell(c);
 
-        // The VM itself: whatever it keeps in a field of its own. Not the views made lately, which it does not keep alive.
+        // The VM itself: whatever it keeps in a field of its own.
         std::fill(std::begin(vm.rootHits_), std::end(vm.rootHits_), RootHit{});
         for (TrapSet& s : vm.trapSets)
             vm.clearTrapSet(s);
@@ -629,9 +629,7 @@ struct VM::Tracer
         for (VM::SplitHit& hit : vm.splitHits)
             if (!std::exchange(hit.again, false))
                 hit = {};
-        const char* const views = reinterpret_cast<const char*>(vm.freshViews);
-        m.words(&vm, std::size_t(views - reinterpret_cast<const char*>(&vm)));
-        m.words(views + sizeof vm.freshViews, sizeof(VM) - std::size_t(views - reinterpret_cast<const char*>(&vm)) - sizeof vm.freshViews);
+        m.words(&vm, sizeof(VM));
         realm(m, vm);
         for (RealmSlot& slot : vm.realms_)
             if (slot.state) {
@@ -853,21 +851,21 @@ struct VM::Tracer
             ++at;
         }
 
-        // A view of a buffer that lives leaves the buffer's list; one of a buffer that goes too does not look at it.
+        // The views that die leave the lists of the buffers that live.
+        std::size_t viewed = 0;
+        for (detail::GCObject* c : vm.viewed_)
+            if (TraceHeap::marked(c))
+                if (ViewList& views = static_cast<BufferState*>(reinterpret_cast<JSObject*>(c)->rare()->ext)->views; views.keep([](JSTypedArray* t) { return TraceHeap::marked(t); }))
+                    vm.viewed_[viewed++] = c;
+        vm.viewed_.resize(viewed);
+
         std::size_t kept = 0;
-        GcList gone;
         for (detail::GCObject* c : vm.finalizable_) {
             if (TraceHeap::marked(c)) {
                 vm.finalizable_[kept++] = c;
                 continue;
             }
-            auto* o = reinterpret_cast<JSObject*>(c);
-            if (o->cls() == ObjClass::TypedArray) {
-                auto* t = static_cast<JSTypedArray*>(o);
-                if (!t->ownsBytes() && !(t->viewIndex & JSTypedArray::kFresh) && dead(nullptr, t->buffer))
-                    t->buffer = JSValue::undefined(), t->data = nullptr;
-            }
-            finalize(vm, o);
+            finalize(vm, reinterpret_cast<JSObject*>(c));
         }
         vm.finalizable_.resize(kept);
         vm.sweepSymbolRegistry();

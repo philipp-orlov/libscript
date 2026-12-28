@@ -2930,6 +2930,55 @@ std::size_t bi::findUnits(StringView text, StringView sub, std::size_t start) no
 
 namespace {
 
+/// `findUnits` from the end: the last place at or before `start` where `sub` is in `text`.
+std::size_t rfindUnits(StringView text, StringView sub, std::size_t start) noexcept
+{
+    if (sub.size() > text.size())
+        return StringView::npos;
+    start = std::min(start, text.size() - sub.size());
+    if (sub.empty())
+        return start;
+    const Char* const t = text.data();
+    const std::size_t last = sub.size() - 1, middle = last > 1 ? last - 1 : 0;
+    std::size_t end = start + 1;  // the places from here on hold none
+#if defined(__x86_64__) || defined(__aarch64__)
+#if defined(__x86_64__)
+    const __m128i f = _mm_set1_epi16(std::int16_t(sub[0])), l = _mm_set1_epi16(std::int16_t(sub[last]));
+    constexpr unsigned kShift = 1;  // two bits a unit
+    constexpr std::uint64_t kUnit = 3;
+    const auto places = [&](const Char* q) noexcept {
+        const __m128i a = _mm_loadu_si128(reinterpret_cast<const __m128i*>(q));
+        const __m128i b = _mm_loadu_si128(reinterpret_cast<const __m128i*>(q + last));
+        return std::uint64_t(std::uint32_t(_mm_movemask_epi8(_mm_and_si128(_mm_cmpeq_epi16(a, f), _mm_cmpeq_epi16(b, l)))));
+    };
+#else
+    const uint16x8_t f = vdupq_n_u16(sub[0]), l = vdupq_n_u16(sub[last]);
+    constexpr unsigned kShift = 3;  // a byte a unit
+    constexpr std::uint64_t kUnit = 0xFF;
+    const auto places = [&](const Char* q) noexcept {
+        const uint16x8_t a = vld1q_u16(reinterpret_cast<const std::uint16_t*>(q));
+        const uint16x8_t b = vld1q_u16(reinterpret_cast<const std::uint16_t*>(q + last));
+        return vget_lane_u64(vreinterpret_u64_u8(vmovn_u16(vandq_u16(vceqq_u16(a, f), vceqq_u16(b, l)))), 0);
+    };
+#endif
+    // Eight places at a time; the first eight of the text once more when fewer are left.
+    while (end != 0 && start >= 7) {
+        const std::size_t base = end >= 8 ? end - 8 : 0;
+        for (std::uint64_t m = places(t + base); m;) {
+            const unsigned k = (63 - unsigned(__builtin_clzll(m))) >> kShift;
+            if (middle == 0 || sameChars(t + base + k + 1, sub.data() + 1, middle))
+                return base + k;
+            m &= ~(kUnit << (k << kShift));
+        }
+        end = base;
+    }
+#endif
+    while (end-- > 0)
+        if (t[end] == sub[0] && sameChars(t + end, sub.data(), sub.size()))
+            return end;
+    return StringView::npos;
+}
+
 static bool sameUnits(StringView a, StringView b) noexcept
 {
     return a.size() == b.size() && sameChars(a.data(), b.data(), a.size());
@@ -2949,7 +2998,7 @@ static inline JSValue searchString(JSValue self, JSValue needle, bool at, std::i
             return JSValue::int32(found == StringView::npos ? -1 : std::int32_t(found));
         }
         case 1: {
-            const std::size_t found = text.rfind(sub, start);
+            const std::size_t found = rfindUnits(text, sub, start);
             return JSValue::int32(found == StringView::npos ? -1 : std::int32_t(found));
         }
         case 2: return JSValue::boolean(findUnits(text, sub, start) != StringView::npos);
@@ -3002,7 +3051,7 @@ NATIVE(stringIndexOf)
             return JSValue::int32(at == StringView::npos ? -1 : std::int32_t(at));
         }
         case 1: {
-            const std::size_t at = text.rfind(sub, start);
+            const std::size_t at = rfindUnits(text, sub, start);
             return JSValue::int32(at == StringView::npos ? -1 : std::int32_t(at));
         }
         case 2: return JSValue::boolean(findUnits(text, sub, start) != StringView::npos);

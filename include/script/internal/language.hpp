@@ -25,6 +25,7 @@
 namespace script {
 
 struct ModuleInfo;
+class ParsedModule;
 namespace internal {
 
 struct ContextImpl;
@@ -84,6 +85,8 @@ struct LanguageInfo
     std::shared_ptr<CompiledUnit> (*compileModule)(ContextImpl& rt, std::string_view source, std::string_view name,
                                                    const std::vector<std::string>& scriptParams, ModuleInfo& info,
                                                    bool lazy) = nullptr;
+    /// The same of a source parsed ahead; null likewise.
+    std::shared_ptr<CompiledUnit> (*compileParsed)(ContextImpl& rt, ParsedModule& module, ModuleInfo& info) = nullptr;
     /// `Context::loadImage`; null when the language has no image. Returns null for bytes that are not an image of this
     /// build and of `source`. `bytesStay` as `Context::loadImage`.
     std::shared_ptr<CompiledUnit> (*loadImage)(ContextImpl& rt, const void* data, std::size_t bytes, std::string_view source,

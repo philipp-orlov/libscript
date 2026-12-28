@@ -299,8 +299,8 @@ inline std::uint32_t packPosition(std::uint32_t line, std::uint32_t col) noexcep
 inline std::uint32_t positionLine(std::uint32_t p) noexcept { return p & 0x80000000u ? p & 0x7FFu : p & 0x7FFFFu; }
 inline std::uint32_t positionColumn(std::uint32_t p) noexcept { return p & 0x80000000u ? (p >> 11) & 0xFFFFFu : (p >> 19) & 0xFFFu; }
 
-/// A program's text as its code blocks hold it (`CodeBlock::source`): a copy that lives while a block names it.
-inline std::shared_ptr<const std::string_view> ownSource(std::string_view text)
+/// A program's text as its code blocks hold it (`CodeBlock::source`): it lives while a block names it.
+inline std::shared_ptr<const std::string_view> ownSource(std::string&& text)
 {
     struct Own
     {
@@ -308,10 +308,11 @@ inline std::shared_ptr<const std::string_view> ownSource(std::string_view text)
         std::string_view view;
     };
     auto own = std::make_shared<Own>();
-    own->text = text;
+    own->text = std::move(text);
     own->view = own->text;
     return std::shared_ptr<const std::string_view>(own, &own->view);
 }
+inline std::shared_ptr<const std::string_view> ownSource(std::string_view text) { return ownSource(std::string(text)); }
 
 struct CodeBlock;
 

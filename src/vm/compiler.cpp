@@ -8092,6 +8092,7 @@ const ecmascript::FunctionSummary* FunctionNotes::functionRead(const Node& n)
 
 void compileLazy(VM& vm, CodeBlock* stub, bool lazy)
 {
+    const ContextImpl::Staying staying(vm.ctx);
     const bool typescript = stub->lazy->typescript;
     if (!stub->lazy->functions)
         stub->lazy->functions = programFunctions();

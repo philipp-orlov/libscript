@@ -10,6 +10,7 @@
 #include "script/internal/ecmascript/parser.hpp"
 #include "script/internal/ecmascript/function_texts.hpp"
 #include "script/config.hpp"
+#include "script/parsed_module.hpp"
 #if SCRIPT_LANG_TYPESCRIPT
 #include "script/internal/ecmascript/checker.hpp"
 #include "script/internal/ecmascript/erase.hpp"
@@ -17,6 +18,7 @@
 #include "script/internal/context.hpp"
 #endif
 #include "../vm/builtins_util.hpp"
+#include "script/internal/stack_guard.hpp"
 #include "script/internal/vm/compiler.hpp"
 #include "script/internal/vm/convert.hpp"
 #include "script/internal/vm/host.hpp"
@@ -27,6 +29,8 @@
 namespace script {
 namespace internal {
 namespace vm {
+
+std::shared_ptr<CompiledUnit> compileParsedModule(ContextImpl& ctx, ParsedModule& module, ModuleInfo& info);
 
 namespace {
 
@@ -97,30 +101,47 @@ std::shared_ptr<CompiledUnit> compileJavaScript(ContextImpl& ctx, std::string_vi
     return unit;
 }
 
-/// `Context::compileModule` for both languages: the module made into one function (`ecmascript::Parser::parseModule`).
-std::shared_ptr<CompiledUnit> compileModuleIn(ContextImpl& ctx, std::string_view source, std::string_view name,
-                                              const std::vector<std::string>& scriptParams, ModuleInfo& info, bool typescript,
-                                              bool lazy)
+/// The tree of a module, which takes no context.
+struct ModuleTree
 {
-    VM& vm = ctx.vm();
-    // (`replaceInTree` and an image of the whole text want the whole tree.)
     std::optional<FunctionNotes> notes;
-    if (lazy && !typescript && !info.replace)
-        notes.emplace(source, 0);  // (most of what a program imports is not called, whatever its size)
-    ecmascript::TreeMemory memory(notes ? notes->names() : nullptr);
-    memory.large(source.size() >= kLargeSourceBytes);
-    ecmascript::Parser parser(source, std::string(name), typescript);
-    std::vector<String> params;
-    for (const std::string& p : scriptParams)
-        params.push_back(fromUtf8(p));
+    std::optional<ecmascript::TreeMemory> memory;
     ecmascript::ModuleSyntax syntax;
-    if (info.twoStep)
-        parser.twoStepModule();
-    if (info.jsx)
-        parser.readJsx();
-    if (notes)
-        notes->watch(parser);
-    ecmascript::NodePtr tree = parser.parseModule(syntax, params);
+    ecmascript::NodePtr tree;
+
+    ModuleTree(const std::shared_ptr<const std::string_view>& text, std::string_view name, const std::vector<std::string>& scriptParams, const ModuleInfo& info, bool typescript,
+               bool lazy)
+    {
+        const std::string_view source = *text;
+        // (`replaceInTree` and an image of the whole text want the whole tree.)
+        if (lazy && !typescript && !info.replace)
+            notes.emplace(source, 0);  // (most of what a program imports is not called, whatever its size)
+        memory.emplace(notes ? notes->names() : nullptr);
+        memory->large(source.size() >= kLargeSourceBytes);
+        memory->small();
+        ecmascript::Parser parser(source, std::string(name), typescript);
+        std::vector<String> params;
+        for (const std::string& p : scriptParams)
+            params.push_back(fromUtf8(p));
+        if (info.twoStep)
+            parser.twoStepModule();
+        if (info.jsx)
+            parser.readJsx();
+        if (notes)
+            notes->watch(parser);
+        tree = parser.parseModule(syntax, params);
+    }
+};
+
+/// `Context::compileModule` for both languages: the module made into one function (`ecmascript::Parser::parseModule`).
+std::shared_ptr<CompiledUnit> compileModuleTree(ContextImpl& ctx, ModuleTree& module, std::shared_ptr<const std::string_view> text,
+                                                std::string_view name, ModuleInfo& info, bool typescript, bool lazy)
+{
+    const ContextImpl::Staying staying(ctx);
+    VM& vm = ctx.vm();
+    const std::string_view source = *text;
+    ecmascript::NodePtr& tree = module.tree;
+    const ecmascript::ModuleSyntax& syntax = module.syntax;
 #if SCRIPT_LANG_TYPESCRIPT
     if (typescript)
         ecmascript::erase(*tree);
@@ -145,8 +166,8 @@ std::shared_ptr<CompiledUnit> compileModuleIn(ContextImpl& ctx, std::string_view
     unit->context = &ctx;
     unit->alive = ctx.alive;
     unit->vm = &vm;
-    unit->code = compileProgram(vm, *tree, name, ownSource(source), lazy, typescript, info.hostScope,
-                                notes ? notes->functions() : nullptr);
+    unit->code = compileProgram(vm, *tree, name, std::move(text), lazy, typescript, info.hostScope,
+                                module.notes ? module.notes->functions() : nullptr);
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     throughImage(vm, unit->code, name);
 #endif
@@ -154,10 +175,36 @@ std::shared_ptr<CompiledUnit> compileModuleIn(ContextImpl& ctx, std::string_view
     return unit;
 }
 
+std::shared_ptr<CompiledUnit> compileModuleIn(ContextImpl& ctx, std::string_view source, std::string_view name,
+                                              const std::vector<std::string>& scriptParams, ModuleInfo& info, bool typescript,
+                                              bool lazy)
+{
+    const std::shared_ptr<const std::string_view> text = ownSource(source);
+    ModuleTree module(text, name, scriptParams, info, typescript, lazy);
+    return compileModuleTree(ctx, module, text, name, info, typescript, lazy);
+}
+
 std::shared_ptr<CompiledUnit> compileJavaScriptModule(ContextImpl& ctx, std::string_view source, std::string_view name,
                                                       const std::vector<std::string>& scriptParams, ModuleInfo& info, bool lazy)
 {
     return compileModuleIn(ctx, source, name, scriptParams, info, false, lazy);
+}
+
+/// The texts that code of `n` outside functions calls `require` with.
+void requiredTexts(const ecmascript::Node& n, std::vector<std::string>& out)
+{
+    checkNativeStack();
+    using ecmascript::NK;
+    if (n.kind == NK::FunctionExpr || n.kind == NK::FunctionDecl || n.kind == NK::ArrowExpr)
+        return;
+    if (n.kind == NK::Call && n.a && n.a->kind == NK::Identifier && n.a->text == u"require" && n.list.size() == 1 && n.list[0]->kind == NK::StringLit)
+        out.push_back(toUtf8(n.list[0]->text));
+    for (const ecmascript::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
+        if (*child)
+            requiredTexts(**child, out);
+    for (const ecmascript::NodePtr& child : n.list)
+        if (child)
+            requiredTexts(*child, out);
 }
 
 #if SCRIPT_LANG_TYPESCRIPT
@@ -526,6 +573,7 @@ const LanguageInfo& javascriptLanguage() noexcept
         l.compile = &compileJavaScript;
         l.run = &runProgram;
         l.compileModule = &compileJavaScriptModule;
+        l.compileParsed = &compileParsedModule;
         l.loadImage = &loadJavaScriptImage;
         return l;
     }();
@@ -534,4 +582,59 @@ const LanguageInfo& javascriptLanguage() noexcept
 
 }  // namespace vm
 }  // namespace internal
+
+struct ParsedModule::State
+{
+    std::string name;
+    std::shared_ptr<const std::string_view> source;
+    std::optional<internal::vm::ModuleTree> module;  ///< none: the source has an error
+};
+
+ParsedModule::ParsedModule(std::string source, std::string name, const std::vector<std::string>& scriptParams) : state_(std::make_unique<State>())
+{
+    state_->name = std::move(name);
+    state_->source = internal::vm::ownSource(std::move(source));
+    try {
+        state_->module.emplace(state_->source, state_->name, scriptParams, ModuleInfo(), /*typescript=*/false, /*lazy=*/true);
+        state_->module->memory->leave();
+    } catch (const Error&) {
+        state_->module.reset();
+    }
+}
+
+ParsedModule::~ParsedModule() = default;
+ParsedModule::ParsedModule(ParsedModule&&) noexcept = default;
+ParsedModule& ParsedModule::operator=(ParsedModule&&) noexcept = default;
+
+ParsedModule::operator bool() const noexcept { return state_ && state_->module; }
+std::string_view ParsedModule::source() const noexcept { return *state_->source; }
+
+std::vector<std::string> ParsedModule::needs() const
+{
+    std::vector<std::string> out;
+    if (!*this)
+        return out;
+    const internal::vm::ModuleTree& module = *state_->module;
+    for (const internal::ecmascript::ModuleSyntax::Request& r : module.syntax.requests)
+        if (r.type.empty() && r.phase.empty())
+            out.push_back(internal::toUtf8(r.specifier));
+    if (!module.syntax.hasModuleSyntax)
+        internal::vm::requiredTexts(*module.tree->list[0]->a->d, out);  // (`Parser::parseModule` makes a program of one function)
+    return out;
+}
+
+namespace internal {
+namespace vm {
+
+std::shared_ptr<CompiledUnit> compileParsedModule(ContextImpl& ctx, ParsedModule& module, ModuleInfo& info)
+{
+    // (On the newest place of this thread for as long as it is used.)
+    const std::unique_ptr<ParsedModule::State> state = std::move(module.state_);
+    state->module->memory->enter();
+    return compileModuleTree(ctx, *state->module, state->source, state->name, info, /*typescript=*/false, /*lazy=*/true);
+}
+
+}  // namespace vm
+}  // namespace internal
+
 }  // namespace script

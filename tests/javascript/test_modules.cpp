@@ -6,10 +6,12 @@
 
 #include <map>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "lang.hpp"
 #include "script/internal/common.hpp"
+#include "script/parsed_module.hpp"
 #include "script/transpile.hpp"
 #include "tests/test_util.hpp"
 
@@ -747,6 +749,58 @@ TEST(aTreesTextsComeFromARegionThatStartsAgain)
     delete second;
 }
 #endif
+
+// Parsed by another thread and with no context, then compiled in one: the same module, and its functions are compiled later.
+TEST(aModuleIsParsedAheadByAnotherThread)
+{
+    const std::vector<std::string> params = {"exports", "require", "module"};
+    std::string many = "const a = require('./a'), { b } = require(\"b\"); if (a) require('../c'); function f() { return require('./later'); }\n";
+    for (int i = 0; i < 300; ++i)
+        many += "exports.f" + std::to_string(i) + " = function (x) { const name" + std::to_string(i) + " = 'text " + std::to_string(i) + "'; return name" +
+                std::to_string(i) + " + x + a; };\n";
+    std::vector<script::ParsedModule> modules;
+    std::thread([&] {
+        modules.emplace_back(many, "many.js", params);
+        modules.emplace_back("import d, { x } from './d.js'; export * from 'e'; export const y = x + d;", "esm.js", params);
+        modules.emplace_back("let let = 1 +;", "bad.js", params);
+        modules.emplace_back("export function never() { return `not ${'taken'}`; }", "unused.js", params);
+    }).join();
+    CHECK_EQ(modules[0].needs().size(), std::size_t(3));
+    CHECK_EQ(modules[0].needs()[2], std::string("../c"));
+    CHECK_EQ(modules[1].needs().size(), std::size_t(2));
+    CHECK(bool(modules[0]) && bool(modules[1]) && !modules[2]);
+    CHECK_EQ(modules[0].source(), std::string_view(many));
+
+    js::Context ctx;
+    script::ModuleInfo info;
+    js::Value run = ctx.run(ctx.compileModule(std::move(modules[0]), info));
+    CHECK(!info.isModule);
+    CHECK(!modules[0]);
+    js::Value exports = ctx.object();
+    run.call({exports, ctx.eval("(name) => name === './a' ? 7 : {}"), ctx.object()});
+    CHECK_EQ(exports.get("f12").call({js::Value(1)}).toString(), std::string("text 1217"));
+    CHECK_EQ(exports.get("f299").call({js::Value(1)}).toString(), std::string("text 29917"));
+    ctx.compileModule(std::move(modules[1]), info);
+    CHECK(info.isModule);
+    CHECK_EQ(info.requests.size(), std::size_t(2));
+    CHECK_EQ(info.exports.size(), std::size_t(1));
+}
+
+// A source nested too deeply is an error on any thread, not the end of the process.
+TEST(aModuleNestedTooDeeplyIsAnErrorOnAnyThread)
+{
+    for (const auto& [open, close] : {std::pair<std::string, std::string>{"[", "]"}, {"(", ")"}, {"function f() {", "}"}, {"x = {a: ", "}"}, {"{", "}"}, {"() => ", "1"}, {"-", "1"}}) {
+        std::string source;
+        for (int i = 0; i < 200000; ++i)
+            source += open;
+        for (int i = 0; i < (close == "1" ? 1 : 200000); ++i)
+            source += close;
+        std::thread([&] {
+            script::ParsedModule module(source, "deep.js", {});
+            CHECK(!module);
+        }).join();
+    }
+}
 
 TEST(everyTestAgainThroughThePrinter)
 {

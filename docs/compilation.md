@@ -37,6 +37,20 @@ $ libscript -r rules.sxa               # run one
 $ libscript --dump rules.cs            # disassemble what it compiled to
 ```
 
+## Modules read ahead
+
+A host that knows which modules a program is about to load has them parsed on other threads.
+
+```cpp
+script::ParsedModule module(text, "lib.js", {"exports", "require"});  // on any thread, with no context
+for (const std::string& specifier : module.needs()) { /* read these next */ }
+// ... on the thread of the context:
+script::Assembly assembly = ctx.compileModule(std::move(module), info);
+```
+
+1. A `ParsedModule` is false when the source has an error. Compile the source then, which tells the error.
+2. `needs()` gives the specifiers of the imports, or the texts of the calls of `require` outside functions.
+
 ## JavaScript images
 
 A JavaScript or TypeScript assembly on the vm core has an image of another

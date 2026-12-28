@@ -2466,6 +2466,18 @@ Assembly Context::compileModule(std::string_view source, std::string_view name, 
     return Assembly(unit);
 }
 
+Assembly Context::compileModule(ParsedModule&& module, ModuleInfo& info)
+{
+    Lock lock(*this);
+    const LanguageInfo& front = frontEndFor(*impl_, "", Language::JavaScript);
+    impl_->lastEngine = front.engine;
+    info = ModuleInfo{};
+    std::shared_ptr<CompiledUnit> unit = front.compileParsed(*impl_, module, info);
+    unit->context = impl_.get();
+    unit->alive = impl_->alive;
+    return Assembly(unit);
+}
+
 Assembly Context::loadImage(const void* data, std::size_t bytes, std::string_view source, std::string_view name,
                             bool bytesStay)
 {

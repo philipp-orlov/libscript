@@ -526,6 +526,11 @@ They run in this order. A letter in `GRAPH_OFF` turns a pass off in a build with
   `for...of`, array patterns and handlers, but then it has 120 instructions at most, with those
   that never ran: the copy has its handlers before those of the caller. Later rounds (`mergeAgain`) take
   calls that turned hot after the first compile. A generator's step may have 200 instructions.
+- **A function made in a callee.** Its `Closure` names in `c` where the callee's registers start in the copy. When it takes
+  variables of the callee's own function, `c` has `kClosureOfFn`, and the register before those holds that function (`closureFn`).
+- **Who gets the room.** All callees that count against the 600 instructions and 8 sites are collected first. Those in the
+  deepest loops go first, and of those of one depth the smallest. In the order of the code, a constructor took the room of a
+  callback in postcss, whose function was then made at each call: 7% slower.
 - **Callees of 81 to 130 instructions stay calls.** In place, they made the worst four iterations of
   stanford-crypto-pbkdf2 18% slower, and those of UniPoker and Box2D 11%. The mean did not change.
 - **Direct.** A call of a known function goes to its code. The stack pointer, `x25`, `x26` and `x29` keep their values over it.

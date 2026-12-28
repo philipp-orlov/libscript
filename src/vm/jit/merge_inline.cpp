@@ -1290,6 +1290,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
         /// A step of `for...of` or `yield*` along a generator: the callee is the generator's step (`stepBlock`), which `JNotGen`
         /// tests for.
         bool step = false;
+        std::uint32_t cost = 0;  ///< of one that needs room (0: a tiny one, or a step, which has its room)
     };
     std::vector<Site> sites;
     Writers writers;  // (for `closureOf`, made at the first callback that needs it)
@@ -1354,11 +1355,10 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                 C = nullptr;
             const std::uint32_t cost = C ? copySize(C) + C->nregs + 6 : 0;
             if (C && C != c && sameGlobals(*c, *C) && mergeable(vm, C, set ? 1u : 0u)) {
-                if (tiny(C) ? sites.size() < kMergeMaxTinySites && addedTiny + cost <= kMergeMaxTinyAdded
-                            : normal < kMergeMaxSites && added + cost <= kMergeMaxAdded) {
-                    (tiny(C) ? addedTiny : added) += cost;
-                    normal += tiny(C) ? 0 : 1;
+                if (!tiny(C) || (sites.size() < kMergeMaxTinySites && addedTiny + cost <= kMergeMaxTinyAdded)) {
+                    addedTiny += tiny(C) ? cost : 0;
                     sites.push_back(Site{j, C});
+                    sites.back().cost = tiny(C) ? 0 : cost;
                     sites.back().getter = true;
                     sites.back().setter = set;
                     sites.back().getterFn = fn;
@@ -1369,10 +1369,9 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                 CodeBlock* T = traps.size() == 1 ? traps[0] : nullptr;
                 const bool viaFn = T && (T->made != 1 || !T->only || T->only->code != T) && !anyRest(T) && takesSelf(T);
                 const std::uint32_t size = T ? std::uint32_t(T->code.size()) + T->nregs + 14 : 0;
-                if (T && T != c && sameGlobals(*c, *T) && mergeable(vm, T, 3u, true, false, viaFn ? 2 : 0) && normal < kMergeMaxSites && added + size <= kMergeMaxAdded) {
-                    added += size;
-                    ++normal;
+                if (T && T != c && sameGlobals(*c, *T) && mergeable(vm, T, 3u, true, false, viaFn ? 2 : 0)) {
                     sites.push_back(Site{j, T});
+                    sites.back().cost = size;
                     sites.back().trap = true;
                     sites.back().viaFn = viaFn;
                 }
@@ -1426,11 +1425,10 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
             for (const InlineSite& s : c->inlineSites)
                 again = again || s.end + 1 == j || (j >= s.start && j < s.end && s.callee == C);
             const std::uint32_t cost = copySize(C) + C->nregs + 5;
-            if (again || normal >= kMergeMaxSites || added + cost > kMergeMaxAdded)
+            if (again)
                 continue;
-            added += cost;
-            ++normal;
             sites.push_back(Site{j, C});
+            sites.back().cost = cost;
             sites.back().construct = true;
             sites.back().self = P;
             continue;
@@ -1459,11 +1457,8 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                         continue;
                 }
                 const std::uint32_t cost = copySize(C) + C->nregs + 5;
-                if (normal >= kMergeMaxSites || added + cost > kMergeMaxAdded)
-                    continue;
-                added += cost;
-                ++normal;
                 sites.push_back(Site{j, C});
+                sites.back().cost = cost;
                 sites.back().construct = true;
             }
             continue;
@@ -1511,10 +1506,9 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                     continue;
             }
             const std::uint32_t cost = C ? std::uint32_t(C->code.size()) + C->nregs + 4 : 0;
-            if (C && sameGlobals(*c, *C) && mergeable(vm, C, in.c, false, false, 0, kMergeMaxLoop) && normal < kMergeMaxSites && added + cost <= kMergeMaxAdded) {
-                added += cost;
-                ++normal;
+            if (C && sameGlobals(*c, *C) && mergeable(vm, C, in.c, false, false, 0, kMergeMaxLoop)) {
                 sites.push_back(Site{j, C, native});
+                sites.back().cost = cost;
             }
             continue;
         }
@@ -1635,19 +1629,8 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                 sites.back().closureAt = closureAt, sites.back().viaFn = viaFn;
                 continue;
             }
-            if (normal >= kMergeMaxSites || added + cost > kMergeMaxAdded) {
-#if defined(SCRIPT_JIT_ENV_OVERRIDE)
-                if (std::getenv("T2INL"))
-                    std::fprintf(stderr, "no room: %s at %u of %s (%u sites, %u added, cost %u)\n",
-                                 C->name ? toUtf8(static_cast<StringCell*>(C->name)->text()).c_str() : "anon", j,
-                                 c->name ? toUtf8(static_cast<StringCell*>(c->name)->text()).c_str() : "anon", normal, added, cost);
-#endif
-                leftOut(j, C);
-                continue;
-            }
-            added += cost;
-            ++normal;
             sites.push_back(Site{j, C});
+            sites.back().cost = cost;
             sites.back().viaCall = via;
             sites.back().list = list;
             sites.back().listed = std::uint8_t(listed);
@@ -1656,6 +1639,39 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
             sites.back().closureAt = closureAt, sites.back().viaFn = viaFn;
         }
     }
+    // The room goes to the callees in the deepest loops first, and of those of one depth to the smallest.
+    std::map<std::int64_t, std::uint32_t> loops;  // (the head of each, and its last jump back)
+    for (std::uint32_t j = 0; j < n; j = opt::nextOf(*c, j))
+        if (const std::int64_t to = opt::jumpTarget(*c, j); to >= 0 && to <= std::int64_t(j))
+            loops[to] = j;
+    std::vector<std::uint16_t> depth(n, 0);
+    for (const auto& [head, end] : loops)
+        for (std::int64_t k = head; k <= std::int64_t(end); ++k)
+            ++depth[k];
+    std::vector<Site*> wanting;
+    for (Site& s : sites)
+        if (s.cost)
+            wanting.push_back(&s);
+    std::stable_sort(wanting.begin(), wanting.end(), [&](const Site* a, const Site* b) {
+        return depth[a->at] != depth[b->at] ? depth[a->at] > depth[b->at] : a->cost < b->cost;
+    });
+    for (Site* s : wanting) {
+        if (normal < kMergeMaxSites && added + s->cost <= kMergeMaxAdded) {
+            added += s->cost;
+            ++normal;
+            continue;
+        }
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+        if (std::getenv("T2INL"))
+            std::fprintf(stderr, "no room: %s at %u of %s (%u sites, %u added, cost %u)\n",
+                         s->callee->name ? toUtf8(static_cast<StringCell*>(s->callee->name)->text()).c_str() : "anon", s->at,
+                         c->name ? toUtf8(static_cast<StringCell*>(c->name)->text()).c_str() : "anon", normal, added, s->cost);
+#endif
+        if (!s->construct && !s->getter && !s->trap && s->native.isUndefined())
+            leftOut(s->at, s->callee);
+        s->callee = nullptr;
+    }
+    sites.erase(std::remove_if(sites.begin(), sites.end(), [](const Site& s) { return !s.callee; }), sites.end());
     // A large function is not copied, compiled again and warmed up again for little.
     const bool worth = hot && std::any_of(sites.begin(), sites.end(), [&](const Site& s) {
         return s.at < c->callTargetAt.size() && c->callTargetAt[s.at] && c->callTargets[c->callTargetAt[s.at] - 1].later == CodeBlock::CallTargets::kMuchLater;

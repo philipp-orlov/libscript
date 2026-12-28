@@ -1557,7 +1557,7 @@ struct Pass
                     continue;
                 if (n.op == NOp::LdElem || n.op == NOp::LdElemAny) {
                     const Node& i = g.nodes[g.real(n.in[1])];
-                    const bool past = i.op == NOp::KI32 && i.imm >= a.puts.size() && i.imm < 1u << 31 && n.op == NOp::LdElemAny && n.cond;
+                    const bool past = i.op == NOp::KI32 && i.imm >= a.puts.size() && i.imm < 1u << 31 && n.op == NOp::LdElemAny && n.cond && n.cond != 3;
                     if (i.op != NOp::KI32 || (i.imm >= a.puts.size() && !past)) {
                         a.open = true;
                         if (i.op != NOp::KI32 && b.loop != kNo && !inLoop(g.nodes[a.made].block, b.loop))

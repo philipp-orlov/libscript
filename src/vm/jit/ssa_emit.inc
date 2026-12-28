@@ -8420,7 +8420,7 @@ CodeBlock* Baseline::ssaDirectCallee(std::uint32_t i) const
 /// Whether a call of `C` with `argc` arguments asks for a frame only.
 bool Baseline::callsPlainly(const CodeBlock* C, std::uint32_t argc)
 {
-    return !(C->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs | CodeBlock::kArgCount |
+    return !(C->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs |
                          CodeBlock::kClassConstructor | CodeBlock::kProgram)) && !capturesArgs(C, argc);
 }
 

@@ -4306,7 +4306,8 @@ struct GraphEmit
         Label& bad = out(v);
         Label& none = labels.emplace_back();
         Label& end = labels.emplace_back();
-        Label& past = n.cond ? labels.emplace_back() : none;  // (`cond`: an iterator's step, which has an end)
+        const bool step = n.cond == 1 || n.cond == 2, asks = n.cond == 3;  // (an iterator's, which has an end; `i in a`)
+        Label& past = step ? labels.emplace_back() : none;
         ld(At::LdrB, kT3, o, kHdrCls);
         const std::uint32_t kinds = n.aux;
         const bool doubles = kinds & elemprof::kNumArray, others = kinds & (elemprof::kArray | elemprof::kIntArray);
@@ -4404,21 +4405,23 @@ struct GraphEmit
         }
         a.bind(end);
         const std::uint32_t bc = n.bc;
-        if (n.cond)
+        if (step)
             later.push_back([this, d, mark = n.cond == 2 ? kUndefined : kHole, &past, &end] {
                 a.bind(past);
                 a.rawImm(d, mark);
                 a.rawBranch(end);
             });
         const graph::List<int> r = kept(keptFor(v));
-        later.push_back([this, o, i, d, bc, r, &none, &end, &bad] {
+        later.push_back([this, o, i, d, bc, r, asks, &none, &end, &bad] {
             a.bind(none);
             Label& below = labels.emplace_back();
             cmpWI(i, 0);
-            cond(LT, below);
+            cond(LT, asks ? bad : below);
             holes(o, bc, bad);
-            a.rawImm(d, kUndefined);
+            a.rawImm(d, asks ? kHole : kUndefined);
             a.rawBranch(end);
+            if (asks)
+                return;
             // A negative index names a property.
             a.bind(below);
             const std::int32_t room = save(r);

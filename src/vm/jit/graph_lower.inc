@@ -936,7 +936,8 @@ struct GraphLower
     void def(Id v, std::size_t k = 0) { nodeOf_[F.real(defAt_ + Id(k))] = v; }
 
     /// The frame as a template or a call of instruction `i_` wants it, and what it does with it.
-    std::uint32_t callFrame(std::uint32_t wipes)
+    /// `callee`: what lies in the register after the first of the window, if not what the program has there (`unboundCall`).
+    std::uint32_t callFrame(std::uint32_t wipes, Id callee = graph::kNo)
     {
         using namespace graph;
         CallFrame f;
@@ -960,7 +961,7 @@ struct GraphLower
                 if (n.rep != Rep::Tag || !(n.type & ty::Cell) || (n.op == NOp::KTag && !JSValue::raw(n.imm).isCell()))
                     continue;
             }
-            const Id s = make(NOp::StFrame, 0, asTag(reg(r)));
+            const Id s = make(NOp::StFrame, 0, callee != kNo && r == wipes + 1 ? callee : asTag(reg(r)));
             at(s).aux = r;
             at(s).cond = !want[r];
             f.reads.push_back(std::uint16_t(r));
@@ -2680,6 +2681,10 @@ struct GraphLower
     {
         using namespace graph;
         const Ins& in = code.code[i_];
+        if (i_ == notGiven_) {
+            def(konst(JSValue::undefined()));
+            return true;
+        }
         if (symbolRead())
             return true;
         if (const JSValue* const k = constant(asTag(reg(in.c))); k && isString(*k) && asString(*k)->interned) {
@@ -4204,7 +4209,7 @@ struct GraphLower
     bool call()
     {
         using namespace graph;
-        if (mathCall() || walkCall() || nativeCall() || tameCall() || viaCall() || shiftedCall() || directCall())
+        if (mathCall() || walkCall() || nativeCall() || tameCall() || viaCall() || shiftedCall() || unboundCall() || directCall())
             return true;
         const Ins& in = code.code[i_];
         CodeBlock* C = B.ssaDirectCallee(i_);
@@ -4287,6 +4292,43 @@ struct GraphLower
         B.holdValue(*call);
         ckBits(asTag(reg(in.b)), call->bits);
         def(callJs(C, asTag(reg(in.b + 1u)), asTag(reg(in.b + 2u)), ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), 1));
+        return true;
+    }
+    /// `f(that, ...)` of `f = call.bind(g)`, `Function.prototype.call` bound to a function: the call of `g` on `that`.
+    bool unboundCall()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        if (in.opcode() != Op::Call || in.c < 1 || in.c > 4 || noted(i_, note::Shape | note::Miss))
+            return false;
+        const JSValue f = at(reg(in.b)).op == NOp::KTag ? JSValue::raw(at(reg(in.b)).imm) : B.guessBefore(i_, in.b);
+        const Rare* const r = isFunction(f) && (static_cast<JSFunction*>(asObject(f))->flags & JSFunction::kNative) ? asObject(f)->rare() : nullptr;
+        if (!r || !isFunction(r->boundTarget) || !isFunction(r->boundThis) || (r->boundArgs && r->boundArgs->length))
+            return false;
+        auto* const call = static_cast<JSFunction*>(asObject(r->boundTarget));
+        auto* const g = static_cast<JSFunction*>(asObject(r->boundThis));
+        if (!call->rare() || call->rare()->native != B.vm_.functionCallNative || otherRealm(B.vm_, call) || otherRealm(B.vm_, g))
+            return false;
+        B.holdValue(f);
+        ckBits(asTag(reg(in.b)), f.bits);
+        const auto arg = [&](unsigned k) { return k <= in.c ? asTag(reg(in.b + 1u + k)) : konst(JSValue::undefined()); };
+        const Rare* const of = (g->flags & JSFunction::kNative) ? g->rare() : nullptr;
+        if (of && of->direct == scriptVmHasOwnProperty && in.c == 2) {
+            def(hasOwn(arg(1), arg(2)));
+            return true;
+        }
+        if (of && of->direct) {
+            const Id last = arg(4);  // (before the call)
+            const Id v = callC(ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), reinterpret_cast<std::uint64_t>(&graphDirect),
+                               {CCallee::kVm, 0, 1, 2, 3, CCallee::kImm + std::int64_t(reinterpret_cast<std::uint64_t>(of->direct)), CCallee::kImm + in.c - 1}, arg(1), arg(2), arg(3));
+            at(v).in[3] = last;
+            at(v).cond = 2;
+            def(v);
+            return true;
+        }
+        // (Where the bound function's `this` would be, which `call` does not look at, lies what is called.)
+        CodeBlock* const C = of || !g->code || !B.callsPlainly(g->code, in.c - 1u) ? nullptr : g->code;
+        def(callJs(C, konst(r->boundThis), arg(1), ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), 1));
         return true;
     }
     std::uint32_t need = 0;  ///< registers from the frame's first to past the largest frame a direct call pushes
@@ -4416,7 +4458,7 @@ struct GraphLower
     {
         using namespace graph;
         const Ins& in = code.code[i_];
-        const std::uint32_t c = callFrame(in.b);
+        const std::uint32_t c = callFrame(in.b, shift ? f : kNo);
         // `this` and two arguments go in registers too.
         const Id x = in.c >= 1 + shift ? asTag(reg(in.b + 2u + shift)) : konst(JSValue::undefined());
         const Id y = in.c >= 2 + shift ? asTag(reg(in.b + 3u + shift)) : konst(JSValue::undefined());
@@ -4444,6 +4486,7 @@ struct GraphLower
     /// Whether cells are made in place here.
     bool inPlace() const { return mem::LocalHeap::kCanPopInline && !B.vm_.ctx.options.memoryLimit; }
     /// Array literals being made: the array, how many elements it has, whether all are numbers.
+    std::uint32_t notGiven_ = ~0u;  ///< the read of an argument the call did not give (`NewArray` before it)
     Id spread_ = kNo;  ///< the array made last with what its literal begins with (`scriptVmSpreadNew`)
     struct Literal
     {
@@ -4608,6 +4651,15 @@ struct GraphLower
             const Id v = make(NOp::LdInt, ty::Any & ~(ty::Uninit | ty::Box), o, idx, make(NOp::LdDict, 0, o, tok));
             at(v).in[3] = tok;
             at(v).aux = 3;
+            const Id has = cmpBits(NE, v, kHole);
+            def(has);
+            return true;
+        }
+        if (number && met && !(met & ~(elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray))) {
+            // Arrays with places nothing is at (`forEach` along one), or asked past their end.
+            const Id v = make(NOp::LdElemAny, ty::Any & ~(ty::Uninit | ty::Box), o, index(in.b), ckCell(o));
+            at(v).aux = met;
+            at(v).cond = 3;
             const Id has = cmpBits(NE, v, kHole);
             def(has);
             return true;
@@ -5239,6 +5291,12 @@ struct GraphLower
         }
         case Op::NewArray: {
             literals_.erase(in.a);
+            if (const Ins &at1 = code.code[i_ + 1], &at2 = code.code[i_ + 2]; in.c == 2 && !in.b && at1.opcode() == Op::LoadInt && at1.a != in.a && at2.opcode() == Op::GetElem &&
+                                                                              at2.b == in.a && at2.c == at1.a && !noted(i_, note::Shape | note::Miss) && B.vm_.plainHoleStores()) {
+                // `arguments[2]` of a call that gave no third one: `Object.prototype` has no such name either.
+                ckValid(B.vm_.holeStoreCell());
+                notGiven_ = i_ + 2;
+            }
             if (const Ins& next = code.code[i_ + 1]; Op(next.op) == Op::SpreadArr && next.b == in.a && next.c != in.a && inPlace() && !noted(i_, note::Shape | note::Miss))
                 return def(spread_ = callC(ty::Obj, reinterpret_cast<std::uint64_t>(&scriptVmSpreadNew), {CCallee::kVm, 0, CCallee::kImm + in.b}, asTag(reg(next.c))));
             if (!inPlace() || in.b > (in.c ? JSArray::kSmall : numberLiteralAt(code, i_) ? 16u : JSArray::kMostSmall))

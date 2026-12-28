@@ -1396,7 +1396,7 @@ static Shape* shapeWithAttrs(VM& vm, Shape* s, std::uint32_t i, bool counted, F&
 
 bool JSObject::harden(VM& vm, bool freeze)
 {
-    if (cls() != ObjClass::Plain || vm.isGlobal(this) || shapeOf(vm)->isDictionary())
+    if ((cls() != ObjClass::Plain && cls() != ObjClass::Function) || vm.isGlobal(this) || shapeOf(vm)->isDictionary())
         return false;
     VM::Hardened& known = vm.hardened[h.shape % std::size(vm.hardened)];
     const Shape* t = known.from == h.shape && known.frozen == freeze ? vm.shapeById(known.to) : nullptr;
@@ -1441,7 +1441,7 @@ bool JSObject::setAttrs(VM& vm, Key key, std::uint8_t attrs)
         if (s->entryAt(std::uint32_t(i)).attrs == attrs)
             return true;
         Shape* t = std::uint32_t(i) == s->count - 1 ? s->withLastAttrs(vm, attrs)
-                   : cls() == ObjClass::Plain && !vm.isGlobal(this)
+                   : (cls() == ObjClass::Plain || cls() == ObjClass::Function) && !vm.isGlobal(this)
                        ? shapeWithAttrs(vm, s, std::uint32_t(i), true, [&](const Entry& e) { return e.key == key ? attrs : e.attrs; })
                        : nullptr;
         if (t) {

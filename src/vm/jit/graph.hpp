@@ -379,6 +379,7 @@ enum : std::uint16_t {
     X(TyBase, Ptr, nf::Pure)                                      \
     X(Param, Tag, 0)                                              \
     X(Phi, None, 0)                                               \
+    /* `aux`: what it stands for is so wherever its inputs, checks, have been made. */ \
     X(Proof, None, 0)                                             \
     X(LdFrame, Tag, nf::Effect)                                   \
     X(StFrame, None, nf::Effect)                                  \
@@ -465,6 +466,8 @@ enum : std::uint16_t {
     X(CkCls, None, nf::Load | nf::Guard)                          \
     X(CkBits, None, nf::Pure | nf::Guard)                         \
     X(CkNotBits, None, nf::Pure | nf::Guard)                      \
+    /* The two arrays are not one. */                              \
+    X(CkOther, None, nf::Pure | nf::Guard)                        \
     X(CkFn, None, nf::Load | nf::Guard)                           \
     X(CkPair, None, nf::Load | nf::Guard)                         \
     X(CkValid, None, nf::Load | nf::Guard)                        \
@@ -535,6 +538,8 @@ enum : std::uint16_t {
     X(StElemF, None, nf::Effect)                                  \
     X(StElemN, None, nf::Effect | nf::Guard)                      \
     X(StLit, None, nf::Effect)                                    \
+    /* One more element at the end of an array of values that a literal makes. */ \
+    X(PushLit, None, nf::Effect | nf::Guard | nf::Cold)           \
     X(PutElem, None, nf::Effect | nf::Cold)                       \
     X(ArrCall, Tag, nf::Effect | nf::Cold)                        \
     X(TabFind, Ptr, nf::Load | nf::Guard | nf::CCall)             \

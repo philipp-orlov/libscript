@@ -363,6 +363,42 @@ struct Pieces
     }
 };
 
+/// The usual few short pieces, whole numbers among them: their text, made in one go on the stack. Null for anything else.
+[[gnu::always_inline]] inline StringCell* joinShort(VM& vm, const JSValue* v, std::uint32_t n)
+{
+    constexpr std::size_t kRoom = 96, kNumber = 8;
+    Char text[kRoom + kNumber];
+    Char* to = text;
+    bool number = false;
+    for (std::uint32_t i = 0; i < n; ++i) {
+        if (v[i].isInt32() && std::uint32_t(v[i].asInt32()) < 100000000) {
+            const std::uint64_t k = std::uint32_t(v[i].asInt32());
+            const std::size_t digits = digitCount(k);
+            writeDigits(k, to, digits);
+            to += digits;
+            number = true;
+        } else if (isString(v[i])) {
+            const StringCell* const c = asString(v[i]);
+            if ((c->bits & (StringCell::kRope | StringCell::kLatin1)) || c->length > std::size_t(text + kRoom - to))
+                return nullptr;
+            copyUnits(to, c->text().data(), c->length);
+            to += c->length;
+        } else {
+            return nullptr;
+        }
+        if (to > text + kRoom)
+            return nullptr;
+    }
+    // (Of strings only it may be one of them, or a rope.)
+    if (!number || !vm.ctx.traced)
+        return nullptr;
+    const std::size_t length = std::size_t(to - text);
+    StringCell* const made = vm.ctx.newTraced<StringCell>(TraceHeap::Space::Leaves, sizeof(StringCell) + length * sizeof(Char), StringView());
+    made->length = std::uint32_t(length);
+    copyUnits(made->mutableChars(), text, length);
+    return made;
+}
+
 }  // namespace
 
 JSValue concatAll(VM& vm, const JSValue* v, std::uint32_t n, CodeBlock* code, std::uint32_t index)
@@ -370,6 +406,8 @@ JSValue concatAll(VM& vm, const JSValue* v, std::uint32_t n, CodeBlock* code, st
     // (Two names are perhaps one: `VM::joinsSeen`.)
     if (n == 2 && isString(v[0]) && isString(v[1]) && asString(v[0])->interned && asString(v[1])->interned)
         return concatStrings(vm, v[0], v[1]);
+    if (StringCell* const made = joinShort(vm, v, n))
+        return JSValue::cell(made);
     // Up to `kFlat` units in one new string; more, and the pieces are joined in pairs as `+` joins them.
     Pieces pieces;
     if (pieces.look(v, n) && pieces.total > 0) {

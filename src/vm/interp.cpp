@@ -7361,7 +7361,8 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSpreadNew(VM* vm, std::uint64_t 
     try {
         const JSArray* const list = static_cast<JSArray*>(asObject(v));
         const std::uint32_t n = list->length;
-        if (n + more <= JSArray::kMostSmall && !list->nums() && arrayIterationIntact(*vm, v)) {
+        if (n + more <= JSArray::kMostSmall && !list->nums() &&
+            ((vm->arrayIterationEpoch == vm->globalEpoch && list->h.shape == vm->arrayRootShape) || arrayIterationIntact(*vm, v))) {
             JSArray* const to = smallArray(*vm, n + std::uint32_t(more));
             to->length = n;
             to->packed = list->boxed() ? list->packed : n;
@@ -7690,6 +7691,13 @@ static void noteNotArray(CodeBlock* code, std::uint32_t index)
         code->prof[index] |= opt::kProfFailed;
 }
 
+/// What an `IterInit` notes of the plain array it met: 1 for one of int32s, 2 for one of doubles.
+static std::uint8_t noteWalk(JSValue array)
+{
+    const auto* const a = static_cast<const JSArray*>(asObject(array));
+    return a->ints() ? 1 : a->nums() ? 2 : 0;
+}
+
 int jitIterInit(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
@@ -7699,6 +7707,8 @@ int jitIterInit(VM& vm, std::uint32_t index)
     const bool array = arrayIterationIntact(vm, src);
     if (!array)
         noteNotArray(c.code, index);
+    else if (index < c.code->prof.size())
+        c.code->prof[index] |= noteWalk(src);
     const bool typed = !array && typedIterationIntact(vm, src);
     if (typed)
         noteTyped(c.code, index, src);

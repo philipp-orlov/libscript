@@ -604,7 +604,7 @@ struct RealmState
     /// The array methods that call back, written in JavaScript (builtins_array.cpp): made at the first use, undefined
     /// before. `callbackElements`: the elements the native loops of those methods have done, up to where the
     /// JavaScript loops take over.
-    JSValue scriptCallbacks[26];
+    JSValue scriptCallbacks[27];
     /// The built-in functions written in JavaScript (builtins_script.cpp): made at the first use, undefined before.
     JSValue scriptBuiltins[16];
     /// What intl.js exports (builtins_intl.cpp): undefined before the first use of Intl, null with no ICU on the system.
@@ -629,6 +629,9 @@ struct RealmState
     /// `[Symbol.iterator]` of Set's and Map's prototypes as made, and where `globalEpoch` was when they were found so.
     JSValue tableIterators[2] = {JSValue::undefined(), JSValue::undefined()};
     std::uint32_t tableEpoch[2] = {~0u, ~0u};
+    /// While it is `globalEpoch`: the prototype in `adderProto` has the `set` or `add` a Map, a Set, a WeakMap or a WeakSet was made with.
+    std::uint32_t adderEpoch[4] = {~0u, ~0u, ~0u, ~0u};
+    const JSObject* adderProto[4] = {};
     std::uint32_t collections = 1;  ///< how many there were (`GraphExits::forgotAt`)
     std::uint32_t tableNextEpoch[3] = {~0u, ~0u, ~0u};  ///< the same for the iterators of Sets, Maps and arrays (`bi::appendTable`)
     std::uint32_t tableShapes[2][2] = {};  ///< the shapes of such tables, for compiled code (`bi::tableWalk`)
@@ -933,6 +936,13 @@ struct VM : EngineRuntime, RealmState
         Key key = nullptr;
     };
     Cut cuts[16];
+    /// What `JSObject::harden` has made of the shape `from`.
+    struct Hardened
+    {
+        std::uint32_t from = 0, to = 0;
+        bool frozen = false;
+    };
+    Hardened hardened[16];
     /// Where the function of code `uid` was last found as a proxy's trap (`noteTrapOf`): slot `slot`, of `inside` slots in place, of a
     /// handler of shape `shape`.
     struct TrapPlace

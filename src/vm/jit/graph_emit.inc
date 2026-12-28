@@ -1016,6 +1016,7 @@ struct GraphEmit
         case NOp::NewObj: w.early = bit(8) | bit(3) | bit(2) | bit(1); w.out = 8; w.regIn = 0; break;
         case NOp::NewBox: case NOp::NewArr: case NOp::NewClos: w.early = bit(8) | bit(3) | bit(2) | bit(1); w.outEarly = true; w.regIn = n.op == NOp::NewArr ? 1 : 0; break;
         case NOp::PutElem: w.early = bit(1) | bit(2) | bit(3); break;
+        case NOp::PushLit: w.early = bit(1) | bit(2); break;
         case NOp::StPoly: w.early = bit(1); break;
         case NOp::LdDict: case NOp::LdInt: case NOp::LdNth: w.outEarly = true; break;
         case NOp::StInt: w.early = bit(1) | bit(2); break;
@@ -1197,7 +1198,14 @@ struct GraphEmit
         case NOp::MulIO: case NOp::DivIO: case NOp::ModIO: case NOp::NonNeg: case NOp::AbsIO: return note::Overflow;
         case NOp::CkHoleF: return n.flag & kFFirst ? note::Ran : note::Miss;
         case NOp::CkTyped: return n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::Call ? note::NotInt : note::Shape;
-        case NOp::CkBound: case NOp::CkNotBits: case NOp::CkFill: case NOp::StElemN: case NOp::LdChar: case NOp::CharStr: case NOp::HasText: return note::Miss;
+        // (An array walked is not of values, has a hole, or in a pattern no element there: `GraphLower::walked`.)
+        case NOp::CkCls: case NOp::CkBound: case NOp::CkNotBits: {
+            const Op op = n.bc < g.code->code.size() ? g.code->code[n.bc].opcode() : Op::Mov;
+            return (op == Op::IterInit || op == Op::IterNext) && !(n.op == NOp::CkCls && n.aux != std::uint32_t(ObjClass::Array)) ? note::Ran
+                   : n.op == NOp::CkCls                                                                                           ? note::Shape
+                                                                                                                                  : note::Miss;
+        }
+        case NOp::CkOther: case NOp::CkFill: case NOp::StElemN: case NOp::LdChar: case NOp::CharStr: case NOp::HasText: return note::Miss;
         case NOp::StPoly: return n.flag & kFRun ? note::Other : note::Miss;
         case NOp::CallC: case NOp::Join: case NOp::Append: case NOp::StrOrder: return note::Shape | note::Miss;
         case NOp::CallN: return note::NotNum;
@@ -2221,6 +2229,10 @@ struct GraphEmit
             cmpWI(kT3, std::int32_t(n.aux));
             cond(NE, out(v));
             return;
+        case NOp::CkOther:
+            cmpX(gpr(n.in[0], kT0), gpr(n.in[1], kT1));
+            cond(EQ, out(v));
+            return;
         case NOp::CkBits: case NOp::CkNotBits:
             if (nd(n.in[0]).rep == Rep::Raw) {
                 const int x = fpr(n.in[0]);
@@ -2868,6 +2880,7 @@ struct GraphEmit
         case NOp::NewArr: newArr(v); break;
         case NOp::NewClos: newClos(v); break;
         case NOp::StLit: stLit(v); return;
+        case NOp::PushLit: pushLit(v); return;
         case NOp::LdArgc: ld(At::LdrW, outG(v), kFr, kFrameArgc); break;
         case NOp::ArrCall: arrCall(v); break;
         case NOp::TabFind: tabFind(v); break;
@@ -4495,6 +4508,32 @@ struct GraphEmit
         }, back, d);
     }
     /// Element `aux` of a literal being made: nobody else has the array, which has room.
+    void pushLit(Id v)
+    {
+        const Node& n = nd(v);
+        Label& again = labels.emplace_back();
+        a.bind(again);
+        const int o = gpr(n.in[0], kT0), x = gpr(n.in[1], kT1);
+        Label& bad = out(v);
+        Label& full = labels.emplace_back();
+        ld(At::LdrW, 1, o, kArrayLength);
+        ld(At::LdrW, kT3, o, kArrayCapacity);
+        cmpW(1, kT3);
+        cond(graph::HS, full);
+        packed(o, 1, x, nd(n.in[1]).type);
+        ld(At::LdrX, 2, o, kArrayElems);
+        a.rawMemAt(At::StrX, x, 2, 1);
+        a.raw(0x11000400u | 1u << 5 | kT3);  // add kT3, w1, 1
+        ld(At::StrW, kT3, o, kArrayLength);
+        const std::uint32_t place = place_;
+        later.push_back([this, v, place, &again, &full, &bad] {
+            a.bind(full);
+            const std::uint32_t was = place_;
+            place_ = place;
+            moreRoom(v, again, bad);
+            place_ = was;
+        });
+    }
     void stLit(Id v)
     {
         using namespace graph;
@@ -6483,7 +6522,7 @@ struct GraphEmit
     bool forgets(std::uint32_t b) const { return std::find(forget_.begin(), forget_.end(), b) != forget_.end(); }
     std::uint32_t past(std::uint32_t s) const
     {
-        for (int k = 0; k < 64; ++k) {
+        for (std::size_t k = 0; k < G.blocks.size(); ++k) {
             const graph::GBlock& b = G.blocks[s];
             const Id last = b.code.back();
             if (s == 0 || b.header || forgets(s) || nd(last).op != NOp::Jump || nd(last).state != kNo || !A.atStart[s].empty() || !A.atEnd[s].empty() ||

@@ -155,6 +155,9 @@ struct JSObject
     bool deleteOwn(VM& vm, Key key);
     /// Change the attributes of an own property: false when there is none.
     bool setAttrs(VM& vm, Key key, std::uint8_t attrs);
+    /// No property of a plain object can be configured any more, nor written with `freeze`, its private names aside: in one go, and the
+    /// object keeps a shape that others have. False with nothing done for a dictionary and what is to become one.
+    bool harden(VM& vm, bool freeze);
     void toDictionary(VM& vm);
     /// A dictionary that becomes a prototype: into the shape tree again, when it lost no property and has no more than
     /// `kMaxPrototypeProperties`.

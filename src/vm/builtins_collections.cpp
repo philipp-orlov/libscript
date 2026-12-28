@@ -21,6 +21,8 @@ namespace internal {
 namespace vm {
 namespace bi {
 
+static bool tablePristine(VM& vm, JSObject* o);
+
 namespace {
 
 struct KeyBox
@@ -197,8 +199,9 @@ struct KeyIndex
     TableVec<std::uint32_t, 8> slots;
     std::size_t used = 0;  ///< slots that are not empty
 
+    /// `hash` is `spread(key)`.
     template <class Entries>
-    int find(const Entries& entries, JSValue key) const noexcept
+    int find(const Entries& entries, JSValue key, std::size_t hash) const noexcept
     {
         if (slots.empty())
             return -1;
@@ -206,7 +209,7 @@ struct KeyIndex
         if (isString(key) && asString(key)->interned) {
             // An atom, the usual string key: another atom is another key, by its bits.
             const auto* text = asString(key);
-            for (std::size_t at = spread(key) & mask;; at = (at + 1) & mask) {
+            for (std::size_t at = hash & mask;; at = (at + 1) & mask) {
                 const std::uint32_t s = slots[at];
                 if (!s)
                     return -1;
@@ -219,7 +222,7 @@ struct KeyIndex
         const bool same = !(key.isNumber() || isString(key) || isBigInt(key));
         const bool small = key.isInt32();  // two small integers with other bits are other numbers
         const StringCell* text = isString(key) ? asString(key) : nullptr;
-        for (std::size_t at = spread(key) & mask;; at = (at + 1) & mask) {
+        for (std::size_t at = hash & mask;; at = (at + 1) & mask) {
             const std::uint32_t s = slots[at];
             if (!s)
                 return -1;
@@ -228,19 +231,20 @@ struct KeyIndex
                 return int(s - 1);
         }
     }
-    /// The entry at `position` has just been added.
+    /// The entry at `position` has just been added, with a key of this `hash`.
     template <class Entries>
-    void add(JSObject* owner, const Entries& entries, std::uint32_t position)
+    void add(JSObject* owner, const Entries& entries, std::uint32_t position, std::size_t hash)
     {
         if ((used + 1) * (used < 8 || used >= 64 ? 2 : 4) > slots.size())
             rebuild(owner, entries);
         else
-            place(entries[position].key, position);
+            place(hash, position);
     }
+    /// `more`: how many entries are about to be added.
     template <class Entries>
-    void rebuild(JSObject* owner, const Entries& entries)
+    void rebuild(JSObject* owner, const Entries& entries, std::size_t more = 0)
     {
-        std::size_t live = 0;
+        std::size_t live = more;
         for (const auto& e : entries)
             live += e.live;
         // (A small table that lives is asked for the same few keys all the time: two of them in one place are worth the room.)
@@ -252,14 +256,14 @@ struct KeyIndex
         used = 0;
         for (std::uint32_t i = 0; i < entries.size(); ++i)
             if (entries[i].live)
-                place(entries[i].key, i);
+                place(spread(entries[i].key), i);
     }
 
 private:
-    void place(JSValue key, std::uint32_t position) noexcept
+    void place(std::size_t hash, std::uint32_t position) noexcept
     {
         const std::size_t mask = slots.size() - 1;
-        std::size_t at = spread(key) & mask;
+        std::size_t at = hash & mask;
         while (slots[at])
             at = (at + 1) & mask;
         slots[at] = position + 1;
@@ -275,6 +279,7 @@ struct TableState : NativeState
     std::uint64_t nextSeq = 1;
     std::uint32_t dead = 0;
     std::uint32_t last = 0;  ///< the position of the entry found last
+    std::uint32_t front = 0;  ///< no entry before this one is live
     bool isMap;
     bool weak;
 
@@ -292,7 +297,7 @@ struct TableState : NativeState
     {
         entries.drop(vm);
         index.slots.drop(vm);
-        dead = last = 0;
+        dead = last = front = 0;
     }
     void values(Vec<JSValue>& out) const override
     {
@@ -323,15 +328,24 @@ struct TableState : NativeState
     /// looked at before the index, whose slots are all over memory.
     int position(JSValue key)
     {
+        const int at = nearLast(key);
+        return at >= 0 ? at : position(key, KeyIndex::spread(key));
+    }
+    int position(JSValue key, std::size_t hash)
+    {
+        const int at = index.find(entries, key, hash);
+        if (at >= 0)
+            last = std::uint32_t(at);
+        return at;
+    }
+    int nearLast(JSValue key) noexcept
+    {
         for (std::size_t at = last; at < std::size_t(last) + 2 && at < entries.size(); ++at)
             if (entries[at].key.bits == key.bits && entries[at].live) {
                 last = std::uint32_t(at);
                 return int(at);
             }
-        const int at = index.find(entries, key);
-        if (at >= 0)
-            last = std::uint32_t(at);
-        return at;
+        return -1;
     }
     Entry_* find(JSValue key)
     {
@@ -352,7 +366,10 @@ struct TableState : NativeState
     {
         if (key.isDouble() && key.asDouble() == 0)
             key = JSValue::int32(0);
-        if (Entry_* e = find(key)) {
+        const int near = nearLast(key);
+        const std::size_t hash = near < 0 ? KeyIndex::spread(key) : 0;
+        if (const int at = near < 0 ? position(key, hash) : near; at >= 0) {
+            Entry_* const e = &entries[std::size_t(at)];
             if (e->value.bits == value.bits)
                 return;
             retain(value);
@@ -369,7 +386,15 @@ struct TableState : NativeState
         if (!entries.begin())
             takeFirst();
         entries.push_back(owner, Entry_{key, value, nextSeq++, true});
-        index.add(owner, entries, std::uint32_t(entries.size() - 1));
+        index.add(owner, entries, std::uint32_t(entries.size() - 1), hash);
+    }
+    /// Room for `n` entries in an empty table.
+    void reserve(std::size_t n)
+    {
+        if (n > 2) {
+            entries.move(owner, n);
+            index.rebuild(owner, entries, n);
+        }
     }
     bool remove(JSValue key)
     {
@@ -385,6 +410,8 @@ struct TableState : NativeState
         release(v);
         if (dead > 32 && dead > entries.size() / 2)
             compact();
+        while (front < entries.size() && !entries[front].live)  // (each once: a table used as a queue is not looked through from its start)
+            ++front;
         return true;
     }
     void removeAll()
@@ -410,7 +437,7 @@ struct TableState : NativeState
         // A table that held many more once (a burst) gives the room back: a quarter or less in use.
         if (entries.capacity() > 16 && to * 4 <= entries.capacity())
             entries.move(owner, std::max<std::size_t>(to, 2));
-        dead = last = 0;
+        dead = last = front = 0;
         index.rebuild(owner, entries);
     }
     /// The first live entry after sequence `after`. `hint`: where the entry of `seq` was last (an iterator's), kept up.
@@ -420,6 +447,8 @@ struct TableState : NativeState
                       ? entries.begin() + std::ptrdiff_t(*hint) + 1
                       : std::upper_bound(entries.begin(), entries.end(), seq,
                                          [](std::uint64_t s, const Entry_& e) { return s < e.seq; });
+        if (it < entries.begin() + front)
+            it = entries.begin() + front;
         while (it != entries.end() && !it->live)
             ++it;
         if (hint && it != entries.end())
@@ -559,6 +588,58 @@ bool validKey(VM& vm, const Kind& k, JSValue key)
 
 NATIVE(tableSet);
 
+/// The entries of the new table `o` from a plain array, a Map or a Set that iterates as made, where the `set` or `add` it has is
+/// the one it was made with: no code of the program runs. False with nothing done for anything else.
+static bool fillPlain(VM& vm, JSObject* o, const Kind& k, JSValue init)
+{
+    if (!isObject(init))
+        return false;
+    const std::size_t kind = std::size_t(&k - kKinds);
+    JSObject* const proto = o->proto(vm);
+    if (vm.adderEpoch[kind] != vm.globalEpoch || vm.adderProto[kind] != proto) {
+        std::uint8_t attrs = 0;
+        const JSValue* const slot = proto ? proto->findOwn(vm, k.isMap ? vm.atoms.set : vm.atoms.add, &attrs) : nullptr;
+        if (!slot || (attrs & attr::kAccessor) || !isFunction(*slot) || !(static_cast<JSFunction*>(asObject(*slot))->flags & JSFunction::kNative))
+            return false;
+        const Rare* const r = asObject(*slot)->rare();
+        if (!r || r->native != tableSet || &kindOf(r->nativeData) != &k || !vm.watchMethod(proto, proto))
+            return false;
+        vm.adderEpoch[kind] = vm.globalEpoch;
+        vm.adderProto[kind] = proto;
+    }
+    TableState& t = *tableOf(o);
+    if (!arrayIterationIntact(vm, init)) {
+        // (Of the other kind only a Set of pairs could be meant: seldom.)
+        if (asObject(init)->cls() != k.cls || !tablePristine(vm, asObject(init)))
+            return false;
+        const TableState& from = *tableOf(asObject(init));
+        t.reserve(from.size());
+        for (const Entry_& e : from.entries)
+            if (e.live)
+                t.set(e.key, e.value);
+        return true;
+    }
+    const auto* const a = static_cast<const JSArray*>(asObject(init));
+    const std::uint32_t n = a->length;
+    for (std::uint32_t i = 0; i < n; ++i) {
+        const JSValue item = a->get(i);
+        if (item.isHole() || (!k.isMap && k.weak && !isObject(item)))
+            return false;
+        if (k.isMap) {
+            const auto* const pair = isArray(item) ? static_cast<const JSArray*>(asObject(item)) : nullptr;
+            if (!pair || pair->length < 2 || pair->holeAt(0) || pair->holeAt(1) || (k.weak && !isObject(pair->get(0))))
+                return false;
+        }
+    }
+    t.reserve(n);
+    for (std::uint32_t i = 0; i < n; ++i) {
+        const JSValue item = a->get(i);
+        const auto* const pair = k.isMap ? static_cast<const JSArray*>(asObject(item)) : nullptr;
+        t.set(storedKey(vm, pair ? pair->get(0) : item), pair ? pair->get(1) : JSValue::undefined());
+    }
+    return true;
+}
+
 NATIVE(tableCtor)
 {
     UNUSED();
@@ -575,7 +656,7 @@ NATIVE(tableCtor)
         o->h.cls = std::uint8_t(k.cls);  // (after the state is there: the class says where to find it)
     }
     const JSValue init = arg(args, argc, 0);
-    if (!init.isNullish()) {
+    if (!init.isNullish() && !fillPlain(vm, o, k, init)) {
         // The entries go in through the `set` or `add` the new object has, which a subclass may have replaced.
         Handle adder = Handle::adopt(getProperty(vm, self, k.isMap ? vm.atoms.set : vm.atoms.add));
         if (adder.get().isException())
@@ -1741,6 +1822,12 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmTablePut(VM* vm, std::uint64_t s
     } catch (...) {
         return 0;
     }
+}
+
+JSObject* newTableFrom(VM& vm, JSFunction* f, JSValue init)
+{
+    JSObject* const made = newTableObject(vm, f);
+    return init.isNullish() || bi::fillPlain(vm, made, bi::kindOf(f->rare()->nativeData), init) ? made : nullptr;
 }
 
 JSObject* newTableObject(VM& vm, JSFunction* f, Shape* root)

@@ -12,6 +12,7 @@
 #include "jit/code_region.hpp"
 
 #include "script/internal/heap.hpp"
+#include "script/internal/ecmascript/object.hpp"
 
 namespace script {
 namespace internal {
@@ -1260,9 +1261,11 @@ bool JSObject::takeAllFrom(VM& vm, JSObject* from, const JSArray* but)
     } else {
         Key keys[kMost];
         Shape* s = theirs;
+        bool plain = true;
         for (std::uint32_t k = count; k > 0; --k, s = s->parent) {
-            if (s->attrs != attr::kDefault)
+            if ((s->attrs & (attr::kEnumerable | attr::kAccessor)) != attr::kEnumerable)
                 return false;
+            plain = plain && s->attrs == attr::kDefault;
             keys[k - 1] = s->key;
         }
         if (but) {
@@ -1280,8 +1283,8 @@ bool JSObject::takeAllFrom(VM& vm, JSObject* from, const JSArray* but)
                 return true;
         }
         last = theirs;
-        if (s != mine || but) {
-            // Another tree (another number of slots in place, another prototype): the shape of the same names in this one.
+        if (s != mine || but || !plain) {
+            // Another tree, or a frozen object (another number of slots in place, another prototype): the shape of the same names in this one.
             last = mine;
             for (std::uint32_t k = 0; k < count && last; ++k)
                 last = last->after(vm, keys[k], attr::kDefault);
@@ -1327,6 +1330,53 @@ void JSObject::putOwn(VM& vm, Key key, JSValue value, std::uint8_t attrs)
     addProperty(vm, key, value, attrs);
 }
 
+/// The shape of a plain object of shape `s` whose properties from the place `i` on have the attributes `attrsOf` gives for each: the
+/// same properties, in the same places. Null when the object is to become a dictionary. `counted`: as for `shapeWithout`, new
+/// shapes are made only while there are few (attributes that change one by one, in any order).
+template <class F>
+static Shape* shapeWithAttrs(VM& vm, Shape* s, std::uint32_t i, bool counted, F&& attrsOf)
+{
+    constexpr std::uint32_t kMost = 32, kNewShapes = 512;
+    if (s->count > kMost)
+        return nullptr;
+    Shape* t = s;
+    while (t->count > i)
+        t = t->parent;
+    for (std::uint32_t k = i; t && k < s->count; ++k) {
+        const Entry e = s->entryAt(k);
+        const std::uint8_t attrs = attrsOf(e);
+        Shape* next = t->findTransition(e.key, attrs);
+        if (!next && (!counted || vm.cutShapes < kNewShapes)) {
+            vm.cutShapes += counted;
+            next = t->after(vm, e.key, attrs);
+        }
+        t = next;
+    }
+    return t;
+}
+
+bool JSObject::harden(VM& vm, bool freeze)
+{
+    if (cls() != ObjClass::Plain || vm.isGlobal(this) || shapeOf(vm)->isDictionary())
+        return false;
+    VM::Hardened& known = vm.hardened[h.shape % std::size(vm.hardened)];
+    const Shape* t = known.from == h.shape && known.frozen == freeze ? vm.shapeById(known.to) : nullptr;
+    if (!t || t->id != known.to) {
+        t = shapeWithAttrs(vm, shapeOf(vm), 0, false, [&](const Entry& e) {
+            if (e.key->kind == detail::CellKind::Symbol && static_cast<const ecmascript::SymbolCell*>(e.key)->isPrivate)
+                return e.attrs;
+            return std::uint8_t(e.attrs & ~(attr::kConfigurable | (freeze && !(e.attrs & attr::kAccessor) ? attr::kWritable : 0)));
+        });
+        if (!t)
+            return false;
+        known = {h.shape, t->id, freeze};
+    }
+    h.shape = t->id;
+    if (isProto())
+        vm.invalidateChain(this);
+    return true;
+}
+
 bool JSObject::setAttrs(VM& vm, Key key, std::uint8_t attrs)
 {
     if (vm.isGlobal(this))
@@ -1351,7 +1401,10 @@ bool JSObject::setAttrs(VM& vm, Key key, std::uint8_t attrs)
             return false;
         if (s->entryAt(std::uint32_t(i)).attrs == attrs)
             return true;
-        Shape* t = std::uint32_t(i) == s->count - 1 ? s->withLastAttrs(vm, attrs) : nullptr;
+        Shape* t = std::uint32_t(i) == s->count - 1 ? s->withLastAttrs(vm, attrs)
+                   : cls() == ObjClass::Plain && !vm.isGlobal(this)
+                       ? shapeWithAttrs(vm, s, std::uint32_t(i), true, [&](const Entry& e) { return e.key == key ? attrs : e.attrs; })
+                       : nullptr;
         if (t) {
             h.shape = t->id;
         } else {

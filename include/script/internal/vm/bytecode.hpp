@@ -349,6 +349,10 @@ struct CodeHead
         /// `this` is an object. (Of no program, whose bits here are its realm's.)
         kPlain = 16777216,
         kPlainThis = 33554432,
+        /// `kPlain`, and of no more registers than optimized code keeps room for (`kBareRegs`), and not `kArgCount`: its
+        /// calls of functions it does not know ask for nothing else.
+        kBare = 67108864,
+        kPlainAll = kPlain | kBare,
         /// Code of the host (`ModuleInfo::hostScope`): its global names are the global object's properties, never the
         /// `let`, `const` and `class` that a program's scripts declare. So are those of the engine's own (`kBuiltin`).
         kHostScope = 2097152,
@@ -361,6 +365,7 @@ struct CodeHead
         kOrphan = 4194304,  ///< nothing counts it: in `VM::orphanCode_` until a collection finds no function of it
     };
     static constexpr std::uint32_t kRestRoom = 4;
+    static constexpr std::uint32_t kBareRegs = 256;  ///< see `kBare`
     static constexpr std::uint16_t kRestItself = 0xFFFF;  ///< `Op::RestList`'s c: the array of the rest parameter as it is, into b
 
     std::uint32_t refs = 1;  ///< holders of the block; its functions are not counted (a collection marks their blocks)

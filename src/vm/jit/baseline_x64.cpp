@@ -13264,7 +13264,7 @@ void VM::dropColdCode() noexcept
         dropped += code->tier1->bytes;
         releaseTier1(code->tier1, this);
         code->tier1 = nullptr;
-        code->flags &= ~std::uint32_t(CodeBlock::kPlain);
+        code->flags &= ~std::uint32_t(CodeBlock::kPlainAll);
         code->hotness = 0;
         code->tier1Failed = false;
         code->tier2Counter = 0x40000000;
@@ -13323,7 +13323,7 @@ bool VM::forgetShapeIds() noexcept
             codeDropped_ += code->tier1->bytes;
             releaseTier1(code->tier1, this);
             code->tier1 = nullptr;
-            code->flags &= ~std::uint32_t(CodeBlock::kPlain);
+            code->flags &= ~std::uint32_t(CodeBlock::kPlainAll);
             code->hotness = 0;
             code->tier1Failed = false;
             code->tier2Counter = 0x40000000;

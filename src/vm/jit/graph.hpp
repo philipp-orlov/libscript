@@ -635,7 +635,7 @@ constexpr std::uint8_t kShifted = 2;
 
 /// Conditions, by arm64's numbers.
 /// The registers a function may have that a call of an unknown one runs (`GraphEmit::callAny`): the entry has seen to their room.
-inline constexpr std::uint32_t kAnyCalleeRegs = 256;
+inline constexpr std::uint32_t kAnyCalleeRegs = CodeBlock::kBareRegs;
 enum Cc : std::uint8_t { EQ = 0, NE = 1, HS = 2, LO = 3, MI = 4, PL = 5, VS = 6, VC = 7, HI = 8, LS = 9, GE = 10, LT = 11, GT = 12, LE = 13 };
 
 struct Node

@@ -6241,10 +6241,11 @@ struct GraphEmit
             a.cmp(RCX, mem(RAX, kFnCode));
             a.jcc(CNE, any ? other : slow);
         } else {
-            if (!frameKnown)
-                B.needObject(RAX, slow);
-            a.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Function));
-            a.jcc(CNE, slow);
+            if (!frameKnown) {
+                a.test(RAX, R15);
+                a.jcc(CNE, slow);
+            }
+            isFunctionCell(slow);
             a.mov(RCX, mem(RAX, kFnCode));
             a.test(RCX, RCX);
             a.jcc(CE, slow);
@@ -6361,6 +6362,13 @@ struct GraphEmit
         last.push_back([this, i, &slow, &end, dst = in.a] { longWay(i, slow, end, dst); });
         movX(outG(v), 8);
     }
+    /// On when the cell in x8 is a function.
+    void isFunctionCell(Label& no)
+    {
+        static_assert(kHdrKind == kHdrCls + 1);
+        a.cmpI16(mem(RAX, kHdrCls), std::uint16_t(kObjectKind << 8 | unsigned(ObjClass::Function)));
+        a.jcc(CNE, no);
+    }
     /// The function in x8, `this` in x4, two arguments in x5 and x10: called when it is one of JavaScript that asks for a frame
     /// only, else to `slow`. `more`: to `fillUp`. `note`: the site's profile hears of it (`noteCallee`).
     void anyScript(graph::Id v, Label& slow, Label& more, Label& filled, bool note = false)
@@ -6370,13 +6378,47 @@ struct GraphEmit
         const std::uint32_t i = n.bc;
         const Ins& in = code.code[i];
         const unsigned shift = n.cond == graph::kShifted, base = in.b + shift, argc = in.c - shift;
-        if (nd(n.in[0]).type != ty::Obj)
-            B.needObject(RAX, slow);
-        a.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Function));
-        a.jcc(CNE, slow);
-        B.testScriptHere(mem(RAX, kFnFlags), RCX);
-        a.jcc(CNE, slow);
+        // Most ask for nothing but a frame (`CodeBlock::kBare`; a native has no code): the others are looked at behind.
+        Label &all = labels.emplace_back(), &known = labels.emplace_back();
+        if (nd(n.in[0]).type != ty::Obj) {
+            a.test(RAX, R15);
+            a.jcc(CNE, slow);
+        }
+        isFunctionCell(slow);
         a.mov(RCX, mem(RAX, kFnCode));
+        a.test(RCX, RCX);
+        a.jcc(CE, slow);
+        a.mov32(RSI, mem(RCX, kCbFlags));
+        a.testI(RSI, CodeBlock::kBare);
+        a.jcc(CE, all);
+        if (nd(n.in[1]).type != ty::Obj) {
+            // (Only an object, or a function that takes `this` as it comes.)
+            Label& fine = labels.emplace_back();
+            a.testI(RSI, CodeBlock::kPlainThis);
+            a.jcc(CE, fine);
+            B.needObject(R8, slow);
+            a.bind(fine);
+        }
+        a.bind(known);
+        later.push_back([this, argc, object = nd(n.in[1]).type == ty::Obj, &slow, &all, &known] {
+            a.bind(all);
+            B.testScriptHere(mem(RAX, kFnFlags), RSI);
+            a.jcc(CNE, slow);
+            a.mov(RDX, mem(RCX, kCbTier1));
+            a.test(RDX, RDX);
+            a.jcc(CE, slow);
+            a.testI32(mem(RCX, kCbFlags), std::int32_t(CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs | CodeBlock::kArgCount |
+                                                       CodeBlock::kClassConstructor | CodeBlock::kProgram | (argc > CodeBlock::kRestRoom ? std::uint32_t(CodeBlock::kRestRegs) : 0u)));
+            a.jcc(CNE, slow);
+            a.cmpI32(mem(RCX, kCbNregs), std::int32_t(kAnyCalleeRegs));
+            a.jcc(CA, slow);
+            if (!object) {
+                a.testI32(mem(RCX, kCbFlags), CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kNoThis);
+                a.jcc(CNE, known);
+                B.needObject(R8, slow);
+            }
+            a.jmp(known);
+        });
         if (note) {
             B.noteCalled(i);
             a.mov(R8, B.R(base + 1));
@@ -6389,22 +6431,6 @@ struct GraphEmit
             else
                 a.movImm(R11, kUndefined);
         }
-        a.mov(RDX, mem(RCX, kCbTier1));
-        a.test(RDX, RDX);
-        a.jcc(CE, slow);
-        a.testI32(mem(RCX, kCbFlags), std::int32_t(CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs | CodeBlock::kArgCount |
-                                                   CodeBlock::kClassConstructor | CodeBlock::kProgram | (argc > CodeBlock::kRestRoom ? std::uint32_t(CodeBlock::kRestRegs) : 0u)));
-        a.jcc(CNE, slow);
-        a.cmpI32(mem(RCX, kCbNregs), std::int32_t(kAnyCalleeRegs));
-        a.jcc(CA, slow);
-        if (nd(n.in[1]).type != ty::Obj) {
-            // (Only an object, or a function that takes `this` as it comes.)
-            Label& fine = labels.emplace_back();
-            a.testI32(mem(RCX, kCbFlags), CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kNoThis);
-            a.jcc(CNE, fine);
-            B.needObject(R8, slow);
-            a.bind(fine);
-        }
         if (note || std::find(seen.counted.begin(), seen.counted.end(), i) != seen.counted.end()) {
             // (As in `callJs`; and what is called in place of the likely function may be worth taking in: `noteHotCallee`.)
             a.mov32(RSI, mem(R12, kVmTicks));
@@ -6412,6 +6438,7 @@ struct GraphEmit
             a.jcc(CBE, slow);
             a.mov32(mem(R12, kVmTicks), RSI);
         }
+        a.mov(RDX, mem(RCX, kCbTier1));
         a.movI8(mem(RCX, kCbAge), 0);
         a.lea(RDI, B.R(base + 1));
         a.movzx16(RSI, mem(RCX, kCbNparams));

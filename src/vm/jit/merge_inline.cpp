@@ -808,6 +808,16 @@ std::vector<CodeBlock*> calleesAt(VM& vm, const CodeBlock& c, std::uint32_t at)
     return out;
 }
 
+/// Whether the function run in place at `s` of `c` runs for one function alone, the only one of its code then, and there are more by now.
+bool servesOne(const CodeBlock& c, const InlineSite& s) noexcept
+{
+    const Ins& test = c.code[s.site];
+    if (test.opcode() != Op::JNotCode || c.consts[test.b].isInt32())
+        return false;
+    const JSFunction* f = static_cast<JSFunction*>(asObject(c.consts[test.b]));
+    return f->code->made != 1 || f->code->only != f;
+}
+
 /// Whether the call at `at`, left behind functions run in place, is one that `C` is not among; `last`: and that calls no other
 /// than `C` besides those.
 bool leftFor(VM& vm, const CodeBlock& c, std::uint32_t at, const CodeBlock* C, bool last)
@@ -818,7 +828,7 @@ bool leftFor(VM& vm, const CodeBlock& c, std::uint32_t at, const CodeBlock* C, b
         const InlineSite& s = c.inlineSites[k];
         if (s.end != end)
             continue;
-        if (!s.callee || s.callee->rootUid == C->rootUid)
+        if (!s.callee || (s.callee->rootUid == C->rootUid && !servesOne(c, s)))
             return false;
         left.erase(std::remove_if(left.begin(), left.end(), [&](const CodeBlock* b) { return b->rootUid == s.callee->rootUid; }), left.end());
         end = s.site;  // (the one before it ends where this one's test begins)
@@ -2948,6 +2958,11 @@ CodeBlock* mergeLevels(VM& vm, CodeBlock* c, CodeBlock* d)
         d->rootUid = c->rootUid;
         for (CodeBlock::CallTargets& t : d->callTargets)
             t.hot = 0, t.hits = 0;  // (what `noteHot` finds in the copy is what the copy has not in place)
+        // (Of a function made later, the code run in place for the first one is not: its call is looked at when it is hot.)
+        for (const InlineSite& s : d->inlineSites)
+            if (d->code[s.site].opcode() == Op::JNotCode && !d->consts[d->code[s.site].b].isInt32() && s.end < d->callTargetAt.size() && d->callTargetAt[s.end])
+                if (std::uint8_t& later = d->callTargets[d->callTargetAt[s.end] - 1].later; !later)
+                    later = CodeBlock::CallTargets::kLater;
         if (c->gen && (c->gen->of || c->gen->starts)) {
             d->gen = new GenPlan;
             d->gen->of = c->gen->of;

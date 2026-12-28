@@ -870,7 +870,7 @@ const GraphStubs& graphStubs()
         const std::int32_t gen = a.here();
         {
             using Entry = std::remove_reference_t<decltype(std::declval<VM&>().pristineGenerators[0])>;
-            static_assert(sizeof(Entry) == 16 && std::size(decltype(VM::pristineGenerators){}) == 32);
+            static_assert(sizeof(Entry) == 16 && std::size(decltype(VM::pristineGenerators){}) == 256);
             Label no;
             a.rawMem(At::LdrB, kOut, kObj, kHdrCls);
             cmpWI(kOut, unsigned(ObjClass::Generator));
@@ -882,7 +882,7 @@ const GraphStubs& graphStubs()
             cmpW(1, 2);
             a.rawCond(NE, no);
             a.rawMem(At::LdrW, 1, kObj, 0);
-            a.raw(0xD37C1022u);  // ubfiz x2, x1, #4, #5
+            a.raw(0xD37C1C22u);  // ubfiz x2, x1, #4, #8
             a.rawAdd(3, kVm, std::int64_t(offsetof(VM, pristineGenerators)));
             rrr(0x8B000000u, 3, 3, 2);
             a.rawMem(At::LdrW, 2, 3, std::int32_t(offsetof(Entry, shape)));

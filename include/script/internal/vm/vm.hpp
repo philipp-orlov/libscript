@@ -570,7 +570,7 @@ struct RealmState
     {
         std::uint32_t shape = 0, protoShape = 0;
         JSObject* proto = nullptr;
-    } pristineGenerators[32];  // (each at the low bits of its shape's id)
+    } pristineGenerators[256];  // (each at the low bits of its shape's id)
     /// `%AsyncGeneratorPrototype%.next` and `%AsyncIteratorPrototype%[Symbol.asyncIterator]` as made, and where
     /// `globalEpoch` was when both were found so.
     JSValue origAsyncGenNext = JSValue::undefined();

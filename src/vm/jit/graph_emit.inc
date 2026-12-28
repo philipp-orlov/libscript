@@ -1207,7 +1207,10 @@ struct GraphEmit
         case NOp::StTypedAny: return note::Miss;
         case NOp::CkShapes: return note::Shape | (n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::PutProp ? note::Other : note::Miss);
         case NOp::CkListed: return note::Other;
-        case NOp::CkI: return n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::Neg ? note::Overflow : note::Shape;
+        case NOp::CkI: {
+            const Op op = n.bc < g.code->code.size() ? g.code->code[n.bc].opcode() : Op::Mov;
+            return op == Op::Neg ? note::Overflow : (op >= Op::Lt && op <= Op::Ge) || (op >= Op::JLt && op <= Op::JNotGeI) ? note::Other : note::Shape;
+        }
         case NOp::CkEpoch: case NOp::Jump: case NOp::CallJs: case NOp::NewObj: case NOp::NewBox: case NOp::NewClos: return 0;
         case NOp::LdLenAny: return n.cond ? note::Miss : note::Shape;
         case NOp::PxOpen: case NOp::TabSize: return note::Miss;

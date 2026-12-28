@@ -342,7 +342,7 @@ struct GraphLower
         }
         case Op::GetProp:
             if (in.c < code.atoms.size() && code.atoms[in.c] == B.vm_.atoms.length && B.ssaReadEntries(i).empty())
-                return noted(i, note::NotInt) ? ty::Any : ty::Int;
+                return noted(i, note::NotInt | note::NotNum) ? ty::Any : ty::Int;
             return fromProf(i);
         case Op::GetUpval: case Op::GetBox: case Op::GetGlobal: case Op::Call: return fromProf(i);
         default: return ty::Any;
@@ -726,6 +726,21 @@ struct GraphLower
                 return asI32(v);
         return make(NOp::TruncTag, ty::Int, v);
     }
+    /// ToInt32 of a number, undefined, null or a truth value; 0 for others.
+    static std::uint64_t graphPlainBits(std::uint64_t v) noexcept
+    {
+        const JSValue n = JSValue::raw(graphPlainNumber(v));
+        return n.bits ? JSValue::int32(toInt32(n.asNumber())).bits : 0;
+    }
+    /// The same where no number was met.
+    Id asPlainBits(Id v)
+    {
+        using namespace graph;
+        if (at(v).rep != Rep::Tag || within(at(v).type, ty::Num | ty::Bool))
+            return asBits(v);
+        const Id n = pureC(ty::Int, reinterpret_cast<std::uint64_t>(&graphPlainBits), {0}, asTag(v));
+        return make(NOp::UntagI32, ty::Int, n, ckNot(n, 0));
+    }
     Id asBool(Id v)
     {
         using namespace graph;
@@ -1014,6 +1029,19 @@ struct GraphLower
         return x.isNumber() ? v : x.isUndefined() ? JSValue::boxDouble(std::nan("")).bits : x.isNull() ? JSValue::int32(0).bits
              : x.isBool() ? JSValue::int32(x.asBool()).bits : 0;
     }
+    /// Whether x < y (`op` 0), x <= y, x > y or x >= y, for two strings or two of numbers, undefined, null and truth values: 1 or 0;
+    /// 2 for others.
+    static std::uint64_t graphOrder(std::uint64_t x, std::uint64_t y, std::uint64_t op) noexcept
+    {
+        const JSValue a = JSValue::raw(x), b = JSValue::raw(y);
+        if (isString(a) && isString(b))
+            return JSValue::int32(0b110'100'011'001 >> (3 * int(op) + compareStrings(a, b) + 1) & 1).bits;
+        const JSValue m = JSValue::raw(graphPlainNumber(x)), n = JSValue::raw(graphPlainNumber(y));
+        if (!m.bits || !n.bits)
+            return JSValue::int32(2).bits;
+        const double p = m.asNumber(), q = n.asNumber();
+        return JSValue::int32(op == 0 ? p < q : op == 1 ? p <= q : op == 2 ? p > q : p >= q).bits;
+    }
     /// The test a comparison makes of two registers (or a register and `k`): a truth value, or kNo when the runtime has to say.
     /// `op`: Lt, Le, Gt, Ge, Eq, Ne, StrictEq, StrictNe; for the last three the caller turns the answer round.
     Id compare(Op op, unsigned ra, unsigned rb, bool imm, std::int32_t k)
@@ -1062,6 +1090,12 @@ struct GraphLower
             const bool sure = within(fa, easy) && within(fb, easy);
             if (!sure && (failed || !(ta & ty::Num) || !(tb & ty::Num))) {
                 // (Of two that nothing is known of: strings, once.)
+                // (Of strings here and numbers there: whatever they are, but for objects.)
+                if (!big && noted(i_, note::Shape) && !noted(i_, note::Other)) {
+                    const Id r = asI32(pureC(ty::Int, reinterpret_cast<std::uint64_t>(&graphOrder), {0, 1, CCallee::kImm + int(op) - int(Op::Lt)}, asTag(a()), asTag(b())));
+                    at(make(NOp::CkI, 0, r, kint(2))).cond = NE;
+                    return cmp(NOp::CmpI, NE, r, kint(0));
+                }
                 if (imm || big || !(ta & ty::Str) || !(tb & ty::Str) || noted(i_, note::Shape))
                     return kNo;
                 ckType(asTag(a()), ty::Str);
@@ -3093,6 +3127,13 @@ struct GraphLower
             }
         if (in.c > 3)
             return false;
+        // `Array(n)`: as `new Array(n)`.
+        if (in.c <= 1 && !noted(i_, note::NotInt | note::NotNum) && (!in.c || (think(in.b + 2u) & ty::Int)) && inPlace())
+            if (JSFunction* const f = nativeGuess(); f && toJSValue(f).bits == B.vm_.arrayConstructor.bits) {
+                callee(f);
+                newArray();
+                return true;
+            }
         if (JSFunction* f = in.c == 1 || in.c == 2 ? nativeGuess() : nullptr; f && f->rare())
             if (const ArrayHelper* const h = arrayHelperOf(f->rare()->native); h && h->args == in.c) {
                 callee(f);
@@ -4372,10 +4413,12 @@ struct GraphLower
         case Op::BitAndI: case Op::BitOrI: case Op::BitXorI: case Op::ShlI: case Op::ShrI: case Op::UShrI: case Op::BitNot: {
             const bool imm = op != Op::BitAnd && op != Op::BitOr && op != Op::BitXor && op != Op::Shl && op != Op::Shr && op != Op::UShr;
             const std::uint16_t ta = think(in.b), tb = imm ? std::uint16_t(ty::Int) : think(in.c);
-            if (noted(i_, note::NotNum) || (prof(i_) & 8) || !(ta & (ty::Num | ty::Bool)) || !(tb & (ty::Num | ty::Bool)))
+            const bool plain = noted(i_, note::NotNum) || (prof(i_) & 8) || !(ta & (ty::Num | ty::Bool)) || !(tb & (ty::Num | ty::Bool));
+            constexpr std::uint16_t easy = ty::Num | ty::Bool | ty::Undef | ty::Null;
+            if (plain && (noted(i_, note::Miss) || (prof(i_) & kProfBig) || !(ta & easy) || !(tb & easy)))
                 return operatorOf(op, in.b, imm ? code.nregs : in.c);
-            const Id a = asBits(reg(in.b));
-            const Id b = op == Op::BitNot ? kint(-1) : imm ? kint(imm16()) : asBits(reg(in.c));
+            const Id a = plain ? asPlainBits(reg(in.b)) : asBits(reg(in.b));
+            const Id b = op == Op::BitNot ? kint(-1) : imm ? kint(imm16()) : plain ? asPlainBits(reg(in.c)) : asBits(reg(in.c));
             NOp what = NOp::XorI;
             switch (op) {
             case Op::BitAnd: case Op::BitAndI: what = NOp::AndI; break;

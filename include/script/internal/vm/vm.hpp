@@ -2098,11 +2098,12 @@ private:
     /// The memory of shapes that are gone, for the next ones: a collection frees those of many classes at once.
     struct ShapeBlocks
     {
-        static constexpr std::uint32_t kMost = 4096;
-        void* head = nullptr;
-        std::uint32_t count = 0;
+        static constexpr std::size_t kMost = std::size_t(1) << 17;
+        internal::Vec<void*> free;
+        std::size_t least = 0;  ///< the fewest there were since the last collection: as many go at the next
         void* take();
         void give(void* block) noexcept;
+        void trim() noexcept;
         ~ShapeBlocks();
     } shapeBlocks_;
     /// Indexes worn out since the last `recycleShapeIds`, and whether enough of them are to recycle at the next `atHost`.

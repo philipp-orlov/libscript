@@ -1794,7 +1794,7 @@ void learnAdd(VM& vm, InlineCache& ic, JSObject* o, std::uint32_t before, Key ke
         return;
     Shape* now = o->shapeOf(vm);
     Shape* was = vm.shapeById(before);
-    if (!was || now->parent != was || now->key != key || now->attrs != attr::kDefault)
+    if (!was || now->parent != was || now->root != was->root || now->key != key || now->attrs != attr::kDefault)
         return;
     ValidityCell* cell = nullptr;
     if (throughChain) {
@@ -8567,7 +8567,7 @@ static void keepIndexPut(VM& vm, JSObject* o, std::uint32_t before, std::int32_t
             return;
         if (s->id == before)
             vm.slotReplaced(s, std::uint32_t(at));
-        else if (!s->parent || s->parent->id != before || !vm.plainHoleStores())
+        else if (!s->parent || s->parent->id != before || s->parent->root != s->root || !vm.plainHoleStores())
             return;
         vm.plainIndexPutOf(before, n) = {before, std::uint32_t(at), s->id == before ? 0 : s->id, n};
     } catch (...) {  // (no memory: it is found again)

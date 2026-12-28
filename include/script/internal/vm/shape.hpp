@@ -261,7 +261,7 @@ struct Shape
     std::uint32_t id = 0;
     std::uint32_t count = 0;  ///< properties
     JSObject* proto = nullptr;  ///< counted by the root only
-    Shape* parent = nullptr;
+    Shape* parent = nullptr;  ///< (of the tree of `Function.prototype` for one that `moved` made)
     Shape* root = nullptr;
     Key key = nullptr;  ///< the last property added
     std::uint8_t attrs = 0;
@@ -355,6 +355,12 @@ struct Shape
     Shape* after(VM& vm, Key key, std::uint8_t attrs);
     /// The shape with the last property's attributes changed.
     Shape* withLastAttrs(VM& vm, std::uint8_t newAttrs);
+    /// The shape with the first `n` properties of this one. Null as for `after`.
+    Shape* first(VM& vm, std::uint32_t n);
+    /// The shape with the properties of `s`, for a prototype just met, of which this is the root: one shape in place of one for each
+    /// property, with what is before the last property of `s` before its own (`parent` is then of another tree, and `first` finds
+    /// the one of this). Null where that is not to be, and `after` has to make them.
+    Shape* moved(VM& vm, const Shape* s);
     /// The shape `after` has made before for `key` with `attrs`, or null. One exists only when this shape lacks `key`.
     Shape* findTransition(Key key, std::uint8_t attrs) const noexcept;
 

@@ -241,12 +241,12 @@ Shape* Shape::findTransition(Key k, std::uint8_t a) const noexcept
 {
     if (transitions.size() <= kScanLimit || !transitionIndex) {
         for (std::size_t i = 0, n = transitions.size(); i < n; ++i)
-            if (const Transition t = transitions[i]; t.key == k && t.attrs == a)
+            if (const Transition t = transitions[i]; t.key == k && t.attrs == a && (count || t.next->count == 1))  // (`moved`)
                 return t.next;
         return nullptr;
     }
     const std::uint32_t slot = transitionIndex->find(base::hashPointer(k) ^ a, [&](std::uint32_t i) {
-        return transitions[i].key == k && transitions[i].attrs == a;
+        return transitions[i].key == k && transitions[i].attrs == a && (count || transitions[i].next->count == 1);
     });
     return slot ? transitions[slot - 1].next : nullptr;
 }
@@ -321,34 +321,96 @@ bool VM::prototypeAt2(const JSObject* f) const noexcept
 
 Shape* Shape::withLastAttrs(VM& vm, std::uint8_t newAttrs)
 {
-    return parent->after(vm, key, newAttrs);
+    Shape* const before = first(vm, count - 1);
+    return before ? before->after(vm, key, newAttrs) : nullptr;
+}
+
+Shape* Shape::first(VM& vm, std::uint32_t n)
+{
+    Shape* s = this;
+    while (s->count > n)
+        s = s->parent;
+    if (s->root == root)
+        return s;
+    s = root;
+    for (std::uint32_t i = 0; s && i < n; ++i) {
+        const Entry e = entryAt(i);
+        s = s->after(vm, e.key, e.attrs);
+    }
+    return s;
+}
+
+Shape* Shape::moved(VM& vm, const Shape* s)
+{
+    // (The first realm's functions keep their prototype, and its shapes, for as long as there is a VM.)
+    if (s->count < 2 || (s->root->flags & kOwnRoot) || vm.realmBits || s->parent->proto != vm.protos.function || s->key == vm.atoms.symHasInstance)
+        return nullptr;
+    if (!transitions.empty()) {
+        Shape* const n = transitions.next(0);
+        return n->parent == s->parent && n->key == s->key && n->attrs == s->attrs ? n : nullptr;
+    }
+    if (vm.shapesAlive() >= vm.maxShapes)
+        return nullptr;
+    Shape* const n = vm.newShape();
+    n->count = s->count;
+    n->proto = proto;
+    n->parent = s->parent;
+    n->root = root;
+    n->aux = aux;
+    n->key = s->key;
+    n->attrs = s->attrs;
+    n->keyBits = s->keyBits;
+    n->flags = s->flags & (kProtoAt2 | kIndexNames);
+    n->marks = s->marks & (kPinned | kSymbolNames);
+    detail::incRef(n->key);
+    try {
+        transitions.push_back(Transition{n->key, n->attrs, n});
+    } catch (...) {
+        detail::decRef(n->key);
+        vm.freeShape(n);
+        throw;
+    }
+    return n;
 }
 
 // ------------------------------------------------------------------------ vm ---
 
 void* VM::ShapeBlocks::take()
 {
-    if (!head)
+    if (free.empty())
         return PoolAlloc<Shape>().allocate(1);
-    --count;
-    return std::exchange(head, *static_cast<void**>(head));
+    void* const block = free.back();
+    free.pop_back();
+    least = std::min(least, free.size());
+    if (free.size() >= 4) {  // (a collection has freed it long ago)
+        __builtin_prefetch(free[free.size() - 4], 1);
+        __builtin_prefetch(static_cast<const char*>(free[free.size() - 4]) + 64, 1);
+    }
+    return block;
 }
 
 void VM::ShapeBlocks::give(void* block) noexcept
 {
-    if (count == kMost) {
-        PoolAlloc<Shape>().deallocate(static_cast<Shape*>(block), 1);
-        return;
+    try {
+        if (free.size() < kMost) {
+            free.push_back(block);
+            return;
+        }
+    } catch (...) {
     }
-    *static_cast<void**>(block) = head;
-    head = block;
-    ++count;
+    PoolAlloc<Shape>().deallocate(static_cast<Shape*>(block), 1);
+}
+
+void VM::ShapeBlocks::trim() noexcept
+{
+    for (; least; --least, free.pop_back())
+        PoolAlloc<Shape>().deallocate(static_cast<Shape*>(free.back()), 1);
 }
 
 VM::ShapeBlocks::~ShapeBlocks()
 {
-    while (head)
-        PoolAlloc<Shape>().deallocate(static_cast<Shape*>(take()), 1);
+    least = free.size();
+    trim();
 }
 
 Shape* VM::newShape()
@@ -390,6 +452,7 @@ Shape* VM::newShape()
     }
     s->id = id;
     shapeTable_[id & kShapeIndexMask] = s;
+    ctx.hastenCollection(sizeof(Shape));  // (it goes with its prototype)
     return s;
 }
 
@@ -468,6 +531,7 @@ void VM::destroyShape(Shape* shape) noexcept
 
 void VM::retireDeadShapes() noexcept
 {
+    shapeBlocks_.trim();
     // (Each behind those that wait, none of which is in the cache.)
     Vec<Shape*>& pending = deadRoots_;
     for (std::size_t i = 0; i < pending.size(); ++i) {
@@ -492,6 +556,7 @@ void VM::retireDeadShapes() noexcept
         destroyShape(s);
         releaseShapeId(id);
     }
+    shapeBlocks_.least = shapeBlocks_.free.size();
     pending.clear();
 }
 

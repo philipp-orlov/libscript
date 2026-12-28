@@ -1204,10 +1204,13 @@ void JSObject::setProto(VM& vm, JSObject* next)
         h.shape = ds->id;
     } else {
         Shape* t = vm.rootShapeFor(next, h.aux);
-        for (std::uint32_t i = 0; t && i < s->count; ++i) {
-            const Entry e = s->entryAt(i);
-            t = t->after(vm, e.key, e.attrs);
-        }
+        if (Shape* const moved = t->moved(vm, s))
+            t = moved;
+        else
+            for (std::uint32_t i = 0; t && i < s->count; ++i) {
+                const Entry e = s->entryAt(i);
+                t = t->after(vm, e.key, e.attrs);
+            }
         if (!t) {
             toDictionary(vm);
             h.shape = vm.sharedDictShape(next, h.aux)->id;
@@ -1473,9 +1476,7 @@ static Shape* shapeWithAttrs(VM& vm, Shape* s, std::uint32_t i, bool counted, F&
     constexpr std::uint32_t kMost = 32, kNewShapes = 512;
     if (s->count > kMost)
         return nullptr;
-    Shape* t = s;
-    while (t->count > i)
-        t = t->parent;
+    Shape* t = s->first(vm, i);
     for (std::uint32_t k = i; t && k < s->count; ++k) {
         const Entry e = s->entryAt(k);
         const std::uint8_t attrs = attrsOf(e);
@@ -1583,9 +1584,7 @@ static Shape* shapeWithout(VM& vm, Shape* s, std::uint32_t i)
     constexpr std::uint32_t kMost = 16, kNewShapes = 512;
     if (s->count > kMost)
         return nullptr;
-    Shape* t = s;
-    while (t->count > i)
-        t = t->parent;
+    Shape* t = s->first(vm, i);
     for (std::uint32_t k = i + 1; t && k < s->count; ++k) {
         const Entry e = s->entryAt(k);
         Shape* next = t->findTransition(e.key, e.attrs);
@@ -1643,11 +1642,11 @@ bool JSObject::deleteOwn(VM& vm, Key key)
             return true;
         if (!(attrs & attr::kConfigurable))
             return false;
-        if (std::uint32_t(i) == s->count - 1) {
+        if (Shape* const before = std::uint32_t(i) == s->count - 1 ? s->first(vm, std::uint32_t(i)) : nullptr) {
             removed = *slotAt(std::uint32_t(i));
             *slotAt(std::uint32_t(i)) = JSValue::undefined();
             vm.shapeLeft(s);
-            h.shape = s->parent->id;
+            h.shape = before->id;
         } else if (Shape* t = cls() == ObjClass::Plain && !vm.isGlobal(this) ? shapeWithout(vm, s, std::uint32_t(i)) : nullptr) {
             removed = *slotAt(std::uint32_t(i));
             for (std::uint32_t k = std::uint32_t(i) + 1; k < s->count; ++k)

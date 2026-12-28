@@ -1168,7 +1168,7 @@ struct Pass
     struct PlaceInfo
     {
         std::uint16_t reads;
-        std::uint64_t shape;  ///< LdSlot: of the object, as it was checked
+        std::uint64_t shape;  ///< LdSlot: of the object, as it was checked; CkShape: the one all of them ask for (0: several)
         Rep rep;
         bool check;
     };
@@ -2312,7 +2312,7 @@ struct Pass
                 if (at == kNo) {
                     at = std::uint32_t(places.size());
                     places.push_back(p);
-                    info.push_back({readsOf(n), n.op == NOp::LdSlot ? slotShape(n) : 0, n.rep, (g.flags(v) & nf::Guard) != 0 && n.rep == Rep::None});
+                    info.push_back({readsOf(n), n.op == NOp::LdSlot ? slotShape(n) : n.op == NOp::CkShape ? n.imm : 0, n.rep, (g.flags(v) & nf::Guard) != 0 && n.rep == Rep::None});
                     // (What nothing else sees, no call changes.)
                     mems.push_back(isOwn(n.in[0]) && (n.op == NOp::LdSlot || n.op == NOp::CkShape || n.op == NOp::CkFlags) ? 0 : memsOfPlace(n.op, readsOf(n)));
                     if (n.op == NOp::LdSlot)
@@ -2323,11 +2323,16 @@ struct Pass
                         boxes.push_back(at);
                     else if (readsOf(n) & mm::Elem)
                         elems.push_back(at);
-                } else if (n.op == NOp::LdSlot && info[at].shape != slotShape(n)) {
+                } else if ((n.op == NOp::LdSlot && info[at].shape != slotShape(n)) || (n.op == NOp::CkShape && info[at].shape != n.imm)) {
                     info[at].shape = 0;
                 }
                 placeAt[v] = at;
             }
+        for (const GBlock& b : g.blocks)
+            for (Id v : b.code)
+                if (const NOp op = g.nodes[v].op; op == NOp::StAdd || op == NOp::NewObj)
+                    if (const std::uint32_t at = table[cell({std::uint8_t(NOp::CkShape), op == NOp::StAdd ? g.nodes[v].in[0] : v, kNo, 0})]; at != kNo)
+                        info[at].shape = 0;
         if (places.empty())
             return false;
         std::sort(bySlot.begin(), bySlot.end());
@@ -2390,6 +2395,9 @@ struct Pass
                     const std::uint32_t slot = n.op == NOp::StAdd ? std::uint32_t(n.imm & 0xFFFF) : slotIndex(n);
                     for (auto it = std::lower_bound(bySlot.begin(), bySlot.end(), std::make_pair(slot, 0u)); it != bySlot.end() && it->first == slot; ++it) {
                         const std::uint32_t p = it->second;
+                        // (What takes a property in this place had none there.)
+                        if (n.op == NOp::StAdd && places[p].base != n.in[0])
+                            continue;
                         if (!distinct(places[p].base, n.in[0]) &&
                             !(n.op == NOp::StSlot && info[p].shape != slotShape(n) && steady(info[p].shape) && steady(slotShape(n))))
                             takeAway(p);
@@ -2400,8 +2408,9 @@ struct Pass
                             if (distinct(places[p].base, n.in[0]) || NOp(places[p].kind) == NOp::CkFlags)
                                 continue;
                             if (NOp(places[p].kind) == NOp::CkShape && places[p].base != n.in[0])
-                                if (const Id c = cur(p); c < kUp && shapeOf(c) != (n.imm >> 32))
-                                    continue;
+                                if (const Id c = cur(p); c != kNo)
+                                    if (const std::uint64_t is = c == kUp ? info[p].shape : shapeOf(c); (is || c != kUp) && is != (n.imm >> 32))
+                                        continue;
                             takeAway(p);
                         }
                     }

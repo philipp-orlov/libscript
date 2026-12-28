@@ -4198,11 +4198,16 @@ struct Pass
             for (std::uint32_t b = to; place == kNo;) {
                 const auto& above = g.blocks[b].code;
                 std::size_t k = b == to ? use : above.size();
-                while (k > 0 && !(g.flags(above[k - 1]) & nf::Effect) && (g.nodes[above[k - 1]].op == NOp::Phi || g.nodes[above[k - 1]].state == kNo))
-                    --k;
+                for (; k > 0; --k) {
+                    const Node& n = g.nodes[above[k - 1]];
+                    if (b == to && n.op == NOp::StFrame)
+                        use = k - 1;  // (it is made before what a call in the block finds in the frame is stored)
+                    else if (above[k - 1] == o || (!fills(n) && ((g.flags(above[k - 1]) & nf::Effect) || (n.op != NOp::Phi && n.state != kNo))))
+                        break;  // (what fills it is done again from where it was made)
+                }
                 if (k > 0) {
                     const Node& n = g.nodes[above[k - 1]];
-                    if (!(g.flags(above[k - 1]) & nf::Effect) && !g.states[n.state].kind)
+                    if ((above[k - 1] == o || !(g.flags(above[k - 1]) & nf::Effect)) && !g.states[n.state].kind)
                         place = use, state = n.state;
                     break;
                 }

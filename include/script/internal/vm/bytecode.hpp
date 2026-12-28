@@ -638,6 +638,15 @@ struct CodeBlock : CodeHead
                 in = &s;
         return in;
     }
+    /// Where the guard of `s` goes when it fails: the call left behind it, or the next guard of that call. What the call or the
+    /// guard needs first is before it: `this`, or a RegExp literal.
+    std::uint32_t leftBehind(const InlineSite& s) const noexcept
+    {
+        std::uint32_t at = s.end;
+        while (at + 1 < code.size() && (code[at].opcode() == Op::LoadUndef || code[at].opcode() == Op::LoadK || code[at].opcode() == Op::NewRegExp))
+            ++at;
+        return at;
+    }
     /// Whether the code of instruction `index` is strict: that of the function run in place there, or the block's own.
     bool strictAt(std::size_t index) const noexcept
     {

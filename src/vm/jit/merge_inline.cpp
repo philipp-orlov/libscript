@@ -848,7 +848,7 @@ bool leftFor(VM& vm, const CodeBlock& c, std::uint32_t at, const CodeBlock* C, b
     std::uint32_t end = at;
     for (std::size_t k = c.inlineSites.size(); k-- > 0;) {
         const InlineSite& s = c.inlineSites[k];
-        if (s.end != end)
+        if (c.leftBehind(s) != end)
             continue;
         if (!s.callee || (s.callee->rootUid == C->rootUid && !servesOne(c, s)))
             return false;
@@ -1455,7 +1455,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
         if (op != Op::Call && op != Op::CallSpread && op != Op::New && op != Op::SuperCall && op != Op::GetProp && op != Op::PutProp && op != Op::IterNext && op != Op::GenStep)
             continue;
         if (more && std::any_of(c->inlineSites.begin(), c->inlineSites.end(), [&](const InlineSite& s) {
-                return (j >= s.start && j < s.end) || s.end == j || (s.end + 1 == j && c->code[s.end].opcode() == Op::NewRegExp);
+                return (j >= s.start && j < s.end) || c->leftBehind(s) == j;
             }))
             continue;
         // `o.name` of a getter the site's cache has found on a prototype: its body run in place behind a test of the receiver.
@@ -1730,7 +1730,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                 bool within = hot, again = same(c) || !leftFor(vm, *c, j, C, !hot);
                 for (const InlineSite& s : c->inlineSites) {
                     // The long way of one run in place, after the literal it makes for itself.
-                    again = again || (s.end + 1 == j && c->code[s.end].opcode() == Op::NewRegExp);
+                    again = again || (c->leftBehind(s) == j && c->code[j - 1].opcode() == Op::NewRegExp);
                     if (j >= s.start && j < s.end) {
                         within = true;
                         again = again || (s.callee && same(s.callee));
@@ -1849,6 +1849,13 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
             if ((op != Op::Call && op != Op::CallSpread) || s.getter || s.step || !s.bound.isUndefined() || !s.native.isUndefined() ||
                 (s.callee->flags & (CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kNoThis)))
                 continue;
+            // (Its baseline code would say so, but a helper may still be making that.)
+            bool readsThis = false;
+            entryUndefs(*s.callee, &readsThis);
+            if (!readsThis) {
+                s.callee->flags |= CodeBlock::kNoThis;
+                continue;
+            }
             const std::int64_t w = writerBefore(*c, s.at, self);
             if (w < 0 || c->code[std::size_t(w)].opcode() != Op::LoadUndef)
                 continue;
@@ -3056,8 +3063,9 @@ CodeBlock* mergeLevels(VM& vm, CodeBlock* c, CodeBlock* d)
             t.hot = 0, t.hits = 0;  // (what `noteHot` finds in the copy is what the copy has not in place)
         // (Of a function made later, the code run in place for the first one is not: its call is looked at when it is hot.)
         for (const InlineSite& s : d->inlineSites)
-            if (d->code[s.site].opcode() == Op::JNotCode && !d->consts[d->code[s.site].b].isInt32() && s.end < d->callTargetAt.size() && d->callTargetAt[s.end])
-                if (std::uint8_t& later = d->callTargets[d->callTargetAt[s.end] - 1].later; !later)
+            if (const std::uint32_t at = d->leftBehind(s);
+                d->code[s.site].opcode() == Op::JNotCode && !d->consts[d->code[s.site].b].isInt32() && at < d->callTargetAt.size() && d->callTargetAt[at])
+                if (std::uint8_t& later = d->callTargets[d->callTargetAt[at] - 1].later; !later)
                     later = CodeBlock::CallTargets::kLater;
         if (c->gen && (c->gen->of || c->gen->starts)) {
             d->gen = new GenPlan;

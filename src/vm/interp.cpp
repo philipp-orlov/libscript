@@ -1088,6 +1088,35 @@ void clearValidity(VM& vm, InlineCache& ic) noexcept
     ic.holder = nullptr;
 }
 
+/// Whether `o` answers for a key without a property of its own (a string's characters, a typed array's numbers, an array's
+/// length and elements): the receiver or a prototype that does cannot be part of a cached miss.
+inline bool answersForKeys(JSObject* o) noexcept
+{
+    return o->cls() == ObjClass::TypedArray || o->cls() == ObjClass::String || hasElems(o);
+}
+/// Whether `o` can have `key` without a word of it in its shape. An array has its elements and its length so.
+inline bool answersFor(VM& vm, JSObject* o, Key key) noexcept
+{
+    double numeric;
+    const ObjClass c = o->cls();
+    return answersForKeys(o) && ((c != ObjClass::Array && c != ObjClass::String && c != ObjClass::TypedArray) || key == vm.atoms.length ||
+                                 canonicalNumericIndex(key, &numeric));
+}
+/// Whether `o` has `key`, an index or `length`, without a word of it in its shape: no property of a prototype is read through it.
+/// (A typed array inherits its `length`. An array may have the shape of one whose prototype is some other object.)
+inline bool hidesInherited(VM& vm, JSObject* o, Key key) noexcept
+{
+    if (!answersForKeys(o))
+        return false;
+    double numeric;
+    if (key != vm.atoms.length)
+        return canonicalNumericIndex(key, &numeric);
+    const JSObject* p = o;
+    while (p && o->cls() == ObjClass::TypedArray && p != vm.protos.typedArray)
+        p = p->proto(vm);
+    return !p || o->cls() != ObjClass::TypedArray;
+}
+
 /// A read found `key` as an own data property of `o`, or on a prototype: remember where.
 bool learnRead(VM& vm, InlineCache& ic, JSObject* o, Key key)
 {
@@ -1105,9 +1134,11 @@ bool learnRead(VM& vm, InlineCache& ic, JSObject* o, Key key)
         ic.aux = std::uint8_t(o->h.aux + 1u);
         return true;
     }
+    if (hidesInherited(vm, o, key))
+        return false;
     // A property of a prototype: the cache holds the holder and a cell that says the chain has not changed.
     for (JSObject* p = o->proto(vm); p; p = p->proto(vm)) {
-        if (!cacheableKey(vm, p, key))
+        if (!cacheableKey(vm, p, key) || hidesInherited(vm, p, key))
             return false;
         index = p->shapeOf(vm)->indexOf(key, &attrs);
         if (index < 0)
@@ -1153,21 +1184,6 @@ void placePoly(VM& vm, CodeBlock* code, InlineCache& ic, PolyEntry entry)
     if (pc.e[at].validity)
         vm.releaseValidity(pc.e[at].validity);
     pc.e[at] = entry;
-}
-
-/// Whether `o` answers for a key without a property of its own (a string's characters, a typed array's numbers, an array's
-/// length and elements): the receiver or a prototype that does cannot be part of a cached miss.
-inline bool answersForKeys(JSObject* o) noexcept
-{
-    return o->cls() == ObjClass::TypedArray || o->cls() == ObjClass::String || hasElems(o);
-}
-/// Whether `o` can have `key` without a word of it in its shape. An array has its elements and its length so.
-inline bool answersFor(VM& vm, JSObject* o, Key key) noexcept
-{
-    double numeric;
-    const ObjClass c = o->cls();
-    return answersForKeys(o) && ((c != ObjClass::Array && c != ObjClass::String && c != ObjClass::TypedArray) || key == vm.atoms.length ||
-                                 canonicalNumericIndex(key, &numeric));
 }
 
 /// A read of `key` on `o` found it nowhere: remember that for objects of this shape while the chain stays as it is. A prototype
@@ -1217,10 +1233,10 @@ bool learnPoly(VM& vm, CodeBlock* code, InlineCache& ic, JSObject* o, Key key)
     bool inherited = false;
     JSObject* holder = nullptr;
     if (index < 0) {
-        if (!cacheableKey(vm, o, key))
+        if (!cacheableKey(vm, o, key) || hidesInherited(vm, o, key))
             return false;
         for (JSObject* p = o->proto(vm); p; p = p->proto(vm)) {
-            if (!cacheableKey(vm, p, key) || (numericKey && p->cls() == ObjClass::TypedArray))
+            if (!cacheableKey(vm, p, key) || hidesInherited(vm, p, key))
                 return false;
             index = p->shapeOf(vm)->indexOf(key, &attrs);
             if (index >= 0) {
@@ -1439,10 +1455,10 @@ bool learnGetter(VM& vm, InlineCache& ic, JSObject* o, Key key)
         ic.index = std::uint32_t(index);
         return true;
     }
-    if (!cacheableKey(vm, o, key))
+    if (!cacheableKey(vm, o, key) || hidesInherited(vm, o, key))
         return false;
     for (JSObject* p = o->proto(vm); p; p = p->proto(vm)) {
-        if (!cacheableKey(vm, p, key))
+        if (!cacheableKey(vm, p, key) || hidesInherited(vm, p, key))
             return false;
         index = p->shapeOf(vm)->indexOf(key, &attrs);
         if (index < 0)
@@ -1663,8 +1679,10 @@ bool learnSetter(VM& vm, CodeBlock* code, InlineCache& ic, JSObject* o, Key key)
     std::int32_t index = cachedOwnIndex(vm, o, key, &attrs);
     JSObject* holder = nullptr;
     if (index < 0) {
+        if (hidesInherited(vm, o, key))
+            return false;
         for (JSObject* p = o->proto(vm); p; p = p->proto(vm)) {
-            if (!cacheableKey(vm, p, key))
+            if (!cacheableKey(vm, p, key) || hidesInherited(vm, p, key))
                 return false;
             index = p->shapeOf(vm)->indexOf(key, &attrs);
             if (index >= 0) {

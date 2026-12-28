@@ -6178,7 +6178,7 @@ void VM::installBuiltins()
     method(*this, sp, "replace", stringReplace, 2, nullptr);
     method(*this, sp, "replaceAll", stringReplace, 2, reinterpret_cast<void*>(1));
     method(*this, sp, "concat", stringConcat, 1)->flags |= JSFunction::kTame;
-    method(*this, sp, "localeCompare", stringLocaleCompare, 1)->flags |= JSFunction::kTame;
+    method(*this, sp, "localeCompare", stringLocaleCompare, 1);  // (not tame: where a collator has to say, intl.js runs)
     method(*this, sp, "toString", stringToString, 0)->flags |= JSFunction::kTame;
     method(*this, sp, "valueOf", stringToString, 0)->flags |= JSFunction::kTame;
 
@@ -6507,7 +6507,7 @@ int tameAnswers(JSFunction* f) noexcept
     if (n == stringCtor || n == stringSlice || n == stringCase || n == stringTrim || n == stringRepeat || n == stringPad || n == stringConcat ||
         n == stringToString || n == numberToString || n == numberToFixed)
         return 1;
-    return n == isNaNImpl || n == isFiniteImpl ? 2 : n == parseIntImpl || n == parseFloatImpl || n == numberCtor || n == stringLocaleCompare ? 3 : 0;
+    return n == isNaNImpl || n == isFiniteImpl ? 2 : n == parseIntImpl || n == parseFloatImpl || n == numberCtor ? 3 : 0;
 }
 bool globalIsFinite(JSFunction* f) noexcept { return f->rare()->native == isFiniteImpl; }
 FastNative stringCharNative() noexcept

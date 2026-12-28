@@ -456,10 +456,16 @@ An array literal goes the same way (`Pass::literals`): `[a, b] = [b, a]`, a pair
 states name. The way out makes it once, for all registers that name it (`graphLiteral`). A read past the end, a hole, a phi, a
 call or a store of the array leaves it as it was. Where a loop with several copies is left, a `Lit` of the joined elements
 stands for the `Lit` of each copy (`afterLoop`).
+The box of a variable goes the same way (`Pass::boxes`) while only loads, stores and ways out name it: the variable is a plain
+value, with a phi where stores meet. A function that captures it and that only ways out name is a `Lit` too. The way out
+makes the boxes first and then the functions that hold them (`graphBox`). `literals` runs again after `objects`, for arrays
+that were in an object that is not made now.
 A loop along such an array (`for (const x of rest)`, `for (i = 0; i < rest.length; i++)`) has a known number of rounds: `endOf`
 finds it, and `unrollOne` makes up to 8 rounds one after the other. Each then reads at a place that is known, and there is no array.
 A handler reads registers from the frame. A `StFrame` before each call writes those (`Facts::held`), and it counts as a use
 of an object like any other, so these passes also take functions with handlers.
+A `StFrame` with `cond` is there for the scan of a collection only. It is no use of the object, and it goes away with it: the
+values of the object are in the state of the call, so they stay in saved registers or spill slots, which the scan reads.
 
 **What a way out teaches.** `scriptVmGraphExit` writes a note for the instruction (`Tier1Code::graphNotes`): not an int32, not a
 number, another shape, never ran, overflow, or miss. The next compile does not make that guess again. A note at one read of a
@@ -480,6 +486,7 @@ They run in this order. A letter in `GRAPH_OFF` turns a pass off in a build with
 |---|---|---|
 | | `builders` | `s += c` on a variable in a box adds to the string in place |
 | v | `values` | value numbering, constant folding, and types from the checks and branches passed |
+| A | `boxes` | the box of a variable that only loads, stores and ways out name is not made |
 | p | `literals`, `arrays` | a short array literal that only reads at constant places and ways out want is not made: its elements are used as they are, and a way out makes it |
 | k | `kinds` | shapes known by the way taken; one test in place of many |
 | m | `memory` | loads and checks that are known already; a store takes away only the places it can change |

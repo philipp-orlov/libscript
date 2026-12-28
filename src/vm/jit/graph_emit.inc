@@ -109,6 +109,16 @@ JSArray* graphLiteral(VM* vm, CodeBlock* code, std::uint32_t bc) noexcept
     }
 }
 
+/// A box for a variable; null when there is no memory.
+Box* graphBox(VM* vm, std::uint64_t value) noexcept
+{
+    try {
+        return vm->newBox(JSValue::raw(value));
+    } catch (...) {
+        return nullptr;
+    }
+}
+
 /// The closure of the instruction at `bc`; null when there is no memory.
 JSFunction* graphClosure(VM* vm, CodeBlock* code, std::uint32_t bc, Box* const* boxes) noexcept
 {
@@ -158,10 +168,21 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
         for (std::uint32_t k = 0; k < x.makes; ++k) {
             const graph::Unmade& u = table->unmade[x.made + k];
             JSObject* o;
+            if (u.shape == graph::Unmade::kBox) {
+                Box* const box = graphBox(vm, JSValue::undefined().bits);
+                if (!box) {
+                    fr->pc = code->code.data() + x.bc;
+                    return CallResult{0, 0};
+                }
+                made[k] = JSValue::cell(reinterpret_cast<CellPtr>(box));
+                continue;
+            }
             if (u.shape == graph::Unmade::kClosure) {
                 Box* boxes[kMostBoxes];
-                for (std::uint32_t i = 0; i < u.count; ++i)
-                    boxes[i] = reinterpret_cast<Box*>(valueOf(table->slots[u.first + i]).asCell());
+                for (std::uint32_t i = 0; i < u.count; ++i) {
+                    const GraphSlot& s = table->slots[u.first + i];
+                    boxes[i] = reinterpret_cast<Box*>((s.rep == kGraphMade ? made[s.bits] : valueOf(s)).asCell());
+                }
                 o = graphClosure(vm, code, u.aux, boxes);
             } else if (u.shape == graph::Unmade::kArray) {
                 o = graphLiteral(vm, code, u.aux);
@@ -179,7 +200,9 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
             for (std::uint32_t i = 0; i < u.count && u.shape != graph::Unmade::kClosure; ++i) {
                 const GraphSlot& s = table->slots[u.first + i];
                 const JSValue v = s.rep == kGraphMade ? made[s.bits] : valueOf(s);
-                if (u.shape == graph::Unmade::kArray)
+                if (u.shape == graph::Unmade::kBox)
+                    reinterpret_cast<Box*>(made[k].asCell())->value = v;
+                else if (u.shape == graph::Unmade::kArray)
                     static_cast<JSArray*>(asObject(made[k]))->append(*vm, v);  // (there is room)
                 else
                     asObject(made[k])->inl()[i] = v;
@@ -4333,7 +4356,20 @@ struct GraphEmit
         const int d = outG(v);
         movX(d, 8);
         a.bind(back);
-        coldHelper(v, slow, reinterpret_cast<std::uint64_t>(code.code[n.bc].opcode() == Op::CopyBox ? &helperThunk<jitCopyBox> : &helperThunk<jitNewBox>), back, d);
+        // (By the value: the frame may not hold the box that a `CopyBox` reads.)
+        Label& call = labels.emplace_back();
+        later.push_back([this, x = n.in[0], place = place_, &slow, &call] {
+            a.bind(slow);
+            const std::uint32_t was = std::exchange(place_, place);
+            movX(1, value(x, 1));
+            place_ = was;
+            a.rawBranch(call);
+        });
+        coldWays(v, call, [this](Label&) {
+            movX(0, kVm);
+            cCall(reinterpret_cast<std::uint64_t>(&graphBox));
+            movX(kT3, 8);
+        }, back, d);
     }
     void newArr(Id v)
     {

@@ -671,8 +671,10 @@ struct GraphLower
             n.imm = kUndefined;
         } else {
             n.op = NOp::Param;
-            n.type = graph::ty::Any;
             n.aux = F.vals[r].reg;
+            // (What a caller gives.)
+            const bool given = F.root == 0 && n.aux >= 1 && n.aux <= code.nparams && !(code.flags & CodeHead::kRestRegs);
+            n.type = given ? graph::ty::Any & ~(graph::ty::Hole | graph::ty::Uninit | graph::ty::Box) : graph::ty::Any;
         }
         const Id v = put(n);
         if (b != 0) {
@@ -935,6 +937,7 @@ struct GraphLower
             }
             const Id s = make(NOp::StFrame, 0, asTag(reg(r)));
             at(s).aux = r;
+            at(s).cond = !want[r];
             f.reads.push_back(std::uint16_t(r));
         }
         for (std::uint16_t r : e.wr)

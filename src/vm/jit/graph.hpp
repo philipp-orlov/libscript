@@ -382,6 +382,7 @@ enum : std::uint16_t {
     /* `aux`: what it stands for is so wherever its inputs, checks, have been made. */ \
     X(Proof, None, 0)                                             \
     X(LdFrame, Tag, nf::Effect)                                   \
+    /* `cond`: only a scan looks there for the cell. */ \
     X(StFrame, None, nf::Effect)                                  \
     X(StTarget, None, nf::Effect)                                 \
     X(BoxI32, Tag, nf::Pure)                                      \
@@ -600,7 +601,8 @@ enum : std::uint16_t {
     X(Stop, None, nf::Term)                                       \
     /* In no block: a sum of int32s that only a way out wants (`State`). `ext`: its parts, `aux`: a bit for each taken away, `imm`: what comes on top, `cond`: 1 when it wraps, `flag`: by how much it is shifted to the right. */ \
     X(Sum, I32, 0)                                                \
-    /* An array that only ways out want, with the elements in `ext` (`Pass::literals`); `bc`: the instruction that makes it. */ \
+    /* An array that only ways out want, with the elements in `ext` (`Pass::literals`); `bc`: the instruction that makes it. Of the type */ \
+    /* `Box`: the box of a variable, with its value there (`Pass::boxes`). `aux` 1: a function, with its boxes. */ \
     X(Lit, Tag, 0)
 
 enum class NOp : std::uint8_t {
@@ -703,6 +705,7 @@ struct Unmade
     std::uint32_t shape, aux;    ///< as `NewObj` has them; or `kClosure` and the instruction that makes it, its slots the variables' boxes
     static constexpr std::uint32_t kClosure = ~0u;
     static constexpr std::uint32_t kArray = ~1u;  ///< and the `NewArray`: its slots are the elements
+    static constexpr std::uint32_t kBox = ~2u;    ///< the box of a variable: its one slot is the value
     std::uint32_t first, count;  ///< its slots, in `Graph::regs` (the others are undefined)
 };
 

@@ -7707,7 +7707,7 @@ struct GraphJob
 
     GraphJob(VM& vm, CodeBlock* c)
         : code(c), notes(c->tier1->graphNotes.begin(), c->tier1->graphNotes.end()),
-          B((Asm::longBranchDefault() = c->code.size() > 4000, vm), c)
+          B((Asm::longBranchDefault() = c->code.size() > 16000, vm), c)  // (some 10 bytes for an instruction: a conditional branch reaches a megabyte)
     {
         Asm::longBranchDefault() = false;
     }

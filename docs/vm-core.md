@@ -1306,7 +1306,7 @@ prototype gets a shape again if it never lost a property (`JSObject::leaveDictio
 `{ a, ...o }` and `Object.assign(t, o)` of plain objects of up to 256 plain properties find the place of each first, then copy the values
 (`takeAllFrom` onto an empty object, `mergeFrom` onto another).
 
-`text.split(separator)` of two cells that came before gives a copy of the pieces kept then (`VM::splitHits`, 64 places, 256 pieces at
+`text.split(separator)` of a text and a separator (a string, or the number of a RegExp's pattern) that came before gives a copy of the pieces kept then (`VM::splitHits`, 256 places, two for a hash, 256 pieces at
 most). A collection takes out what was not asked for since the one before.
 
 A name made at run time makes at most 128 children of one shape, and 8 once the program has 65,536 shapes. The next one makes the

@@ -4229,6 +4229,47 @@ struct GraphLower
         }
         return false;
     }
+    /// The object of a getter's or a setter's test may have another shape since the test's cache was made (`VM::ownTree`). Then the access
+    /// on the other way has learned it: the first entry of its cache that the test's cache does not have becomes the
+    /// first of that. (Of an own accessor the code made looks at the function itself.) Whether there was one.
+    bool learnPair()
+    {
+        const Ins& in = code.code[i_];
+        const bool set = in.opcode() == Op::JNotSetter;
+        const std::uint32_t j = i_ + 1 + std::uint32_t(std::int32_t(in.jump16()));
+        if (j + 1 >= code.code.size() || code.code[j].opcode() != (set ? Op::PutProp : Op::GetProp) || code.code[j + 1].opcode() != Op::Cache)
+            return false;
+        const auto polyOf = [&](std::uint32_t at) -> PolyCache* {
+            const std::uint16_t id = code.code[at].a;
+            const InlineCache* const ic = id < code.caches.size() ? &code.caches[id] : nullptr;
+            return ic && !ic->shape && ic->pad && ic->pad <= code.poly.size() ? const_cast<PolyCache*>(&code.poly[ic->pad - 1]) : nullptr;
+        };
+        PolyCache *const to = polyOf(i_ + 1), *const from = polyOf(j + 1);
+        for (std::uint8_t k = 0; to && from && k < from->n; ++k) {
+            const PolyEntry e = from->e[k];
+            if (e.kind == PolyEntry::ProtoAccessor) {
+                if (!e.validity || !e.validity->valid)
+                    continue;
+                const auto* const pair = reinterpret_cast<const GetterSetter*>(e.holder->slotAt(e.index)->asCell());
+                if ((set ? pair->setter : pair->getter).bits != code.consts[in.b].bits)
+                    continue;
+            } else if (e.kind != PolyEntry::OwnAccessor || !B.vm_.shapeById(e.shape) || B.vm_.shapeById(e.shape)->id != e.shape) {
+                continue;
+            }
+            if (std::any_of(to->e, to->e + to->n, [&](const PolyEntry& x) { return x.shape == e.shape; }))
+                continue;
+            if (e.validity)
+                B.vm_.retainValidity(e.validity);
+            if (to->n < std::size(to->e))
+                ++to->n;
+            else if (to->e[to->n - 1].validity)
+                B.vm_.releaseValidity(to->e[to->n - 1].validity);
+            std::copy_backward(to->e, to->e + to->n - 1, to->e + to->n);
+            to->e[0] = e;
+            return true;
+        }
+        return false;
+    }
     /// The list of `f.apply(that, list)` or `f(...list)`: checked to be a plain array of the kind its elements were read from here,
     /// as long as the call was merged for. (The call the long way is then no way through the loop it is in.)
     bool listAsSeen(Id v)
@@ -4265,6 +4306,7 @@ struct GraphLower
         if (kind == 0 && constantGetter(v))
             return;
         if (kind == 0) {
+            const bool learned = learnPair();
             List<PolyEntry> es;
             for (std::uint32_t k = 0; k < std::size(PolyCache{}.e); ++k)
                 if (const PolyEntry* const e = B.getterEntry(i_, k))
@@ -4280,7 +4322,7 @@ struct GraphLower
                 branch(cmpBits(EQ, is, JSValue::boolean(true).bits), false);
                 return;
             }
-            if (!noted(i_, note::Shape) && !mega && !es.empty()) {
+            if ((learned || !noted(i_, note::Shape)) && !mega && !es.empty()) {
                 // Guards the getter's body gains from too.
                 const PolyEntry* const e = &es[0];
                 if (e->kind == PolyEntry::OwnAccessor) {

@@ -74,9 +74,6 @@ void throughImage(VM& vm, CodeBlock*& code, std::string_view name)
 }
 #endif
 
-/// A source from here on has its tree in blocks of huge pages (`TreeMemory::large`).
-constexpr std::size_t kLargeSourceBytes = std::size_t(1) << 20;
-
 std::shared_ptr<CompiledUnit> compileJavaScript(ContextImpl& ctx, std::string_view source, std::string_view name,
                                                 std::vector<Diagnostic>&)
 {

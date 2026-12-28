@@ -8207,6 +8207,7 @@ void compileLazy(VM& vm, CodeBlock* stub, bool lazy)
         stub->lazy->functions = programFunctions();
     const std::shared_ptr<ecmascript::ProgramFunctions> functions = stub->lazy->functions;
     ecmascript::TreeMemory memory(&functions->names);
+    memory.large(stub->srcEnd - stub->srcStart >= kLargeSourceBytes);
     ecmascript::Parser parser(*stub->source, toUtf8(*stub->file), typescript);
     if (!typescript)
         parser.useNumberRuns();

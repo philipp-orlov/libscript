@@ -1958,7 +1958,7 @@ struct VM : EngineRuntime, RealmState
     JsonShapeKeys jsonNoKeys[2];  ///< of every root (`{}`), which has no names: the second when it is `clean`
     std::uint32_t jsonShapeTurn = 0;  ///< whose place the next one takes, modulo `kJsonShapes`
     /// JSON.parse's steps from the shape of a plain object to the next: the name added (counted) and the shape after
-    /// it, kept from call to call (shape ids are not used twice), two for a shape and the start of a name. An object like one read before
+    /// it, kept from call to call (shape ids are not used twice), four for a shape and the start of a name. An object like one read before
     /// is built with no lookup of a name.
     struct JsonStep
     {
@@ -1972,8 +1972,8 @@ struct VM : EngineRuntime, RealmState
         Key key = nullptr;
         std::uint64_t text[2] = {}, mask[2] = {};  ///< the bytes of a short name, a quote and a colon, and which ones count
     };
-    static constexpr std::size_t kJsonStepBits = 8;  ///< two steps in each of 2^bits buckets
-    static constexpr std::size_t kJsonSteps = std::size_t{2} << kJsonStepBits;
+    static constexpr std::size_t kJsonStepBits = 7, kJsonStepWays = 4;  ///< so many steps in each of 2^bits buckets
+    static constexpr std::size_t kJsonSteps = kJsonStepWays << kJsonStepBits;
     /// A text made by JSON.parse, by what the source has at its place: one met again in the same parse (`turn`) is the same
     /// string. Not held: what is being read holds each of them, until a property is given a value a second time (then all are
     /// forgotten).

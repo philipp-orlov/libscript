@@ -397,7 +397,7 @@ struct JsonFastReader
     /// The place in `VM::jsonSteps` of the steps from `shape` by the name at `p`, of which two characters are there.
     static std::size_t stepAt(std::uint32_t shape, const Ch* p) noexcept
     {
-        return std::size_t((shape * 0x9E3779B1u ^ (p[0] * 31u + p[1]) * 0x85EBCA6Bu) >> (32 - VM::kJsonStepBits)) * 2;
+        return std::size_t((shape * 0x9E3779B1u ^ (p[0] * 31u + p[1]) * 0x85EBCA6Bu) >> (32 - VM::kJsonStepBits)) * VM::kJsonStepWays;
     }
     /// The place after a colon that comes next, null when none does.
     static const Ch* pastColon(const Ch* p) noexcept
@@ -441,7 +441,7 @@ struct JsonFastReader
         if (end - p < 2)
             return {};
         VM::JsonStep* const steps = &vm.jsonSteps[stepAt(from, p)];
-        for (VM::JsonStep* step = steps; step < steps + 2; ++step)
+        for (VM::JsonStep* step = steps; step < steps + VM::kJsonStepWays; ++step)
             if (step->from == from && follows(*step, p) && (!literal || step->length != 9))
                 return {pastColon(p + step->length + 1), step, step->to};
         String scratch;
@@ -463,13 +463,14 @@ struct JsonFastReader
             detail::decRef(key);
             return {p, nullptr, 0};  // a name written twice, an index, or too many names
         }
-        // The newest step first, the one before it second: two shapes that share a bucket (or two names after one shape) are
-        // both kept. (A name with an escape may hold a quote: its step is for this once.)
+        // The newest step first, the ones before it after it: shapes that share a bucket (or names after one shape) are all
+        // kept. (A name with an escape may hold a quote: its step is for this once.)
         VM::JsonStep* const made = plain ? steps : &escaped;
         if (plain) {
-            if (made[1].key)
-                detail::decRef(made[1].key);
-            made[1] = made[0];
+            if (made[VM::kJsonStepWays - 1].key)
+                detail::decRef(made[VM::kJsonStepWays - 1].key);
+            for (std::size_t k = VM::kJsonStepWays - 1; k; --k)
+                made[k] = made[k - 1];
         }
         made[0] = VM::JsonStep{};
         made[0].from = shape->id;

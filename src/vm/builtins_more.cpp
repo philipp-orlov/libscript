@@ -1089,12 +1089,8 @@ NATIVE(stringNormalize)
         compose = name.back() == u'C';
         compatibility = name.size() == 4;
     }
-    // ASCII is the same in every form.
     const StringView text = asString(t)->text();
-    bool ascii = true;
-    for (std::size_t i = 0; ascii && i < text.size(); ++i)
-        ascii = text[i] < 0x80;
-    if (ascii)
+    if (ecmascript::unicode::isNormal(text, compose, compatibility))
         return keep.take();
     const std::u16string normal = ecmascript::unicode::normalize(text, compose, compatibility);
     return makeString(vm, StringView(normal));

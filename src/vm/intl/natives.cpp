@@ -41,6 +41,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #if defined(_WIN32)
@@ -258,6 +259,14 @@ std::string toAscii(std::u16string_view s)
 const UChar* p16(std::u16string_view s)
 {
     return reinterpret_cast<const UChar*>(s.data());
+}
+
+/// A unit that is a grapheme of its own next to others of these: printable ASCII, letters of Latin, Greek and Cyrillic, the
+/// letters of kana and the Han characters.
+bool aloneInGraphemes(char16_t u) noexcept
+{
+    return (u >= 0x20 && u < 0x7F) || (u >= 0x4E00 && u < 0xA000) || (u >= 0xC0 && u < 0x300) || (u >= 0x370 && u < 0x483) ||
+           (u >= 0x3041 && u < 0x3097) || (u >= 0x30A1 && u < 0x30FD);
 }
 
 /// ICU's locale ID ("de_DE@collation=phonebook") of a BCP 47 tag.
@@ -1253,24 +1262,51 @@ Value intlNatives(script::Context& context)
     // ---- Segmenter ----
     def(context, n, "segment", [](CallInfo& ci) -> Value {
         script::Context& ctx = ci.context();
-        const std::string id = localeId(argText(ci, 0));
         const std::string granularity = argText(ci, 1);
         const Value text = ci.arg(2);
         const std::u16string_view s = text.units();
-        UErrorCode st = U_ZERO_ERROR;
         const bool word = granularity == "word";
-        UBreakIterator* it = ICU(ubrk_open)(word ? UBRK_WORD : granularity == "sentence" ? UBRK_SENTENCE : UBRK_CHARACTER, id.c_str(), p16(s),
-                                            std::int32_t(s.size()), &st);
+        Value breaks = ctx.array(), statuses = ctx.array();
+        if (granularity == "grapheme" && std::all_of(s.begin(), s.end(), aloneInGraphemes)) {
+            for (std::size_t i = 0; i <= s.size(); ++i)
+                breaks.push(Value(double(i)));
+            Value out = ctx.array(2);
+            out.push(breaks);
+            out.push(statuses);
+            return out;
+        }
+        // (To open one costs far more than a short text: the last one is kept.)
+        thread_local struct Kept
+        {
+            std::string of;
+            UBreakIterator* it = nullptr;
+            ~Kept()
+            {
+                if (it)
+                    ICU(ubrk_close)(it);
+            }
+        } kept;
+        UErrorCode st = U_ZERO_ERROR;
+        const std::string tag = argText(ci, 0), of = granularity + " " + tag;
+        UBreakIterator* it = std::exchange(kept.it, nullptr);
+        if (it && kept.of == of) {
+            ICU(ubrk_setText)(it, p16(s), std::int32_t(s.size()), &st);
+        } else {
+            if (it)
+                ICU(ubrk_close)(it);
+            it = ICU(ubrk_open)(word ? UBRK_WORD : granularity == "sentence" ? UBRK_SENTENCE : UBRK_CHARACTER, localeId(tag).c_str(),
+                                p16(s), std::int32_t(s.size()), &st);
+        }
         if (failed(st))
             fail(ci, st, "ubrk_open");
-        Value breaks = ctx.array(), statuses = ctx.array();
         breaks.push(Value(0));
         for (std::int32_t b = ICU(ubrk_next)(it); b >= 0; b = ICU(ubrk_next)(it)) {
             breaks.push(Value(double(b)));
             if (word)
                 statuses.push(Value(double(ICU(ubrk_getRuleStatus)(it))));
         }
-        ICU(ubrk_close)(it);
+        kept.of = of;
+        kept.it = it;
         Value out = ctx.array(2);
         out.push(breaks);
         out.push(statuses);

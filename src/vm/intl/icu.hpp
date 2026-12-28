@@ -190,6 +190,7 @@ enum : int {
     X(const UFormattedValue*, ulistfmt_resultAsValue, (const UFormattedList*, UErrorCode*)) \
     X(UBreakIterator*, ubrk_open, (int, const char*, const UChar*, std::int32_t, UErrorCode*)) \
     X(void, ubrk_close, (UBreakIterator*)) \
+    X(void, ubrk_setText, (UBreakIterator*, const UChar*, std::int32_t, UErrorCode*)) \
     X(std::int32_t, ubrk_next, (UBreakIterator*)) \
     X(std::int32_t, ubrk_getRuleStatus, (UBreakIterator*)) \
     X(ULocaleDisplayNames*, uldn_openForContext, (const char*, int*, std::int32_t, UErrorCode*)) \

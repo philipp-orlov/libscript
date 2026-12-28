@@ -299,7 +299,9 @@ DIRECT(scriptVmArraySlice)
     const std::int64_t to = argc > 1 && thisAndArgs[2].isInt32() ? fromEnd(thisAndArgs[2].asInt32(), n) : n;
     const std::uint32_t count = to > from ? std::uint32_t(to - from) : 0;
     try {
-        JSArray* const out = count > JSArray::kMostSmall ? vm->newArray(vm->protos.array, 0, count) : smallArray(*vm, count);
+        // (Room for one more: a copy often gets it next, as in a list whose changes make a new one.)
+        JSArray* const out = count > JSArray::kMostSmall ? vm->newArray(vm->protos.array, 0, count)
+                                                         : smallArray(*vm, count, std::min((count + 2) & ~1u, JSArray::kMostSmall));
         if (count > JSArray::kMostSmall) {
             out->appendRange(*vm, a, std::uint32_t(from), count);
         } else {

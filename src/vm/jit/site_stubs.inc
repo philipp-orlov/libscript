@@ -1001,7 +1001,7 @@ void Baseline::writeSites(void** table)
         a.jcc(CNE, table);
         polyOf(miss);
         {
-            Label next, found, prototype, absent;
+            Label next, found, prototype, absent, accessor, ownGetter;
             a.mov32(RDX, mem(RAX, 0));
             a.bind(next);
             a.alu32(7, RDX, mem(RDI, kEntry(offsetof(PolyEntry, shape))));
@@ -1017,7 +1017,7 @@ void Baseline::writeSites(void** table)
             a.cmpI8(mem(RDI, kEntry(offsetof(PolyEntry, kind))), std::uint8_t(PolyEntry::ProtoData));
             a.jcc(CE, prototype);
             a.cmpI8(mem(RDI, kEntry(offsetof(PolyEntry, kind))), std::uint8_t(PolyEntry::Absent));
-            a.jcc(CNE, miss);
+            a.jcc(CNE, accessor);
             a.mov(RDX, mem(RDI, kEntry(offsetof(PolyEntry, validity))));
             a.test(RDX, RDX);
             a.jcc(CE, absent);
@@ -1034,6 +1034,77 @@ void Baseline::writeSites(void** table)
             a.jcc(CE, miss);
             a.mov(RAX, mem(RDI, kEntry(offsetof(PolyEntry, holder))));
             a.jmp(own);
+            // A getter that wants no more than its frame (`CodeBlock::kPlain`), called as `accessorCall` does, its frame above this
+            // one's registers.
+            a.bind(accessor);
+            a.cmpI8(mem(RDI, kEntry(offsetof(PolyEntry, kind))), std::uint8_t(PolyEntry::OwnAccessor));
+            a.jcc(CE, ownGetter);
+            valid(mem(RDI, kEntry(offsetof(PolyEntry, validity))), miss);
+            a.mov(RAX, mem(RDI, kEntry(offsetof(PolyEntry, holder))));
+            a.bind(ownGetter);
+            slotRead(RAX, R8);
+            a.mov(RAX, mem(RAX, kGsGetter));
+            needObject(RAX, miss);
+            a.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Function));
+            a.jcc(CNE, miss);
+            a.mov(RCX, mem(RAX, kFnCode));
+            a.jz(RCX, miss);
+            a.mov32(RDX, mem(RCX, kCbFlags));
+            a.testI(RDX, CodeBlock::kPlain);
+            a.jcc(CE, miss);
+            a.movI8(mem(RCX, kCbAge), 0);
+            a.movzx16(RDI, mem(R11, 2));  // (the register of the result, and no arguments)
+            operand(RDX, 2);              // (the receiver)
+            a.mov32(R9, mem(R10, kCbNregs));
+            a.lea(R9, mem(RBX, R9, 8));
+            a.mov32(R8, mem(RCX, kCbNregs));
+            a.lea(R8, mem(R9, R8, 8, 8));
+            a.alu(7, R8, mem(R12, kVmStackInit));
+            a.jcc(CA, miss);
+            topFrame();
+            a.alu(7, R11, mem(R12, kVmFrameLimit));
+            a.jcc(CAE, miss);
+            a.alu(7, RSP, mem(R12, kVmStackFloor));
+            a.jcc(CB, miss);
+            a.mov32(R8, mem(R12, kVmTicks));
+            a.aluI32(5, R8, 1);
+            a.jcc(CBE, miss);
+            a.mov32(mem(R12, kVmTicks), R8);
+            a.mov(mem(R9, 0), RDX);
+            Label param, filled;
+            a.movzx16(R8, mem(RCX, kCbNparams));
+            a.bind(param);
+            a.jz32(R8, filled);
+            a.mov(mem(R9, R8, 8), std::int32_t(kUndefined));
+            a.aluI32(5, R8, 1);
+            a.jmp(param);
+            a.bind(filled);
+            a.mov(R8, mem(R10, kCbCode));
+            a.lea(R8, mem(R8, RSI, 8, 16));
+            a.mov(mem(R13, kFramePc), R8);
+            a.lea(R8, mem(R11, std::int32_t(sizeof(Frame))));
+            a.mov(mem(R12, kVmFrameTop), R8);
+            a.mov(mem(R11, kFrameCode), RCX);
+            a.mov(mem(R11, kFrameFn), RAX);
+            a.mov(mem(R11, kFramePc), 0);
+            a.mov(mem(R11, kFrameR), R9);
+            a.mov(mem(R11, kFrameRetDst), RDI);
+            a.mov(mem(R11, kFrameEntry - 1), 0x100);
+            a.mov(mem(R11, kFrameNewTarget), std::int32_t(kUndefined));
+            a.mov(mem(R11, kFrameGen), std::int32_t(kUndefined));
+            a.push(RSI);
+            a.mov(RDX, mem(RCX, kCbTier1));
+            a.mov(RSI, R11);
+            a.mov(RDI, R9);
+            a.mov(RDX, mem(RDX, kTierEntry));
+            a.callReg(RDX);
+            a.pop(RSI);
+            a.mov(R10, mem(R13, kFrameCode));
+            a.mov32(R9, mem(R10, kCbNregs));
+            a.mov(mem(RBX, R9, 8), std::int32_t(kUndefined));
+            a.jz(RAX, given, true);
+            a.movImm(RDX, 1);
+            a.siteRet();
         }
         a.bind(table);
         if (readStubs().table) {

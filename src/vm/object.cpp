@@ -1756,9 +1756,10 @@ void VM::noteSite(std::uint32_t site, std::uint16_t to) noexcept
     }
     if (s.index < code->elemProf.size())
         code->elemProf[s.index] |= to;
-    // Told so often, it is optimized code that makes them, from before the place knew.
-    if (++s.told == 64 || s.told == 4096)
-        makeAgain(*this, code);
+    // Told so often, it is optimized code that makes them, from before the place knew: it is made again, twice at most, once it
+    // is there (a helper may be at it now).
+    if (s.again < 2 && ++s.told >= (s.again ? 4096 : 64) && makeAgain(*this, code))
+        ++s.again, s.told = 0;
 }
 
 void JSArray::reserve(VM& vm, std::uint32_t wanted)

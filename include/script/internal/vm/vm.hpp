@@ -1009,7 +1009,8 @@ struct VM : EngineRuntime, RealmState
     {
         std::uint64_t uid = 0;  ///< of the code; 0: not in use
         std::uint32_t index = 0;
-        std::uint32_t told = 0;  ///< how often it was told something
+        std::uint16_t told = 0;   ///< how often it was told something, since `makeAgain`
+        std::uint16_t again = 0;  ///< how often that made its code again
     };
     static constexpr std::size_t kMaxArraySites = 1u << 16;
     Vec<ArraySite> arraySites_ = Vec<ArraySite>(1);  ///< [0] is no place

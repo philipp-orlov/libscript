@@ -1883,7 +1883,7 @@ struct VM : EngineRuntime, RealmState
     std::uint32_t evalFrames = 0;
     /// Room for the boxes a closure with many captures gathers; the interpreter cannot hold a vector across its jumps.
     Vec<Box*> boxScratch;
-    Box* closureBoxes[32] = {};  ///< for a call out of optimized code that makes a closure (they are held elsewhere)
+    Box* closureBoxes[64] = {};  ///< for a call out of optimized code that makes a closure (they are held elsewhere)
     // ---- promises (builtins_promise.cpp) ----
     JobQueue jobs;
     /// Counts the jobs: the target of a WeakRef made or read in the job that runs is held until the job ends.

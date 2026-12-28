@@ -96,8 +96,8 @@ bool replaceTier2(VM& vm, CodeBlock* code, const Frame* fr)
     return done || later;
 }
 
-/// The boxes of a closure that a cell of 256 bytes holds.
-constexpr std::uint32_t kMostBoxes = (256 - sizeof(JSFunction)) / 8;
+/// The boxes of a closure that a cell of 512 bytes holds.
+constexpr std::uint32_t kMostBoxes = (512 - sizeof(JSFunction)) / 8;
 
 /// An empty array for the literal at `bc`; null when there is no memory.
 JSArray* graphLiteral(VM* vm, CodeBlock* code, std::uint32_t bc) noexcept

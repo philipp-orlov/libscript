@@ -259,6 +259,10 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
                      code->lines.empty() ? 0u : unsigned(positionLine(code->lines[0])), at, x.bc, opName(code->code[x.bc].opcode()), int(x.kind),
                      int(note), x.teach, x.teach < code->code.size() ? opName(code->code[x.teach].opcode()) : "entry");
 #endif
+    if (ssa::stops(code->code[x.bc].opcode())) {  // (`Leave`: a generator stops)
+        code->tier2Counter = std::min(code->tier2Counter, kBackAfter);
+        return CallResult{kStepFall, reinterpret_cast<std::uint64_t>(code->tier1->addressFor(x.bc))};
+    }
     try {
         bool fresh = kind;  // it taught something
         if (const Ins& in = code->code[x.bc]; note == graph::note::Shape && x.teach == x.bc && in.opcode() == Op::GetProp && !isObject(fr->R[in.b]))
@@ -7657,7 +7661,9 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
         if (code->tier1->graphDrops < 255)
             ++code->tier1->graphDrops;
     }
-    if (!vm.deferred || *vm.interruptSet || (code->flags & CodeBlock::kGenerator)) {
+    // (Of a generator only loops: it goes on in the baseline code after each stop.)
+    const bool generator = code->flags & CodeBlock::kGenerator;
+    if (!vm.deferred || *vm.interruptSet || (generator && (frame.at == ~0u || !frame.at || ssa::stops(code->code[frame.at - 1].opcode())))) {
         *why = "mode";
         return nullptr;
     }
@@ -7726,7 +7732,9 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
         job->drop(&vm);
         return nullptr;
     };
-    std::vector<std::uint32_t> roots{0};
+    std::vector<std::uint32_t> roots;
+    if (!generator)
+        roots.push_back(0);
     for (std::uint32_t h : code->tier1->graphHeads)
         if (h != 0)
             roots.push_back(h);
@@ -7738,8 +7746,11 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
         auto p = std::make_unique<GraphJob::Piece>();
         p->root = root;
         p->front = graph::buildFront(job->facts, root, job->arena);
-        if (p->front.why)
+        if (p->front.why) {
+            if (generator)
+                heads.erase(std::find(heads.begin(), heads.end(), root));
             return fail(p->front.why);
+        }
         WaitingFrame w = frame;
         if (w.at != root)
             w.R = nullptr;
@@ -8052,8 +8063,9 @@ Tier2Code* GraphEmit::finish(VM& vm, GraphJobPtr job, const char** why)
     auto* t = new Tier2Code;
     t->rx = span.rx;
     t->bytes = span.bytes;
-    t->entry = t->rx;
-    t->argsEntry = t->rx + job->argsAt;
+    const bool generator = code->flags & CodeBlock::kGenerator;
+    t->entry = generator ? code->tier1->rx : t->rx;
+    t->argsEntry = generator ? nullptr : t->rx + job->argsAt;
     t->osr.assign(job->osr.begin(), job->osr.end());
     t->ctor = B.ssaCtor_;
     t->patched = true;

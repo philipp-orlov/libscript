@@ -5714,10 +5714,11 @@ struct GraphLower
                 if (const Id k = f.header || F.vals[v].alias != kNo ? kNo : sameConstant(v, f.preds.size()); k != kNo)
                     nodeOf_[v] = put(at(k));
             if (f.cold) {
-                // What has not run as far as the site's own caches say: out, and next time it is taken in.
+                // What has not run as far as the site's own caches say: out, and next time it is taken in. (Where a generator stops
+                // there is nothing to take in.)
                 Node n;
                 n.op = NOp::Leave;
-                n.aux = note::Ran;
+                n.aux = ssa::stops(code.code[f.start].opcode()) ? 0 : note::Ran;
                 n.state = liveState(f.start, 1, f.liveIn, f.nameIn);
                 put(n);
                 G.blocks[b].succs.clear();

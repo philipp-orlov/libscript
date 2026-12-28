@@ -295,6 +295,7 @@ struct Facts
     std::uint8_t* header = nullptr;      ///< per block
     std::uint32_t* reached = nullptr;    ///< per block: `kNo` when no way from the entry leads there
     std::uint8_t* never = nullptr;       ///< per block: has an instruction that has not run, by the notes nor by its traces
+    std::uint8_t* stops = nullptr;       ///< per block that heads a loop: a generator stops in that loop
     std::uint32_t* loop = nullptr;       ///< per block: the head of the innermost loop
     std::uint32_t* outer = nullptr;      ///< per head: the head around it
     const Eff* eff = nullptr;            ///< per instruction

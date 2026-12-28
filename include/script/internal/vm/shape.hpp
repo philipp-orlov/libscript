@@ -268,6 +268,10 @@ struct Shape
         /// Whether all of its properties are ordinary data properties with strings for names, once somebody asked (`cloneData`).
         kOrdinary = 4, kNotOrdinary = 8,
         kSymbolNames = 16,  ///< one of its names is a symbol
+        /// Optimized code took what a slot of an object of it holds for a constant, or took the object to keep it (`VM::constantSlot`).
+        kTaken = 32,
+        /// An object left it, or a shape after it, other than by gaining a property: it may come back with other values.
+        kLeft = 64,
     };
     std::uint8_t marks = 0;
     Shape* base = nullptr;
@@ -276,6 +280,9 @@ struct Shape
     std::uint32_t auxIds[4] = {};
     static constexpr int auxIndex(std::uint8_t aux) noexcept { return aux == 3 ? 0 : aux == 8 ? 1 : aux == 16 ? 2 : aux == 24 ? 3 : -1; }
     std::uint64_t keyBits = 0;  ///< a bit per key hash: a clear bit means absent
+    /// Of the first 64 slots: those in which an object of this shape got another value, or gets one by a cached store
+    /// (`VM::slotReplaced`).
+    std::uint64_t replaced = 0;
     union
     {
         Shape* dictShape = nullptr;  ///< a root's: its `kSharedDict` shape, once one of its objects became a dictionary

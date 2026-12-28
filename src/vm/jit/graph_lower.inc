@@ -675,8 +675,10 @@ struct GraphLower
             n.imm = kUndefined;
         } else {
             n.op = NOp::Param;
-            n.type = graph::ty::Any;
             n.aux = F.vals[r].reg;
+            // (What a caller gives.)
+            const bool given = F.root == 0 && n.aux >= 1 && n.aux <= code.nparams && !(code.flags & CodeHead::kRestRegs);
+            n.type = given ? graph::ty::Any & ~(graph::ty::Hole | graph::ty::Uninit | graph::ty::Box) : graph::ty::Any;
         }
         const Id v = put(n);
         if (b != 0) {
@@ -939,6 +941,7 @@ struct GraphLower
             }
             const Id s = make(NOp::StFrame, 0, asTag(reg(r)));
             at(s).aux = r;
+            at(s).cond = !want[r];
             f.reads.push_back(std::uint16_t(r));
         }
         for (std::uint16_t r : e.wr)
@@ -1340,6 +1343,44 @@ struct GraphLower
     }
     /// See `constantRead`: what `o` has under `key`, now watched.
     bool constantOf(JSObject* const o, const Key key, std::int32_t atom, JSValue* out, unsigned depth = 0)
+    {
+        if (keptSlot(o, key, true, out))
+            return true;
+        if (watchedRead(o, key, atom, out, depth))
+            return true;
+        return keptSlot(o, key, false, out);
+    }
+    /// What `o` has itself under `key`, when no object of its shape got another value there (`VM::constantSlot`). `free`: only
+    /// where that needs no check of the shape. (Not of a function or a prototype: another read, `new` or `instanceof` puts a watch
+    /// on it, and it gets shapes of its own.)
+    bool keptSlot(JSObject* const o, const Key key, bool free, JSValue* out)
+    {
+        VM& vm = B.vm_;
+        const ObjClass c = o->cls();
+        if ((c != ObjClass::Plain && c != ObjClass::Function) || o == vm.global || key->kind != detail::CellKind::String || o->isDictionary(vm) ||
+            (c == ObjClass::Function && (static_cast<JSFunction*>(o)->flags & JSFunction::kLazyProps)) || (o->rare() && o->rare()->watched))
+            return false;
+        std::uint8_t attrs = 0;
+        const std::int32_t at = o->shapeOf(vm)->indexOf(key, &attrs);
+        if (at < 0 || (attrs & attr::kAccessor))
+            return false;
+        const JSValue v = *o->slotAt(std::uint32_t(at));
+        // (Null and undefined hold the place of what is to come.)
+        if (v.isNullish() || (v.isCell() && !isObject(v) && !isString(v)))
+            return false;
+        bool stays = false;
+        if ((free ? c == ObjClass::Function || (o->h.flags & cellflags::kIsProto) || !o->shapeOf(vm)->transitions.empty() : noted(i_, graph::note::Shape)) || !vm.constantSlot(o, std::uint32_t(at), &stays))
+            return false;
+        ckEpoch();
+        if (!stays) {
+            B.holdValue(toJSValue(o));
+            ckShape(konst(toJSValue(o)), o->h.shape);
+        }
+        *out = v;
+        return true;
+    }
+    /// What `o` has or inherits under `key`, with a watch on it and on all objects up to the one that has it.
+    bool watchedRead(JSObject* const o, const Key key, std::int32_t atom, JSValue* out, unsigned depth)
     {
         VM& vm = B.vm_;
         JSObject* holder = o;
@@ -1883,6 +1924,8 @@ struct GraphLower
                     return false;
         } else if (!(attrs & attr::kWritable) || (attrs & attr::kAccessor)) {
             return false;
+        } else {
+            B.vm_.slotReplaced(s, std::uint32_t(index));
         }
         const Id tok = ckShape(o, s->id);
         if (next) {

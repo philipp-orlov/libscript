@@ -912,6 +912,82 @@ std::int64_t writerBefore(const CodeBlock& c, std::uint32_t at, unsigned reg)
     return -1;
 }
 
+JSValue heldAt(VM& vm, const CodeBlock& c, std::uint32_t at, unsigned reg, unsigned depth = 0);
+
+/// The box of a variable that register `reg` holds before `at`, as `heldAt` finds it, or null.
+const Box* boxAt(VM& vm, const CodeBlock& c, std::uint32_t at, unsigned reg, unsigned depth)
+{
+    const std::int64_t w = writerBefore(c, at, reg);
+    if (w < 0)
+        return nullptr;
+    const Ins& in = c.code[std::size_t(w)];
+    if (in.opcode() == Op::LoadK && c.consts[in.kIndex()].isCell() && c.consts[in.kIndex()].asCell()->kind == detail::CellKind::Box)
+        return reinterpret_cast<const Box*>(c.consts[in.kIndex()].asCell());
+    if (in.opcode() == Op::FnBox)
+        if (const JSValue f = heldAt(vm, c, std::uint32_t(w), in.b, depth); isFunction(f))
+            if (auto* const fn = static_cast<JSFunction*>(asObject(f)); !(fn->flags & JSFunction::kNative) && in.c < fn->nUpvals())
+                return fn->upvals()[in.c];
+    return nullptr;
+}
+
+/// The object that register `reg` holds before `at` when it comes from constants, variables of known functions and properties of
+/// such objects, as they are now; else undefined. A guess, as all of the profile is.
+JSValue heldAt(VM& vm, const CodeBlock& c, std::uint32_t at, unsigned reg, unsigned depth)
+{
+    const std::int64_t w = depth < 12 ? writerBefore(c, at, reg) : -1;
+    if (w < 0)
+        return JSValue::undefined();
+    const Ins& in = c.code[std::size_t(w)];
+    const std::uint32_t before = std::uint32_t(w);
+    JSValue v = JSValue::undefined();
+    switch (in.opcode()) {
+    case Op::Mov: return heldAt(vm, c, before, in.b, depth + 1);
+    case Op::LoadK: v = c.consts[in.kIndex()]; break;
+    case Op::GetBox:
+        if (const Box* const box = boxAt(vm, c, before, in.b, depth + 1))
+            v = box->value;
+        break;
+    case Op::GetUpval:
+        if (c.made == 1 && c.only && in.b < c.only->nUpvals())
+            v = c.only->upvals()[in.b]->value;
+        break;
+    case Op::GetGlobal: {
+        std::uint8_t attrs = 0;
+        if (const JSValue* const slot = vm.globalVar(c, c.atoms[in.b], &attrs); slot && !(attrs & attr::kAccessor))
+            v = *slot;
+        break;
+    }
+    case Op::GetProp:
+        v = heldAt(vm, c, before, in.b, depth + 1);
+        for (JSObject* o = isObject(v) ? asObject(v) : nullptr; o; o = o->proto(vm)) {
+            std::uint8_t attrs = 0;
+            if (o->cls() != ObjClass::Plain && (o->cls() != ObjClass::Function || (static_cast<JSFunction*>(o)->flags & JSFunction::kLazyProps)))
+                break;
+            if (const JSValue* const slot = o->findOwn(vm, c.atoms[in.c], &attrs))
+                return !(attrs & attr::kAccessor) && isObject(*slot) ? *slot : JSValue::undefined();
+        }
+        return JSValue::undefined();
+    default: break;
+    }
+    return isObject(v) ? v : JSValue::undefined();
+}
+
+/// The functions of the call at `at`: the one that its register holds, when that is known and is one of those the call has met or
+/// it has met many; else those it has met.
+std::vector<CodeBlock*> calleesNow(VM& vm, const CodeBlock& c, std::uint32_t at)
+{
+    std::vector<CodeBlock*> met = calleesAt(vm, c, at);
+    if (met.size() == 1)
+        return met;
+    const JSValue f = heldAt(vm, c, at, c.code[at].b);
+    if (!isFunction(f) || (static_cast<JSFunction*>(asObject(f))->flags & JSFunction::kNative) || !static_cast<JSFunction*>(asObject(f))->code)
+        return met;
+    CodeBlock* const C = blockNow(vm, static_cast<JSFunction*>(asObject(f))->code->uid);
+    if (C && (met.empty() || std::any_of(met.begin(), met.end(), [&](const CodeBlock* m) { return m->rootUid == C->rootUid; })))
+        return {C};
+    return met;
+}
+
 /// `Reflect.get(o, k)` or `Reflect.get(o, k, receiver)` at `at`, the callee read right before: the native as made, else undefined.
 JSValue reflectGetAt(VM& vm, const CodeBlock& c, std::uint32_t at)
 {
@@ -1527,7 +1603,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                 lengths.push_back(std::uint8_t(k));
         if (!spread)
             lengths.push_back(0);
-        for (CodeBlock* C : hot ? hotCallee(vm, *c, j) : via || apply ? viaCallee(vm, *c, j) : calleesAt(vm, *c, j))
+        for (CodeBlock* C : hot ? hotCallee(vm, *c, j) : via || apply ? viaCallee(vm, *c, j) : calleesNow(vm, *c, j))
         for (const std::uint8_t length : lengths) {
             if (CodeBlock* const smaller = ssaTier ? smallerBody(C) : C; smaller != C) {
                 if (hot)

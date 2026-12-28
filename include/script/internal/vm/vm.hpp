@@ -925,7 +925,7 @@ struct VM : EngineRuntime, RealmState
         JSArray* pieces = nullptr;  ///< null: they came once
         bool again = false;
     };
-    static constexpr std::size_t kSplitHits = 64, kSplitPieces = 256;
+    static constexpr std::size_t kSplitHits = 256, kSplitPieces = 256;
     unsigned replaceTurn = 0;  ///< which of `ReplaceHit::kWays` is taken next, when none is free
     /// What the RegExps of the patterns that the constructor was given last have in common (`RegExpText`), with a count each:
     /// a pattern given again is not read, checked or copied again. Null, or `kMadeRegExps` places.

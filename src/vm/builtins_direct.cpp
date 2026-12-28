@@ -399,10 +399,18 @@ DIRECT(scriptVmArrayShift)
         return JSValue::undefined().bits;
     const JSValue v = a->get(0);  // (its count goes with it)
     const std::uint32_t old = a->length;
-    a->closeGap(*vm, 0, 1);
+    const bool few = a->store == a->small && old <= JSArray::kSmall + 1;
+    if (few) {
+        for (std::uint32_t i = 1; i < old; ++i)
+            a->store[i - 1] = a->store[i];
+        a->length = old - 1;
+    } else {
+        a->closeGap(*vm, 0, 1);
+    }
     if (a->packed)
         --a->packed;
-    a->shrinkIfIdle(*vm, old);
+    if (!few)
+        a->shrinkIfIdle(*vm, old);
     return v.isHole() ? JSValue::undefined().bits : directResult(*vm, v);
 }
 
@@ -442,6 +450,15 @@ DIRECT(scriptVmArrayUnshift)
     for (std::uint32_t i = 0; i < argc; ++i)
         if (!fits(a, thisAndArgs[1 + i]))
             return 0;
+    // (One before a few in the cell: they move up here.)
+    if (const std::uint32_t n = a->length; argc == 1 && a->store == a->small && n < a->capacity && n <= JSArray::kSmall) {
+        for (std::uint32_t i = n; i; --i)
+            a->store[i] = a->store[i - 1];
+        a->store[0] = stored(a, thisAndArgs[1]);
+        a->length = n + 1;
+        a->packed = a->boxed() && thisAndArgs[1].isNumber() ? a->packed + 1 : 0;
+        return JSValue::int32(std::int32_t(n + 1)).bits;
+    }
     try {
         a->insertGap(*vm, 0, argc);
     } catch (...) {

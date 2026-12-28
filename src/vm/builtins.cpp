@@ -1554,7 +1554,10 @@ NATIVE(functionBind)
             length = std::uint32_t(len->asInt32()) > bound ? std::uint32_t(len->asInt32()) - bound : 0;
         }
     }
-    VM::BoundName* const known = given ? &vm.boundNames[(reinterpret_cast<std::uintptr_t>(given) >> 4) % std::size(vm.boundNames)] : nullptr;
+    // (Two places for a name, the one asked for last first.)
+    VM::BoundName* const known = given ? &vm.boundNames[(reinterpret_cast<std::uintptr_t>(given) >> 4) % (std::size(vm.boundNames) / 2) * 2] : nullptr;
+    if (known && known->of != given)
+        std::swap(known[0], known[1]);
     // The bound function has the prototype of its target, which a proxy is asked for first.
     Handle proto;
     if (given)
@@ -3347,7 +3350,10 @@ NATIVE(stringSplit)
     // (`VM::splitHits`)
     VM::SplitHit* hit = nullptr;
     if (argc && isString(self) && isString(args[0]) && (argc < 2 || args[1].isUndefined())) {
-        hit = &vm.splitHits[((self.bits >> 4) * 31 + (args[0].bits >> 4)) % VM::kSplitHits];
+        // (Two places for a pair, the one asked for last first.)
+        hit = &vm.splitHits[((self.bits >> 4) * 31 + (args[0].bits >> 4)) % (VM::kSplitHits / 2) * 2];
+        if (hit->text != self || hit->separator != args[0])
+            std::swap(hit[0], hit[1]);
         if (hit->text != self || hit->separator != args[0]) {
             *hit = {self, args[0], nullptr, true};
             hit = nullptr;

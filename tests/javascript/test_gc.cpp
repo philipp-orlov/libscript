@@ -3,6 +3,7 @@
 
 // A tracing collector frees what nothing reaches. These tests watch the heap counters rather than the wall clock.
 
+#include <algorithm>
 #include <chrono>
 #include <string>
 #include <thread>
@@ -226,7 +227,7 @@ TEST(aLargeHeapIsCollectedAlikeWithAndWithoutHelpers)
         "  g.list[2].s !== 'shared' + g.i % 1000 || g.b.a !== g || (g.i % 7 == 0 && g.m.get(g) !== g.b) || weak.get(g).v !== 'w' + g.i || "
         "  weak.get(g).back !== g) bad++; } for (var i = 0; i < 70000; i += 100) if (long[i].i !== i) bad++; "
         "  return kept.length + ':' + bad; } ";
-    std::uint64_t alive[2] = {0, 0};
+    std::uint64_t alive[2] = {0, 0}, strings[2] = {0, 0};
     for (const auto memory : {js::Context::Options::Memory::Counted, js::Context::Options::Memory::Deferred}) {
         for (const unsigned helpers : {0u, 4u}) {
             js::Context::Options options;
@@ -247,9 +248,13 @@ TEST(aLargeHeapIsCollectedAlikeWithAndWithoutHelpers)
             }
             CHECK_EQ(seen, std::string("8000:0 8000:0 8000:0 "));
             CHECK(ctx.stats().gcRuns >= 6);
-            alive[helpers ? 1 : 0] = ctx.stats().liveObjects + ctx.stats().liveStrings;
+            ctx.collectGarbage();
+            alive[helpers ? 1 : 0] = ctx.stats().liveObjects;
+            strings[helpers ? 1 : 0] = ctx.stats().liveStrings;
         }
         CHECK_EQ(alive[0], alive[1]);
+        // (Two texts with the same characters may be one string or two: compiled code, ready sooner or later, keeps some for the next.)
+        CHECK(std::max(strings[0], strings[1]) - std::min(strings[0], strings[1]) <= 256);
         CHECK(alive[0] < 200000);
     }
 }

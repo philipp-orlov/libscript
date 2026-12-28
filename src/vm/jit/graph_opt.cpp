@@ -1037,31 +1037,34 @@ struct Pass
     /// A phi of one value is that value.
     void phis()
     {
+        // Per phi: the one value that comes in, as far as is known (kNo: none yet), or itself. (Two that only name each other and it are it.)
+        List<Id> is(g.nodes.size(), kNo);
+        const auto isPhi = [&](Id v) { return g.nodes[v].op == NOp::Phi && g.nodes[v].alias == kNo; };
         for (bool changed = true; changed;) {
             changed = false;
             for (GBlock& b : g.blocks)
                 for (Id v : b.code) {
-                    Node& n = g.nodes[v];
-                    if (n.op == NOp::Dead)
-                        continue;
-                    if (n.op != NOp::Phi)
+                    if (g.nodes[v].op != NOp::Phi && g.nodes[v].op != NOp::Dead)
                         break;  // (a block's phis are at its start)
+                    if (!isPhi(v) || is[v] == v)
+                        continue;
                     Id one = kNo;
-                    bool many = false;
-                    for (Id x : g.lists[n.ext]) {
+                    for (Id x : g.lists[g.nodes[v].ext]) {
                         x = g.real(x);
-                        if (x == v || x == one)
-                            continue;
-                        if (one != kNo)
-                            many = true;
-                        one = x;
+                        x = isPhi(x) ? is[x] : x;
+                        if (x != kNo)
+                            one = one == kNo || one == x ? x : v;
                     }
-                    if (!many && one != kNo) {
-                        replace(v, one);
+                    if (one != is[v]) {
+                        is[v] = one;
                         changed = true;
                     }
                 }
         }
+        for (GBlock& b : g.blocks)
+            for (Id v : b.code)
+                if (isPhi(v) && is[v] != v && is[v] != kNo)
+                    replace(v, is[v]);
         settle();
     }
     /// Dominators, loops and depths again (blocks stay in order; ways only go away).

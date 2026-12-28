@@ -1157,6 +1157,15 @@ void JSObject::setProto(VM& vm, JSObject* next)
         toDictionary(vm);
         s = shapeOf(vm);
     }
+    // (A function whose `length` and `name` are not made yet has the empty shape without slots of its prototype: no other
+    // object may have it, whose absent `length` a cache would take for the function's.)
+    if (!s->isDictionary() && !h.aux && cls() != ObjClass::Function)
+        for (const JSObject* o = next; o; o = o->proto(vm))
+            if (o->cls() == ObjClass::Function) {
+                toDictionary(vm);
+                s = shapeOf(vm);
+                break;
+            }
     if (s->isDictionary()) {
         // The shared dictionary shape of `next`'s root (which holds a count of `next` for as long as the VM lives).
         Shape* ds = vm.sharedDictShape(next, h.aux);

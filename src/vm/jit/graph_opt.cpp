@@ -1796,6 +1796,7 @@ struct Pass
             };
             // Its place there: before the first use, at a node with a way out, up to which nothing happens.
             std::size_t place = 0;
+            std::uint32_t state = kNo;
             List<std::uint8_t> later(nb, 0);  // reached from there, without making it again
             if (to != kNo) {
                 const List<Id>& code = g.blocks[to].code;
@@ -1804,7 +1805,6 @@ struct Pass
                        !(g.nodes[code[use]].op != NOp::Phi && g.nodes[code[use]].ext != kNo &&
                          std::find(g.lists[g.nodes[code[use]].ext].begin(), g.lists[g.nodes[code[use]].ext].end(), v) != g.lists[g.nodes[code[use]].ext].end()))
                     ++use;
-                std::uint32_t state = kNo;
                 for (std::size_t k = use + 1; k-- > 0 && state == kNo;)
                     if (g.nodes[code[k]].state != kNo && g.nodes[code[k]].op != NOp::Phi)
                         state = g.nodes[code[k]].state, place = k;
@@ -1816,7 +1816,6 @@ struct Pass
                 }
                 if (state == kNo || g.states[state].kind)
                     continue;
-                g.nodes[v].state = names(state) ? without(state, v) : state;
                 List<std::uint32_t> work{to};
                 while (!work.empty()) {
                     const std::uint32_t b = work.back();
@@ -1857,6 +1856,7 @@ struct Pass
             }
             g.nodes[v].aux = 1;
             g.nodes[v].block = to;
+            g.nodes[v].state = names(state) ? without(state, v) : state;
             g.blocks[to].code.insert(g.blocks[to].code.begin() + std::ptrdiff_t(place), v);
         }
     }

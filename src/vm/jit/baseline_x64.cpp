@@ -9041,6 +9041,8 @@ void Baseline::jumps(std::uint32_t i, const Ins& in)
         needObject(RSI, no);
         a_.cmpI8(mem(RSI, kHdrCls), std::uint8_t(ObjClass::Map));
         a_.jcc(CNE, no);
+        a_.aluI32(7, RDX, 0);
+        a_.jcc(CL, no);  // (of its keys or its values: `namespace walk`)
         a_.mov32(RAX, mem(R12, kVmGlobalEpoch));
         a_.alu32(7, RAX, mem(R12, kVmArrayIterEpoch));
         a_.jcc(CE, on);

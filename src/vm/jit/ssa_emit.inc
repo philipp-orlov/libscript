@@ -12289,6 +12289,8 @@ void Baseline::ssaPairsTest(std::uint32_t i, Label& no)
     needObject(RSI, no);  // (the index in an array or a string, or the walk of a Map)
     a_.cmpI8(mem(RSI, kHdrCls), std::uint8_t(ObjClass::Map));
     a_.jcc(CNE, no);
+    a_.aluI32(7, RCX, 0);
+    a_.jcc(CL, no);
     a_.jmp(pairs);
     a_.bind(iterator);
     ssaTableIter(RSI, RCX, iterLayout().tablePairs, no);

@@ -324,8 +324,12 @@ inline IteratorState* iteratorStateOf(JSObject* o) noexcept
 JSArray* arrayWalked(VM& vm, JSValue iterator, JSValue next, std::uint32_t** index);
 /// See builtins_collections.cpp.
 bool tableIterate(VM& vm, JSValue src, JSValue* iterator, JSValue* next);
+/// Whether the iterators of `family` have their `next` and `Symbol.iterator` as made, and whether `o` is such an iterator.
+bool familyIterates(VM& vm, int family);
+bool nativeIterates(VM& vm, JSObject* o);
 /// The walk of a Map or a Set that iterates as made, with no iterator (`IterInit`): two registers hold the table and, as a
-/// number, the sequence of the entry given last. `tableWalk` begins one: false when `src` is walked another way.
+/// number, the sequence of the entry given last. (A walk of a Map's keys or values, which compiled code makes of
+/// `for (k of m.keys())`, has a negative one: `namespace walk`.) `tableWalk` begins one: false when `src` is walked another way.
 bool tableWalk(VM& vm, JSValue src, JSValue* state);
 /// Whether an iterator's two registers are such a walk.
 bool walksTable(JSValue src, JSValue state) noexcept;

@@ -1110,7 +1110,7 @@ NATIVE(objectAssign)
             return source;
         Handle sourceKeep = Handle::adopt(source);
         const bool viaProxy = proxyOf(asObject(source)) != nullptr;
-        // An empty object of `Object.prototype`, which has no property of its own under one of the source's names (so
+        // An object of `Object.prototype`, which has no property of its own under one of the source's names (so
         // no setter, and nothing that cannot be written): the source's properties in one step.
         if (JSObject* t = asObject(to.get()); !viaProxy && !proxyOf(t) && t->proto(vm) == vm.protos.object && vm.protos.object &&
                                               !vm.protos.object->proto(vm) && !proxyOf(vm.protos.object)) {
@@ -1128,7 +1128,7 @@ NATIVE(objectAssign)
                     vm.assignOver = top->id;
                 }
             }
-            if (clear && t->takeAllFrom(vm, asObject(source)))
+            if (clear && (t->takeAllFrom(vm, asObject(source)) || t->mergeFrom(vm, asObject(source))))
                 continue;
         }
         Vec<Handle> keys;
@@ -3255,9 +3255,31 @@ NATIVE(stringTrim)
     return stringTrimSlow(vm, self, how);
 }
 
+/// A new array of `n` values, no numbers.
+static JSArray* arrayOfCells(VM& vm, const JSValue* from, std::uint32_t n)
+{
+    JSArray* const out = vm.newArray(vm.protos.array, 0, n);
+    for (std::uint32_t i = 0; i < n; ++i)
+        retain(out->store[i] = from[i]);
+    out->length = n;
+    return out;
+}
+
 NATIVE(stringSplit)
 {
     UNUSED();
+    // (`VM::splitHits`)
+    VM::SplitHit* hit = nullptr;
+    if (argc && isString(self) && isString(args[0]) && (argc < 2 || args[1].isUndefined())) {
+        hit = &vm.splitHits[((self.bits >> 4) * 31 + (args[0].bits >> 4)) % VM::kSplitHits];
+        if (hit->text != self || hit->separator != args[0]) {
+            *hit = {self, args[0], nullptr, true};
+            hit = nullptr;
+        } else if (hit->pieces) {
+            hit->again = true;
+            return toJSValue(arrayOfCells(vm, hit->pieces->store, hit->pieces->length));
+        }
+    }
     if (self.isNullish())
         return typeError(vm, "String.prototype.split called on null or undefined");
     {
@@ -3295,6 +3317,11 @@ NATIVE(stringSplit)
         return keep.take();
     }
     StringView sep = asString(sepKeep.get())->text();
+    const auto kept = [&] {
+        if (hit && out->length <= VM::kSplitPieces)
+            hit->pieces = arrayOfCells(vm, out->store, out->length);
+        return keep.take();
+    };
     // Each piece a substring of the string (a slice of it when long: `makeSubstring`), not a copy of a copy.
     auto push = [&](std::size_t at, std::size_t count) {
         if (double(out->length) < limit)
@@ -3303,7 +3330,7 @@ NATIVE(stringSplit)
     if (sep.empty()) {
         for (std::size_t i = 0; i < text.size(); ++i)
             push(i, 1);
-        return keep.take();
+        return kept();
     }
     std::size_t from = 0;
     for (;;) {
@@ -3320,7 +3347,7 @@ NATIVE(stringSplit)
         push(from, at - from);
         from = at + sep.size();
     }
-    return keep.take();
+    return kept();
 }
 
 NATIVE(stringRepeat)

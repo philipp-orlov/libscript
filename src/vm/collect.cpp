@@ -623,6 +623,9 @@ struct VM::Tracer
         vm.forgetSupers();
         std::fill(std::begin(vm.ownNames), std::end(vm.ownNames), VM::OwnName{});
         std::fill(std::begin(vm.pristineGenerators), std::end(vm.pristineGenerators), PristineGenerator{});
+        for (VM::SplitHit& hit : vm.splitHits)
+            if (!std::exchange(hit.again, false))
+                hit = {};
         const char* const views = reinterpret_cast<const char*>(vm.freshViews);
         m.words(&vm, std::size_t(views - reinterpret_cast<const char*>(&vm)));
         m.words(views + sizeof vm.freshViews, sizeof(VM) - std::size_t(views - reinterpret_cast<const char*>(&vm)) - sizeof vm.freshViews);

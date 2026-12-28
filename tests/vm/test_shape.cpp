@@ -97,13 +97,13 @@ TEST(indexOfAgreesWithABruteForceScanForOneTo300Properties)
     }
 }
 
-TEST(aNameMadeAtRunTimeIsLimitedToThirtyTwoTransitionsPerShape)
+TEST(aNameMadeAtRunTimeIsLimitedToSoManyTransitionsPerShape)
 {
     Fixture f;
     JSObject* proto = f.vm.newObject(static_cast<JSObject*>(nullptr));
     Shape* root = f.vm.rootShapeFor(proto, 3);  // a root of its own: the built-ins used up the shared one's names
     std::uint32_t made = 0;
-    for (int i = 0; i < 40; ++i) {
+    for (std::uint32_t i = 0; i < kMaxRuntimeTransitions + 10; ++i) {
         StringCell* name = f.ctx.impl()->intern(script::internal::fromUtf8("dyn" + std::to_string(i)));
         if (root->after(f.vm, name, attr::kDefault))
             ++made;

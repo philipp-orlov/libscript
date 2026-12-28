@@ -1405,7 +1405,6 @@ private:
     VM& vm_;
     ContextImpl& ctx_;
     ContextImpl::NoCollectScope noCollect_{ctx_};  ///< the names and constants of the blocks being made are in tables of this
-    std::unordered_map<std::u16string_view, JSValue> longTexts_;  ///< what `loadString` made of texts too long to be interned
     std::shared_ptr<const String> file_;
     std::shared_ptr<const std::string_view> source_;
     Fn* fn_ = nullptr;
@@ -1704,19 +1703,11 @@ private:
             emit(Op::GetElem, into, o, k);
         }
     }
+    /// Equal literals are one string, of whatever length: a table finds a key that is one by its address, and data in a program's
+    /// text repeats its long strings.
     void loadString(std::uint16_t dst, const String& text)
     {
-        if (text.size() <= ContextImpl::kInternedLength) {
-            emitLoadK(dst, (fromValue(vm_, ctx_.str(text))));
-            return;
-        }
-        // Equal literals are one string here too: data in a program's text repeats its long strings.
-        auto at = longTexts_.find(text);
-        if (at == longTexts_.end()) {
-            const JSValue v = fromValue(vm_, ctx_.str(text));
-            at = longTexts_.emplace(asString(v)->text(), v).first;
-        }
-        emitLoadK(dst, at->second);
+        emitLoadK(dst, fromValue(vm_, detail::Access::make(Type::String, ctx_.intern(text))));
     }
 
     // ---------------------------------------------------------------- scopes ---

@@ -99,11 +99,11 @@ bool replaceTier2(VM& vm, CodeBlock* code, const Frame* fr)
 /// The boxes of a closure that a cell of 512 bytes holds.
 constexpr std::uint32_t kMostBoxes = (512 - sizeof(JSFunction)) / 8;
 
-/// An empty array for the literal at `bc`; null when there is no memory.
+/// An empty array for the literal at `bc`, or for the entry of a Map that is given there; null when there is no memory.
 JSArray* graphLiteral(VM* vm, CodeBlock* code, std::uint32_t bc) noexcept
 {
     try {
-        return vm->newArray(vm->protos.array, 0, code->code[bc].b);
+        return vm->newArray(vm->protos.array, 0, code->code[bc].opcode() == Op::NewArray ? code->code[bc].b : 2);
     } catch (...) {
         return nullptr;
     }
@@ -3114,13 +3114,26 @@ struct GraphEmit
         case NOp::TabSize: tabSize(v); break;
         case NOp::TabWalk: case NOp::TabStep: tableStep(v); break;
         case NOp::TabSeq: {
-            const int e = gpr(n.in[0], kT3);
-            Label none;
-            a.raw(0x2A0003E0u | unsigned(gpr(n.in[1], kT2)) << 16 | unsigned(kT2));  // mov w16, w
+            // As a rule one more than the last: a guess, so that no round waits for the number that the round before read.
+            const int e = gpr(n.in[0], kT3), w = gpr(n.in[1], kT1);
+            Label& none = labels.emplace_back();
+            Label& other = labels.emplace_back();
+            Label& end = labels.emplace_back();
             a.rawZero(false, true, e, none);
             ld(At::LdrW, kT2, e, tableLayout().seq - 32);
-            a.bind(none);
-            movX(outG(v), kT2);
+            a.raw(0x11000400u | unsigned(w) << 5 | unsigned(kT3));  // add w17, w, #1
+            cmpW(kT2, kT3);
+            a.rawCond(NE, other);
+            a.bind(end);
+            movX(outG(v), kT3);
+            later.push_back([this, w, &none, &other, &end] {
+                a.bind(none);
+                a.raw(0x2A0003E0u | unsigned(w) << 16 | unsigned(kT3));  // mov w17, w
+                a.rawBranch(end);
+                a.bind(other);
+                movX(kT3, kT2);
+                a.rawBranch(end);
+            });
             break;
         }
         case NOp::HasOwn: hasOwn(v); break;
@@ -6191,11 +6204,56 @@ struct GraphEmit
             a.raw(0xF100001Fu | (walk ? 0u : 1u << 10) | unsigned(kT3) << 5);  // cmp x17, #0 or #1
             cond(walk ? LT : EQ, to);
         };
-        if (!walk)
-            movX(kT1, gpr(n.in[1], kT1));
-        movX(kT0, gpr(n.in[0], kT0));
-        stub(walk ? graphStubs().walk : graphStubs().step);
-        failed(call);
+        if (walk) {
+            movX(kT0, gpr(n.in[0], kT0));
+            stub(graphStubs().walk);
+            failed(call);
+        } else {
+            // The entry after number w is there, at w + 1 less the number of the first: of a table whose state is in its cell.
+            const TableLayout t = tableLayout();
+            const int o = gpr(n.in[0], kT0), w = gpr(n.in[1], kT1);
+            const std::int32_t state = std::int32_t(JSObject::bytesFor(3));
+            Label& other = labels.emplace_back();
+            Label& past = labels.emplace_back();
+            static_assert(cellflags::kHasRare && !(cellflags::kHasRare & (cellflags::kHasRare - 1)));
+            ld(At::LdrB, 0, o, kHdrFlags);
+            a.raw(0x72000000u | unsigned(32 - __builtin_ctz(cellflags::kHasRare)) % 32 << 16 | 0u << 5 | kZ);  // tst w0, #kHasRare
+            cond(NE, other);
+            ld(At::LdrB, 0, o, kHdrAux);
+            cmpWI(0, 3);
+            cond(NE, other);
+            ld(At::LdrX, 2, o, state + t.entries);
+            ld(At::LdrX, 3, o, state + t.entries + 8);
+            cmpX(2, 3);
+            cond(EQ, other);
+            a.raw(0x31000400u | unsigned(w) << 5 | 1u);  // adds w1, w, #1
+            cond(MI, other);  // (a state is an int32)
+            ld(At::LdrX, 0, 2, t.seq);
+            rrr(0xEB000000u, 0, 1, 0);  // subs x0, x1, x0
+            cond(LO, other);
+            rrr(0x8B001400u, 2, 2, 0);  // add x2, x2, x0, lsl #5
+            cmpX(2, 3);
+            cond(HS, past);
+            ld(At::LdrX, 0, 2, t.seq);
+            cmpX(0, 1);
+            cond(NE, other);
+            ld(At::LdrB, 0, 2, t.live);
+            a.rawZero(false, false, 0, other);
+            a.rawAdd(kT3, 2, 32);
+            later.push_back([this, o, w, t, failed, &call, &end, &other, &past] {
+                a.bind(past);
+                ld(At::LdrX, 0, 3, t.seq - 32);
+                cmpX(1, 0);
+                a.rawImm(kT3, 0);
+                a.rawCond(HI, end);
+                a.bind(other);
+                movX(kT1, w);
+                movX(kT0, o);
+                stub(graphStubs().step);
+                failed(call);
+                a.rawBranch(end);
+            });
+        }
         a.bind(end);
         movX(outG(v), kT3);
         later.push_back([this, r, walk, failed, &leave, &call, &end] {

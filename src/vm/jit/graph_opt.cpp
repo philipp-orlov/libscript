@@ -1490,8 +1490,9 @@ struct Pass
         g.states.push_back(st);
         return std::uint32_t(g.states.size() - 1);
     }
-    /// Short array literals of which only elements and the length are read: those reads give what was put in, and an array
-    /// that nothing but ways out want then is not made: they name a `Lit`, one for each number of elements it has by then.
+    /// Short array literals, and the arrays of a Map's entries (`GraphLower::pairOf`), of which only elements and the length are
+    /// read: those reads give what was put in, and an array that nothing but ways out want then is not made: they name a `Lit`,
+    /// one for each number of elements it has by then.
     bool literals()
     {
         struct Array { Id made; List<Id> puts; bool good = true, open = false; Id same = kNo; };
@@ -1499,7 +1500,8 @@ struct Pass
         List<std::uint32_t> of(g.nodes.size(), kNo);  // which array: of the array, and of `LdElems`
         for (const GBlock& b : g.blocks)
             for (Id v : b.code)
-                if (const Node& n = g.nodes[v]; n.op == NOp::NewArr && ObjClass(n.aux) != ObjClass::Arguments && g.code->code[n.bc].opcode() == Op::NewArray) {
+                if (const Node& n = g.nodes[v]; n.op == NOp::NewArr && ObjClass(n.aux) != ObjClass::Arguments &&
+                                                 (g.code->code[n.bc].opcode() == Op::NewArray || g.code->code[n.bc].opcode() == Op::IterNext)) {
                     of[v] = std::uint32_t(all.size());
                     all.push_back({v, {}});
                 }
@@ -1532,7 +1534,9 @@ struct Pass
                     Array& a = all[of[n.in[k]]];
                     const bool in = g.nodes[n.in[k]].op == NOp::LdElems;
                     if (k == 0 && !in && n.op == NOp::StLit) {
-                        a.good = a.good && n.aux == a.puts.size() && !(g.nodes[n.in[1]].type & (ty::Uninit | ty::Box | (read[n.in[1]] == sure ? 0 : ty::Hole)));
+                        // (The key of an entry that is there is no hole.)
+                        const bool there = read[n.in[1]] == sure || g.nodes[n.in[1]].op == NOp::TabVal;
+                        a.good = a.good && n.aux == a.puts.size() && !(g.nodes[n.in[1]].type & (ty::Uninit | ty::Box | (there ? 0 : ty::Hole)));
                         a.puts.push_back(v);
                         a.same = n.in[2];
                     } else if (n.op == NOp::CallC && k == 0 && !in && g.callees[n.aux].reads) {

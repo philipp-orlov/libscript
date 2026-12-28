@@ -295,7 +295,9 @@ that instruction (an "exit"), and the next compile does not guess there. What it
   and `this[k]` in the order of the language, so that `trapStub` calls the traps.
 - The methods of typed arrays that call back have such loops too (`kArrayCallbacks` from `kOfTyped`, `typedLoop`), made at the first use of
   one of them. They read `this[k]` up to the length at the start. Big integers, a length that follows the buffer, a species and a value for
-  `this` take the way in C++. `indexOf`, `lastIndexOf` and `includes` of a number compare the elements as they lie in the buffer (`findNumber`).
+  `this` take the way in C++. `forEach` of a Map and of a Set are two more (`tableForEach`): each walks its table while that iterates as
+  made. The array that such a walk of a Map gives for an entry is not made where only its elements are read (`Pass::literals`).
+  `indexOf`, `lastIndexOf` and `includes` of a number compare the elements as they lie in the buffer (`findNumber`).
 - The natives these loops call (is it an array, an array for the results, cut to length) run no script (`arrayHelperOf`).
   Optimized code tests the class in place and calls the others as C functions. `Array.isArray` is a test in place too (`IsArray`).
   The rounds of such a loop count for its caller too (`countRounds`): the caller's optimized code runs the loop in place.
@@ -1058,6 +1060,8 @@ block as long as it lives. A table that stays empty has no block, so a walk over
 
 **Iteration in the graph tier.** `IterInit` of a Map or a Set (`TabWalk`) and of a generator that iterates as made (`CkGenIter`),
 and each step along a Map or a Set (`TabStep`, with the number of the entry from `TabSeq`), use shared routines of `GraphStubs`.
+A step looks in place first at the entry whose number is one more: it is at that number less the number of the first entry while no
+entry before it was dropped. `TabSeq` guesses the same number, so that no round of a loop waits for a read of the round before.
 A table with missing numbers goes to the runtime (`scriptVmTableWalk`, `scriptVmTableStep`). The profile says what an `IterInit`
 has met (`elemprof::kTableIter`, `kGenIter`). It also says whether an array was one of int32s or doubles (`noteWalk`). Where none
 was, the walk checks the class once and reads elements as an index loop does (`walksValues`, `walked`). An array of another kind,

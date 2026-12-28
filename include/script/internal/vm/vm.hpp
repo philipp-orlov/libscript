@@ -618,7 +618,7 @@ struct RealmState
     /// The array methods that call back, written in JavaScript (builtins_array.cpp): made at the first use, undefined
     /// before. `callbackElements`: the elements the native loops of those methods have done, up to where the
     /// JavaScript loops take over.
-    JSValue scriptCallbacks[42];
+    JSValue scriptCallbacks[44];
     /// The built-in functions written in JavaScript (builtins_script.cpp): made at the first use, undefined before.
     JSValue scriptBuiltins[16];
     /// What intl.js exports (builtins_intl.cpp): undefined before the first use of Intl, null with no ICU on the system.

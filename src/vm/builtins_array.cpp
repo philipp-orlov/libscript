@@ -2480,23 +2480,37 @@ const struct
         out[k] = callback(items[k], k);
     return out;
 })JS"},
+    // Of a Set and a Map: `walks` says that the loop goes along the table itself.
+    {"forEach", 201326592, R"JS(function (callback, thisArg = void 0) {
+    if (thisArg !== void 0 || typeof callback !== 'function' || !walks(false, this))
+        return slowEach(false, this, callback, thisArg);
+    for (const v of this)
+        callback(v, v, this);
+})JS"},
+    {"forEach", 201326592, R"JS(function (callback, thisArg = void 0) {
+    if (thisArg !== void 0 || typeof callback !== 'function' || !walks(true, this))
+        return slowEach(true, this, callback, thisArg);
+    for (const v of this)
+        callback(v[1], v[0], this);
+})JS"},
 };
 static_assert(std::size(kArrayCallbacks) == std::extent_v<decltype(VM::scriptCallbacks)>);
 
 /// Method `index` of `kArrayCallbacks` as a function the VM keeps. All are made at the first use of one, as stubs:
-/// nothing is parsed until a stub is called (`lazyBuiltin`). Those of typed arrays are made apart.
+/// nothing is parsed until a stub is called (`lazyBuiltin`). Those of typed arrays and tables are made apart.
 JSValue scriptCallback(VM& vm, std::size_t index)
 {
     if (vm.scriptCallbacks[index].isUndefined()) {
         static constexpr const char16_t* kNames[] = {u"own",  u"filled", u"cut",  u"slow", u"slowReduce", u"hole",  u"zeros",   u"proxy",
                                                      u"list", u"size",   u"made", u"put",  u"taken",      u"write", u"slowSort", u"like", u"slowFrom", u"slowReduceRight",
-                                                     u"slowAt", u"slowFlatMap", u"flat", u"typed", u"mapped", u"kept", u"slowTyped", u"slowTypedReduce"};
+                                                     u"slowAt", u"slowFlatMap", u"flat", u"typed", u"mapped", u"kept", u"slowTyped", u"slowTypedReduce", u"walks", u"slowEach"};
         constexpr int kHelpers = int(std::size(kNames)), kOfTypedHelpers = 21;
         const FastNative natives[kHelpers] = {scriptOwnElements, scriptFilledLike, scriptCutTo, scriptIterateSlow, scriptReduceSlow,
                                               scriptHole,        scriptZeros,      scriptIsProxy, scriptIsList,    scriptToLength,
                                               scriptMade,        scriptPut,        scriptTaken, scriptWrite,       scriptSortSlow,
                                               scriptLike,        scriptFromSlow,   scriptReduceRightSlow, scriptAtSlow, scriptFlatMapSlow, scriptFlat,
-                                              kTypedHelpers[0],  kTypedHelpers[1], kTypedHelpers[2], kTypedHelpers[3], kTypedHelpers[4]};
+                                              kTypedHelpers[0],  kTypedHelpers[1], kTypedHelpers[2], kTypedHelpers[3], kTypedHelpers[4],
+                                              kTableHelpers[0],  kTableHelpers[1]};
         Box* boxes[kHelpers];
         for (int i = 0; i < kHelpers; ++i)
         {
@@ -2506,7 +2520,7 @@ JSValue scriptCallback(VM& vm, std::size_t index)
                                 : i == 11 ? directPut
                                 : i == 12 ? directTaken
                                 : i == 13 ? directWrite
-                                : i >= kOfTypedHelpers ? kTypedDirect[i - kOfTypedHelpers]
+                                : i >= kOfTypedHelpers && i < kOfTypedHelpers + 5 ? kTypedDirect[i - kOfTypedHelpers]
                                           : nullptr;
             boxes[i] = vm.newBox(toJSValue(f));
         }
@@ -2807,7 +2821,7 @@ JSFunction* arrayScriptLoop(VM& vm, JSValue method, unsigned argc)
         index = bi::kAt;
     else if (r->native == bi::arrayFlatGeneric && r->nativeData && argc == 1)
         index = bi::kFlatMap;
-    else if (const int kind = bi::typedLoopKind(r, argc); kind >= 0)
+    else if (const int kind = std::max(bi::typedLoopKind(r, argc), bi::tableLoopKind(r, argc)); kind >= 0)
         index = bi::kOfTyped + std::size_t(kind);
     return index < std::size(bi::kArrayCallbacks) ? static_cast<JSFunction*>(asObject(bi::scriptCallback(vm, index))) : nullptr;
 }

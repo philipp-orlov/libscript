@@ -838,24 +838,22 @@ NATIVE(tableSize)
     return JSValue::boxNumber(double(t->size()));
 }
 
-NATIVE(tableForEach)
+/// `forEach` of a Map or a Set by calls.
+JSValue forEachByCalls(VM& vm, bool isMap, JSValue self, JSValue callback, JSValue thisArg)
 {
-    UNUSED();
-    const Kind& k = kindOf(data);
-    TableState* t = thisTable(vm, self, k.cls, "forEach");
+    TableState* t = thisTable(vm, self, isMap ? ObjClass::Map : ObjClass::Set, "forEach");
     if (!t)
         return JSValue::exception();
-    const JSValue callback = arg(args, argc, 0);
     if (!isFunction(callback))
         return typeError(vm, describe(vm, callback) + " is not a function");
     Handle keep = Handle::retained(self);
     std::uint64_t last = 0;
     std::uint32_t at = ~0u;
-    const VM::RepeatedCall call = vm.prepareCall(callback, arg(args, argc, 1));
+    const VM::RepeatedCall call = vm.prepareCall(callback, thisArg);
     while (const Entry_* e = t->after(last, &at)) {
         last = e->seq;
         Handle key = Handle::retained(e->key);
-        Handle value = Handle::retained(k.isMap ? e->value : e->key);
+        Handle value = Handle::retained(isMap ? e->value : e->key);
         JSValue callArgs[3] = {value.get(), key.get(), self};
         JSValue r = vm.callRepeated(call, callArgs, 3);
         if (r.isException())
@@ -863,6 +861,35 @@ NATIVE(tableForEach)
         release(r);
     }
     return JSValue::undefined();
+}
+
+/// Whether the loop in JavaScript for `forEach` of a Map or a Set walks `v`: one that iterates as made, with nothing to close.
+bool walksEach(VM& vm, bool isMap, JSValue v)
+{
+    JSValue state;
+    return isObject(v) && asObject(v)->cls() == (isMap ? ObjClass::Map : ObjClass::Set) && tableWalk(vm, v, &state) && nothingCloses(vm);
+}
+
+NATIVE(tableForEach)
+{
+    UNUSED();
+    const bool isMap = kindOf(data).isMap;
+    if (isFunction(arg(args, argc, 0)) && arg(args, argc, 1).isUndefined() && walksEach(vm, isMap, self))
+        if (const JSValue r = typedLoop(vm, 14 + isMap, tableSizeOf(asObject(self)), self, args, 1); !r.isHole())
+            return r;
+    return forEachByCalls(vm, isMap, self, arg(args, argc, 0), arg(args, argc, 1));
+}
+
+// What those loops call, with whether the method is a Map's first.
+NATIVE(scriptWalks)
+{
+    UNUSED();
+    return JSValue::boolean(walksEach(vm, args[0] == JSValue::boolean(true), args[1]));
+}
+NATIVE(scriptEachSlow)
+{
+    UNUSED();
+    return forEachByCalls(vm, args[0] == JSValue::boolean(true), args[1], args[2], args[3]);
 }
 
 NATIVE(tableIterator)
@@ -1250,6 +1277,9 @@ bool familyIterates(VM& vm, int family)
 }
 
 bool tableItersIterate(VM& vm, bool map) { return familyIterates(vm, map ? kMapIterator : kSetIterator); }
+
+const FastNative kTableHelpers[2] = {scriptWalks, scriptEachSlow};
+int tableLoopKind(const Rare* r, unsigned argc) noexcept { return r->native == tableForEach && argc == 1 ? 14 + kindOf(r->nativeData).isMap : -1; }
 
 bool nothingCloses(VM& vm)
 {

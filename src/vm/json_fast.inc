@@ -837,8 +837,9 @@ struct JsonFastWriter
     [[gnu::always_inline]] static uint16x8_t eightAt(const std::uint16_t* at, std::size_t n) noexcept
     {
 #if !defined(__SANITIZE_ADDRESS__)
-        if ((reinterpret_cast<std::uintptr_t>(at) & 4095) <= 4096 - 16) [[likely]]
-            return vld1q_u16(at);  // (in one page)
+        // (In one page with the unit before them: an empty string can end at the end of the memory there is.)
+        if (((reinterpret_cast<std::uintptr_t>(at) - 2) & 4095) <= 4096 - 18) [[likely]]
+            return vld1q_u16(at);
 #endif
         return eightByOne(at, n);
     }

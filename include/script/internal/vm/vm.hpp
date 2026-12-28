@@ -585,6 +585,7 @@ struct RealmState
     std::uint32_t stringIterationEpoch = ~0u;  ///< the same for strings
     std::uint32_t typedIterationEpoch = ~0u;   ///< the same for the kinds of typed arrays in `typedIterationKinds` (a bit each)
     std::uint32_t typedIterationKinds = 0;
+    std::uint32_t typedClassShape = 0;         ///< and for the typed arrays of one class that extends a kind: their shape
     /// Where `globalEpoch` was when `Object.prototype` was found with no `then`, and plain objects' shapes over it found
     /// with none of their own since (`bi::noThen`): such an object is no thenable while it stands.
     std::uint32_t noThenEpoch = ~0u;

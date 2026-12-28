@@ -1644,6 +1644,91 @@ TEST(asyncFunctionsWaitAndComeBack)
     CHECK_EQ(all, std::string("1,4true,5,6,af2rj,no,sentS,sync"));
 }
 
+TEST(aClassOverATypedArrayIsWalkedAsTheArrayUnlessItHasAnIterator)
+{
+    // Made hot first, then changed: the class, the kind's prototype and one array get an iterator of their own.
+    js::Context ctx;
+    ctx.eval("class B extends Uint8Array {}; class C extends B { get [Symbol.toStringTag]() { return 'C'; } };"
+             "const sum = (a) => { let s = 0; for (const v of a) s += v; return s; };"
+             "const all = (a) => [sum(a), Array.from(a).length, [...a].length].join();"
+             "const b = new B([1, 2, 3]), c = new C([4, 5]), u = new Uint8Array([6]), own = new B([7, 8]); own.name = 'x'; var log = [];"
+             "for (let i = 0; i < 20000; i++) if (all(b) !== '6,3,3' || all(c) !== '9,2,2' || all(u) !== '6,1,1' || all(own) !== '15,2,2') { log.push('hot ' + i); break; }");
+    const auto next = [&](const char* change) { return ctx.eval(std::string(change) + "; [all(b), all(c), all(u), all(own)].join(' ')").toString(); };
+    CHECK_EQ(next("0"), std::string("6,3,3 9,2,2 6,1,1 15,2,2"));
+    CHECK_EQ(next("own[Symbol.iterator] = function* () { yield 100; }"), std::string("6,3,3 9,2,2 6,1,1 100,1,1"));
+    CHECK_EQ(next("C.prototype[Symbol.iterator] = function* () { yield 50; yield 1; yield 1; }"), std::string("6,3,3 52,3,3 6,1,1 100,1,1"));
+    CHECK_EQ(next("B.prototype[Symbol.iterator] = () => [9, 9][Symbol.iterator]()"), std::string("18,2,2 52,3,3 6,1,1 100,1,1"));
+    CHECK_EQ(next("delete B.prototype[Symbol.iterator]"), std::string("6,3,3 52,3,3 6,1,1 100,1,1"));
+    CHECK_EQ(next("Object.setPrototypeOf(b, { __proto__: Uint8Array.prototype, [Symbol.iterator]: C.prototype[Symbol.iterator] })"), std::string("52,3,3 52,3,3 6,1,1 100,1,1"));
+    CHECK_EQ(next("{ const p = Object.getPrototypeOf([][Symbol.iterator]()), old = p.next; let n = 0; p.next = function () { const r = old.call(this); if (!r.done) r.value = 1; return r; }; }"), std::string("52,3,3 52,3,3 1,1,1 100,1,1"));
+    CHECK_EQ(ctx.eval("log.join()").toString(), std::string(""));
+}
+
+TEST(aTypedArrayIsFilledBetweenPlaces)
+{
+    js::Context ctx;
+    CHECK_EQ(ctx.eval("const fill = (a, ...r) => a.fill(...r); const at = (a, v, f, t) => a.fill(v, f, t), from = (a, v, f) => a.fill(v, f); let bad = 0;"
+                      "for (let i = 0; i < 9000; i++) for (const T of [Uint8Array, Int16Array, Uint32Array, Uint8ClampedArray]) {"
+                      " const f = i % 7 - (i % 11 === 0 ? 5 : 0), t = i % 9 - (i % 13 === 0 ? 4 : 0), n = 5 + i % 3, v = i * 37 - 900, plain = new Array(n).fill(0).fill(v, f, t), rest = new Array(n).fill(0).fill(v, f);"
+                      " if (String(at(new T(n), v, f, t)) !== String(new T(plain)) || String(from(new T(n), v, f)) !== String(new T(rest)) || String(fill(new T(n), v, f, t)) !== String(new T(plain))) bad++; }"
+                      "bad + ' ' + at(new Uint8Array(4), 1, 1.9, undefined) + ' ' + at(new Uint8Array(4), 1, NaN, 2 ** 40) + ' ' + at(new Float64Array(3), 1, 1, 2) + ' ' + at(new Uint8Array(0), 1, 0, 9)").toString(),
+             std::string("0 0,1,1,1 1,1,1,1 0,1,0 "));
+}
+
+TEST(anISODateIsParsedToTheMillisecondOrNotAtAll)
+{
+    js::Context ctx;
+    CHECK_EQ(ctx.eval("['2024-02-29T12:34:56.789Z', '2023-02-29T00:00:00Z', '2000-02-29', '1900-02-29', '2024-12-31T23:59:59.999+14:30', '-000001-01-01T00:00:00Z', '-000000-01-01T00:00:00Z', '+275760-09-13T00:00:00.000Z', '+275760-09-13T00:00:00.001Z',"
+                      " '-271821-04-20T00:00:00Z', '-271821-04-19T23:59:59.999Z', '0001-01-01T00:00:00Z', '1969-12-31T23:59:59.999Z', '2024-04-31T00:00:00Z', '2024-01-01T24:00:00Z', '2024-01-01T24:00:01Z', '2024-01-01T00:00:00.1234Z', '2024-01'].map(Date.parse).join()").toString(),
+             std::string("1709210096789,NaN,951782400000,NaN,1735637399999,-62198755200000,NaN,8640000000000000,NaN,-8640000000000000,NaN,-62135596800000,-1,NaN,1704153600000,NaN,1704067200123,1704067200000"));
+}
+
+TEST(aBigIntOfOneDigitIsTheNearestNumber)
+{
+    js::Context ctx;
+    CHECK_EQ(ctx.eval("[0n, 1n, -1n, 2n ** 53n + 1n, -(2n ** 53n) - 1n, 2n ** 53n + 3n, 2n ** 64n - 1n, 2n ** 64n - 1025n, 2n ** 63n + 1024n, 2n ** 64n, 2n ** 64n + 4097n, 12345678901234567890n].map(Number).join()").toString(),
+             std::string("0,1,-1,9007199254740992,-9007199254740992,9007199254740996,18446744073709552000,18446744073709550000,9223372036854776000,18446744073709552000,18446744073709556000,12345678901234567000"));
+}
+
+TEST(theOrderOfACollatorIsThatOfItsLanguageForAnyTwoValues)
+{
+    js::Context ctx;
+    if (ctx.eval("typeof Intl").toString() != "object")
+        return;
+    CHECK_EQ(ctx.eval("const c = new Intl.Collator().compare, words = ['a', 'B', 'b', 'A', '', 'a b', 'ab', 'a-b', '\\u00e4', 'z', '10', '9', '_', 'e\\u0301', '\\u00e9'];"
+                      "let bad = 0; for (const x of words) for (const y of words) if (Math.sign(c(x, y)) !== Math.sign(x.localeCompare(y)) || Math.sign(c(x, y)) !== -Math.sign(c(y, x))) bad++;"
+                      "[bad, c(1, '1'), c(undefined, 'undefined'), c({ toString() { return 'q'; } }, 'q'), Math.sign(c(10, 9)), words.sort(c).join('|')].join()").toString(),
+             ctx.eval("[0, 0, 0, 0, -1, ['a', 'B', 'b', 'A', '', 'a b', 'ab', 'a-b', '\\u00e4', 'z', '10', '9', '_', 'e\\u0301', '\\u00e9'].sort((x, y) => x.localeCompare(y)).join('|')].join()").toString());
+}
+
+TEST(aForAwaitWaitsForTheReturnOfItsIterator)
+{
+    // What `return` gives is waited for where a jump, an exception or the end of a generator leaves the loop; an exception keeps its own error.
+    js::Context ctx;
+    ctx.eval("var log = [];"
+             "const later = (v, no) => new Promise((ok, fail) => { let p = Promise.resolve(); for (let i = 0; i < 5; i++) p = p.then(() => {}); p.then(() => { log.push('settled'); no ? fail(v) : ok(v); }); });"
+             "const given = [() => later({}), () => later('no', true), () => { throw 'thrown'; }, () => later(5), undefined];"
+             "const over = (r) => ({ [Symbol.asyncIterator]() { return this; }, next() { return Promise.resolve({ value: 1, done: false }); }, return: r });"
+             "async function leaves(r) { for await (const v of over(r)) break; return 'end'; }"
+             "async function returns(r) { for await (const v of over(r)) return 'value'; }"
+             "async function throws(r) { for await (const v of over(r)) throw 'own'; }"
+             "async function outer(r) { a: for (const w of [1, 2]) { try { for await (const v of over(r)) continue a; } finally { log.push('finally' + w); } } return 'end'; }"
+             "async function* made(r) { for await (const v of over(r)) yield v; }"
+             "async function stops(r) { const g = made(r); await g.next(); return (await g.return('stop')).value; }"
+             "async function sync() { const it = { [Symbol.iterator]() { return this; }, next: () => ({ value: 1, done: false }), return: () => ({ value: later(1), done: true }) }; for await (const v of it) break; return 'end'; }"
+             "var out = []; (async () => { for (const f of [leaves, returns, throws, outer, stops]) for (const r of given) {"
+             " try { log.push(f.name + ' ' + await f(r)); } catch (e) { log.push(f.name + ' threw ' + (e.message ?? e)); } out.push(log.join()); log = []; }"
+             " out.push(await sync() + log); })();");
+    ctx.runJobs();
+    const std::string object = "iterator.return() did not return an object";
+    CHECK_EQ(ctx.eval("out.join('; ')").toString(),
+             "settled,leaves end; settled,leaves threw no; leaves threw thrown; settled,leaves threw " + object + "; leaves end; "
+             "settled,returns value; settled,returns threw no; returns threw thrown; settled,returns threw " + object + "; returns value; "
+             "settled,throws threw own; settled,throws threw own; throws threw own; settled,throws threw own; throws threw own; "
+             "settled,finally1,settled,finally2,outer end; settled,finally1,outer threw no; finally1,outer threw thrown; settled,finally1,outer threw " + object + "; finally1,finally2,outer end; "
+             "settled,stops stop; settled,stops threw no; stops threw thrown; settled,stops threw " + object + "; stops stop; endsettled");
+}
+
 TEST(regularExpressionsMatchAsTheLanguageSaysTheyDo)
 {
     js::Context ctx;

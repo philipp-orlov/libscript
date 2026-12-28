@@ -2070,7 +2070,7 @@ struct GraphLower
     /// Whether it has been a typed array of one kind.
     bool alongTyped(std::uint32_t i, ElemKind* kind) const
     {
-        const std::uint16_t met = i < code.elemProf.size() ? code.elemProf[i] : 0;
+        const std::uint16_t met = i < code.elemProf.size() ? code.elemProf[i] & ~elemprof::kClassIter : 0;
         const std::uint32_t kinds = met == elemprof::kDoublesIter ? 1u << std::uint32_t(ElemKind::Float64) : met == elemprof::kTypedIter ? code.elemKinds[i] : 0;
         if (!kinds || (kinds & (kinds - 1)) || noted(i, graph::note::Shape | graph::note::NotInt | graph::note::NotNum | graph::note::Miss | graph::note::Other))
             return false;
@@ -2289,7 +2289,11 @@ struct GraphLower
             Id data;
             if (op == Op::IterInit) {
                 ckEpoch();
-                ckShape(o, B.vm_.rootShapeFor(B.vm_.protos.typedArrays[std::size_t(kind)], 0)->id);
+                struct { std::uint32_t shape; } shapes[] = {{B.vm_.rootShapeFor(B.vm_.protos.typedArrays[std::size_t(kind)], 0)->id}, {B.vm_.typedClassShape}};
+                if ((code.elemProf[i_] & elemprof::kClassIter) && shapes[1].shape)
+                    ckShapes(o, shapes);
+                else
+                    ckShape(o, shapes[0].shape);
                 // (An empty one may have lost its buffer.)
                 const Id some = make(NOp::CkI, 0, lengthTyped(o, kind, false, &data));
                 at(some).cond = graph::NE;

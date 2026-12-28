@@ -621,7 +621,16 @@ methods(Collator.prototype, {
     get compare() {
         const h = slotsOf(collatorSlots, this, 'Collator', 'compare').handle;
         let compare = boundCompares.get(this);
-        if (compare === undefined) boundCompares.set(this, compare = setFunctionName((x, y) => N.collCompare(h, `${x}`, `${y}`), ''));
+        if (compare === undefined) {
+            if (defaultCollator === null) defaultCollator = collatorRecord().handle;
+            const order = N.order, collCompare = N.collCompare;
+            boundCompares.set(this, compare = setFunctionName(h === defaultCollator ? (x, y) => {
+                x = typeof x === 'string' ? x : `${x}`;
+                y = typeof y === 'string' ? y : `${y}`;
+                const known = order(x, y);
+                return known === undefined ? collCompare(h, x, y) : known;
+            } : (x, y) => collCompare(h, typeof x === 'string' ? x : `${x}`, typeof y === 'string' ? y : `${y}`), ''));
+        }
         return compare;
     },
     resolvedOptions() {

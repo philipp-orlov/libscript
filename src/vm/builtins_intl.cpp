@@ -58,6 +58,20 @@ NATIVE(intlTemporal)
     return JSValue::undefined();
 }
 
+/// order(a, b): what `localeCompare` says of two strings with no collator, or undefined where one has to say.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmIntlOrder(VM*, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
+{
+    int order;
+    const bool known = argc == 2 && isString(thisAndArgs[1]) && isString(thisAndArgs[2]) && compareLetters(thisAndArgs[1], thisAndArgs[2], &order);
+    return (known ? JSValue::int32(order) : JSValue::undefined()).bits;
+}
+NATIVE(intlOrder)
+{
+    UNUSED();
+    const JSValue all[] = {self, arg(args, argc, 0), arg(args, argc, 1)};
+    return JSValue::raw(scriptVmIntlOrder(&vm, all, 2));
+}
+
 }  // namespace
 
 /// `dates`: a formatter of dates is about to be made.
@@ -85,6 +99,7 @@ JSValue intlExports(VM& vm, bool dates)
         return vm.throwError(ErrorCode::InternalError, e.what());
     }
     method(vm, asObject(natives.get()), "temporal", intlTemporal, 0);
+    method(vm, asObject(natives.get()), "order", intlOrder, 2)->rare()->direct = scriptVmIntlOrder;
     installRelativeNatives(vm, asObject(natives.get()));
     CodeBlock* code = builtinModule(vm, BuiltinText::Intl, moduleText(), "<intl>", "intl");
     const Handle fn = Handle::adopt(toJSValue(vm.newFunction(vm.protos.function, code, nullptr, 0)));

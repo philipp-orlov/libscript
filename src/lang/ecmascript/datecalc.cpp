@@ -629,11 +629,11 @@ struct DateParser
 
     bool digits(int count, double& out)
     {
-        double v = 0;
+        std::int32_t v = 0;  // (at most six digits)
         for (int i = 0; i < count; ++i) {
             if (!digit(peek()))
                 return false;
-            v = v * 10 + double(peek() - u'0');
+            v = v * 10 + (peek() - u'0');
             ++at;
         }
         out = v;
@@ -715,9 +715,10 @@ struct DateParser
         }
         if (!end())
             return kNaN;
-        if (dayOfMonth > daysInMonth(year, month - 1))
+        if (dayOfMonth > 28 && dayOfMonth > daysInMonth(year, month - 1))
             return kNaN;
-        const double tv = makeDate(makeDay(year, month - 1, dayOfMonth), makeTime(hour, minute, second, ms));
+        // (`makeDay` and `makeTime` of whole numbers that are in their ranges.)
+        const double tv = daysFromCivil(year, month - 1, dayOfMonth) * kMsPerDay + (hour * kMsPerHour + minute * kMsPerMinute + second * 1000 + ms);
         // A date alone is UTC; a date and a time with no zone are local.
         if (dateOnly || hasZone)
             return timeClip(tv - offset);

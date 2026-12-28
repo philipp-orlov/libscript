@@ -1165,23 +1165,31 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmTypedSubarray(VM* vm, const JSVa
     }
 }
 
-/// `fill(v)` of a whole array with a whole number, where its elements are such.
+/// `fill(v, from, to)` with whole numbers, where the elements are such.
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmTypedFill(VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
 {
-    if (argc != 1 || !thisAndArgs[1].isInt32() || !isObject(thisAndArgs[0]) || asObject(thisAndArgs[0])->cls() != ObjClass::TypedArray)
+    if (argc < 1 || argc > 3 || !thisAndArgs[1].isInt32() || !isObject(thisAndArgs[0]) || asObject(thisAndArgs[0])->cls() != ObjClass::TypedArray)
         return 0;
     auto* const t = static_cast<JSTypedArray*>(asObject(thisAndArgs[0]));
     const std::size_t size = kElemSize[std::size_t(t->kind)];
     if (!t->length || size > 4 || t->kind == ElemKind::Uint8Clamped || t->kind == ElemKind::Float16 || t->kind == ElemKind::Float32 ||
         (!t->ownsBytes() && typedArrayOutOfBounds(t)))
         return 0;
+    std::uint32_t place[2] = {0, t->length};
+    for (std::uint32_t i = 2; i <= argc; ++i) {
+        if (!thisAndArgs[i].isInt32() || thisAndArgs[i].asInt32() < 0)
+            return 0;
+        place[i - 2] = std::min(std::uint32_t(thisAndArgs[i].asInt32()), t->length);
+    }
+    const auto [from, to] = place;
+    const std::size_t count = from < to ? to - from : 0;
     const std::uint32_t v = std::uint32_t(thisAndArgs[1].asInt32());
     if (size == 1)
-        std::memset(t->data, int(v & 255), t->length);
+        std::memset(t->data + from, int(v & 255), count);
     else if (size == 2)
-        std::fill_n(reinterpret_cast<std::uint16_t*>(t->data), t->length, std::uint16_t(v));
+        std::fill_n(reinterpret_cast<std::uint16_t*>(t->data) + from, count, std::uint16_t(v));
     else
-        std::fill_n(reinterpret_cast<std::uint32_t*>(t->data), t->length, v);
+        std::fill_n(reinterpret_cast<std::uint32_t*>(t->data) + from, count, v);
     if (!vm->deferred)
         retain(thisAndArgs[0]);
     return thisAndArgs[0].bits;

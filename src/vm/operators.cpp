@@ -702,7 +702,7 @@ bool arrayIterationProtosIntact(VM& vm)
 bool typedIterationProtosIntact(VM& vm, ElemKind kind)
 {
     if (vm.typedIterationEpoch != vm.globalEpoch)
-        vm.typedIterationKinds = 0;
+        vm.typedIterationKinds = vm.typedClassShape = 0;
     const std::uint32_t bit = 1u << std::uint32_t(kind);
     if ((vm.typedIterationKinds & bit) && !vm.compileRests)  // (as `arrayIterationProtosIntact`)
         return true;
@@ -727,8 +727,23 @@ bool typedIterationIntact(VM& vm, JSValue v)
     if (!isObject(v) || asObject(v)->cls() != ObjClass::TypedArray)
         return false;
     auto* const t = static_cast<JSTypedArray*>(asObject(v));
-    return t->h.shape == vm.rootShapeFor(vm.protos.typedArrays[std::size_t(t->kind)], 0)->id && !bi::typedArrayOutOfBounds(t) &&
-           typedIterationProtosIntact(vm, t->kind);
+    if (bi::typedArrayOutOfBounds(t))
+        return false;
+    JSObject* const proto = vm.protos.typedArrays[std::size_t(t->kind)];
+    if (t->h.shape == vm.rootShapeFor(proto, 0)->id)
+        return typedIterationProtosIntact(vm, t->kind);
+    // One of a class that extends the kind, as a host's `Buffer`, or with properties of its own: none has an iterator.
+    if (t->h.shape == vm.typedClassShape && vm.typedIterationEpoch == vm.globalEpoch && !vm.compileRests)
+        return true;
+    for (JSObject* o = t; o != proto; o = o->proto(vm))
+        if (!o || proxyOf(o) || o->findOwn(vm, vm.atoms.symIterator))
+            return false;
+    if (!typedIterationProtosIntact(vm, t->kind))
+        return false;
+    JSObject* const own = t->proto(vm);
+    if (vm.typedIterationEpoch == vm.globalEpoch && t->h.shape == vm.rootShapeFor(own, 0)->id && vm.watchMethod(own, vm.protos.typedArray))
+        vm.typedClassShape = t->h.shape;
+    return true;
 }
 
 bool stringIterationIntact(VM& vm, JSValue v)

@@ -34,17 +34,34 @@ public:
     Context& context() const noexcept { return *ctx_; }
     /// The receiver of an instance method; null for a static one.
     const Value& thisValue() const noexcept { return *this_; }
-    const std::vector<Value>& args() const noexcept { return *args_; }
-    std::size_t size() const noexcept { return args_->size(); }
-    /// The arguments in one run of `size()` values (C++17 has no `std::span`); valid for the length of the call.
-    const Value* argData() const noexcept { return args_->data(); }
+    /// The arguments (C++17 has no `std::span`); valid for the length of the call, a vector made of them for longer.
+    class Args
+    {
+    public:
+        const Value* data() const noexcept { return data_; }
+        std::size_t size() const noexcept { return size_; }
+        bool empty() const noexcept { return size_ == 0; }
+        const Value* begin() const noexcept { return data_; }
+        const Value* end() const noexcept { return data_ + size_; }
+        const Value& operator[](std::size_t i) const noexcept { return data_[i]; }
+        operator std::vector<Value>() const { return std::vector<Value>(begin(), end()); }
+
+    private:
+        const Value* data_ = nullptr;
+        std::size_t size_ = 0;
+        friend struct detail::Access;
+    };
+    Args args() const noexcept { return args_; }
+    std::size_t size() const noexcept { return args_.size(); }
+    /// The arguments in one run of `size()` values; valid for the length of the call.
+    const Value* argData() const noexcept { return args_.data(); }
     /// Out-of-range indices read as `undefined`, like a JavaScript call
     /// would see them. The C# compiler checks arity, so this only matters for
     /// calls made straight from C++.
     /// (The argument itself, good for the length of the call: no count is taken for a look at it.)
     const Value& arg(std::size_t i) const
     {
-        return i < args_->size() ? (*args_)[i] : missing();
+        return i < args_.size() ? args_[i] : missing();
     }
     /// True when invoked through `new`.
     bool isConstructorCall() const noexcept { return isNew_; }
@@ -61,7 +78,7 @@ private:
     static const Value& missing() noexcept;  ///< undefined, for an argument that was not passed
     Context* ctx_ = nullptr;
     const Value* this_ = nullptr;
-    const std::vector<Value>* args_ = nullptr;
+    Args args_;
     bool isNew_ = false;
     friend struct detail::Access;
 };
@@ -659,15 +676,23 @@ public:
     /// look: at an object of a class, a getter, a hole, a symbol, or without `strict` (`Object.is`) at two primitives of
     /// different types. No code of the program runs in it.
     Value sameDataFunction();
-    /// An object of functions of the engine for short text and bytes, for a host's `Buffer`, `TextEncoder` and the like. Each
-    /// does the usual case and gives undefined, with nothing done, for any other: text that is not ASCII or longer than 256
+    /// An object of functions of the engine for text and bytes, for a host's `Buffer`, `TextEncoder` and the like. Each does
+    /// the usual case and gives undefined, with nothing done, for any other: text that is not ASCII or longer than 64 K
     /// characters, a value of another type, a place out of range. Places and lengths are whole numbers.
     ///  - `make(length, prototype)`: a `Uint8Array` of zeros with that prototype object, to 64 KB;
-    ///  - `view(bytes, start, length, prototype)`: that part of a `Uint8Array`, over the same buffer;
+    ///  - `view(bytes, start, length, prototype)`: that part of a `Uint8Array`, over the same buffer, or of an `ArrayBuffer`;
     ///  - `encode(text, prototype)`: its bytes; `size(text)`: the count of them, of text with no surrogates;
     ///  - `write(text, bytes, at, room)`: the text put at `at`, `room` bytes at most; its length;
-    ///  - `text(bytes, start, end)`: the text of bytes;
-    ///  - `find(bytes, text, from)`: where `text` begins in up to 1 KB of bytes, or -1.
+    ///  - `text(bytes, start, end)`: the text of ASCII bytes, and `latin1` the same of any bytes;
+    ///  - `find(bytes, text, from)`: where `text`, of 256 characters at most, begins in up to 1 KB of bytes, or -1;
+    ///  - `copy(target, at, source, start, count)`: `count` bytes of one put into the other, or into the same one; `count`;
+    ///  - `hex(text, bytes, at, room)`: the bytes of up to 128 pairs of hex digits put at `at`, to a pair that is none; their count;
+    ///  - `load(bytes, at, unsigned, swapped)`: the BigInt of the 8 bytes at `at`, in the machine's order or the other;
+    ///  - `store(bytes, at, value, unsigned, swapped)`: a BigInt that fits put there; the place after it;
+    ///  - `order(a, b)`: -1, 0 or 1, by the first byte that differs, then the length; `same(a, b)`: whether two arrays of one
+    ///    length are the same, in a time that does not say where they differ;
+    ///  - `swap(bytes, size)`: the bytes of each number of 2, 4 or 8 bytes turned round; true;
+    ///  - `fill(bytes, from, to, text)`: that part filled with `text`, of 256 characters at most, again and again; true.
     Value bytesFunctions();
     /// An object of functions of the engine that tell what a value is, for a host's `inspect` and `util.types`. No code of the
     /// program runs in them, and a changed prototype or `Symbol.toStringTag` does not show.
@@ -677,6 +702,7 @@ public:
     ///    22 generator, 23 SharedArrayBuffer, 24 iterator of a Map, 25 iterator of a Set;
     ///  - `rest(iterator)`: what such an iterator still gives, in an array, with the iterator left where it is (a pair is two
     ///    elements, and then `rest.pairs` is true);
+    ///  - `settled(value)`: what a promise was fulfilled or rejected with; any other value, and a pending promise, itself;
     ///  - `target(proxy)`: its target, null when it is revoked, undefined for another value; `handler(proxy)`: the same;
     ///  - `names(value, hidden, bare)`: its own names and symbols in the language's order, those that are not enumerable too with
     ///    `hidden`; with `bare` none that is an index, which costs nothing for an array however long. Undefined for a proxy.

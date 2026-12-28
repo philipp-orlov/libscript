@@ -537,7 +537,7 @@ They run in this order. A letter in `GRAPH_OFF` turns a pass off in a build with
 | a | `holes` | one check for the holes among the doubles that a value is made from; what leaves the code between goes back to the first read |
 | d | `doublesAround` | whole numbers that a loop only uses as doubles stay doubles |
 | d | `wordsAround` | a double that goes round a loop, of which something wants only the low 32 bits, has those beside it as an int32 |
-| C | `choices` | `c ? x : y` of int32s, at most one operation away, is no branch: both are made and one is taken |
+| C | `choices` | `c ? x : y` of int32s, at most one operation away, is no branch: both are made and one is taken. The place of the least element so far stays a branch |
 | x | `addresses` | elements a known number apart, two sums or more, share the address of one |
 | q | `orderSums` | in a loop, the part of a sum that waits for the round before is added last |
 | t | `lateSums` | in a loop, a sum that only a way out wants is made there |

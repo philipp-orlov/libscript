@@ -4123,6 +4123,18 @@ struct Pass
                     }
             if (!sole || phi == kNo)
                 continue;
+            // The place of the least so far (`if (a[i] < a[m]) m = i`) is seldom another, and the next round would wait for it.
+            const auto readAt = [&](Id x) {
+                while (x != kNo && (g.nodes[x].op == NOp::UnboxI32 || g.nodes[x].op == NOp::UnboxNum))
+                    x = g.nodes[x].in[0];
+                return x != kNo && (g.nodes[x].op == NOp::LdElem || g.nodes[x].op == NOp::LdElemF || g.nodes[x].op == NOp::LdTyped) ? g.real(g.nodes[x].in[1]) : kNo;
+            };
+            if (const Id x = readAt(c.in[0]), y = readAt(c.in[1]); x != kNo && y != kNo) {
+                const auto& l = g.lists[g.nodes[phi].ext];
+                const Id p = g.real(l[way[0]]), q = g.real(l[way[1]]);
+                if ((x == p && y == q) || (x == q && y == p))
+                    continue;
+            }
             // What both ways make is made once.
             if (last[0] != b && last[1] != b)
                 for (Id x : g.blocks[last[1]].code)

@@ -1192,8 +1192,13 @@ the id of its code (`PolyEntry::next`), and the call is guarded by that code. Ot
 stay cached. A program that makes more than 512 new shapes in this way gets dictionaries (`VM::cutShapes`), as larger
 objects do.
 
+A plain object becomes a dictionary at more than 512 properties (`kMaxFastProperties`), a prototype at more than 4,096
+(`kMaxPrototypeProperties`): a class may have many methods, and code reads those by the shapes. A dictionary that becomes a
+prototype gets a shape again if it never lost a property (`JSObject::leaveDictionary`).
+
 **Whole numbers as names.** A plain object of 16 properties that gains one more whole number for a name becomes a dictionary.
 One with four names or more, all whole numbers, does so at the next store by a number from compiled code (`tableOfInts`).
+A smaller one that is asked for whole numbers the long way 32 times does so too (`askInts`).
 A dictionary that is read or written by such numbers a few times gets `Dictionary::ints`: for each number, the slot that has
 the property, or 0. It has at most 64 places and 8 for each such name, and must reach at least half of the names. An
 object has it only while it inherits from `Object.prototype` or nothing, and all its properties so named are plain data.

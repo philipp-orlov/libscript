@@ -572,10 +572,11 @@ struct VM::Tracer
     template <class M>
     void realm(M& m, RealmState& s)
     {
-        for (auto& [name, key] : s.lexicalKeys) {
-            m.pointer(name);
-            m.pointer(key);
-        }
+        for (auto* const keys : {&s.lexicalKeys, &s.hostKeys})
+            for (auto& [name, key] : *keys) {
+                m.pointer(name);
+                m.pointer(key);
+            }
         for (const RegExpSlot& r : s.regexpSlots) {
             m.value(r.value);
             m.pointer(r.owner);

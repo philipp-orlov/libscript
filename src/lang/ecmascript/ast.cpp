@@ -84,10 +84,6 @@ const String& NameRef::none() noexcept
 
 namespace {
 
-/// A block is a mapping of the compilers' pool, not memory of the general allocator: the tree of a large program goes back
-/// to the pool whole, and the pool gives idle mappings back to the system.
-constexpr std::size_t kBlockBytes = std::size_t(128) << 10;
-
 /// The blocks of a large tree (`TreeMemory::large`): large enough for the system's huge pages, so that a tree of
 /// hundreds of megabytes takes a page fault for each 2 MiB and not for each 4 KiB (a third of the time to parse a
 /// source of 9 MB went to those faults). A block does not start on a boundary of 2 MiB, and a huge page does: the objects
@@ -128,7 +124,8 @@ TreeMemory::TreeMemory(NameTable* names)
 TreeMemory::~TreeMemory()
 {
     rewind(Mark{nullptr, nullptr, nullptr});
-    newest() = outer_;
+    if (!away_)
+        newest() = outer_;
 }
 
 void TreeMemory::more(std::size_t bytes)
@@ -140,7 +137,8 @@ void TreeMemory::more(std::size_t bytes)
     else if (Spare& s = t_spare; s.count && s.blocks[s.count - 1].capacity >= least)
         raw = s.blocks[--s.count];
     else
-        raw = compilePool().acquire(std::max(least, kBlockBytes));
+        raw = compilePool().acquire(std::max(least, blockBytes_));
+    blockBytes_ = std::min(blockBytes_ * 2, kBlockBytes);
     auto* block = ::new (raw.data) Block{block_, raw.capacity};
     block_ = block;
     at_ = static_cast<char*>(raw.data) + sizeof(Block);

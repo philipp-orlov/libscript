@@ -140,6 +140,202 @@ bool sameOutcome(const Outcome& want, const Outcome& got)
     return want.threw == got.threw && want.text == got.text && want.type == got.type && want.code == got.code;
 }
 
+/// Methods, and what is or is not an error of the language in one (each in a function that is not called).
+const char* const kMethodPrograms[] = {
+    R"js(class A { constructor(x) { this.x = x; } get y() { return this.x + 1; } set y(v) { this.x = v; } m(a, b = 2, ...c) { return a + b + c.length + this.x; } static s() { return 'A.s ' + this.name; } } class B extends A { m(a) { return super.m(a) * 2; } get y() { return super.y * 10; } set y(v) { super.y = v; } static s() { return 'B.s ' + super.s(); } } var b = new B(3); [b.m(1), b.y, (b.y = 4, b.y), B.s()].join())js",
+    R"js(class A { m(x) { return x + 1; } } class B extends A { constructor(...a) { const f = () => super(...a); f(); this.f = () => { return super.m(1) + this.v; }; this.v = 2; } } String(new B().f()))js",
+    R"js(class D extends Object { constructor() { const f = () => { return this; }; var r; try { f(); } catch (e) { r = e.name; } super(); this.r = r + (f() === this); } } new D().r)js",
+    R"js(class B { #p = 5; static #n = 0; #q() { return this.#p * 2; } get #g() { return this.#p; } set #g(v) { this.#p = v; } m() { B.#n++; this.#g = 7; return [this.#q(), this.#g, B.#n].join(); } has(o) { return #p in o; } opt(o) { return o?.#p; } inc() { this.#p++; this.#p += 2; ({ a: this.#p } = { a: this.#p + 1 }); return this.#p; } inner() { class C { #p = 1; both(o) { return this.#p + o.plain(); } } return new C().both(this); } plain() { return this.#p; } } var b = new B(); [b.m(), b.has(b), b.has({}), b.opt(b), b.opt(null), b.inc(), b.inner()].join())js",
+    R"js(class A { #a() {} f() { this.#a = 2; } } var r; try { new A().f(); } catch (e) { r = e.name + e.message; } r)js",
+    R"js(class A { get #a() { return 1; } f() { this.#a = 2; } } var r; try { new A().f(); } catch (e) { r = e.name + e.message; } r)js",
+    R"js(class A { #a = 1; f() { return this.#a; } } var r; try { new A().f.call({}); } catch (e) { r = e.name + e.message; } r)js",
+    R"js(var o = { __proto__: { z() { return 'proto'; } }, z() { return 'own ' + super.z(); }, get g() { return 'g' + this.z(); }, set g(v) { this._ = v; }, arrow() { return () => { return super.z(); }; }, *it() { yield* [1, 2]; } }; [o.z(), o.g, (o.g = 3, o._), o.arrow()(), ...o.it()].join())js",
+    R"js(var o = { async() { return 'async'; }, get() { return 'get'; }, set() { return 'set'; }, static() { return 1; }, if() { return 'if'; }, 'q r'() { return 'q'; }, 1.5() { return 1.5; }, ["c" + 1]() { return 'c1'; }, async *ag() {}, async af() {}, *g() {}, get x() { return 1; }, set x(v) {} }; Reflect.ownKeys(o).map((k) => { var d = Object.getOwnPropertyDescriptor(o, k); return [d.value, d.get, d.set].filter((f) => f).map((f) => k + '|' + f.name + '|' + f.length + '|' + f + '|' + f.hasOwnProperty('prototype')).join(); }).join('\n'))js",
+    R"js(class G { static async *#x() { yield 1; } static y() { return typeof G.#x().next; } async() { return 'a'; } static() { return 's'; } get() { return 'g'; } static static() { return 'ss'; } static get get() { return 'gg'; } static async() { return 'as'; } } [G.y(), new G().async(), new G().static(), new G().get(), G.static(), G.get, G.async(), G.async].join())js",
+    R"js(class F { a = 1; b = () => { return this.a; }; static { this.t = (() => { return this.name; })(); } static c = 5; #h = 3; f = () => { return this.#h; }; static g = class { m() { return F.c; } }; } [new F().b(), F.t, new F().f(), new F.g().m()].join())js",
+    R"js(var o = { m() { try { new o.m(); } catch (e) { return e.name; } } }; o.m() + ('prototype' in o.m))js",
+    R"js(var o = { m() { return arguments.length + (() => { return arguments[1]; })() + typeof new.target; } }; o.m(7, 8))js",
+    R"js(var o = { m() { return typeof this; } }; o.m.call(1) + (class { static m() { return typeof this; } }).m.call(1))js",
+    R"js(function f() { let i = 0; class A { m() { return i++; } get g() { return A.name + i; } } const a = new A(); a.m(); a.m(); return a.g + i; } f())js",
+    R"js(var o = { m(a) { a = 2; return arguments[0]; } }; o.m(1) + (class { static m(a) { a = 2; return arguments[0]; } }).m(1))js",
+    R"js(var f, r; { let x = 'outside'; for (let x in { i: f = function () { return typeof x; } }); } try { r = f(); } catch (e) { r = e.name; } r)js",
+    R"js(var f = function () { 'use strict'; return typeof this; }, r = f(); try { f.caller; } catch (e) { r += e.name; } r)js",
+    R"js(function F() { this.v = 1; this.f = () => { return [1, 2].map((x) => { return x + this.v; }).join(); }; } new F().f())js",
+    R"js(class A { v = 1; m() { return () => { return () => { return this.v + super.toString().length; }; }; } } String(new A().m()()()))js",
+};
+const char* const kMethodSyntax[] = {
+    R"js(({m(a,a){}}))js",
+    R"js(({m(){super()}}))js",
+    R"js(({get g(a){return 1}}))js",
+    R"js(({set s(){}}))js",
+    R"js(({set s(...a){}}))js",
+    R"js(({m(){"use strict";with(a){}}}))js",
+    R"js(({m(a=1){"use strict"}}))js",
+    R"js(class A{m(){super()}})js",
+    R"js(class A{constructor(){super()}})js",
+    R"js(class A extends B{m(){super()}})js",
+    R"js(class A extends B{constructor(){function f(){super()}}})js",
+    R"js(class A extends B{constructor(){function f(){super.x}}})js",
+    R"js(class A extends B{constructor(){(()=>{super()})()}})js",
+    R"js(class A{m(){this.#x}})js",
+    R"js(class A{#x;m(){class B{n(){return this.#x+this.#y}}}})js",
+    R"js(class A{#x;m(){delete this.#x}})js",
+    R"js(class A{#x;m(){delete (this.#x)}})js",
+    R"js(class A{#x;m(){delete ((this?.a.#x))}})js",
+    R"js(class A{#x;#x})js",
+    R"js(class A{get #x(){return 1}get #x(){return 1}})js",
+    R"js(class A{get #x(){return 1}set #x(v){}})js",
+    R"js(class A{get #x(){return 1}static set #x(v){}})js",
+    R"js(class A{#constructor})js",
+    R"js(class A{constructor(){}constructor(){}})js",
+    R"js(class A{get constructor(){return 1}})js",
+    R"js(class A{*constructor(){}})js",
+    R"js(class A{async constructor(){}})js",
+    R"js(class A{static constructor(){}})js",
+    R"js(class A{static prototype(){}})js",
+    R"js(class A{static prototype})js",
+    R"js(class A{constructor})js",
+    R"js(class A{'constructor'})js",
+    R"js(class A{'constructor'(){} constructor(){}})js",
+    R"js(class A{x=arguments})js",
+    R"js(class A{x=()=>{return arguments}})js",
+    R"js(class A{x=()=>arguments})js",
+    R"js(class A{x=function(){return arguments}})js",
+    R"js(class A{static{arguments}})js",
+    R"js(class A{static{return}})js",
+    R"js(class A{static{await}})js",
+    R"js(class A{static{(()=>{await})}})js",
+    R"js(class A{static{var a;let a}})js",
+    R"js(class A{static{(()=>{return arguments})}})js",
+    R"js(class A{m(){let x;var x}})js",
+    R"js(class A{m(){let x;let x}})js",
+    R"js(class A{m(x){let x}})js",
+    R"js(class A{m(){yield}})js",
+    R"js(class A{m(){let yield}})js",
+    R"js(class A{*m(){function f(){yield}}})js",
+    R"js(class A{*m(a=yield){}})js",
+    R"js(class A{async m(a=await 1){}})js",
+    R"js(class A{async *m(){await 1;yield 2}})js",
+    R"js(class A{m(){010}})js",
+    R"js(class A{m(){"\01"}})js",
+    R"js(class A{m(){delete x}})js",
+    R"js(class A{m(){arguments=1}})js",
+    R"js(class A{m(){eval=1}})js",
+    R"js(class A{m(eval){}})js",
+    R"js(class A{m(){break}})js",
+    R"js(class A{m(){a:for(;;){continue b}}})js",
+    R"js(class A{m(){a:a:;}})js",
+    R"js(class A{m(){super}})js",
+    R"js(class A{m(){super.#x}})js",
+    R"js(class A{#x;m(){super.#x}})js",
+    R"js(class A{m(){new super()}})js",
+    R"js(class A{m(){new super.x()}})js",
+    R"js(class A{m(){return super?.x}})js",
+    R"js(class A{m(){super.x=1;super[y]=2;super.x++;({a:super.x}={});}})js",
+    R"js(class A{m(){new.target}})js",
+    R"js(({m(){new.target}}))js",
+    R"js(class A extends (()=>{}){})js",
+    R"js(class A extends ()=>{}{})js",
+    R"js(class A extends B.c(){})js",
+    R"js(class A extends a=b{})js",
+    R"js(class A{#x;m(){#x in this}})js",
+    R"js(class A{#x;m(){#x}})js",
+    R"js(class A{#x;m(){#x+1}})js",
+    R"js(class A{#x;m(){1+#x in this}})js",
+    R"js(class A{#x;m(){(#x) in this}})js",
+    R"js(class A{#x;m(){#x in #x in this}})js",
+    R"js(class A{#x;m(){for(#x in this;;);}})js",
+    R"js(class A{#x;m(){return this.#x`a`}})js",
+    R"js(class A{#x;m(){return this?.#x`a`}})js",
+    R"js(class A{#x;m(){this?.#x=1}})js",
+    R"js(class A{#x;m(){this.#x=1;this.#x++;[this.#x]=[1]}})js",
+    R"js(class A{m(){return{#x:1}}})js",
+    R"js(class A{m(){class A{};class A{}}})js",
+    R"js(class A{m(){let B;class B{}}})js",
+    R"js(class A{m(){if(1)class B{}}})js",
+    R"js(class A{m(){class let{}}})js",
+    R"js(class A{m(){class yield{}}})js",
+    R"js(class A{m(){class arguments{}}})js",
+    R"js(class A{async m(){class await{}}})js",
+    R"js(class A{m(){class await{}}})js",
+    R"js(class A{m(){(class{static async *#m(){}})}})js",
+    R"js(class A{get
+x(){return 1}})js",
+    R"js(class A{async
+x(){return 1}})js",
+    R"js(class A{static
+x(){return 1}})js",
+    R"js(class A{get x;set y;static;async;get;set})js",
+    R"js(class A{get x})js",
+    R"js(class A{static async})js",
+    R"js(class A{static static static})js",
+    R"js(class A{x y})js",
+    R"js(class A{x=1 y=2})js",
+    R"js(class A{x
+y})js",
+    R"js(class A{x
+*y(){}})js",
+    R"js(class A{get
+*y(){}})js",
+    R"js(class A{;;;m(){};;})js",
+    R"js(class A{m(){}n(){})js",
+    R"js(class A{m(){/(/}})js",
+    R"js(class A{m(){/(?<a>.)(?<a>.)/}})js",
+    R"js(class A{m(){`${}`}})js",
+    R"js(class A{static accessor x})js",
+    R"js(class A{accessor(){}accessor=1})js",
+    R"js(class A{@d m(){}})js",
+    R"js(({async m(){await}}))js",
+    R"js(({async *m(){yield await 1}}))js",
+    R"js(({*m(){yield\n*2}}))js",
+    R"js(({m(){}n(){}}))js",
+    R"js(({m(){},async n(){},get:1,set:2,async:3,static:4}))js",
+    R"js(({get:function(){},set(){} ,async(){}}))js",
+    R"js(({get m(){},set m(a){}}))js",
+    R"js(({__proto__(){},__proto__:1}))js",
+    R"js(({__proto__:1,__proto__:2}))js",
+    R"js(({"use strict"(){}}))js",
+    R"js(({async get x(){}}))js",
+    R"js(({get async x(){}}))js",
+    R"js(({*get x(){}}))js",
+    R"js(({async*x(){}}))js",
+    R"js(({async
+x(){}}))js",
+    R"js(({m(){let a;{var a}}}))js",
+    R"js(({m(a){let [a]=1}}))js",
+    R"js(({m(){for(let x of []){var x}}}))js",
+    R"js(({m(){try{}catch(e){let e}}}))js",
+    R"js(class A{'a\u0062'(){}})js",
+    R"js(class A{'constr\u0075ctor'(){}constructor(){}})js",
+    R"js(class A{constr\u0075ctor(){}constructor(){}})js",
+    R"js(class A{static prot\u006ftype(){}})js",
+    R"js(class A{#\u0061;m(){this.#a}})js",
+    R"js(class A{1(){}0x10(){}1n(){}.5(){}})js",
+    R"js(class A{m(){if(1)function f(){}}})js",
+    R"js(class A{m(){a:function f(){}}})js",
+    R"js(class A{m(){implements}})js",
+    R"js(class A{m(){var package}})js",
+    R"js(class A{m(){static=1}})js",
+    R"js(class A{m(){({implements})}})js",
+    R"js(class A{m(){({a:1}={})}})js",
+    R"js(class A{m(){({a=1})}})js",
+    R"js(class A{m(){return class extends A{constructor(){super()}m(){super.m()}}}})js",
+    R"js(class A{m(){return class{constructor(){super()}}}})js",
+    R"js(class A{m(){return class{[super.x](){}}}})js",
+    R"js(class A{m(){return class extends super.x{}}})js",
+    R"js(class A{m(){return class{[super()](){}}}})js",
+    R"js(class A{m(){return class{x=super.x;static y=super.y;static{super.z}}}})js",
+    R"js(class A{m(){return class{x=super()}}})js",
+    R"js(function f(){super.x})js",
+    R"js(()=>{super.x})js",
+    R"js(function f(){this.#x})js",
+    R"js(function f(){class A{m(){this.#x}}})js",
+    R"js(function f(){class A{#x;m(){this.#x}}})js",
+    R"js(function f(){class A{m(){this.#x}#x}})js",
+    R"js(function f(){class A extends A.#x{#x}})js",
+    R"js(function f(){class A{[A.#x];#x}})js",
+};
+
 }  // namespace
 
 TEST(everySnippetGivesItsValue)
@@ -187,29 +383,32 @@ TEST(everySnippetGivesItsValueInCompiledCode)
 TEST(everySnippetAgreesWhenFunctionsAreCompiledOnTheirFirstCall)
 {
     int failed = 0;
-    auto run = [](const char* source, bool lazy) {
+    auto run = [](const char* source, const char* lazy) {
 #if defined(_WIN32)
         if (lazy)
-            _putenv_s("SCRIPT_VM_LAZY", "1");
+            _putenv_s("SCRIPT_VM_LAZY", lazy);
         const Outcome out = runOn(source);
         _putenv_s("SCRIPT_VM_LAZY", "");  // (which removes it)
 #else
         if (lazy)
-            setenv("SCRIPT_VM_LAZY", "1", 1);
+            setenv("SCRIPT_VM_LAZY", lazy, 1);
         const Outcome out = runOn(source);
         unsetenv("SCRIPT_VM_LAZY");
 #endif
         return out;
     };
     auto check = [&](const char* source) {
-        const Outcome want = run(source, false);
-        if (want.threw && want.code == script::ErrorCode::SyntaxError)
-            return;
-        const Outcome got = run(source, true);
-        if (!sameOutcome(want, got)) {
-            ++failed;
-            std::fprintf(stderr, "MISMATCH (lazy): %s\n   eager: %s%s\n    lazy: %s%s\n", source, want.threw ? "THROW " : "",
-                         want.text.c_str(), got.threw ? "THROW " : "", got.text.c_str());
+        const Outcome want = run(source, nullptr);
+        // (2: with those that the parser reads without a tree, which have no error of the language.)
+        for (const char* lazy : {"1", "2"}) {
+            if (*lazy == '1' && want.threw && want.code == script::ErrorCode::SyntaxError)
+                continue;
+            const Outcome got = run(source, lazy);
+            if (!sameOutcome(want, got)) {
+                ++failed;
+                std::fprintf(stderr, "MISMATCH (lazy): %s\n   eager: %s%s\n    lazy: %s%s\n", source, want.threw ? "THROW " : "",
+                             want.text.c_str(), got.threw ? "THROW " : "", got.text.c_str());
+            }
         }
     };
     for (const Snippet& s : kSnippets)
@@ -238,6 +437,32 @@ TEST(everySnippetAgreesWhenFunctionsAreCompiledOnTheirFirstCall)
     check("var r = []; var g = async (x) => { var y = await x; r.push(y); return y; }; g(3); r.length");
     check("var o = { v: 4, m() { return [1, 2].map(x => { return x + this.v; }).join(); } }; o.m()");
     check("var t = this; var f = () => { return this === t; }; String(f())");
+    CHECK_EQ(failed, 0);
+}
+
+// An evaluated text of 4 KB has its functions and methods read without a tree and left to compile. The same text without the
+// comment that makes it that long gives the same value, or the same error, and that at once.
+TEST(aMethodLeftToCompileIsAsOneCompiledAtOnce)
+{
+    const auto quoted = [](const std::string& text) {
+        std::string out = "\"";
+        for (const char c : text)
+            out += c == '\n' ? std::string("\\n") : c == '"' || c == '\\' ? std::string("\\") + c : std::string(1, c);
+        return out + "\"";
+    };
+    int failed = 0;
+    const auto check = [&](const std::string& text) {
+        const Outcome got = runOn(("var text = " + quoted(text) + "; function of(text) { try { return String((0, eval)(text)); } catch (e) { return e.name + ': ' + e.message; } } "
+                                   "var once = of(text), late = of(text + '\\n/*' + 'x'.repeat(4096) + '*/'); once === late ? 'same' : once + '\\n    late: ' + late").c_str());
+        if (got.text != "same") {
+            ++failed;
+            std::fprintf(stderr, "MISMATCH: %s\n    once: %s\n", text.c_str(), got.text.c_str());
+        }
+    };
+    for (const char* text : kMethodPrograms)
+        check(text);
+    for (const char* text : kMethodSyntax)
+        check("function never(B, D, x, y, z, a, b) {" + std::string(text) + "\n}");
     CHECK_EQ(failed, 0);
 }
 

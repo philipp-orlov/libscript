@@ -153,7 +153,7 @@ bool writeHead(Writer& w, const CodeBlock& b)
         w.text(info.margsName);
         // (`globalConsts` is not kept: a stub read from an image does not see an assignment to a top-level const as one.)
         w.var(info.line);
-        w.u8(std::uint8_t((info.isDeclaration ? 1 : 0) | (info.isArrow ? 2 : 0) | (info.strictOuter ? 4 : 0) | (info.typescript ? 8 : 0)));
+        w.u8(std::uint8_t((info.isDeclaration ? 1 : 0) | (info.isArrow ? 2 : 0) | (info.strictOuter ? 4 : 0) | (info.typescript ? 8 : 0) | (info.isMethod ? 16 : 0)));
         if (info.upvalBits.size() != info.upvalNames.size())
             return false;
     }
@@ -652,6 +652,7 @@ CodeBlock* readHead(VM& vm, Reader& r, const std::shared_ptr<const String>& file
         info->isArrow = (bits & 2) != 0;
         info->strictOuter = (bits & 4) != 0;
         info->typescript = (bits & 8) != 0;
+        info->isMethod = (bits & 16) != 0;
         if (!r.ok || !source)
             return fail();
         b->lazy = info.release();

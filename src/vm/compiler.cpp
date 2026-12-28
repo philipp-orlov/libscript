@@ -2524,6 +2524,13 @@ private:
         std::map<String, std::size_t> index;
         std::size_t current = 0;
     } paramTdz_;
+    bool beforeItsTurn(Id name) const
+    {
+        if (paramTdz_.fn != fn_)
+            return false;
+        const auto it = paramTdz_.index.find(name);
+        return it != paramTdz_.index.end() && it->second >= paramTdz_.current;
+    }
     bool loopGuard_ = false;  ///< the next loop body sits inside the iterator-closing guard of a `for...of`
     bool loopDisposes_ = false;  ///< ... and inside the disposal of a `for (using x of ...)` pass
 
@@ -2744,15 +2751,12 @@ std::uint16_t Compiler::expr(const Node& n, int dst)
             return d;
         }
         case NK::Identifier:
-            if (paramTdz_.fn == fn_) {
-                const auto it = paramTdz_.index.find(n.text);
-                if (it != paramTdz_.index.end() && it->second >= paramTdz_.current) {
-                    const std::uint16_t d = dest(dst);
-                    emit(Op::ThrowError, std::uint32_t(ErrorCode::ReferenceError),
-                         constant(fromValue(vm_, ctx_.str(StringView(u"Cannot access '" + n.text + u"' before initialization")))));
-                    emit(Op::LoadUndef, d);
-                    return d;
-                }
+            if (beforeItsTurn(n.text)) {
+                const std::uint16_t d = dest(dst);
+                emit(Op::ThrowError, std::uint32_t(ErrorCode::ReferenceError),
+                     constant(fromValue(vm_, ctx_.str(StringView(u"Cannot access '" + n.text + u"' before initialization")))));
+                emit(Op::LoadUndef, d);
+                return d;
             }
             if (n.isPrivate && resolve(n.text).kind == Ref::Global && !manyPrivate(n.text))
                 syntaxError(n, "Private field '" + toUtf8(n.text) + "' must be declared in an enclosing class");
@@ -4183,7 +4187,7 @@ std::uint16_t Compiler::unary(const Node& n, int dst)
         }
         case Tok::TypeOf: {
             std::uint16_t v;
-            if (n.a->kind == NK::Identifier)
+            if (n.a->kind == NK::Identifier && !beforeItsTurn(n.a->text))
                 v = loadVar(n.a->text, -1, *n.a, /*forTypeof=*/true);
             else
                 v = exprAny(*n.a);
@@ -6089,15 +6093,19 @@ void Compiler::bindPattern(const Node& target, std::uint16_t value, bool init, V
     checkNativeStack();
     const std::uint16_t mark = fn_->top;
     if (target.kind == NK::ObjectPattern) {
-        if (target.list.empty()) {
-            // `{}` reads nothing, but null and undefined are still refused (RequireObjectCoercible).
+        const Node* const first = target.list.empty() ? nullptr : target.list.front().get();
+        const Node* const into = !first || !first->b ? nullptr : first->b->kind == NK::AssignPattern ? first->b->a.get() : first->b.get();
+        if (!first || first->computed || (!init && into && into->kind == NK::Member)) {
+            // Null and undefined are refused (RequireObjectCoercible) before a computed key, or the object that is stored to,
+            // is worked out; and by `{}`, which reads nothing.
             Label ok;
             emitJump(Op::JNotNullish, value, ok);
             emit(Op::ThrowError, std::uint32_t(ErrorCode::TypeError),
                  constant(fromValue(vm_, ctx_.str("Cannot destructure null or undefined"))));
             bind(ok);
             fn_->top = mark;
-            return;
+            if (!first)
+                return;
         }
         // Reading a property of null or undefined is the TypeError a destructuring of it should raise.
         // The names taken so far, for a rest element that gets the others.
@@ -7676,41 +7684,73 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
     bool nonSimple = false;
     for (std::size_t i = 0; i < fixed; ++i)
         nonSimple = nonSimple || n.list[i]->kind != NK::Identifier;
+    nonSimple = nonSimple || (hasRest && n.list[fixed]->a->kind != NK::Identifier);
     ParamTdz around = std::exchange(paramTdz_, ParamTdz());  // (this function may stand in a default of the one around it)
     if (nonSimple) {
         paramTdz_.fn = fn_;
-        for (std::size_t i = 0; i < fixed; ++i) {
+        for (std::size_t i = 0; i < nparams; ++i) {
             Ids names;
-            collectPatternNames(n.list[i]->kind == NK::AssignPattern ? *n.list[i]->a : *n.list[i], names);
+            collectPatternNames(n.list[i]->kind == NK::AssignPattern || n.list[i]->kind == NK::RestElement ? *n.list[i]->a : *n.list[i], names);
             for (const Id name : names)
                 paramTdz_.index.emplace(name, i);
         }
     }
     // With a default or a pattern among the parameters, a closure or an `eval` in one of them can reach a parameter that
-    // comes after it, so every captured parameter has its box from the start.
+    // comes after it, so every captured parameter has its box from the start. One that they can read before its turn, or in
+    // it, has no value until then: the argument waits elsewhere.
     std::vector<bool> earlyBox(fixed, false);
     std::vector<std::uint16_t> waits(fixed, 0);
     if (nonSimple) {
-        for (std::size_t i = 0; i < fixed; ++i) {
+        const auto readEarly = [&](std::size_t turn, Id name) {
+            return std::any_of(n.list.begin(), n.list.begin() + std::ptrdiff_t(turn) + 1, [&](const ecmascript::NodePtr& q) {
+                return patternReads(*q, name) || (n.evalInside && patternReads(*q, Id(u"eval")));
+            });
+        };
+        for (std::size_t i = 0; i < nparams && !(i == fixed && passedOn); ++i) {
             const Node& p = *n.list[i];
-            const Node* target = p.kind == NK::AssignPattern ? p.a.get() : &p;
-            if (target->kind != NK::Identifier)
-                continue;
-            Binding* b = findInScopes(*fn_, target->text);
-            if (b && b->reg == std::uint16_t(i + 1) && b->boxed) {
-                // (What a function in a default up to its own can read is not there before its turn: the argument waits elsewhere.)
-                b->tdz = std::any_of(n.list.begin(), n.list.begin() + std::ptrdiff_t(i) + 1, [&](const ecmascript::NodePtr& q) { return patternReads(*q, b->name); });
-                b->initialized = !b->tdz;
-                if (b->tdz) {
-                    waits[i] = temp();
-                    emit(Op::Mov, waits[i], b->reg);
-                    emit(Op::LoadUninit, b->reg);
+            const Node* target = p.kind == NK::AssignPattern || p.kind == NK::RestElement ? p.a.get() : &p;
+            if (i < fixed && target->kind == NK::Identifier) {
+                Binding* b = findInScopes(*fn_, target->text);
+                if (b && b->reg == std::uint16_t(i + 1) && b->boxed) {
+                    b->tdz = readEarly(i, b->name);
+                    b->initialized = !b->tdz;
+                    if (b->tdz) {
+                        waits[i] = temp();
+                        emit(Op::Mov, waits[i], b->reg);
+                        emit(Op::LoadUninit, b->reg);
+                    }
+                    emit(Op::NewBox, b->reg);
+                    earlyBox[i] = true;
                 }
-                emit(Op::NewBox, b->reg);
-                earlyBox[i] = true;
+                continue;
+            }
+            Ids names;
+            collectPatternNames(*target, names);
+            for (const Id name : names) {
+                if (!readEarly(i, name))
+                    continue;
+                Binding& b = declare(name, BKind::Let);
+                b.tdz = true;
+                emit(Op::LoadUninit, b.reg);
+                if (b.boxed)
+                    emit(Op::NewBox, b.reg);
             }
         }
     }
+    // The names of a pattern that nothing reads before they have their values.
+    const auto declareRest = [&](const Node& target) {
+        Ids names;
+        collectPatternNames(target, names);
+        for (const Id name : names) {
+            const std::vector<Binding>& there = fn_->scopes.back().bindings;
+            if (std::any_of(there.begin(), there.end(), [&](const Binding& b) { return b.name == name && b.kind == BKind::Let; }))
+                continue;
+            Binding& b = declare(name, BKind::Let);
+            b.initialized = true;
+            if (b.boxed)
+                emit(Op::NewBox, b.reg);
+        }
+    };
     for (std::size_t i = 0; i < fixed; ++i) {
         const Node& p = *n.list[i];
         const std::uint16_t reg = std::uint16_t(i + 1);
@@ -7745,22 +7785,11 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
             if (b && b->reg == reg && b->boxed && !earlyBox[i])
                 emit(Op::NewBox, reg);
         } else {
-            Ids names;
-            collectPatternNames(*target, names);
-            for (const Id name : names) {
-                Binding& b = declare(name, BKind::Let);
-                b.tdz = patternReads(*target, name);
-                b.initialized = !b.tdz;
-                if (b.tdz)
-                    emit(Op::LoadUninit, b.reg);
-                if (b.boxed)
-                    emit(Op::NewBox, b.reg);
-            }
+            declareRest(*target);
             bindPattern(*target, reg, true, VarKind::Let);
         }
     }
 
-    paramTdz_ = std::move(around);
     if (passedOn) {
         Binding b;
         b.name = n.list[fixed]->a->text;
@@ -7772,17 +7801,7 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
     } else if (hasRest) {
         const Node& rest = *n.list[fixed];
         const Node& target = *rest.a;
-        Ids names;
-        collectPatternNames(target, names);
-        for (const Id name : names) {
-            Binding& b = declare(name, BKind::Let);
-            b.tdz = patternReads(target, name);
-            b.initialized = !b.tdz;
-            if (b.tdz)
-                emit(Op::LoadUninit, b.reg);
-            if (b.boxed)
-                emit(Op::NewBox, b.reg);
-        }
+        declareRest(target);
         const std::uint16_t mark = fn_->top;
         const std::uint16_t v = temp();
         if (restOnly) {
@@ -7795,9 +7814,11 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
                 emit(Op::GetBox, v, std::uint16_t(1 + fixed));
             emit(Op::RestSlice, v, boxed ? v : std::uint16_t(1 + fixed), std::uint32_t(fixed));
         }
+        paramTdz_.current = nparams;
         bindTarget(target, v, true, VarKind::Let);
         fn_->top = mark;
     }
+    paramTdz_ = std::move(around);
 
     {
         Ids paramNames;
@@ -7830,7 +7851,10 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
                                                                     [&](const Binding& b) { return b.name == v; });
         if (known)
             continue;
+        const std::uint16_t used = block->nregs;
         Binding& b = declare(v, BKind::Var);
+        if (b.reg < used)
+            emit(Op::LoadUndef, b.reg);  // (what the parameters' defaults and patterns left there)
         if (b.boxed)
             emit(Op::NewBox, b.reg);
     }

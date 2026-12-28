@@ -620,9 +620,8 @@ std::uint8_t newSlotsOf(VM& vm, JSFunction* f, Shape* root) noexcept
             }
         }
         base->hintTried = all;
-        const std::uint8_t hint = n <= 3 ? 0 : n <= 8 ? 8 : n <= 16 ? 16 : 24;
-        if (base->slotHint < hint)
-            base->slotHint = hint;
+        if (n > 3 && base->slotHint < slotsFor(n))
+            base->hintSlots(slotsFor(n));
     }
     return newSlotsOf(f->code, root);
 }
@@ -638,7 +637,6 @@ static std::uint32_t mostOf(Vec<Shape*>& all)
     }
     return most;
 }
-static std::uint8_t slotsFor(std::uint32_t most) noexcept { return most <= 3 ? 3 : most <= 8 ? 8 : most <= 16 ? 16 : 24; }
 
 /// The slots in place for the objects of `f`, whose first root is `base`, as another function made from its code shows; 0 when
 /// none does, or when some objects of `f` are made already.
@@ -657,9 +655,9 @@ std::uint8_t VM::slotsOfKin(JSFunction* f, Shape* base)
     return c->kin.slots;
 }
 
-// The first objects of a class are made with 24 slots, in a tree of shapes of their own, as nothing tells yet how many it takes
-// (what a constructor calls may add most of them). When some are made, the tree is one of objects with the 3, 8, 16 or 24 slots
-// they had use for: a slot in place stays where it is, and none past those was used. So one class has one tree; with a guess
+// The first objects of a class are made with 25 slots, or as many as the text tells of, in a tree of shapes of their own, as nothing tells yet how many it takes
+// (what a constructor calls may add most of them). When some are made, the tree is one of objects with the slots they
+// had use for: a slot in place stays where it is, and none past those was used. So one class has one tree; with a guess
 // that grows, every cache would meet the objects made before under another shape.
 JSObject* VM::newThis(JSFunction* f, Shape* root)
 {
@@ -671,17 +669,29 @@ JSObject* VM::newThis(JSFunction* f, Shape* root)
         if (const std::uint8_t aux = slotsOfKin(f, base)) {
             base->settled = 1;
             base->hintTried = true;
-            base->slotHint = aux > 3 ? aux : 0;
+            base->hintSlots(aux > 3 ? aux : 0);
             return newObject(rootShapeFor(base->proto, aux), aux);
+        }
+    }
+    if (!settling_[base].root) {
+        // (The constructors and what makes the fields run now in any case, so they are compiled first: `newSlotsOf` reads their code.)
+        for (JSObject* g = f; g && g->cls() == ObjClass::Function && !(static_cast<JSFunction*>(g)->flags & JSFunction::kNative); g = g->proto(*this)) {
+            auto* const fn = static_cast<JSFunction*>(g);
+            const Rare* const r = fn->rare();
+            if (!fn->code || !ensureCompiled(fn) || (r && isFunction(r->fieldInit) && !ensureCompiled(static_cast<JSFunction*>(asObject(r->fieldInit))))) {
+                clearException();  // (it comes again when the code runs)
+                break;
+            }
         }
     }
     Shape::FirstMade& first = settling_[base];
     if (!first.root) {
+        const std::uint8_t aux = std::max<std::uint8_t>(25, newSlotsOf(*this, f, base));
         Shape* const t = newShape();
         first.root = t;
         t->root = t;
         t->flags = Shape::kRoot | Shape::kOwnRoot;
-        t->aux = 24;
+        t->aux = aux;
         if (base->proto) {
             t->proto = base->proto;
             detail::incRef(reinterpret_cast<CellPtr>(base->proto));
@@ -696,7 +706,7 @@ JSObject* VM::newThis(JSFunction* f, Shape* root)
         settleSlots(f, base);
         return newThis(f, rootShapeFor(base->proto, 3));
     }
-    JSObject* o = newObject(first.root, 24);
+    JSObject* o = newObject(first.root, first.root->aux);
     first.made[first.n++] = o;
     return o;
 }
@@ -715,22 +725,21 @@ void VM::settleSlots(JSFunction* f, Shape* base)
     base->settled = 1;
     // (An object that `Object.create` made may have grown before: it says nothing of those that `new` makes.)
     if (!all.empty() || base->slotHint == Shape::kUnsettled) {
-        base->slotHint = 0;
+        base->hintSlots(0);
         base->hintTried = false;
     }
     std::uint8_t aux = newSlotsOf(*this, f, base);
     if (all.empty())
         return;
-    aux = std::max(aux, slotsFor(most));
+    aux = std::min(std::max(aux, slotsFor(most)), first->root->aux);
+    base->hintSlots(aux > 3 ? aux : 0);
     for (Shape* s : all)
         s->aux = aux;
     for (JSObject* o : first->made)
         if (o && o->shapeOf(*this)->root == first->root)
             o->h.aux = aux;
     first->root->flags &= std::uint8_t(~Shape::kOwnRoot);
-    base->auxIds[Shape::auxIndex(aux)] = first->root->id;
-    if (aux > 3)
-        base->slotHint = aux;
+    *base->auxId(aux) = first->root->id;
     std::fill(std::begin(rootHits_), std::end(rootHits_), RootHit{});
     settling_.erase(at);
 }
@@ -1216,12 +1225,12 @@ void JSObject::wantsRoom(VM& vm, Shape* s) noexcept
 {
     if (s->count >= h.aux && !isProto() && cls() == ObjClass::Plain) {
         const std::uint32_t want = s->count + 1;
-        const std::uint8_t hint = want <= 8 ? 8 : want <= 16 ? 16 : 24;
+        const std::uint8_t hint = want <= 9 ? 9 : want <= 17 ? 17 : want <= 33 ? 33 : kMostInPlace;
         // (Of objects made before they are filled some always outgrow what was settled for them. When `new` gives the next ones more,
         // those and the first have different shapes from then on: only where many do.)
         constexpr unsigned kMany = 128;
         if (Shape* const first = s->root ? s->root->base : nullptr; first && first->slotHint < hint && (!first->settled || ++first->settled > kMany)) {
-            s->root->base->slotHint = hint;
+            first->hintSlots(hint);
             // (And the objects of classes made from the same source later: `slotsOfKin`.)
             std::uint8_t attrs = 0;
             const JSValue* const c = s->proto ? s->proto->findOwn(vm, vm.atoms.constructor, &attrs) : nullptr;
@@ -1336,9 +1345,8 @@ bool JSObject::takeAllFrom(VM& vm, JSObject* from, const JSArray* but)
                 return false;
             if (count > h.aux && !isProto()) {
                 // Past the slots in place: `new` gives the next objects of this tree more, as `addProperty` sees to.
-                const std::uint8_t hint = count <= 8 ? 8 : count <= 16 ? 16 : 24;
-                if (mine->base && mine->base->slotHint < hint)
-                    mine->base->slotHint = hint;
+                if (mine->base && mine->base->slotHint < slotsFor(count))
+                    mine->base->hintSlots(slotsFor(count));
             }
         }
         if (!but) {

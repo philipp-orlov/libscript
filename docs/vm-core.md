@@ -1398,8 +1398,11 @@ A store site is marked in the same way and stores through a table of its own (`V
 an add with the shape after it and the validity cell of the chain. Compiled code calls one routine for it (`storeStub`),
 which leaves the last count of an old value to the runtime. A constructor that many classes extend is such a site.
 
-The first eight objects of a class are made with 24 inline slots, in a tree of shapes of their own, which shows how many slots
-the class takes (`VM::newThis`, `settleSlots`). When 128 objects have outgrown that number, the next objects get more, in a new
+An object has room in its cell for an odd number of slots, from 3 to 61 (`slotsFor`, `kMostInPlace`): a cell is a multiple of 16 bytes,
+and 61 slots take 512. The first eight objects of a class are made with 25 slots, or as many as the code of its constructors and
+fields names, in a tree of shapes of their own, which shows how many slots
+the class takes (`VM::newThis`, `settleSlots`). The first shape of the prototype knows the root for that number (`Shape::auxIds`), and the
+baseline code of `new` makes an object of any of these sizes (`allocForHint`). When 128 objects have outgrown that number, the next objects get more, in a new
 tree (`JSObject::wantsRoom`). One object is not enough for that: a program may make a pool of objects before it fills them, and
 two trees for one class cost each site that reads them. A class or function made again from the same code takes the slots of the one
 made first (`VM::slotsOfKin`, `CodeHead::kin`) and has no such tree. A class made again also gives its constructor the shape
@@ -1410,7 +1413,7 @@ Up to 4,096 blocks of shapes that are gone are kept for the next shapes (`VM::Sh
 `o[k]` with a key that is no index has an element cache of four ways (`ElemCache`): key, shape, slot, holder, validity
 cell, and whether the slot is an accessor. A getter entry calls the getter (`jitGetElem` through `VM::callHook`).
 
-An object literal has room in its cell for the names that the code after it gives it too (`const o = {}; o.a = 1;`), up to 15,
+An object literal has room in its cell for the names that the code after it gives it too (`const o = {}; o.a = 1;`), up to 61,
 or 7 behind a branch (`roomForLater`, when the bytecode is complete).
 
 A literal `InitProp` (`{a: 1, b: 2}`) in baseline code whose cache was empty at compile time reads the cache when it runs

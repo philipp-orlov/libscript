@@ -4001,7 +4001,7 @@ private:
     /// Whether `allocObject` can make an object with `aux` inline slots here.
     bool canAllocObject(std::uint8_t aux) const
     {
-        return JSObject::bytesFor(aux) <= 256;
+        return JSObject::bytesFor(aux) <= 512;
     }
     bool allocObject(std::uint32_t shape, std::uint8_t aux, Label& slow, bool shapeInR8 = false)
     {
@@ -4015,6 +4015,58 @@ private:
         allocCellHere(JSObject::bytesFor(aux), h, slow, shapeInR8);
         a_.mov(mem(RAX, kObjSlots), 0);
         return true;
+    }
+    /// What `new` of the code in rcx makes, in rax: an object with the slots in place that the first root in `root` has a hint of, else
+    /// with 3. To `slow` when the runtime has to see to it. Clobbers rcx, rdx, rsi and r8.
+    void allocForHint(Reg root, Label& slow)
+    {
+        Label hinted, have;
+        a_.movzx8(RDX, mem(root, kShapeSlotHint));
+        a_.test32(RDX, RDX);
+        a_.jcc(CNE, hinted);
+        a_.cmpI8(mem(RCX, kCbThisSlots), 3);
+        a_.jcc(CNE, slow);
+        a_.movImm(RDX, 3);
+        a_.mov32(R8, mem(root, kShapeAuxIds));
+        a_.jmp(have);
+        a_.bind(hinted);
+        a_.mov32(R8, mem(root, kShapeAuxIds + 4));
+        a_.bind(have);
+        a_.test32(R8, R8);
+        a_.jcc(CE, slow);
+        // The bytes of such a cell, and where the cells of that size go (`TraceHeap::roomAt`).
+        static_assert(JSObject::bytesFor(kMostInPlace) <= 512);  // (to there the sizes are `kGranule` apart)
+        constexpr std::int32_t kGranule = std::int32_t(TraceHeap::kGranule);
+        const std::ptrdiff_t first = TraceHeap::roomAt(TraceHeap::Space::Cells, kGranule);
+        const std::int32_t scale = std::int32_t(TraceHeap::roomAt(TraceHeap::Space::Cells, 2 * kGranule) - first) / kGranule;
+        a_.mov(RSI, RDX);
+        a_.shiftI(4, RSI, 3);
+        a_.aluI(0, RSI, std::int32_t(JSObject::bytesFor(0)) + kGranule - 1);
+        a_.aluI(4, RSI, -kGranule);
+        if (sitesWritten_) {
+            a_.mov(RCX, mem(R12, vmOffset(&vm_.siteHeap)));
+            a_.aluI(0, RCX, std::int32_t(first));
+        } else {
+            a_.movImm(RCX, reinterpret_cast<std::uint64_t>(vm_.ctx.traced) + std::uint64_t(first));
+        }
+        a_.lea(RCX, mem(RCX, RSI, std::uint8_t(scale), -scale * kGranule));
+        a_.mov(RAX, mem(RCX, std::int32_t(offsetof(TraceHeap::Room, bump))));
+        a_.cmp(RAX, mem(RCX, std::int32_t(offsetof(TraceHeap::Room, end))));
+        a_.jcc(CE, slow);
+        a_.alu(0, RSI, RAX);
+        a_.mov(mem(RCX, std::int32_t(offsetof(TraceHeap::Room, bump))), RSI);
+        CellHeader h{};
+        h.cls = std::uint8_t(ObjClass::Plain);
+        h.kind = std::uint8_t(0x80 | std::uint8_t(Kind::Object));
+        std::uint64_t word;
+        std::memcpy(&word, &h, sizeof word);
+        a_.shiftI(4, RDX, 8 * int(offsetof(CellHeader, aux)));
+        a_.movImm(RSI, word);
+        a_.or_(RSI, RDX);
+        a_.or_(RSI, R8);
+        a_.mov(mem(RAX, 0), RSI);
+        a_.mov(mem(RAX, 8), 0);
+        a_.mov(mem(RAX, kObjSlots), 0);
     }
     /// `IterInit` or `GetIteratorObj` of a generator that iterates as generators do, one of those found so (`generatorPristine`): to `done`.
     void generatorIterates(const Ins& in, Label& done)
@@ -12051,46 +12103,8 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             a_.mov(RSI, mem(RSI, kRareChildRoot));
             a_.test(RSI, RSI);
             a_.jcc(CE, viaRuntime);
-            // The tree's hint (8, 16 or 24) when objects of it have grown, else what the code stores (3 or 8).
-            Label big, hinted, h16, h24;
-            a_.cmpI8(mem(RSI, kShapeSlotHint), 0);
-            a_.jcc(CNE, hinted);
-            a_.cmpI8(mem(RCX, kCbThisSlots), 3);
-            a_.jcc(CNE, big);
-            a_.mov32(R8, mem(RSI, kShapeAuxIds + 0));
-            a_.test32(R8, R8);
-            a_.jcc(CE, viaRuntime);
-            if (allocObject(0, 3, viaRuntime, true))
-                a_.jmp(made);
-            else
-                a_.jmp(viaRuntime);
-            a_.bind(hinted);
-            a_.cmpI8(mem(RSI, kShapeSlotHint), 8);
-            a_.jcc(CNE, h16);
-            a_.bind(big);
-            a_.mov32(R8, mem(RSI, kShapeAuxIds + 4));
-            a_.test32(R8, R8);
-            a_.jcc(CE, viaRuntime);
-            if (allocObject(0, 8, viaRuntime, true))
-                a_.jmp(made);
-            else
-                a_.jmp(viaRuntime);
-            a_.bind(h16);
-            a_.cmpI8(mem(RSI, kShapeSlotHint), 16);
-            a_.jcc(CNE, h24);
-            a_.mov32(R8, mem(RSI, kShapeAuxIds + 8));
-            a_.test32(R8, R8);
-            a_.jcc(CE, viaRuntime);
-            if (allocObject(0, 16, viaRuntime, true))
-                a_.jmp(made);
-            else
-                a_.jmp(viaRuntime);
-            a_.bind(h24);
-            a_.mov32(R8, mem(RSI, kShapeAuxIds + 12));
-            a_.test32(R8, R8);
-            a_.jcc(CE, viaRuntime);
-            if (allocObject(0, 24, viaRuntime, true))
-                a_.jmp(made);
+            allocForHint(RSI, viaRuntime);
+            a_.jmp(made);
             a_.bind(viaRuntime);
             a_.mov(RAX, R(base));
             a_.mov(RDI, R12);

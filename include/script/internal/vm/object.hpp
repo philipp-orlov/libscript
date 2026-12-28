@@ -95,7 +95,7 @@ struct JSObject
     JSValue* slots;  ///< out-of-line properties, behind a `SlotsHeader`; null when there are none
 
     static constexpr std::size_t kHeaderBytes = 24;
-    static std::size_t bytesFor(std::uint8_t inlineSlots) noexcept { return kHeaderBytes + 8u * inlineSlots; }
+    static constexpr std::size_t bytesFor(std::uint8_t inlineSlots) noexcept { return kHeaderBytes + 8u * inlineSlots; }
     static constexpr std::size_t kRegExpStateBytes = 24;
     /// The native state an object keeps in its own cell, after its slots in place (a RegExp's), or null.
     [[gnu::always_inline]] NativeState* embeddedState() noexcept

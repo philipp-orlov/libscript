@@ -562,11 +562,15 @@ Shape* VM::rootShapeSlow(JSObject* proto, std::uint8_t aux)
     Shape** first = &nullRoot_;
     if (proto)
         first = &proto->rareOf(*this).childRoot;
-    if (const int k = Shape::auxIndex(aux); *first && k >= 0 && (*first)->auxIds[k])
-        return shapeById((*first)->auxIds[k]);
+    std::uint32_t* const id = *first ? (*first)->auxId(aux) : nullptr;
+    if (id && *id)
+        return shapeById(*id);
     for (Shape* s = *first; s; s = s->nextAux)
-        if (s->aux == aux && !(s->flags & Shape::kOwnRoot))
+        if (s->aux == aux && !(s->flags & Shape::kOwnRoot)) {
+            if (id)
+                *id = s->id;
             return s;
+        }
     Shape* root = newShape();
     root->root = root;
     root->flags = Shape::kRoot;
@@ -590,8 +594,8 @@ Shape* VM::rootShapeSlow(JSObject* proto, std::uint8_t aux)
         }
         *first = root;
     }
-    if (const int k = Shape::auxIndex(aux); k >= 0)
-        root->base->auxIds[k] = root->id;
+    if (std::uint32_t* const at = root->base->auxId(aux))
+        *at = root->id;
     return root;
 }
 

@@ -1477,7 +1477,7 @@ private:
     /// Object literals get room in their cells for the names that the code after them gives them too (`const o = {}; o.a = 1;`).
     static void roomForLater(CodeBlock& block)
     {
-        constexpr std::uint32_t kLook = 4000, kSome = 7, kMost = 15;  // (instructions; names, where some may not be given; names)
+        constexpr std::uint32_t kLook = 4000, kSome = 7, kMost = kMostInPlace;  // (instructions; names, where some may not be given; names)
         std::size_t left = 40000;  // (looks at instructions, in a function of many literals)
         for (std::size_t at = 0; at < block.code.size(); ++at) {
             if (block.code[at].opcode() != Op::NewObject)
@@ -3151,7 +3151,7 @@ std::uint16_t Compiler::objectLit(const Node& n, int dst)
             inlineSlots = std::max<std::uint32_t>(inlineSlots, 7);
             break;
         }
-    inlineSlots = std::min<std::uint32_t>(inlineSlots | 1u, 15);
+    inlineSlots = std::min<std::uint32_t>(inlineSlots | 1u, kMostInPlace);
     emit(Op::NewObject, t, inlineSlots);
     for (const ecmascript::NodePtr& p : n.list) {
         const std::uint16_t inner = fn_->top;

@@ -461,7 +461,7 @@ struct CodeHead
     } merges{0, 0};
     struct Kin
     {
-        /// Of a constructor: the slots in place its objects take (3 to 24), once a class or function made from the block has
+        /// Of a constructor: the slots in place its objects take (3 to `kMostInPlace`), once a class or function made from the block has
         /// shown it (0: not yet; `VM::slotsOfKin`).
         std::uint8_t slots : 5;
         std::uint8_t home : 2;  ///< whether the code looks at its home object: 1 no, 2 yes, 0 not asked (`usesHome`)
@@ -692,14 +692,19 @@ inline std::uint32_t capturedAt(const CodeHead* c) noexcept { return (c->flags &
 /// The instructions of a block, one per line, with its constants and children after them.
 std::string dump(const CodeBlock& block);
 
-/// How many properties the code gives `this`, as far as its text says (25: more than 24).
+/// The most slots an object of a class or a literal has in place, a cell of 512 bytes, and the slots in place for `n` properties: a cell
+/// is a multiple of 16 bytes, so their number is odd.
+inline constexpr unsigned kMostInPlace = 61;
+constexpr std::uint8_t slotsFor(std::size_t n) noexcept { return n <= 3 ? 3 : n < kMostInPlace ? std::uint8_t(n | 1) : kMostInPlace; }
+
+/// How many properties the code gives `this`, as far as its text says (at most `kMostInPlace`).
 inline unsigned thisStoresOf(const CodeBlock* c) noexcept
 {
     if (c->flags & CodeBlock::kSmall)
         return 0;  // a stub: no code yet, as any function left to compile
-    Key seen[25];
+    Key seen[kMostInPlace];
     unsigned n = 0, privates = 0;
-    for (std::size_t j = 0; j < c->code.size() && n + privates < 25; ++j) {
+    for (std::size_t j = 0; j < c->code.size() && n + privates < kMostInPlace; ++j) {
         const Ins& in = c->code[j];
         const Op op = in.opcode();
         if (in.a != 0)
@@ -722,8 +727,7 @@ inline std::uint8_t thisSlotsOf(CodeBlock* c) noexcept
 {
     if (c->thisSlots)
         return c->thisSlots;
-    const unsigned n = thisStoresOf(c);
-    c->thisSlots = n <= 3 ? 3 : 8;
+    c->thisSlots = slotsFor(thisStoresOf(c));
     return c->thisSlots;
 }
 

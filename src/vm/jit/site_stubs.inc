@@ -2503,8 +2503,7 @@ void Baseline::writeCallSite(std::int32_t* at, Label& interpreter, bool spread, 
         roomForFrame();
         a.push(RDI);
         a.push(R9);
-        // The root of the objects with that prototype: the tree's hint (8, 16 or 24 slots) when objects of it have grown, else
-        // what the code stores (3 or 8).
+        // The first root of the objects with that prototype.
         a.mov(R8, mem(RAX, kObjSlots));
         a.test(R8, R8);
         a.jcc(CE, viaRuntime);
@@ -2517,26 +2516,8 @@ void Baseline::writeCallSite(std::int32_t* at, Label& interpreter, bool spread, 
         a.mov(R10, mem(R8, kRareChildRoot));
         a.test(R10, R10);
         a.jcc(CE, viaRuntime);
-        static constexpr std::uint8_t kInline[] = {3, 8, 16, 24};
-        Label sized[4];
-        for (unsigned k = 1; k < 4; ++k) {
-            a.cmpI8(mem(R10, kShapeSlotHint), kInline[k]);
-            a.jcc(CE, sized[k]);
-        }
-        a.cmpI8(mem(R10, kShapeSlotHint), 0);
-        a.jcc(CNE, viaRuntime);
-        a.cmpI8(mem(RCX, kCbThisSlots), 3);
-        a.jcc(CNE, sized[1]);
-        for (unsigned k = 0; k < 4; ++k) {
-            a.bind(sized[k]);
-            a.mov32(R8, mem(R10, kShapeAuxIds + std::int32_t(4 * k)));
-            a.test32(R8, R8);
-            a.jcc(CE, viaRuntime);
-            if (allocObject(0, kInline[k], viaRuntime, true))
-                a.jmp(made);
-            else
-                a.jmp(viaRuntime);
-        }
+        allocForHint(R10, viaRuntime);
+        a.jmp(made);
         a.bind(viaRuntime);
         a.mov(R9, mem(RSP, 0));
         a.mov(RSI, mem(R9, -8));

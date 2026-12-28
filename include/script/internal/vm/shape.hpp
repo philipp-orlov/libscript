@@ -237,8 +237,8 @@ struct Shape
     std::uint8_t attrs = 0;
     std::uint8_t flags = 0;
     std::uint8_t runtimeTransitions = 0;
-    /// A root's: the inline slots `new` gives an object of its tree, once one has grown past those it was made with (8, 16
-    /// or 24; 0 before).
+    /// A root's: the inline slots `new` gives an object of its tree, once one has grown past those it was made with
+    /// (0 before).
     std::uint8_t slotHint = 0;
     /// The inline slots every object of the shape has: a shape says where each of its properties is. Objects with one
     /// prototype and different numbers of inline slots are in different trees.
@@ -283,13 +283,19 @@ struct Shape
     Shape* nextAux = nullptr;
     union
     {
-        /// A first root's: the ids of the roots for 3, 8, 16 and 24 inline slots (0: none yet), where `new` finds them.
-        std::uint32_t auxIds[4] = {};
+        /// A first root's: the ids of the roots for 3 inline slots and for `slotHint` (0: none yet), where `new` finds them.
+        std::uint32_t auxIds[2] = {};
         /// Of any with properties, of the first 64 slots: those in which an object of this shape got another value, or gets one
         /// by a cached store (`VM::slotReplaced`).
         std::uint64_t replaced;
     };
-    static constexpr int auxIndex(std::uint8_t aux) noexcept { return aux == 3 ? 0 : aux == 8 ? 1 : aux == 16 ? 2 : aux == 24 ? 3 : -1; }
+    /// Of a first root: where the id of its root for `n` inline slots goes, or null.
+    std::uint32_t* auxId(std::uint8_t n) noexcept { return n == 3 ? &auxIds[0] : n == slotHint && n > kUnsettled ? &auxIds[1] : nullptr; }
+    void hintSlots(std::uint8_t n) noexcept
+    {
+        slotHint = n;
+        auxIds[1] = 0;
+    }
     std::uint64_t keyBits = 0;  ///< a bit per key hash: a clear bit means absent
     union
     {

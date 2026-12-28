@@ -5677,7 +5677,7 @@ struct Pass
         Map<Id, Id> proofs;  // a store that added a slot said what shape the object has: that is what the object says now
         for (GBlock& b : g.blocks)
             for (std::size_t k = b.code.size(); k-- > 0;)
-                if (const Node& n = g.nodes[b.code[k]]; n.op == NOp::NewObj && !own[b.code[k]] && (n.aux & 0xFF) <= 24 && n.state != kNo && !g.states[n.state].kind)
+                if (const Node& n = g.nodes[b.code[k]]; n.op == NOp::NewObj && !own[b.code[k]] && n.state != kNo && !g.states[n.state].kind)
                     birth(b.code, k, proofs);
         if (!proofs.empty())
             for (const GBlock& b : g.blocks)
@@ -5733,7 +5733,7 @@ struct Pass
                 if (slot >= cap)
                     break;
                 shape = n.op == NOp::StAdd ? n.aux : shape;
-                stored |= 1u << slot;
+                stored |= slot < 24 ? 1u << slot : 0;  // (there is no bit for more: `newObj` fills those)
                 // (Of two stores to a slot the first stays, with the last value: only it can have added the slot.)
                 const auto was = std::find_if(puts.begin(), puts.end(), [&](Id p) { return (g.nodes[p].op == NOp::StAdd ? std::uint32_t(g.nodes[p].imm & 0xFFFF) : slotIndex(g.nodes[p])) == slot; });
                 if (was == puts.end())

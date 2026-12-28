@@ -312,6 +312,10 @@ that instruction (an "exit"), and the next compile does not guess there. What it
 - `const { id, ...rest } = o` copies the slots of the other names in one go (`takeAllFrom` with the names to leave out).
 - `Array.from({ length: n }, f)` has its loop in JavaScript, which runs in place in the caller when the object is written there
   (`arrayLoopAt`). `plainLike` says whether the object is one for the loop; else the native does it (`scriptFromSlow`).
+- The array that the loops of `map`, `filter` and `Array.from` fill is made in place, full of zeros, in the graph tier
+  (`ArrayHelper::zeros`, `arrayOfZeros` past the size that has its elements in the cell). `filter` cuts it at the end.
+- `i in list` for a whole number compares `i` with the length and looks for the mark of a hole. Where it has met a hole, or arrays
+  of several classes, `LdElemAny` gives the mark (`cond` 3) while no prototype has an index.
 - `for (const c of text)` along a string keeps the index in a register (`GraphLower::alongString`). A character of two units leaves.
 - `x ** k` for a constant whole `k` from 3 to 16 is products in line (`smallPower`). They are what `power` answers while the
   result is below 2^53: exact for a whole `x`, and products there too for others. Else the code calls `power`.
@@ -941,7 +945,8 @@ step of the interpreter (`scriptVmJitStep`, counted by `SCRIPT_VM_STEPS`). A rel
 decided by `ssaStepJump`: two strings by `compareStrings`, any other value by `truth`, with the live registers saved.
 The baseline code orders two strings, and values that are numbers without a string being read, by `siteOrder`; the graph
 tier does so with `graphStringOrder` and `graphPlainNumber` where a comparison has met something that is no number.
-`charCodeAt` and `codePointAt` of a rope join it by a call (`scriptVmSsaFlatten`). In the graph tier `charAt` is `text[i]` until it
+A long part cut out of a long rope joins nothing (`cutRope`): it is a piece of one part, or a rope of what it takes of each
+part, once for a rope. `charCodeAt` and `codePointAt` of a rope join it by a call (`scriptVmSsaFlatten`). In the graph tier `charAt` is `text[i]` until it
 has met an index that has no character: a comparison with a constant of one unit makes no string. `+` of two strings calls
 `scriptVmJitConcat` from the template directly.
 
@@ -1030,7 +1035,11 @@ block as long as it lives. A table that stays empty has no block, so a walk over
 **Calls in the graph tier.** `callJs` calls a function in JavaScript straight. These forms are special:
 
 - `f.call(that, ...)` is the call of `f`, with a window that starts one register later (`shiftedCall`, `kShifted`). So is
-  `f.apply(that)` without a list.
+  `f.apply(that)` without a list. Where `f` is a native, the code is what a call of `f` itself is made into, on the window that
+  starts one register later (`nativeVia`).
+- A call of a function that `bind` made without arguments (`const has = Function.prototype.call.bind(o.hasOwnProperty)`) is a
+  call of what it is bound to, on the object that it is bound to (`bareCall`). The code compares the function first. While the
+  instruction is lowered, `told_` has the two registers of the window. An exit finds the registers as the program left them.
 - A place with more functions than the profile keeps, or with none that is likely, calls whichever it finds (`callAny`).
 - A native with a direct form (`Rare::direct`) is a C call (`directCall`). The direct form runs no script and throws nothing. It
   answers 0 when the case is not its own. It must have changed nothing then, because the call is made again outside.

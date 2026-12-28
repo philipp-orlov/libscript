@@ -3385,6 +3385,13 @@ NATIVE(stringSplit)
 NATIVE(stringRepeat)
 {
     UNUSED();
+    // (An indent of no level or of one.)
+    if (isString(self) && argc && args[0].isInt32() && std::uint32_t(args[0].asInt32()) < 2) {
+        if (!args[0].asInt32())
+            return makeString(vm, StringView());
+        retain(self);
+        return self;
+    }
     Handle s;
     if (!thisString(vm, self, &s))
         return JSValue::exception();

@@ -1569,7 +1569,7 @@ struct Pass
                         continue;
                     }
                     if (past)
-                        toConst(n, NOp::KTag, n.cond == 1 ? JSValue::hole().bits : JSValue::undefined().bits, n.cond == 1 ? ty::Hole : ty::Undef);
+                        toConst(n, NOp::KTag, n.cond != 2 ? JSValue::hole().bits : JSValue::undefined().bits, n.cond != 2 ? ty::Hole : ty::Undef);
                     else
                         replace(v, g.real(g.nodes[a.puts[i.imm]].in[1]));
                 } else if (n.op == NOp::LdLen || n.op == NOp::LdLenAny) {

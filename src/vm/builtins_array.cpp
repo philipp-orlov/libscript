@@ -1508,6 +1508,15 @@ NATIVE(scriptHole)
 }  // namespace
 }  // namespace bi
 
+JSArray* arrayOfZeros(VM* vm, std::uint32_t n) noexcept
+{
+    try {
+        return static_cast<JSArray*>(asObject(bi::zeros(*vm, n)));
+    } catch (...) {
+        return nullptr;
+    }
+}
+
 const ArrayHelper* arrayHelperOf(FastNative native) noexcept
 {
     using namespace bi;
@@ -1524,20 +1533,28 @@ const ArrayHelper* arrayHelperOf(FastNative native) noexcept
         }
         const JSValue all[2] = {JSValue::undefined(), v};
         return directFilledLike(vm, all, 1);
-    }, 1, false, false, true};
+    }, 1, false, false, true, 2};
     static constexpr ArrayHelper zeroed = {[](VM* vm, W n, W) noexcept -> W {
         try {
             return zeros(*vm, std::uint32_t(JSValue::raw(n).asInt32())).bits;
         } catch (...) {
             return 0;
         }
-    }, 1, false, false, true};
+    }, 1, false, false, true, 1};
     static constexpr ArrayHelper like = {[](VM* vm, W a, W ctor) noexcept -> W {
         return JSValue::int32(plainLike(*vm, JSValue::raw(ctor), JSValue::raw(a))).bits;
     }, 2, false, false, false};
     static constexpr ArrayHelper cut = {[](VM* vm, W a, W n) noexcept -> W {
         try {
-            static_cast<JSArray*>(asObject(JSValue::raw(a)))->cutTo(*vm, std::uint32_t(JSValue::raw(n).asInt32()));
+            auto* const out = static_cast<JSArray*>(asObject(JSValue::raw(a)));
+            const std::uint32_t to = std::uint32_t(JSValue::raw(n).asInt32());
+            if (!out->ownsElems()) {
+                // (In its cell, where the rest of the places stay.)
+                out->length = to;
+                out->packed = std::min(out->packed, to);
+                return a;
+            }
+            out->cutTo(*vm, to);
             return a;
         } catch (...) {
             return 0;

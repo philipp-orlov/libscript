@@ -59,6 +59,8 @@ bool lookupStringProperty(std::string_view name, Ranges& out, std::vector<std::u
 /// `text` in a normalization form: composed (NFC, NFKC) or not (NFD, NFKD), with the compatibility mappings (NFKC, NFKD)
 /// or without. A lone surrogate stays as it is. In a build without the tables the text comes back unchanged.
 std::u16string normalize(std::u16string_view text, bool compose, bool compatibility);
+/// Whether each unit of `text` is one that this form leaves as it is in any text; false says nothing.
+bool isNormal(std::u16string_view text, bool compose, bool compatibility);
 
 }  // namespace unicode
 }  // namespace ecmascript

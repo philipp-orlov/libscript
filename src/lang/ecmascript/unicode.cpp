@@ -4,6 +4,7 @@
 #include "script/internal/ecmascript/unicode.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <vector>
@@ -375,6 +376,7 @@ struct Normalization
     std::vector<Mapping> mappings;
     std::vector<char32_t> mapped;
     std::vector<Pair> pairs;  ///< sorted by first, then second
+    std::vector<char32_t> seconds;  ///< the second of each pair, sorted
 
     Normalization()
     {
@@ -409,6 +411,9 @@ struct Normalization
         std::sort(pairs.begin(), pairs.end(), [](const Pair& a, const Pair& b) {
             return a.first != b.first ? a.first < b.first : a.second < b.second;
         });
+        for (const Pair& p : pairs)
+            seconds.push_back(p.second);
+        std::sort(seconds.begin(), seconds.end());
     }
 
     std::uint8_t combiningClass(char32_t c) const
@@ -453,11 +458,81 @@ struct Normalization
     }
 };
 
+const Normalization& normalization()
+{
+    static const Normalization data;
+    return data;
+}
+
+/// The units that a normal form leaves as they are, whatever stands around them: a bit for each, by the four forms, made for
+/// 64 units at a time when one of them is asked for. A first surrogate stands for all of its code points.
+struct Stable
+{
+    std::atomic<std::uint64_t> bits[4][1024], known[4][16];
+
+    bool has(char16_t unit, bool compose, bool compatibility)
+    {
+        const unsigned form = (compose ? 1 : 0) + (compatibility ? 2 : 0), at = unit >> 6;
+        if (!(known[form][at >> 6].load(std::memory_order_acquire) >> (at & 63) & 1)) {
+            std::uint64_t word = 0;
+            for (unsigned k = 0; k < 64; ++k)
+                word |= std::uint64_t(ofUnit(char16_t(at * 64 + k), compose, compatibility)) << k;
+            bits[form][at].store(word, std::memory_order_relaxed);
+            known[form][at >> 6].fetch_or(std::uint64_t(1) << (at & 63), std::memory_order_release);
+        }
+        return bits[form][at].load(std::memory_order_relaxed) >> (unit & 63) & 1;
+    }
+    static bool ofUnit(char16_t unit, bool compose, bool compatibility)
+    {
+        if (!base::isHighSurrogate(unit))
+            return ofPoint(unit, compose, compatibility);
+        for (char16_t low = base::kFirstLowSurrogate; base::isLowSurrogate(low); ++low)
+            if (!ofPoint(base::joinSurrogates(unit, low), compose, compatibility))
+                return false;
+        return true;
+    }
+    /// No mark, nothing that is composed with what stands before it, and itself when it is taken apart (and composed again).
+    static bool ofPoint(char32_t c, bool compose, bool compatibility)
+    {
+        const Normalization& data = normalization();
+        if (data.combiningClass(c))
+            return false;
+        if (compose) {
+            if ((c >= 0x1161 && c < 0x1161 + 21) || (c > 0x11A7 && c < 0x11A7 + 28))
+                return false;
+            if (std::binary_search(data.seconds.begin(), data.seconds.end(), c))
+                return false;
+        }
+        std::vector<char32_t> parts;
+        data.decompose(c, compatibility, parts);
+        for (std::size_t i = 1; compose && parts.size() > 1;) {
+            const char32_t both = data.composed(parts[0], parts[i]);
+            if (!both)
+                return false;
+            parts[0] = both;
+            parts.erase(parts.begin() + std::ptrdiff_t(i));
+        }
+        return parts.size() == 1 && parts[0] == c;
+    }
+};
+
 }  // namespace
+
+bool isNormal(std::u16string_view text, bool compose, bool compatibility)
+{
+    static Stable stable;
+    std::size_t i = 0;
+    while (i < text.size() && text[i] < 0x80)
+        ++i;
+    for (; i < text.size(); ++i)
+        if (!stable.has(text[i], compose, compatibility))
+            return false;
+    return true;
+}
 
 std::u16string normalize(std::u16string_view text, bool compose, bool compatibility)
 {
-    static const Normalization data;
+    const Normalization& data = normalization();
     std::vector<char32_t> points;
     points.reserve(text.size());
     for (std::size_t i = 0; i < text.size(); ++i) {
@@ -476,7 +551,7 @@ std::u16string normalize(std::u16string_view text, bool compose, bool compatibil
         while (j < points.size() && data.combiningClass(points[j]))
             ++j;
         std::stable_sort(points.begin() + std::ptrdiff_t(i), points.begin() + std::ptrdiff_t(j),
-                         [](char32_t a, char32_t b) { return data.combiningClass(a) < data.combiningClass(b); });
+                         [&](char32_t a, char32_t b) { return data.combiningClass(a) < data.combiningClass(b); });
         i = j;
     }
     if (compose) {
@@ -506,6 +581,10 @@ std::u16string normalize(std::u16string_view text, bool compose, bool compatibil
     return result;
 }
 #else
+bool isNormal(std::u16string_view, bool, bool)
+{
+    return true;
+}
 std::u16string normalize(std::u16string_view text, bool, bool)
 {
     return std::u16string(text);

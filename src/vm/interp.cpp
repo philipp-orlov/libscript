@@ -7245,6 +7245,16 @@ int jitIn(VM& vm, std::uint32_t index)
     if (vm.ticks <= 1 && !refillTicks(vm)) [[unlikely]]
         return 0;
     const JSValue key = c.R[c.ins->b], o = c.R[c.ins->c];
+    if (key.isInt32() && isObject(o) && hasElems(asObject(o))) {
+        // (Of an array: an element, or nothing that a prototype has.)
+        auto* const a = static_cast<JSArray*>(asObject(o));
+        const bool has = !a->at(std::uint32_t(key.asInt32())).isHole();
+        if (has || (key.asInt32() >= 0 && vm.plainHoles(a))) {
+            metElems(c.code, index, a);
+            setReg(vm, c.R[c.ins->a], JSValue::boolean(has));
+            return 1;
+        }
+    }
     noteTrapOf(vm, c.code, index, o, TrapSet::kHas);
     if (key.isInt32())
         noteElem(c.code, index, o);  // (for the graph tier's `inObject`)

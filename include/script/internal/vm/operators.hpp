@@ -70,6 +70,11 @@ JSValue makeString(VM& vm, std::string_view utf8);
 /// `count` characters of the string `whole` from `start`: a long piece that is a good part of it points into its characters
 /// (`ContextImpl::substring`), so cutting the front off a text over and over copies nothing.
 JSValue makeSubstring(VM& vm, JSValue whole, std::size_t start, std::size_t count);
+/// The same for a long part of a long rope, with no text joined: in one part of the rope it is a piece of that part, and
+/// otherwise a rope of what it takes of each. A text changed in many places from its end to its start, as an editor does it
+/// (`t = t.slice(0, a) + s + t.slice(b)`), is then joined once and not at each change. Null where the text is to be joined
+/// first: a short part, a deep rope, and a second such rope out of one.
+StringCell* cutRope(VM& vm, StringCell* rope, std::size_t start, std::size_t count);
 JSValue typeOf(VM& vm, JSValue v);
 
 bool strictEquals(JSValue a, JSValue b) noexcept;

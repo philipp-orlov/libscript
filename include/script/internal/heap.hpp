@@ -164,6 +164,7 @@ struct StringCell : GCObject
         kSlice = 8,      ///< part of another string, whose characters it points into and which it holds a count of
         /// A buffer that only slices show (a string appended to piece by piece): its `length` is how much of its room is
         /// written, and grows with each piece. A slice that ends there is extended by writing past its end.
+        /// Of a rope: `wasCut`.
         kAppendable = 16,
         /// One register of a deferred frame holds it, and nothing else: `Op::Append` may write past its end. Every copy of
         /// that register clears this first (`Op::Unshare`).
@@ -272,6 +273,10 @@ struct StringCell : GCObject
     /// or as bytes (units below 256) with `units` null, and returns false to stop. False when it stopped.
     bool eachPiece(bool (*piece)(void* context, const Char* units, const std::uint8_t* bytes, std::size_t count), void* context) const;
     bool isRope() const noexcept { return bits & kRope; }
+    StringCell* part(std::uint32_t i) noexcept { return halves()[i]; }
+    /// Of a rope: whether a string of its parts was cut out of it (`vm::cutRope`).
+    bool wasCut() const noexcept { return bits & kAppendable; }
+    void markCut() noexcept { bits |= kAppendable; }
     Char* mutableChars() noexcept { return reinterpret_cast<Char*>(this + 1); }
     /// What the collector follows: calls `visit` with the strings this one is made of, and `text` with a buffer of its own.
     template <class F, class G>

@@ -264,9 +264,10 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
         if (const Ins& in = code->code[x.bc]; note == graph::note::Shape && x.teach == x.bc && in.opcode() == Op::GetProp && !isObject(fr->R[in.b]))
             if ((&in)[1].opcode() == Op::Cache && !fr->R[in.b].isNullish())
                 code->caches[(&in)[1].a].flags |= InlineCache::kPrimitive;
-        if (const Ins& in = code->code[x.bc]; (note & graph::note::Miss) && x.teach == x.bc && (in.opcode() == Op::GetElem || in.opcode() == Op::PutElem)) {
+        if (const Ins& in = code->code[x.bc]; (note & graph::note::Miss) && x.teach == x.bc &&
+                                                (in.opcode() == Op::GetElem || in.opcode() == Op::PutElem || in.opcode() == Op::In)) {
             // A hole in an array of a class, or one with properties: the code made next knows its shape (`GraphSeen::holes`).
-            const JSValue v = fr->R[in.opcode() == Op::GetElem ? in.b : in.a];
+            const JSValue v = fr->R[in.opcode() == Op::GetElem ? in.b : in.opcode() == Op::In ? in.c : in.a];
             if (isObject(v) && asObject(v)->cls() == ObjClass::Array && vm->plainHoles(static_cast<JSArray*>(asObject(v))))
                 vm->noteHoleShape(code, x.bc, static_cast<JSArray*>(asObject(v)));
         }
@@ -4293,7 +4294,9 @@ struct GraphEmit
         Label& bad = out(v);
         Label& none = labels.emplace_back();
         Label& end = labels.emplace_back();
-        Label& past = n.cond ? labels.emplace_back() : none;  // (`cond`: an iterator's step, which has an end)
+        // (`cond`: an iterator's step, which has an end; 3 for `in`, which asks for the mark of nothing.)
+        const bool in = n.cond == 3;
+        Label& past = n.cond && !in ? labels.emplace_back() : none;
         ld(At::LdrB, kT3, o, kHdrCls);
         const std::uint32_t kinds = n.aux;
         const bool doubles = kinds & elemprof::kNumArray, others = kinds & (elemprof::kArray | elemprof::kIntArray);
@@ -4391,21 +4394,23 @@ struct GraphEmit
         }
         a.bind(end);
         const std::uint32_t bc = n.bc;
-        if (n.cond)
+        if (n.cond && !in)
             later.push_back([this, d, mark = n.cond == 2 ? kUndefined : kHole, &past, &end] {
                 a.bind(past);
                 a.rawImm(d, mark);
                 a.rawBranch(end);
             });
         const graph::List<int> r = kept(keptFor(v));
-        later.push_back([this, o, i, d, bc, r, &none, &end, &bad] {
+        later.push_back([this, o, i, d, bc, r, in, &none, &end, &bad] {
             a.bind(none);
-            Label& below = labels.emplace_back();
+            Label& below = in ? bad : labels.emplace_back();
             cmpWI(i, 0);
             cond(LT, below);
             holes(o, bc, bad);
-            a.rawImm(d, kUndefined);
+            a.rawImm(d, in ? kHole : kUndefined);
             a.rawBranch(end);
+            if (in)
+                return;
             // A negative index names a property.
             a.bind(below);
             const std::int32_t room = save(r);
@@ -4527,19 +4532,22 @@ struct GraphEmit
         }
         const std::uint32_t site = cls == ObjClass::Arguments || (cls == ObjClass::Array && (!literal || n.imm >= JSArray::kSmall)) ? 0 : seen.at(n.bc)->array;
         const std::uint32_t shape = literal ? 0 : std::uint32_t(n.imm >> 32);  // (of a class of arrays)
-        const std::uint64_t hole = cls == ObjClass::NumArray ? JSArray::kNumHole : kHole;
+        const bool zeros = n.cond;  // (as many as it has elements, else holes)
+        const std::uint64_t hole = zeros ? JSValue::int32(0).bits : cls == ObjClass::NumArray ? JSArray::kNumHole : kHole;
         B.allocArray(slow, cls, site, sized || !literal ? JSArray::kSmall : std::uint32_t(n.imm), shape);
         if (sized) {
             a.rawImm(kT3, hole);
             for (std::uint32_t k = 0; k < JSArray::kSmall; ++k)
                 ld(At::StrX, kT3, 8, std::int32_t(offsetof(JSArray, small) + 8 * k));
             ld(At::StrW, gpr(n.in[0], kT0), 8, kArrayLength);
+            if (zeros)
+                ld(At::StrW, gpr(n.in[0], kT0), 8, kArrayPacked);
         }
         Label& long_ = labels.emplace_back();
         if (sized) {
             Label& made = labels.emplace_back();
             a.bind(made);
-            later.push_back([this, x = n.in[0], place = place_, cls, site, hole, shape = shape ? shape : seen.arrayShape, &slow, &long_, &made] {
+            later.push_back([this, x = n.in[0], place = place_, cls, site, hole, zeros, shape = shape ? shape : seen.arrayShape, &slow, &long_, &made] {
                 // More elements than that, still in the cell: its size is found here.
                 static_assert(JSArray::bytesFor(JSArray::kMostSmall) == 512 && sizeof(JSArray) % 16 == 0, "a size class for each two elements");
                 a.bind(slow);
@@ -4580,6 +4588,8 @@ struct GraphEmit
                 ld(At::StrW, w, 8, kArrayCapacity);
                 a.rawImm(kT3, std::uint64_t(site) << 32);
                 ld(At::StrX, kT3, 8, kArrayPacked);
+                if (zeros)
+                    ld(At::StrW, w, 8, kArrayPacked);
                 a.rawImm(kT3, hole);
                 a.bind(more);
                 a.raw(0xA8810000u | std::uint32_t(kT3) << 10 | 3u << 5 | std::uint32_t(kT3));  // stp, 16 bytes on
@@ -4597,7 +4607,14 @@ struct GraphEmit
             return;
         }
         Label& done = labels.emplace_back();
-        coldWays(v, sized ? long_ : slow, [this, x = n.in[0], bc = n.bc, shape](Label&) {
+        coldWays(v, sized ? long_ : slow, [this, x = n.in[0], bc = n.bc, shape, zeros](Label&) {
+            if (zeros) {
+                a.raw(0x2A0003E0u | unsigned(gpr(x, kT0)) << 16 | 1u);  // mov w1, w
+                movX(0, kVm);
+                cCall(reinterpret_cast<std::uint64_t>(&arrayOfZeros));
+                movX(kT3, 8);
+                return;
+            }
             if (x != kNo)
                 a.raw(0x2A0003E0u | unsigned(gpr(x, kT0)) << 16 | 1u);  // mov w1, w
             else

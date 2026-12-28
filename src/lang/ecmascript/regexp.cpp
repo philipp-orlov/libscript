@@ -2649,7 +2649,12 @@ bool exec(const Program& program, std::u16string_view input, std::size_t start, 
     // `^` without `m` can only match where it starts: one try, with no scan ahead for a likely first character, which
     // on a long input would make every failed `/^.../` cost the length of the input.
     const bool once = (program.flags & kSticky) != 0 || (program.anchored && !(program.flags & kMultiline));
-    const CodeSet* first = !once && program.firstSet >= 0 ? &program.sets[std::size_t(program.firstSet)] : nullptr;
+    const CodeSet* first = program.firstSet >= 0 ? &program.sets[std::size_t(program.firstSet)] : nullptr;
+    if (once && first) {
+        if (at < length && !first->has(s[at]))
+            return false;
+        first = nullptr;
+    }
     for (;;) {
         if (std::uint32_t(length - at) < program.shortest)
             return false;

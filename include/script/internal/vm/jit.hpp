@@ -100,8 +100,11 @@ struct ArrayHelper
     std::uint64_t (*fn)(VM*, std::uint64_t, std::uint64_t) noexcept;
     std::uint8_t args;
     bool asks, writes, makes;  ///< `makes`: a new array
+    std::uint8_t zeros = 0;    ///< of zeros: 1 as many as the first value says, 2 as many as that array has elements
 };
 const ArrayHelper* arrayHelperOf(FastNative native) noexcept;
+/// An array of `n` zeros; null when there is no room for it.
+JSArray* arrayOfZeros(VM* vm, std::uint32_t n) noexcept;
 /// `Object.prototype.hasOwnProperty`: compiled code asks `scriptVmSsaHasOwn` for a name on a plain object.
 FastNative hasOwnPropertyNative() noexcept;
 FastNative objectKeysNative() noexcept;

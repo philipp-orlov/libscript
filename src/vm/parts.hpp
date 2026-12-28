@@ -107,6 +107,9 @@ template <int How>
     if (!sliceRange<How>(self, x, y, &from, &to))
         return 0;
     try {
+        if (asString(self)->isRope()) [[unlikely]]
+            if (StringCell* const part = cutRope(vm, asString(self), std::size_t(from), std::size_t(to - from)))
+                return JSValue::cell(part).bits;
         return partOf(vm, self, asString(self)->text(), std::size_t(from), std::size_t(to - from)).bits;
     } catch (...) {
         return 0;

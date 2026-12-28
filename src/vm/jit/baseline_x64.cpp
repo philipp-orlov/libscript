@@ -3636,6 +3636,8 @@ private:
         // (The graph tier asks for a call's function once for each kind it may be.)
         if (!graph_)
             return guessedBefore(i, reg);
+        if (i == toldAt_ && reg - toldReg_ < 2)
+            return told_[reg - toldReg_];
         if (guessAt_ != i || guessReg_ != reg) {
             guess_ = guessedBefore(i, reg);
             guessAt_ = i;
@@ -3657,6 +3659,9 @@ private:
         }
         return JSValue::undefined();
     }
+    /// What the graph's lowering knows two registers of an instruction to hold: a call that it takes for another one.
+    std::uint32_t toldAt_ = ~0u, toldReg_ = 0;
+    JSValue told_[2];
     mutable std::uint32_t guessAt_ = ~0u, guessReg_ = 0;
     mutable JSValue guess_;
     JSValue guessedBefore(std::uint32_t i, unsigned reg) const
@@ -3674,6 +3679,8 @@ private:
                 for (const Frame* fr = vm_.frameTop; fr-- > vm_.frameBase;)
                     if (fr->code == code_ && fr->fn && in.b < fr->fn->nUpvals())
                         return reinterpret_cast<Box*>(fr->fn->upvals()[in.b])->value;
+                if (const Box* const box = vm_.sharedBox(code_, in.b, true))
+                    return box->value;
             }
             if (in.opcode() == Op::GetBox && in.a == reg)
                 if (const Box* box = namedBox(j))
@@ -3687,6 +3694,8 @@ private:
                 JSFunction* const f = onlyFunctionOf(c);
                 if (f && code_->code[j - 1].c < f->nUpvals())
                     return reinterpret_cast<Box*>(f->upvals()[code_->code[j - 1].c])->value;
+                if (const Box* const box = s && !f ? vm_.sharedBox(s->callee, code_->code[j - 1].c, true) : nullptr)
+                    return box->value;
             }
             return JSValue::undefined();
         }

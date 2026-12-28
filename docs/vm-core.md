@@ -310,6 +310,8 @@ that instruction (an "exit"), and the next compile does not guess there. What it
 - `{ ...o }` is a call that copies the slots (`graphSpread`, `JSObject::takeAllFrom`). A name after it that `o` has goes by the
   table of stores.
 - `const { id, ...rest } = o` copies the slots of the other names in one go (`takeAllFrom` with the names to leave out).
+- `{ [k]: v }` with a name is a store by the table of stores (`GraphLower::initElem`), for an object that the code made itself: one
+  of a class may have a property that a definition changes and a store does not. A name is its own key (`ToKey`).
 - `VM::taken` keeps the shapes that `takeAllFrom` made last, 64 of them by the source's shape and the prototype's.
 - `Object.create(p)` makes an object with the slots that objects of that prototype had use for (`VM::createObject`).
 - `length` of what is a number, a text, a list or an object in turn is one read by the megamorphic table (`manyLengths`).
@@ -1291,6 +1293,8 @@ pairs of a shape and its frozen or sealed one (`JSObject::harden`).
 
 **Whole numbers as names.** A plain object of 16 properties that gains one more whole number for a name becomes a dictionary.
 One with four names or more, all whole numbers, does so at the next store by a number from compiled code (`tableOfInts`).
+With fewer names, `VM::plainIndexPuts` has the slot and the next shape by the shape and the number (`keepIndexPut`), while no
+prototype has a whole number for a name.
 A smaller one that is asked for whole numbers the long way 32 times does so too (`askInts`).
 A dictionary that is read or written by such numbers a few times gets `Dictionary::ints`: for each number, the slot that has
 the property, or 0. It has at most 64 places and 8 for each such name, and must reach at least half of the names. An

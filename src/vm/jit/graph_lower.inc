@@ -2862,6 +2862,32 @@ struct GraphLower
             def(v);
         return true;
     }
+    /// `{ [k]: v }` with a name: what the store of a name does, by the table, for an object that this code made. (A class's object may
+    /// have a property that a store keeps as it is and a definition does not.)
+    bool initElem()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        const Id o = asTag(reg(in.a));
+        if (noted(i_, note::Miss) || at(o).op != NOp::NewObj || !(think(in.b) & (ty::Str | ty::Sym)))
+            return false;
+        storeByKey(o, 1);
+        return true;
+    }
+    /// The object's property under the key in the register `b` gets the value in `c`: by the table, or the runtime.
+    void storeByKey(graph::Id o, std::uint8_t how)
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        const Id k = asTag(reg(in.b)), x = asTag(reg(in.c));
+        const Id v = make(NOp::StPoly, 0, o, x, how == 1 && (think(in.b) & (ty::Str | ty::Sym)) ? ckType(o, ty::Cell) : ckObj(o));
+        at(v).in[3] = k;
+        at(v).aux = std::uint32_t(G.puts.size());
+        at(v).cond = how;
+        at(v).flag = kFMega;  // (`imm` 0: by the key)
+        at(v).state = here();
+        G.puts.emplace_back();
+    }
     bool putElem()
     {
         using namespace graph;
@@ -2931,14 +2957,7 @@ struct GraphLower
                 at(v).state = here();
                 return true;
             }
-            const Id k = asTag(reg(in.b)), x = asTag(reg(in.c));
-            const Id v = make(NOp::StPoly, 0, o, x, byName ? ckType(o, ty::Cell) : ckObj(o));
-            at(v).in[3] = k;
-            at(v).aux = std::uint32_t(G.puts.size());
-            at(v).cond = both ? 2 : 1;
-            at(v).flag = kFMega;  // (`imm` 0: by the key)
-            at(v).state = here();
-            G.puts.emplace_back();
+            storeByKey(o, both ? 2 : 1);
             return true;
         }
         ObjClass cls;
@@ -5315,6 +5334,17 @@ struct GraphLower
             return;
         case Op::PutElem:
             if (!putElem())
+                generic();
+            return;
+        case Op::ToKey:
+            // (A name is its own key.)
+            if (noted(i_, note::Shape) || !(think(in.b) & (ty::Str | ty::Sym)))
+                return generic();
+            ckType(asTag(reg(in.b)), think(in.b) & ty::Str ? ty::Str : ty::Sym);
+            def(asTag(reg(in.b)));
+            return;
+        case Op::InitElem:
+            if (!initElem())
                 generic();
             return;
         case Op::NewObject:

@@ -81,6 +81,64 @@ void VM::megaUnlink(std::uint32_t i) noexcept
     }
 }
 
+void VM::megaDrop(std::uint32_t i) noexcept
+{
+    MegaEntry& e = megaRead->entry[i];
+    megaUnlink(i);
+    megaRead->place[i].tag = 0;
+    if (e.validity)
+        releaseValidity(e.validity);
+    if (e.absent)
+        releaseValidity(e.absent);
+    if (e.key)
+        detail::decRef(e.key);
+    e = MegaEntry{};
+}
+
+MegaEntry* VM::megaFoundSecond(std::uint32_t i) const noexcept
+{
+    const std::uint32_t second = megaSecond(i);
+    if (++megaRead->entry[second].missed < kMegaOften)
+        return &megaRead->entry[second];
+    VM& vm = const_cast<VM&>(*this);
+    if (!megaRead->place[i].tag)
+        vm.megaDrop(i);
+    for (const std::uint32_t k : {i, second})
+        vm.megaUnlink(k);
+    std::swap(megaRead->entry[i], megaRead->entry[second]);
+    std::swap(megaRead->place[i], megaRead->place[second]);
+    for (const std::uint32_t k : {i, second}) {
+        MegaEntry& e = megaRead->entry[k];
+        e.missed = 0;
+        vm.megaLink(k);
+        if (e.index >= kMegaValue)
+            megaRead->place[k].where = reinterpret_cast<std::int64_t>(&e.value);
+    }
+    return &megaRead->entry[i];
+}
+
+MegaStore* VM::storeOf(std::uint32_t shape, const void* key) noexcept
+{
+    const std::uint32_t i = megaSlot(shape, key);
+    MegaStore &first = megaStores[i], &second = megaStores[megaSecond(i)];
+    if (first.shape == shape && first.key == key)
+        return &first;
+    if (second.shape != shape || second.key != key)
+        return nullptr;
+    if (++second.missed < kMegaOften)
+        return &second;
+    std::swap(first, second);
+    first.missed = second.missed = 0;
+    return &first;
+}
+
+MegaStore& VM::storePlace(std::uint32_t shape, const void* key) noexcept
+{
+    const std::uint32_t i = megaSlot(shape, key);
+    MegaStore& first = megaStores[i];
+    return !first.shape || (first.shape == shape && first.key == key) || (first.validity && !first.validity->valid) ? first : megaStores[megaSecond(i)];
+}
+
 void VM::endValidity(ValidityCell* cell) noexcept
 {
     cell->valid = 0;

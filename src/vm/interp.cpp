@@ -1609,9 +1609,10 @@ inline JSValue* roomForAdd(VM& vm, JSObject* o, std::uint32_t index)
 /// `o.key = v` as the megamorphic store cache says: true when it did.
 bool megaStore(VM& vm, JSObject* o, Key key, JSValue v)
 {
-    const MegaStore& e = vm.megaStores[VM::megaSlot(o->h.shape, key)];
-    if (e.shape != o->h.shape || e.key != key)
+    const MegaStore* const known = vm.storeOf(o->h.shape, key);
+    if (!known)
         return false;
+    const MegaStore& e = *known;
     if (e.next == 0) {
         storeSlot(o, o->slotAt(e.index), v);
         return true;
@@ -1849,7 +1850,7 @@ void learnStore(VM& vm, CodeBlock* code, InlineCache& ic, JSObject* o, std::uint
     ic.flags |= InlineCache::kMegaSite;
     if (!found.shape)
         return;
-    MegaStore& e = vm.megaStores[VM::megaSlot(before, key)];
+    MegaStore& e = vm.storePlace(before, key);
     if (e.validity)
         vm.releaseValidity(e.validity);
     detail::incRef(key);
@@ -6455,20 +6456,17 @@ const TextPlan* textPlanOf(VM& vm, JSObject* o) noexcept
 
 static void megaKeepRead(VM& vm, JSObject* o, const MegaEntry& now) noexcept
 {
-    const std::uint32_t i = VM::megaReadSlot(o->h.shape, now.key);
-    MegaEntry& e = vm.megaRead->entry[i];
-    vm.megaUnlink(i);
+    const std::uint64_t tag = VM::megaTag(o->h.shape, now.key);
+    std::uint32_t i = VM::megaReadSlot(o->h.shape, now.key);
+    if (const std::uint64_t had = vm.megaRead->place[i].tag; had && had != tag)
+        i = VM::megaSecond(i);
     if (now.validity)
         vm.retainValidity(now.validity);
     if (now.absent)
         vm.retainValidity(now.absent);
-    if (e.validity)
-        vm.releaseValidity(e.validity);
-    if (e.absent)
-        vm.releaseValidity(e.absent);
     detail::incRef(now.key);
-    if (e.key)
-        detail::decRef(e.key);
+    vm.megaDrop(i);
+    MegaEntry& e = vm.megaRead->entry[i];
     e = now;
     vm.megaLink(i);
     // (Objects of a shape have as many slots in place: each number has its tree. What moves a prototype's others ends the
@@ -6482,7 +6480,7 @@ static void megaKeepRead(VM& vm, JSObject* o, const MegaEntry& now) noexcept
         where = std::int64_t(JSObject::kHeaderBytes + 8 * e.index);
     else
         where = -8 - 8 * std::int64_t(e.index - o->h.aux);
-    vm.megaRead->place[i] = MegaPlace{VM::megaTag(o->h.shape, e.key), where};
+    vm.megaRead->place[i] = MegaPlace{tag, where};
 }
 
 /// After a read of `key` on `o` found a data property where a cache may say so: remember it in the megamorphic table.
@@ -6708,7 +6706,7 @@ bool megaPutRun(VM& vm, JSObject* o, Key key, const Key* names, std::uint32_t n,
             s = s->after(vm, names[k], attr::kDefault);
         if (!s)
             return false;
-        megaKeepPut(vm, vm.megaStores[VM::megaSlot(o->h.shape, key)], MegaStore{o->h.shape, first, key, s->id, 0, cell});
+        megaKeepPut(vm, vm.storePlace(o->h.shape, key), MegaStore{o->h.shape, first, key, s->id, 0, cell});
         o->inl()[first] = v;
         o->h.shape = s->id;
         return true;
@@ -6722,15 +6720,16 @@ bool megaPut(VM& vm, JSObject* o, Key key, JSValue v) noexcept
     try {
         if (!vm.storeTable())
             return false;
-        MegaStore& known = vm.megaStores[VM::megaSlot(o->h.shape, key)];
-        MegaStore e = known;
-        if (e.shape != o->h.shape || e.key != key || (e.validity && !e.validity->valid)) {
+        MegaStore e;
+        if (const MegaStore* const known = vm.storeOf(o->h.shape, key); known && (!known->validity || known->validity->valid)) {
+            e = *known;
+        } else {
             // (Learned when it comes again: `megaMissedAgain`.)
-            const bool again = std::exchange(known.missed, o->h.shape) == o->h.shape;
+            const bool again = std::exchange(vm.megaStores[VM::megaSlot(o->h.shape, key)].missed, o->h.shape) == o->h.shape;
             if (!megaFindPut(vm, o, key, again, &e))
                 return false;
             if (again)
-                megaKeepPut(vm, known, e);
+                megaKeepPut(vm, vm.storePlace(o->h.shape, key), e);
         }
         if (!e.next) {
             if (o->isProto())

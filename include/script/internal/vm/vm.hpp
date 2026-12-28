@@ -79,7 +79,8 @@ struct MegaEntry
     ValidityCell* validity;
     ValidityCell* absent;  ///< a dictionary receiver's (`Dictionary::absent`): it has not gained a key since
     JSValue value;         ///< what a read finds where `index` is no slot (`VM::kMegaValue`, `kMegaAbsent`)
-    std::uint64_t missed;  ///< the last read that did not find itself here (`VM::megaMiss`): one that comes again is learned
+    std::uint64_t missed;  ///< the last read that did not find itself here (`VM::megaMiss`): one that comes again is learned.
+                           ///< In a second place: how often it was found there
     std::uint16_t before[2], after[2];  ///< of the same `validity` (0) or `absent` (1): its other entries (`VM::megaLink`)
 };
 
@@ -139,7 +140,8 @@ struct MegaStore
     std::uint32_t index;
     Key key;
     std::uint32_t next;
-    std::uint32_t missed;  ///< the shape of the last store that did not find itself here: one that comes again is learned
+    std::uint32_t missed;  ///< the shape of the last store that did not find itself here: one that comes again is learned. In a
+                           ///< second place (`VM::megaSecond`): how often it was found there
     ValidityCell* validity;
 };
 
@@ -1126,11 +1128,13 @@ struct VM : EngineRuntime, RealmState
     void retainValidity(ValidityCell* cell) noexcept { ++cell->refs; }
     /// The megamorphic read cache: one table for every read site, by shape and key, that compiled code probes when the
     /// shapes it was made for do not match (`megaReadSlot` places an entry). Filled by the runtime after a read it could cache.
-    static constexpr unsigned kMegaBits = 12;
+    static constexpr unsigned kMegaBits = 12, kMegaOften = 32;
+    /// Of two reads with one place in the table, the other has a second place behind it, where only the runtime looks.
+    static constexpr std::uint32_t kMegaSecond = 512, kMegaPlaces = (1u << kMegaBits) + kMegaSecond;
     struct MegaTable
     {
-        MegaPlace place[1u << kMegaBits];
-        MegaEntry entry[1u << kMegaBits];
+        MegaPlace place[kMegaPlaces];
+        MegaEntry entry[kMegaPlaces];
     };
     MegaTable* megaRead = nullptr;
     /// The same, made if there is none yet. Null when there is no memory for it.
@@ -1162,8 +1166,16 @@ struct VM : EngineRuntime, RealmState
         if (!megaRead)
             return nullptr;
         const std::uint32_t i = megaReadSlot(shape, key);
-        return megaRead->place[i].tag == megaTag(shape, key) ? &megaRead->entry[i] : nullptr;
+        const std::uint64_t tag = megaTag(shape, key);
+        if (megaRead->place[i].tag == tag)
+            return &megaRead->entry[i];
+        return megaRead->place[megaSecond(i)].tag == tag ? megaFoundSecond(i) : nullptr;
     }
+    static std::uint32_t megaSecond(std::uint32_t i) noexcept { return (1u << kMegaBits) + i % kMegaSecond; }
+    /// The entry in the second place of `i`: it changes places with the first once it was found there often.
+    MegaEntry* megaFoundSecond(std::uint32_t i) const noexcept;
+    /// Entry `i` is empty, and holds no count.
+    void megaDrop(std::uint32_t i) noexcept;
     /// Entry `i` holds while its cells are valid: puts it into their lists, or takes it out of them.
     void megaLink(std::uint32_t i) noexcept;
     void megaUnlink(std::uint32_t i) noexcept;
@@ -1175,9 +1187,13 @@ struct VM : EngineRuntime, RealmState
     MegaStore* storeTable() noexcept
     {
         if (!megaStores)
-            megaStores = static_cast<MegaStore*>(std::calloc(std::size_t(1) << kMegaBits, sizeof(MegaStore)));
+            megaStores = static_cast<MegaStore*>(std::calloc(kMegaPlaces, sizeof(MegaStore)));
         return megaStores;
     }
+    /// The entry that says what a store of `key` does on objects of shape `shape`, or null. (`next` may need its `validity`.)
+    MegaStore* storeOf(std::uint32_t shape, const void* key) noexcept;
+    /// Where such an entry goes.
+    MegaStore& storePlace(std::uint32_t shape, const void* key) noexcept;
     /// `MegaEntry::index` of a key that no object of the shape has, nor its prototypes (`holder` is the first of them, or
     /// `Object.prototype` when there are none).
     static constexpr std::uint32_t kMegaAbsent = 0xFFFFFFFFu;

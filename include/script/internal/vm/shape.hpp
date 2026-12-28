@@ -129,6 +129,36 @@ struct Transition
     Shape* next;
 };
 
+/// The transitions of a shape, in the order they were made. Most shapes have one at most, which is the shape itself that comes next: it
+/// knows its key.
+class Transitions
+{
+public:
+    Transitions() noexcept = default;
+    Transitions(const Transitions&) = delete;
+    Transitions& operator=(const Transitions&) = delete;
+    ~Transitions()
+    {
+        if (!(one_ & kOne))
+            many_.~LeanVec();
+    }
+    std::size_t size() const noexcept { return one_ & kOne ? 1 : many_.size(); }
+    bool empty() const noexcept { return !one_; }
+    Transition operator[](std::size_t i) const noexcept;
+    /// The shape of transition `i`, which is not looked at.
+    Shape* next(std::size_t i) const noexcept { return one_ & kOne ? reinterpret_cast<Shape*>(one_ - kOne) : many_[i].next; }
+    void push_back(const Transition& t);
+
+private:
+    static constexpr std::uintptr_t kOne = 1;
+    union
+    {
+        std::uintptr_t one_ = 0;  ///< with `kOne` that shape, else it is `many_`
+        LeanVec<Transition> many_;
+    };
+    static_assert(sizeof(LeanVec<Transition>) == sizeof(std::uintptr_t), "one word");
+};
+
 struct Entry
 {
     Key key;
@@ -302,7 +332,7 @@ struct Shape
         Shape* dictShape = nullptr;  ///< a root's: its `kSharedDict` shape, once one of its objects became a dictionary
         void* jsonKeys;  ///< of any other: what JSON.stringify keeps of it (an entry of `VM::jsonShapes`), or null
     };
-    LeanVec<Transition> transitions;
+    Transitions transitions;
     std::unique_ptr<IndexTable> transitionIndex;  ///< past `kScanLimit` transitions (few shapes have that many)
     /// One entry per property, in order, and their index by key: made on the first lookup of a shape past `kScanLimit`. A
     /// shape that adds one property to a shape whose table ends at that shape takes the same table and appends its entry,
@@ -331,6 +361,29 @@ struct Shape
 private:
     void buildTable();
 };
+
+inline Transition Transitions::operator[](std::size_t i) const noexcept
+{
+    if (!(one_ & kOne))
+        return many_[i];
+    Shape* const s = next(0);
+    return Transition{s->key, s->attrs, s};
+}
+
+inline void Transitions::push_back(const Transition& t)
+{
+    if (!one_) {
+        one_ = reinterpret_cast<std::uintptr_t>(t.next) | kOne;
+        return;
+    }
+    if (one_ & kOne) {
+        LeanVec<Transition> both;
+        both.reserve(2);
+        both.push_back((*this)[0]);
+        ::new (static_cast<void*>(&many_)) LeanVec<Transition>(std::move(both));
+    }
+    many_.push_back(t);
+}
 
 }  // namespace vm
 }  // namespace internal

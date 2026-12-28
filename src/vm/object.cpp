@@ -632,8 +632,8 @@ static std::uint32_t mostOf(Vec<Shape*>& all)
     std::uint32_t most = 0;
     for (std::size_t k = 0; k < all.size(); ++k) {
         most = std::max(most, all[k]->count);
-        for (const Transition& t : all[k]->transitions)
-            all.push_back(t.next);
+        for (std::size_t i = 0, n = all[k]->transitions.size(); i < n; ++i)
+            all.push_back(all[k]->transitions.next(i));
     }
     return most;
 }

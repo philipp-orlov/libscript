@@ -240,8 +240,8 @@ Entry Shape::entryAt(std::uint32_t index)
 Shape* Shape::findTransition(Key k, std::uint8_t a) const noexcept
 {
     if (transitions.size() <= kScanLimit || !transitionIndex) {
-        for (const Transition& t : transitions)
-            if (t.key == k && t.attrs == a)
+        for (std::size_t i = 0, n = transitions.size(); i < n; ++i)
+            if (const Transition t = transitions[i]; t.key == k && t.attrs == a)
                 return t.next;
         return nullptr;
     }
@@ -477,8 +477,8 @@ void VM::retireDeadShapes() noexcept
         }
         Shape* s = pending[i];
         try {
-            for (const Transition& t : s->transitions)
-                pending.push_back(t.next);
+            for (std::size_t k = 0, n = s->transitions.size(); k < n; ++k)
+                pending.push_back(s->transitions.next(k));
             if ((s->flags & Shape::kRoot) && s->dictShape)
                 pending.push_back(s->dictShape);
             if ((s->flags & Shape::kRoot) && s->nextAux)

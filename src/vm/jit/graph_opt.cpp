@@ -2056,8 +2056,16 @@ struct Pass
                     if (g.nodes[code[k]].state != kNo && g.nodes[code[k]].op != NOp::Phi)
                         state = g.nodes[code[k]].state, place = k;
                 for (std::size_t k = use; k < code.size() && state == kNo; ++k) {
-                    if (g.nodes[code[k]].state != kNo)
-                        state = g.nodes[code[k]].state, place = use;
+                    if (const std::uint32_t s = g.nodes[code[k]].state; s != kNo) {
+                        // (Unless it names what is made in between.)
+                        const auto between = [&](Id x) { return x != v && std::find(code.begin() + std::ptrdiff_t(use), code.begin() + std::ptrdiff_t(k), x) != code.begin() + std::ptrdiff_t(k); };
+                        bool here = true;
+                        for (std::uint32_t r = g.states[s].first, e = r + g.states[s].count; r < e; ++r)
+                            here = here && !between(g.regs[r].second);
+                        if (!here)
+                            break;
+                        state = s, place = use;
+                    }
                     if ((g.flags(code[k]) & nf::Effect) && g.nodes[code[k]].op != NOp::StFrame)
                         break;
                 }

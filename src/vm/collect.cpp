@@ -345,6 +345,18 @@ struct VM::Tracer
             }
         }
 
+        /// What an object that is looked at soon keeps outside its cell.
+        BASE_ALWAYS_INLINE static void fetchMore(const detail::GCObject* c) noexcept
+        {
+            if (!isVmCell(c) || kindOf(c) != Kind::Object)
+                return;
+            const auto* const o = reinterpret_cast<const JSObject*>(c);
+            if (o->slots)
+                __builtin_prefetch(o->slots);
+            if (o->cls() == ObjClass::Array)
+                __builtin_prefetch(static_cast<const JSArray*>(o)->store);
+        }
+
         /// Until this marker has nothing left (`Shared`: until none has). With `units` (not `Shared`): false when so many times
         /// 256 cells were not enough. A piece of a long array counts as 256.
         bool drain(unsigned units = 0)
@@ -361,7 +373,10 @@ struct VM::Tracer
                         next = work.back();
                         work.pop_back();
                         __builtin_prefetch(next);
+                        __builtin_prefetch(reinterpret_cast<const char*>(next) + 64);
                     }
+                    if (const detail::GCObject* const near = ahead[(at + kAhead / 2) % kAhead])
+                        fetchMore(near);
                     detail::GCObject* const c = std::exchange(ahead[at], next);
                     at = (at + 1) % kAhead;
                     if (!c) {

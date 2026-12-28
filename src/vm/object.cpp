@@ -549,21 +549,20 @@ static CodeBlock* firstBlock(CodeBlock* code) noexcept
 
 Box* VM::sharedBox(CodeBlock* code, std::uint32_t k)
 {
-    code = firstBlock(code);
-    while (k < code->upvals.size() && !code->upvals[k].fromParentLocal && code->parent) {
-        k = code->upvals[k].index;
-        code = code->parent;
-        if (code->tries.bornMore)
-            continue;
-        // The one function of it, wherever that has gone.
-        const CodeBlock* c = code;
-        while (!c->only && (c->mergedCopy || c->selfInlined))
-            c = c->mergedCopy ? c->mergedCopy : c->selfInlined;
-        if (!c->only || k >= c->only->nUpvals())
-            return nullptr;
-        code->tries.bornAssumed = true;
-        restOn(code);
-        return c->only->upvals()[k];
+    for (code = firstBlock(code); k < code->upvals.size(); k = code->upvals[k].index, code = code->parent) {
+        if (!code->tries.bornMore) {
+            // The one function of it, wherever that has gone.
+            const CodeBlock* c = code;
+            while (!c->only && (c->mergedCopy || c->selfInlined))
+                c = c->mergedCopy ? c->mergedCopy : c->selfInlined;
+            if (c->only && k < c->only->nUpvals()) {
+                code->tries.bornAssumed = true;
+                restOn(code);
+                return c->only->upvals()[k];
+            }
+        }
+        if (code->upvals[k].fromParentLocal || !code->parent)
+            break;
     }
     return nullptr;
 }

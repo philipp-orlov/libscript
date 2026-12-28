@@ -207,6 +207,13 @@ struct GraphLower
     std::uint32_t defAt_ = 0;           // the front's next value
     bool ended_ = false;
     graph::List<Id> fnChecks_;          // the checks of `JNotCode`
+    struct FnFork
+    {
+        Id fn;
+        std::uint32_t on;  // the block where it is of that code
+        CodeBlock* code;
+    };
+    graph::List<FnFork> fnForks_;  // the `JNotCode` that go on for a function of another code
 
     GraphLower(Baseline& base, const graph::Front& f, std::vector<std::uint8_t>& n, const WaitingFrame& w)
         : B(base), code(*f.code), F(f), notes(n), waiting(w)
@@ -563,15 +570,17 @@ struct GraphLower
         for (Id c : fnChecks_)
             if (at(c).in[0] == f && dominated(at(c).block))
                 check = c;
+        CodeBlock* of = check != kNo && at(check).op == NOp::CkFn ? B.vm_.codeByUid(at(check).imm) : nullptr;
+        for (const FnFork& k : fnForks_)
+            if (!of && k.fn == f && G.blocks[k.on].preds.size() == 1 && dominated(k.on))
+                of = k.code;
         // (Of a code whose functions all have the same one, that.)
-        if (check != kNo && at(check).op == NOp::CkFn)
-            if (CodeBlock* const of = B.vm_.codeByUid(at(check).imm))
-                if (Box* const one = B.vm_.sharedBox(of, index)) {
-                    const JSValue k = JSValue::cell(reinterpret_cast<CellPtr>(one));
-                    B.holdValue(k);
-                    ckEpoch();
-                    return make1(NOp::KTag, graph::ty::Box, kNo, k.bits);
-                }
+        if (Box* const one = of ? B.vm_.sharedBox(of, index) : nullptr) {
+            const JSValue k = JSValue::cell(reinterpret_cast<CellPtr>(one));
+            B.holdValue(k);
+            ckEpoch();
+            return make1(NOp::KTag, graph::ty::Box, kNo, k.bits);
+        }
         const Id box = make1(NOp::LdFnBox, graph::ty::Box, f, index, 0, check);
         if (check == kNo)
             at(box).flag |= graph::kFPin;
@@ -4792,6 +4801,8 @@ struct GraphLower
                 at(obj).aux = ty::Obj;
                 is = make(NOp::AndI, ty::Bool, is, obj);
             }
+            if (C)
+                fnForks_.push_back({v, G.blocks[b_].succs[0], C});
             branch(is, false);
         };
         if (!want.isInt32()) {

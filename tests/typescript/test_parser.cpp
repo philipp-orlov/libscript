@@ -152,6 +152,17 @@ TEST(typedExpressionsParse)
     accepts("function isNum(x: unknown): x is number { return typeof x === 'number'; }");
 }
 
+TEST(regularExpressionsWhereATypeCouldStand)
+{
+    // What looks for type arguments, or for the type of an arrow function, stops at a regular expression.
+    accepts(R"(let r = 1 < f(/\d+/);)");
+    accepts(R"(let r = c ? (a) : /[']\d/g;)");
+    accepts(R"(let r = c ? (a) : /=\d/;)");
+    accepts(R"(let r = `${1 < f(/\d+/)}${c ? (a) : /'/}`;)");
+    accepts("let r = c ? (a) : b / 2;");
+    accepts("let r = `${f<number>(1)}`;");
+}
+
 TEST(typeSyntaxErrorsAreReported)
 {
     rejects("let a: = 1");

@@ -1804,6 +1804,17 @@ TEST(breakAndContinueInAFinallyThatAJumpRuns)
              std::string("3,1,2,3,3,1,33,3"));
 }
 
+TEST(expressionsInATemplateAreJavaScript)
+{
+    // No type arguments, and no type of an arrow function.
+    js::Context ctx;
+    CHECK_EQ(ctx.eval(R"JS(
+        const f = (x) => 5, a = 7, b = 2, c = 0;
+        `${1 < f(/\d+/)} ${c ? (a) : /[']\d/} ${a < b > (c)} ${a < b}`;
+    )JS").toString(),
+             std::string("true /[']\\d/ false false"));
+}
+
 TEST(privateMembersOfClassesThatOthersExtend)
 {
     // The objects of each class have shapes of their own at the place that adds the member; a second time it is an error.

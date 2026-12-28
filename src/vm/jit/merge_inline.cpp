@@ -2118,6 +2118,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                 if (via) {
                     const JSValue native = site->list == 2 ? applyNative : callNative;
                     guardCall = put(Ins::make(Op::JNotCode, in.b, std::uint16_t(0), 0), line, *c, k);
+                    d->callProf.back() = 0;  // (of a test, how often it failed: `ssa::guardExits`)
                     retain(native);
                     d->consts.push_back(native);
                     d->code[std::size_t(guardCall)].b = std::uint16_t(d->consts.size() - 1);
@@ -2181,6 +2182,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                     konst(br->boundThis, std::uint16_t(given));
                 } else {
                 guard = put(Ins::make(Op::JNotCode, std::uint16_t(in.b + via), std::uint16_t(0), 0), line, *c, k);
+                d->callProf.back() = 0;  // (not the callee)
                 {
                     JSValue what = JSValue::int32(std::int32_t(C->uid));
                     for (std::uint32_t m = 0; m < C->code.size(); m = opt::nextOf(*C, m))

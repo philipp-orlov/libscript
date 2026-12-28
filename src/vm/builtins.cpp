@@ -6459,7 +6459,10 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaHasOwn(VM* vm, std::uint64_t 
     if (obj->cls() == ObjClass::Array && k.isInt32() && k.asInt32() >= 0) {
         const auto* const a = static_cast<const JSArray*>(obj);
         const std::uint32_t at = std::uint32_t(k.asInt32());
-        return JSValue::boolean(at < a->length && !a->holeAt(at)).bits;
+        if (at >= a->length || !a->holeAt(at))
+            return JSValue::boolean(at < a->length).bits;
+        // (An element with attributes of its own is a property by name.)
+        return a->isDictionary(*vm) || a->shapeOf(*vm)->count ? JSValue::exception().bits : JSValue::boolean(false).bits;
     }
     if (!isString(k) && !isSymbol(k))
         return JSValue::exception().bits;

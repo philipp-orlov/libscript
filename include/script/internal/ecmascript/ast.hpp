@@ -30,6 +30,7 @@ enum class NK : std::uint8_t
 {
     // ---- expressions -------------------------------------- a b c d list --
     NumberLit,     //                                        text/number
+    NumberRun,     // of an ArrayLit: many numbers one after another       numbers
     StringLit,     //                                        text
     BoolLit,       //                                        number != 0
     NullLit,       //
@@ -324,7 +325,11 @@ struct Node final
     bool isAccessor : 1;  ///< FieldDef written with `accessor`: a private slot, and a getter and a setter of it
 
     NameRef text;
-    double number = 0;
+    union
+    {
+        double number = 0;
+        const std::vector<double>* numbers;  ///< of a NumberRun
+    };
 
     NodePtr a, b, c, d;
     NodeList list;

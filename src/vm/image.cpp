@@ -22,7 +22,7 @@ namespace vm {
 namespace {
 
 constexpr std::uint32_t kMagic = 0x494A534Cu;  // "LSJI"
-constexpr std::uint32_t kFormat = 11;  // 11: the instructions as they are, the size of the positions, a table of where each string is; 10: a spread call has the arguments before its list in registers; 9: the names of an iteration are in `atoms` (`writeAtom`); 7: a rest parameter that is only passed on has `kRestOnly` too; 6: a block's name is in its body; the heads of a block's functions, then their bodies;
+constexpr std::uint32_t kFormat = 12;  // 12: the numbers of a long literal are one constant; 11: the instructions as they are, the size of the positions, a table of where each string is; 10: a spread call has the arguments before its list in registers; 9: the names of an iteration are in `atoms` (`writeAtom`); 7: a rest parameter that is only passed on has `kRestOnly` too; 6: a block's name is in its body; the heads of a block's functions, then their bodies;
                                       // 7: a stub's mapped parameters (`LazyInfo::upvalMapIndex`, `margsName`)
 
 /// A number that changes when the instruction set does: an image is for the build that wrote it.
@@ -39,7 +39,7 @@ constexpr std::uint64_t opsHash() noexcept
     return h;
 }
 
-enum : std::uint8_t { kConstBits = 0, kConstString = 1, kConstBigInt = 2, kConstTemplate = 3 };
+enum : std::uint8_t { kConstBits = 0, kConstString = 1, kConstBigInt = 2, kConstTemplate = 3, kConstNumbers = 4 };
 
 /// The names and string constants of the image being written, each once: a block names one by its number.
 struct WriterStrings
@@ -220,7 +220,19 @@ bool writeBody(Writer& w, const CodeBlock& b)
             Key rawKey = vm.internKey(std::string_view("raw"));
             const JSValue* rawSlot = const_cast<JSArray*>(cooked)->findOwn(vm, rawKey);
             detail::decRef(rawKey);
-            if (!rawSlot || !isArray(*rawSlot))
+            if (!rawSlot) {
+                // Or the numbers of a literal (`NK::NumberRun`).
+                w.u8(kConstNumbers);
+                w.var(cooked->length);
+                for (std::uint32_t k = 0; k < cooked->length; ++k) {
+                    const JSValue number = cooked->get(k);
+                    if (!number.isNumber())
+                        return false;
+                    w.u64(number.bits);
+                }
+                continue;
+            }
+            if (!isArray(*rawSlot))
                 return false;
             const auto* raw = static_cast<const JSArray*>(static_cast<const void*>(rawSlot->asCell()));
             if (raw->length != cooked->length)
@@ -490,6 +502,17 @@ bool readBody(VM& vm, Reader& r, CodeBlock* b, const std::shared_ptr<const Strin
             b->consts.push_back(handle);
             if (!good || !r.ok)
                 return fail();
+        } else if (tag == kConstNumbers) {
+            const std::uint32_t n = r.count(8);
+            JSArray* const all = vm.newArray(vm.protos.array, 0, n);
+            b->consts.push_back(toJSValue(all));
+            for (std::uint32_t k = 0; r.ok && k < n; ++k) {
+                JSValue number;
+                number.bits = r.u64();
+                if (!number.isNumber())
+                    return fail();
+                all->append(vm, number);
+            }
         } else if (tag == kConstBigInt) {
             bool ok = false;
             if (!r.text(scratch))

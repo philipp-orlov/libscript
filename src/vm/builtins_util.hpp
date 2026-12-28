@@ -510,6 +510,7 @@ inline JSValue lateThis(VM& vm, JSFunction* callee)
 JSTypedArray* typedArrayOf(JSValue v);
 bool typedArrayOutOfBounds(const JSTypedArray* t);
 JSTypedArray* newTypedArrayOf(VM& vm, ElemKind kind, std::uint32_t length);
+JSValue typedOfNumbers(VM& vm, ElemKind kind, JSObject* proto, JSValue a0);
 JSValue makeArrayIterator(VM& vm, JSValue target, int kind);
 void installTypedArrayMethods(VM& vm, JSObject* taProto, JSObject* taCtor);
 /// The mutators of Array.prototype for a receiver that is not a plain array: the language's own steps, element by element.

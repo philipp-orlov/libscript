@@ -24,7 +24,10 @@ Tok keywordOf(StringView word) noexcept;
 struct Name
 {
     explicit Name(String t = {}) : text(std::move(t)) {}
-    const String text;
+    /// A long string constant in ASCII: the bytes of the source, which are made units when somebody asks (`NameRef::str`).
+    explicit Name(std::string_view source) : bytes(source) {}
+    String text;
+    std::string_view bytes;
     std::uint64_t head = 0;      ///< the first eight characters, a byte each, of a name in ASCII
     std::uint32_t hash = 0;
     std::uint32_t mark = 0;      ///< the last list that took it (`NameTable::unique`)

@@ -86,6 +86,7 @@ public:
     }
     /// A text that is no name: no table keeps it.
     Name* literal(String text) { return own<Name>(std::move(text)); }
+    Name* literal(std::string_view source) { return own<Name>(source); }
 
     /// Where the next object goes. `rewind` puts it back there, when nothing uses what was made since: the parser drops the
     /// tree of one function after another, in memory that stays in the cache.
@@ -161,10 +162,19 @@ public:
     }
 
     Name* name() const noexcept { return name_; }
-    const String& str() const noexcept { return name_ ? name_->text : none(); }
+    const String& str() const noexcept
+    {
+        if (name_ && !name_->bytes.empty()) [[unlikely]] {
+            name_->text.assign(name_->bytes.begin(), name_->bytes.end());
+            name_->bytes = {};
+        }
+        return name_ ? name_->text : none();
+    }
+    /// The text of a long constant as the source has it, and empty for any other.
+    std::string_view bytes() const noexcept { return name_ ? name_->bytes : std::string_view(); }
     operator const String&() const noexcept { return str(); }
     operator StringView() const noexcept { return str(); }
-    bool empty() const noexcept { return !name_ || name_->text.empty(); }
+    bool empty() const noexcept { return !name_ || (name_->text.empty() && name_->bytes.empty()); }
     std::size_t size() const noexcept { return str().size(); }
     Char operator[](std::size_t i) const noexcept { return str()[i]; }
     /// Whether it is the name `n` of the same table.

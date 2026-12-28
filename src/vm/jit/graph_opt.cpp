@@ -620,6 +620,10 @@ struct Pass
             else if (tx && !(tx & ~(ty::Undef | ty::Null))) decided(n, true);
             break;
         case NOp::StrictEq: {
+            // (A long constant is kept as bytes. Its units are not to be made here, on another thread.)
+            auto bytes = [](const Node* k) { return k && k->op == NOp::KTag && isString(JSValue::raw(k->imm)) && (asString(JSValue::raw(k->imm))->bits & StringCell::kOutOfLine); };
+            if (bytes(x) || bytes(y))
+                break;
             if (y && x->op == NOp::KTag && y->op == NOp::KTag)
                 if (const JSValue p = JSValue::raw(x->imm), q = JSValue::raw(y->imm); isString(p) && isString(q)) {
                     toBool(n, asString(p)->text() == asString(q)->text());

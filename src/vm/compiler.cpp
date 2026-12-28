@@ -1754,6 +1754,26 @@ private:
         emitLoadK(dst, fromValue(vm_, detail::Access::make(Type::String, ctx_.intern(text))));
     }
 
+    /// A string of the program's text. A long one stays bytes, as a file's text does, and is no name: equal ones of one text are
+    /// one string all the same.
+    void loadLiteral(std::uint16_t dst, const ecmascript::NameRef& text)
+    {
+        const std::string_view bytes = text.bytes();
+        if (bytes.empty())
+            return loadString(dst, text);
+        StringCell* cell = nullptr;
+        for (StringCell* const s : longTexts_)
+            if (s->length == bytes.size() && s->latin1() && std::memcmp(s->latin1(), bytes.data(), bytes.size()) == 0)
+                cell = s;
+        if (!cell) {
+            cell = ctx_.newStringLatin1(bytes.size());
+            std::memcpy(const_cast<std::uint8_t*>(cell->latin1()), bytes.data(), bytes.size());
+            longTexts_.push_back(cell);
+        }
+        emitLoadK(dst, fromValue(vm_, detail::Access::make(Type::String, cell)));
+    }
+    std::vector<StringCell*> longTexts_;  ///< (constants of the blocks being made)
+
     // ---------------------------------------------------------------- scopes ---
     Binding* findInScopes(Fn& fn, Id name)
     {
@@ -2693,7 +2713,7 @@ std::uint16_t Compiler::expr(const Node& n, int dst)
             if (n.legacyOctal && fn_->strict)
                 syntaxError(n, "Octal escape sequences are not allowed in strict mode");
             const std::uint16_t d = dest(dst);
-            loadString(d, n.text);
+            loadLiteral(d, n.text);
             return d;
         }
         case NK::BoolLit: {
@@ -3045,6 +3065,26 @@ std::uint16_t Compiler::arrayLit(const Node& n, int dst)
             const std::uint16_t h = temp();
             emit(Op::LoadHole, h);
             emit(Op::ArrayPush, t, h);
+        } else if (e->kind == NK::NumberRun) {
+            // An array of them that nobody else sees, copied at once as a spread one is; one by one where that says no.
+            const std::vector<double>& numbers = *e->numbers;
+            JSArray* const all = vm_.newArray(vm_.protos.array, 0, std::uint32_t(numbers.size()));
+            const JSValue held = toJSValue(all);
+            for (const double d : numbers)
+                all->append(vm_, JSValue::boxNumber(d));
+            const std::uint16_t src = temps(4), v = std::uint16_t(src + 1), i = std::uint16_t(src + 2), end = std::uint16_t(src + 3);
+            emitLoadK(src, held);
+            Label top, done;
+            emit(Op::SpreadArr, v, t, src);
+            emitJump(Op::JHole, v, done);
+            loadNumber(i, 0);
+            loadNumber(end, double(numbers.size()));
+            bind(top);
+            emit(Op::GetElem, v, src, i);
+            emit(Op::ArrayPush, t, v);
+            emit(Op::Inc, i, i);
+            emitFusedJump(Op::JLt, i, end, top);
+            bind(done);
         } else if (e->kind == NK::Spread) {
             const std::uint16_t src = spreads && &e == &n.list.front() ? first : exprAny(*e->a);
             const std::uint16_t it = temps(2);
@@ -5980,7 +6020,7 @@ bool Compiler::bindLiteral(const Node& target, const Node& literal, bool init, V
         literal.list.size() > 6)
         return false;
     for (const ecmascript::NodePtr& e : literal.list)
-        if (e->kind == NK::Hole || e->kind == NK::Spread)
+        if (e->kind == NK::Hole || e->kind == NK::Spread || e->kind == NK::NumberRun)
             return false;
     for (const ecmascript::NodePtr& e : target.list) {
         const Node& t = e->kind == NK::AssignPattern ? *e->a : *e;
@@ -7272,6 +7312,7 @@ const Node& Compiler::whole(const Node& n)
         return n;
     ecmascript::Parser parser(*source_, toUtf8(*file_), /*typescript=*/false);
     parser.useKnown(functions_.get());
+    parser.useNumberRuns();
     parsedAgain_.push_back(n.isMethod ? parser.parseMethodAt(n.srcStart, n.line)
                            : n.kind == NK::ArrowExpr ? parser.parseArrowAt(n.srcStart, n.line)
                                                      : parser.parseFunctionAt(n.srcStart, n.line, !n.namedExpr && !n.text.empty()));
@@ -8136,6 +8177,8 @@ void compileLazy(VM& vm, CodeBlock* stub, bool lazy)
     const std::shared_ptr<ecmascript::ProgramFunctions> functions = stub->lazy->functions;
     ecmascript::TreeMemory memory(&functions->names);
     ecmascript::Parser parser(*stub->source, toUtf8(*stub->file), typescript);
+    if (!typescript)
+        parser.useNumberRuns();
     const std::uint32_t line = stub->lazy->line;
     std::size_t lineStart = std::size_t(-1);
     for (const VM::LazyLine& hint : vm.lazyLines)

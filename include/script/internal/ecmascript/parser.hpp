@@ -119,6 +119,8 @@ public:
     /// Step over the functions of `known`, which is of this source (those inside the one `parseFunctionAt` or
     /// `parseArrowAt` is about to read).
     void useKnown(const ProgramFunctions* known) noexcept { known_ = known; }
+    /// The tree is for the compiler alone: many numbers in an array literal are one node (`NK::NumberRun`).
+    void useNumberRuns() noexcept { numberRuns_ = true; }
     /// Tell `sink` of the functions read, for a source in JavaScript; a node of one it summarizes stands for it
     /// (`NodeExtra::known`) as if it had been stepped over.
     void useSink(FunctionSink* sink) noexcept { sink_ = sink; }
@@ -239,6 +241,7 @@ private:
     NodePtr callOrMember(NodePtr base, bool allowCall);
     NodePtr primary();
     NodePtr objectLiteral();
+    NodePtr numberRun();
     NodePtr arrayLiteral();
     NodePtr templateLiteral(bool tagged = false);
 
@@ -336,6 +339,8 @@ private:
     std::unordered_map<std::size_t, bool> arrowAfter_;
     bool ambient_ = false;   ///< inside `declare`: bodies are not required
     bool noIn_ = false;      ///< parsing a for-in head: `in` ends the expression
+    bool numberRuns_ = false;
+    std::size_t triedRun_ = 0;  ///< up to here there is none that is long enough
     /// How many calls of a name `eval` have been parsed: a function holds one if the count moved while it was parsed.
     std::uint32_t evalCalls_ = 0;
     /// The same for the functions and classes, the name `arguments` and the assignments that `Node::noAppends` is about.

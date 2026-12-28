@@ -1038,6 +1038,11 @@ NATIVE(typedFrom)
     const JSValue source = arg(args, argc, 0), mapFn = arg(args, argc, 1), thisArg = arg(args, argc, 2);
     if (!mapFn.isUndefined() && !isFunction(mapFn))
         return typeError(vm, describe(vm, mapFn) + " is not a function");
+    if (mapFn.isUndefined())
+        for (std::size_t k = 0; k < std::size(vm.typedCtors); ++k)
+            if (self.bits == vm.typedCtors[k].bits && vm.typedCtors[k].isCell())
+                if (const JSValue made = typedOfNumbers(vm, ElemKind(k), vm.protos.typedArrays[k], source); !made.isHole())
+                    return made;
     Handle usingIterator = Handle::adopt(getProperty(vm, source, vm.atoms.symIterator));
     if (usingIterator.get().isException())
         return usingIterator.get();

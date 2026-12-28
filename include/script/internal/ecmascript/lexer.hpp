@@ -260,7 +260,13 @@ public:
     [[noreturn]] static void fail(const std::string& sourceName, std::uint32_t line,
                                   const std::string& message);
 
+    /// Inside an array literal, right after a number (or, with `minus`, after the `-` before one): steps over the numbers in
+    /// decimal digits that follow, each a whole element, and stops before the comma or the bracket after the last. How many, with
+    /// that first one if `minus`; their values to `out` when somebody wants them. 0, with nothing read, when the first is no whole element.
+    std::size_t numberRun(bool minus, std::vector<double>* out);
+
 private:
+    bool plainNumber(std::size_t& at, double& value) const noexcept;
     char peek(std::size_t ahead = 0) const noexcept
     {
         return pos_ + ahead < src_.size() ? src_[pos_ + ahead] : '\0';

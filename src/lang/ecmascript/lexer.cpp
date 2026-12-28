@@ -442,10 +442,36 @@ void Lexer::readString(Token& t, char quote)
             plain[c] = c != '"' && c != '\'' && c != '\\' && c != '\n' && c != '\r';
         return plain;
     }();
+    constexpr std::size_t kBlock = 32;
     const std::size_t first = pos_;
-    while (pos_ < src_.size() && (kPlain[static_cast<unsigned char>(src_[pos_])] || (src_[pos_] != quote && (src_[pos_] == '"' || src_[pos_] == '\''))))
-        ++pos_;
+    for (;;) {
+        while (pos_ < src_.size() && (kPlain[static_cast<unsigned char>(src_[pos_])] || (src_[pos_] != quote && (src_[pos_] == '"' || src_[pos_] == '\''))))
+            if ((++pos_ - first) % kBlock == 0)
+                break;
+        if (pos_ == first || (pos_ - first) % kBlock != 0)
+            break;
+        // A long one: whole blocks of plain characters.
+        const std::size_t from = pos_;
+        while (src_.size() - pos_ >= kBlock) {
+            unsigned char other = 0;
+            for (std::size_t k = 0; k < kBlock; ++k) {
+                const auto c = static_cast<unsigned char>(src_[pos_ + k]);
+                other |= static_cast<unsigned char>((c == static_cast<unsigned char>(quote)) | (c == '\\') | (c == '\n') | (c == '\r') | (c >> 7));
+            }
+            if (other)
+                break;
+            pos_ += kBlock;
+        }
+        if (pos_ == from && (pos_ >= src_.size() || !(kPlain[static_cast<unsigned char>(src_[pos_])] || (src_[pos_] != quote && (src_[pos_] == '"' || src_[pos_] == '\'')))))
+            break;
+    }
     if (skim_ && pos_ < src_.size() && src_[pos_] == quote) {
+        ++pos_;
+        return;
+    }
+    constexpr std::size_t kLong = 1u << 14;
+    if (pos_ - first >= kLong && pos_ < src_.size() && src_[pos_] == quote) {
+        t.text = tree_->literal(src_.substr(first, pos_ - first));
         ++pos_;
         return;
     }
@@ -658,29 +684,85 @@ void Lexer::readTemplate(Token& t)
     }
 }
 
+/// Digits, with a point in them or not, as most numbers are: a whole number below 2^53 and a power of ten up to 10^22 are exact
+/// doubles, so that one division rounds as it should.
+bool Lexer::plainNumber(std::size_t& at, double& value) const noexcept
+{
+    static constexpr double kTen[] = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15};
+    const char *const end = src_.data() + src_.size(), *const from = src_.data() + at, *p = from;
+    std::uint64_t digits = 0;
+    for (; p != end && isDigit(*p); ++p)
+        digits = digits * 10 + std::uint64_t(*p - '0');
+    const std::size_t whole = std::size_t(p - from);
+    std::size_t fraction = 0;
+    if (whole && p != end && *p == '.')
+        for (++p; p != end && isDigit(*p); ++p, ++fraction)
+            digits = digits * 10 + std::uint64_t(*p - '0');
+    if (!whole || whole + fraction > 15 || (whole > 1 && *from == '0'))
+        return false;
+    value = fraction ? double(digits) / kTen[fraction] : double(digits);
+    at = std::size_t(p - src_.data());
+    return true;
+}
+
+std::size_t Lexer::numberRun(bool minus, std::vector<double>* out)
+{
+    std::uint32_t line = line_;
+    auto space = [&](std::size_t at) {
+        for (; at < src_.size(); ++at) {
+            const char c = src_[at];
+            if (c == '\n' || (c == '\r' && !(at + 1 < src_.size() && src_[at + 1] == '\n')))
+                ++line;
+            else if (c != ' ' && c != '\t' && c != '\r')
+                break;
+        }
+        return at < src_.size() ? at : src_.size();
+    };
+    std::size_t n = 0, at = pos_;
+    for (bool first = minus;; first = false) {
+        bool negative = first;
+        if (!first) {
+            at = space(at);
+            if (at >= src_.size() || src_[at] != ',')
+                break;
+            at = space(at + 1);
+            if (at < src_.size() && src_[at] == '-') {
+                negative = true;
+                ++at;
+            }
+        }
+        double value;
+        if (!plainNumber(at, value))
+            break;
+        const std::size_t end = at;
+        const std::uint32_t endLine = line;
+        at = space(at);
+        if (at >= src_.size() || (src_[at] != ',' && src_[at] != ']'))
+            break;
+        at = pos_ = end;
+        line = line_ = endLine;
+        ++n;
+        if (out)
+            out->push_back(negative ? -value : value);
+    }
+    return n;
+}
+
 void Lexer::readNumber(Token& t)
 {
     t.type = Tok::Number;
     const std::size_t start = pos_;
     {
-        // Most numbers: a few digits, with a point in them or not. (A whole number below 2^53 and a power of ten up to 10^22
-        // are exact doubles, so that one division rounds as it should.)
-        static constexpr double kTen[] = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15};
-        std::uint64_t value = 0;
+        // Most numbers.
         std::size_t at = start;
-        for (; at < src_.size() && isDigit(src_[at]); ++at)
-            value = value * 10 + std::uint64_t(src_[at] - '0');
-        const std::size_t whole = at - start;
-        std::size_t fraction = 0;
-        if (whole && at < src_.size() && src_[at] == '.') {
-            for (++at; at < src_.size() && isDigit(src_[at]); ++at, ++fraction)
-                value = value * 10 + std::uint64_t(src_[at] - '0');
-        }
-        const char next = at < src_.size() ? src_[at] : '\0';
-        if (whole && whole + fraction <= 15 && (whole == 1 || src_[start] != '0') && !isIdPart(static_cast<unsigned char>(next)) && next != '.') {
-            t.number = double(value) / kTen[fraction];
-            pos_ = at;
-            return;
+        double value;
+        if (plainNumber(at, value)) {
+            const char next = at < src_.size() ? src_[at] : '\0';
+            if (!isIdPart(static_cast<unsigned char>(next)) && next != '.') {
+                t.number = value;
+                pos_ = at;
+                return;
+            }
         }
     }
 

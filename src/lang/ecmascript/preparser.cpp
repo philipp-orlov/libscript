@@ -1459,8 +1459,12 @@ void PreParser::arrayLiteral()
     while (!at(Tok::RBracket) && !failed_) {
         if (eat(Tok::Comma))
             continue;
-        eat(Tok::Ellipsis);
-        assignment();
+        if ((at(Tok::Number) || at(Tok::Minus)) && !peeked_ && lexer_.numberRun(at(Tok::Minus), nullptr)) {
+            advance();
+        } else {
+            eat(Tok::Ellipsis);
+            assignment();
+        }
         if (!at(Tok::RBracket))
             expect(Tok::Comma);
     }

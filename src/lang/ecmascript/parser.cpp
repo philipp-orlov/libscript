@@ -3491,6 +3491,30 @@ NodePtr Parser::classExpression(bool isDeclaration, bool isAbstract)
     return withSource(std::move(n), start);
 }
 
+/// The numbers from the cursor on as one node, when many follow each other and the tree goes to the compiler.
+NodePtr Parser::numberRun()
+{
+    constexpr std::size_t kMany = 64;
+    if (!numberRuns_ || !(at(Tok::Number) || at(Tok::Minus)) || peeked_ || cur_.legacyOctal)
+        return nullptr;
+    const std::size_t pos = lexer_.offset();
+    if (pos <= triedRun_)
+        return nullptr;
+    const Lexer before = lexer_;
+    std::vector<double> values;
+    if (at(Tok::Number))
+        values.push_back(cur_.number);
+    if (!lexer_.numberRun(at(Tok::Minus), &values) || values.size() < kMany) {
+        triedRun_ = lexer_.offset();  // (not again at each of those few)
+        lexer_ = before;
+        return nullptr;
+    }
+    NodePtr n = makeNode(NK::NumberRun, cur_.line);
+    n->numbers = TreeMemory::current().own<std::vector<double>>(std::move(values));
+    advance();
+    return n;
+}
+
 NodePtr Parser::arrayLiteral()
 {
     NodePtr n = makeNode(NK::ArrayLit, cur_.line);
@@ -3501,7 +3525,9 @@ NodePtr Parser::arrayLiteral()
             n->list.push_back(makeNode(NK::Hole, cur_.line));
             continue;
         }
-        if (eat(Tok::Ellipsis)) {
+        if (NodePtr run = numberRun()) {
+            n->list.push_back(std::move(run));
+        } else if (eat(Tok::Ellipsis)) {
             NodePtr s = makeNode(NK::Spread, cur_.line);
             s->a = assignment();
             n->list.push_back(std::move(s));

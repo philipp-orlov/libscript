@@ -5382,7 +5382,10 @@ struct GraphEmit
     {
         using namespace graph;
         const Node& n = nd(v);
-        const StringView is = asString(JSValue::raw(std::uint64_t(c.args[3] - CCallee::kImm)))->text();
+        StringCell* const word = asString(JSValue::raw(std::uint64_t(c.args[3] - CCallee::kImm)));
+        if (word->length > 8)
+            return;
+        const StringView is = word->text();
         const std::int32_t k = std::int32_t(is.size());
         if (nd(n.in[2]).type == ty::Undef || k == 0 || k > 8 || std::any_of(is.begin(), is.end(), [](Char u) { return u > 255; }))
             return;

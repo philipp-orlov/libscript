@@ -85,6 +85,7 @@ std::shared_ptr<CompiledUnit> compileJavaScript(ContextImpl& ctx, std::string_vi
     ecmascript::TreeMemory memory(notes.names());
     memory.large(source.size() >= kLargeSourceBytes);
     ecmascript::Parser parser(source, std::string(name), /*typescript=*/false);
+    parser.useNumberRuns();
     notes.watch(parser);
     ecmascript::NodePtr tree = parser.parseProgram();
     auto unit = std::make_shared<Program>();
@@ -122,6 +123,8 @@ struct ModuleTree
         memory->large(source.size() >= kLargeSourceBytes);
         memory->small();
         ecmascript::Parser parser(source, std::string(name), typescript);
+        if (!typescript)
+            parser.useNumberRuns();
         std::vector<String> params;
         for (const std::string& p : scriptParams)
             params.push_back(fromUtf8(p));
@@ -358,6 +361,7 @@ JSValue VM::evalSource(std::string_view source, std::string_view name)
         FunctionNotes notes(source, ecmascript::FunctionTexts::kProgramBytes);
         ecmascript::TreeMemory memory(notes.names());
         ecmascript::Parser parser(source, std::string(name), /*typescript=*/false);
+        parser.useNumberRuns();
         parser.useTexts(known.texts);
         notes.watch(parser);
         ecmascript::NodePtr tree = parser.parseProgram();

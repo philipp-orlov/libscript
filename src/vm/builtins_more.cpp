@@ -907,7 +907,9 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmReflect(VM* vm, std::uint64_t ta
         return 0;
     JSObject* const o = asObject(t);
     if (how == 16) {
-        JSObject* const p = o->proto(*vm);
+        JSObject* p = o->proto(*vm);
+        if (p && o->cls() == ObjClass::Arguments && vm->isIntrinsic(p, &Intrinsics::arguments))
+            p = p->proto(*vm);  // (as `objGetPrototypeOf`)
         return p ? toJSValue(p).bits : JSValue::null().bits;
     }
     if (hasElems(o)) {

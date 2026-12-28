@@ -925,7 +925,7 @@ struct VM : EngineRuntime, RealmState
         JSArray* pieces = nullptr;  ///< null: they came once
         bool again = false;
     };
-    static constexpr std::size_t kSplitHits = 256, kSplitPieces = 256;
+    static constexpr std::size_t kSplitHits = 512, kSplitPieces = 256;
     /// The place of a text and a separator that came before (`pieces`: what it gave, or null), or null: they are noted.
     SplitHit* splitHit(JSValue text, JSValue separator)
     {

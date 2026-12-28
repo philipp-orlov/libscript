@@ -153,9 +153,10 @@ JSValue concatStrings(VM& vm, JSValue a, JSValue b)
     if (total <= ContextImpl::kInternedLength) {
         if (x->interned && y->interned && !vm.tearingDown) {
             // Two atoms: most often a name made the same way again and again. The join is kept as an atom too.
-            VM::JoinSeen& seen =
-                vm.joinsSeen[((reinterpret_cast<std::uintptr_t>(x) >> 4) * 31 + (reinterpret_cast<std::uintptr_t>(y) >> 4)) %
-                             VM::kJoinsSeen];
+            // (Two places for a pair.)
+            VM::JoinSeen* const place = &vm.joinsSeen[((reinterpret_cast<std::uintptr_t>(x) >> 4) * 31 + (reinterpret_cast<std::uintptr_t>(y) >> 4)) %
+                                                      VM::kJoinsSeen & ~std::size_t(1)];
+            VM::JoinSeen& seen = place[place[1].head == x && place[1].tail == y];
             if (seen.head == x && seen.tail == y && seen.joined) {
                 const JSValue atom = JSValue::cell(seen.joined);
                 retain(atom);
@@ -163,12 +164,13 @@ JSValue concatStrings(VM& vm, JSValue a, JSValue b)
             }
             if (seen.head != x || seen.tail != y) {
                 // Met once: noted, and made as any other join (which may yet be appended to in place).
-                if (seen.joined) {
-                    detail::decRef(seen.head);
-                    detail::decRef(seen.tail);
-                    detail::decRef(seen.joined);
+                if (const VM::JoinSeen& old = place[1]; old.joined) {
+                    detail::decRef(old.head);
+                    detail::decRef(old.tail);
+                    detail::decRef(old.joined);
                 }
-                seen = VM::JoinSeen{x, y, nullptr};
+                place[1] = place[0];
+                place[0] = VM::JoinSeen{x, y, nullptr};
                 return joined(vm, x, y);
             }
             const JSValue atom = fromValue(vm, vm.ctx.concat(x->text(), y->text()));  // interned, being short

@@ -201,18 +201,30 @@ const TextStubs& textStubs(VM& vm)
             a.rawImm(kOut, 31);
             rrr(0x9B007C00u, kT, kT, kOut);
             a.raw(0x8B401000u | unsigned(kY) << 16 | unsigned(kT) << 5 | unsigned(kT));  // add kT, kT, kY, lsr #4
-            a.raw(0x92402400u | unsigned(kT) << 5 | unsigned(kT));                       // and kT, kT, #1023
+            a.raw(0x927F2000u | unsigned(kT) << 5 | unsigned(kT));                       // and kT, kT, #1022
             a.raw(0x8B000400u | unsigned(kT) << 16 | unsigned(kT) << 5 | unsigned(kT));  // add kT, kT, kT, lsl #1
             a.rawImm(kOut, offsetof(VM, joinsSeen));
             rrr(0x8B000000u, kOut, kOut, kVm);
             a.raw(0x8B000C00u | unsigned(kT) << 16 | unsigned(kOut) << 5 | unsigned(kT));  // add kT, kOut, kT, lsl #3
-            a.rawMem(At::LdrX, kOut, kT, 0);
-            cmpX(kOut, kX);
-            a.rawCond(NE, other);
-            a.rawMem(At::LdrX, kOut, kT, 8);
-            cmpX(kOut, kY);
-            a.rawCond(EQ, same);
-            a.bind(other);  // noted, and joined as any two
+            const auto here = [&](Label& no) {
+                a.rawMem(At::LdrX, kOut, kT, 0);
+                cmpX(kOut, kX);
+                a.rawCond(NE, no);
+                a.rawMem(At::LdrX, kOut, kT, 8);
+                cmpX(kOut, kY);
+                a.rawCond(EQ, same);
+                a.bind(no);
+            };
+            Label older;
+            here(other);
+            a.rawAdd(kT, kT, 24);
+            here(older);
+            // Noted, and joined as any two: the older of the two goes.
+            a.rawAdd(kT, kT, -24);
+            for (std::int32_t k = 0; k < 3; ++k) {
+                a.rawMem(At::LdrX, kOut, kT, 8 * k);
+                a.rawMem(At::StrX, kOut, kT, 24 + 8 * k);
+            }
             a.rawMem(At::StrX, kX, kT, 0);
             a.rawMem(At::StrX, kY, kT, 8);
             a.rawMem(At::StrX, 31, kT, 16);

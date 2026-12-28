@@ -5938,6 +5938,7 @@ struct GraphLower
             generatorState();
             return;
         case Op::LoadCallee: def(make(NOp::LdFn, ty::Obj)); return;
+        case Op::NewTarget: def(make(NOp::LdTarget, ty::Any)); return;
         case Op::GetGlobal: case Op::GetGlobalOrUndef:
             if (!getGlobal())
                 generic();

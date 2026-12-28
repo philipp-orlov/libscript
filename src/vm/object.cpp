@@ -711,8 +711,11 @@ void VM::settleSlots(JSFunction* f, Shape* base)
         all.push_back(first->root);
     const std::uint32_t most = mostOf(all);
     base->settled = 1;
-    if (base->slotHint == Shape::kUnsettled)
+    // (An object that `Object.create` made may have grown before: it says nothing of those that `new` makes.)
+    if (!all.empty() || base->slotHint == Shape::kUnsettled) {
         base->slotHint = 0;
+        base->hintTried = false;
+    }
     std::uint8_t aux = newSlotsOf(*this, f, base);
     if (all.empty())
         return;

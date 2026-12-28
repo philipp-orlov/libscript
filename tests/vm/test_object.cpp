@@ -301,3 +301,13 @@ TEST(anObjectKeepsAValueUntilItIsReplacedOrDeleted)
     unhold(toJSValue(o));
     CHECK_EQ(f.cells(), std::uint64_t(0));
 }
+
+// (`process`, an emitter with many properties, once gave every emitter of a program its room.)
+TEST(aLargeObjectOfObjectCreateGivesTheOthersOfItsClassNoRoom)
+{
+    Fixture f;
+    f.ctx.eval("function F() { this.a = 1; } const large = Object.create(F.prototype); for (let i = 0; i < 40; i++) large['p' + i] = i;"
+               "const all = []; for (let i = 0; i < 100; i++) all.push(new F())");
+    const script::Value made = f.ctx.eval("new F()");
+    CHECK_EQ(cellBytesOf(reinterpret_cast<CellPtr>(asObject(fromValue(f.vm, made)))), std::size_t(48));
+}

@@ -860,3 +860,42 @@ for(let i=0;i<3000;i++){const a=wide(1+i%23)*(i&1?1n:-1n),b=wide(1+(i*7)%19)+1n,
     CHECK(!got.threw);
     CHECK_EQ(got.text, std::string("0,7196720106260451395"));
 }
+
+// The body of a function that reads `new.target` is run in place of a call, of `new` and of `super`.
+TEST(newTargetOfAFunctionRunInPlace)
+{
+    const char* const source = R"js(const out = []; const name = (t) => t === undefined ? 'u' : typeof t === 'function' ? t.name : String(t);
+function A(k) { this.t = new.target; this.k = k; }
+function B(k) { if (new.target === undefined) return new B(k); this.t = new.target; this.k = k; }
+function C(k) { if (new.target === undefined && !(this instanceof C)) return new C(k); B2.call(this, k); this.c = new.target; }
+function B2(k) { this.b = new.target; this.k = k; }
+class D { constructor(k) { this.t = new.target; this.k = k; this.f = (() => new.target)(); } }
+class E extends D { constructor(k) { super(k); this.e = new.target; } }
+class F extends E { x = 1; }
+class G extends F { constructor(k) { const t = new.target; super(k); this.g = t === new.target; } }
+class H extends A { constructor(k) { if (k & 1) super(k); else super(-k); this.h = new.target; } }
+function plain(a) { return new.target; }
+const o = { get g() { return (function () { return new.target; })(); }, m() { return new.target; }, get h() { return new.target; }, set s(v) { this.v = new.target; } };
+function* gen() { yield new.target; } const bound = B.bind(null, 7), boundA = A.bind(null, 3);
+function many(T, k) { return new T(k); }
+function Ret(k) { if (k % 3 === 0) return { r: new.target }; this.r = new.target; }
+function Late(k) { let s = 0; for (let i = 0; i < k % 5; i++) s += i; this.s = s; this.t = new.target; }
+function Wr(k) { const x = [k]; return new.target === Wr ? undefined : x; }
+const Ts = [A, B, D, E, F, G, H];
+function round(i) {
+  let s = '';
+  const a = new A(i); s += name(a.t); s += name(B(i).t) + name(new B(i).t); const c = C(i), c2 = new C(i); s += name(c.b) + name(c.c) + name(c2.c) + name(c2.b);
+  s += name(new D(i).t) + name(new D(i).f); const e = new E(i); s += name(e.t) + name(e.e); const f = new F(i); s += name(f.t) + name(f.e) + name(f.f) + f.x; const g = new G(i); s += name(g.t) + g.g;
+  const h = new H(i); s += name(h.t) + name(h.h) + h.k; s += name(plain(1)) + name(o.g) + name(o.m()) + name(o.h); o.s = 1; s += name(o.v) + name(plain.call(o)) + name(plain.apply(o, [1])) + name(gen().next().value);
+  s += name(many(Ts[i % Ts.length], i).t); s += name(new Ret(i).r) + new Late(i).s + name(new Late(i).t) + (new Wr(i) instanceof Wr) + Array.isArray(Wr(i));
+  s += name([1].map(plain)[0]) + name(Reflect.construct(A, [i], D).t) + name(Reflect.construct(D, [i], E).t) + name(new bound().t) + name(bound().t) + name(new boundA().t);
+  return s;
+}
+let last = '', runs = 0; for (let i = 0; i < 4000; i++) { const s = round(i); const k = i % 105; (round.seen ??= {})[k] ??= s; if (round.seen[k].replace(/-?\d+/g, '#') !== s.replace(/-?\d+/g, '#')) { out.push(i, round.seen[k], s); break; } }
+out.concat(round.seen[0], round.seen[104]).join())js";
+    for (const bool tiered : {false, true}) {
+        const Outcome got = runOn(source, false, false, tiered);
+        CHECK(!got.threw);
+        CHECK_EQ(got.text, std::string("ABBuCCuDDEEFFF1GtrueHH0uuuuuuuuARet0LatetruetrueuDEBBA,ABBuCCuDDEEFFF1GtrueHH-104uuuuuuuuHRet6LatetruetrueuDEBBA"));
+    }
+}

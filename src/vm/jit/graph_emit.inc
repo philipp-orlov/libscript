@@ -2938,6 +2938,7 @@ struct GraphEmit
             break;
         case NOp::LdFnBox: ld(At::LdrX, outG(v), gpr(n.in[0], kT0), kFnUpvals + std::int32_t(8 * n.imm)); break;
         case NOp::LdFn: ld(At::LdrX, outG(v), kFr, kFrameFn); break;
+        case NOp::LdTarget: ld(At::LdrX, outG(v), kFr, kFrameNewTarget); break;
         case NOp::LdBox:
             if (n.rep == Rep::Raw) {
                 ld(At::LdrD, kVT, gpr(n.in[0], kT0), kBoxValue);

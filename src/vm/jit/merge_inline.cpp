@@ -93,7 +93,7 @@ bool mergeOp(Op op)
     case Op::GetProp: case Op::PutProp: case Op::GetElem: case Op::PutElem: case Op::NewObject: case Op::NewArray:
     case Op::ArrayPush: case Op::InitProp: case Op::InitElem: case Op::Call: case Op::New: case Op::Ret: case Op::Throw:
     case Op::NewBox: case Op::GetBox: case Op::PutBox: case Op::Closure: case Op::FnBox:
-    case Op::ProxyPart: case Op::TrapResult: case Op::ReflectRead: case Op::JHole: case Op::ArgCount: case Op::JNotGetter: case Op::JNotSetter: case Op::NewThis:
+    case Op::ProxyPart: case Op::TrapResult: case Op::ReflectRead: case Op::JHole: case Op::ArgCount: case Op::NewTarget: case Op::JNotGetter: case Op::JNotSetter: case Op::NewThis:
     // (What a derived class's constructor leaves in a copy that runs it in place.)
     case Op::GetSuperCtorOf: case Op::SetNewTarget: case Op::SuperCall: case Op::FreshThisIfBound: case Op::CheckBound:
     case Op::KeysOf: case Op::ForInHas: case Op::SpreadObj: case Op::SpreadArr: case Op::DelProp: case Op::DelElem:
@@ -2434,6 +2434,12 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                         continue;
                     if (op == Op::ArgCount) {
                         put(Ins::make(Op::LoadInt, std::uint16_t(ci.a + inner), std::uint16_t(argc)), C->lines[m], *C, m);
+                        continue;
+                    }
+                    if (op == Op::NewTarget) {
+                        // The constructor that `new` names (of `super(...)` what the one around it has), undefined in a call.
+                        put(site->construct ? Ins::make(Op::Mov, std::uint16_t(ci.a + inner), site->self ? c->code[k - 1].a : in.b)
+                                            : Ins::make(Op::LoadUndef, std::uint16_t(ci.a + inner)), C->lines[m], *C, m);
                         continue;
                     }
                     if (regs && op == Op::Mov && ci.b > params && ci.b < restReg) {

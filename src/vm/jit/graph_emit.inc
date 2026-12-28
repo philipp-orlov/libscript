@@ -3329,7 +3329,8 @@ struct GraphEmit
     {
         using namespace graph;
         t = t ? std::uint16_t(t & ~(ty::Hole | ty::Uninit)) : std::uint16_t(ty::Any);
-        static_assert(kNull < 10 && kFalse < 10 && kTrue < 10 && kUndefined == 10, "false or no address up to undefined");
+        // (A hole or a variable not set too: it may be asked before the check that finds one, and is no address.)
+        static_assert(kNull < kUninit && kFalse < kUninit && kTrue < kUninit && kUndefined < kUninit && kHole < kUninit, "false or no address up to there");
         const bool big = (t & (ty::Num | ty::Str | ty::Big)) != 0;
         if (!(t & ~ty::Num)) {
             Label& dbl = labels.emplace_back();
@@ -3342,7 +3343,7 @@ struct GraphEmit
             });
             return NE;
         }
-        cmpXI(x, kUndefined);
+        cmpXI(x, kUninit);
         if (!big && !(t & ty::Bool))
             return HI;
         if (!big) {

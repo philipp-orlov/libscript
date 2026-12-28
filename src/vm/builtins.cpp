@@ -3707,7 +3707,7 @@ NATIVE(numberToString)
         } while (left /= base);
         if (self.asInt32() < 0)
             *--at = u'-';
-        return makeString(vm, StringView(at, std::size_t(end - at)));
+        return bi::textOnce(vm, StringView(at, std::size_t(end - at)));
     }
     // ToIntegerOrInfinity: NaN is 0, a fraction is cut (a NaN would pass the range test and be no radix at all).
     bool ok;
@@ -3718,7 +3718,7 @@ NATIVE(numberToString)
         return vm.throwError(ErrorCode::RangeError, "toString() radix must be between 2 and 36");
     if (radix == 10)
         return toStringValue(vm, self);
-    return makeString(vm, StringView(ecmascript::numberToStringRadix(self.asNumber(), int(radix))));
+    return bi::textOnce(vm, StringView(ecmascript::numberToStringRadix(self.asNumber(), int(radix))));
 }
 
 /// Number.prototype.toLocaleString: with no locale data, the number's own text; the locale and options are not a radix.

@@ -260,8 +260,12 @@ const canonicalCache = new Map();
 function canonicalizeTag(tag) {
     let c = canonicalCache.get(tag);
     if (c !== undefined) return c;
-    if (parseTag(tag) === null) throw new RangeError('invalid language tag: ' + tag);
-    c = canonicalForm(tag);
+    if (anyLocales.has(tag)) {
+        c = tag;  // (ICU lists canonical tags)
+    } else {
+        if (parseTag(tag) === null) throw new RangeError('invalid language tag: ' + tag);
+        c = canonicalForm(tag);
+    }
     if (canonicalCache.size > 1000) canonicalCache.clear();
     canonicalCache.set(tag, c);
     return c;
@@ -324,25 +328,23 @@ function splitUnicodeExtension(tag) {
     return { base: head.slice(0, u) + head.slice(end) + tail, keywords };
 }
 
-let availableSet = null;
-let collatorSet = null;
-function addTags(set, list) {
-    for (const tag of list) {
-        set.add(tag);
-        // zh-Hans-CN is there as zh-CN too, as in JavaScriptCore.
-        const p = tag.split('-');
-        if (p.length === 3 && p[1].length === 4 && p[2].length <= 3) set.add(p[0] + '-' + p[2]);
-    }
-    return set;
+/// The locales ICU has data for, asked for one by one: a program uses a few of the 800.
+function localeSet(collator) {
+    const known = new Map();
+    return {
+        has(tag) {
+            let is = known.get(tag);
+            if (is === undefined) {
+                if (known.size > 1000) known.clear();
+                known.set(tag, is = N.hasLocale(tag, collator));
+            }
+            return is;
+        },
+    };
 }
-function availableLocales(kind) {
-    if (kind === 'collator') {
-        if (collatorSet === null) collatorSet = addTags(new Set(), N.locales(true));
-        return collatorSet;
-    }
-    if (availableSet === null) availableSet = addTags(new Set(), N.locales(false));
-    return availableSet;
-}
+const anyLocales = localeSet(false);
+const collatorLocales = localeSet(true);
+const availableLocales = (kind) => kind === 'collator' ? collatorLocales : anyLocales;
 
 function bestAvailableLocale(set, locale) {
     let candidate = locale;
@@ -369,9 +371,11 @@ function keyLocaleData(key, locale) {
     }
     return data;
 }
+/// Whether a key takes a value: `data` is what `keyLocaleData` gave for it.
+const takesValue = (key, data, value) => data.includes(value) || (key === 'nu' && allNumberingSystems().includes(value));
 function makeKeyLocaleData(key, locale) {
     switch (key) {
-        case 'nu': return [N.numberingSystem(locale), ...allNumberingSystems()];
+        case 'nu': return [N.numberingSystem(locale)];  // (the others: `takesValue`)
         case 'ca': return N.keywordValues('ca', locale).filter(c => c !== 'islamic' && c !== 'islamic-rgsa');
         case 'co': return [null, ...N.keywordValues('co', locale).filter(c => c !== 'standard' && c !== 'search')];
         case 'kn': return ['false', 'true'];
@@ -417,7 +421,7 @@ function resolveLocale(kind, requested, options, keys) {
             let requestedValue = keywords.get(key);
             if (key === 'ca') requestedValue = calendarAliases[requestedValue] || requestedValue;
             if (requestedValue !== '') {
-                if (data.includes(requestedValue)) {
+                if (takesValue(key, data, requestedValue)) {
                     value = requestedValue;
                     ext = '-' + key + '-' + value;
                 }
@@ -433,7 +437,7 @@ function resolveLocale(kind, requested, options, keys) {
                 if (optionsValue === '') optionsValue = 'true';
                 if (key === 'ca') optionsValue = calendarAliases[optionsValue] || optionsValue;
             }
-            if (data.includes(optionsValue) && optionsValue !== value) {
+            if (optionsValue !== value && takesValue(key, data, optionsValue)) {
                 value = optionsValue;
                 ext = '';
             }

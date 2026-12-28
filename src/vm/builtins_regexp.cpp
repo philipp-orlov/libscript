@@ -941,6 +941,25 @@ inline bool asMade(VM& vm, JSValue rx)
            o->slotAt(0)->isNumber() && vm.regexpEpoch == vm.globalEpoch;
 }
 
+/// Whether `o`, a RegExp, has a writable number for `lastIndex` and no other property of its own that stands before one of
+/// `VM::regexpSlots`: what else a program keeps on it no match reads.
+bool ownNamesPlain(VM& vm, JSObject* o)
+{
+    if (o->h.shape != vm.regexpOwnShape) {
+        Shape* const own = vm.shapeById(o->h.shape);
+        if (own->isDictionary() || !own->count)
+            return false;
+        if (const Entry first = own->entryAt(0); first.key != vm.atoms.lastIndex || first.attrs != attr::kWritable)
+            return false;
+        for (std::uint32_t i = 1; i < own->count; ++i)
+            for (const VM::RegExpSlot& s : vm.regexpSlots)
+                if (s.key == own->entryAt(i).key)
+                    return false;
+        vm.regexpOwnShape = o->h.shape;
+    }
+    return o->slotAt(0)->isNumber();
+}
+
 /// A plain RegExp made by this engine, with nothing on it or its prototype that a match could notice.
 /// As `pristine`, for what reads only `exec` (RegExpExec, `test`): that one original checked, not all.
 bool execPristineLong(VM& vm, JSValue rx)
@@ -953,10 +972,7 @@ bool execPristineLong(VM& vm, JSValue rx)
         return false;
     if (o->proto(vm) != vm.protos.regexp)
         return false;
-    Rare* r = o->rare();
-    const Shape* own = vm.shapeById(o->h.shape);
-    if ((r && r->dict) || own->count != 1 || own->key != vm.atoms.lastIndex || own->attrs != attr::kWritable ||
-        !o->slotAt(0)->isNumber())
+    if (!ownNamesPlain(vm, o))
         return false;
     if (vm.regexpEpoch == vm.globalEpoch)
         return true;
@@ -1032,11 +1048,7 @@ bool pristineLong(VM& vm, JSValue rx)
         return false;
     if (o->proto(vm) != vm.protos.regexp)
         return false;
-    Rare* r = o->rare();
-    const Shape* own = vm.shapeById(o->h.shape);
-    // Its one property is `lastIndex`, a writable number: the last a shape of one property added is that property.
-    if ((r && r->dict) || own->count != 1 || own->key != vm.atoms.lastIndex || own->attrs != attr::kWritable ||
-        !o->slotAt(0)->isNumber())
+    if (!ownNamesPlain(vm, o))
         return false;
     return methodsPristine(vm);
 }

@@ -605,6 +605,14 @@ struct GraphLower
         for (Id c : fnChecks_)
             if (at(c).in[0] == f && dominated(at(c).block))
                 check = c;
+        // (Of one function that is known, its own: that never changes.)
+        const JSValue* const k = constant(f);
+        const JSValue fn = k ? *k : check != kNo && at(check).op == NOp::CkBits ? JSValue::raw(at(check).imm) : JSValue::undefined();
+        if (isFunction(fn) && index < static_cast<JSFunction*>(asObject(fn))->nUpvals()) {
+            const JSValue box = JSValue::cell(reinterpret_cast<CellPtr>(static_cast<JSFunction*>(asObject(fn))->upvals()[index]));
+            B.holdValue(box);
+            return make1(NOp::KTag, graph::ty::Box, kNo, box.bits);
+        }
         CodeBlock* of = check != kNo && at(check).op == NOp::CkFn ? B.vm_.codeByUid(at(check).imm) : nullptr;
         for (const FnFork& k : fnForks_)
             if (!of && k.fn == f && G.blocks[k.on].preds.size() == 1 && dominated(k.on))

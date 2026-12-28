@@ -365,7 +365,14 @@ DIRECT(scriptVmArrayConcat)
             const JSValue v = thisAndArgs[i];
             if (isObject(v)) {
                 const auto* const a = static_cast<const JSArray*>(asObject(v));
-                out->appendRange(*vm, a, 0, a->length);
+                if (out->boxed() && a->boxed()) {  // (there is room)
+                    copyElements(out->store + out->length, a->store, a->length);
+                    if (out->packed == out->length)
+                        out->packed += a->packed;
+                    out->length += a->length;
+                } else {
+                    out->appendRange(*vm, a, 0, a->length);
+                }
             } else {
                 retain(v);
                 out->append(*vm, v);

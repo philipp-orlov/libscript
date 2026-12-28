@@ -3755,8 +3755,12 @@ struct GraphLower
             callee(f);
             B.ssaSmallStrings();
             const Id s = arg(0);
-            ckType(s, ty::Str);
-            def(pureC(ty::Str, reinterpret_cast<std::uint64_t>(&graphCharAt), {kVm, 0, 1}, s, arg(1)));
+            const Id tok = ckType(s, ty::Str);
+            if ((think(in.b + 2u) & ty::Int) && !noted(i_, note::Miss | note::NotInt | note::NotNum))
+                // (Past the end it is left once: the answer there is no character.)
+                def(make(NOp::CharStr, ty::Str, make(NOp::LdChar, ty::Int, s, index(in.b + 2u), tok)));
+            else
+                def(pureC(ty::Str, reinterpret_cast<std::uint64_t>(&graphCharAt), {kVm, 0, 1}, s, arg(1)));
             return true;
         }
         if (nat == stringFromCharCodeNative()) {

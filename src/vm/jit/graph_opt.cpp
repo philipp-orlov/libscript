@@ -628,7 +628,7 @@ struct Pass
             if (y && x->op == NOp::CharStr && y->op == NOp::KTag && isString(JSValue::raw(y->imm))) {
                 const StringView one = asString(JSValue::raw(y->imm))->text();
                 if (one.size() != 1) {
-                    toBool(n, false);
+                    decided(n, false);
                     break;
                 }
                 n.op = NOp::CmpI, n.cond = EQ;

@@ -1457,13 +1457,25 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
             continue;
         // `o.name` of a getter the site's cache has found on a prototype: its body run in place behind a test of the receiver.
         // A store to a setter's property likewise, the value its argument.
-        if (ssaTier && !deeper && !hot && (in.opcode() == Op::GetProp || in.opcode() == Op::PutProp) && j + 1 < n &&
+        if (ssaTier && !hot && (in.opcode() == Op::GetProp || in.opcode() == Op::PutProp) && j + 1 < n &&
             c->code[j + 1].opcode() == Op::Cache) {
             const bool set = in.opcode() == Op::PutProp;
             JSValue fn = JSValue::undefined();
             CodeBlock* C = getterAt(vm, *c, j, &fn, set);
             if (C && otherRealm(vm, static_cast<JSFunction*>(asObject(fn))))
                 C = nullptr;
+            if (C && deeper) {
+                // (As for a call: in a function run in place, and none it is in is this one.)
+                auto same = [&](const CodeBlock* b) { return b == C || (b->source == C->source && b->srcStart == C->srcStart && b->srcEnd == C->srcEnd); };
+                bool within = false, again = same(c);
+                for (const InlineSite& s : c->inlineSites) {
+                    again = again || s.end == j;
+                    if (j >= s.start && j < s.end)
+                        within = true, again = again || (s.callee && same(s.callee));
+                }
+                if (!within || again)
+                    continue;
+            }
             const std::uint32_t cost = C ? copySize(C) + C->nregs + 6 : 0;
             if (C && C != c && sameGlobals(*c, *C) && mergeable(vm, C, set ? 1u : 0u)) {
                 if (!tiny(C) || (sites.size() < kMergeMaxTinySites && addedTiny + cost <= kMergeMaxTinyAdded)) {
@@ -1475,7 +1487,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                     sites.back().getterFn = fn;
                 }
             }
-            if (!C && !set && c->callProf[j] && !(c->code[j + 1].a < c->caches.size() && (c->caches[c->code[j + 1].a].flags & InlineCache::kMegaSite))) {
+            if (!C && !set && !deeper && c->callProf[j] && !(c->code[j + 1].a < c->caches.size() && (c->caches[c->code[j + 1].a].flags & InlineCache::kMegaSite))) {
                 const std::vector<CodeBlock*> traps = calleesAt(vm, *c, j);
                 CodeBlock* T = traps.size() == 1 ? traps[0] : nullptr;
                 const bool viaFn = T && (T->made != 1 || !T->only || T->only->code != T) && !anyRest(T) && takesSelf(T);

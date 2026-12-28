@@ -1373,7 +1373,7 @@ property of the object itself needs no cell, and is learned at once. A read that
 until another read has missed in its place. Stores are learned at the second miss too (`MegaStore::missed`).
 Where other accessors are is kept apart (`VM::accessors`, `accessorOf`): for `Reflect.get`, `Reflect.has`, and the getters that
 a marked site calls. When all objects at a site have the same getter, optimized code runs it in place, also for several shapes
-(`getterAt`, `JNotGetter`). `super()` that reaches a constructor with nothing to do gives `this` with no call
+(`getterAt`, `JNotGetter`), also in a function that itself runs in place. `super()` that reaches a constructor with nothing to do gives `this` with no call
 (`doesNothing`, `VM::emptySupers`). In the graph tier, `super(n)` of a class of arrays makes the array in place, with the
 shape of the class (`superCall`). Classes with no constructor of their own can be between the two. `new` of a function in script
 that is not taken in makes `this` in place and calls the code directly (`GraphLower::construct`). A call of

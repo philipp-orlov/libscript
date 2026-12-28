@@ -6869,6 +6869,16 @@ struct GraphEmit
         a.mov(RDX, mem(RCX, made ? kCbTier1 : kCbArgsEntry));
         a.test(RDX, RDX);
         a.jcc(CE, slow);
+        if (const bool regs = c.flags & CodeBlock::kRestRegs; (c.flags & CodeBlock::kNeedsArgs) || (regs && argc >= c.params)) {
+            argumentsFor(c.flags, base, argc, !(c.flags & CodeBlock::kRestOnly) ? 0u : regs ? c.params - CodeBlock::kRestRoom - 1u : c.params, slow);
+            const unsigned at = regs ? c.params : c.params + 1u;
+            a.mov(B.R(base + 1 + at), RAX);
+            if (at <= 2)
+                a.mov(at == 1 ? R9 : R11, RAX);  // (its first registers are taken from these)
+            a.mov(RAX, B.R(base));
+            a.mov(RCX, mem(RAX, kFnCode));
+            a.mov(RDX, mem(RCX, kCbArgsEntry));
+        }
         a.movI8(mem(RCX, kCbAge), 0);
         a.lea(RDI, B.R(base + 1));
         a.lea(RSI, mem(R13, std::int32_t(sizeof(Frame))));
@@ -6937,6 +6947,38 @@ struct GraphEmit
             });
         last.push_back([this, i, &slow, &end, dst = in.a] { longWay(i, slow, end, dst); });
         movX(outG(v), 8);
+    }
+    /// What `captureArgumentsFor` makes for a callee with `flags` of a call's arguments from `from` on, in x8; no room: `slow`.
+    /// Uses the registers of `allocArray`.
+    void argumentsFor(std::uint32_t flags, unsigned base, unsigned argc, unsigned from, Label& slow)
+    {
+        const bool rest = flags & CodeBlock::kRestOnly, callee = !rest && (flags & CodeBlock::kArgsCallee);
+        const unsigned n = argc > from ? argc - from : 0;
+        const std::uint32_t places = rest ? std::max(n, JSArray::kSmall) : std::max((n + 1) & ~1u, 2u);
+        if (callee) {
+            a.cmpI32(mem(R12, B.vmOffset(&B.vm_.argumentsCalleeShape)), 0);
+            a.jcc(CE, slow);
+        }
+        B.allocArray(slow, rest ? ObjClass::Array : ObjClass::Arguments, 0, places, 0, callee ? sizeof(SlotsHeader) + 8 : 0);
+        for (unsigned k = 0; k < n; ++k) {
+            a.mov(RDX, B.R(base + 2 + from + k));
+            a.mov(mem(RAX, std::int32_t(offsetof(JSArray, small) + 8 * k)), RDX);
+        }
+        if (n)
+            a.mov32(mem(RAX, kArrayLength), std::int32_t(n));
+        if (callee) {
+            // (Its one property has a place in the cell too, as in `captureArguments`.)
+            const auto header = std::int32_t(JSArray::bytesFor(places));
+            a.mov(mem(RAX, header + std::int32_t(offsetof(SlotsHeader, rare))), 0);
+            a.movImm(RDX, std::uint64_t(2) << 32 | 1);
+            a.mov(mem(RAX, header + std::int32_t(offsetof(SlotsHeader, capacity))), RDX);
+            a.mov(RDX, B.R(base));
+            a.mov(mem(RAX, header + std::int32_t(sizeof(SlotsHeader))), RDX);
+            a.lea(RDX, mem(RAX, header + std::int32_t(sizeof(SlotsHeader))));
+            a.mov(mem(RAX, kObjSlots), RDX);
+            a.mov32(RDX, mem(R12, B.vmOffset(&B.vm_.argumentsCalleeShape)));
+            a.mov32(mem(RAX, 0), RDX);
+        }
     }
     /// The call of a function in JavaScript that is not known: what its code asks for is looked up. One that asks for more than
     /// a frame, and a native one, go the long way.
@@ -8133,7 +8175,7 @@ void GraphEmit::look(VM& vm, GraphJob& job)
                 s.callees.push_back({n.imm, C, C->nparams, !(C->flags & (CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kNoThis)),
                                      std::any_of(C->code.begin(), C->code.end(), [](const Ins& in) {
                                          return in.opcode() == Op::NewTarget || in.opcode() == Op::SetNewTarget || in.opcode() == Op::SuperCall;
-                                     })});
+                                     }), C->flags});
                 break;
             }
             default: break;

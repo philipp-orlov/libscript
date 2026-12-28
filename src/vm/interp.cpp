@@ -2137,34 +2137,53 @@ JSArray* newArgumentsRoom(VM& vm, std::uint32_t room)
     return all;
 }
 
-JSArray* captureArguments(VM& vm, const JSValue* args, std::uint32_t argc)
+/// (Compiled code makes the same cells: `GraphEmit::argumentsFor`.) `callee`: with that as its one property, whose slot is in the
+/// cell too, behind the elements.
+JSArray* captureArguments(VM& vm, const JSValue* args, std::uint32_t argc, JSValue callee = JSValue::hole())
 {
-    JSArray* all = vm.newArray(vm.protos.arguments, 0, argc);
-    all->h.cls = std::uint8_t(ObjClass::Arguments);
+    if (argc > JSArray::kMostSmall - 4) {
+        JSArray* all = newArgumentsRoom(vm, argc);
+        all->fillFresh(args, argc);
+        if (!callee.isHole())
+            all->putOwn(vm, vm.atoms.callee, callee, attr::kWritable | attr::kConfigurable);
+        return all;
+    }
+    const std::uint32_t places = std::max((argc + 1) & ~1u, 2u);
+    const std::size_t bytes = JSArray::bytesFor(places);
+    const std::uint32_t root = vm.rootShapeFor(vm.protos.arguments, 0)->id;
+    auto* const all = static_cast<JSArray*>(vm.allocCell(bytes + (callee.isHole() ? 0 : sizeof(SlotsHeader) + 8), Kind::Object, ObjClass::Arguments, 0));
+    all->h.shape = root;
+    all->slots = nullptr;
+    all->store = all->small;
+    all->site = 0;
+    all->capacity = places;
     all->fillFresh(args, argc);
+    if (callee.isHole())
+        return all;
+    auto* const header = reinterpret_cast<SlotsHeader*>(reinterpret_cast<char*>(all) + bytes);
+    header->rare = nullptr;
+    header->capacity = 1;
+    header->pad = 2;
+    all->slots = reinterpret_cast<JSValue*>(header + 1);
+    if (vm.argumentsCalleeShape) {
+        // (The shape the first one got, as a store through a cache does.)
+        all->slots[0] = callee;
+        all->h.shape = vm.argumentsCalleeShape;
+    } else {
+        all->slots[0] = JSValue::undefined();
+        all->putOwn(vm, vm.atoms.callee, callee, attr::kWritable | attr::kConfigurable);
+        if (!all->isDictionary(vm))
+            vm.argumentsCalleeShape = all->h.shape;
+    }
     return all;
 }
 
 JSArray* captureArgumentsFor(VM& vm, const CodeBlock* c, const JSValue* args, std::uint32_t argc, JSValue callee)
 {
-    if (!(c->flags & CodeBlock::kRestOnly)) {
-        JSArray* all = captureArguments(vm, args, argc);
-        if ((c->flags & CodeBlock::kArgsCallee) && isFunction(callee)) {
-            // (A function that is not sloppy, or has other than plain parameters, finds the accessor that throws on
-            // the prototype the engine gives every arguments object.)
-            if (vm.argumentsCalleeShape) {
-                // (The shape the first one got: a slot and the shape, as a store through a cache does.)
-                storeNewSlot(all, roomForAdd(vm, all, 0), callee);
-                all->h.shape = vm.argumentsCalleeShape;
-            } else {
-                retain(callee);
-                all->putOwn(vm, vm.atoms.callee, callee, attr::kWritable | attr::kConfigurable);
-                if (!all->isDictionary(vm))
-                    vm.argumentsCalleeShape = all->h.shape;
-            }
-        }
-        return all;
-    }
+    // (A function that is not sloppy, or has other than plain parameters, finds the accessor that throws on the prototype the
+    // engine gives every arguments object.)
+    if (!(c->flags & CodeBlock::kRestOnly))
+        return captureArguments(vm, args, argc, (c->flags & CodeBlock::kArgsCallee) && isFunction(callee) ? callee : JSValue::hole());
     const std::uint32_t fixed = (c->flags & CodeBlock::kRestRegs) ? restFrom(c) : c->nparams;
     const std::uint32_t n = argc > fixed ? argc - fixed : 0;
     JSArray* const rest = n <= JSArray::kMostSmall ? smallArray(vm, 0, std::max(n, JSArray::kSmall)) : vm.newArray(vm.protos.array, 0, n);

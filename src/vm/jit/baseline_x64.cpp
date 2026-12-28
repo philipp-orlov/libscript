@@ -1224,6 +1224,7 @@ struct GraphSeen
         CodeBlock* code;
         std::uint32_t params;
         bool plainThis, newTarget;  ///< a `this` that is no object is the global one there; reads `new.target`
+        std::uint32_t flags;
     };
     struct Holes
     {
@@ -4164,8 +4165,8 @@ private:
     /// An empty array of `Array.prototype`, its elements in place, made as `VM::newArray` does; else `slow`. The array,
     /// owned, in rax; clobbers rcx, rdx, rsi. False when it cannot be done here at all. `cls`: its kind, and `site`:
     /// the place that makes it (`JSArray::site`). `places`: for how many elements, up to `kMostSmall`. `shape`: of a class
-    /// of arrays.
-    bool allocArray(Label& slow, ObjClass cls = ObjClass::Array, std::uint32_t site = 0, std::uint32_t places = JSArray::kSmall, std::uint32_t shape = 0)
+    /// of arrays. `more`: bytes of the cell behind the elements, which the caller writes.
+    bool allocArray(Label& slow, ObjClass cls = ObjClass::Array, std::uint32_t site = 0, std::uint32_t places = JSArray::kSmall, std::uint32_t shape = 0, std::size_t more = 0)
     {
         CellHeader h{};
         if (shape)
@@ -4176,7 +4177,7 @@ private:
             h.shape = vm_.rootShapeFor(cls == ObjClass::Arguments ? vm_.protos.arguments : vm_.protos.array, 0)->id;
         h.cls = std::uint8_t(cls);
         h.kind = std::uint8_t(0x80 | std::uint8_t(Kind::Object));
-        allocCellHere(JSArray::bytesFor(places), h, slow, false);
+        allocCellHere(JSArray::bytesFor(places) + more, h, slow, false);
         static_assert(offsetof(JSArray, capacity) == offsetof(JSArray, length) + 4, "length and capacity in one store");
         a_.mov(mem(RAX, kObjSlots), 0);
         a_.lea(RDX, mem(RAX, std::int32_t(offsetof(JSArray, small))));
@@ -6842,8 +6843,8 @@ private:
     void ssaPutAdd(std::uint32_t i);
     void ssaPrivateRead(std::uint32_t i);
     /// The callee a `Call` has always called, by its code's uid (`callProf`), when its frame can be pushed from constants.
-    CodeBlock* ssaDirectCallee(std::uint32_t i) const;
-    static bool callsPlainly(const CodeBlock* C, std::uint32_t argc);
+    CodeBlock* ssaDirectCallee(std::uint32_t i, bool arrays = false) const;
+    static bool callsPlainly(const CodeBlock* C, std::uint32_t argc, bool arrays = false);
     void ssaDirectCall(std::uint32_t i, CodeBlock* C, Label& slow);
     JSObject* ssaInstanceProto(std::uint32_t i) const;
     void ssaInstanceOf(std::uint32_t i, JSObject* want);

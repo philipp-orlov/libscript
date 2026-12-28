@@ -4722,10 +4722,10 @@ struct GraphLower
         if (mathCall() || walkCall() || nativeCall() || tameCall() || viaCall() || nativeVia() || unboundCall() || shiftedCall() || directCall())
             return true;
         const Ins& in = code.code[i_];
-        CodeBlock* C = B.ssaDirectCallee(i_);
+        CodeBlock* C = B.ssaDirectCallee(i_, inPlace());
         if (const Node fn = at(reg(in.b)); toldReg_ == in.b && fn.op == NOp::KTag && !(static_cast<JSFunction*>(asObject(JSValue::raw(fn.imm)))->flags & JSFunction::kNative)) {
             C = static_cast<JSFunction*>(asObject(JSValue::raw(fn.imm)))->code;
-            def(callJs(B.callsPlainly(C, in.c) ? C : nullptr, asTag(reg(in.b)), asTag(reg(in.b + 1u)), ty::Any & ~(ty::Hole | ty::Uninit | ty::Box)));
+            def(callJs(B.callsPlainly(C, in.c, inPlace()) ? C : nullptr, asTag(reg(in.b)), asTag(reg(in.b + 1u)), ty::Any & ~(ty::Hole | ty::Uninit | ty::Box)));
             return true;
         }
         if (i_ < code.callTargetAt.size() && code.callTargetAt[i_] && in.opcode() == Op::Call) {
@@ -4796,7 +4796,7 @@ struct GraphLower
         if (const Node fn = at(reg(in.b + 1u)); toldReg_ == in.b && fn.op == NOp::KTag && isCall(reg(in.b)) && isFunction(JSValue::raw(fn.imm)) &&
                                                 !(static_cast<JSFunction*>(asObject(JSValue::raw(fn.imm)))->flags & JSFunction::kNative)) {
             CodeBlock* const C = static_cast<JSFunction*>(asObject(JSValue::raw(fn.imm)))->code;
-            def(callJs(B.callsPlainly(C, in.c - 1u) ? C : nullptr, asTag(reg(in.b + 1u)), asTag(reg(in.b + 2u)), ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), 1));
+            def(callJs(B.callsPlainly(C, in.c - 1u, inPlace()) ? C : nullptr, asTag(reg(in.b + 1u)), asTag(reg(in.b + 2u)), ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), 1));
             return true;
         }
         const CodeBlock::CallTargets& t = code.callTargets[code.callTargetAt[i_] - 1];
@@ -4808,7 +4808,7 @@ struct GraphLower
             return false;
         const bool one = t.viaUid != ~std::uint64_t(0) && !t.viaMore[0];
         CodeBlock* C = one ? B.vm_.codeByUid(t.viaUid) : nullptr;
-        if (C && !B.callsPlainly(C, in.c - 1u))
+        if (C && !B.callsPlainly(C, in.c - 1u, inPlace()))
             C = nullptr;
         B.holdValue(*call);
         ckBits(asTag(reg(in.b)), call->bits);

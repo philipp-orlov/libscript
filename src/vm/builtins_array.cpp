@@ -2375,13 +2375,18 @@ const struct
     let len, out;
     if (thisArg !== void 0 || typeof callback !== 'function' || (len = sized(this)) < 0 || (out = alike(this, len)) === void 0)
         return slowTyped(2, this, callback, thisArg);
-    let n = 0;
+    let n = 0, lost = false;  // (`lost`: a callback made the array shorter, and what was there is no BigInt)
     for (let k = 0; k < len; k++) {
         const v = this[k];
-        if (callback(v, k, this))
-            out[n++] = v;
+        if (callback(v, k, this)) {
+            if (v === void 0 && typeof out[0] === 'bigint')
+                lost = true;
+            else
+                out[n] = v;
+            n++;
+        }
     }
-    return shorter(out, n);
+    return shorter(this, out, n, lost);
 })JS"},
     {"some", 18874368, R"JS(function (callback, thisArg = void 0) {
     let len;

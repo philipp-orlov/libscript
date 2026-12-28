@@ -1763,6 +1763,30 @@ TEST(theMethodsOfTypedArraysThatCallBackAreLoops)
              std::string("300 45 0,1.5,NaN,0,10000000000,1,4294967295 1,4294967295 45 10000000000,0,NaN,1.5 1f262d 765 1--4294967295 1.5,NaN,0,10000000000 1 257 false true -1 2 -1 1,5 45 -128,-3,5,127 -49,-48,-47"));
 }
 
+TEST(typedArraysThatGoShorterUnderACallback)
+{
+    // What `filter` keeps past the end is undefined: NaN, 0, or no BigInt, which is told after all calls. The species is that of the end.
+    js::Context ctx;
+    CHECK_EQ(ctx.eval(R"JS(
+        const one = (T, v, cut, way) => {
+            const b = new ArrayBuffer(32, { maxByteLength: 64 }), t = new T(b).fill(v); let calls = 0;
+            const f = (x, k) => { calls++; if (k === 1) cut(b, t); return true; };
+            try { return '0:' + (way ? t.filter(f, 1) : t.filter(f)).join(' ') + ':' + calls; } catch (e) { return e.name + calls; }
+        };
+        const small = (b) => b.resize(8), gone = (b) => b.transfer();
+        const kinds = () => [0, 1].map((way) => [one(Float64Array, 1.5, small, way), one(Int32Array, 7, small, way), one(BigInt64Array, 3n, small, way), one(Float32Array, 2, gone, way), one(BigUint64Array, 3n, gone, way)].join()).join('|');
+        const first = kinds(); let bad = 0;
+        for (let i = 0; i < 4000; i++) bad += kinds() !== first;
+        class Mine extends Uint8Array {}
+        const other = (n) => { const t = new Uint8Array([1, 2, 3]); return t.filter((v) => { t.constructor = Mine; return v <= n; }); };
+        const names = []; for (let i = 0; i < 3000; i++) names.push(other(3).constructor.name + other(2).constructor.name);
+        let w = 0;
+        for (let i = 0; i < 4000; i++) w += new Float64Array([0, 1, 2]).with(-0.5, 123)[0] + new Uint8Array([5, 6]).with(-0, 7)[0] + new Int8Array([5, 6]).at(-0.9);
+        [bad, first, [...new Set(names)], w].join('\n')
+    )JS").toString(),
+             std::string("0\n0:1.5 1.5 NaN NaN:4,0:7 7 0 0 0 0 0 0:8,TypeError4,0:2 2 NaN NaN NaN NaN NaN NaN:8,TypeError4|0:1.5 1.5 NaN NaN:4,0:7 7 0 0 0 0 0 0:8,TypeError4,0:2 2 NaN NaN NaN NaN NaN NaN:8,TypeError4\nMineMine\n540000"));
+}
+
 TEST(codeMadeForAsWasPrototypesSeesTheirChange)
 {
     // Each in a context of its own: a function made hot, then a change of a prototype, then the answer.

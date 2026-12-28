@@ -109,9 +109,9 @@ inline constexpr std::uint16_t kNamed = 1024;  ///< an object without elements r
 /// Of an `IterNext`, which reads no element: the iterator was one of a Map's or a Set's keys or values, or another. Of an
 /// `IterInit`: a Map or a Set began to be walked (`bi::tableWalk`), or something else that is no array. Of an `IterInit` or a
 /// `GetIteratorObj`: a generator that iterates as made, or an iterator of the runtime (`bi::nativeIterates`). Of an `IterInit` or an `IterNext`: a typed array, of doubles or of a kind in
-/// `CodeBlock::elemKinds`. Of a `JNotPairs`: the entries of an array.
+/// `CodeBlock::elemKinds`. Of a `JNotPairs`: the entries of an array. Of an `IterNext`: a Map's entries, each an array made for it.
 inline constexpr std::uint8_t kTableIter = 1, kOtherIter = 2, kGenIter = 4, kTypedIter = 8, kDoublesIter = 16, kArrayEntries = 32,
-                              kNativeIter = 64;
+                              kNativeIter = 64, kMapIter = 128;
 /// Of a `NewArray`: an array made there with no place for an element in its cell got one, and one made with a few got more than
 /// those (`VM::literalPlaces`).
 inline constexpr std::uint16_t kGrows = 2048, kGrowsMore = 4096;

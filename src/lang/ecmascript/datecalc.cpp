@@ -112,21 +112,21 @@ double day(double t) { return std::floor(t / kMsPerDay); }
 double timeWithinDay(double t) { return positiveMod(t, kMsPerDay); }
 
 /// Days from 1970-01-01 to the first day of `month` (0-based) of `year`, proleptic Gregorian: Howard Hinnant's
-/// days_from_civil, in doubles, since a time value's years go well beyond what an int day count holds exactly.
+/// days_from_civil. (`year` and `month` are whole numbers, and no year is past the 400,000 of `makeDay`.)
 double daysFromCivil(double year, double month, double dayOfMonth)
 {
-    const double y = month <= 1 ? year - 1 : year;
-    const double era = std::floor(y / 400);
-    const double yoe = y - era * 400;
-    const double m = month + 1;  // 1..12
-    const double doy = std::floor((153 * (m > 2 ? m - 3 : m + 9) + 2) / 5) + dayOfMonth - 1;
-    const double doe = yoe * 365 + std::floor(yoe / 4) - std::floor(yoe / 100) + doy;
-    return era * 146097 + doe - 719468;
+    const std::int64_t y = std::int64_t(year) - (month <= 1);
+    const std::int64_t era = (y >= 0 ? y : y - 399) / 400;
+    const std::int64_t yoe = y - era * 400;
+    const int m = int(month) + 1;  // 1..12
+    const std::int64_t doy = (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5;
+    return double(era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468) + (dayOfMonth - 1);
 }
 
 /// The days in `month` (0-based) of `year`.
 double daysInMonth(double year, double month)
 {
+    year = std::fmod(year, 400);  // (they are the same every 400 years, and a text can say any year)
     return daysFromCivil(month >= 11 ? year + 1 : year, month >= 11 ? 0 : month + 1, 1) - daysFromCivil(year, month, 1);
 }
 
@@ -135,18 +135,17 @@ struct Civil
     double year, month, date;  // month 0-based, date 1-based
 };
 
-Civil civilFromDays(double z)
+/// (In whole numbers: a time value has no more than 1e8 days, with what a zone adds.)
+Civil civilFromDays(double days)
 {
-    z += 719468;
-    const double era = std::floor(z / 146097);
-    const double doe = z - era * 146097;
-    const double yoe = std::floor((doe - std::floor(doe / 1460) + std::floor(doe / 36524) - std::floor(doe / 146096)) / 365);
-    const double y = yoe + era * 400;
-    const double doy = doe - (365 * yoe + std::floor(yoe / 4) - std::floor(yoe / 100));
-    const double mp = std::floor((5 * doy + 2) / 153);
-    const double d = doy - std::floor((153 * mp + 2) / 5) + 1;
-    const double m = mp < 10 ? mp + 3 : mp - 9;  // 1..12
-    return {m <= 2 ? y + 1 : y, m - 1, d};
+    const std::int64_t z = std::int64_t(days) + 719468;
+    const std::int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    const auto doe = unsigned(z - era * 146097);
+    const unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    const unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const unsigned mp = (5 * doy + 2) / 153;
+    const unsigned m = mp < 10 ? mp + 3 : mp - 9;  // 1..12
+    return {double(era * 400 + yoe + (m <= 2)), double(m - 1), double(doy - (153 * mp + 2) / 5 + 1)};
 }
 
 double yearFromTime(double t) { return civilFromDays(day(t)).year; }
@@ -225,49 +224,78 @@ double systemOffsetAt(double utc)
 #endif
 }
 
-/// The instants from `from` to `to` have one offset, as far as a thread has looked.
+/// No zone changes its offset twice within this time (V8 takes the same).
+constexpr double kOneChange = 19 * kMsPerDay;
+
+/// The offsets of the `kOneChange` of number `at`, in seconds, as a thread has found them.
 struct OffsetSpan
 {
-    double from = 1, to = 0, offset = 0;
+    std::int32_t at = 0;
+    std::int32_t first = 0, second = 0, change = 0;  ///< `first` to `change`, a time in the span, from there on `second`
     std::uint32_t epoch = 0;
     std::uint32_t uses = 0;  ///< left before the C library is asked again
 };
-/// No zone changes its offset twice within this time (V8 takes the same).
-constexpr double kOneChange = 19 * kMsPerDay;
+constexpr std::int32_t kSpans = 512;  // (some twenty years)
+
+const OffsetSpan& spanAt(std::int32_t at)
+{
+    thread_local OffsetSpan spans[kSpans];
+    const std::uint32_t epoch = g_zoneEpoch.load(std::memory_order_relaxed);
+    auto place = [&](std::int32_t k) -> OffsetSpan& { return spans[std::uint32_t(k) % kSpans]; };
+    auto known = [&](std::int32_t k) { return place(k).at == k && place(k).epoch == epoch && place(k).uses != 0; };
+    OffsetSpan& s = place(at);
+    if (!known(at)) {
+        auto offset = [&](std::int32_t second) { return std::int32_t(systemOffsetAt(double(at) * kOneChange + second * 1000.0) / 1000); };
+        std::int32_t from = 0, to = std::int32_t(kOneChange / 1000);
+        const std::int32_t first = known(at - 1) ? place(at - 1).second : offset(from), second = known(at + 1) ? place(at + 1).first : offset(to);
+        if (first == second)
+            to = 0;
+        // Where it changes: at a whole hour, mostly.
+        for (std::int32_t unit : {3600, 1})
+            while (to - from > unit && !(unit == 1 && offset(to - 1) == first)) {
+                const std::int32_t middle = from + (to - from) / unit / 2 * unit;
+                (offset(middle) == first ? from : to) = middle;
+            }
+        s = {at, first, second, to, epoch, 500};
+    }
+    --s.uses;
+    return s;
+}
+
+/// The time around the last one asked for in which the offset stays as it is.
+struct Steady
+{
+    double from = 0, to = 0, offset = 0;
+    std::uint32_t epoch = 0;
+    std::uint32_t uses = 0;  ///< (as in `OffsetSpan`)
+
+    bool holds(double first, double last) noexcept
+    {
+        if (!(first >= from && last < to) || !uses || epoch != g_zoneEpoch.load(std::memory_order_relaxed))
+            return false;
+        --uses;
+        return true;
+    }
+};
+thread_local Steady t_steady;
 
 }  // namespace
 
 /// The host's offset from UTC at the instant `utc`, in milliseconds.
 double offsetAt(double utc)
 {
-    if (!std::isfinite(utc))
+    if (!(std::fabs(utc) < 8.7e15))  // (nor of what no time value can be)
         return 0;
     if (const LocalZone* zone = g_zone.load(std::memory_order_acquire); zone && zone->offset)
         return zone->offset(utc, zone->data);
-    thread_local OffsetSpan span;
-    const std::uint32_t epoch = g_zoneEpoch.load(std::memory_order_relaxed);
-    if (span.epoch == epoch && span.uses != 0) {
-        --span.uses;
-        if (utc >= span.from && utc <= span.to)
-            return span.offset;
-        // Just past an end: when the offset is the same one step further on, no change lies between.
-        if (utc > span.to && utc <= span.to + kOneChange) {
-            const double next = span.to + kOneChange;
-            if (systemOffsetAt(next) == span.offset) {
-                span.to = next;
-                return span.offset;
-            }
-        } else if (utc < span.from && utc >= span.from - kOneChange) {
-            const double next = span.from - kOneChange;
-            if (systemOffsetAt(next) == span.offset) {
-                span.from = next;
-                return span.offset;
-            }
-        }
-    }
-    const double offset = systemOffsetAt(utc);
-    span = OffsetSpan{utc, utc, offset, epoch, 500};
-    return offset;
+    if (t_steady.holds(utc, utc))
+        return t_steady.offset;
+    const double at = std::floor(utc / kOneChange);
+    const OffsetSpan& s = spanAt(std::int32_t(at));
+    const double from = at * kOneChange, change = from + 1000.0 * s.change;
+    const bool before = utc < change;
+    t_steady = {before ? from : change, before ? change : from + kOneChange, 1000.0 * (before ? s.first : s.second), s.epoch, s.uses};
+    return t_steady.offset;
 }
 
 double localTime(double t) { return t + offsetAt(t); }
@@ -278,6 +306,8 @@ double utcOf(double local)
 {
     if (!std::isfinite(local))
         return kNaN;
+    if (!g_zone.load(std::memory_order_acquire) && t_steady.holds(local - kMsPerDay, local + kMsPerDay))
+        return local - t_steady.offset;
     const double before = offsetAt(local - kMsPerDay), after = offsetAt(local + kMsPerDay);
     if (before == after || offsetAt(local - before) == before || offsetAt(local - after) != after)
         return local - before;

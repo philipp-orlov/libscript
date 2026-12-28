@@ -25,6 +25,9 @@ namespace internal {
 namespace ecmascript {
 class FunctionTexts;
 struct ProgramFunctions;
+namespace regex {
+struct TextPairs;
+}
 }
 namespace vm {
 
@@ -614,7 +617,7 @@ struct RealmState
     /// The array methods that call back, written in JavaScript (builtins_array.cpp): made at the first use, undefined
     /// before. `callbackElements`: the elements the native loops of those methods have done, up to where the
     /// JavaScript loops take over.
-    JSValue scriptCallbacks[27];
+    JSValue scriptCallbacks[28];
     /// The built-in functions written in JavaScript (builtins_script.cpp): made at the first use, undefined before.
     JSValue scriptBuiltins[16];
     /// What intl.js exports (builtins_intl.cpp): undefined before the first use of Intl, null with no ICU on the system.
@@ -637,6 +640,14 @@ struct RealmState
     /// there.
     std::uint32_t regexpEpoch = ~0u;
     std::uint32_t regexpOwnShape = kNoShape;  ///< the last shape of a RegExp found to have no own name of those (`ownNamesPlain`)
+    /// The text that a RegExp was last tried on, and the pairs of units in it once `times` more were (`textLacks`).
+    struct TriedText
+    {
+        std::uint64_t text = 0;
+        std::uint32_t length = 0, collections = 0, times = 0;
+        bool read = false;
+        std::shared_ptr<ecmascript::regex::TextPairs> pairs;
+    } tried;
     /// `[Symbol.iterator]` of Set's and Map's prototypes as made, and where `globalEpoch` was when they were found so.
     JSValue tableIterators[2] = {JSValue::undefined(), JSValue::undefined()};
     std::uint32_t tableEpoch[2] = {~0u, ~0u};
@@ -988,6 +999,8 @@ struct VM : EngineRuntime, RealmState
     JSObject* newObject(JSObject* proto, std::uint8_t aux = 3);
     /// The inline slots `Object.create(proto)` gives: what the objects of its shapes were seen to have use for.
     std::uint8_t createSlots(JSObject* proto);
+    /// What `Object.create(proto)` makes: with as many slots in place as objects of that prototype were seen to want.
+    JSObject* createObject(JSObject* proto);
     /// `this` for `new f`, whose prototype has the root `root`.
     JSObject* newThis(JSFunction* f, Shape* root);
     /// Give the first objects made under the prototype of the first root `base`, and all to come, the slots those had use for.
@@ -1530,6 +1543,16 @@ struct VM : EngineRuntime, RealmState
     {
         return plainIndexReads[(shape * 0x9e3779b1u + std::uint32_t(n) * 0x85ebca6bu) >> 24];
     }
+    /// `o[n] = v` for such an object, one of `Object.prototype`'s: the slot, and the shape that it gets with it (0: it has the name).
+    struct PlainIndexPut
+    {
+        std::uint32_t shape = 0, slot = 0, next = 0;
+        std::int32_t n = -1;
+    };
+    PlainIndexPut& plainIndexPutOf(std::uint32_t shape, std::int32_t n) noexcept
+    {
+        return plainIndexPuts[(shape * 0x9e3779b1u + std::uint32_t(n) * 0x85ebca6bu) >> 26];
+    }
     /// The names of the proxy traps, each interned when first asked for, by the address of its literal (`trapOf`).
     struct TrapKey
     {
@@ -1949,9 +1972,27 @@ struct VM : EngineRuntime, RealmState
     std::vector<NumberText> numberNames;
     NumberText& numberNameOf(JSValue v) noexcept { return numberNames[(v.bits * base::kGoldenRatio64) >> 54]; }
     std::uint32_t smallNumberTexts = 0;  ///< texts made of numbers below `kSmallIndexKeys`
-    /// The last shape `JSObject::takeAllFrom` made in another tree: the ids of the source's shape, of the empty one and
-    /// of the result. Looked at again before it is used.
-    std::uint32_t takenFrom = 0, takenRoot = 0, takenTo = 0;
+    /// The shapes `JSObject::takeAllFrom` made last in other trees: the ids of the source's shape, of the empty one and of the
+    /// result. `takenIds` has a bit for each id in the table.
+    struct Taken
+    {
+        std::uint32_t from = 0, root = 0, to = 0;
+    };
+    Taken taken[64];
+    std::uint64_t takenIds = 0;
+    void forgetTaken() noexcept
+    {
+        std::fill(std::begin(taken), std::end(taken), Taken{});
+        std::fill(std::begin(groupsShapes), std::end(groupsShapes), GroupsShape{});
+        takenIds = 0;
+    }
+    /// The shapes of the `groups` objects of matches: the pattern's number, the shape of an object with no prototype and no property,
+    /// and the one with the pattern's names (in `takenIds` as well).
+    struct GroupsShape
+    {
+        std::uint64_t pattern = 0;
+        std::uint32_t root = 0, shape = 0;
+    } groupsShapes[8];
     /// The shape of a function that nothing was asked of yet, and the one that its `length` and `name` give it (1: and its `prototype`).
     struct FunctionShapes { std::uint32_t from = 0, to = 0; } functionShapes[2];
     /// Set by `SetEvalScope` just before a call that may be a direct `eval`.
@@ -2157,6 +2198,7 @@ public:
     /// How plain objects of the shapes met last become primitive values (`textPlanOf`), by shape: forgotten with `accessors`.
     TextPlan textPlans[32];
     OwnName ownNames[256] = {};
+    PlainIndexPut plainIndexPuts[64];
     /// By the low bits of its shape, the first eight bytes of the header (shape, class, flags) of an object that limits no answer
     /// of a `get` or `set` trap as the target of a proxy: what compiled code that called one looks at (`trapStub`).
     std::uint64_t openTargets[256] = {};

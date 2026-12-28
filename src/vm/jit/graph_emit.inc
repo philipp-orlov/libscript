@@ -1371,7 +1371,7 @@ struct GraphEmit
         case NOp::CallN: return note::NotNum;
         case NOp::PutElem: return n.aux & 2 ? note::Shape | note::Miss : note::Shape;
         case NOp::HasOwn: return n.cond == 2 ? note::Miss : note::Shape;
-        case NOp::LdPoly: return n.flag & kFMega ? note::Shape | note::Miss : note::Shape;
+        case NOp::LdPoly: return n.cond == kLengths ? note::Other : n.flag & kFMega ? note::Shape | note::Miss : note::Shape;
         case NOp::LdElemAny: return note::Miss | note::Overflow;
         case NOp::StTypedAny: return note::Miss;
         case NOp::CkShapes: return note::Shape | (n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::PutProp ? note::Other : note::Miss);
@@ -4584,9 +4584,10 @@ struct GraphEmit
         }
         const std::uint32_t site = cls == ObjClass::Arguments || (cls == ObjClass::Array && (!literal || n.imm >= JSArray::kSmall)) ? 0 : seen.at(n.bc)->array;
         const std::uint32_t shape = literal ? 0 : std::uint32_t(n.imm >> 32);  // (of a class of arrays)
-        const bool zeros = n.cond;  // (as many as it has elements, else holes)
+        const bool zeros = n.cond == 1;  // (as many as it has elements, else holes)
+        const bool pair = n.cond == 2;   // (two places, which are filled at once)
         const std::uint64_t hole = zeros ? JSValue::int32(0).bits : cls == ObjClass::NumArray ? JSArray::kNumHole : kHole;
-        B.allocArray(slow, cls, site, sized || !literal ? JSArray::kSmall : std::uint32_t(n.imm), shape);
+        B.allocArray(slow, cls, site, pair ? 2 : sized || !literal ? JSArray::kSmall : std::uint32_t(n.imm), shape);
         if (sized) {
             a.rawImm(kT3, hole);
             for (std::uint32_t k = 0; k < JSArray::kSmall; ++k)
@@ -4659,7 +4660,13 @@ struct GraphEmit
             return;
         }
         Label& done = labels.emplace_back();
-        coldWays(v, sized ? long_ : slow, [this, x = n.in[0], bc = n.bc, shape, zeros](Label&) {
+        coldWays(v, sized ? long_ : slow, [this, x = n.in[0], bc = n.bc, shape, zeros, pair](Label&) {
+            if (pair) {
+                movX(0, kVm);
+                cCall(reinterpret_cast<std::uint64_t>(&graphPair));
+                movX(kT3, 8);
+                return;
+            }
             if (zeros) {
                 a.raw(0x2A0003E0u | unsigned(gpr(x, kT0)) << 16 | 1u);  // mov w1, w
                 movX(0, kVm);
@@ -4685,6 +4692,14 @@ struct GraphEmit
             movX(kT3, 8);
         }, done, d);
         a.bind(done);
+    }
+    static JSArray* graphPair(VM* vm) noexcept
+    {
+        try {
+            return vm->newArray(vm->protos.array, 0, 2);
+        } catch (...) {
+            return nullptr;
+        }
     }
     static JSArray* graphNewArray(VM* vm, std::uint32_t n, CodeBlock* code, std::uint32_t index, std::uint32_t shape) noexcept
     {

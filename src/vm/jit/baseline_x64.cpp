@@ -13467,6 +13467,8 @@ bool VM::forgetShapeIds() noexcept
         t = TrapPlace{};
     for (PlainIndexRead& r : plainIndexReads)
         r = PlainIndexRead{};
+    for (PlainIndexPut& p : plainIndexPuts)
+        p = PlainIndexPut{};
     for (std::uint32_t& id : noThenShapes)
         id = 0;
     for (ForInProto& p : forInProtos)
@@ -13494,7 +13496,7 @@ bool VM::forgetShapeIds() noexcept
         f = JsonFinal{};
     for (RootHit& h : rootHits_)
         h = RootHit{};
-    takenFrom = takenRoot = takenTo = 0;
+    forgetTaken();
     functionShapes[0] = functionShapes[1] = FunctionShapes();
     return true;
 }

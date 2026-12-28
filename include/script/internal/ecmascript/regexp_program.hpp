@@ -134,6 +134,42 @@ struct SetScan
     const CodeSet* set = nullptr;
 };
 
+/// Which pairs of neighbors a text has, of units below 128: a capital letter is the small one (`c | 32`).
+struct TextPairs
+{
+    std::uint64_t bits[64] = {};
+    static unsigned of(unsigned a, unsigned b) noexcept
+    {
+        const auto six = [](unsigned c) { return (c & 31) | (c >> 1 & 32); };
+        return six(a) << 6 | six(b);
+    }
+    void read(std::u16string_view s) noexcept
+    {
+        std::fill(std::begin(bits), std::end(bits), 0);
+        for (std::size_t i = 1; i < s.size(); ++i)
+            if ((s[i - 1] | s[i]) < 128)
+                add(of(s[i - 1], s[i]));
+    }
+    void add(unsigned pair) noexcept { bits[pair >> 6] |= std::uint64_t(1) << (pair & 63); }
+    bool has(unsigned pair) const noexcept { return bits[pair >> 6] >> (pair & 63) & 1; }
+};
+
+/// What every match of a program has in it: one of `ways` texts, of which some pairs are kept (`TextPairs::of`).
+struct NeededPairs
+{
+    static constexpr unsigned kWays = 12, kPairs = 3;
+    std::uint16_t pairs[kWays][kPairs] = {};
+    std::uint8_t ways = 0;  ///< 0: nothing is known
+    /// Whether a text with the pairs `t` can have a match.
+    bool in(const TextPairs& t) const noexcept
+    {
+        for (unsigned k = 0; k < ways; ++k)
+            if (t.has(pairs[k][0]) && t.has(pairs[k][1]) && t.has(pairs[k][2]))
+                return true;
+        return ways == 0;
+    }
+};
+
 struct Program : std::enable_shared_from_this<Program>
 {
     std::vector<std::uint32_t> code;
@@ -153,6 +189,7 @@ struct Program : std::enable_shared_from_this<Program>
     /// (`edges & 1`), or at its end (`edges & 2`). 0: not known to.
     std::uint8_t edges = 0;
     std::int32_t edgeSet = -1;
+    NeededPairs needed;
     bool leadWorth = false;      ///< that is a set of units often met: `lead` may tell more
     std::u16string source;       ///< the pattern, when `leadWorth`
     mutable LeadScan lead;       ///< made with the native matcher, its one reader (`noteLead`)

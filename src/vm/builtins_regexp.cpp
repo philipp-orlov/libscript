@@ -51,7 +51,7 @@ struct RegExpText
     /// Null until it is first matched (`compile`): the pattern has been checked, and a program makes many at its start that it
     /// never uses.
     std::shared_ptr<const regex::Program> program;
-    /// `program`, when it is there and a match of it is an array of texts only: no named groups, no flag d.
+    /// `program`, when it is there and has no flag d.
     const regex::Program* plain = nullptr;
     bool moves = false;  ///< with `plain`: whether `lastIndex` counts (flag g or y)
     String source;
@@ -63,7 +63,7 @@ struct RegExpText
     void setProgram(std::shared_ptr<const regex::Program> p)
     {
         program = std::move(p);
-        plain = program && program->names.empty() && !(flags & regex::kHasIndices) ? program.get() : nullptr;
+        plain = program && !(flags & regex::kHasIndices) ? program.get() : nullptr;
         moves = (flags & (regex::kGlobal | regex::kSticky)) != 0;
     }
     void release() noexcept
@@ -530,12 +530,53 @@ void noteMatchProperties(VM& vm, JSArray* a, std::int32_t index, JSValue input, 
     }
 }
 
-/// The array a match makes, from the matcher's registers (two for each of `groups`), for a pattern without named
-/// groups and without the `d` flag. Nothing matches while it is made, so the registers stay as they are. Owned; or
+/// The `groups` object of the match array `a` of a pattern that has names, from the texts in the array.
+[[gnu::noinline]] void addGroups(VM& vm, const RegExpText& text, JSArray* a)
+{
+    const auto& names = text.program->names;
+    const auto valueOf = [&](const regex::NamedGroup& ng) {
+        for (const std::uint32_t group : ng.groups)
+            if (const JSValue v = a->get(group); !v.isUndefined())
+                return v;
+        return JSValue::undefined();
+    };
+    JSObject* const g = vm.newObject(static_cast<JSObject*>(nullptr));
+    const Handle keep = Handle::adopt(toJSValue(g));
+    VM::GroupsShape& known = vm.groupsShapes[text.id % std::size(vm.groupsShapes)];
+    const std::uint32_t root = g->h.shape, n = std::uint32_t(names.size());
+    if (known.pattern == text.id && known.root == root) {
+        if (n > g->h.aux)
+            g->reserveSlot(vm, n - 1);
+        for (std::uint32_t k = 0; k < n; ++k)
+            retain(*g->slotAt(k) = valueOf(names[k]));
+        g->h.shape = known.shape;
+    } else {
+        for (const regex::NamedGroup& ng : names) {
+            const JSValue v = valueOf(ng);
+            retain(v);
+            const Key k = vm.internKey(StringView(ng.name));
+            g->putOwn(vm, k, v, attr::kDefault);
+            detail::decRef(k);
+        }
+        if (const Shape* const s = g->shapeOf(vm); !s->isDictionary() && s->count == n) {
+            known = {text.id, root, s->id};
+            vm.takenIds |= std::uint64_t(1) << (root & 63) | std::uint64_t(1) << (s->id & 63);
+        }
+    }
+    retain(keep.get());
+    if (a->h.shape == vm.matchShape)
+        a->slots[2] = keep.get();
+    else
+        a->putOwn(vm, vm.atoms.groups, keep.get(), attr::kDefault);
+}
+
+/// The array a match makes, from the matcher's registers (two for each of `groups`), for a pattern without the `d`
+/// flag. Nothing matches while it is made, so the registers stay as they are. Owned; or
 /// (`Direct`) handed over to compiled code (`directResult`), young when it can be.
 template <bool Direct = false>
-JSValue matchArrayPlain(VM& vm, JSValue input, StringView s, const std::int32_t* bounds, std::size_t groups)
+JSValue matchArrayPlain(VM& vm, const RegExpText& text, JSValue input, StringView s, const std::int32_t* bounds)
 {
+    const std::size_t groups = text.program->groups;
     constexpr std::uint32_t kProperties = 4;  // (`JSObject::growSlots` gives no fewer)
     constexpr std::size_t kPlaces = 16;
     if (!vm.matchRoot) [[unlikely]] {
@@ -545,6 +586,8 @@ JSValue matchArrayPlain(VM& vm, JSValue input, StringView s, const std::int32_t*
             a->append(vm, bounds[2 * g] < 0 ? JSValue::undefined()
                                             : partOf(vm, input, s, std::size_t(bounds[2 * g]), std::size_t(bounds[2 * g + 1] - bounds[2 * g])));
         noteMatchProperties(vm, a, bounds[0], input, JSValue::undefined());
+        if (!text.program->names.empty())
+            addGroups(vm, text, a);
         if (Direct)
             return JSValue::raw(directResult(vm, keep.take()));
         return keep.take();
@@ -591,6 +634,11 @@ JSValue matchArrayPlain(VM& vm, JSValue input, StringView s, const std::int32_t*
     a->slots[2] = a->slots[3] = JSValue::undefined();
     a->h.shape = vm.matchShape;
     retain(input);
+    if (!text.program->names.empty()) {
+        const Handle keep = Handle::adopt(toJSValue(a));
+        addGroups(vm, text, a);
+        retain(keep.get());
+    }
     return Direct ? JSValue::raw(directResult(vm, toJSValue(a))) : toJSValue(a);
 }
 
@@ -700,7 +748,7 @@ JSValue builtinExec(VM& vm, JSValue re, JSValue input)
     if (isString(input) && shapeAsMade(vm, o) && o->slotAt(0)->isInt32()) [[likely]] {
         const regex::Program& program = d->program();
         const unsigned flags = d->flags();
-        if (!(flags & regex::kHasIndices) && program.names.empty()) {
+        if (!(flags & regex::kHasIndices)) {
             JSValue* const lastIndex = o->slotAt(0);
             const bool useIndex = (flags & (regex::kGlobal | regex::kSticky)) != 0;
             const StringView s = asString(input)->text();
@@ -716,7 +764,7 @@ JSValue builtinExec(VM& vm, JSValue re, JSValue input)
             if (useIndex)
                 *lastIndex = JSValue::int32(bounds[1]);
             noteLegacyBounds(vm, d, input, bounds, groups);
-            return matchArrayPlain(vm, input, s, bounds, groups);
+            return matchArrayPlain(vm, *d->text, input, s, bounds);
         }
     }
     Handle text = Handle::adopt(toStringValue(vm, input));
@@ -1256,13 +1304,48 @@ NATIVE(regexpExec)
     return builtinExec(vm, self, arg(args, argc, 0));
 }
 
+[[gnu::noinline]] bool readTried(VM::TriedText& t, StringView s) noexcept
+{
+    constexpr std::size_t kLongest = 4096;
+    if (s.size() > kLongest || ++t.times * 32 < s.size() + 64)
+        return false;
+    try {
+        if (!t.pairs)
+            t.pairs = std::make_shared<regex::TextPairs>();
+    } catch (...) {
+        return false;
+    }
+    t.pairs->read(s);
+    return t.read = true;
+}
+
+/// Whether no match of `program` can be in the text `s` of `input`, by the pairs of units in it. A program that tries many patterns on
+/// one text (what browser, what language) finds most of them not there: from the time that as many were tried as the reading costs.
+[[gnu::always_inline]] inline bool textLacks(VM& vm, const regex::Program& program, JSValue input, StringView s) noexcept
+{
+    if (!program.needed.ways)
+        return false;
+    VM::TriedText& t = vm.tried;
+    if (t.text != input.bits || t.length != s.size() || t.collections != vm.collections) {
+        t.text = input.bits;  // (an address is another string's only after a collection)
+        t.length = std::uint32_t(s.size());
+        t.collections = vm.collections;
+        t.times = 0;
+        t.read = false;
+        return false;
+    }
+    if (!t.read && !readTried(t, s)) [[unlikely]]
+        return false;
+    return !program.needed.in(*t.pairs);
+}
+
 /// The match itself, for `execDirect` and `execKnown`. `looked`: the first unit at `at` was found to fit.
 template <bool TestOnly>
 [[gnu::always_inline]] inline std::uint64_t matchDirect(VM& vm, JSValue re, const RegExpData* d, const regex::Program* program,
                                                        JSValue* lastIndex, JSValue input, StringView s, std::uint32_t at, bool useIndex, bool looked) noexcept
 {
     regex::Matcher& matcher = *scratchNow;
-    const int found = at > s.size() ? 0 : looked ? jit::regexRunAt(*program, s, at, matcher) : jit::regexRun(*program, s, at, matcher);
+    const int found = at > s.size() || (!useIndex && textLacks(vm, *program, input, s)) ? 0 : looked ? jit::regexRunAt(*program, s, at, matcher) : jit::regexRun(*program, s, at, matcher);
     if (found <= 0) {
         if (found < 0) [[unlikely]]
             return 0;
@@ -1277,7 +1360,7 @@ template <bool TestOnly>
     if (TestOnly)
         return JSValue::boolean(true).bits;
     try {
-        return matchArrayPlain<true>(vm, input, s, bounds, program->groups).bits;
+        return matchArrayPlain<true>(vm, *d->text, input, s, bounds).bits;
     } catch (...) {
         if (useIndex)
             *lastIndex = JSValue::int32(std::int32_t(at));  // (no memory: the native does it all again, and throws)

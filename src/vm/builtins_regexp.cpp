@@ -385,14 +385,21 @@ bool toLengthOf(VM& vm, JSValue v, double* out)
     return true;
 }
 
+/// Whether `o` is a RegExp of the shape a literal's has (`newRegExpLiteral`), or of the last one found as good
+/// (`ownNamesPlain`): under `RegExp.prototype`, with a writable `lastIndex` in its first slot.
+inline bool shapeAsMade(const VM& vm, const JSObject* o) noexcept
+{
+    return ((vm.regexpLiteralShape && o->h.shape == vm.regexpLiteralShape->id) || o->h.shape == vm.regexpOwnShape) && o->cls() == ObjClass::RegExpCell;
+}
+
 /// `ToLength(rx.lastIndex)`; false with an exception pending.
 /// Where a RegExp whose one property is `lastIndex` keeps it, if it is writable; else null.
 JSValue* ownLastIndex(VM& vm, JSObject* o)
 {
     if (o->cls() != ObjClass::RegExpCell)
         return nullptr;
-    // The shape a literal's RegExp has (`newRegExpLiteral`), without a look into the shape table.
-    if (vm.regexpLiteralShape && o->h.shape == vm.regexpLiteralShape->id)
+    // Without a look into the shape table.
+    if (shapeAsMade(vm, o))
         return o->slotAt(0);
     const Shape* own = vm.shapeById(o->h.shape);
     return own->count == 1 && own->key == vm.atoms.lastIndex && own->attrs == attr::kWritable ? o->slotAt(0) : nullptr;
@@ -690,8 +697,7 @@ JSValue builtinExec(VM& vm, JSValue re, JSValue input)
     // The usual call: a RegExp with the shape it was made with (its one property is a writable `lastIndex`, in its
     // first slot) that holds an int32, a string to look in, and a match array of the shape such arrays have. The
     // steps are the ones below, with no conversion and no count taken of the string: the caller holds it.
-    if (isString(input) && vm.regexpLiteralShape && o->h.shape == vm.regexpLiteralShape->id &&
-        o->cls() == ObjClass::RegExpCell && o->slotAt(0)->isInt32()) [[likely]] {
+    if (isString(input) && shapeAsMade(vm, o) && o->slotAt(0)->isInt32()) [[likely]] {
         const regex::Program& program = d->program();
         const unsigned flags = d->flags();
         if (!(flags & regex::kHasIndices) && program.names.empty()) {
@@ -749,8 +755,7 @@ int builtinTest(VM& vm, JSValue re, JSValue input)
     RegExpData* d = dataOf(re);
     JSObject* o = asObject(re);
     // The usual call, as in `builtinExec`.
-    if (isString(input) && vm.regexpLiteralShape && o->h.shape == vm.regexpLiteralShape->id &&
-        o->cls() == ObjClass::RegExpCell && o->slotAt(0)->isInt32()) [[likely]] {
+    if (isString(input) && shapeAsMade(vm, o) && o->slotAt(0)->isInt32()) [[likely]] {
         const regex::Program& program = d->program();
         JSValue* const lastIndex = o->slotAt(0);
         const bool useIndex = (d->flags() & (regex::kGlobal | regex::kSticky)) != 0;
@@ -937,8 +942,26 @@ inline bool asMade(VM& vm, JSValue rx)
     if (!isObject(rx))
         return false;
     JSObject* o = asObject(rx);
-    return vm.regexpLiteralShape && o->h.shape == vm.regexpLiteralShape->id && o->cls() == ObjClass::RegExpCell &&
-           o->slotAt(0)->isNumber() && vm.regexpEpoch == vm.globalEpoch;
+    return shapeAsMade(vm, o) && o->slotAt(0)->isNumber() && vm.regexpEpoch == vm.globalEpoch;
+}
+
+/// Whether `o`, a RegExp, has a writable number for `lastIndex` and no other property of its own that stands before one of
+/// `VM::regexpSlots`: what else a program keeps on it no match reads.
+bool ownNamesPlain(VM& vm, JSObject* o)
+{
+    if (o->h.shape != vm.regexpOwnShape) {
+        Shape* const own = vm.shapeById(o->h.shape);
+        if (own->isDictionary() || !own->count)
+            return false;
+        if (const Entry first = own->entryAt(0); first.key != vm.atoms.lastIndex || first.attrs != attr::kWritable)
+            return false;
+        for (std::uint32_t i = 1; i < own->count; ++i)
+            for (const VM::RegExpSlot& s : vm.regexpSlots)
+                if (s.key == own->entryAt(i).key)
+                    return false;
+        vm.regexpOwnShape = o->h.shape;
+    }
+    return o->slotAt(0)->isNumber();
 }
 
 /// A plain RegExp made by this engine, with nothing on it or its prototype that a match could notice.
@@ -953,10 +976,7 @@ bool execPristineLong(VM& vm, JSValue rx)
         return false;
     if (o->proto(vm) != vm.protos.regexp)
         return false;
-    Rare* r = o->rare();
-    const Shape* own = vm.shapeById(o->h.shape);
-    if ((r && r->dict) || own->count != 1 || own->key != vm.atoms.lastIndex || own->attrs != attr::kWritable ||
-        !o->slotAt(0)->isNumber())
+    if (!ownNamesPlain(vm, o))
         return false;
     if (vm.regexpEpoch == vm.globalEpoch)
         return true;
@@ -1032,11 +1052,7 @@ bool pristineLong(VM& vm, JSValue rx)
         return false;
     if (o->proto(vm) != vm.protos.regexp)
         return false;
-    Rare* r = o->rare();
-    const Shape* own = vm.shapeById(o->h.shape);
-    // Its one property is `lastIndex`, a writable number: the last a shape of one property added is that property.
-    if ((r && r->dict) || own->count != 1 || own->key != vm.atoms.lastIndex || own->attrs != attr::kWritable ||
-        !o->slotAt(0)->isNumber())
+    if (!ownNamesPlain(vm, o))
         return false;
     return methodsPristine(vm);
 }
@@ -1278,7 +1294,7 @@ template <bool TestOnly, bool Match = false>
     if (!isObject(re) || !isString(input)) [[unlikely]]
         return 0;
     JSObject* const o = asObject(re);
-    if (!(vm.regexpLiteralShape && o->h.shape == vm.regexpLiteralShape->id && o->cls() == ObjClass::RegExpCell) || !scratchNow) [[unlikely]]
+    if (!shapeAsMade(vm, o) || !scratchNow) [[unlikely]]
         return 0;
     // (Its state is right after its slots in place, `embeddedState` without the class tests.)
     const RegExpData* const d = reinterpret_cast<RegExpData*>(reinterpret_cast<char*>(o) + JSObject::bytesFor(o->h.aux));
@@ -1327,8 +1343,7 @@ int regexpTestQuick(VM& vm, JSValue self, JSValue str)
     if (!isObject(self) || !isString(str))
         return -1;
     JSObject* const o = asObject(self);
-    if (!(vm.regexpLiteralShape && o->h.shape == vm.regexpLiteralShape->id && o->cls() == ObjClass::RegExpCell &&
-          o->slotAt(0)->isInt32())) [[unlikely]]
+    if (!shapeAsMade(vm, o) || !o->slotAt(0)->isInt32()) [[unlikely]]
         return -1;
     // (A RegExp cell: its state right after its slots in place, `embeddedState` without the class tests.)
     const RegExpData* const d = reinterpret_cast<RegExpData*>(reinterpret_cast<char*>(o) + JSObject::bytesFor(o->h.aux));
@@ -1940,8 +1955,7 @@ inline std::uint64_t wholeCall(VM* vm, F&& f) noexcept
 /// Whether `rx` is a RegExp as a literal makes it, and a match of it, by whichever method, runs nothing of the program.
 inline bool quietRegExp(VM& vm, JSValue rx)
 {
-    return asMade(vm, rx) || (isObject(rx) && vm.regexpLiteralShape && asObject(rx)->h.shape == vm.regexpLiteralShape->id &&
-                              asObject(rx)->cls() == ObjClass::RegExpCell && methodsPristine(vm) && asMade(vm, rx));
+    return asMade(vm, rx) || (isObject(rx) && shapeAsMade(vm, asObject(rx)) && methodsPristine(vm) && asMade(vm, rx));
 }
 
 std::uint64_t wholeExec(VM* vm, std::uint64_t re, std::uint64_t s, std::uint64_t known) noexcept
@@ -1952,8 +1966,7 @@ std::uint64_t wholeExec(VM* vm, std::uint64_t re, std::uint64_t s, std::uint64_t
             return quick;
     if (const std::uint64_t quick = execDirect<false>(*vm, rx, text)) [[likely]]
         return quick;
-    if (!isObject(rx) || !isString(text) || !vm->regexpLiteralShape || asObject(rx)->h.shape != vm->regexpLiteralShape->id ||
-        asObject(rx)->cls() != ObjClass::RegExpCell || !asObject(rx)->slotAt(0)->isNumber())
+    if (!isObject(rx) || !isString(text) || !shapeAsMade(*vm, asObject(rx)) || !asObject(rx)->slotAt(0)->isNumber())
         return 0;
     return wholeCall(vm, [&] { return builtinExec(*vm, rx, text); });
 }

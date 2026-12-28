@@ -603,7 +603,8 @@ NATIVE(objectCreate)
     JSValue p = arg(args, argc, 0);
     if (!isObject(p) && !p.isNull())
         return typeError(vm, "Object prototype may only be an Object or null");
-    JSValue made = toJSValue(newPlain(vm, isObject(p) ? asObject(p) : nullptr));
+    JSObject* const proto = isObject(p) ? asObject(p) : nullptr;
+    JSValue made = toJSValue(vm.newObject(proto, vm.createSlots(proto)));
     const JSValue props = arg(args, argc, 1);
     if (props.isUndefined())
         return made;

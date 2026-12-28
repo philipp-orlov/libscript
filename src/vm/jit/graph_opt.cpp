@@ -1561,7 +1561,7 @@ struct Pass
                     continue;
                 if (n.op == NOp::LdElem || n.op == NOp::LdElemAny) {
                     const Node& i = g.nodes[g.real(n.in[1])];
-                    const bool past = i.op == NOp::KI32 && i.imm >= a.puts.size() && i.imm < 1u << 31 && n.op == NOp::LdElemAny && n.cond;
+                    const bool past = i.op == NOp::KI32 && i.imm >= a.puts.size() && i.imm < 1u << 31 && n.op == NOp::LdElemAny && n.cond && n.cond != 3;
                     if (i.op != NOp::KI32 || (i.imm >= a.puts.size() && !past)) {
                         a.open = true;
                         if (i.op != NOp::KI32 && b.loop != kNo && !inLoop(g.nodes[a.made].block, b.loop))
@@ -2576,6 +2576,9 @@ struct Pass
                 return at[key] = atEnd(bl.preds[0], p);
             const Id phi = newNode(info[p].rep == Rep::None ? NOp::Proof : NOp::Phi, b, bl.bc);
             g.nodes[phi].rep = info[p].rep;
+            // (Where every check of the object asks for one shape, that is what this says, also to a loop inside while it is made.)
+            if (g.nodes[phi].op == NOp::Proof)
+                g.nodes[phi].imm = info[p].shape;
             at[key] = phi;
             List<Id> from2;
             for (std::uint32_t q : bl.preds)
@@ -3861,6 +3864,52 @@ struct Pass
             nameIn(b);
         return true;
     }
+    /// The elements a literal gets one after another, where nothing between can ask what the array holds, nor leave: the last of
+    /// them writes the length, and says how many are numbers. (`GraphEmit::stLit`: of `imm`, 2: no length yet; 4: no count; 8:
+    /// all before the first of them are numbers; the first at 16. The ones before this that may be none are the third and fourth
+    /// input and, from 32 on, a bit for each that is read again.)
+    void pushes()
+    {
+        List<Id> ask;  // of those since the count was written, the ones that may be no numbers
+        for (const GBlock& b : g.blocks) {
+            Id last = kNo;
+            bool never = false;  // (one of them is no number: what follows it is not counted)
+            for (Id v : b.code) {
+                Node& n = g.nodes[v];
+                if (n.op != NOp::StLit) {
+                    if ((g.flags(v) & ~(nf::Pure | nf::Load)) || (readsOf(n) & mm::Len))
+                        last = kNo;
+                    continue;
+                }
+                const bool may = g.nodes[n.in[1]].type & ty::Num;
+                n.imm = (n.imm & 1) | (n.cond ? 8 : 0) | std::uint64_t(n.aux) << 16;
+                if (last == kNo || g.nodes[last].in[0] != n.in[0] || g.nodes[last].aux + 1 != n.aux || n.aux >= 32) {
+                    never = false;
+                    ask.clear();
+                } else {
+                    Node& l = g.nodes[last];
+                    if (may && !never) {
+                        if (g.nodes[l.in[1]].type & ~ty::Num)
+                            ask.push_back(last);
+                        n.imm = l.imm & 0xFFFFFFFFu;
+                        for (std::size_t k = ask.size(), slot = 2; k-- > 0;) {
+                            const Node& e = g.nodes[ask[k]];
+                            if (slot < 4)
+                                n.in[slot++] = e.in[1];
+                            else
+                                n.imm |= std::uint64_t(1) << (32 + e.aux);
+                        }
+                        l.in[2] = l.in[3] = kNo;
+                        l.imm |= 4;
+                    }
+                    l.imm |= 2;
+                }
+                never = never || !may;
+                n.imm |= never ? 4 : 0;
+                last = v;
+            }
+        }
+    }
     /// `if (x < 0) x = -x` and its like, of doubles: no branch, which nobody could foretell. (`NegIfF`: -x when `cond` holds of x and
     /// zero, else x.) Other values chosen by a branch stay: a way that is foretold waits for nothing.
     void signs()
@@ -4153,11 +4202,16 @@ struct Pass
             for (std::uint32_t b = to; place == kNo;) {
                 const auto& above = g.blocks[b].code;
                 std::size_t k = b == to ? use : above.size();
-                while (k > 0 && !(g.flags(above[k - 1]) & nf::Effect) && (g.nodes[above[k - 1]].op == NOp::Phi || g.nodes[above[k - 1]].state == kNo))
-                    --k;
+                for (; k > 0; --k) {
+                    const Node& n = g.nodes[above[k - 1]];
+                    if (b == to && n.op == NOp::StFrame)
+                        use = k - 1;  // (it is made before what a call in the block finds in the frame is stored)
+                    else if (above[k - 1] == o || (!fills(n) && ((g.flags(above[k - 1]) & nf::Effect) || (n.op != NOp::Phi && n.state != kNo))))
+                        break;  // (what fills it is done again from where it was made)
+                }
                 if (k > 0) {
                     const Node& n = g.nodes[above[k - 1]];
-                    if (!(g.flags(above[k - 1]) & nf::Effect) && !g.states[n.state].kind)
+                    if ((above[k - 1] == o || !(g.flags(above[k - 1]) & nf::Effect)) && !g.states[n.state].kind)
                         place = use, state = n.state;
                     break;
                 }
@@ -7150,6 +7204,7 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes)
         floats(g);
         checked("floats");
     }
+    p.pushes();
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     if (std::getenv("ESC")) {
         for (const GBlock& b : g.blocks)

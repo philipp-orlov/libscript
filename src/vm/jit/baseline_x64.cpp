@@ -13397,6 +13397,7 @@ bool VM::forgetShapeIds() noexcept
         s.assignFrom = s.assignOver = 0;
         s.matchRoot = s.matchShape = 0;
         s.withResolversShape = 0;
+        s.regexpOwnShape = VM::kNoShape;
         s.iterResultShape = 0;
         s.descriptorShapes[0] = s.descriptorShapes[1] = 0;
         for (VM::DescriptorSlots& d : s.descriptorSlots)

@@ -254,11 +254,16 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     static const bool trace = std::getenv("GRAPH_EXITS") != nullptr;
     if (trace)
-        std::fprintf(stderr, "%.2f graph exit %s:%u #%u @%u %s kind %d note %d teach @%u %s\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(),
+        std::fprintf(stderr, "%.2f graph exit%s %s:%u #%u @%u %s kind %d note %d teach @%u %s, tries %u\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(),
+                     tier2Current(code) && code->tier2->graph == table ? "" : " (old)",
                      code->name ? toUtf8(static_cast<StringCell*>(code->name)->text()).c_str() : "anon",
                      code->lines.empty() ? 0u : unsigned(positionLine(code->lines[0])), at, x.bc, opName(code->code[x.bc].opcode()), int(x.kind),
-                     int(note), x.teach, x.teach < code->code.size() ? opName(code->code[x.teach].opcode()) : "entry");
+                     int(note), x.teach, x.teach < code->code.size() ? opName(code->code[x.teach].opcode()) : "entry", unsigned(code->tier2Tries));
 #endif
+    if (ssa::stops(code->code[x.bc].opcode())) {  // (`Leave`: a generator stops)
+        code->tier2Counter = std::min(code->tier2Counter, kBackAfter);
+        return CallResult{kStepFall, reinterpret_cast<std::uint64_t>(code->tier1->addressFor(x.bc))};
+    }
     try {
         bool fresh = kind;  // it taught something
         if (const Ins& in = code->code[x.bc]; note == graph::note::Shape && x.teach == x.bc && in.opcode() == Op::GetProp && !isObject(fr->R[in.b]))
@@ -1139,7 +1144,7 @@ struct GraphEmit
         case NOp::AddIO: case NOp::SubIO: w.stateLate = true; break;
         case NOp::MulIO: case NOp::DivIO: case NOp::ModIO: case NOp::AbsIO: w.outEarly = true; break;
         case NOp::TruncTag: case NOp::WholeTag: case NOp::WholeL: w.outEarly = true; break;
-        case NOp::StFrame: w.regIn = 3; break;
+        case NOp::StFrame: case NOp::StLit: w.regIn = 3; break;
         case NOp::CkBound: {
             std::uint32_t k;
             if (boundImm(g, n, &k))
@@ -1345,7 +1350,7 @@ struct GraphEmit
         case NOp::UnboxNum: case NOp::TruncTag: return note::NotNum;
         case NOp::CkType: {
             const Op op = n.bc < g.code->code.size() ? g.code->code[n.bc].opcode() : Op::Mov;
-            return n.aux == ty::Str && (op == Op::IterInit || op == Op::IterNext) ? note::Other : note::Shape;  // (`alongString`)
+            return n.aux == ty::Str && (op == Op::IterInit || op == Op::IterNext) ? note::Other : op == Op::In ? note::Miss : note::Shape;  // (`alongString`, `inObject`)
         }
         case NOp::CkInt: return n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::Call ? note::NotInt : note::Shape;
         case NOp::WholeTag: case NOp::WholeL: return note::Miss;
@@ -1365,6 +1370,7 @@ struct GraphEmit
         case NOp::CallC: case NOp::Join: case NOp::Append: case NOp::StrOrder: return note::Shape | note::Miss;
         case NOp::CallN: return note::NotNum;
         case NOp::PutElem: return n.aux & 2 ? note::Shape | note::Miss : note::Shape;
+        case NOp::HasOwn: return n.cond == 2 ? note::Miss : note::Shape;
         case NOp::LdPoly: return n.flag & kFMega ? note::Shape | note::Miss : note::Shape;
         case NOp::LdElemAny: return note::Miss | note::Overflow;
         case NOp::StTypedAny: return note::Miss;
@@ -1887,6 +1893,13 @@ struct GraphEmit
         }
         case NOp::StTarget: ld(At::StrX, gpr(n.in[0], kT0), kFr, kFrameNewTarget); return;
         case NOp::BoxI32: a.raw(0x8B204000u | unsigned(gpr(n.in[0], kT0)) << 16 | unsigned(kTag) << 5 | unsigned(outG(v))); break;  // add x, tag, w, uxtw
+        case NOp::Unhole: {
+            const int x = gpr(n.in[0], kT0);
+            a.rawImm(kT3, kUndefined);
+            cmpXI(x, int(kHole));
+            a.raw(0x9A800000u | unsigned(x) << 16 | std::uint32_t(EQ) << 12 | unsigned(kT3) << 5 | unsigned(outG(v)));  // csel d, x17, x, eq
+            break;
+        }
         case NOp::BoxBool: {
             const int d = outG(v);
             std::uint32_t f = 0;
@@ -4334,9 +4347,8 @@ struct GraphEmit
         Label& bad = out(v);
         Label& none = labels.emplace_back();
         Label& end = labels.emplace_back();
-        // (`cond`: an iterator's step, which has an end; 3 for `in`, which asks for the mark of nothing.)
-        const bool in = n.cond == 3;
-        Label& past = n.cond && !in ? labels.emplace_back() : none;
+        const bool step = n.cond == 1 || n.cond == 2, asks = n.cond == 3;  // (an iterator's, which has an end; `i in a`)
+        Label& past = step ? labels.emplace_back() : none;
         ld(At::LdrB, kT3, o, kHdrCls);
         const std::uint32_t kinds = n.aux;
         const bool doubles = kinds & elemprof::kNumArray, others = kinds & (elemprof::kArray | elemprof::kIntArray);
@@ -4434,22 +4446,22 @@ struct GraphEmit
         }
         a.bind(end);
         const std::uint32_t bc = n.bc;
-        if (n.cond && !in)
+        if (step)
             later.push_back([this, d, mark = n.cond == 2 ? kUndefined : kHole, &past, &end] {
                 a.bind(past);
                 a.rawImm(d, mark);
                 a.rawBranch(end);
             });
         const graph::List<int> r = kept(keptFor(v));
-        later.push_back([this, o, i, d, bc, r, in, &none, &end, &bad] {
+        later.push_back([this, o, i, d, bc, r, asks, &none, &end, &bad] {
             a.bind(none);
-            Label& below = in ? bad : labels.emplace_back();
+            Label& below = labels.emplace_back();
             cmpWI(i, 0);
-            cond(LT, below);
+            cond(LT, asks ? bad : below);
             holes(o, bc, bad);
-            a.rawImm(d, in ? kHole : kUndefined);
+            a.rawImm(d, asks ? kHole : kUndefined);
             a.rawBranch(end);
-            if (in)
+            if (asks)
                 return;
             // A negative index names a property.
             a.bind(below);
@@ -4781,28 +4793,42 @@ struct GraphEmit
         const int o = gpr(n.in[0], kT0), x = value(n.in[1], kT2);
         const std::uint16_t t = nd(n.in[1]).type;
         const std::uint32_t k = n.aux;
+        const int store = n.imm & 1 ? o : kT1;
+        const std::int32_t first = n.imm & 1 ? std::int32_t(offsetof(JSArray, small)) : 0;
+        if (!(n.imm & 1))
+            ld(At::LdrX, kT1, o, kArrayElems);
         if (t & ty::Num && !(n.imm & 4)) {
-            // One more number when all before are numbers.
+            // So many numbers when all before are numbers.
             Label no;
-            if (t & ~ty::Num) {
-                cmpX(x, kOff);
-                cond(LO, no);
+            bool asked = false;
+            const auto ask = [&](int r) {
+                if (asked)
+                    a.raw(0xFA402000u | unsigned(kOff) << 16 | unsigned(r) << 5);  // ccmp r, off, #0 (lower), hs
+                else
+                    cmpX(r, kOff);
+                asked = true;
+            };
+            if (t & ~ty::Num)
+                ask(x);
+            for (int i = 2; i < 4; ++i)
+                if (n.in[i] != kNo)
+                    ask(gpr(n.in[i], kT3));
+            for (std::uint32_t m = std::uint32_t(n.imm >> 32); m; m &= m - 1) {
+                ld(At::LdrX, kT3, store, first + 8 * __builtin_ctz(m));
+                ask(kT3);
             }
-            if (!n.cond) {
+            if (asked)
+                cond(LO, no);
+            if (!(n.imm & 8)) {
                 ld(At::LdrW, kT3, o, kArrayPacked);
-                cmpWI(kT3, int(k));
+                cmpWI(kT3, int(n.imm >> 16 & 0xFF));
                 cond(NE, no);
             }
             a.rawImm(kT3, k + 1);
             ld(At::StrW, kT3, o, kArrayPacked);
             a.bind(no);
         }
-        if (n.imm & 1) {
-            ld(At::StrX, x, o, std::int32_t(offsetof(JSArray, small) + 8 * k));
-        } else {
-            ld(At::LdrX, kT1, o, kArrayElems);
-            ld(At::StrX, x, kT1, std::int32_t(8 * k));
-        }
+        ld(At::StrX, x, store, first + std::int32_t(8 * k));
         if (n.imm & 2)
             return;
         a.rawImm(kT3, k + 1);
@@ -7696,7 +7722,9 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
         if (code->tier1->graphDrops < 255)
             ++code->tier1->graphDrops;
     }
-    if (!vm.deferred || *vm.interruptSet || (code->flags & CodeBlock::kGenerator)) {
+    // (Of a generator only loops: it goes on in the baseline code after each stop.)
+    const bool generator = code->flags & CodeBlock::kGenerator;
+    if (!vm.deferred || *vm.interruptSet || (generator && (frame.at == ~0u || !frame.at || ssa::stops(code->code[frame.at - 1].opcode())))) {
         *why = "mode";
         return nullptr;
     }
@@ -7765,7 +7793,9 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
         job->drop(&vm);
         return nullptr;
     };
-    std::vector<std::uint32_t> roots{0};
+    std::vector<std::uint32_t> roots;
+    if (!generator)
+        roots.push_back(0);
     for (std::uint32_t h : code->tier1->graphHeads)
         if (h != 0)
             roots.push_back(h);
@@ -7777,8 +7807,11 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
         auto p = std::make_unique<GraphJob::Piece>();
         p->root = root;
         p->front = graph::buildFront(job->facts, root, job->arena);
-        if (p->front.why)
+        if (p->front.why) {
+            if (generator)
+                heads.erase(std::find(heads.begin(), heads.end(), root));
             return fail(p->front.why);
+        }
         WaitingFrame w = frame;
         if (w.at != root)
             w.R = nullptr;
@@ -8091,8 +8124,9 @@ Tier2Code* GraphEmit::finish(VM& vm, GraphJobPtr job, const char** why)
     auto* t = new Tier2Code;
     t->rx = span.rx;
     t->bytes = span.bytes;
-    t->entry = t->rx;
-    t->argsEntry = t->rx + job->argsAt;
+    const bool generator = code->flags & CodeBlock::kGenerator;
+    t->entry = generator ? code->tier1->rx : t->rx;
+    t->argsEntry = generator ? nullptr : t->rx + job->argsAt;
     t->osr.assign(job->osr.begin(), job->osr.end());
     t->ctor = B.ssaCtor_;
     t->patched = true;

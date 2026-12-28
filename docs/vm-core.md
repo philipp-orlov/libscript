@@ -621,6 +621,9 @@ stop. A stop is a barrier for every loop analysis. A function whose way in would
 keep is refused. `Tier1Code::starts` holds the addresses a resumption jumps to. An exit goes to the plain address of its
 instruction, so a guard that fails right after a way in cannot come back to the same way in. A merged copy of a generator
 does not serve the generators that began before it: each goes on in the block it stopped in (`GenState::resumeCode`).
+The graph tier compiles the loops of such a function in which nothing stops, neither in them nor in a loop around them. Its
+code has ways in at these loops only. It leaves for the baseline code where the generator stops (`Facts::stops`), which
+counts as no failure. For other loops the SSA tier makes the code.
 
 **Steps of a generator.** After 200 resumptions `stepBlock` (gen_step.cpp) makes one step of a generator into an ordinary
 function of the generator and the value sent (`GenPlan::step`). It begins with a search for the stop, reads the live slots,

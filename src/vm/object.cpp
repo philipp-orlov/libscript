@@ -35,6 +35,12 @@ JSObject* VM::newObject(JSObject* proto, std::uint8_t aux)
     return newObject(rootShapeFor(proto, aux), aux);
 }
 
+std::uint8_t VM::createSlots(JSObject* proto)
+{
+    // (Objects under none and plain ones are of too many kinds for one of them to tell of the next.)
+    return !proto || proto == protos.object ? 3 : std::max<std::uint8_t>(3, rootShapeFor(proto, 3)->base->slotHint);
+}
+
 BufferState::~BufferState() { dropBytes(); }
 
 void BufferState::dropBytes() noexcept
@@ -1165,6 +1171,15 @@ void JSObject::setProto(VM& vm, JSObject* next)
         toDictionary(vm);
         s = shapeOf(vm);
     }
+    // (A function whose `length` and `name` are not made yet has the empty shape without slots of its prototype: no other
+    // object may have it, whose absent `length` a cache would take for the function's.)
+    if (!s->isDictionary() && !h.aux && cls() != ObjClass::Function)
+        for (const JSObject* o = next; o; o = o->proto(vm))
+            if (o->cls() == ObjClass::Function) {
+                toDictionary(vm);
+                s = shapeOf(vm);
+                break;
+            }
     if (s->isDictionary()) {
         // The shared dictionary shape of `next`'s root (which holds a count of `next` for as long as the VM lives).
         Shape* ds = vm.sharedDictShape(next, h.aux);

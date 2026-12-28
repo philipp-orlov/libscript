@@ -871,8 +871,14 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmReflect(VM* vm, std::uint64_t ta
         if (k.isInt32() || (isString(k) && asString(k)->interned && indexNameOf(asString(k), &at)))
             return at >= a->length || a->holeAt(at) ? 0 : how ? JSValue::boolean(true).bits : a->get(at).bits;
     }
-    if (!isSymbol(k) && !(isString(k) && asString(k)->interned))
+    if (!isSymbol(k) && !isString(k))
         return 0;
+    if (isString(k) && !asString(k)->interned)
+        try {
+            return scriptVmReflect(vm, target, JSValue::cell(vm->ctx.intern(asString(k)->text())).bits, how);
+        } catch (...) {
+            return 0;
+        }
     if (knownAccessor(*vm, o, k.asCell()))
         return how ? JSValue::boolean(true).bits : 0;
     try {

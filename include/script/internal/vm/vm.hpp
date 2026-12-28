@@ -636,6 +636,7 @@ struct RealmState
     /// Where `globalEpoch` was when all of them were found as they were made, and watched; nothing has changed while it stands
     /// there.
     std::uint32_t regexpEpoch = ~0u;
+    std::uint32_t regexpOwnShape = kNoShape;  ///< the last shape of a RegExp found to have no own name of those (`ownNamesPlain`)
     /// `[Symbol.iterator]` of Set's and Map's prototypes as made, and where `globalEpoch` was when they were found so.
     JSValue tableIterators[2] = {JSValue::undefined(), JSValue::undefined()};
     std::uint32_t tableEpoch[2] = {~0u, ~0u};
@@ -985,6 +986,8 @@ struct VM : EngineRuntime, RealmState
     /// A plain object with `aux` inline slots, with the shapes of `root`.
     JSObject* newObject(Shape* root, std::uint8_t aux = 3);
     JSObject* newObject(JSObject* proto, std::uint8_t aux = 3);
+    /// The inline slots `Object.create(proto)` gives: what the objects of its shapes were seen to have use for.
+    std::uint8_t createSlots(JSObject* proto);
     /// `this` for `new f`, whose prototype has the root `root`.
     JSObject* newThis(JSFunction* f, Shape* root);
     /// Give the first objects made under the prototype of the first root `base`, and all to come, the slots those had use for.

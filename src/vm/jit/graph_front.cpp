@@ -441,8 +441,6 @@ Facts factsOf(const CodeBlock& code, const std::vector<std::uint8_t>& notes, Are
     };
     if (n == 0 || n > 12000 || nregs == 0 || nregs > 1000)
         return refuse("size");
-    if (code.flags & CodeBlock::kGenerator)
-        return refuse("generator");
     const std::uint32_t words = f.words = (nregs + 63) / 64;
     f.scratch = arena.make<std::uint64_t>(words);
 
@@ -460,6 +458,8 @@ Facts factsOf(const CodeBlock& code, const std::vector<std::uint8_t>& notes, Are
         const std::uint32_t nx = opt::nextOf(code, i);
         const Op op = code.code[i].opcode();
         const std::int64_t t = opt::jumpTarget(code, i);
+        if (ssa::stops(op))
+            lead(i);
         sums = sums || op == Op::Add || op == Op::Sub || op == Op::Mul || op == Op::MulI || op == Op::AddI || op == Op::SubI || op == Op::UShr || op == Op::UShrI;
         target[i] = kNo;
         if (t >= 0) {
@@ -507,6 +507,14 @@ Facts factsOf(const CodeBlock& code, const std::vector<std::uint8_t>& notes, Are
     f.outer = whole.outer;
     f.reached = whole.placeOf;
     f.never = arena.make<std::uint8_t>(nb, std::uint8_t(0));
+    f.stops = arena.make<std::uint8_t>(nb, std::uint8_t(0));
+    for (std::uint32_t b = 0; b < nb; ++b)
+        // A generator stops in its baseline code: the graph leaves there.
+        if (ssa::stops(code.code[f.bbs[b].start].opcode())) {
+            f.never[b] = 1;
+            for (std::uint32_t h = f.loop[b]; h != kNo; h = f.outer[h])
+                f.stops[h] = 1;
+        }
     for (std::uint32_t b = 0; b < nb; ++b)
         // (The way out that takes the place of such a block notes it at its first instruction.)
         if (f.reached[b] != kNo && !(f.bbs[b].start < notes.size() && (notes[f.bbs[b].start] & note::Ran)))
@@ -536,7 +544,7 @@ Facts factsOf(const CodeBlock& code, const std::vector<std::uint8_t>& notes, Are
             }
             const opt::Effects e = ssa::effects(code, i);
             unknown[i] = !e.ok;
-            if (reached && (!e.ok || ssa::stops(op) || ((op == Op::EnvGet || op == Op::EnvHas) && !code.evalScopes.empty())))
+            if (reached && (!e.ok || ((op == Op::EnvGet || op == Op::EnvHas) && !code.evalScopes.empty())))
                 return refuse("op", i);
             std::uint16_t* const regs = arena.make<std::uint16_t>(e.rd.size() + e.wr.size());
             const std::uint32_t reads = std::uint32_t(e.rd.size()), writes = std::uint32_t(e.wr.size());
@@ -681,6 +689,10 @@ Front buildFront(const Facts& facts, std::uint32_t root, Arena& arena)
         return refuse("root");
     if (root != 0 && !facts.header[rootBb])
         return refuse("root is no loop");
+    if (code.flags & CodeBlock::kGenerator)
+        for (std::uint32_t h = rootBb; h != kNo; h = facts.outer[h])
+            if (facts.stops[h])
+                return refuse("a loop that stops");
 
     // ---- copies: (block, which): 2k the whole of loop k of the chain outward, 2k - 1 the rest of its turn ----
     std::vector<std::uint32_t> chain;

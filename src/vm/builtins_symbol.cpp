@@ -357,6 +357,20 @@ NATIVE(arrayIterator)
     return newNativeIterator<ArrayIter>(vm, kArrayIterator, self, int(reinterpret_cast<std::intptr_t>(data)));
 }
 
+}  // namespace
+
+FastNative arrayIteratorNative() noexcept { return arrayIterator; }
+std::uint64_t newArrayIterator(VM* vm, std::uint64_t self, std::int64_t kind) noexcept
+{
+    try {
+        return newNativeIterator<ArrayIter>(*vm, kArrayIterator, JSValue::raw(self), int(kind)).bits;
+    } catch (...) {
+        return 0;
+    }
+}
+
+namespace {
+
 NATIVE(stringIterator)
 {
     UNUSED();

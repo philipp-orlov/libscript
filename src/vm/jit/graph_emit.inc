@@ -2936,7 +2936,7 @@ struct GraphEmit
     {
         const int base = gpr(n.in[0], kT0);
         if (n.flag & graph::kFImm) {
-            a.rawMem(w, t, base, std::int32_t(std::uint32_t(n.imm)) << A64::sizeOf(w));
+            a.rawMem(w, t, base, std::int32_t(std::uint32_t(n.imm) << A64::sizeOf(w)));
             return;
         }
         const Node& x = nd(n.in[1]);

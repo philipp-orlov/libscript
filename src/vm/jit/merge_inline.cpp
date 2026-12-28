@@ -615,17 +615,19 @@ Writers writersOf(const CodeBlock& c)
         for (std::uint16_t r : e.wr)
             wr(r);
     }
-    std::sort(all.begin(), all.end());
-    if (!all.empty() && all.back().first >= c.nregs)
-        return w;
+    // (They stand in the order of the instructions: each goes behind the ones of its register before it.)
     w.first.assign(std::size_t(c.nregs) + 1, 0);
-    w.at.reserve(all.size());
     for (const auto& [r, j] : all) {
+        if (r >= c.nregs)
+            return w;
         ++w.first[std::size_t(r) + 1];
-        w.at.push_back(j);
     }
     for (std::size_t r = 0; r < c.nregs; ++r)
         w.first[r + 1] += w.first[r];
+    std::vector<std::uint32_t> next(w.first.begin(), w.first.end() - 1);
+    w.at.resize(all.size());
+    for (const auto& [r, j] : all)
+        w.at[next[r]++] = j;
     w.ok = true;
     return w;
 }

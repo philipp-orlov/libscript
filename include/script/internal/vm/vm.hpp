@@ -2035,10 +2035,18 @@ struct VM : EngineRuntime, RealmState
         std::uint32_t from = 0, root = 0, to = 0;
     };
     Taken taken[64];
+    /// And those `JSObject::mergeFrom` found last (`merged`): the ids of the shape it began with, of the source's and of the result,
+    /// and the place of each value of the source.
+    struct Merged
+    {
+        std::uint32_t onto = 0, from = 0, to = 0;
+        std::uint8_t places[12];
+    };
     std::uint64_t takenIds = 0;
     void forgetTaken() noexcept
     {
         std::fill(std::begin(taken), std::end(taken), Taken{});
+        std::fill(std::begin(merged), std::end(merged), Merged{});
         std::fill(std::begin(groupsShapes), std::end(groupsShapes), GroupsShape{});
         takenIds = 0;
     }
@@ -2281,6 +2289,7 @@ public:
     JoinSeen joinsSeen[kJoinsSeen];
     JsonStep jsonSteps[kJsonSteps];
     JsonText jsonTexts[kJsonTexts];
+    Merged merged[64];
 };
 
 /// A frame register written by the runtime.

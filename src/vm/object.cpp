@@ -1416,6 +1416,21 @@ bool JSObject::mergeFrom(VM& vm, JSObject* from)
         ((mine->flags | theirs->flags) & (Shape::kDictionary | Shape::kIndexNames)) ||
         (h.flags & (cellflags::kFrozen | cellflags::kNotExtensible)))
         return false;
+    VM::Merged& pair = vm.merged[(theirs->id + mine->id * 5) * 0x9E3779B1u >> 26];
+    if (pair.onto == mine->id && pair.from == theirs->id) {
+        Shape* const to = vm.shapeById(pair.to);
+        if (to != mine && to->count > h.aux) {
+            wantsRoom(vm, to->parent);
+            reserveSlot(vm, to->count - 1);
+        }
+        for (std::uint32_t k = 0; k < count; ++k) {
+            *slotAt(pair.places[k]) = *from->slotAt(k);
+            if (pair.places[k] < mine->count)
+                vm.slotReplaced(mine, pair.places[k]);
+        }
+        h.shape = to->id;
+        return true;
+    }
     // All the places first: nothing is written before it is known that all can be.
     const Shape* names[kMost];
     std::uint32_t places[kMost];
@@ -1445,6 +1460,11 @@ bool JSObject::mergeFrom(VM& vm, JSObject* from)
             vm.slotReplaced(mine, places[k]);
     }
     h.shape = last->id;
+    if (count <= std::size(pair.places) && last->count <= 0xFF) {
+        pair.onto = mine->id, pair.from = theirs->id, pair.to = last->id;
+        std::copy(places, places + count, pair.places);
+        vm.takenIds |= std::uint64_t(1) << (theirs->id & 63) | std::uint64_t(1) << (mine->id & 63) | std::uint64_t(1) << (last->id & 63);
+    }
     return true;
 }
 

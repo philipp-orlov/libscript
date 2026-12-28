@@ -2084,7 +2084,9 @@ struct GraphLower
     /// guess, better than what the place has met, which other callers of an inherited constructor share: it is checked.
     std::uint32_t shapeMade(unsigned r) const
     {
-        if (noted(i_, graph::note::Shape) || made_.empty() || name_[r] == kNo)
+        // (A store has met other shapes where its function ran on its own: `putMade` leaves with a note of its own.)
+        const Op op = code.code[i_].opcode();
+        if (noted(i_, op == Op::PutProp || op == Op::InitProp ? graph::note::Other : graph::note::Shape) || made_.empty() || name_[r] == kNo)
             return 0;
         const std::uint32_t s = madeAs(name_[r], nullptr);
         return s == kNo ? 0 : s;
@@ -2177,6 +2179,7 @@ struct GraphLower
             B.vm_.slotReplaced(s, std::uint32_t(index));
         }
         const Id tok = ckShape(o, s->id);
+        at(tok).flag |= kFFirst;  // (`note::Other`)
         if (next) {
             if (s->proto && !init)
                 ckValid(B.vm_.validityOf(s->proto));

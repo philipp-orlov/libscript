@@ -1361,6 +1361,7 @@ struct GraphEmit
         case NOp::AddIO: case NOp::SubIO: return n.flag & kFOrdered ? note::Other : note::Overflow;
         case NOp::MulIO: case NOp::DivIO: case NOp::ModIO: case NOp::NonNeg: case NOp::AbsIO: return note::Overflow;
         case NOp::CkHoleF: return n.flag & kFFirst ? note::Ran : note::Miss;
+        case NOp::CkShape: return n.flag & kFFirst ? note::Other : note::Shape;
         case NOp::CkTyped: return n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::Call ? note::NotInt : note::Shape;
         // (An array walked is not of values, has a hole, or in a pattern no element there: `GraphLower::walked`.)
         case NOp::CkCls: case NOp::CkBound: case NOp::CkNotBits: {

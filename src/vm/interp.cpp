@@ -641,6 +641,16 @@ bool forInShapes(VM& vm, JSObject* o, std::uint32_t* ids, std::uint32_t* depth)
 /// `forInKeys` when the entry for the object's shape does not answer with the array it keeps.
 [[gnu::noinline]] JSValue forInKeysSlow(VM& vm, JSValue value, VM::ForInNames& entry, bool hit, bool* own);
 
+/// Whether `entry` is of the shapes of `o` and of the objects it inherits from, all plain ones: most loops meet the same shapes as last time.
+inline bool forInHit(VM& vm, JSObject* o, const VM::ForInNames& entry) noexcept
+{
+    std::uint32_t n = 0;
+    for (; o; o = o->proto(vm), ++n)
+        if (n >= entry.depth || entry.shapes[n] != o->h.shape || o->cls() != ObjClass::Plain)
+            return false;
+    return n == entry.depth;
+}
+
 /// The enumerable string keys `for (k in value)` visits: integer-like names in ascending order, then the others in
 /// the order they were added, own properties first and then the prototype chain's, a name once. `own` is set when they
 /// are all the object's own (a plain object under prototypes with no name to list).
@@ -650,12 +660,7 @@ JSValue forInKeys(VM& vm, JSValue value, bool* own)
     if (!isObject(value))
         return forInKeysNow(vm, value);
     VM::ForInNames& entry = vm.forInNames[asObject(value)->h.shape % VM::kForInNames];
-    // The chain compared with the entry while it is walked: most loops meet the same shapes as last time.
-    bool hit = true;
-    std::uint32_t n = 0;
-    for (JSObject* o = asObject(value); o && hit; o = o->proto(vm), ++n)
-        hit = n < entry.depth && entry.shapes[n] == o->h.shape && o->cls() == ObjClass::Plain;
-    hit = hit && n == entry.depth;
+    const bool hit = forInHit(vm, asObject(value), entry);
     // The loop reads the array by index and no program sees it: one array serves every loop.
     if (hit && !entry.keys.isUndefined()) {
         retain(entry.keys);
@@ -7614,6 +7619,11 @@ int jitKeysOf(VM& vm, std::uint32_t index)
 std::uint64_t graphOwnNames(VM* vm, std::uint64_t cell) noexcept
 {
     const JSValue value = JSValue::raw(cell);
+    if (const VM::ForInNames& entry = vm->forInNames[asObject(value)->h.shape % VM::kForInNames];
+        !entry.keys.isUndefined() && forInHit(*vm, asObject(value), entry)) {
+        retain(entry.keys);
+        return entry.own ? entry.keys.bits : 0;
+    }
     for (JSObject* o = asObject(value); o; o = o->proto(*vm))
         if (o->cls() != ObjClass::Plain || proxyOf(o))
             return 0;

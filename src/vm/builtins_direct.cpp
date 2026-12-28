@@ -292,17 +292,40 @@ DIRECT(scriptVmArrayConcat)
     std::uint64_t room = 0;
     if (vm->concatSpreadEpoch != vm->globalEpoch)
         return 0;  // (the native looks at Symbol.isConcatSpreadable, and notes what it found)
+    const JSArray* first = nullptr;
+    bool alike = true, numbers = true;  // (all as the first array holds them; all numbers)
     for (std::uint32_t i = 0; i <= argc; ++i) {
         const JSValue v = thisAndArgs[i];
         const JSArray* const a = !i || isObject(v) ? plainArray(*vm, v) : nullptr;
         if ((!i || isObject(v)) && (!a || a->h.shape != vm->concatSpreadShape))
             return 0;
+        first = first ? first : a;
+        alike = alike && (a ? a->h.cls == first->h.cls : fits(first, v));
+        numbers = numbers && (a ? !a->boxed() || a->packed == a->length : v.isNumber());
         room += a ? a->length : 1;
     }
     if (room > (1u << 20))
         return 0;
     JSArray* out = nullptr;
     try {
+        if (alike && room <= JSArray::kMostSmall) {
+            // A few elements: moved as they are.
+            out = smallArray(*vm, std::uint32_t(room));
+            out->h.cls = first->h.cls;
+            JSValue* to = out->store;
+            for (std::uint32_t i = 0; i <= argc; ++i) {
+                const JSValue v = thisAndArgs[i];
+                if (!isObject(v)) {
+                    *to++ = stored(first, v);
+                    continue;
+                }
+                const auto* const a = static_cast<const JSArray*>(asObject(v));
+                for (std::uint32_t k = 0; k < a->length; ++k)
+                    *to++ = a->store[k];
+            }
+            out->packed = numbers && first->boxed() ? out->length : 0;
+            return handArray(*vm, out);
+        }
         if (room <= JSArray::kMostSmall) {
             out = smallArray(*vm, std::uint32_t(room));
             out->length = 0;

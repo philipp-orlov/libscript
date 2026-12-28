@@ -7307,6 +7307,12 @@ const char* verify(const Graph& g)
             };
             if (n.block != b)
                 bad = "is in another block";
+            if (n.state != kNo) {
+                const State& st = g.states[n.state];
+                for (std::uint32_t j = st.made; j < st.made + st.makes; ++j)
+                    if (const Unmade& u = g.unmade[j]; u.first + u.count > st.count)
+                        bad = "makes an object of what is not in its state";
+            }
             if (n.op == NOp::Phi) {
                 if (g.lists[n.ext].size() != bl.preds.size())
                     bad = "has another number of inputs than ways";

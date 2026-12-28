@@ -1052,6 +1052,16 @@ void Baseline::writeSites(void** table)
             a.mov(RCX, mem(RAX, kFnCode));
             a.jz(RCX, miss);
             a.mov32(RDX, mem(RCX, kCbFlags));
+            Label runs;
+            a.testI(RDX, CodeBlock::kGetsBox);
+            a.jcc(CE, runs);
+            a.mov(R8, mem(RAX, std::int32_t(sizeof(JSFunction))));
+            a.mov(R8, mem(R8, std::int32_t(offsetof(Box, value))));
+            a.cmpI(R8, std::int32_t(kUninit));
+            a.jcc(CE, runs);
+            a.mov(RAX, R8);
+            a.jmp(given);
+            a.bind(runs);
             a.testI(RDX, CodeBlock::kPlain);
             a.jcc(CE, miss);
             a.movI8(mem(RCX, kCbAge), 0);

@@ -367,6 +367,9 @@ struct CodeHead
         /// calls of functions it does not know ask for nothing else.
         kBare = 67108864,
         kPlainAll = kPlain | kBare,
+        /// A getter that gives one variable of the function around it, as that of an export does: a read takes the value from the
+        /// variable's box (`getsBox`). (Of no program either.)
+        kGetsBox = 134217728,
         /// Code of the host (`ModuleInfo::hostScope`): its global names are the global object's properties, never the
         /// `let`, `const` and `class` that a program's scripts declare. So are those of the engine's own (`kBuiltin`).
         kHostScope = 2097152,

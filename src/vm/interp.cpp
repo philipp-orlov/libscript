@@ -1271,6 +1271,34 @@ bool getterIs(const CodeBlock* code, std::uint16_t cacheId, JSValue v, JSValue w
     return (set ? gs->setter : gs->getter).bits == want.bits;
 }
 
+/// The value of the variable that `getter` gives and does nothing else (`CodeBlock::kGetsBox`), or that variable not set yet when
+/// the getter has to run.
+JSValue boxOfGetter(JSValue getter)
+{
+    if (!isFunction(getter))
+        return JSValue::uninit();
+    JSFunction* const f = static_cast<JSFunction*>(asObject(getter));
+    CodeBlock* const c = (f->flags & JSFunction::kNative) ? nullptr : f->code;
+    if (!c || f->nUpvals() != 1 || (c->flags & (CodeBlock::kLazy | CodeBlock::kProgram | CodeBlock::kGenerator | CodeBlock::kAsync)))
+        return JSValue::uninit();
+    const JSValue v = f->upvals()[0]->value;
+    if ((c->flags & CodeBlock::kGetsBox) || v.isUninit())
+        return v;
+    const std::size_t n = c->code.size();
+    std::size_t ret = 1;
+    if (n < 2 || n > 5 || c->code[0].opcode() != Op::GetUpval)
+        return JSValue::uninit();
+    ret += c->code[1].opcode() == Op::CheckInit && c->code[1].a == c->code[0].a;
+    if (ret >= n || c->code[ret].opcode() != Op::Ret || c->code[ret].a != c->code[0].a)
+        return JSValue::uninit();
+    // (What a call would have learned: the code that takes the getter in goes by it.)
+    if (c->prof.empty())
+        c->prof.assign(n + c->nparams + 2, 0);
+    c->prof[0] |= profBit(v);
+    c->flags |= CodeBlock::kGetsBox;
+    return v;
+}
+
 int readPoly(VM& vm, CodeBlock* code, InlineCache& ic, JSObject* o, JSValue base, JSValue* out)
 {
     if (!ic.pad)
@@ -1301,6 +1329,11 @@ int readPoly(VM& vm, CodeBlock* code, InlineCache& ic, JSObject* o, JSValue base
         }
         // The getter may replace the property that holds it.
         const JSValue getter = gs->getter;
+        if (const JSValue v = boxOfGetter(getter); !v.isUninit()) {
+            retain(v);
+            *out = v;
+            return 1;
+        }
         retain(getter);
         const JSValue r = vm.callHook(vm, getter, base, nullptr, 0, vm.callHookData);
         release(getter);

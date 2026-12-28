@@ -456,11 +456,12 @@ private:
             const bool store = unscaled == kStrX || unscaled == kStrD;
             const std::size_t at = buf.size();
             if (pairAt_ == at && pairOp_ == unscaled && pairBase_ == a.base) {
-                // Beside the last instruction's place: both at once. (A load must not change the address or the other.)
+                // Beside the last instruction's place: both at once. (A load must not change the address or the other. Values
+                // kept on the stack are read one by one: a pair of an old one and one just stored has both wait for the store.)
                 const bool up = a.disp == pairDisp_ + 8, down = a.disp == pairDisp_ - 8;
                 const std::int32_t lo = up ? pairDisp_ : a.disp;
                 if ((up || down) && lo % 8 == 0 && lo >= -512 && lo <= 504 &&
-                    (store || (pairReg_ != rt && (fp || pairReg_ != a.base)))) {
+                    (store || (a.base != kStack && pairReg_ != rt && (fp || pairReg_ != a.base)))) {
                     const std::uint32_t t1 = std::uint32_t(up ? pairReg_ : rt), t2 = std::uint32_t(up ? rt : pairReg_);
                     const std::uint32_t v = (fp ? 0x6D000000u : 0xA9000000u) | (store ? 0u : 0x400000u) |
                                             ((std::uint32_t(lo / 8) & 0x7F) << 15) | (t2 << 10) | b | t1;

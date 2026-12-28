@@ -4521,6 +4521,203 @@ struct Pass
         code.insert(code.begin() + std::ptrdiff_t(place), made.begin(), made.end());
         return true;
     }
+    /// An object made on each way to a join (the result of `next()` in a loop that begins with its test), of one shape there, and only
+    /// read after it: each slot gets a value of its own there, and a new object after the join, for the ways out, has them. After a
+    /// loop that makes one on each round it may be wanted for more: it is made once then.
+    bool joinedObjects()
+    {
+        List<Id> all;
+        for (const GBlock& b : g.blocks)
+            for (Id v : b.code) {
+                if (g.nodes[v].op != NOp::Phi)
+                    break;
+                const auto& in = g.lists[g.nodes[v].ext];
+                if (std::all_of(in.begin(), in.end(), [&](Id x) { return x == v || g.nodes[x].op == NOp::NewObj; }))
+                    all.push_back(v);
+            }
+        // (Two that a way out names would be made as two, and may be one.)
+        const auto one = [&](Id p, Id q) {
+            const auto &a = g.lists[g.nodes[p].ext], &b = g.lists[g.nodes[q].ext];
+            return p != q && std::find_first_of(a.begin(), a.end(), b.begin(), b.end()) != a.end();
+        };
+        if (all.size() > 1)
+            for (const GBlock& b : g.blocks)
+                for (Id v : b.code) {
+                    List<Id> named;
+                    g.eachState(g.nodes[v], [&](std::uint16_t, Id x) {
+                        if (g.nodes[x].op == NOp::Phi && std::find(all.begin(), all.end(), x) != all.end())
+                            named.push_back(x);
+                    });
+                    all.erase(std::remove_if(all.begin(), all.end(), [&](Id p) {
+                        return std::find(named.begin(), named.end(), p) != named.end() && std::any_of(named.begin(), named.end(), [&](Id q) { return one(p, q); });
+                    }), all.end());
+                }
+        List<Join> joins;
+        for (bool changed = true; changed;) {
+            changed = false;
+            joins.clear();
+            for (Id p : all)
+                if (Join j; joinable(p, all, j))
+                    joins.push_back(j);
+            changed = joins.size() != all.size();
+            all.clear();
+            for (const Join& j : joins)
+                all.push_back(j.phi);
+        }
+        for (const Join& j : joins)
+            joinObject(j);
+        return !joins.empty();
+    }
+    struct Join { Id phi; std::uint32_t shape, stored, cap; };
+    /// The place of the new object, which is a way out too should it be made after all: at the first one after the join.
+    std::uint32_t firstState(Id p, std::size_t& place) const
+    {
+        const auto& code = g.blocks[g.nodes[p].block].code;
+        for (place = 0; place < code.size(); ++place) {
+            const Node& n = g.nodes[code[place]];
+            if (n.op == NOp::Phi)
+                continue;
+            if (n.state != kNo)
+                return g.states[n.state].kind ? kNo : n.state;
+            if ((g.flags(code[place]) & nf::Effect) || std::find(n.in, n.in + 4, p) != n.in + 4)
+                break;
+        }
+        return kNo;
+    }
+    /// Whether `p` is such a join; `all`: the others.
+    bool joinable(Id p, const List<Id>& all, Join& j) const
+    {
+        const std::uint32_t to = g.nodes[p].block, nb = std::uint32_t(g.blocks.size());
+        const List<Id> in = g.lists[g.nodes[p].ext];
+        const Id one = *std::find_if(in.begin(), in.end(), [&](Id x) { return x != p; });
+        const std::uint32_t cap = g.nodes[one].aux & 0xFF;
+        if (cap > 24)
+            return false;  // (as in `lateObject`)
+        List<Id> objects = in;
+        objects.push_back(p);
+        std::sort(objects.begin(), objects.end());
+        objects.erase(std::unique(objects.begin(), objects.end()), objects.end());
+        const bool after = std::any_of(in.begin(), in.end(), [&](Id x) { return g.blocks[g.nodes[x].block].depth > g.blocks[to].depth; });
+        std::uint32_t shape = 0, stored = 0;
+        for (Id o : objects) {
+            if (o == p && after)
+                continue;
+            if ((g.nodes[o].aux & 0xFF) != cap && o != p)
+                return false;
+            // Nothing but its slots is wanted of it, and nothing of one made before the join after that.
+            const bool early = o != p && !dominates(to, g.nodes[o].block);
+            std::uint32_t adds = 0, has = 0;
+            for (std::uint32_t b = 0; b < nb; ++b)
+                for (Id v : g.blocks[b].code) {
+                    const Node& n = g.nodes[v];
+                    bool named = false, used = false;
+                    g.eachState(n, [&](std::uint16_t, Id x) { named = named || x == o; });
+                    if (n.ext != kNo && v != p && !(o != p && n.op == NOp::Phi && std::find(all.begin(), all.end(), v) != all.end()))
+                        for (Id x : g.lists[n.ext])
+                            used = used || x == o;
+                    for (int k = 1; k < 4; ++k)
+                        used = used || (n.in[k] == o && !(k == 1 && onlyScanned(n)));
+                    if (n.in[0] == o) {
+                        const bool put = n.op == NOp::StSlot || n.op == NOp::StAdd;
+                        const std::uint32_t slot = n.op == NOp::StAdd ? std::uint32_t(n.imm & 0xFFFF) : slotIndex(n);
+                        used = used || !(put || n.op == NOp::LdSlot || n.op == NOp::CkShape || n.op == NOp::CkFlags) || ((put || n.op == NOp::LdSlot) && slot >= cap) || (put && o == p);
+                        has |= put && slot < cap ? 1u << slot : 0;
+                        adds += n.op == NOp::StAdd;
+                        named = true;
+                    }
+                    if (used || (named && (caught(n) || (early && dominates(to, b)))))
+                        return false;
+                }
+            if (o == p)
+                continue;
+            std::uint32_t last = std::uint32_t(shapeOf(o));
+            for (bool more = true; more && adds;) {
+                more = false;
+                for (std::uint32_t b = 0; b < nb && !more; ++b)
+                    for (Id v : g.blocks[b].code)
+                        if (const Node& n = g.nodes[v]; n.op == NOp::StAdd && n.in[0] == o && std::uint32_t(n.imm >> 32) == last) {
+                            for (std::size_t k = 0; k < in.size(); ++k)
+                                if (in[k] == o && !dominates(b, g.blocks[to].preds[k]))
+                                    return false;
+                            last = n.aux;
+                            more = true;
+                            --adds;
+                            break;
+                        }
+            }
+            if (adds || (shape && (shape != last || stored != has)))
+                return false;
+            shape = last;
+            stored = has;
+        }
+        for (const GBlock& b : g.blocks)
+            for (Id v : b.code)
+                if (const Node& n = g.nodes[v]; n.op == NOp::CkShape && n.in[0] == p && std::uint32_t(n.imm) != shape)
+                    return false;
+        std::size_t place;
+        j = {p, shape, stored, cap};
+        return stored && firstState(p, place) != kNo;
+    }
+    void joinObject(const Join& join)
+    {
+        const Id p = join.phi;
+        const std::uint32_t to = g.nodes[p].block, bc = g.blocks[to].bc, shape = join.shape, stored = join.stored, cap = join.cap;
+        const List<Id> in = g.lists[g.nodes[p].ext];
+        std::size_t place;
+        const std::uint32_t state = firstState(p, place);
+        const Id none = newNode(NOp::KTag, to, bc), by = newNode(NOp::NewObj, to, bc);
+        g.nodes[none].imm = JSValue::undefined().bits;
+        g.nodes[none].type = ty::Undef;
+        State st = g.states[state];
+        const std::uint32_t first = std::uint32_t(g.regs.size());
+        for (std::uint32_t k = st.first; k < st.first + st.count; ++k) {
+            auto r = g.regs[k];
+            r.second = r.second == p ? none : r.second;
+            g.regs.push_back(r);
+        }
+        st.first = first;
+        List<Id> phis, puts;
+        for (std::uint32_t k = 0; k < cap; ++k) {
+            if (!(stored >> k & 1))
+                continue;
+            const Id f = newNode(NOp::Phi, to, bc), put = newNode(NOp::StSlot, to, bc);
+            List<Id> from;
+            for (std::size_t j = 0; j < in.size(); ++j) {
+                const std::uint32_t q = g.blocks[to].preds[j];
+                const Id x = newNode(NOp::LdSlot, q, g.blocks[q].bc);
+                g.nodes[x].in[0] = in[j] == p ? by : in[j];
+                g.nodes[x].type = ty::Any;
+                g.nodes[x].imm = std::uint64_t(shape) << 32 | k;
+                g.nodes[x].aux = cap;
+                g.blocks[q].code.insert(g.blocks[q].code.end() - 1, x);
+                from.push_back(x);
+            }
+            g.nodes[f].rep = Rep::Tag;
+            g.nodes[f].type = ty::Any;
+            g.nodes[f].ext = std::uint32_t(g.lists.size());
+            g.lists.push_back(std::move(from));
+            Node& n = g.nodes[put];
+            n.in[0] = by;
+            n.in[1] = f;
+            n.flag = kFNum;  // (nothing to let go of)
+            n.imm = std::uint64_t(shape) << 32 | k;
+            n.aux = cap;
+            phis.push_back(f);
+            puts.push_back(put);
+        }
+        Node& n = g.nodes[by];
+        n.type = ty::Obj;
+        n.imm = shape;
+        n.aux = cap | stored << 8;
+        n.state = std::uint32_t(g.states.size());
+        g.states.push_back(st);
+        replace(p, by);
+        auto& code = g.blocks[to].code;
+        puts.insert(puts.begin(), {none, by});
+        code.insert(code.begin() + std::ptrdiff_t(place), puts.begin(), puts.end());
+        *std::find(code.begin(), code.end(), p) = phis[0];
+        code.insert(code.begin(), phis.begin() + 1, phis.end());
+    }
     std::size_t added_ = 0;  ///< nodes copied so far
     bool unswitch()
     {
@@ -6531,6 +6728,9 @@ struct Pass
                 });
             }
         std::sort(given.begin(), given.end());
+        findOwn(true);
+        // (An object that only ways out want takes the double.)
+        const auto forOwn = [&](const Node& n) { return n.op == NOp::StSlot && isOwn(n.in[0]); };
         bool any = false;
         List<Id> all;  // the phi of the loop and those inside through which it comes round
         const auto member = [&](Id x) { return std::find(all.begin(), all.end(), x) != all.end(); };
@@ -6538,8 +6738,8 @@ struct Pass
             if (g.blocks[h].gone || !g.blocks[h].header)
                 continue;
             const std::uint32_t pre = preheader(h);
-            if (g.blocks[pre].state == kNo || noted(g.blocks[h].bc, note::NoHoist))
-                continue;
+            const bool asks = g.blocks[pre].state != kNo && !noted(g.blocks[h].bc, note::NoHoist);
+            const auto number = [&](Id x) { return g.nodes[x].op == NOp::KTag && JSValue::raw(g.nodes[x].imm).isNumber(); };
             const List<Id> code = g.blocks[h].code;
             for (Id p : code) {
                 if (g.nodes[p].op != NOp::Phi)
@@ -6560,7 +6760,7 @@ struct Pass
                         else if (in.op == NOp::Phi && in.rep == Rep::Tag && inLoop(in.block, h))
                             member(x) ? void() : all.push_back(x);
                         else
-                            ok = k == 0 && g.blocks[h].preds[j] == pre;
+                            ok = k == 0 && g.blocks[h].preds[j] == pre && (asks || number(x));
                     }
                 }
                 const auto eachUse = [&](auto f) {
@@ -6572,7 +6772,7 @@ struct Pass
                 eachUse([&](Id m, Id v) {
                     const Node& n = g.nodes[v];
                     if (n.op != NOp::Phi) {
-                        ok = !inLoop(n.block, h) || n.op == NOp::CkNotBits;  // (an element's: a number is no hole)
+                        ok = !inLoop(n.block, h) || forOwn(n) || n.op == NOp::CkNotBits;  // (an element's: a number is no hole)
                         return;
                     }
                     for (std::size_t j = 0; j < g.lists[n.ext].size(); ++j)
@@ -6590,6 +6790,8 @@ struct Pass
                 };
                 eachUse([&](Id m, Id v) {
                     const std::uint32_t b = g.nodes[v].block;
+                    if (forOwn(g.nodes[v]))
+                        return;
                     if (g.nodes[v].op == NOp::CkNotBits) {
                         toConst(g.nodes[v], NOp::Proof, 0, 0);
                         return;
@@ -6617,11 +6819,16 @@ struct Pass
                             x = g.nodes[x].in[0];
                             continue;
                         }
-                        const Id d = newNode(NOp::UnboxNum, pre, g.blocks[h].bc);
-                        g.nodes[d].in[0] = x;
+                        const Id d = newNode(number(x) ? NOp::KF64 : NOp::UnboxNum, pre, g.blocks[h].bc);
                         g.nodes[d].type = ty::Num;
-                        g.nodes[d].state = g.blocks[pre].state;
-                        g.nodes[d].flag |= kFHoisted;
+                        if (number(x)) {
+                            const double k = JSValue::raw(g.nodes[x].imm).asNumber();
+                            std::memcpy(&g.nodes[d].imm, &k, 8);
+                        } else {
+                            g.nodes[d].in[0] = x;
+                            g.nodes[d].state = g.blocks[pre].state;
+                            g.nodes[d].flag |= kFHoisted;
+                        }
                         List<Id>& before = g.blocks[pre].code;
                         before.insert(before.end() - 1, d);
                         x = d;
@@ -7332,12 +7539,16 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes)
         // (Between the rounds: what they leave to find is what the second is for.)
         const bool shorter = round == 0 && on('j') && p.shortcuts();
         checked("shortcuts");
+        const bool joined = round == 0 && on('O') && p.joinedObjects();
+        if (joined)
+            p.settle();
+        checked("joined objects");
         const bool late = round == 0 && on('z') && p.lateObjects();
         checked("late objects");
         const bool puts = round == 0 && on('g') && p.storesOver();
         over = over || puts;
         checked("stores over");
-        if (!found && !more && !shorter && !late && !puts && !lits)
+        if (!found && !more && !shorter && !joined && !late && !puts && !lits)
             break;
     }
     for (Node& n : g.nodes)

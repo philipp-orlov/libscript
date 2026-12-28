@@ -4029,11 +4029,54 @@ struct Pass
         default: return false;
         }
     }
+    /// `-x` of an int32 that is only read bit by bit (`k | -x`): zero gives zero there, and the least one itself, so nothing is asked.
+    void negations()
+    {
+        List<std::pair<Id, Id>> found;  // the test for zero, the negation
+        for (const GBlock& b : g.blocks)
+            for (std::size_t k = 0; k < b.code.size(); ++k) {
+                const Node& n = g.nodes[b.code[k]];
+                if ((n.op != NOp::SubI && n.op != NOp::SubIO) || (n.flag & kFImm) || g.nodes[n.in[0]].op != NOp::KI32 || g.nodes[n.in[0]].imm)
+                    continue;
+                for (std::size_t m = k; m-- > 0 && g.nodes[b.code[m]].bc == n.bc;)
+                    if (const Node& z = g.nodes[b.code[m]]; z.op == NOp::CkI && z.cond == NE && (z.flag & kFImm) && !z.imm && z.in[0] == n.in[1])
+                        found.push_back({b.code[m], b.code[k]});
+            }
+        if (found.empty())
+            return;
+        List<std::uint8_t> asked(g.nodes.size(), 0);  // (somebody would see the difference, or names the test)
+        for (const GBlock& b : g.blocks)
+            for (Id v : b.code) {
+                const Node& n = g.nodes[v];
+                const bool bits = n.op == NOp::AndI || n.op == NOp::OrI || n.op == NOp::XorI || n.op == NOp::ShlI || n.op == NOp::ShrI || n.op == NOp::UShrI;
+                g.eachIn(n, [&](Id x) { asked[x] |= !bits; });
+            }
+        for (const auto& reg : g.regs)
+            if (reg.second != kNo && !unmade(reg.second))
+                asked[reg.second] = 1;
+        for (const auto& [z, n] : found)
+            if (!asked[z] && !asked[n]) {
+                auto& code = g.blocks[g.nodes[z].block].code;
+                code.erase(std::find(code.begin(), code.end(), z));
+                g.nodes[z] = Node{};
+                g.nodes[n].op = NOp::SubI;
+                g.nodes[n].state = kNo;
+            }
+    }
+    /// The word that block `b` makes of the same numbers in the same way as `x` does.
+    Id twin(std::uint32_t b, const Node& x) const
+    {
+        for (Id y : g.blocks[b].code)
+            if (const Node& n = g.nodes[y]; isWord(x.op) && n.op == x.op && n.in[0] == x.in[0] && n.in[1] == x.in[1] && n.in[2] == x.in[2] && n.in[3] == x.in[3] &&
+                                            n.imm == x.imm && n.flag == x.flag && n.cond == x.cond)
+                return y;
+        return kNo;
+    }
     /// `c ? x : y` of int32s that are at hand, or one operation away (`v > 255 ? 255 : v`): no branch, which nobody could foretell. With more
-    /// to make, or two values that depend on it (as in a search by halves), it stays: what comes next would wait for that.
+    /// to make, or two values that depend on it (as in a search by halves), it stays: what comes next would wait for that. But where
+    /// one bit of a number says what is made of its others (the sign in `v & 1 ? -(v >>> 1) : v >>> 1`), nothing foretells it: a few.
     void choices()
     {
-        constexpr std::size_t kMost = 1;
         bool any = false;
         for (std::uint32_t b = std::uint32_t(g.blocks.size()); b-- > 0;) {
             GBlock& at = g.blocks[b];
@@ -4041,41 +4084,57 @@ struct Pass
                 continue;
             const Node c = g.nodes[g.nodes[at.code.back()].in[0]];
             // The ways: each into the join itself, or through a block that makes its value.
+            const Node& bit = c.op == NOp::CmpI && (c.flag & kFImm) && !c.imm ? g.nodes[c.in[0]] : c;
+            const bool one = bit.op == NOp::AndI && (bit.flag & kFImm) && __builtin_popcount(std::uint32_t(bit.imm)) == 1;
+            bool rest = false;  // (a way takes the others)
             std::uint32_t to[2], last[2];
             std::size_t made = 0;
             for (int w = 0; w < 2; ++w) {
                 const std::uint32_t s = at.succs[std::size_t(w)];
                 const GBlock& way = g.blocks[s];
-                bool only = way.preds.size() == 1 && g.nodes[way.code.back()].op == NOp::Jump && g.nodes[way.code.back()].state == kNo && way.code.size() <= kMost + 3;
+                bool only = way.preds.size() == 1 && g.nodes[way.code.back()].op == NOp::Jump && g.nodes[way.code.back()].state == kNo && way.code.size() <= 7;
                 std::size_t n = 0;
                 for (std::size_t k = 0; only && k + 1 < way.code.size(); ++k) {
                     const Node& x = g.nodes[way.code[k]];
                     if (x.op == NOp::Dead || isConst(x.op))
                         continue;
                     only = isWord(x.op);
-                    ++n;
+                    rest = rest || (one && x.in[0] == bit.in[0]);
+                    n += !w || twin(at.succs[0], x) == kNo;
                 }
                 to[w] = only ? way.succs[0] : s;
                 last[w] = only ? s : b;
                 made += only ? n : 0;
             }
             const std::uint32_t j = to[0];
-            if (j != to[1] || last[0] == last[1] || g.blocks[j].header || made > kMost)
+            if (j != to[1] || last[0] == last[1] || g.blocks[j].header || made > (rest ? 3u : 1u))
                 continue;
             const auto wayOf = [&](int w) {
                 return std::size_t(std::find(g.blocks[j].preds.begin(), g.blocks[j].preds.end(), last[w]) - g.blocks[j].preds.begin());
             };
             const std::size_t way[2] = {wayOf(0), wayOf(1)};
             Id phi = kNo;
-            bool one = true;
+            bool sole = true;
             for (Id v : g.blocks[j].code)
                 if (g.nodes[v].op == NOp::Phi)
                     if (const auto& l = g.lists[g.nodes[v].ext]; l[way[0]] != l[way[1]]) {
-                        one = one && phi == kNo && g.nodes[v].rep == Rep::I32;
+                        sole = sole && phi == kNo && g.nodes[v].rep == Rep::I32;
                         phi = v;
                     }
-            if (!one || phi == kNo)
+            if (!sole || phi == kNo)
                 continue;
+            // What both ways make is made once.
+            if (last[0] != b && last[1] != b)
+                for (Id x : g.blocks[last[1]].code)
+                    if (const Id y = twin(last[0], g.nodes[x]); y != kNo) {
+                        for (Id z : g.blocks[last[1]].code)
+                            for (Id& in : g.nodes[z].in)
+                                in = in == x ? y : in;
+                        for (Id q : g.blocks[j].code)
+                            if (Node& f = g.nodes[q]; f.op == NOp::Phi)
+                                if (Id& in = g.lists[f.ext][way[1]]; in == x)
+                                    in = y;
+                    }
             const Id v = newNode(NOp::PickI, b, c.bc);
             Node& pick = g.nodes[v];
             if (c.op == NOp::CmpI) {
@@ -7399,8 +7458,10 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes)
     checked("function tests");
     p.signs();
     checked("signs");
-    if (on('C'))
+    if (on('C')) {
+        p.negations();
         p.choices();
+    }
     checked("choices");
     if (on('x')) {
         addresses(g);

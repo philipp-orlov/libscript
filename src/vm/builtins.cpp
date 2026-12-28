@@ -3334,34 +3334,14 @@ NATIVE(stringTrim)
     return stringTrimSlow(vm, self, how);
 }
 
-/// A new array of `n` values, no numbers.
-static JSArray* arrayOfCells(VM& vm, const JSValue* from, std::uint32_t n)
-{
-    JSArray* const out = vm.newArray(vm.protos.array, 0, n);
-    for (std::uint32_t i = 0; i < n; ++i)
-        retain(out->store[i] = from[i]);
-    out->length = n;
-    return out;
-}
-
 NATIVE(stringSplit)
 {
     UNUSED();
     // (`VM::splitHits`)
     VM::SplitHit* hit = nullptr;
-    if (argc && isString(self) && isString(args[0]) && (argc < 2 || args[1].isUndefined())) {
-        // (Two places for a pair, the one asked for last first.)
-        hit = &vm.splitHits[((self.bits >> 4) * 31 + (args[0].bits >> 4)) % (VM::kSplitHits / 2) * 2];
-        if (hit->text != self || hit->separator != args[0])
-            std::swap(hit[0], hit[1]);
-        if (hit->text != self || hit->separator != args[0]) {
-            *hit = {self, args[0], nullptr, true};
-            hit = nullptr;
-        } else if (hit->pieces) {
-            hit->again = true;
+    if (argc && isString(self) && isString(args[0]) && (argc < 2 || args[1].isUndefined()))
+        if ((hit = vm.splitHit(self, args[0])) && hit->pieces)
             return toJSValue(arrayOfCells(vm, hit->pieces->store, hit->pieces->length));
-        }
-    }
     if (self.isNullish())
         return typeError(vm, "String.prototype.split called on null or undefined");
     {

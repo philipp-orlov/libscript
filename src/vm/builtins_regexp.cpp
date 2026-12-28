@@ -2550,7 +2550,15 @@ NATIVE(regexpSplit)
                 return JSValue::exception();
             limit = double(toUint32(l));
         }
-        return fastSplit(vm, dataOf(self), text.get(), limit);
+        // (`VM::splitHits`)
+        VM::SplitHit* const hit = limit == 4294967295.0 ? vm.splitHit(text.get(), JSValue::raw(dataOf(self)->text->id)) : nullptr;
+        if (hit && hit->pieces)
+            return toJSValue(arrayOfCells(vm, hit->pieces->store, hit->pieces->length));
+        const JSValue made = fastSplit(vm, dataOf(self), text.get(), limit);
+        if (hit && isObject(made))
+            if (const JSArray* const a = static_cast<JSArray*>(asObject(made)); a->length <= VM::kSplitPieces)
+                hit->pieces = arrayOfCells(vm, a->store, a->length);
+        return made;
     }
     beforeSeen(vm, self);
     Handle ctor = Handle::adopt(speciesConstructor(vm, self, vm.regexpCtor));

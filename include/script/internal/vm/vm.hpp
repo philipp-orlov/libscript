@@ -918,7 +918,7 @@ struct VM : EngineRuntime, RealmState
     static constexpr std::size_t kReplaceHits = 4096;  // (the 55 of `replaceMade` is for half of them, by `kWays`)
     std::unique_ptr<ReplaceHit[]> replaceHits;
     /// What `text.split(separator)` gave for two cells that came again, for the next time (a path, a list of classes): a copy of the pieces,
-    /// which no program sees. A collection takes out what was not asked for since the one before.
+    /// which no program sees. A collection takes out what was not asked for since the one before. A RegExp is named by `RegExpText::id`.
     struct SplitHit
     {
         JSValue text = JSValue::undefined(), separator = JSValue::undefined();
@@ -926,6 +926,22 @@ struct VM : EngineRuntime, RealmState
         bool again = false;
     };
     static constexpr std::size_t kSplitHits = 256, kSplitPieces = 256;
+    /// The place of a text and a separator that came before (`pieces`: what it gave, or null), or null: they are noted.
+    SplitHit* splitHit(JSValue text, JSValue separator)
+    {
+        SplitHit* hit = &splitHits[((text.bits >> 4) * 31 + (separator.bits >> 4) + separator.bits) % (kSplitHits / 2) * 2];
+        if (hit->text != text || hit->separator != separator) {
+            // (Two places for a pair: the older one goes.)
+            if (hit[1].text != text || hit[1].separator != separator) {
+                hit[1] = hit[0];
+                hit[0] = {text, separator, nullptr, true};
+                return nullptr;
+            }
+            ++hit;
+        }
+        hit->again = true;
+        return hit;
+    }
     unsigned replaceTurn = 0;  ///< which of `ReplaceHit::kWays` is taken next, when none is free
     /// What the RegExps of the patterns that the constructor was given last have in common (`RegExpText`), with a count each:
     /// a pattern given again is not read, checked or copied again. Null, or `kMadeRegExps` places.

@@ -587,6 +587,16 @@ JSValue speciesConstructor(VM& vm, JSValue object, JSValue fallback);
 /// the constructor called with `self`. Another new target (`JSFunction::kLateThis`) gives its `prototype`, read after the
 /// text is parsed. Owned, or the exception sentinel.
 JSValue functionFromParts(VM& vm, JSValue self, const String& head, const String& params, const String& body);
+/// A new array of `n` values, no numbers.
+inline JSArray* arrayOfCells(VM& vm, const JSValue* from, std::uint32_t n)
+{
+    JSArray* const out = vm.newArray(vm.protos.array, 0, n);
+    for (std::uint32_t i = 0; i < n; ++i)
+        retain(out->store[i] = from[i]);
+    out->length = n;
+    return out;
+}
+
 /// If `pattern` is an object with a `Symbol.<which>` method, call it with (string, extra) and say so in `*handled`.
 JSValue callSymbolMethod(VM& vm, JSValue pattern, Key symbol, JSValue string, const JSValue* extra, std::uint32_t extraCount,
                          bool* handled);

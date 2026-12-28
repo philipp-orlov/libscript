@@ -2274,6 +2274,15 @@ NATIVE(arrayFillImpl)
         retain(self);
         return self;
     }
+    if (from < to)  // (which makes it an array of values, if it was none and is to be one)
+        a->setAt(vm, std::uint32_t(from++), (retain(v), v));
+    if (from < to && a->boxed()) {
+        std::fill(a->store + from, a->store + to, v);
+        if (v.isNumber() ? from <= a->packed && to > a->packed : from < a->packed)
+            a->packed = std::uint32_t(v.isNumber() ? to : from);
+        retain(self);
+        return self;
+    }
     for (std::int64_t i = from; i < to; ++i)
         a->setAt(vm, std::uint32_t(i), (retain(v), v));
     retain(self);

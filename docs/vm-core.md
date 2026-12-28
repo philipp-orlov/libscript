@@ -490,8 +490,9 @@ They run in this order. A letter in `GRAPH_OFF` turns a pass off in a build with
 | t | `lowSums` | sums of int32s of which only 32 bits are wanted, at most 8 deep, are made without an overflow check |
 | x | `nearIndexes` | `H[p + 12 >> 2]` is `H[(p >> 2) + 3]`: the fields of a record in a typed array of a known length are one index and numbers |
 | r | `narrow` | ranges of int32s: no overflow checks and no bound checks where the range proves them; one bound check for indexes of a block that are near each other |
+| n | `unrollWhole` | a small loop with a known, small number of rounds is written out round by round, with no test and no way back |
 | h | `hoist` | guards and loads before the loop; a bound check also from a block that not each round comes to |
-| y | `carry` | a variable in a box or a slot that a loop reads and writes is read once before it, and `memory` hands it from round to round |
+| y | `carry` | a variable in a box, a slot or an element that a loop reads and writes is read once before it, and `memory` hands it from round to round |
 | u | `unswitch` | one loop for each answer to a question that does not change in the loop, and one for an array that is one of doubles |
 | n | `unroll` | two or more rounds for each way back, in small loops without calls that put no values of any kind into an array |
 | e | `births` | a new object is made where it is first seen, with the shape and the slots it has there |
@@ -499,6 +500,7 @@ They run in this order. A letter in `GRAPH_OFF` turns a pass off in a build with
 | o | `objects`, `closures` | objects and closures that only a way out wants are made there |
 | a | `holes` | one check for the holes among the doubles that a value is made from; what leaves the code between goes back to the first read |
 | d | `doublesAround` | whole numbers that a loop only uses as doubles stay doubles |
+| d | `wordsAround` | a double that goes round a loop, of which something wants only the low 32 bits, has those beside it as an int32 |
 | x | `addresses` | elements a known number apart, two sums or more, share the address of one |
 | q | `orderSums` | in a loop, the part of a sum that waits for the round before is added last |
 | t | `lateSums` | in a loop, a sum that only a way out wants is made there |
@@ -507,6 +509,11 @@ They run in this order. A letter in `GRAPH_OFF` turns a pass off in a build with
 | s | `switches` | many tests of one value become one table |
 | l | `floats` | doubles go between memory and the double registers without the others |
 
+- `storesOver` in a loop over rows (`r[i][j] += a[i][k] * b[k][j]`): the array written must not be one of those that hold the
+  rows. `CkOther` checks that two arrays are not one, for at most 4 arrays, and the store (`StElemN`) lists them. `hoist` and
+  `memory` then keep what was read from those arrays (`Pass::apart`). A place with another constant added to the same index, and an
+  array of the other kind (values, doubles), are also apart.
+- A `Proof` with `aux` stands for a range check of `narrow` that rests on other checks (its inputs). `hoist` may move it.
 - `orderSums` moves only the checks of the sum it changes. A way out that has a part sum in a register makes it from the parts
   (`NOp::Sum`, `kGraphSum`). A check of a new order that fails writes the note `Other`: the next compile keeps the old order.
   This made crypto 3.5% faster.
@@ -529,7 +536,7 @@ They run in this order. A letter in `GRAPH_OFF` turns a pass off in a build with
 - **A function made in a callee.** Its `Closure` names in `c` where the callee's registers start in the copy. When it takes
   variables of the callee's own function, `c` has `kClosureOfFn`, and the register before those holds that function (`closureFn`).
 - **Who gets the room.** All callees that count against the 600 instructions and 8 sites are collected first. Those in the
-  deepest loops go first, and of those of one depth the smallest. In the order of the code, a constructor took the room of a
+  deepest loops go first, and of those of one depth the smallest. The loop of an array method counts as one more level. In the order of the code, a constructor took the room of a
   callback in postcss, whose function was then made at each call: 7% slower.
 - **Callees of 81 to 130 instructions stay calls.** In place, they made the worst four iterations of
   stanford-crypto-pbkdf2 18% slower, and those of UniPoker and Box2D 11%. The mean did not change.
@@ -976,6 +983,9 @@ comparison of the first with 0, so `has(k)` and a `get(k)` after it search once,
 table (`mm::Glob` in `readsOf` and `writesOf`). An int32 or an object is looked for in place. So is a key that a check before
 has found to be an int32 (`kFIntKey`): the code tests its tag again, so a pass may move the node. Other keys go to a shared routine
 (`GraphStubs::find`), which also compares the texts of strings that are no atoms. What that leaves goes to `scriptVmTableEntry`.
+`TableState::front` is the first entry that may be live. `remove` moves it on, so a table used as a queue does not look at its deleted
+entries again at each step.
+
 The first key of a table makes one block for 2 entries and 8 places of the index (`TableState::takeFirst`). The table keeps this
 block as long as it lives. A table that stays empty has no block, so a walk over many such tables reads less memory. `new Map` and `new Set` without a value to copy from are one C call (`scriptVmGraphNewTable`).
 
@@ -990,10 +1000,19 @@ block as long as it lives. A table that stays empty has no block, so a walk over
 **Iteration in the graph tier.** `IterInit` of a Map or a Set (`TabWalk`) and of a generator that iterates as made (`CkGenIter`),
 and each step along a Map or a Set (`TabStep`, with the number of the entry from `TabSeq`), use shared routines of `GraphStubs`.
 A table with missing numbers goes to the runtime (`scriptVmTableWalk`, `scriptVmTableStep`). The profile says what an `IterInit`
-has met (`elemprof::kTableIter`, `kGenIter`). `JNotArrayIter` is a check of the epoch, which costs no instruction (`CkEpoch`).
+has met (`elemprof::kTableIter`, `kGenIter`). It also says whether an array was one of int32s or doubles (`noteWalk`). Where none
+was, the walk checks the class once and reads elements as an index loop does (`walksValues`, `walked`). An array of another kind,
+a hole, or in a pattern the end, leaves the code with the note `Ran`, and the next compile takes any kind.
+`JNotArrayIter` is a check of the epoch, which costs no instruction (`CkEpoch`).
 A `for...in` over a plain object whose names are all its own gets them from one call (`graphOwnNames`). `ForInHas` is then a
 comparison of the shape id (`LdShape`) with that of the start, which costs nothing in a loop that writes no shape. `o[k]` of the
 name the loop is at reads the slot with the number of the name (`LdNth`), where the shape is marked `Shape::kListed`.
+
+**Templates.** A template (`StrCat`) of 2 or 3 pieces that are strings or numbers is one C call (`graphJoin2`, `graphJoin3`). Of short
+strings and int32s `joinShort` writes the characters in one step.
+
+**Spread.** `[...a, x]` adds `x` to the end of the new list with `PushLit`. `Math.max(...list)` reads the list in one C call
+(`spreadCall`).
 
 **Numbers.** `x ** 2`, `x ** 0.5` and `Math.clz32` are done in place.
 
@@ -1204,6 +1223,10 @@ objects do.
 A plain object becomes a dictionary at more than 512 properties (`kMaxFastProperties`), a prototype at more than 4,096
 (`kMaxPrototypeProperties`): a class may have many methods, and code reads those by the shapes. A dictionary that becomes a
 prototype gets a shape again if it never lost a property (`JSObject::leaveDictionary`).
+
+`Object.freeze`, `Object.seal` and a change of attributes keep a plain object out of dictionary mode too: it gets the shape that has
+the same names in the same slots with the new attributes (`shapeWithAttrs`, under the same limit). `VM::hardened` keeps the last 16
+pairs of a shape and its frozen or sealed one (`JSObject::harden`).
 
 **Whole numbers as names.** A plain object of 16 properties that gains one more whole number for a name becomes a dictionary.
 One with four names or more, all whole numbers, does so at the next store by a number from compiled code (`tableOfInts`).

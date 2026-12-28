@@ -210,6 +210,8 @@ FastNative tableCtorNative() noexcept;
 /// `new f()` of such a constructor `f`, owned: a Map or Set keeps its state in its own cell. `root`: the root shape of its
 /// prototype, when the caller has it.
 JSObject* newTableObject(VM& vm, JSFunction* f, Shape* root = nullptr);
+/// `new Map(init)` and its kin where no code of the program runs (a plain array, a table of the same kind), or null.
+JSObject* newTableFrom(VM& vm, JSFunction* f, JSValue init);
 /// Calls `visit` with the storage of the Map, Set, WeakMap or WeakSet that `table` is the state of, for the collector.
 void tableStorage(NativeState* table, void (*visit)(void* context, const void* at, std::size_t bytes), void* context) noexcept;
 /// `this` for `new f(...)` of a native constructor `f` whose prototype's root shape (of three slots in place) is `root`,
@@ -278,6 +280,8 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitLength(VM* vm, std::uint64_t 
 /// that is no plain read.
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitKeyedRead(VM* vm, std::uint64_t objectBits, std::uint64_t keyBits) noexcept;
 /// `object[key] = v` where that is a plain store to a plain object: 0 with nothing done when it is not.
+/// `a.length = n` of an array with nothing special, which gets no longer: 0 with nothing done when it is not that.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitCutArray(VM* vm, std::uint64_t objectBits, std::uint64_t n) noexcept;
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitHasIndex(VM* vm, std::uint64_t objectBits, std::uint32_t n) noexcept;
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitKeyedPut(VM* vm, std::uint64_t objectBits, std::uint64_t keyBits, std::uint64_t v) noexcept;
 /// The getters of `DataView.prototype`: data 0 `buffer`, 1 `byteLength`, 2 `byteOffset`.

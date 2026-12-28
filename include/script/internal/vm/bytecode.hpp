@@ -190,13 +190,15 @@ struct InlineCache
 {
     static constexpr std::uint8_t kMegaSite = 1;
     static constexpr std::uint8_t kPrimitive = 8;
+    static constexpr std::uint8_t kChange = 16;
     std::uint32_t shape = 0;
     std::uint32_t index = 0;
     std::uint32_t next = 0;
     std::uint16_t pad = 0;     ///< index + 1 of the site's `PolyCache`, 0 for none
     std::uint8_t aux = 0;      ///< the inline slot count of the receiver it learned on, + 1 (0: not known)
     std::uint8_t flags = 0;    ///< kMegaSite: reads or stores here go to the megamorphic table (they outgrow or escape this cache);
-                               ///< kPrimitive: a read here was of a number, a truth value or a string (of no method)
+                               ///< kPrimitive: a read here was of a number, a truth value or a string (of no method);
+                               ///< from kChange on: how often a definition here (`InitProp`) met another shape
     JSObject* holder = nullptr;
     ValidityCell* validity = nullptr;  ///< holds a count
 };
@@ -650,6 +652,12 @@ struct CodeBlock : CodeHead
     CodeBlock(const CodeBlock&) = delete;
     CodeBlock& operator=(const CodeBlock&) = delete;
 };
+
+/// Whether the `InitProp` at `i` defines a class's field, on an object that may refuse it; a literal's object takes all.
+inline bool definesField(const CodeBlock& code, std::uint32_t i)
+{
+    return code.code[i + 1].b != 0;
+}
 
 /// The flags of the function that `c` is the code of, which say what kind it is: a generator's or an async function's own
 /// block has them, not the one that starts it (`GenPlan::start`).

@@ -6173,6 +6173,9 @@ void Baseline::ssaPutAdd(std::uint32_t i)
         }
         a_.testI8(mem(RAX, kHdrFlags), std::uint8_t(cellflags::kIsProto | cellflags::kNotExtensible));
         a_.jcc(CNE, bad);
+    } else if (definesField(*code_, i)) {
+        a_.testI8(mem(RAX, kHdrFlags), std::uint8_t(cellflags::kNotExtensible));
+        a_.jcc(CNE, bad);
     }
     addSlot(ic.shape, ic.index, bad);
     loadValue(x, RCX);

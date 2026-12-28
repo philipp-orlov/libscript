@@ -1062,6 +1062,10 @@ NATIVE(objectFreeze)
         r->lengthFixed = false;  // the elements too, now
     if (hasElems(o))
         static_cast<JSArray*>(o)->packed = 0;
+    if (o->harden(vm, true)) {
+        retain(v);
+        return v;
+    }
     Vec<Key> keys;
     o->forEachOwn(vm, [&](Key k, std::uint8_t, JSValue) {
         if (k->kind != detail::CellKind::Symbol || !static_cast<ecmascript::SymbolCell*>(k)->isPrivate)
@@ -2275,6 +2279,15 @@ NATIVE(arrayFillImpl)
             std::fill(a->store + from, a->store + to, a->nums() ? JSArray::rawOf(v) : v);
         if (a->boxed() && !v.isNumber() && from < a->packed)
             a->packed = std::uint32_t(from);
+        retain(self);
+        return self;
+    }
+    if (from < to)  // (which makes it an array of values, if it was none and is to be one)
+        a->setAt(vm, std::uint32_t(from++), (retain(v), v));
+    if (from < to && a->boxed()) {
+        std::fill(a->store + from, a->store + to, v);
+        if (v.isNumber() ? from <= a->packed && to > a->packed : from < a->packed)
+            a->packed = std::uint32_t(v.isNumber() ? to : from);
         retain(self);
         return self;
     }

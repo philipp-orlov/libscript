@@ -2678,10 +2678,18 @@ extern "C" SCRIPT_JIT_ABI JSObject* scriptVmSsaNewTable(VM* vm, JSFunction* f)
     }
 }
 
-/// `new Set(init)` (or `Map`, `WeakMap`, `WeakSet`) for the graph tier where `init` is undefined or null: owned, or null.
+/// `new Set(init)` (or `Map`, `WeakMap`, `WeakSet`) for the graph tier where it runs no code of the program (`newTableFrom`): owned,
+/// or null.
 extern "C" SCRIPT_JIT_ABI JSObject* scriptVmGraphNewTable(VM* vm, JSFunction* f, std::uint64_t init) noexcept
 {
-    return JSValue::raw(init).isNullish() ? scriptVmSsaNewTable(vm, f) : nullptr;
+    try {
+        JSObject* const made = newTableFrom(*vm, f, JSValue::raw(init));
+        if (made)
+            handOver(*vm, toJSValue(made).bits);
+        return made;
+    } catch (...) {
+        return nullptr;
+    }
 }
 
 /// `new Proxy(target, handler)` for the graph tier: owned, or 0 (an argument that is no object, no memory).
@@ -7426,7 +7434,16 @@ void Baseline::emit(std::uint32_t i)
         Label bad, done;
         a_.mov(RAX, R(in.b));
         needObject(RAX, bad);
-        needBoxedArray(RAX, bad);
+        Label values;
+        a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Array));
+        a_.jcc(CE, values);
+        a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::IntArray));
+        a_.jcc(CNE, bad);
+        if (i < code_->prof.size()) {
+            a_.movImm(RDX, reinterpret_cast<std::uint64_t>(&code_->prof[i]));
+            a_.orI8(mem(RDX, 0), 1);  // (as `noteWalk` has it)
+        }
+        a_.bind(values);
         a_.cmpI32(mem(RAX, 0), std::int32_t(seen[0]));
         a_.jcc(CNE, bad);
         // `Array.prototype` and the prototype of its iterators: valid, and the method as made.
@@ -11233,6 +11250,13 @@ void Baseline::putElem(std::uint32_t i, const Ins& in)
 void Baseline::initProp(std::uint32_t i, const Ins& in)
 {
     const CodeLook::Prop p = propAt(i);
+    // (A literal takes new properties, the object that a class gives a field perhaps not.)
+    auto takes = [&](Label& bad) {
+        if (definesField(*code_, i)) {
+            a_.testI8(mem(RAX, kHdrFlags), std::uint8_t(cellflags::kNotExtensible));
+            a_.jcc(CNE, bad);
+        }
+    };
     if (p.kind == CodeLook::Prop::General) {
         helperOp(i, &helperThunk<jitInitProp>);
         return;
@@ -11249,6 +11273,7 @@ void Baseline::initProp(std::uint32_t i, const Ins& in)
         a_.mov32(RCX, mem(RSI, std::int32_t(offsetof(InlineCache, shape))));
         a_.alu32(7, RCX, mem(RAX, 0));
         a_.jcc(CNE, bad);
+        takes(bad);
         a_.mov32(RCX, mem(RSI, std::int32_t(offsetof(InlineCache, index))));
         a_.movzx8(RDX, mem(RAX, kHdrAux));
         a_.alu32(7, RCX, RDX);
@@ -11265,6 +11290,7 @@ void Baseline::initProp(std::uint32_t i, const Ins& in)
     a_.mov(RAX, R(in.a));
     a_.cmpI32(mem(RAX, 0), std::int32_t(p.ways[0].shape));
     a_.jcc(CNE, bad);
+    takes(bad);
     addSlotOf(p.ways[0].aux, p.ways[0].index, bad);
     a_.mov(RCX, R(in.c));
     a_.mov(mem(RDX, 0), RCX);
@@ -13368,6 +13394,8 @@ bool VM::forgetShapeIds() noexcept
     std::fill(std::begin(openTargets), std::end(openTargets), 0);
     for (Cut& c : cuts)
         c = Cut{};
+    for (Hardened& h : hardened)
+        h = Hardened{};
     for (TrapPlace& t : trapPlaces)
         t = TrapPlace{};
     for (PlainIndexRead& r : plainIndexReads)

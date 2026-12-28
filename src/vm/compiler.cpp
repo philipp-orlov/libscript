@@ -1435,10 +1435,10 @@ private:
     }
 
     /// A property instruction and the word after it that names its cache.
-    void emitCached(Op op, std::uint32_t a, std::uint32_t b, std::uint32_t c)
+    void emitCached(Op op, std::uint32_t a, std::uint32_t b, std::uint32_t c, std::uint32_t field = 0)
     {
         emit(op, a, b, c);
-        emit(Op::Cache, fn_->caches < kNoCache ? fn_->caches++ : kNoCache);
+        emit(Op::Cache, fn_->caches < kNoCache ? fn_->caches++ : kNoCache, field);
     }
 
     /// Before the first instruction of `block`, and after the last one of `f`: the arrays that grow with the code are filled
@@ -3599,7 +3599,7 @@ CodeBlock* Compiler::compileInitOnce(const std::vector<const Node*>& items, bool
                     emit(Op::InitProp, 0, atom(key), v);
                     emit(Op::Cache, kNoCache);
                 } else {
-                    emitCached(Op::InitProp, 0, atom(key), v);
+                    emitCached(Op::InitProp, 0, atom(key), v, 1);
                 }
             }
             fn_->top = mark;

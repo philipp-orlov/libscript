@@ -286,7 +286,12 @@ DIRECT(scriptVmArrayConcat)
         return 0;
     JSArray* out = nullptr;
     try {
-        out = vm->newArray(vm->protos.array, 0, std::uint32_t(room));
+        if (room <= JSArray::kMostSmall) {
+            out = smallArray(*vm, std::uint32_t(room));
+            out->length = 0;
+        } else {
+            out = vm->newArray(vm->protos.array, 0, std::uint32_t(room));
+        }
         for (std::uint32_t i = 0; i <= argc; ++i) {
             const JSValue v = thisAndArgs[i];
             if (isObject(v)) {

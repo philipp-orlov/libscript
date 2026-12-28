@@ -1768,6 +1768,9 @@ void learnStore(VM& vm, CodeBlock* code, InlineCache& ic, JSObject* o, std::uint
     InlineCache& to = mega ? found : ic;
     if (mega && o->isDictionary(vm))
         return;
+    std::uint8_t attrs = attr::kDefault;
+    if (mega && o->h.shape == before && cachedOwnIndex(vm, o, key, &attrs) >= 0 && attrs != attr::kDefault)
+        return;  // (as in `megaFindPut`)
     if (o->h.shape == before)
         learnOwnWrite(vm, to, o, key, code);
     else
@@ -6526,7 +6529,7 @@ static bool megaFindPut(VM& vm, JSObject* o, Key key, bool lasting, MegaStore* o
     ValidityCell* cell = nullptr;
     std::uint32_t next = 0;
     if (index >= 0) {
-        if (!(attrs & attr::kWritable) || (attrs & attr::kAccessor))
+        if (attrs != attr::kDefault)  // (a definition finds its way here too: `defineByTable`)
             return false;
     } else {
         // An add: nothing above it has the key, and the shape goes on in its tree.
@@ -6625,6 +6628,21 @@ bool putElement(VM& vm, JSArray* a, std::uint32_t index, JSValue value) noexcept
     } catch (...) {
         return false;  // (no memory: nothing was stored)
     }
+}
+
+/// `InitProp` where the shape has changed often (more than the few times it does while a class settles how large its objects are): a
+/// field that classes inherit. The table of stores does it when a store is the same: nothing
+/// above the object has the key, or the object has it as a plain property.
+static bool defineByTable(VM& vm, InlineCache& ic, JSObject* o, Key key, JSValue v) noexcept
+{
+    if (ic.shape == 0)
+        return false;
+    if (!(ic.flags & InlineCache::kMegaSite)) {
+        if ((ic.flags += InlineCache::kChange) >= 12 * InlineCache::kChange)
+            ic.flags |= InlineCache::kMegaSite;
+        return false;
+    }
+    return !proxyOf(o) && !o->isDictionary(vm) && megaPut(vm, o, key, v);
 }
 
 JSFunction* constructorToRun(VM& vm, JSFunction* f)
@@ -6843,7 +6861,7 @@ int jitPutProp(VM& vm, std::uint32_t index)
         }
         // (The length of an array: no cache has it.)
         if (o->cls() == ObjClass::Array && key == vm.atoms.length)
-            return setProperty(vm, base, key, R[ins->c], c.code->strictAt(index)) || vm.exception.isUndefined();
+            return scriptVmJitCutArray(&vm, base.bits, R[ins->c].bits) || setProperty(vm, base, key, R[ins->c], c.code->strictAt(index)) || vm.exception.isUndefined();
         // (A function that has none of its own properties yet gets them first, as before any other: what follows then goes from a
         // shape to the next.)
         if (o->cls() == ObjClass::Function && !cacheable(vm, o) && cacheableKey(vm, o, key))
@@ -6923,6 +6941,8 @@ int jitInitProp(VM& vm, std::uint32_t index)
         o->h.shape = ic.next;
         return 1;
     }
+    if (defineByTable(vm, ic, o, c.atoms[ins->b], R[ins->c]))
+        return 1;
     bool done;
     if (initRefused(vm, o, c.atoms[ins->b], R[ins->c], &done)) [[unlikely]]
         return 0;
@@ -7372,7 +7392,8 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSpreadNew(VM* vm, std::uint64_t 
     try {
         const JSArray* const list = static_cast<JSArray*>(asObject(v));
         const std::uint32_t n = list->length;
-        if (n + more <= JSArray::kMostSmall && !list->nums() && arrayIterationIntact(*vm, v)) {
+        if (n + more <= JSArray::kMostSmall && !list->nums() &&
+            ((vm->arrayIterationEpoch == vm->globalEpoch && list->h.shape == vm->arrayRootShape) || arrayIterationIntact(*vm, v))) {
             JSArray* const to = smallArray(*vm, n + std::uint32_t(more));
             to->length = n;
             to->packed = list->boxed() ? list->packed : n;
@@ -7701,6 +7722,13 @@ static void noteNotArray(CodeBlock* code, std::uint32_t index)
         code->prof[index] |= opt::kProfFailed;
 }
 
+/// What an `IterInit` notes of the plain array it met: 1 for one of int32s, 2 for one of doubles.
+static std::uint8_t noteWalk(JSValue array)
+{
+    const auto* const a = static_cast<const JSArray*>(asObject(array));
+    return a->ints() ? 1 : a->nums() ? 2 : 0;
+}
+
 int jitIterInit(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
@@ -7710,6 +7738,8 @@ int jitIterInit(VM& vm, std::uint32_t index)
     const bool array = arrayIterationIntact(vm, src);
     if (!array)
         noteNotArray(c.code, index);
+    else if (index < c.code->prof.size())
+        c.code->prof[index] |= noteWalk(src);
     const bool typed = !array && typedIterationIntact(vm, src);
     if (typed)
         noteTyped(c.code, index, src);
@@ -8257,6 +8287,19 @@ static Key nameOf(VM& vm, JSValue k) noexcept
 }
 
 /// `n in o` for a plain object: true, a hole if not; 0 where that is not all there is to it.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitCutArray(VM* vm, std::uint64_t objectBits, std::uint64_t n) noexcept
+{
+    const JSValue v = JSValue::raw(objectBits), to = JSValue::raw(n);
+    if (!isObject(v) || asObject(v)->cls() != ObjClass::Array || !to.isInt32())
+        return 0;
+    auto* const a = static_cast<JSArray*>(asObject(v));
+    // (Elements with attributes of their own are properties by name.)
+    if ((a->h.flags & cellflags::kFrozen) || std::uint32_t(to.asInt32()) > a->length || a->propertyCount(*vm) != 0)
+        return 0;
+    a->resize(*vm, std::uint32_t(to.asInt32()));
+    return 1;
+}
+
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitHasIndex(VM* vm, std::uint64_t objectBits, std::uint32_t n) noexcept
 {
     Key key = nullptr;

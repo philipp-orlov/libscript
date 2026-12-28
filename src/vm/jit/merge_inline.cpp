@@ -866,7 +866,9 @@ CodeBlock* getterAt(VM& vm, const CodeBlock& c, std::uint32_t at, JSValue* fn, b
         return nullptr;
     const PolyCache& pc = c.poly[ic.pad - 1];
     const PolyEntry& e = pc.e[0];
-    if (pc.n == 1 && e.kind == PolyEntry::OwnAccessor && e.next) {
+    // (Of one object, which may have had other shapes before.)
+    if (e.kind == PolyEntry::OwnAccessor && e.next &&
+        std::all_of(pc.e, pc.e + pc.n, [&](const PolyEntry& x) { return x.kind == PolyEntry::OwnAccessor && x.next == e.next; })) {
         CodeBlock* own = vm.codeByUid(e.next);
         if (!own || !own->only)
             return nullptr;
@@ -1639,7 +1641,8 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
             sites.back().closureAt = closureAt, sites.back().viaFn = viaFn;
         }
     }
-    // The room goes to the callees in the deepest loops first, and of those of one depth to the smallest.
+    // The room goes to the callees in the deepest loops first, and of those of one depth to the smallest. (The loop of an array
+    // method is one more itself.)
     std::map<std::int64_t, std::uint32_t> loops;  // (the head of each, and its last jump back)
     for (std::uint32_t j = 0; j < n; j = opt::nextOf(*c, j))
         if (const std::int64_t to = opt::jumpTarget(*c, j); to >= 0 && to <= std::int64_t(j))
@@ -1652,8 +1655,9 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
     for (Site& s : sites)
         if (s.cost)
             wanting.push_back(&s);
+    const auto level = [&](const Site* s) { return depth[s->at] + !s->native.isUndefined(); };
     std::stable_sort(wanting.begin(), wanting.end(), [&](const Site* a, const Site* b) {
-        return depth[a->at] != depth[b->at] ? depth[a->at] > depth[b->at] : a->cost < b->cost;
+        return level(a) != level(b) ? level(a) > level(b) : a->cost < b->cost;
     });
     for (Site* s : wanting) {
         if (normal < kMergeMaxSites && added + s->cost <= kMergeMaxAdded) {

@@ -5,7 +5,7 @@
 // 16-bit immediate, J jump (b and c together are a signed 32-bit offset in instructions, from the next instruction),
 // N a count or index, - unused. The enum, the names and the disassembler come from this file.
 OP(Nop, "---")
-OP(Cache, "N--")
+OP(Cache, "NN-")
 OP(Mov, "RR-")
 OP(LoadK, "RK-")
 OP(LoadInt, "RI-")

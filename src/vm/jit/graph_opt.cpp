@@ -1205,6 +1205,13 @@ struct Pass
     bool isOwn(Id v) const { return v < own.size() && own[v]; }
     /// A store of a live cell where a scan would look for it, which nothing else reads: no use of what need not be made.
     static bool onlyScanned(const Node& n) { return n.op == NOp::StFrame && n.cond; }
+    /// Whether what `n` throws is caught here: it writes the registers of its state to the frame, where the handler reads them.
+    /// What such a state names has to be made.
+    bool caught(const Node& n) const
+    {
+        const auto& all = g.code->handlers;
+        return (n.op == NOp::ArrCall || n.op == NOp::PutElem) && std::any_of(all.begin(), all.end(), [&](const Handler& h) { return h.start <= n.bc && n.bc < h.end; });
+    }
     /// The objects made here that go nowhere: their slots are read and written, and ways out name them. With `stored`, they
     /// may be in slots of each other, and nothing reads them.
     void findOwn(bool stored)
@@ -1227,6 +1234,8 @@ struct Pass
                     const Node& n = g.nodes[v];
                     if (onlyScanned(n))
                         continue;
+                    if (caught(n))
+                        g.eachState(n, [&](std::uint16_t, Id x) { away(x); });
                     if (const Id o = n.in[0]; o != kNo && own[o]) {
                         const bool put = n.op == NOp::StSlot || n.op == NOp::StAdd;
                         if (put ? !inside(o, n.op == NOp::StAdd ? std::uint32_t(n.imm & 0xFFFF) : slotIndex(n)) : stored || (n.op != NOp::LdSlot && n.op != NOp::CkShape && n.op != NOp::CkFlags))
@@ -1500,6 +1509,11 @@ struct Pass
                 const Node& n = g.nodes[v];
                 if (onlyScanned(n))
                     continue;
+                if (caught(n))
+                    g.eachState(n, [&](std::uint16_t, Id x) {
+                        if (of[x] != kNo)
+                            all[of[x]].good = false;
+                    });
                 for (int k = 0; k < 4; ++k) {
                     if (n.in[k] == kNo || of[n.in[k]] == kNo)
                         continue;
@@ -1583,9 +1597,12 @@ struct Pass
                 if (g.nodes[v].op == NOp::NewClos)
                     closure[v] = 1, ++closures;
         for (const GBlock& b : g.blocks)
-            for (Id v : b.code)
+            for (Id v : b.code) {
                 if (!onlyScanned(g.nodes[v]))
                     g.eachIn(g.nodes[v], [&](Id x) { closure[x] = 0; });
+                if (caught(g.nodes[v]))
+                    g.eachState(g.nodes[v], [&](std::uint16_t, Id x) { closure[x] = 0, of[x] = kNo; });
+            }
         if (literals_ + count + closures > kMostUnmade)
             closure.assign(g.nodes.size(), 0);
         for (const GBlock& b : g.blocks)
@@ -2004,6 +2021,11 @@ struct Pass
                         continue;
                     if (std::find(n.in, n.in + 4, v) != n.in + 4)
                         wanted(b);
+                    if (caught(n))
+                        g.eachState(n, [&](std::uint16_t, Id x) {
+                            if (x == v)
+                                wanted(b);
+                        });
                     if (n.ext != kNo)
                         for (std::size_t k = 0; k < g.lists[n.ext].size(); ++k)
                             if (g.lists[n.ext][k] == v)

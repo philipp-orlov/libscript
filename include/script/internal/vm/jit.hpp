@@ -272,6 +272,8 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaHasOwn(VM* vm, std::uint64_t 
 /// `o[k]` of a dictionary object and an atom or symbol key, for compiled code whose megamorphic table missed: the value's
 /// bits, or 0 (not that case, or no data property: the general read runs).
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitDictRead(VM* vm, std::uint64_t objectBits, std::uint64_t keyBits) noexcept;
+/// `v.length` for any value: borrowed, and 0 when that is no plain read.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitLength(VM* vm, std::uint64_t bits) noexcept;
 /// What the plain object `object` has under `key`, a value of any kind but an object: borrowed, undefined for nothing, and 0 when
 /// that is no plain read.
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitKeyedRead(VM* vm, std::uint64_t objectBits, std::uint64_t keyBits) noexcept;

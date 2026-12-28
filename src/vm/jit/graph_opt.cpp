@@ -44,7 +44,7 @@ std::uint16_t readsOf(const Node& n) noexcept
     switch (n.op) {
     case NOp::CkShape: case NOp::CkShapes: case NOp::IsShape: case NOp::IsCls: case NOp::CkCls: case NOp::CkFlags: case NOp::CkFill: case NOp::LdOut: case NOp::IsArray: return mm::Shape;
     case NOp::CkFn: case NOp::IsFn: case NOp::InstOf: return mm::Shape | mm::Slot | mm::Glob;
-    case NOp::LdPoly: return mm::Shape | mm::Slot | mm::Glob | (n.cond == kReflects || n.cond == kReflectsOr || n.cond == kArrays ? mm::Elem | mm::Len : 0);
+    case NOp::LdPoly: return mm::Shape | mm::Slot | mm::Glob | (n.cond == kReflects || n.cond == kReflectsOr || n.cond == kArrays || n.cond == kLengths ? mm::Elem | mm::Len : 0);
     case NOp::CkPair: case NOp::CkMem: return mm::Slot | mm::Glob;
     case NOp::StPoly: return mm::Shape | mm::Glob;
     case NOp::IsTest: return mm::Shape | mm::Slot | mm::Glob | mm::Len | mm::Epoch;
@@ -804,7 +804,7 @@ struct Pass
         case NOp::CkType: learn(n.in[0], v, n.block, std::uint16_t(n.aux)); break;
         case NOp::UnboxI32: learn(n.in[0], v, n.block, ty::Int); break;
         case NOp::UnboxNum: case NOp::WholeTag: case NOp::WholeL: learn(n.in[0], v, n.block, ty::Num); break;
-        case NOp::LdPoly: if (n.cond != kAnyValue) learn(n.in[0], v, n.block, ty::Obj); break;
+        case NOp::LdPoly: if (n.cond != kAnyValue && n.cond != kLengths) learn(n.in[0], v, n.block, ty::Obj); break;
         case NOp::CkShape: case NOp::CkShapes: case NOp::CkFn: case NOp::CkTyped: case NOp::CkView: learn(n.in[0], v, n.block, ty::Obj); break;
         case NOp::CkCls: if (n.aux) learn(n.in[0], v, n.block, ty::Obj); break;
         case NOp::CkBits: learn(n.in[0], v, n.block, typeOf(JSValue::raw(n.imm))); break;

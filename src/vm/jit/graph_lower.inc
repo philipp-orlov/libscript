@@ -356,12 +356,24 @@ struct GraphLower
             return fromProf(i);
         }
         case Op::GetProp:
+            if (manyLengths(i))
+                return ty::Any;
             if (in.c < code.atoms.size() && code.atoms[in.c] == B.vm_.atoms.length && B.ssaReadEntries(i).empty())
                 return noted(i, note::NotInt | note::NotNum) ? ty::Any : ty::Int;
             return fromProf(i);
         case Op::GetUpval: case Op::GetBox: case Op::GetGlobal: case Op::Call: return fromProf(i);
         default: return ty::Any;
         }
+    }
+
+    /// Whether the read at `i` is one of `length` that has met more than arrays and strings, and more shapes than its cache holds.
+    bool manyLengths(std::uint32_t i) const
+    {
+        const Ins& in = code.code[i];
+        if (in.c >= code.atoms.size() || code.atoms[in.c] != B.vm_.atoms.length || !B.megaTable() || (i < code.prof.size() && (code.prof[i] & opt::kProfFailed)))
+            return false;
+        const std::uint16_t id = code.code[i + 1].opcode() == Op::Cache ? code.code[i + 1].a : kNoCache;
+        return id != kNoCache && (noted(i, graph::note::Miss) || (code.caches[id].flags & (InlineCache::kMegaSite | InlineCache::kPrimitive)));
     }
 
     /// What makes a test of what kind of value it is given.
@@ -1408,6 +1420,12 @@ struct GraphLower
         const Ins& in = code.code[i_];
         if (i_ == counted_) {
             def(reg(in.b));
+            return true;
+        }
+        if (manyLengths(i_)) {
+            const Id v = readTable(asTag(reg(in.b)), kNo, kNo, reinterpret_cast<std::uint64_t>(code.atoms[in.c]));
+            at(v).cond = kLengths;
+            def(v);
             return true;
         }
         if (B.ssaLengthSite(i_))

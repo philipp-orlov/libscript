@@ -466,19 +466,21 @@ JSValue appendAll(VM& vm, JSValue& slot, const JSValue* v, std::uint32_t n)
     Pieces pieces;
     if (vm.deferred && isString(slot) && pieces.look(v, n)) {
         // As `appendInPlace` with a register that owns its string: written after its text, or after a copy with room.
+        pieces.reach(v);
+        if (Char* const to = roomAtEnd(vm, slot, pieces.total)) {
+            pieces.write(to);
+            return JSValue::undefined();
+        }
         StringCell* s = asString(slot);
         const std::size_t length = std::size_t(s->length) + pieces.total;
         const bool sole = (s->bits & StringCell::kSole) && s->rc == 0 && !s->interned;
-        const bool fits = sole && s->capacity() >= length;
-        if (fits || (length >= 32 && length <= 0xFFFFFFF0u && (sole || length < kSharedLength) && !s->isRope())) {
-            pieces.reach(v);
-            if (!fits) {
-                vm.ctx.reserve(appendRoom(length) * sizeof(Char));
-                StringCell* const old = s;
-                s = vm.ctx.newStringRoom(old->text(), StringView(), appendRoom(length));
-                s->bits |= StringCell::kSole;
-                slot = JSValue::cell(s);
-            }
+        if (length <= 0xFFFFFFF0u && (sole || length < kSharedLength)) {
+            const std::size_t room = ownRoom(length);
+            vm.ctx.reserve(room * sizeof(Char));
+            StringCell* const old = s;
+            s = vm.ctx.newStringRoom(old->text(), StringView(), room);
+            s->bits |= StringCell::kSole;
+            slot = JSValue::cell(s);
             pieces.write(s->mutableChars() + (length - pieces.total));
             s->length = std::uint32_t(length);
             s->hash_ = 0;

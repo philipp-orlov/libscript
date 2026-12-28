@@ -273,7 +273,7 @@ struct StringCell : GCObject
     /// or as bytes (units below 256) with `units` null, and returns false to stop. False when it stopped.
     bool eachPiece(bool (*piece)(void* context, const Char* units, const std::uint8_t* bytes, std::size_t count), void* context) const;
     bool isRope() const noexcept { return bits & kRope; }
-    StringCell* part(std::uint32_t i) noexcept { return halves()[i]; }
+    StringCell*& part(std::uint32_t i) noexcept { return halves()[i]; }
     /// Of a rope: whether a string of its parts was cut out of it (`vm::cutRope`).
     bool wasCut() const noexcept { return bits & kAppendable; }
     void markCut() noexcept { bits |= kAppendable; }

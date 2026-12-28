@@ -3298,6 +3298,9 @@ const IterStubs& iterStubs();
 /// makes. In rdi where the profile of the place is, in r8 its `VM::arraySiteOf`. Null where there is none.
 constexpr std::uint32_t kMostRope = 5;
 void* const* ropeStubs(VM& vm);
+#if defined(__aarch64__)
+void* appendAllStub(VM& vm);  // (`TextStubs::appendAll`)
+#endif
 
 /// A std::deque that takes no memory before something goes in: most of those a compile has stay empty.
 template <class T>
@@ -7181,7 +7184,31 @@ void Baseline::emit(std::uint32_t i)
         write(in.a, RAX);
         return;
     }
-    case Op::AppendAll: helperOp(i, &helperThunk<jitAppendAll>); return;
+    case Op::AppendAll: {
+#if defined(__aarch64__)
+        if (void* const stub = def_ && !optimizing() ? appendAllStub(vm_) : nullptr) {
+            Label& other = slow(i, &helperThunk<jitAppendAll>);
+            if (!look_) {
+                vm_.siteHeap = vm_.ctx.traced;
+                vm_.siteContext = &vm_.ctx;
+            }
+            a_.mov(RAX, R(in.a));
+            needString(RAX, other);
+            a_.lea(RSI, R(in.b));
+            a_.movImm(RDX, in.c);
+            a_.movImm(R9, reinterpret_cast<std::uint64_t>(stub));
+            a_.callReg(R9);
+            Label after;
+            a_.bind(after);  // (what the assembler knew of the registers the routine uses is gone)
+            a_.test(RAX, RAX);
+            a_.jcc(CE, other);
+            write(in.a, RAX);
+            return;
+        }
+#endif
+        helperOp(i, &helperThunk<jitAppendAll>);
+        return;
+    }
     case Op::ToNumber: helperOp(i, &helperThunk<jitToNumber>); return;
     case Op::Exp: {
         Label& bad = slow(i, &helperThunk<jitArith>);

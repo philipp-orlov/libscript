@@ -34,11 +34,23 @@ inline constexpr std::uint32_t kJoinedForNumber = 1u << 20;
 inline constexpr std::uint32_t kJoinedToAppend = 1u << 22;
 /// Where a string that more than one may hold starts to grow in a shared buffer: short of it, a copy costs less.
 inline constexpr std::size_t kSharedLength = 256;
+/// From here on a string that is no other's to grow is part of a rope and not copied, in a register that alone holds a sum (`roomAtEnd`).
+inline constexpr std::size_t kLinkedLength = 128;
+/// Where `count` units go that are appended to the string in `slot`, whose register alone holds it, with the string longer by as much
+/// already: past its end, or past that of the last piece of a rope, or in a new last piece. Null where the string is to be copied.
+Char* roomAtEnd(VM& vm, JSValue& slot, std::size_t count);
 /// The room of an append buffer for `length` units: twice that while small, half again above 64 KiB, so that a string
 /// kept after it is built holds less slack and the pool's freed blocks can be used again (2x never fits the next one).
 inline std::size_t appendRoom(std::size_t length) noexcept
 {
     return length < (std::size_t(32) << 10) ? length * 2 : length + length / 2;
+}
+/// The room of a string that is a register's own, `length` units long now. (`TextStubs::append` makes the same ones, so that both use
+/// one size class.)
+inline constexpr std::size_t kOwnUnits = (512 - sizeof(StringCell)) / sizeof(Char);
+inline std::size_t ownRoom(std::size_t length) noexcept
+{
+    return length <= kOwnUnits ? std::min(length * 2 + 8, kOwnUnits) : appendRoom(length);
 }
 inline bool readInPieces(const StringCell* s) noexcept
 {

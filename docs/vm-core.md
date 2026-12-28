@@ -1409,7 +1409,10 @@ give back another one than the `new` made.
   (`GraphStubs::texts`). `text[i] === "x"` compares the units and makes no string.
 - `s += t` on a local that only strings reach appends in place (`Append`, `Unshare`; "Registers of frames", rule 5).
 - `s += a + b + c` with a string among the pieces is one instruction (`AppendAll`): it writes the pieces at the end of
-  `s`, and makes no string of them first. A chain of `+` keeps its numbers as numbers until the text is written
+  `s`, and makes no string of them first. A piece of `kLinkedLength` units or more is not copied, nor is an `s` as long that
+  came from elsewhere: `s` becomes a rope that has `kSole`, and what comes next goes to the end of its last piece
+  (`roomAtEnd`, `TextStubs::append` and `appendAll`, with cells of the same sizes). So text that is built in levels, as
+  markup is, is copied once. A chain of `+` keeps its numbers as numbers until the text is written
   (`ToConcat`, `concatAll`).
 - An atom cannot be appended in place, so a change that interns more strings must leave out strings that will grow.
 - `sort` with a comparison is a merge sort of the runs that are there (`mergeSort`: powersort, with galloping). The

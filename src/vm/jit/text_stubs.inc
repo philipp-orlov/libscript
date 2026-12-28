@@ -15,6 +15,9 @@ struct TextStubs
     /// `[n]`: the text of the `n` strings at x1, none empty and `x5` units in all, in one string, as `ropeStubs` answers: in x8, or 0.
     /// Uses x0, x2, x3 and x14-x17.
     void* flat[kMostRope + 1] = {};
+    /// The `w2` pieces at x1, strings or small numbers, after the string in x8, a register's own with room for them: that string in x8,
+    /// or 0. Uses x0-x5 and x14-x17.
+    void* appendAll = nullptr;
 };
 
 /// What `TextStubs::order` says of two strings, one of which is not in one piece of units.
@@ -118,16 +121,21 @@ const TextStubs& textStubs(VM& vm)
         };
         // `n` units from `from` on to `to`: all three move on, and `t` is used.
         const auto copy = [&](int to, int from, int n, int t) {
-            Label four, last, two, one, done;
+            Label eight, four, last, two, one, done;
             const auto step = [&](std::uint32_t load, std::uint32_t store) {
                 a.raw(load | unsigned(from) << 5 | unsigned(t));
                 a.raw(store | unsigned(to) << 5 | unsigned(t));
             };
+            a.bind(eight);
+            a.raw(0x71002000u | unsigned(n) << 5 | unsigned(n));  // subs n, n, #8
+            a.rawCond(LO, four);
+            a.raw(0x3CC10400u | unsigned(from) << 5 | 31u);  // ldr q31, [from], #16
+            a.raw(0x3C810400u | unsigned(to) << 5 | 31u);    // str q31, [to], #16
+            a.rawBranch(eight);
             a.bind(four);
-            a.raw(0x71001000u | unsigned(n) << 5 | unsigned(n));  // subs n, n, #4
-            a.rawCond(LO, last);
+            any(n, 4);
+            a.rawCond(EQ, last);
             step(0xF8408400u, 0xF8008400u);
-            a.rawBranch(four);
             a.bind(last);
             any(n, 2);
             a.rawCond(EQ, one);
@@ -208,7 +216,7 @@ const TextStubs& textStubs(VM& vm)
             a.rawBranch(make);
             a.bind(same);
         };
-        // The room of the size class for a string of `length` units gives a cell, to x17. The bytes of the class are in x3 then.
+        // The room of the size class for a string of `length` units, 232 at most, gives a cell, to x17. The bytes of the class are in x3 then.
         const auto roomFor = [&](int length, Label& slow) {
             a.rawImm(kT, sizeof(StringCell) - 1);
             wordX2(kT, kT, length);
@@ -223,19 +231,62 @@ const TextStubs& textStubs(VM& vm)
             rrr(0x8B000000u, kT, kT, 2);
             take(kT, 2, slow, [&] { rrr(0x8B000000u, 2, kOut, 3); });
         };
+        constexpr unsigned kMostRoom = unsigned(kOwnUnits);  // (`roomFor` knows the classes up to there)
+        constexpr std::size_t kPairBytes = sizeof(StringCell) + StringCell::kRopeBytes;
+        // The room for a string of `total` units that will grow, in units: to `t`. Uses x3.
+        const auto doubled = [&](int t, int total) {
+            a.raw(0xD37FF800u | unsigned(total) << 5 | unsigned(t));  // lsl t, total, #1
+            a.rawAdd(t, t, 8);
+            a.rawImm(3, kMostRoom);
+            cmpX(t, 3);
+            rrr(0x9A803000u, t, t, 3);  // csel t, t, x3, lo
+        };
+        // Over to `slow` where a string of `length` units is too long. Uses x2.
+        const auto tooLong = [&](int length, Label& slow) {
+            a.rawImm(2, ContextImpl::kMaxStringLength);
+            cmpX(length, 2);
+            a.rawCond(HI, slow);
+        };
+        // An empty string, a register's own, for the `count` units that make a string `total` long: to x17. Uses x16, x3 and `t`.
+        const auto newChunk = [&](int t, int total, int count, Label& slow) {
+            tooLong(total, slow);
+            a.raw(0xD342FC00u | unsigned(total) << 5 | unsigned(t));  // lsr t, total, #2
+            a.rawImm(3, kMostRoom);
+            cmpX(t, 3);
+            rrr(0x9A803000u, t, t, 3);  // csel t, t, x3, lo
+            cmpX(t, count);
+            rrr(0x9A802000u, t, t, count);  // csel t, t, count, hs
+            cmpWI(t, kMostRoom);
+            a.rawCond(HI, slow);
+            roomFor(t, slow);
+            head(StringCell::kSole, 3, 31, t);
+        };
+        // A rope of `x` and `y`, `length` units long, with `own` in its bits: to x17. Uses x16, x2 and x3.
+        const auto link = [&](int x, int y, int length, std::uint8_t own, Label& slow) {
+            a.rawMem(At::LdrX, kT, kVm, std::int32_t(offsetof(VM, siteHeap)));
+            a.rawImm(kOut, std::uint64_t(at(Links, kPairBytes)));
+            rrr(0x8B000000u, kT, kT, kOut);
+            take(kT, 2, slow, [&] { a.rawAdd(2, kOut, std::int64_t(TraceHeap::usableSize(kPairBytes))); });
+            a.rawImm(3, kPairBytes);
+            head(StringCell::kRope | own, 3, length, 2);
+            a.rawMem(At::StrX, x, kOut, sizeof(StringCell));
+            a.rawMem(At::StrX, y, kOut, sizeof(StringCell) + 8);
+        };
         std::int32_t starts[2];
         for (const bool append : {false, true}) {
             a.align(16);
             starts[append] = a.here();
-            Label slow, first, second, plain, make, shared;
+            Label slow, first, second, plain, make, shared, rope, long1, links, chunk, big, grow, linkIt, room, other, full, after;
             a.rawMem(At::LdrW, 0, kX, 36);
             a.rawMem(At::LdrW, 1, kY, 36);
             a.rawZero(false, false, 0, second);
             a.rawZero(false, false, 1, first);
             a.rawMem(At::LdrB, 2, kX, kBits);
             a.rawMem(At::LdrB, 3, kY, kBits);
-            notFlat(3, slow);
             rrr(0x8B000000u, 8, 0, 1);  // the length
+            any(3, StringCell::kRope);
+            a.rawCond(NE, long1);
+            notFlat(3, slow);
             if (append) {
                 // The register's own string, with room: the units go past its end.
                 any(2, StringCell::kSole);
@@ -246,6 +297,8 @@ const TextStubs& textStubs(VM& vm)
                 a.rawMem(At::LdrB, kOut, kX, kNamed);
                 rrr(0x2A000000u, kT, kT, kOut);
                 a.rawZero(true, false, kT, slow);
+                any(2, StringCell::kRope);
+                a.rawCond(NE, rope);
                 cmpWI(1, 256);  // (the library's copy is the faster one from about there on)
                 a.rawCond(HS, slow);
                 a.rawMem(At::LdrW, kT, kX, 16);
@@ -261,6 +314,13 @@ const TextStubs& textStubs(VM& vm)
                 a.rawMem(At::StrX, 31, kX, 40);
                 a.rawBranch(first);
                 a.bind(plain);
+                cmpWI(1, kLinkedLength);
+                a.rawCond(HS, links);
+                any(2, StringCell::kRope);
+                a.rawCond(NE, linkIt);
+            } else {
+                any(2, StringCell::kRope);
+                a.rawCond(NE, big);
             }
             notFlat(2, slow);
             cmpWI(8, append ? 32 : ContextImpl::kRopeLength);  // (what is appended to is made with room from there on)
@@ -272,7 +332,10 @@ const TextStubs& textStubs(VM& vm)
             a.ret();
 
             a.bind(make);
-            roomFor(8, slow);
+            if (append)
+                a.rawAdd(2, 8, 0);
+            a.bind(room);
+            roomFor(append ? 2 : 8, slow);
             if (append) {
                 // The register's own from here on: the next pieces go where its size leaves room.
                 head(StringCell::kSole, 3, 8, 2);
@@ -293,7 +356,7 @@ const TextStubs& textStubs(VM& vm)
             // Past the end of a slice that ends where its buffer is written to (`StringCell::kAppendable`).
             a.bind(shared);
             any(2, StringCell::kSlice);
-            a.rawCond(EQ, slow);
+            a.rawCond(EQ, big);
             cmpWI(1, 64);
             a.rawCond(HI, slow);
             a.rawMem(At::LdrX, 3, kX, sizeof(StringCell) + 8);
@@ -329,6 +392,116 @@ const TextStubs& textStubs(VM& vm)
             head(StringCell::kSlice, 0, 8, 2);
             a.ret();
 
+            if (append) {
+                // The last piece of a rope of its own grows, or one of its own takes the place of a short one (`endFor`).
+                a.bind(rope);
+                cmpWI(1, kLinkedLength);
+                a.rawCond(HS, linkIt);
+                a.rawMem(At::LdrX, 2, kX, sizeof(StringCell) + 8);
+                a.rawMem(At::LdrW, 0, 2, 36);
+                rrr(0x0B000000u, kOut, 0, 1);
+                a.rawMem(At::LdrB, kT, 2, kBits);
+                any(kT, StringCell::kSole);
+                a.rawCond(EQ, other);
+                a.rawImm(kT, sizeof(StringCell));
+                wordX2(kT, kT, kOut);
+                a.rawMem(At::LdrW, 3, 2, 16);
+                cmpX(3, kT);
+                a.rawCond(LO, full);
+                a.rawMem(At::StrW, kOut, 2, 36);
+                a.rawMem(At::StrX, 31, 2, 40);
+                a.bind(after);
+                a.rawMem(At::StrW, 8, kX, 36);
+                a.rawMem(At::StrX, 31, kX, 40);
+                a.rawMem(At::LdrB, 3, kY, kBits);
+                units(kT, kY, 3);
+                a.rawAdd(2, 2, sizeof(StringCell));
+                wordX2(2, 2, 0);
+                copy(2, kT, 1, kOut);
+                a.rawBranch(first);
+                a.bind(other);
+                any(kT, StringCell::kFlattened | StringCell::kSlice);
+                a.rawCond(NE, linkIt);
+                any(kT, StringCell::kLatin1);
+                a.rawCond(NE, linkIt);
+                any(kT, StringCell::kRope);
+                a.rawCond(NE, linkIt);
+                cmpWI(0, kLinkedLength);
+                a.rawCond(HS, linkIt);
+                a.bind(full);
+                cmpWI(0, kLinkedLength);
+                a.rawCond(HS, chunk);
+                cmpWI(kOut, kMostRoom);
+                a.rawCond(HI, slow);
+                a.rawAdd(8, kOut, 0);
+                doubled(2, 8);
+                roomFor(2, slow);
+                head(StringCell::kSole, 3, 8, 2);
+                a.rawMem(At::LdrX, 2, kX, sizeof(StringCell) + 8);
+                a.rawAdd(kT, 2, sizeof(StringCell));
+                a.rawAdd(3, kOut, sizeof(StringCell));
+                a.raw(0x2A0003E0u | 0u << 16 | 8u);
+                copy(3, kT, 8, 2);
+                a.rawAdd(2, kOut, 0);
+                a.rawMem(At::StrX, 2, kX, sizeof(StringCell) + 8);
+                a.rawMem(At::LdrW, 8, kX, 36);
+                rrr(0x8B000000u, 8, 8, 1);
+                a.rawBranch(after);
+                // One that is too long to be copied each time it grows, or a string of another's.
+                a.bind(big);
+                any(2, StringCell::kFlattened);
+                a.rawCond(NE, slow);
+                any(2, StringCell::kSole);
+                a.rawCond(NE, grow);
+                cmpWI(0, kLinkedLength);
+                a.rawCond(HS, linkIt);
+                a.bind(grow);
+                doubled(2, 8);
+                cmpWI(8, kMostRoom);
+                a.rawCond(LS, room);
+                a.rawBranch(slow);
+                a.bind(chunk);
+                newChunk(2, 8, 1, slow);
+                a.rawAdd(0, kOut, 0);
+                a.rawMem(At::StrW, 1, 0, 36);
+                a.rawMem(At::LdrB, 2, kY, kBits);
+                units(kT, kY, 2);
+                a.rawAdd(3, 0, sizeof(StringCell));
+                copy(3, kT, 1, 2);
+                link(kX, 0, 8, StringCell::kSole, slow);
+                a.ret();
+                // A long text is a piece as it is.
+                a.bind(long1);
+                cmpWI(1, kLinkedLength);
+                a.rawCond(LO, slow);
+                a.bind(links);
+                any(2, StringCell::kFlattened | StringCell::kSlice);
+                a.rawCond(NE, slow);
+                any(2, StringCell::kLatin1);
+                a.rawCond(NE, slow);
+                a.bind(linkIt);
+                cmpX(kX, kY);
+                a.rawCond(EQ, slow);
+                tooLong(8, slow);
+                link(kX, kY, 8, StringCell::kSole, slow);
+                a.ret();
+            } else {
+                // As `concatStrings` has it: a short one goes to the end of a buffer once there is enough text.
+                a.bind(long1);
+                any(2, StringCell::kSlice);
+                a.rawCond(NE, slow);
+                a.bind(big);
+                cmpWI(1, 64);
+                a.rawCond(HI, linkIt);
+                cmpWI(8, ContextImpl::kRopeLength);
+                a.rawCond(LO, slow);
+                cmpWI(8, kSharedLength);
+                a.rawCond(HS, slow);
+                a.bind(linkIt);
+                tooLong(8, slow);
+                link(kX, kY, 8, 0, slow);
+                a.ret();
+            }
             a.bind(slow);
             a.rawImm(kOut, 0);
             a.ret();
@@ -375,6 +548,151 @@ const TextStubs& textStubs(VM& vm)
             a.ret();
             a.bind(slow);
             a.rawImm(8, 0);
+            a.ret();
+        }
+        a.align(16);
+        const std::int32_t appendAll = a.here();
+        {
+            constexpr int kS = 8, kEnd = 0, kPiece = 1, kCount = 2, kLength = 4, kSum = 5, kLeft = 9, kTotal = 10, kTag = 23, kNotCell = 24;
+            Label slow, look, summed, foreign, flat, grow, piece, chunk, full, fill, next, done;
+            // The pieces' units; a number becomes its name.
+            a.raw(0x2A0003E0u | unsigned(kCount) << 16 | unsigned(kLeft));
+            a.rawAdd(3, kPiece, 0);
+            a.rawImm(kSum, 0);
+            a.bind(look);
+            a.rawZero(false, false, kCount, summed);
+            {
+                Label text, noNumber;
+                a.rawAdd(kCount, kCount, -1);
+                a.rawMem(At::LdrX, kX, 3, 0);
+                rrr(0xCB000000u, kT, kX, kTag);
+                a.rawImm(kOut, VM::kSmallIndexKeys);
+                cmpX(kT, kOut);
+                a.rawCond(HS, noNumber);
+                a.raw(0x8B000C00u | unsigned(kT) << 16 | unsigned(kVm) << 5 | unsigned(kT));  // add x16, x21, x16, lsl #3
+                a.rawMem(At::LdrX, kX, kT, std::int32_t(offsetof(VM, smallIndexKeys)));
+                a.rawZero(false, true, kX, slow);
+                a.rawMem(At::StrX, kX, 3, 0);
+                a.rawBranch(text);
+                a.bind(noNumber);
+                rrr(0xEA000000u, 31, kX, kNotCell);
+                a.rawCond(NE, slow);
+                a.rawMem(At::LdrB, kT, kX, 7);
+                any(kT, 0x80);
+                a.rawCond(NE, slow);
+                a.rawMem(At::LdrB, kT, kX, kGcKind);
+                cmpWI(kT, unsigned(detail::CellKind::String));
+                a.rawCond(NE, slow);
+                a.bind(text);
+            }
+            a.rawMem(At::LdrB, kOut, kX, kBits);
+            notFlat(kOut, slow);
+            a.rawMem(At::LdrW, kY, kX, 36);
+            rrr(0x8B000000u, kSum, kSum, kY);
+            a.rawAdd(3, 3, 8);
+            a.rawBranch(look);
+            a.bind(summed);
+            cmpWI(kSum, StringCell::kFlatText);
+            a.rawCond(HS, slow);
+            // Where they go, as `roomAtEnd` has it.
+            const auto fits = [&](Label& no) {
+                a.rawMem(At::LdrW, kX, kEnd, 36);
+                a.rawImm(3, sizeof(StringCell));
+                rrr(0x8B000000u, kY, kX, kSum);
+                wordX2(3, 3, kY);
+                a.rawMem(At::LdrW, 2, kEnd, 16);
+                cmpX(2, 3);
+                a.rawCond(LO, no);
+                a.rawBranch(fill);
+            };
+            a.rawMem(At::LdrW, kLength, kS, 36);
+            rrr(0x8B000000u, kTotal, kLength, kSum);
+            a.rawMem(At::LdrB, kT, kS, kBits);
+            any(kT, StringCell::kFlattened | StringCell::kSlice);
+            a.rawCond(NE, slow);
+            any(kT, StringCell::kLatin1);
+            a.rawCond(NE, slow);
+            any(kT, StringCell::kSole);
+            a.rawCond(EQ, foreign);
+            a.rawMem(At::LdrW, kX, kS, std::int32_t(detail::kCellCountOffset));
+            a.rawMem(At::LdrB, kOut, kS, kNamed);
+            rrr(0x2A000000u, kX, kX, kOut);
+            a.rawZero(true, false, kX, foreign);
+            any(kT, StringCell::kRope);
+            a.rawCond(EQ, flat);
+            a.rawMem(At::LdrX, kEnd, kS, sizeof(StringCell) + 8);
+            a.rawMem(At::LdrB, kOut, kEnd, kBits);
+            any(kOut, StringCell::kFlattened | StringCell::kSlice);
+            a.rawCond(NE, piece);
+            any(kOut, StringCell::kLatin1);
+            a.rawCond(NE, piece);
+            any(kOut, StringCell::kRope);
+            a.rawCond(NE, piece);
+            any(kOut, StringCell::kSole);
+            a.rawCond(EQ, slow);  // (a short one: `endFor` puts one of its own in its place)
+            fits(full);
+            a.bind(full);
+            cmpWI(kX, kLinkedLength);
+            a.rawCond(LO, slow);
+            a.rawBranch(chunk);
+            a.bind(flat);
+            a.rawAdd(kEnd, kS, 0);
+            fits(grow);
+            a.bind(foreign);
+            any(kT, StringCell::kRope);
+            a.rawCond(NE, piece);
+            cmpWI(kLength, kLinkedLength);
+            a.rawCond(HS, piece);
+            a.bind(grow);
+            // A string of its own with room.
+            cmpWI(kTotal, kMostRoom);
+            a.rawCond(HI, slow);
+            doubled(2, kTotal);
+            roomFor(2, slow);
+            head(StringCell::kSole, 3, kLength, 2);
+            a.rawAdd(3, kOut, sizeof(StringCell));
+            a.rawAdd(kT, kS, sizeof(StringCell));
+            a.raw(0x2A0003E0u | unsigned(kLength) << 16 | 2u);
+            copy(3, kT, 2, kX);
+            a.rawAdd(kS, kOut, 0);
+            a.rawAdd(kEnd, kOut, 0);
+            a.rawBranch(fill);
+            // A new last piece.
+            Label linked;
+            a.bind(piece);
+            cmpWI(kSum, kMostRoom);
+            a.rawCond(HI, slow);
+            roomFor(kSum, slow);
+            head(StringCell::kSole, 3, 31, 2);
+            a.rawBranch(linked);
+            a.bind(chunk);
+            newChunk(2, kTotal, kSum, slow);
+            a.bind(linked);
+            a.rawAdd(kEnd, kOut, 0);
+            link(kS, kEnd, kLength, StringCell::kSole, slow);
+            a.rawAdd(kS, kOut, 0);
+            a.bind(fill);
+            a.rawMem(At::LdrW, 3, kEnd, 36);
+            a.rawAdd(2, kEnd, sizeof(StringCell));
+            wordX2(2, 2, 3);
+            rrr(0x0B000000u, 3, 3, kSum);
+            a.rawMem(At::StrW, 3, kEnd, 36);
+            a.rawMem(At::StrX, 31, kEnd, 40);
+            a.rawMem(At::StrW, kTotal, kS, 36);
+            a.rawMem(At::StrX, 31, kS, 40);
+            a.bind(next);
+            a.rawZero(false, false, kLeft, done);
+            a.rawAdd(kLeft, kLeft, -1);
+            a.raw(0xF8408400u | unsigned(kPiece) << 5 | unsigned(kX));  // ldr x14, [x1], #8
+            a.rawMem(At::LdrB, kOut, kX, kBits);
+            a.rawMem(At::LdrW, kY, kX, 36);
+            units(kT, kX, kOut);
+            copy(2, kT, kY, kOut);
+            a.rawBranch(next);
+            a.bind(done);
+            a.ret();
+            a.bind(slow);
+            a.rawImm(kS, 0);
             a.ret();
         }
         std::int32_t orders[2];
@@ -468,6 +786,7 @@ const TextStubs& textStubs(VM& vm)
         st.locale = span.rx + orders[1];
         st.join = span.rx + starts[0];
         st.append = span.rx + starts[1];
+        st.appendAll = span.rx + appendAll;
         for (std::uint32_t n = 2; n <= kMostRope; ++n)
             st.flat[n] = span.rx + flats[n];
         perfMapStub(span.rx, a.buf.size(), "text");
@@ -477,3 +796,4 @@ const TextStubs& textStubs(VM& vm)
 }
 
 void* flatStub(VM& vm, std::uint32_t n) { return textStubs(vm).flat[n]; }
+void* appendAllStub(VM& vm) { return textStubs(vm).appendAll; }

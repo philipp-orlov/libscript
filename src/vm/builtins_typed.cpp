@@ -241,6 +241,8 @@ NATIVE(arrayBufferTransfer)
         b->refreshViews();
         return toJSValue(o);
     }
+    if (keepResizable && length > double(b->capacity))
+        return vm.throwError(ErrorCode::RangeError, "ArrayBuffer.prototype.transfer: the new length is above the maximum length");
     JSObject* o = vm.newArrayBuffer(std::size_t(length), keepResizable ? b->capacity : 0, keepResizable);
     if (!o)
         return JSValue::exception();

@@ -239,7 +239,7 @@ NATIVE(arrayBufferTransfer)
         b->capacity = 0;
         b->detached = true;
         b->refreshViews();
-            return toJSValue(o);
+        return toJSValue(o);
     }
     JSObject* o = vm.newArrayBuffer(std::size_t(length), keepResizable ? b->capacity : 0, keepResizable);
     if (!o)

@@ -1638,14 +1638,37 @@ void JSObject::materialize(VM& vm)
         name = r && r->fnName ? r->fnName : f->code->name;
     }
     constexpr std::uint8_t kReadOnlyConfigurable = attr::kConfigurable;
-    putOwn(vm, vm.atoms.length, JSValue::int32(std::int32_t(length)), kReadOnlyConfigurable);
     Key text = name ? name : vm.internKey(StringView());  // either way a count for the property to take
     if (name)
         detail::incRef(text);
-    putOwn(vm, vm.atoms.name, JSValue::cell(text), kReadOnlyConfigurable);
     const bool script = !(f->flags & JSFunction::kNative);
     const std::uint32_t kind = script ? kindFlags(f->code) : 0;
     const bool plainAsync = (kind & CodeBlock::kAsync) && !(kind & CodeBlock::kAsyncGen);
+    // As the function before it: all the properties at once.
+    const bool plain = script && !(kind & CodeBlock::kGenerator) && (f->flags & JSFunction::kConstructor);
+    const Shape* const own = shapeOf(vm);
+    const auto known = [&](std::uint32_t id, const JSObject* above) {
+        const Shape* const s = id ? vm.shapeById(id) : nullptr;
+        return s && s->id == id && s->proto == above;
+    };
+    const bool asBefore = own->count == 0 && !own->isDictionary() && !isProto();
+    if (asBefore && known(plain ? vm.plainFnShape : vm.namedFnShape, own->proto) && (!plain || known(vm.fnPrototypeShape, vm.protos.object))) {
+        Handle keep = Handle::adopt(JSValue::cell(text));
+        reserveSlot(vm, plain ? 2 : 1);
+        if (plain) {
+            JSObject* const prototype = vm.newObject(vm.protos.object);
+            detail::incRef(reinterpret_cast<CellPtr>(f));
+            *prototype->slotAt(0) = JSValue::cell(reinterpret_cast<CellPtr>(f));
+            prototype->h.shape = vm.fnPrototypeShape;
+            *slotAt(2) = toJSValue(prototype);
+        }
+        *slotAt(0) = JSValue::int32(std::int32_t(length));
+        *slotAt(1) = keep.take();
+        h.shape = plain ? vm.plainFnShape : vm.namedFnShape;
+        return;
+    }
+    putOwn(vm, vm.atoms.length, JSValue::int32(std::int32_t(length)), kReadOnlyConfigurable);
+    putOwn(vm, vm.atoms.name, JSValue::cell(text), kReadOnlyConfigurable);
     if ((kind & CodeBlock::kGenerator) && !plainAsync) {
         // A generator function's `prototype` is what its generators inherit from; it has no `constructor`.
         JSObject* prototype = vm.newObject((kind & CodeBlock::kAsyncGen) ? vm.protos.asyncGenerator : vm.protos.generator);
@@ -1657,7 +1680,13 @@ void JSObject::materialize(VM& vm)
         detail::incRef(reinterpret_cast<CellPtr>(f));
         prototype->putOwn(vm, vm.atoms.constructor, JSValue::cell(reinterpret_cast<CellPtr>(f)),
                           attr::kWritable | attr::kConfigurable);
+        if (asBefore && !prototype->isDictionary(vm) && prototype->h.aux >= 1)
+            vm.fnPrototypeShape = prototype->h.shape;
         putOwn(vm, vm.atoms.prototype, keep.take(), attr::kWritable);
+        if (asBefore && !isDictionary(vm))
+            vm.plainFnShape = h.shape;
+    } else if (asBefore && !isDictionary(vm)) {
+        vm.namedFnShape = h.shape;
     }
 }
 

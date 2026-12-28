@@ -6,11 +6,13 @@
 // error classes AggregateError and InternalError.
 
 #include <cmath>
+#include <cstring>
 #include <string>
 
 #include "base/utf16.hpp"
 
 #include "builtins_util.hpp"
+#include "parts.hpp"
 #include "script/internal/vm/convert.hpp"
 #include "script/internal/vm/operators.hpp"
 #include "script/internal/vm/typed.hpp"
@@ -111,23 +113,24 @@ NATIVE(stringWellFormed)
     if (!thisText(vm, self, repair ? "toWellFormed" : "isWellFormed", &text))
         return JSValue::exception();
     const StringView s = asString(text.get())->text();
-    String out;
-    bool good = true;
+    String out;  // (a copy from the first lone surrogate on)
     for (std::size_t i = 0; i < s.size(); ++i) {
         const Char c = s[i];
+        if (c < base::kFirstSurrogate || c > base::kLastSurrogate)
+            continue;
         if (base::isHighSurrogate(c) && i + 1 < s.size() && base::isLowSurrogate(s[i + 1])) {
-            out.push_back(c);
-            out.push_back(s[++i]);
-        } else if (c >= base::kFirstSurrogate && c <= base::kLastSurrogate) {
-            good = false;
-            out.push_back(0xFFFD);
-        } else {
-            out.push_back(c);
+            ++i;
+            continue;
         }
+        if (!repair)
+            return JSValue::boolean(false);
+        if (out.empty())
+            out = s;
+        out[i] = 0xFFFD;
     }
     if (!repair)
-        return JSValue::boolean(good);
-    return makeString(vm, StringView(out));
+        return JSValue::boolean(true);
+    return out.empty() ? text.take() : makeString(vm, StringView(out));
 }
 
 NATIVE(stringRaw)
@@ -176,20 +179,60 @@ NATIVE(stringRaw)
 
 // ---------------------------------------------------------------------- URI ---
 
-constexpr char kUnreservedMarks[] = "-_.!~*'()";
-constexpr char kReservedSet[] = ";/?:@&=+$,#";
-
-bool isAlnum(Char c) noexcept
+/// What the functions below leave as it is, a bit for each: encodeURIComponent, the reserved characters (encodeURI leaves them
+/// too, and decodeURI their escapes), escape.
+enum : std::uint8_t { kUnreserved = 1, kReserved = 2, kUnescaped = 4 };
+struct UriTable
 {
-    return (c >= u'a' && c <= u'z') || (c >= u'A' && c <= u'Z') || (c >= u'0' && c <= u'9');
+    std::uint8_t bits[128] = {};
+    constexpr UriTable()
+    {
+        for (int c = 0; c < 128; ++c)
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))
+                bits[c] = kUnreserved | kUnescaped;
+        for (const char* c = "-_.!~*'()"; *c; ++c)
+            bits[int(*c)] = std::uint8_t(bits[int(*c)] | kUnreserved);
+        for (const char* c = ";/?:@&=+$,#"; *c; ++c)
+            bits[int(*c)] = std::uint8_t(bits[int(*c)] | kReserved);
+        for (const char* c = "@*_+-./"; *c; ++c)
+            bits[int(*c)] = std::uint8_t(bits[int(*c)] | kUnescaped);
+    }
+};
+constexpr UriTable kUri;
+
+bool inSet(Char c, std::uint8_t set) noexcept { return c < 128 && (kUri.bits[c] & set); }
+
+/// The end of the characters of `set` from `i` on.
+std::size_t runOf(StringView s, std::size_t i, std::uint8_t set) noexcept
+{
+    while (i < s.size() && inSet(s[i], set))
+        ++i;
+    return i;
 }
 
-bool inSet(Char c, const char* set) noexcept
+/// Room for a text of at most `most` units: on the stack when it is short.
+struct UnitRoom
 {
-    for (; *set; ++set)
-        if (Char(*set) == c)
-            return true;
-    return false;
+    explicit UnitRoom(std::size_t most)
+    {
+        if (most > std::size(small)) {
+            large.resize(most);
+            data = &large[0];
+        }
+    }
+    Char small[512];
+    String large;
+    Char* data = small;
+};
+
+constexpr char kHex[] = "0123456789ABCDEF";
+
+Char* putEscaped(Char* p, unsigned byte) noexcept
+{
+    p[0] = u'%';
+    p[1] = Char(kHex[byte >> 4]);
+    p[2] = Char(kHex[byte & 15]);
+    return p + 3;
 }
 
 int hexValue(Char c) noexcept
@@ -212,13 +255,20 @@ NATIVE(uriEncode)
         return v;
     Handle keep = Handle::adopt(v);
     const StringView s = asString(v)->text();
-    const bool component = data != nullptr;
-    String out;
-    static const char kHex[] = "0123456789ABCDEF";
-    for (std::size_t i = 0; i < s.size(); ++i) {
+    const std::uint8_t plain = data ? kUnreserved : kUnreserved | kReserved;
+    const std::size_t first = runOf(s, 0, plain);
+    if (first == s.size())
+        return keep.take();
+    // The room the rest wants: 3 units for a byte of UTF-8 (a pair of surrogates makes 4 bytes, so 6 for each of the two).
+    std::size_t most = first;
+    for (std::size_t i = first; i < s.size(); ++i)
+        most += inSet(s[i], plain) ? 1 : s[i] < 0x80 ? 3 : s[i] < 0x800 ? 6 : 9;
+    UnitRoom room(most);
+    Char* p = std::copy_n(s.data(), first, room.data);
+    for (std::size_t i = first; i < s.size(); ++i) {
         const Char c = s[i];
-        if (isAlnum(c) || inSet(c, kUnreservedMarks) || (!component && inSet(c, kReservedSet))) {
-            out.push_back(c);
+        if (inSet(c, plain)) {
+            *p++ = c;
             continue;
         }
         std::uint32_t cp = c;
@@ -229,30 +279,24 @@ NATIVE(uriEncode)
                 return vm.throwError(ErrorCode::UriError, "URI malformed");
             cp = base::joinSurrogates(c, s[++i]);
         }
-        std::uint8_t bytes[4];
-        int n = 0;
         if (cp < 0x80) {
-            bytes[n++] = std::uint8_t(cp);
-        } else if (cp < 0x800) {
-            bytes[n++] = std::uint8_t(0xC0 | (cp >> 6));
-            bytes[n++] = std::uint8_t(0x80 | (cp & 0x3F));
-        } else if (cp < 0x10000) {
-            bytes[n++] = std::uint8_t(0xE0 | (cp >> 12));
-            bytes[n++] = std::uint8_t(0x80 | ((cp >> 6) & 0x3F));
-            bytes[n++] = std::uint8_t(0x80 | (cp & 0x3F));
+            p = putEscaped(p, cp);
+            continue;
+        }
+        if (cp < 0x800) {
+            p = putEscaped(p, 0xC0 | (cp >> 6));
         } else {
-            bytes[n++] = std::uint8_t(0xF0 | (cp >> 18));
-            bytes[n++] = std::uint8_t(0x80 | ((cp >> 12) & 0x3F));
-            bytes[n++] = std::uint8_t(0x80 | ((cp >> 6) & 0x3F));
-            bytes[n++] = std::uint8_t(0x80 | (cp & 0x3F));
+            if (cp < 0x10000) {
+                p = putEscaped(p, 0xE0 | (cp >> 12));
+            } else {
+                p = putEscaped(p, 0xF0 | (cp >> 18));
+                p = putEscaped(p, 0x80 | ((cp >> 12) & 0x3F));
+            }
+            p = putEscaped(p, 0x80 | ((cp >> 6) & 0x3F));
         }
-        for (int k = 0; k < n; ++k) {
-            out.push_back(u'%');
-            out.push_back(Char(kHex[bytes[k] >> 4]));
-            out.push_back(Char(kHex[bytes[k] & 15]));
-        }
+        p = putEscaped(p, 0x80 | (cp & 0x3F));
     }
-    return makeString(vm, StringView(out));
+    return textOnce(vm, StringView(room.data, std::size_t(p - room.data)));
 }
 
 /// decodeURI (data 0) and decodeURIComponent (1).
@@ -264,13 +308,17 @@ NATIVE(uriDecode)
         return v;
     Handle keep = Handle::adopt(v);
     const StringView s = asString(v)->text();
-    const bool component = data != nullptr;
-    String out;
+    const std::size_t first = s.find(u'%');
+    if (first == StringView::npos)
+        return keep.take();
+    const std::uint8_t kept = data ? 0 : kReserved;
+    UnitRoom room(s.size());
+    Char* p = std::copy_n(s.data(), first, room.data);
     auto malformed = [&]() { return vm.throwError(ErrorCode::UriError, "URI malformed"); };
-    for (std::size_t i = 0; i < s.size(); ++i) {
+    for (std::size_t i = first; i < s.size(); ++i) {
         const Char c = s[i];
         if (c != u'%') {
-            out.push_back(c);
+            *p++ = c;
             continue;
         }
         const std::size_t start = i;
@@ -288,12 +336,10 @@ NATIVE(uriDecode)
             return malformed();
         i += 2;
         if (b < 0x80) {
-            const Char ch = Char(b);
-            if (!component && inSet(ch, kReservedSet)) {
-                out.append(s.substr(start, 3));
-            } else {
-                out.push_back(ch);
-            }
+            if (inSet(Char(b), kept))
+                p = std::copy_n(s.data() + start, 3, p);
+            else
+                *p++ = Char(b);
             continue;
         }
         int extra;
@@ -320,9 +366,14 @@ NATIVE(uriDecode)
         const std::uint32_t minimum = extra == 1 ? 0x80 : extra == 2 ? 0x800 : 0x10000;
         if (cp < minimum || cp > 0x10FFFF || (cp >= base::kFirstSurrogate && cp <= base::kLastSurrogate))
             return malformed();
-        base::appendCodePointUtf16(out, cp);
+        if (cp >= 0x10000) {
+            *p++ = Char(0xD7C0 + (cp >> 10));
+            *p++ = Char(0xDC00 | (cp & 0x3FF));
+        } else {
+            *p++ = Char(cp);
+        }
     }
-    return makeString(vm, StringView(out));
+    return textOnce(vm, StringView(room.data, std::size_t(p - room.data)));
 }
 
 NATIVE(escapeFn)
@@ -332,22 +383,29 @@ NATIVE(escapeFn)
     if (v.isException())
         return v;
     Handle keep = Handle::adopt(v);
-    static const char kHex[] = "0123456789ABCDEF";
-    String out;
-    for (Char c : asString(v)->text()) {
-        if (isAlnum(c) || inSet(c, "@*_+-./")) {
-            out.push_back(c);
+    const StringView s = asString(v)->text();
+    const std::size_t first = runOf(s, 0, kUnescaped);
+    if (first == s.size())
+        return keep.take();
+    std::size_t most = first;
+    for (std::size_t i = first; i < s.size(); ++i)
+        most += inSet(s[i], kUnescaped) ? 1 : s[i] < 256 ? 3 : 6;
+    UnitRoom room(most);
+    Char* p = std::copy_n(s.data(), first, room.data);
+    for (std::size_t i = first; i < s.size(); ++i) {
+        const Char c = s[i];
+        if (inSet(c, kUnescaped)) {
+            *p++ = c;
         } else if (c < 256) {
-            out.push_back(u'%');
-            out.push_back(Char(kHex[c >> 4]));
-            out.push_back(Char(kHex[c & 15]));
+            p = putEscaped(p, c);
         } else {
-            out += u"%u";
+            *p++ = u'%';
+            *p++ = u'u';
             for (int shift = 12; shift >= 0; shift -= 4)
-                out.push_back(Char(kHex[(c >> shift) & 15]));
+                *p++ = Char(kHex[(c >> shift) & 15]);
         }
     }
-    return makeString(vm, StringView(out));
+    return textOnce(vm, StringView(room.data, std::size_t(p - room.data)));
 }
 
 NATIVE(unescapeFn)
@@ -358,8 +416,12 @@ NATIVE(unescapeFn)
         return v;
     Handle keep = Handle::adopt(v);
     const StringView s = asString(v)->text();
-    String out;
-    for (std::size_t i = 0; i < s.size(); ++i) {
+    const std::size_t first = s.find(u'%');
+    if (first == StringView::npos)
+        return keep.take();
+    UnitRoom room(s.size());
+    Char* p = std::copy_n(s.data(), first, room.data);
+    for (std::size_t i = first; i < s.size(); ++i) {
         Char c = s[i];
         if (c == u'%') {
             if (i + 5 < s.size() + 0 && s[i + 1] == u'u' && hexValue(s[i + 2]) >= 0 && hexValue(s[i + 3]) >= 0 &&
@@ -371,9 +433,9 @@ NATIVE(unescapeFn)
                 i += 2;
             }
         }
-        out.push_back(c);
+        *p++ = c;
     }
-    return makeString(vm, StringView(out));
+    return textOnce(vm, StringView(room.data, std::size_t(p - room.data)));
 }
 
 // ----------------------------------------------------------------- groupBy ---

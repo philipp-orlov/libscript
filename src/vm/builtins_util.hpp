@@ -319,6 +319,13 @@ inline IteratorState* iteratorStateOf(JSObject* o) noexcept
 {
     return static_cast<IteratorState*>(o->embeddedState());
 }
+inline int iteratorFamilyOf(JSObject* o) noexcept
+{
+    const IteratorState* const state = iteratorStateOf(o);
+    return state ? state->family : int(kPlainIterator);
+}
+/// What the iterator `o` of a Map or a Set still gives (`Context::kindFunctions`); undefined for any other object. Owned.
+JSValue tableIteratorRest(VM& vm, JSObject* o);
 /// The array that `iterator` gives the values of and the index it goes on at, when it is such an iterator with the `next` it
 /// was made with; else null.
 JSArray* arrayWalked(VM& vm, JSValue iterator, JSValue next, std::uint32_t** index);

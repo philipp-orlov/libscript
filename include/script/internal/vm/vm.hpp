@@ -1898,6 +1898,9 @@ struct VM : EngineRuntime, RealmState
     /// The last shape `JSObject::takeAllFrom` made in another tree: the ids of the source's shape, of the empty one and
     /// of the result. Looked at again before it is used.
     std::uint32_t takenFrom = 0, takenRoot = 0, takenTo = 0;
+    /// The shapes `JSObject::materialize` gave last: of a function with `length` and `name`, of one that has `prototype` too, and
+    /// of that `prototype`. (Looked at again before they are used.)
+    std::uint32_t namedFnShape = 0, plainFnShape = 0, fnPrototypeShape = 0;
     /// Set by `SetEvalScope` just before a call that may be a direct `eval`.
     const CodeBlock* evalCode = nullptr;
     std::uint32_t evalIndex = 0;

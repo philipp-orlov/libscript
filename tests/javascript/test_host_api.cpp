@@ -608,6 +608,38 @@ TEST(shortTextAndBytesByFunctionsOfTheEngine)
                       "n += B.text(b, 3, b.length) == i && B.view(c, i % 7, 2, P)[1] === 98 && B.size('key') === 3 && B.find(b, 'y', 0) === 2; } n").toInt(), 30000);
 }
 
+TEST(theKindOfAValueIsToldByTheEngine)
+{
+    js::Context ctx;
+    ctx.global().set("K", ctx.kindFunctions());
+    const auto all = [&](const char* values) { return ctx.eval(std::string("[") + values + "].map((v) => K.kind(v)).join(' ')").toString(); };
+    CHECK_EQ(all("1, 'a', null, undefined, Symbol(), 2n, {}, Object.create(null), new (class A {}), globalThis, new WeakRef({})"), std::string("0 0 0 0 0 0 0 0 0 0 0"));
+    CHECK_EQ(all("[], [1.5], Object.assign([], {length: 4e9}), () => 1, class {}, new Error('x'), Object(true), Object(1), Object('a'), Object(Symbol()), Object(2n)"),
+             std::string("1 1 1 2 2 3 4 5 6 7 8"));
+    CHECK_EQ(all("new Date(0), /a/, new (class R extends RegExp {})('a'), new Map, new Set, new WeakMap, new WeakSet, Promise.resolve(), new ArrayBuffer(1), "
+                 "new Uint8Array(1), new DataView(new ArrayBuffer(1)), new Proxy({}, {}), new Proxy(class {}, {}), new SharedArrayBuffer(1)"),
+             std::string("9 10 10 11 12 13 14 15 16 17 18 19 19 23"));
+    CHECK_EQ(all("[].values(), 'a'[Symbol.iterator](), [].values().map((x) => x), (function () { return arguments; })(), (function* () {})(), (async function* () {})(), "
+                 "new Map().keys(), new Set().values()"),
+             std::string("20 20 20 21 22 22 24 25"));
+    // A prototype changed, or a name that says something else.
+    CHECK_EQ(all("Object.setPrototypeOf(new Date(0), null), Object.setPrototypeOf(new Map, null), Object.create(Date.prototype), Object.create(Error.prototype), "
+                 "{[Symbol.toStringTag]: 'Map Iterator'}, new (class M extends Map {}), Map.prototype"),
+             std::string("9 11 0 0 0 11 0"));
+    CHECK_EQ(ctx.eval("var m = new Map([[1, 'a'], [2, 'b'], [3, 'c']]), e = m.entries(), k = m.keys(), s = new Set([5, 6]).entries(); e.next(); m.delete(2); m.set(4, 'd');"
+                      "var show = (v) => { const r = K.rest(v); return r && r.pairs + ':' + r; }; [show(e), show(e), [...e], show(e), show(k), show(m.values()), show(s), show(new Set([7]).values()),"
+                      "show([1].values()), show(m), show(1), show(Object.setPrototypeOf(m.keys(), null))].join(' ')").toString(),
+             std::string("true:3,c,4,d true:3,c,4,d 3,c,4,d true: false:1,3,4 false:a,c,d true:5,5,6,6 false:7    false:1,3,4"));
+    CHECK_EQ(ctx.eval("var t = {}, h = {get() { throw 1; }}, p = new Proxy(t, h), q = Proxy.revocable(() => 1, h); var f = K.target(q.proxy)(); q.revoke();"
+                      "[K.target(p) === t, K.handler(p) === h, K.target(t), K.target(1), f, K.target(q.proxy), K.handler(q.proxy), K.kind(q.proxy)].join(' ')").toString(),
+             std::string("true true   1   19"));
+    CHECK_EQ(ctx.eval("var y = Symbol('y'), a = Object.assign([1, 2], {x: 1, [y]: 2}), o = {b: 1, 7: 2, [y]: 3, a: 4, 3: 5, get c() { throw 1; }}; Object.defineProperty(o, 'h', {value: 1});"
+                      "var far = [1]; far[4e9] = 2; far.z = 1; class P { #p = 1; q = 2; }"
+                      "[[a], [a, true, true], [a, false, true], [o], [o, true], [o, false, true], [new Uint8Array(2), false, true], [new Uint8Array(2), false, false], [Object('ab'), true, true],"
+                      "[Object('ab'), true], [far, false, true], [far, true, true], [new P], [() => 1, true], [new Proxy({}, {})], [5], [{}]].map((v) => { const r = K.names(...v); return r && r.map(String).join(); }).join(' ')").toString(),
+             std::string("0,1,x,Symbol(y) length,x,Symbol(y) x,Symbol(y) 3,7,b,a,c,Symbol(y) 3,7,b,a,c,h,Symbol(y) b,a,c,Symbol(y)  0,1 length 0,1,length z length,z q length,name   "));
+}
+
 TEST(plainDataIsComparedByTheEngine)
 {
     js::Context ctx;

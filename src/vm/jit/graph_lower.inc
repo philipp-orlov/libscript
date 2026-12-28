@@ -1067,7 +1067,8 @@ struct GraphLower
         }
         if (!prim(ra) || (!one && !prim(rb)))
             return generic();
-        const bool text = op == Op::Add && (within(typeReg(ra), ty::Str) || (!one && within(typeReg(rb), ty::Str)));
+        // (`x++` of a text is no sum of texts.)
+        const bool text = op == Op::Add && code.code[i_].opcode() != Op::Inc && (within(typeReg(ra), ty::Str) || (!one && within(typeReg(rb), ty::Str)));
         // (BigInts have an entry of their own in the template.)
         if (op == Op::Add && !one && !noted(i_, note::Shape) && (text || i_ >= code.prof.size() || !(code.prof[i_] & kProfBig)))
             return def(make(NOp::Join, text ? ty::Str : ty::Prim, asTag(reg(ra)), asTag(reg(rb))));
@@ -4972,7 +4973,7 @@ struct GraphLower
     {
         using namespace graph;
         const Ins& in = code.code[i_];
-        const Id n = in.c ? asI32(reg(in.b + 2u)) : kNo;
+        const Id n = in.c ? asI32(reg(in.b + 2u), false) : kNo;
         const std::uint16_t ep = i_ < code.elemProf.size() ? code.elemProf[i_] : 0;
         const Id v = make(NOp::NewArr, ty::Obj, n);
         at(v).aux = std::uint32_t(!B.vm_.arrayKinds || (ep & elemprof::kArray) ? ObjClass::Array : ep & elemprof::kNumArray ? ObjClass::NumArray : ObjClass::IntArray);

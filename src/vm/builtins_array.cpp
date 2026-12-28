@@ -1837,7 +1837,8 @@ NATIVE(scriptAtSlow)
 /// pays about 355 instructions for each element). A program never sees these functions: the native methods are what
 /// the array prototype has, and they hand a call on. Each does what the language says for an array and a callback
 /// without a `this` of its own; anything else goes back to the native loop. An element is read before it is asked
-/// for (`v !== void 0 || k in this`): for an object that is no proxy that is the same. `map` and `filter` write to
+/// for (`v !== void 0 || k in this`): for an object that is no proxy that is the same, but for a getter that
+/// takes its own element away and gives undefined. `map` and `filter` write to
 /// places that are there (zeros), so no setter of a prototype is asked; a place `map` has no element for is made
 /// a hole. The names `own`, `filled`, `cut`, `slow`, `slowReduce`, `hole` and `flat` are the natives above. `reduce` is there
 /// twice: with a start value (two arguments), and without one. (No `delete` and no `arguments`: the
@@ -1963,10 +1964,10 @@ const struct
     {"reduce", 17, R"JS(function (callback) {
     if (typeof callback !== 'function' || !own(this) || this.length === 0)
         return slowReduce(this, callback);
+    const len = this.length;
     let acc = this[0];
     if (acc === void 0)
         return slowReduce(this, callback);
-    const len = this.length;
     for (let k = 1; k < len; k++) {
         const v = this[k];
         if (v !== void 0 || k in this)

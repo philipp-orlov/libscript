@@ -202,8 +202,10 @@ NATIVE(dateSetter)
         return JSValue::boxNumber(dc::kNaN);
     // (setFullYear of an invalid date starts from the time +0 as it is, not from its local time.)
     const double t = invalid ? 0 : local ? dc::localTime(tv) : tv;
-    double fields[7] = {dc::yearFromTime(t), dc::monthFromTime(t), dc::dateFromTime(t), dc::hourFromTime(t),
-                        dc::minFromTime(t),  dc::secFromTime(t),   dc::msFromTime(t)};
+    // (Year, month and date, or the hour and what is below it: `dc::partOf` counts the day of the week between them.)
+    double fields[7];
+    for (unsigned k = first >= 4 ? 0 : 3; k < (first >= 4 ? 3u : 7u); ++k)
+        fields[k] = dc::partOf(t, false, k < 3 ? k : k + 1);
     const int start = 6 - first;
     for (int i = 0; i < count; ++i)
         fields[start + i] = given[i];

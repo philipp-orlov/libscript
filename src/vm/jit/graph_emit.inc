@@ -92,7 +92,7 @@ bool replaceTier2(VM& vm, CodeBlock* code, const Frame* fr)
     bool later = false;
     const bool done = installTier2(&vm, code, {nullptr, heads.empty() ? ~0u : heads.back(), fr->argc, false}, &later);
     if (done && code->mergedCopy)
-        code->tier1->entry = code->tier1->ctorEntry = code->tier1->argsEntry = code->tier1->rx;  // (`scriptVmJitTier2`)
+        code->tier1->entry = code->tier1->ctorEntry = code->argsEntry = code->tier1->rx;  // (`scriptVmJitTier2`)
     return done || later;
 }
 
@@ -6471,7 +6471,7 @@ struct GraphEmit
             a.jcc(CBE, slow);
             a.mov32(mem(R12, kVmTicks), RDX);
         }
-        a.mov(RDX, mem(RCX, kCbTier1));
+        a.mov(RDX, mem(RCX, made ? kCbTier1 : kCbArgsEntry));
         a.test(RDX, RDX);
         a.jcc(CE, slow);
         a.movI8(mem(RCX, kCbAge), 0);
@@ -6522,7 +6522,10 @@ struct GraphEmit
         }
         a.mov(RAX, R8);
         a.mov(RCX, R9);
-        a.mov(R9, mem(RDX, made ? kTierCtor : kTierArgsEntry));
+        if (made)
+            a.mov(R9, mem(RDX, kTierCtor));
+        else
+            a.mov(R9, RDX);
         a.mov(RDX, R11);
         a.callReg(R9);
         a.test(RAX, RAX);
@@ -6607,7 +6610,7 @@ struct GraphEmit
             else
                 a.movImm(R11, kUndefined);
         }
-        a.mov(RDX, mem(RCX, kCbTier1));
+        a.mov(RDX, mem(RCX, kCbArgsEntry));
         a.test(RDX, RDX);
         a.jcc(CE, slow);
         a.testI32(mem(RCX, kCbFlags), std::int32_t(CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs | CodeBlock::kArgCount |
@@ -6650,7 +6653,7 @@ struct GraphEmit
         a.mov(mem(RSI, kFrameGen), std::int32_t(kUndefined));
         a.mov(RAX, R8);
         a.mov(RCX, R9);
-        a.mov(R9, mem(RDX, kTierArgsEntry));
+        a.mov(R9, RDX);
         a.mov(RDX, R11);
         a.callReg(R9);
         a.test(RAX, RAX);
@@ -7774,7 +7777,7 @@ void GraphEmit::write(GraphJob& job)
                     wanted.push_back(e.G.nodes[v].aux);
             Label common;
             if (B.limitNeed_)
-                B.ssaEntryLimits(RDI, RSI, 16 + 8 + B.spill_, p->toBase);
+                B.ssaEntryLimits(RDI, RSI, Asm::kEnterBytes + 8 + B.spill_, p->toBase);
             a.enter(RBX, R13, 8 + B.spill_);
             B.ssaKeptSave();
             e.markStack();

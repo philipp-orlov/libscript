@@ -782,7 +782,7 @@ check `this` when the value is known to be an object. The tick (the interrupt ch
 no loop asks the host only there.
 
 A direct call also passes `this` and the first two arguments in registers (rax, rcx, rdx), beside
-their frame slots. The callee's SSA code has a second way in for that (`Tier1Code::argsEntry`): a read of the slot would
+their frame slots. The callee's SSA code has a second way in for that (`CodeBlock::argsEntry`): a read of the slot would
 wait for the caller's store. Baseline code has the same address for both ways in and ignores the registers. The result
 comes back in rax and in the caller's frame slot, and the caller goes on from rax. One call and return is about 90
 instructions; most of them write the frame record and check the callee.

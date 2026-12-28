@@ -503,6 +503,7 @@ void VM::cutCode(CodeBlock* code) noexcept
     if (code->tier1) {
         releaseTier1(code->tier1, this);
         code->tier1 = nullptr;
+        code->argsEntry = nullptr;
         code->flags &= ~std::uint32_t(CodeBlock::kPlain);
     }
     codeByUid_.erase(code->uid);

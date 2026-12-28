@@ -461,6 +461,7 @@ public:
 #endif
         aluI(5, RSP, bytes);
     }
+    static constexpr std::int32_t kEnterBytes = 16;  ///< of the two
     void enter(Reg a, Reg b, std::int32_t bytes)
     {
         push(a);

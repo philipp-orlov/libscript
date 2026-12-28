@@ -383,6 +383,10 @@ struct CodeHead
     bool mergeTried = false;       ///< see `mergedFrom`
     /// Baseline machine code for this function, once it has run hot enough (jit.hpp); owned.
     struct Tier1Code* tier1 = nullptr;
+    /// As `Tier1Code::entry`, for a caller that also has `this` and the first two arguments in registers (rax, rcx, rdx) beside
+    /// their frame slots: optimized code takes them from there (`ssaDirectCall`). Other code ignores the registers. Null while
+    /// `tier1` is.
+    void* argsEntry = nullptr;
     std::uint64_t uid = 0;  ///< never reused; `VM::codeByUid` finds the block while it lives
     Key name = nullptr;        ///< holds a count; null for an anonymous function
     JSValue sourceText = JSValue::undefined();  ///< what `Function.prototype.toString` gave, made once; holds a count

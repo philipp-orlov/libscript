@@ -2741,6 +2741,18 @@ bool arraySearchQuick(VM& vm, JSValue self, JSValue needle, JSValue from, bool i
             return true;
         }
     }
+    if (n - at <= 16 && needle.isInt32() && !a->nums()) {
+        // The same of a whole number, which an element may hold as a double.
+        const double d = needle.asInt32();
+        std::int64_t k = at;
+        for (; k < n && a->store[k] != needle && !a->store[k].isHole(); ++k)
+            if (a->store[k].isDouble() && a->store[k].asNumber() == d)
+                break;
+        if (k >= n || !a->store[k].isHole()) {
+            *out = includes ? JSValue::boolean(k < n) : JSValue::int32(k < n ? std::int32_t(k) : -1);
+            return true;
+        }
+    }
     if (at < n && isString(needle) && a->boxed()) {
         // (Two interned strings are equal as the same cell only, and those of a program's text all are: one with other
         // characters is seldom looked into.)

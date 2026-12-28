@@ -410,6 +410,7 @@ NATIVE(objectFromEntries)
     UNUSED();
     JSObject* out = vm.newObject(vm.protos.object);
     Handle keep = Handle::adopt(toJSValue(out));
+    std::uint32_t byTable = 32;  // (the first names, which other objects had too, perhaps)
     const bool ok = forEachIterated(vm, arg(args, argc, 0), [&](JSValue entry) {
         if (!isObject(entry)) {
             typeError(vm, "Iterator value " + describe(vm, entry) + " is not an entry object");
@@ -427,7 +428,10 @@ NATIVE(objectFromEntries)
             release(v);
             return Step::Fail;
         }
-        out->putOwn(vm, key, v, attr::kDefault);
+        if (byTable && byTable-- && !out->isDictionary(vm) && megaPut(vm, out, key, v))
+            release(v);
+        else
+            out->putOwn(vm, key, v, attr::kDefault);
         detail::decRef(key);
         return Step::Continue;
     });

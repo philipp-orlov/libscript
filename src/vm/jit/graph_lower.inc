@@ -3535,7 +3535,8 @@ struct GraphLower
         const MathOp m = mathOp(f->rare()->native, f->rare()->nativeData);
         if (m == MathOp::None)
             return false;
-        for (unsigned k = 0; k < in.c; ++k)
+        const unsigned given = m == MathOp::Min || m == MathOp::Max || m == MathOp::Imul ? in.c : 1u;  // (what it looks at)
+        for (unsigned k = 0; k < given; ++k)
             if (!(think(in.b + 2u + k) & (ty::Num | ty::Bool)))
                 return false;
         B.holdValue(toJSValue(f));
@@ -3550,7 +3551,7 @@ struct GraphLower
             return true;
         }
         bool ints = !noted(i_, note::NotInt | note::Overflow);
-        for (unsigned k = 0; k < in.c; ++k)
+        for (unsigned k = 0; k < given; ++k)
             ints = ints && within(think(r + k), ty::Int);
         if (m == MathOp::Min || m == MathOp::Max) {
             const bool less = m == MathOp::Min;
@@ -4155,6 +4156,8 @@ struct GraphLower
             }
         }
         JSFunction* f = B.ssaLeafCallee(i_, ssa::kNone);
+        if (JSFunction* const g = f || !in.c ? nullptr : nativeGuess(); g && g->rare()->native == arrayIsArrayNative())
+            f = g;  // (`list.some(Array.isArray)`)
         if (!f)
             return false;
         const FastNative nat = f->rare()->native;

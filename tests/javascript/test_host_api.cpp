@@ -1096,6 +1096,71 @@ TEST(aFunctionsSecondWayIn)
     CHECK(refused);
 }
 
+// The quick way of `aFunctionWithAQuickWay`: what it gives says what it saw. It counts its calls, and those it leaves.
+int gQuick = 0, gLeft = 0;
+std::uint64_t quickLook(const js::Context::QuickCall& call)
+{
+    ++gQuick;
+    std::uint8_t* data;
+    std::size_t size;
+    double number;
+    const char16_t* units;
+    const char* bytes;
+    if (call.bytes(0, data, size)) {
+        double sum = 0;
+        for (std::size_t i = 0; i < size; ++i)
+            sum += data[i];
+        return call.number(sum);
+    }
+    if (call.number(0, number))
+        return number < 0 ? call.undefined() : call.bigUint64(std::uint64_t(number));
+    if (call.text(0, units, bytes, size) && size)
+        return call.isTrue(1) ? call.argument(0) : call.number(bytes ? static_cast<unsigned char>(bytes[size - 1]) : units[size - 1]);
+    if (call.isUndefined(0))
+        return call.boolean(call.size() == 0);
+    ++gLeft;
+    return 0;
+}
+
+TEST(aFunctionWithAQuickWay)
+{
+    js::Context ctx;
+    int slow = 0;
+    js::Value f = ctx.function("look", [&](js::CallInfo& ci) -> js::Value {
+        ++slow;
+        return ctx.str("slow " + ci.arg(0).toString());
+    }, 2);
+    ctx.quick<quickLook>(f);
+    ctx.global().set("look", f);
+    const auto run = [&](const char* arg, const char* body) {
+        gQuick = gLeft = slow = 0;
+        return ctx.eval(std::string("(a => { let v; for (let i = 0; i < 20000; i++) v = ") + body + "; return typeof v + ' ' + String(v); })(" + arg + ")").toString();
+    };
+    CHECK_EQ(run("new Uint8Array([1, 2, 250])", "look(a)"), std::string("number 253"));
+    CHECK(gQuick > 10000 && slow + gQuick == 20000);
+    CHECK_EQ(run("new Uint16Array([1, 256]).buffer", "look(a)"), std::string("number 2"));
+    CHECK_EQ(run("new DataView(new Uint8Array([1, 2, 3, 4]).buffer, 1, 2)", "look(a)"), std::string("number 5"));
+    CHECK_EQ(run("(b => (b.transfer(), b))(new ArrayBuffer(8))", "look(a)"), std::string("number 0"));
+    CHECK_EQ(run("9007199254740991", "look(a)"), std::string("bigint 9007199254740991"));
+    CHECK_EQ(run("-1", "look(a)"), std::string("undefined undefined"));
+    CHECK_EQ(run("\"ab\"", "look(a)"), std::string("number 98"));
+    CHECK_EQ(run("\"\\u0416\"", "look(a)"), std::string("number 1046"));
+    CHECK_EQ(run("\"x\".repeat(5000)", "look(a)"), std::string("number 120"));
+    CHECK_EQ(run("\"ab\"", "look(a, true)"), std::string("string ab"));
+    CHECK_EQ(run("undefined", "look(a)"), std::string("boolean false"));
+    CHECK_EQ(run("undefined", "look()"), std::string("boolean true"));
+    // What it leaves goes to the function itself.
+    CHECK_EQ(run("null", "look(a)"), std::string("string slow null"));
+    CHECK(gLeft > 0 && gLeft == gQuick && slow == 20000);
+    bool refused = false;
+    try {
+        ctx.quick<quickLook>(ctx.eval("Math.max"));
+    } catch (const js::Error&) {
+        refused = true;
+    }
+    CHECK(refused);
+}
+
 // What `aFunctionThatFails` counts, and the int its C function sets.
 int gFailed = 0, gRuns = 0, gThrown = 0;
 double quotientC(int a, int b, float c)

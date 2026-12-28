@@ -527,6 +527,7 @@ enum : std::uint16_t {
     X(LdUpBox, Tag, nf::Pure)                                     \
     X(LdFnBox, Tag, nf::Pure)                                     \
     X(LdFn, Tag, nf::Pure)                                        \
+    X(LdTarget, Tag, nf::Pure)                                    \
     X(LdBox, Tag, nf::Load)                                       \
     X(LdPoly, Tag, nf::Load | nf::Guard | nf::CCall)              \
     X(InstOf, I32, nf::Load | nf::Guard)                          \

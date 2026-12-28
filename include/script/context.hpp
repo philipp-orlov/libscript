@@ -565,6 +565,42 @@ public:
     /// Gives a function made with `function` such a second way. Compiled code takes it when every argument is a number.
     /// Its `call` may also return not 0 without having done anything: the function is then called the ordinary way.
     void numberEntry(const Value& fn, void* data, bool (*entry)(void* data, NumberEntry& out));
+    /// The arguments of a quick way into a function (`quick`), good for the call, and its answers. Each reader is false for
+    /// an argument of another kind, or a missing one.
+    class QuickCall
+    {
+    public:
+        QuickCall(void* engine, const std::uint64_t* args, std::uint32_t count) noexcept : engine_(engine), args_(args), count_(count) {}
+        std::uint32_t size() const noexcept { return count_; }
+        bool isUndefined(std::uint32_t i) const noexcept;
+        bool isTrue(std::uint32_t i) const noexcept;
+        bool number(std::uint32_t i, double& out) const noexcept;
+        /// The bytes of a view or a buffer; none of a detached one.
+        bool bytes(std::uint32_t i, std::uint8_t*& data, std::size_t& size) const noexcept;
+        /// The characters of a string that is in one piece: `units`, or `latin1` with `units` null.
+        bool text(std::uint32_t i, const char16_t*& units, const char*& latin1, std::size_t& size) const noexcept;
+
+        std::uint64_t undefined() const noexcept;
+        std::uint64_t boolean(bool b) const noexcept;
+        std::uint64_t number(double d) const noexcept;
+        std::uint64_t bigUint64(std::uint64_t v) const noexcept;
+        std::uint64_t argument(std::uint32_t i) const noexcept { return args_[i]; }
+
+    private:
+        void* engine_;
+        const std::uint64_t* args_;
+        std::uint32_t count_;
+    };
+    /// The usual case of a function: its answer, or 0 for a case that is another one, and then nothing has happened. It runs
+    /// no script, calls nothing of the engine but its `QuickCall` and throws nothing.
+    using QuickFunction = std::uint64_t (*)(const QuickCall& call);
+    /// Gives a function made with `function` a quick way: compiled code calls `F` with nothing around it, and the function
+    /// itself where `F` gives 0.
+    template <QuickFunction F>
+    void quick(const Value& fn)
+    {
+        setQuick(fn, quickEntry<F>);
+    }
     /// Wrap any C++ callable as a JavaScript function, converting arguments
     /// and results automatically. Defined in binding.hpp.
     template <class F>
@@ -815,6 +851,20 @@ public:
     internal::ContextImpl* impl() const noexcept { return impl_.get(); }
 
 private:
+#if defined(_WIN32) && defined(__x86_64__) && defined(__clang__)
+#define SCRIPT_QUICK_ABI __attribute__((sysv_abi))  // (as SCRIPT_JIT_ABI)
+#else
+#define SCRIPT_QUICK_ABI
+#endif
+    using QuickEntry = std::uint64_t(SCRIPT_QUICK_ABI*)(void* engine, const std::uint64_t* thisAndArgs, std::uint32_t count) noexcept;
+    template <QuickFunction F>
+    static std::uint64_t SCRIPT_QUICK_ABI quickEntry(void* engine, const std::uint64_t* thisAndArgs, std::uint32_t count) noexcept
+    {
+        return F(QuickCall(engine, thisAndArgs + 1, count));
+    }
+#undef SCRIPT_QUICK_ABI
+    void setQuick(const Value& fn, QuickEntry entry);
+
     std::unique_ptr<internal::ContextImpl> impl_;
 };
 

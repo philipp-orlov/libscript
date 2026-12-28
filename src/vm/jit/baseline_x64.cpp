@@ -7239,7 +7239,10 @@ void Baseline::emit(std::uint32_t i)
         a_.or_(RAX, R14);
         deliver(i, in.a);
         return;
-    case Op::NewTarget: helperOp(i, &helperThunk<jitNewTarget>); return;
+    case Op::NewTarget:
+        a_.mov(RAX, mem(R13, kFrameNewTarget));
+        writeCounting(in.a);
+        return;
     case Op::CallSpread: case Op::NewSpread: callSpread(i, in); return;
     case Op::RestList: helperOp(i, &helperThunk<jitRestList>); return;
     case Op::ForInHas: {

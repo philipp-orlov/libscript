@@ -106,6 +106,8 @@ bool scanPastAngles(Lexer& probe)
                     return false;
                 continue;
             case Tok::Eof:
+            case Tok::Slash:
+            case Tok::SlashAssign:  // (a quotient or a regular expression: no type has one, and what is behind may be no tokens)
             case Tok::Semicolon: return false;
             default: break;
         }
@@ -143,7 +145,7 @@ Tok scanPastType(Lexer& probe)
     int depth = 0;
     for (int guard = 0; guard < 4096; ++guard) {
         const Token t = probe.next(false);
-        if (t.type == Tok::Eof)
+        if (t.type == Tok::Eof || t.type == Tok::Slash || t.type == Tok::SlashAssign)
             return Tok::Eof;
         switch (t.type) {
             case Tok::LParen:
@@ -3671,6 +3673,7 @@ NodePtr Parser::templateLiteral(bool tagged)
     for (const std::string_view raw : text.exprs) {
         Parser sub(raw, name_);
         sub.noSourceRanges_ = true;
+        sub.typescript_ = typescript_;
         sub.inGenerator_ = inGenerator_;
         sub.inAsync_ = inAsync_;
         sub.jsx_ = jsx_;

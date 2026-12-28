@@ -585,7 +585,6 @@ int jitForInHas(VM& vm, std::uint32_t index);
 std::uint64_t graphOwnNames(VM* vm, std::uint64_t cell) noexcept;
 /// `a.push(v)` or `a.pop()` the optimized code did not finish in place: the native (checked by the caller) called.
 int jitArrayPushPop(VM& vm, std::uint32_t index);
-int jitNewTarget(VM& vm, std::uint32_t index);
 int jitGetSuperCtor(VM& vm, std::uint32_t index);
 int jitFreshThisIfBound(VM& vm, std::uint32_t index);
 /// `NewThis`: the object `new` of the script function `callee` makes for its `this` (an exception when reading its

@@ -270,7 +270,7 @@ bool Baseline::lookAt(VM& vm, CodeBlock* code, std::uint32_t i, CodeLook& look)
     case Op::GetUpval: case Op::PutUpval: case Op::GetBox: case Op::PutBox: case Op::NewBox: case Op::CheckInit: case Op::FnBox:
     case Op::NewThis: case Op::LoadCallee: case Op::Throw: case Op::In: case Op::Append: case Op::ArrayPush: case Op::Unshare:
     case Op::JNullish: case Op::JNotNullish: case Op::JUndefined: case Op::JNotUndefined: case Op::JHole: case Op::JNotCallee:
-    case Op::IterNext: case Op::IterClose: case Op::CopyBox: case Op::ToNumber: case Op::FieldInit: case Op::ArgCount:
+    case Op::IterNext: case Op::IterClose: case Op::CopyBox: case Op::ToNumber: case Op::FieldInit: case Op::ArgCount: case Op::NewTarget:
     case Op::KeysOf: case Op::ForInHas: case Op::CheckObject: case Op::IterBegin: case Op::SpreadArr: case Op::JNotScriptFn:
     case Op::JNotPlainIter: case Op::JNotArgs: case Op::JNotGen: case Op::GenAt: case Op::GenGet: case Op::GenPut: case Op::GenRun:
     case Op::GenStop: case Op::GenEnd: case Op::ReflectRead: case Op::JNotAwaited: case Op::AwaitVal: case Op::AsyncEnter:

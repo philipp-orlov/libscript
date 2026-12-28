@@ -2905,6 +2905,14 @@ void Context::numberEntry([[maybe_unused]] const Value& fn, [[maybe_unused]] voi
 #endif
 }
 
+void Context::setQuick([[maybe_unused]] const Value& fn, [[maybe_unused]] QuickEntry entry)
+{
+#if SCRIPT_VM
+    static_assert(sizeof(vm::JSValue) == sizeof(std::uint64_t));
+    vm::host::setQuick(fn, reinterpret_cast<vm::DirectNative>(entry));
+#endif
+}
+
 Value Context::numberFunction(std::string_view name, NumberFunction fn, void* data, int arity, bool returnsValue,
                               void (*release)(void* data), [[maybe_unused]] bool (*entry)(void* data, NumberEntry& out))
 {

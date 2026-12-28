@@ -5667,7 +5667,9 @@ struct GraphLower
         case Op::Closure: {
             const CodeBlock* child = code.children[in.b];
             const std::uint32_t n = std::uint32_t(child->upvals.size());
-            if (!inPlace() || JSFunction::bytesFor(n) > 512 || JSFunction::outOfLine(n) || (child->flags & CodeBlock::kGenerator))
+            // (Nor one of which not two were made: a function that is left out here is not counted, and `VM::sharedBox` would take
+            // the variables of the one made for those of all.)
+            if (!inPlace() || JSFunction::bytesFor(n) > 512 || JSFunction::outOfLine(n) || (child->flags & CodeBlock::kGenerator) || !child->tries.bornMore)
                 return quiet(ty::Obj);
             graph::List<Id> boxes;
             for (const UpvalDesc& d : child->upvals)
@@ -5938,6 +5940,7 @@ struct GraphLower
             generatorState();
             return;
         case Op::LoadCallee: def(make(NOp::LdFn, ty::Obj)); return;
+        case Op::NewTarget: def(make(NOp::LdTarget, ty::Any)); return;
         case Op::GetGlobal: case Op::GetGlobalOrUndef:
             if (!getGlobal())
                 generic();

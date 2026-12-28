@@ -456,6 +456,10 @@ An array literal goes the same way (`Pass::literals`): `[a, b] = [b, a]`, a pair
 states name. The way out makes it once, for all registers that name it (`graphLiteral`). A read past the end, a hole, a phi, a
 call or a store of the array leaves it as it was. Where a loop with several copies is left, a `Lit` of the joined elements
 stands for the `Lit` of each copy (`afterLoop`).
+
+A literal of constants only (`['a', 'b'].includes(x)`, `[1, 2, 4][i]`) that is only read or searched
+(`CCallee::reads`) is one array for all rounds. The lowering makes that array when it meets the last element
+(`Literal::values`), and the last `StLit` holds it. A way out still names a `Lit`, so baseline code gets an array of its own.
 A loop along such an array (`for (const x of rest)`, `for (i = 0; i < rest.length; i++)`) has a known number of rounds: `endOf`
 finds it, and `unrollOne` makes up to 8 rounds one after the other. Each then reads at a place that is known, and there is no array.
 A handler reads registers from the frame. A `StFrame` before each call writes those (`Facts::held`), and it counts as a use

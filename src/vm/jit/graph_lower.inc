@@ -3835,9 +3835,11 @@ struct GraphLower
         if (nat == stringIndexOfNative() || nat == arrayIndexOfNative()) {
             callee(f);
             const bool array = nat == arrayIndexOfNative();
-            def(callC(ty::Int | ty::Bool, array ? reinterpret_cast<std::uint64_t>(&scriptVmArraySearch) : reinterpret_cast<std::uint64_t>(&scriptVmSsaSearch),
-                      {kVm, 0, 1, 2, kImm + std::int64_t(array ? !data : data)}, arg(0), arg(1),
-                      in.c > 1 ? arg(2) : konst(JSValue::undefined())));
+            const Id v = callC(ty::Int | ty::Bool, array ? reinterpret_cast<std::uint64_t>(&scriptVmArraySearch) : reinterpret_cast<std::uint64_t>(&scriptVmSsaSearch),
+                               {kVm, 0, 1, 2, kImm + std::int64_t(array ? !data : data)}, arg(0), arg(1),
+                               in.c > 1 ? arg(2) : konst(JSValue::undefined()));
+            G.callees[at(v).aux].reads = true;
+            def(v);
             return true;
         }
         if (nat == dateGetTimeNative() || nat == dateGetterNative()) {
@@ -4245,6 +4247,8 @@ struct GraphLower
         std::uint32_t end;
         std::uint32_t room;
         Id last = kNo;  ///< the store of the element before
+        std::uint32_t whole = 0;  ///< how many it will have, while all are constants
+        std::vector<JSValue> values{};  ///< those so far
     };
     std::map<unsigned, Literal> literals_;
     /// Whether nothing between two nodes of a block can ask what an object holds, or leave.
@@ -5027,7 +5031,7 @@ struct GraphLower
                 for (const FBlock& f : F.blocks)
                     if (f.header && f.start > i_)
                         end = std::min(end, f.start);
-                literals_[in.a] = Literal{v, 0, true, end, std::uint32_t(at(v).imm)};
+                literals_[in.a] = Literal{v, 0, true, end, std::uint32_t(at(v).imm), kNo, in.c ? 0u : in.b};
             }
             return;
         }
@@ -5051,7 +5055,19 @@ struct GraphLower
             }
             Literal& l = it->second;
             const Id x = asTag(reg(in.b));
-            const Id v = make(NOp::StLit, 0, l.array, x);
+            const JSValue* const k = l.whole && !(at(x).type & ty::Hole) ? constant(x) : nullptr;
+            l.whole = k ? l.whole : 0;
+            if (k)
+                l.values.push_back(*k);
+            Id same = kNo;
+            if (k && l.n + 1 == l.whole) {
+                // (One array of them, for a literal that is only read: `Pass::literals`.)
+                JSArray* const one = B.vm_.newArray(B.vm_.protos.array, 0, l.whole);
+                one->appendAll(B.vm_, l.values.data(), l.whole);
+                B.holdValue(toJSValue(one));
+                same = konst(toJSValue(one));
+            }
+            const Id v = make(NOp::StLit, 0, l.array, x, same);
             at(v).aux = l.n++;
             at(v).cond = l.numbers;
             at(v).imm = 1;

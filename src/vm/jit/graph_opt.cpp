@@ -1475,7 +1475,7 @@ struct Pass
     /// that nothing but ways out want then is not made: they name a `Lit`, one for each number of elements it has by then.
     bool literals()
     {
-        struct Array { Id made; List<Id> puts; bool good = true, open = false; };
+        struct Array { Id made; List<Id> puts; bool good = true, open = false; Id same = kNo; };
         List<Array> all;
         List<std::uint32_t> of(g.nodes.size(), kNo);  // which array: of the array, and of `LdElems`
         for (const GBlock& b : g.blocks)
@@ -1508,6 +1508,9 @@ struct Pass
                     if (k == 0 && !in && n.op == NOp::StLit) {
                         a.good = a.good && n.aux == a.puts.size() && !(g.nodes[n.in[1]].type & (ty::Uninit | ty::Box | (read[n.in[1]] == sure ? 0 : ty::Hole)));
                         a.puts.push_back(v);
+                        a.same = n.in[2];
+                    } else if (n.op == NOp::CallC && k == 0 && !in && g.callees[n.aux].reads) {
+                        a.open = true;
                     } else {
                         a.good = a.good && k == 0 &&
                                  (in ? n.op == NOp::LdElem
@@ -1529,7 +1532,7 @@ struct Pass
                 if (n.in[0] == kNo || of[n.in[0]] == kNo || n.op == NOp::StLit)
                     continue;
                 Array& a = all[of[n.in[0]]];
-                if (!a.good || n.op == NOp::LdElems)
+                if (!a.good || n.op == NOp::LdElems || n.op == NOp::CallC)
                     continue;
                 if (n.op == NOp::LdElem || n.op == NOp::LdElemAny) {
                     const Node& i = g.nodes[g.real(n.in[1])];
@@ -1561,6 +1564,18 @@ struct Pass
                 values();
                 return true;
             }
+        // One of constants, which is read where no place is known or searched: one array for all rounds. The ways out make their own.
+        for (const Array& a : all)
+            if (a.good && a.open && a.same != kNo && literals_ < kMostUnmade) {
+                const Id same = g.real(a.same);
+                for (GBlock& b : g.blocks)
+                    for (Id v : b.code)
+                        if (Node& n = g.nodes[v]; n.in[0] == a.made && n.op != NOp::StLit)
+                            n.in[0] = same;
+                unmake(a.made, a.puts);
+                any = true;
+            }
+        settle();
         return any;
     }
     /// Where a loop ends: the test of a branch out of it, what that says then, and the round, from 0.
@@ -6645,6 +6660,9 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes)
         if (!found && !more && !shorter && !late && !puts && !lits)
             break;
     }
+    for (Node& n : g.nodes)
+        if (n.op == NOp::StLit)
+            n.in[2] = kNo;  // (what `literals` has not used)
     if (on('w')) {
         p.wholeSums();
         checked("whole sums");

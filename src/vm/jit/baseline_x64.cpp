@@ -1239,6 +1239,7 @@ struct GraphSeen
     std::uint32_t arrayShape = 0, argumentsShape = 0, functionShape = 0, realmBits = 0;
     JSObject* arrayProto = nullptr;
     JSObject* global = nullptr;
+    std::uint64_t objectProto = 0;
     std::uint64_t generatorNext = 0;
     std::array<std::uint64_t, 3> protos{};  ///< of numbers, truth values and strings
     const Site* at(std::uint32_t bc) const noexcept

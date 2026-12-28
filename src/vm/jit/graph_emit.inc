@@ -4559,10 +4559,16 @@ struct GraphEmit
         a.raw(0x12000000u | f | unsigned(kT3) << 5 | kT3);
         a.rawMemAt(At::LdrX, kT3, kT2, kT3);
         ld(At::LdrX, kT1, kT3, kShapeProto);
-        a.rawZero(false, true, kT1, no);
         a.rawImm(kT3, n.imm);
         cmpX(kT1, kT3);
-        cond(NE, walk);
+        cond(EQ, yes);
+        if (seen.objectProto && seen.objectProto != n.imm) {  // (nothing is above it)
+            a.rawImm(kT3, seen.objectProto);
+            cmpX(kT1, kT3);
+            cond(EQ, no);
+        }
+        a.rawZero(true, true, kT1, walk);
+        a.rawBranch(no);
         a.bind(yes);
         return kAlways;
     }
@@ -7468,6 +7474,7 @@ void GraphEmit::look(VM& vm, GraphJob& job)
     s.functionShape = vm.rootShapeFor(vm.protos.function, 0)->id;
     s.realmBits = vm.realmBits;
     s.global = vm.global;
+    s.objectProto = reinterpret_cast<std::uint64_t>(vm.protos.object);
     s.generatorNext = vm.origGeneratorNext.bits;
     s.protos = {toJSValue(vm.protos.number).bits, toJSValue(vm.protos.boolean).bits, toJSValue(vm.protos.string).bits};
     s.holeCell = vm.holeStoreCell();

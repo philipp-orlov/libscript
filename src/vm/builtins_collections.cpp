@@ -1326,7 +1326,7 @@ bool nativeIterates(VM& vm, JSObject* o)
 bool familyIterates(VM& vm, int family)
 {
     std::uint32_t& epoch = vm.nativeIterEpoch[family];
-    if (epoch == vm.globalEpoch)
+    if (epoch == vm.globalEpoch && !vm.compileRests)  // (as `nothingCloses`)
         return true;
     JSObject* const proto = vm.protos.iteratorFamilies[family];
     std::uint8_t attrs = 0;
@@ -1350,10 +1350,13 @@ int tableLoopKind(const Rare* r, unsigned argc) noexcept { return r->native == t
 
 bool nothingCloses(VM& vm)
 {
+    if (vm.noCloseEpoch == vm.globalEpoch && !vm.compileRests)  // (a compile notes what it rests on, below)
+        return true;
     for (JSObject* const p : {vm.protos.iteratorFamilies[kArrayIterator], vm.protos.iteratorFamilies[kMapIterator], vm.protos.iteratorFamilies[kSetIterator],
                               vm.protos.iterator, vm.protos.object})
         if (p->findOwn(vm, vm.atoms.return_) || !vm.watchMethod(p, p))
             return false;
+    vm.noCloseEpoch = vm.globalEpoch;
     return true;
 }
 

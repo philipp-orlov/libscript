@@ -306,7 +306,7 @@ StringView StringCell::outOfLine() noexcept
 #endif
         buffer() = chars;
         halves()[1] = nullptr;
-        bits = std::uint8_t((bits & ~kRope) | kFlattened);
+        bits = std::uint8_t((bits & ~(kRope | kAppendable)) | kFlattened);
         if (traced)
             return StringView(chars, length);
         const std::uint32_t was = gcBytes;

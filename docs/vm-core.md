@@ -926,7 +926,8 @@ step of the interpreter (`scriptVmJitStep`, counted by `SCRIPT_VM_STEPS`). A rel
 decided by `ssaStepJump`: two strings by `compareStrings`, any other value by `truth`, with the live registers saved.
 The baseline code orders two strings, and values that are numbers without a string being read, by `siteOrder`; the graph
 tier does so with `graphStringOrder` and `graphPlainNumber` where a comparison has met something that is no number.
-`charCodeAt` and `codePointAt` of a rope join it by a call (`scriptVmSsaFlatten`). In the graph tier `charAt` is `text[i]` until it
+A long part cut out of a long rope joins nothing (`cutRope`): it is a piece of one part, or a rope of what it takes of each
+part, once for a rope. `charCodeAt` and `codePointAt` of a rope join it by a call (`scriptVmSsaFlatten`). In the graph tier `charAt` is `text[i]` until it
 has met an index that has no character: a comparison with a constant of one unit makes no string. `+` of two strings calls
 `scriptVmJitConcat` from the template directly.
 

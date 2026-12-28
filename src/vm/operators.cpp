@@ -327,9 +327,58 @@ JSValue makeString(VM& vm, StringView text)
     return fromValue(vm, vm.ctx.substring(cell, start, count));
 }
 
+namespace {
+
+/// `count` units from `start` of `s`, as a string that shares the units of `s` or is made of its parts; null where a rope is
+/// too deep.
+StringCell* cutOf(VM& vm, StringCell* s, std::size_t start, std::size_t count, unsigned depth)
+{
+    if (count == s->length)
+        return s;
+    if (!s->isRope())
+        return asString(makeSubstring(vm, JSValue::cell(s), start, count));
+    constexpr std::uint32_t kMost = 4;
+    if (depth == kMost)
+        return nullptr;
+    StringCell* made[kMost];
+    std::uint32_t n = 0;
+    std::size_t at = 0;
+    for (std::uint32_t i = 0; i < s->parts() && at < start + count; ++i) {
+        StringCell* const part = s->part(i);
+        const std::size_t from = std::max(at, start), to = std::min(at + part->length, start + count);
+        if (from < to) {
+            if (n == kMost || !(made[n] = cutOf(vm, part, from - at, to - from, depth + 1)))
+                return nullptr;
+            ++n;
+        }
+        at += part->length;
+    }
+    if (n == 1)
+        return made[0];
+    return vm.ctx.newCellSized<StringCell>(StringCell::ropeBytes(n), made, n, std::uint32_t(count), 0u);
+}
+
+}  // namespace
+
+StringCell* cutRope(VM& vm, StringCell* rope, std::size_t start, std::size_t count)
+{
+    if (!vm.ctx.traced || rope->length < 1024 || count < ContextImpl::kSliceLength)
+        return nullptr;
+    const std::size_t first = rope->part(0)->length;
+    if (start + count > first && start < first) {
+        if (rope->wasCut())
+            return nullptr;
+        rope->markCut();
+    }
+    return cutOf(vm, rope, start, count, 0);
+}
+
 JSValue makeSubstring(VM& vm, JSValue whole, std::size_t start, std::size_t count)
 {
     StringCell* cell = asString(whole);
+    if (cell->isRope()) [[unlikely]]
+        if (StringCell* const part = cutRope(vm, cell, start, count))
+            return JSValue::cell(part);
     const std::size_t length = cell->length;
     if (count <= ContextImpl::kInternedLength || count < ContextImpl::kSliceLength || count * ContextImpl::kSliceShare < length) {
         // (A view made here, not by `substr`: its throwing path cost every call a stack guard.)
@@ -342,6 +391,15 @@ JSValue makeSubstring(VM& vm, JSValue whole, std::size_t start, std::size_t coun
 
 JSValue makeString(VM& vm, std::string_view utf8)
 {
+    // (The name of something, most often.)
+    Char units[ContextImpl::kInternedLength];
+    if (utf8.size() <= ContextImpl::kInternedLength) {
+        std::size_t n = 0;
+        for (; n < utf8.size() && static_cast<unsigned char>(utf8[n]) < 0x80; ++n)
+            units[n] = Char(utf8[n]);
+        if (n == utf8.size())
+            return makeString(vm, StringView(units, n));
+    }
     return makeString(vm, fromUtf8(utf8));
 }
 

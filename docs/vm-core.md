@@ -474,6 +474,8 @@ The box of a variable goes the same way (`Pass::boxes`) while only loads, stores
 value, with a phi where stores meet. A function that captures it and that only ways out name is a `Lit` too. The way out
 makes the boxes first and then the functions that hold them (`graphBox`). `literals` runs again after `objects`, for arrays
 that were in an object that is not made now.
+An object that a way out makes gets its shape at once, so all slots of that shape need a value. The list of a way out leaves out
+undefined slots at the end, and `scriptVmGraphExit` fills those: `allocCell` does not clear memory.
 
 A literal of constants only (`['a', 'b'].includes(x)`, `[1, 2, 4][i]`) that is only read or searched
 (`CCallee::reads`) is one array for all rounds. The lowering makes that array when it meets the last element
@@ -570,7 +572,28 @@ They run in this order. A letter in `GRAPH_OFF` turns a pass off in a build with
   call must keep this.
 - **The code of a function is known by `CodeBlock::rootUid`**, which a merged copy keeps. `JSFunction::root` holds it too, so a test
   of the callee reads one field.
+- **The variables of a known function are constants.** `fnBox` knows the function of a call from a constant or from a `CkBits`
+  that dominates. Its boxes are then constants too (`holdValue` keeps them alive). A read of a member of an ES module, such as
+  `Token.TokenType.X`, needs this: the export is a getter that reads one variable. parse5: a late round 1.63 -> 1.32 ms.
+- **A bound function in a variable** is run in place, with its own `this` and arguments: 6.4 -> 0.7 ns.
+- **The address of a callee comes last.** A constant argument goes to its register through `kT3`, so `CallF1` loads the address
+  into `kT3` after the argument.
 - **`Math.pow`, `Math.atan2` and `Math.hypot`** of two numbers are C functions of two doubles. They run no script.
+
+### Script forms of array methods
+
+`kArrayCallbacks` (`builtins_array.cpp`) holds script text for the methods with a callback. The text runs in place of the native
+where a call is hot. Obey these rules in it:
+
+1. Test the type of an argument before you calculate with it. `index | 0` runs the `valueOf` of an object, and the native then
+   runs it again.
+2. Read the length before the first element.
+3. Give all other cases to the native before the first effect.
+
+A getter that takes away its own element and gives undefined is the one known difference: the text skips that element.
+
+`o[k] += v` makes the key of an object `k` once. `VM::keyPairs` names the read and the store for each block. A copy of the
+bytecode must take the pairs with it (`copyKeyPairs`): a merged function, a function in place of its own call, and a generator's step.
 
 ### Registers
 
@@ -1595,6 +1618,12 @@ The canonical form of a language tag follows UTS 35 Annex C with the alias data 
 folders accept `undefined`), and the others are tests of
 SpiderMonkey for behavior that the language does not ask for or that a test of the main folders contradicts, and the
 limits that `docs/languages/javascript.md` lists.
+
+`tools/hot_test262.py` runs each test 30 times in one realm, compiled at once, and compares the ends with the interpreter's. It
+takes 9 minutes on 14 cores. Run it after each change to an optimizing tier, also with `GRAPH_MAX=0` (the SSA tier) and with
+`T1=1 T2=3`. Its first runs, on 2026-12-28, found nine faults that the fuzzers and the suites had missed: two crashes, an
+array made with a wrong length, `x++` of a text, a key made twice, and others. These differences stay: 34 `tco`
+tests (compiled code makes no tail calls), and `reduceRight/15.4.4.22-9-9` of `Array`.
 
 The runner passes `--test262` to the tool, which makes `$262` (`evalScript`, `detachArrayBuffer`, `gc`, `agent`) and
 turns `Context::Options::redeclare` off. For a test that names `IsHTMLDDA` it also passes `--htmldda`: the tool then

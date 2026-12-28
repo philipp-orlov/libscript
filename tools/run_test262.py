@@ -175,4 +175,5 @@ def main():
     os.rmdir(tmpdir)
     print('done', done, round(time.time() - t0), flush=True)
 
-main()
+if __name__ == '__main__':
+    main()

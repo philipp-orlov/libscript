@@ -1607,3 +1607,22 @@ TEST(theHostGivesAShadowRealmWhatItImports)
     ctx.setShadowRealmHandler([](script::Context::Realm) { throw script::Error(script::ErrorCode::RangeError, "no realms today"); });
     CHECK_EQ(ctx.eval("try { new ShadowRealm(); 'none'; } catch (e) { e.name + ': ' + e.message; }").toString(), std::string("RangeError: no realms today"));
 }
+
+TEST(aStringsUtf8OfEveryKindAndLength)
+{
+    js::Context ctx;
+    // Below and above the text that is made on the stack: ASCII, Latin-1, two bytes a unit, pairs, and halves that are alone.
+    for (const std::size_t n : {std::size_t(1), std::size_t(20), std::size_t(63), std::size_t(64), std::size_t(65), std::size_t(500)}) {
+        const auto check = [&](const char* unit, const std::string& utf8) {
+            std::string all;
+            for (std::size_t i = 0; i < n; ++i)
+                all += utf8;
+            CHECK(ctx.eval("('" + std::string(unit) + "').repeat(" + std::to_string(n) + ")").toString() == all);
+        };
+        check("a", "a");
+        check("\\xe9", "\xc3\xa9");
+        check("\\u20ac", "\xe2\x82\xac");
+        check("a\\u{1f600}", "a\xf0\x9f\x98\x80");
+        check("\\ud800x", "\xed\xa0\x80x");
+    }
+}

@@ -1534,19 +1534,14 @@ std::size_t Value::stringLength() const noexcept
 
 std::string Value::toString() const
 {
-    // A string kept as bytes: straight to UTF-8, and it stays as it is.
-    if (const std::string_view bytes = latin1(); bytes.data()) {
-        std::string out;
-        out.reserve(bytes.size());
-        for (const char c : bytes) {
-            const auto u = static_cast<unsigned char>(c);
-            if (u < 0x80) {
-                out.push_back(c);
-            } else {
-                out.push_back(char(0xC0 | (u >> 6)));
-                out.push_back(char(0x80 | (u & 0x3F)));
-            }
+    if (const StringCell* text = stringCellOf(*this)) {
+        constexpr std::size_t kFew = 64;
+        if (text->length <= kFew) {
+            char few[3 * kFew];
+            return std::string(few, putUtf8(few));
         }
+        std::string out(utf8Length(), '\0');
+        putUtf8(out.data());
         return out;
     }
 #if SCRIPT_VM
@@ -1556,8 +1551,6 @@ std::string Value::toString() const
     GCObject* cell = cellOf(*this);
     if (!cell)
         return primitiveToString(*this);
-    if (cell->kind == CellKind::String)
-        return toUtf8(static_cast<StringCell*>(cell)->text());
 #if SCRIPT_VM
     if (cell->kind == CellKind::BigInt)
         return vm::host::bigintText(*this);

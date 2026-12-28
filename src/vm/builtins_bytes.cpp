@@ -267,6 +267,14 @@ JSValue namesOf(VM& vm, const JSValue* a)
     return keep.take();
 }
 
+JSValue makeCallable(VM&, const JSValue* a)
+{
+    if (isFunction(a[0]))
+        if (auto* f = static_cast<JSFunction*>(asObject(a[0])); !(f->flags & JSFunction::kNative) && (f->code->flags & CodeBlock::kClassConstructor))
+            f->flags |= JSFunction::kCallable;
+    return JSValue::undefined();
+}
+
 using Bytes = JSValue (*)(VM&, const JSValue*);
 
 template <Bytes F>
@@ -325,6 +333,7 @@ JSValue newKindFunctions(VM& vm)
     add<namesOf, 3>(vm, o, "names");
     add<proxyPart<&ProxyState::target>, 1>(vm, o, "target");
     add<proxyPart<&ProxyState::handler>, 1>(vm, o, "handler");
+    add<makeCallable, 1>(vm, o, "callable");
     return toJSValue(o);
 }
 

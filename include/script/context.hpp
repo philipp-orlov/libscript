@@ -680,6 +680,8 @@ public:
     ///  - `target(proxy)`: its target, null when it is revoked, undefined for another value; `handler(proxy)`: the same;
     ///  - `names(value, hidden, bare)`: its own names and symbols in the language's order, those that are not enumerable too with
     ///    `hidden`; with `bare` none that is an index, which costs nothing for an array however long. Undefined for a proxy.
+    /// And `callable(class)`: from then on the class can be called without `new`, as an old constructor function: `Class.call(this)`
+    /// sets up an object that inherits from it, with its fields, and any other call makes a new one.
     Value kindFunctions();
 
     // --------------------------------------------------------- bindings ---

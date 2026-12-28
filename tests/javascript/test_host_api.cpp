@@ -608,6 +608,25 @@ TEST(shortTextAndBytesByFunctionsOfTheEngine)
                       "n += B.text(b, 3, b.length) == i && B.view(c, i % 7, 2, P)[1] === 98 && B.size('key') === 3 && B.find(b, 'y', 0) === 2; } n").toInt(), 30000);
 }
 
+TEST(aClassTheHostMadeCallableIsAnOldConstructorFunction)
+{
+    js::Context ctx;
+    ctx.global().set("K", ctx.kindFunctions());
+    CHECK_EQ(ctx.eval("class A { #p = 1; f = 2; constructor(x) { this.x = x; this.t = new.target; } get p() { return this.#p; } static s = 5; }"
+                      "class B extends A { g = this.f + 1; constructor(x) { super(x + 1); } } class C extends B {} class D extends Map { d = 1; }"
+                      "class N {} for (const c of [A, B, C, D]) K.callable(c); K.callable(1); K.callable(Map);"
+                      "var out = []; for (const F of [A, B, C]) for (var i = 0; i < 300; ++i) {"
+                      "  function S(x) { const r = F.call(this, x); this.r = r; } Object.setPrototypeOf(S.prototype, F.prototype);"
+                      "  const s = new S(3), n = F(4), m = {F}.F(5); if (i % 299 == 0)"
+                      "    out.push([s.p, s.f, s.x, s.g, s.r, s.t === F, s instanceof S, n.p, n.x, n.constructor === F, m.x].join()); }"
+                      "const say = (f) => { try { return f(); } catch (e) { return e.name + ' ' + e.message; } };"
+                      "out.push(say(() => N()), say(() => N.call(new N)), say(() => D([[1, 2]]).size), say(() => Reflect.apply(A, new A(1), [2])), say(() => Map())); out.join('; ')").toString(),
+             std::string("1,2,3,,,true,true,1,4,true,5; 1,2,3,,,true,true,1,4,true,5; 1,2,4,3,,true,true,1,5,true,6; 1,2,4,3,,true,true,1,5,true,6; "
+                         "1,2,4,3,,true,true,1,5,true,6; 1,2,4,3,,true,true,1,5,true,6; TypeError Cannot call a class constructor N without |new|; "
+                         "TypeError Cannot call a class constructor N without |new|; 1; TypeError Cannot initialize #p twice on the same object; "
+                         "TypeError Constructor Map requires 'new'"));
+}
+
 TEST(theKindOfAValueIsToldByTheEngine)
 {
     js::Context ctx;

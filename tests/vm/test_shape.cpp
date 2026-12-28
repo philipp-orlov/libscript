@@ -239,3 +239,24 @@ TEST(wornOutShapeIdsAreRecycledAtTheHost)
     CHECK(f.vm.shapeRecycles > 0);
     CHECK_EQ(f.ctx.eval("total").toDouble(), 3000.0 * (20 + 2 * 190 + 20));
 }
+
+// What is kept by a shape's id (the names of `Object.keys`, the tables and typed arrays that iterate as made) goes before the
+// id is another shape's.
+TEST(whatAShapeIdStoodForGoesWhenItIsRecycled)
+{
+    Fixture f;
+    f.vm.shapeGenerations = 2;
+    f.ctx.eval("var bad = 0; function round(r) { for (let i = 0; i < 8; i++) { const n = (r * 7 + i * 5) % 11 + 1, p = { k: i }, own = r + i & 1;"
+               " for (let t = 0; t < 4; t++) { const o = Object.create(p); for (let j = 0; j < n; j++) o['n' + j] = j; if (Object.keys(o).length !== n) bad++; }"
+               " const M = own ? class extends Map { *[Symbol.iterator]() { yield 7; } } : class extends Map {};"
+               " const U = own ? class extends Uint8Array { *[Symbol.iterator]() { yield 7; } } : class extends Uint8Array {};"
+               " for (let t = 0; t < 4; t++) { let c = 0; for (const x of new M([[1, 2], [3, 4]])) c++; for (const x of new U(3)) c++;"
+               " if (c !== (own ? 2 : 5)) bad++; } } }");
+    for (int round = 0; round < 3000; ++round) {
+        f.ctx.eval("round(" + std::to_string(round) + ")");
+        if (round % 10 == 9)
+            f.ctx.collectGarbage();
+    }
+    CHECK(f.vm.shapeRecycles > 0);
+    CHECK_EQ(f.ctx.eval("bad").toInt(), 0);
+}

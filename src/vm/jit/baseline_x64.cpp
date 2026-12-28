@@ -13378,8 +13378,12 @@ bool VM::forgetShapeIds() noexcept
         s.arrayRootShape = s.argumentsRootShape = 0;
         s.assignFrom = s.assignOver = 0;
         s.matchRoot = s.matchShape = 0;
-        s.withResolversShape = 0;
+        s.withResolversShape = s.resolverShape = 0;
         s.regexpOwnShape = VM::kNoShape;
+        s.typedClassShape = 0;
+        s.concatSpreadEpoch = ~0u;  // (`concatSpreadShape`)
+        for (auto& shapes : s.tableShapes)
+            shapes[0] = shapes[1] = 0;
         s.iterResultShape = 0;
         s.descriptorShapes[0] = s.descriptorShapes[1] = 0;
         for (VM::DescriptorSlots& d : s.descriptorSlots)
@@ -13451,6 +13455,8 @@ bool VM::forgetShapeIds() noexcept
         r = PlainIndexRead{};
     for (PlainIndexPut& p : plainIndexPuts)
         p = PlainIndexPut{};
+    for (ShapeKeys& k : shapeKeys)
+        k = ShapeKeys{};
     for (std::uint32_t& id : noThenShapes)
         id = 0;
     for (ForInProto& p : forInProtos)

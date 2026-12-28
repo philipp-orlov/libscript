@@ -1866,10 +1866,11 @@ void JSArray::appendAll(VM& vm, const JSValue* values, std::uint32_t n)
         }
         return;
     }
-    for (std::uint32_t i = 0; i < n; ++i) {
-        retain(values[i]);
-        store[length + i] = values[i];
-    }
+    if (n)
+        std::memcpy(store + length, values, 8u * std::size_t(n));
+    if (!vm.ctx.traced)
+        for (std::uint32_t i = 0; i < n; ++i)
+            retain(values[i]);
     length += n;
     repack(length - n);
 }

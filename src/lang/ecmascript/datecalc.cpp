@@ -262,6 +262,23 @@ const OffsetSpan& spanAt(std::int32_t at)
     return s;
 }
 
+/// The time around the last one asked for in which the offset stays as it is.
+struct Steady
+{
+    double from = 0, to = 0, offset = 0;
+    std::uint32_t epoch = 0;
+    std::uint32_t uses = 0;  ///< (as in `OffsetSpan`)
+
+    bool holds(double first, double last) noexcept
+    {
+        if (!(first >= from && last < to) || !uses || epoch != g_zoneEpoch.load(std::memory_order_relaxed))
+            return false;
+        --uses;
+        return true;
+    }
+};
+thread_local Steady t_steady;
+
 }  // namespace
 
 /// The host's offset from UTC at the instant `utc`, in milliseconds.
@@ -271,9 +288,14 @@ double offsetAt(double utc)
         return 0;
     if (const LocalZone* zone = g_zone.load(std::memory_order_acquire); zone && zone->offset)
         return zone->offset(utc, zone->data);
+    if (t_steady.holds(utc, utc))
+        return t_steady.offset;
     const double at = std::floor(utc / kOneChange);
     const OffsetSpan& s = spanAt(std::int32_t(at));
-    return 1000.0 * (utc - at * kOneChange < 1000.0 * s.change ? s.first : s.second);
+    const double from = at * kOneChange, change = from + 1000.0 * s.change;
+    const bool before = utc < change;
+    t_steady = {before ? from : change, before ? change : from + kOneChange, 1000.0 * (before ? s.first : s.second), s.epoch, s.uses};
+    return t_steady.offset;
 }
 
 double localTime(double t) { return t + offsetAt(t); }
@@ -284,6 +306,8 @@ double utcOf(double local)
 {
     if (!std::isfinite(local))
         return kNaN;
+    if (!g_zone.load(std::memory_order_acquire) && t_steady.holds(local - kMsPerDay, local + kMsPerDay))
+        return local - t_steady.offset;
     const double before = offsetAt(local - kMsPerDay), after = offsetAt(local + kMsPerDay);
     if (before == after || offsetAt(local - before) == before || offsetAt(local - after) != after)
         return local - before;

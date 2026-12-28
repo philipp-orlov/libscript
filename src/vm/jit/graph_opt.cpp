@@ -1490,16 +1490,23 @@ struct Pass
             for (Id v : b.code)
                 if (const Node& n = g.nodes[v]; n.op == NOp::LdElems && of[n.in[0]] != kNo)
                     of[v] = of[n.in[0]];
+        // The elements read from an array that are no holes: the block that reads one asks so before anything goes on.
+        List<Id> read(g.nodes.size(), kNo);  // the block so far, then `sure`
+        constexpr Id sure = kNo - 1;
         for (const GBlock& b : g.blocks)
             for (Id v : b.code) {
                 const Node& n = g.nodes[v];
+                if (n.op == NOp::LdElem)
+                    read[v] = Id(&b - g.blocks.data());
+                else if (n.op == NOp::CkNotBits && n.imm == JSValue::hole().bits && read[n.in[0]] == Id(&b - g.blocks.data()))
+                    read[n.in[0]] = sure;
                 for (int k = 0; k < 4; ++k) {
                     if (n.in[k] == kNo || of[n.in[k]] == kNo)
                         continue;
                     Array& a = all[of[n.in[k]]];
                     const bool in = g.nodes[n.in[k]].op == NOp::LdElems;
                     if (k == 0 && !in && n.op == NOp::StLit) {
-                        a.good = a.good && n.aux == a.puts.size() && !(g.nodes[n.in[1]].type & (ty::Hole | ty::Uninit | ty::Box));
+                        a.good = a.good && n.aux == a.puts.size() && !(g.nodes[n.in[1]].type & (ty::Uninit | ty::Box | (read[n.in[1]] == sure ? 0 : ty::Hole)));
                         a.puts.push_back(v);
                     } else {
                         a.good = a.good && k == 0 &&

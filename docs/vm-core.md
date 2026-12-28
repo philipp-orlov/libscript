@@ -1281,6 +1281,8 @@ shape of the class (`superCall`). Classes with no constructor of their own can b
 that is not taken in makes `this` in place and calls the code directly (`GraphLower::construct`). A call of
 `Reflect.get` that a getter in script answers, or of `f.apply(that, list)`, becomes the call of that function: the runtime puts
 it into the window of the native (`scriptVmJitCallThrough`), and compiled code enters it with no C++ frame below it.
+In the graph tier, `f.apply(that, list)` with up to 14 elements goes to `Site::CallApply`, which does the same with no call of the
+runtime. It is made only for a call whose profile has seen an `apply` already (`noteApplied`).
 In optimized code, a read (`LdPoly`) or a store (`StPoly`) of more shapes than its cases goes on in the tables. A marked site
 goes to the table at once (`kFMega`). `o[k]` under names uses the same nodes, with the key from a register.
 Stores one after another that give an object new names are one step (`megaPutRun`).

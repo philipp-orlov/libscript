@@ -2959,7 +2959,7 @@ struct KindStubs
 /// every register. The registers compiled code keeps fixed are kept; no other is.
 enum class Site : unsigned
 {
-    Call, New, GetElem, PutElem, GetProp, PutProp, GetGlobal, TypeOf, InstanceOf, Truth, Strict, Loose, Lt, Le, Gt, Ge, CallSpread,
+    Call, New, GetElem, PutElem, GetProp, PutProp, GetGlobal, TypeOf, InstanceOf, Truth, Strict, Loose, Lt, Le, Gt, Ge, CallSpread, CallApply,
     Arith,                    // Add to UShr, then the same with an immediate, Inc and Dec (`arithSites`)
     Helper = Arith + 24,      // the helpers of `siteHelpers`: rdx 0 or 1, or 2 for what the interpreter is to run
     Step = Helper + 72, Throw, Tier2, Tail, Ret, RetNew, BoxWritten,
@@ -6151,7 +6151,7 @@ private:
     void emitLeft();
     void plainHoles(Reg tmp, Label& bad);
     void writeSites(void** table);
-    void writeCallSite(std::int32_t* at, Label& interpreter, bool spread);
+    void writeCallSite(std::int32_t* at, Label& interpreter, bool spread, bool apply = false);
     void writeElemSites(std::int32_t* at, Label& helper, Label& helperRead);
     friend void* const* siteTable(VM& vm, CodeBlock* code);
     void ssaGenOp(std::uint32_t i);
@@ -11748,6 +11748,14 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             if (callsThrough(vm_, f)) {
                 Label other;
                 a_.jcc(CNE, other);
+                if (graph_ && argc == 2 && nat == vm_.functionApplyNative && vm_.siteCode[unsigned(Site::CallApply)] &&
+                    i < code_->callTargetAt.size() && code_->callTargetAt[i] && code_->callTargets[code_->callTargetAt[i] - 1].viaApply) {
+                    // (`noteApplied` has seen it.)
+                    a_.movImm(RSI, i);
+                    siteCall(Site::CallApply);
+                    a_.aluI32(7, RDX, 1);
+                    a_.jcc(CBE, native);  // (0 where it threw)
+                }
                 tellFrame();
                 a_.mov(RDI, R12);
                 a_.movImm(RSI, i);

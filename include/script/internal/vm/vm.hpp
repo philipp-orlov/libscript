@@ -744,7 +744,7 @@ struct RealmState
 struct VM : EngineRuntime, RealmState
 {
     /// The code that the baseline code of all functions shares (jit/site_stubs.inc), set with the first of it.
-    void* siteCode[120] = {};
+    void* siteCode[121] = {};
     void* siteHeap = nullptr;  ///< `ctx.traced`, for that code
     internal::ContextImpl* siteContext = nullptr;  ///< `&ctx`
     explicit VM(ContextImpl& context);

@@ -5709,6 +5709,8 @@ struct GraphLower
         case Op::ToNumber: case Op::ToNumeric: {
             if (within(typeReg(in.b), ty::Num))
                 return def(reg(in.b));
+            if (typeReg(in.b) == ty::Bool && op == Op::ToNumber)
+                return def(make(NOp::AndI, ty::Int, asI32(reg(in.b)), kint(1)));
             const Arith how = arith(i_, op, think(in.b), ty::Int);
             if (how == kGeneric || typeReg(in.b) == ty::Bool) {
                 if (op == Op::ToNumeric && !noted(i_, note::Shape) && (think(in.b) & ty::Big) && prof(i_) == 8) {

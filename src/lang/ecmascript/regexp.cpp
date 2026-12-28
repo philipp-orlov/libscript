@@ -1597,6 +1597,47 @@ private:
         land(exit);
     }
 
+    /// The alternatives [from, end) of `n`. Very many of them (the strings of `\p{RGI_Emoji}`) are split in halves, each behind a
+    /// look at whether the next character begins one of its ways: a few looks, and not a try of each.
+    void genAlt(const Node& n, std::size_t from, std::size_t end, bool back)
+    {
+        const bool whole = end - from == n.kids.size();
+        const bool halves = !back && end - from > (whole ? 32 : 4);
+        std::vector<std::size_t> ends;
+        for (std::size_t i = from; i < end;) {
+            const std::size_t to = !halves ? i + 1 : i == from ? from + (end - from) / 2 : end;
+            const std::size_t next = to == end ? 0 : emitTarget(OpSplit);
+            if (halves) {
+                if (whole || to != end)
+                    genLook(n, i, to);  // (inside a half, what the first quarter does not begin with is for the second)
+                genAlt(n, i, to, back);
+            } else {
+                gen(*n.kids[i], back);
+            }
+            if (to != end) {
+                ends.push_back(emitTarget(OpJump));
+                land(next);
+            }
+            i = to;
+        }
+        for (std::size_t slot : ends)
+            land(slot);
+    }
+    /// Fails unless the next character can begin one of the alternatives [from, end) of `n`.
+    void genLook(const Node& n, std::size_t from, std::size_t end)
+    {
+        Ranges first;
+        bool open = false;
+        for (std::size_t i = from; i < end; ++i)
+            if (firstOf(*n.kids[i], first, open) || open)
+                return;
+        normalize(first);
+        const std::uint32_t r = reg(2);
+        emit(OpLookBegin, r);
+        genSet(first, false);
+        emit(OpLookEnd, r);
+    }
+
     void gen(const Node& n, bool back)
     {
         switch (n.kind) {
@@ -1604,23 +1645,7 @@ private:
             case Kind::Char: genChar(n, back); break;
             case Kind::Set: genSet(n.set, back); break;
             case Kind::Seq: genSeq(n, back); break;
-            case Kind::Alt: {
-                std::vector<std::size_t> ends;
-                for (std::size_t i = 0; i < n.kids.size(); ++i) {
-                    const bool last = i + 1 == n.kids.size();
-                    std::size_t next = 0;
-                    if (!last)
-                        next = emitTarget(OpSplit);
-                    gen(*n.kids[i], back);
-                    if (!last) {
-                        ends.push_back(emitTarget(OpJump));
-                        land(next);
-                    }
-                }
-                for (std::size_t slot : ends)
-                    land(slot);
-                break;
-            }
+            case Kind::Alt: genAlt(n, 0, n.kids.size(), back); break;
             case Kind::Capture:
                 emit(OpSave, n.group * 2 + (back ? 1 : 0));
                 gen(*n.kids[0], back);

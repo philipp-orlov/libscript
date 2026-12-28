@@ -837,6 +837,8 @@ prototype: the first of either makes all optimized code leave. A left operand th
 well (`Shape::kProtoAt2`). The template's cache (`VM::instanceCache`) takes them too, by the shape's flag where the
 function is no constructor of the program; before, each such test called the runtime (about 28 ns, now 4 to 8). A
 function made by `bind` (`JSFunction::kBound`) asks what it is bound to, in the runtime.
+The graph tier asks a table by the shape and the number of the prototype (`VM::instances`, `VM::instanceNumber`), so that the
+answer takes no walk. The table is emptied when a prototype gets another one (`JSObject::setProto`) and at each collection.
 
 **A loop entered with a value of another kind.** An entry stub in the middle of a loop (OSR) checks each value against
 what the code was made for. One that fails names the register it could not take (`VM::entryBlame`) and calls
@@ -923,7 +925,7 @@ before the way through the code parts, is not made. An exit that finds it alive 
   prototype chain is as it was.
 
 The graph tier does so for objects (`Pass::objects`). A closure moves to the place where all its uses begin, when not every
-way goes there (`Pass::closures`); an exit before that place makes it. A closure of up to 27 variables is made in place.
+way goes there (`Pass::closures`); an exit before that place makes it. A closure of up to 59 variables is made in place.
 
 **Strings built piece by piece.** `Op::Append` writes into the cell that its register owns (`StringCell::kSole`), up to the
 end of the cell's size class. In the graph tier, a character that is appended by its code needs no string of its own
@@ -1314,7 +1316,8 @@ give back another one than the `new` made.
 ## Strings
 
 - UTF-16 cells: flat, rope, slice or an appendable buffer. Strings of up to 32 units that `ContextImpl::str` makes are
-  interned. A string used as a property name is made an atom then (`toPropertyKey`).
+  interned. A string used as a property name is made an atom then (`toPropertyKey`). So is each string literal, of any
+  length: equal literals are one cell (`Compiler::loadString`).
 - A string kept as bytes (`StringCell::kLatin1`): a host makes one with `Context::strFill8` for a text of 1,024
   characters or more that are all below 256 (base64, hex, ASCII). It takes one byte a character. Its length, the
   host's `Value::latin1` and `Value::toString` read the bytes. The first read of its UTF-16 units

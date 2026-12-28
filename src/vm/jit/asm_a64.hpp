@@ -1172,8 +1172,9 @@ public:
     void movI8(const Mem& m, std::uint8_t v)
     {
         const Ea a = ea(m, 0);
-        imm(kVal, v);
-        access(kStrB, 0, kVal, a);
+        if (v != 0)
+            imm(kVal, v);
+        access(kStrB, 0, v ? kVal : kZr, a);
     }
     void andI8(const Mem& m, std::uint8_t v)
     {

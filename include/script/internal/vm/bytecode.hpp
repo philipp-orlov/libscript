@@ -369,7 +369,7 @@ struct CodeHead
     std::uint32_t refs = 1;  ///< holders of the block; its functions are not counted (a collection marks their blocks)
     std::uint16_t length = 0;  ///< the `length` property: parameters before the first default
     std::uint16_t markedAt = 0;  ///< the collection (`VM::markEpoch_`) that found it in use
-    // (What a call from compiled code reads is next to each other, from here to `tier1`: a call of many functions finds each
+    // (What a call from compiled code reads is next to each other, from here to `uid`: a call of many functions finds each
     // in one line of the cache, mostly. The one-byte members are in the gaps of the wider ones: a block is 48 bytes smaller.)
     std::uint32_t flags = 0;
     std::uint32_t nregs = 1;
@@ -383,6 +383,7 @@ struct CodeHead
     bool mergeTried = false;       ///< see `mergedFrom`
     /// Baseline machine code for this function, once it has run hot enough (jit.hpp); owned.
     struct Tier1Code* tier1 = nullptr;
+    std::uint64_t uid = 0;  ///< never reused; `VM::codeByUid` finds the block while it lives
     Key name = nullptr;        ///< holds a count; null for an anonymous function
     JSValue sourceText = JSValue::undefined();  ///< what `Function.prototype.toString` gave, made once; holds a count
 
@@ -409,7 +410,6 @@ struct CodeHead
     CodeBlock* mergedFrom = nullptr;
     std::uint64_t rootUid = 0;  ///< the uid of the first block this one was made from by merging, its own when there is none
     std::uint32_t rootId() const noexcept { return rootUid >> 32 ? 0 : std::uint32_t(rootUid); }  ///< (`JSFunction::root`)
-    std::uint64_t uid = 0;  ///< never reused; `VM::codeByUid` finds the block while it lives
     std::shared_ptr<const String> file;  ///< the name of the program's file, shared by the functions of it
     /// The program text, shared by every function of it, and where this function's own text lies in it (bytes).
     std::shared_ptr<const std::string_view> source;

@@ -6510,9 +6510,7 @@ struct GraphEmit
         a.mov(mem(R12, kVmFrameTop), RAX);
         a.mov(mem(RSI, kFramePc), 0);
         a.mov(mem(RSI, kFrameR), RDI);
-        a.movImm(RAX, (std::uint64_t(argc) << 32) | in.a);
-        a.mov(mem(RSI, kFrameRetDst), RAX);
-        a.mov(mem(RSI, kFrameEntry - 1), std::int32_t(made ? 0x101 : 0x100));
+        calledFrom((std::uint64_t(argc) << 32) | in.a, made ? 0x101 : 0x100);
         if (c.newTarget) {
             if (made) {
                 a.movImm(RAX, f.imm);
@@ -6572,6 +6570,14 @@ struct GraphEmit
         later.push_back([this, argc, &more, &filled] { fillUp(argc, more, filled); });
         last.push_back([this, i, &slow, &end, dst = in.a] { longWay(i, slow, end, dst); });
         movX(outG(v), 8);
+    }
+    /// Two words of the new frame, in x1: where the answer goes with how many arguments there are, and how it was entered.
+    void calledFrom(std::uint64_t to, std::uint32_t how)
+    {
+        static_assert(kFrameRetDst % 8 == 0 && kFrameEntry - 1 == kFrameRetDst + 8);
+        a.rawImm(8, to);
+        a.rawImm(kT3, how);
+        a.raw(0xA9000000u | unsigned(kFrameRetDst / 8) << 15 | unsigned(kT3) << 10 | 1u << 5 | 8u);  // stp x8, x17, [x1, #retDst]
     }
     /// The function in x8, `this` in x4, two arguments in x5 and x10: called when it is one of JavaScript that asks for a frame
     /// only, else to `slow`. `more`: to `fillUp`. `note`: the site's profile hears of it (`noteCallee`).
@@ -6639,9 +6645,7 @@ struct GraphEmit
         a.mov(mem(R12, kVmFrameTop), RAX);
         a.mov(mem(RSI, kFramePc), 0);
         a.mov(mem(RSI, kFrameR), RDI);
-        a.movImm(RAX, (std::uint64_t(argc) << 32) | in.a);
-        a.mov(mem(RSI, kFrameRetDst), RAX);
-        a.mov(mem(RSI, kFrameEntry - 1), std::int32_t(0x100));
+        calledFrom((std::uint64_t(argc) << 32) | in.a, 0x100);
         a.mov(mem(RSI, kFrameNewTarget), std::int32_t(kUndefined));
         a.mov(mem(RSI, kFrameGen), std::int32_t(kUndefined));
         a.mov(RAX, R8);
@@ -7763,7 +7767,7 @@ void GraphEmit::write(GraphJob& job)
         e.mark("entry");
 #endif
         if (p->root == 0) {
-            // The function's entry, and the one with `this` and two arguments in registers: all of them in x0, x1, x2 first.
+            // The function's entry, and the one with `this` and two arguments in registers: all of them in kT0 to kT2 first.
             graph::List<unsigned> wanted;
             for (graph::Id v : e.G.blocks[0].code)
                 if (e.G.nodes[v].op == graph::NOp::Param && e.G.nodes[v].aux < 3 && e.A.out(v) >= 0)
@@ -7777,7 +7781,7 @@ void GraphEmit::write(GraphJob& job)
             a.mov(R13, RSI);
             a.mov(RBX, RDI);
             for (unsigned r : wanted)
-                a.rawMem(A64::At::LdrX, int(r), GraphEmit::kRegs, std::int32_t(8 * r));
+                a.rawMem(A64::At::LdrX, GraphEmit::kT0 + int(r), GraphEmit::kRegs, std::int32_t(8 * r));
             a.rawBranch(common);
             job.argsAt = std::uint32_t(a.here());
             a.enter(RBX, R13, 8 + B.spill_);
@@ -7786,13 +7790,15 @@ void GraphEmit::write(GraphJob& job)
             a.mov(R13, RSI);
             a.mov(RBX, RDI);
             static constexpr int from[3] = {8, 3, 2};
-            for (unsigned r : wanted)
-                e.movX(int(r), from[r]);
-            if (B.limitNeed_)
+            if (B.limitNeed_) {
+                // (Which has use for those registers.)
+                for (unsigned r : wanted)
+                    e.movX(int(r), from[r]);
                 B.ssaEntryLimits(RBX, R13, 0, p->late);
-            a.bind(common);
+            }
             for (unsigned r : wanted)
-                e.movX(GraphEmit::kT0 + int(r), int(r));
+                e.movX(GraphEmit::kT0 + int(r), B.limitNeed_ ? int(r) : from[r]);
+            a.bind(common);
             e.argsInRegs = true;
         } else {
             job.osr.emplace_back(p->root, std::uint32_t(a.here()));

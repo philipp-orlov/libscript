@@ -11,6 +11,10 @@
 #include "script/internal/vm/typed.hpp"
 #include "builtins_util.hpp"
 
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
+
 namespace script {
 namespace internal {
 namespace vm {
@@ -739,6 +743,69 @@ decltype(auto) withUnits(JSValue s, F&& f)
     return f(text.data(), text.size());
 }
 
+/// What each ASCII character stands for in base64; 0xFF: nothing.
+struct Base64Values
+{
+    std::uint8_t of[128];
+};
+constexpr Base64Values base64Values(bool url)
+{
+    Base64Values t{};
+    for (int c = 0; c < 128; ++c)
+        t.of[c] = std::uint8_t(c >= 'A' && c <= 'Z'   ? c - 'A'
+                               : c >= 'a' && c <= 'z' ? c - 'a' + 26
+                               : c >= '0' && c <= '9' ? c - '0' + 52
+                               : c == (url ? '-' : '+') ? 62
+                               : c == (url ? '_' : '/') ? 63
+                                                        : 0xFF);
+    return t;
+}
+constexpr Base64Values kBase64Values[2] = {base64Values(false), base64Values(true)};
+
+/// The groups of four characters of the alphabet that `p` begins with, at most `groups`: how many there are, decoded into `to`
+/// unless it is null.
+template <class Ch>
+std::size_t decodeGroups(const Ch* p, std::size_t groups, const std::uint8_t (&of)[128], std::uint8_t* to)
+{
+    std::size_t k = 0;
+#if defined(__aarch64__)
+    if constexpr (sizeof(Ch) == 1) {
+        const uint8x16x4_t low = vld1q_u8_x4(of), high = vld1q_u8_x4(of + 64);
+        const uint8x16_t flip = vdupq_n_u8(0x40);
+        for (; k + 16 <= groups; k += 16) {
+            const uint8x16x4_t c = vld4q_u8(reinterpret_cast<const std::uint8_t*>(p) + 4 * k);
+            uint8x16x4_t v;
+            uint8x16_t bad = vdupq_n_u8(0);
+            for (int i = 0; i < 4; ++i) {
+                v.val[i] = vqtbx4q_u8(vqtbl4q_u8(low, c.val[i]), high, veorq_u8(c.val[i], flip));
+                bad = vorrq_u8(bad, vorrq_u8(v.val[i], c.val[i]));
+            }
+            if (vmaxvq_u8(bad) & 0x80)
+                break;
+            if (to)
+                vst3q_u8(to + 3 * k, {{vorrq_u8(vshlq_n_u8(v.val[0], 2), vshrq_n_u8(v.val[1], 4)),
+                                       vorrq_u8(vshlq_n_u8(v.val[1], 4), vshrq_n_u8(v.val[2], 2)),
+                                       vorrq_u8(vshlq_n_u8(v.val[2], 6), v.val[3])}});
+        }
+    }
+#endif
+    for (; k < groups; ++k) {
+        const Ch* const c = p + 4 * k;
+        if ((Char(c[0]) | Char(c[1]) | Char(c[2]) | Char(c[3])) & ~0x7F)
+            break;
+        const std::uint32_t a = of[Char(c[0])], b = of[Char(c[1])], d = of[Char(c[2])], e = of[Char(c[3])];
+        if ((a | b | d | e) & 0x80)
+            break;
+        if (to) {
+            const std::uint32_t bits = a << 18 | b << 12 | d << 6 | e;
+            to[3 * k] = std::uint8_t(bits >> 16);
+            to[3 * k + 1] = std::uint8_t(bits >> 8);
+            to[3 * k + 2] = std::uint8_t(bits);
+        }
+    }
+    return k;
+}
+
 /// Decode base64 into `to`, or with `to` null only count the bytes it decodes to (the first of two passes, so that the
 /// result is made at its size and written in place).
 template <class Ch>
@@ -785,6 +852,15 @@ Decoded decodeBase64(const Ch* sp, std::size_t sn, const Base64Options& options,
         out.size += std::size_t(count - 1);
     };
     for (;;) {
+        if (have == 0) {
+            const std::size_t room = std::min((s.size() - i) / 4, (maxLength - out.size) / 3);
+            if (const std::size_t groups = decodeGroups(sp + i, room, kBase64Values[options.url].of, to ? to + out.size : nullptr)) {
+                out.size += 3 * groups;
+                out.read = i += 4 * groups;
+                if (out.size == maxLength)
+                    return out;
+            }
+        }
         while (i < s.size() && isWhite(s[i]))
             ++i;
         if (i >= s.size()) {
@@ -1064,7 +1140,22 @@ NATIVE(bytesFromBase64)
             return vm.throwError(ErrorCode::SyntaxError, "not valid base64");
         return readWritten(vm, decoded.read, decoded.size);
     }
-    // Counted, then decoded into the array made at that size.
+    // Decoded into an array of the size it has with no white space in the text; else counted, and decoded into one of that size.
+    const std::size_t most = withUnits(args[0], [](const auto* p, std::size_t n) {
+        while (n && p[n - 1] == '=')
+            --n;
+        return n / 4 * 3 + n % 4 * 3 / 4;
+    });
+    if (most <= 0xFFFFFFFFu) {
+        JSTypedArray* out = makeTyped(vm, ElemKind::Uint8, nullptr, std::uint32_t(most));
+        if (!out)
+            return JSValue::exception();
+        const Decoded decoded = decode(std::size_t(-1), out->data);
+        if (decoded.bad)
+            return vm.throwError(ErrorCode::SyntaxError, "not valid base64");
+        if (decoded.size == most)
+            return toJSValue(out);
+    }
     const Decoded counted = decode(std::size_t(-1), nullptr);
     if (counted.bad)
         return vm.throwError(ErrorCode::SyntaxError, "not valid base64");

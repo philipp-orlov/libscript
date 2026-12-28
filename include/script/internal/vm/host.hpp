@@ -124,6 +124,7 @@ Value newExternalArrayBuffer(ContextImpl& ctx, void* data, std::size_t size, voi
 /// `Value::shareBytes` (null for a value that is no SharedArrayBuffer) and `Context::newSharedArrayBuffer`.
 std::shared_ptr<void> shareBytes(const Value& v);
 Value newSharedArrayBuffer(ContextImpl& ctx, const std::shared_ptr<void>& memory);
+Value newExternalSharedArrayBuffer(ContextImpl& ctx, void* data, std::size_t size, void (*release)(void*, void*), void* owner);
 /// `Context::newHtmlDDA`.
 Value newHtmlDDA(ContextImpl& ctx);
 double settleAsyncWaits(ContextImpl& ctx, double waitMs);

@@ -581,6 +581,10 @@ public:
     /// buffers are one block of bytes. Each context runs on a thread of its own; `Atomics.wait` in one blocks its thread
     /// until `Atomics.notify` in another wakes it.
     Value newSharedArrayBuffer(const std::shared_ptr<void>& memory);
+    /// A `SharedArrayBuffer` over `size` bytes the host owns, with no copy. `release(data, owner)` is called once, when no
+    /// buffer of any context has them and no `Value::shareBytes` names them, on the thread that lets go last. If this
+    /// throws, the bytes stay the caller's.
+    Value newSharedArrayBuffer(void* data, std::size_t size, ReleaseBytes release, void* owner = nullptr);
     /// An object with the [[IsHTMLDDA]] slot of the language's Annex B: `typeof` calls it `undefined`, it is false as a
     /// boolean, and `== null` is true of it. Called with no argument or with `""` it returns null. Needs
     /// `Options::htmlDDA`.

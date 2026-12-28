@@ -232,7 +232,11 @@ struct Shape
     /// A first root's: how many slots objects `new` makes need has been seen (`VM::settleSlots`). Before, the first of them get
     /// the most there are, in a tree of their own (`VM::settling_`), and `slotHint` is `kUnsettled`.
     /// 0 before; then one more for each object that had no room left in place, until `slotHint` grows (`JSObject::wantsRoom`).
-    std::uint8_t settled = 0;
+    union
+    {
+        std::uint8_t settled = 0;
+        std::uint8_t intAsks;  ///< of a shape with `kIndexNames`: reads and stores by whole numbers that went the long way (`askInts`)
+    };
     static constexpr std::uint8_t kUnsettled = 1;
     struct FirstMade
     {

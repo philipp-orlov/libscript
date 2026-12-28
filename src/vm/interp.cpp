@@ -8068,8 +8068,22 @@ static Key nameOf(VM& vm, JSValue k) noexcept
 [[gnu::noinline]] static void askInts(VM& vm, JSObject* o) noexcept
 {
     constexpr std::uint8_t kAsks = 8;
-    if (o->cls() != ObjClass::Plain || !o->isDictionary(vm) || o->isProto() || vm.isGlobal(o))
+    if (o->cls() != ObjClass::Plain || o->isProto() || vm.isGlobal(o))
         return;
+    if (Shape* const s = o->shapeOf(vm); !s->isDictionary()) {
+        // A small object with whole numbers for names, asked again and again: a table too. (Its shape counts; what objects made
+        // over and over cost that way is little against the questions.)
+        constexpr std::uint8_t kSmallAsks = 32;
+        if (!(s->flags & Shape::kIndexNames) || s->proto != vm.protos.object || ++s->intAsks < kSmallAsks)
+            return;
+        s->intAsks = 0;
+        try {
+            o->toDictionary(vm);
+        } catch (...) {
+            return;
+        }
+        o->rare()->dict->intAsks = kAsks - 1;
+    }
     Dictionary& d = *o->rare()->dict;
     if (d.ints || d.live / 2 < d.intTried || ++d.intAsks < kAsks)
         return;

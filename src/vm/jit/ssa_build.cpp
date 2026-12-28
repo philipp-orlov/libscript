@@ -76,6 +76,8 @@ bool stops(Op op) noexcept
 
 /// The failures of a callee test in the baseline code that say it fails for good: a site that settles has fewer.
 constexpr std::uint64_t kGuardMisses = 400;
+/// In a longer function one is enough: to make that code again costs more than the way it keeps.
+constexpr std::size_t kLargeCode = 1500;
 
 bool guardExits(const CodeBlock& code, std::uint32_t i)
 {
@@ -84,7 +86,7 @@ bool guardExits(const CodeBlock& code, std::uint32_t i)
         return (slow == Op::IterNext || slow == Op::GenStep) && !(i < code.prof.size() && (code.prof[i] & opt::kProfFailed));
     }
     return code.code[i].opcode() == Op::JNotCode && guardCall(code, i) >= 0 &&
-           !(i < code.prof.size() && (code.prof[i] & opt::kProfFailed)) && !(i < code.callProf.size() && code.callProf[i] >= kGuardMisses);
+           !(i < code.prof.size() && (code.prof[i] & opt::kProfFailed)) && !(i < code.callProf.size() && code.callProf[i] >= (code.code.size() > kLargeCode ? 1 : kGuardMisses));
 }
 
 bool constructs(const CodeBlock& code)

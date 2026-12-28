@@ -700,7 +700,10 @@ struct GraphLower
         i_ = i;
         return nodeOf_[r] = v;
     }
-    Id reg(unsigned r) { return val(name_[r]); }
+    Id reg(unsigned r) { return r - toldReg_ < 2 ? told_[r - toldReg_] : val(name_[r]); }
+    /// Two registers that hold something else for the instruction in hand (`bareCall`).
+    unsigned toldReg_ = ~2u;
+    Id told_[2];
     std::uint16_t guessReg(unsigned r) const { return name_[r] == kNo ? std::uint16_t(graph::ty::Any) : guessOf(name_[r]); }
     std::uint16_t typeReg(unsigned r) { return at(reg(r)).type; }
     /// What a register's value is taken for: what is known, else the guess.
@@ -3152,6 +3155,91 @@ struct GraphLower
                 : callC(ty::Str, reinterpret_cast<std::uint64_t>(&graphObjectToString), {CCallee::kVm, 0}, self));
         return true;
     }
+    /// A function without arguments of its own to put first that `bind` made: its call is one of what it is bound to, on what it is
+    /// bound to. The two registers of the call's window say so from here to its end, and the code as it was for an exit.
+    void bareCall()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        if (in.opcode() != Op::Call || noted(i_, note::Shape))
+            return;
+        const Node fn = at(reg(in.b));
+        const JSValue g = fn.op == NOp::KTag ? JSValue::raw(fn.imm) : B.guessBefore(i_, in.b);
+        if (!isFunction(g) || !(static_cast<JSFunction*>(asObject(g))->flags & JSFunction::kNative) || otherRealm(B.vm_, static_cast<JSFunction*>(asObject(g))))
+            return;
+        const Rare* const r = static_cast<JSFunction*>(asObject(g))->rare();
+        if (!r || !isFunction(r->boundTarget) || (r->boundArgs && r->boundArgs->length) || otherRealm(B.vm_, static_cast<JSFunction*>(asObject(r->boundTarget))) ||
+            (i_ && code.code[i_ - 1u].opcode() == Op::SetEvalScope))
+            return;
+        B.holdValue(g);
+        ckBits(asTag(reg(in.b)), g.bits);
+        tell(in.b, r->boundTarget, r->boundThis);
+    }
+    void tell(unsigned r, JSValue a, JSValue b)
+    {
+        const Id x = konst(a), y = konst(b);
+        B.toldAt_ = i_;
+        B.toldReg_ = toldReg_ = r;
+        B.told_[0] = a;
+        B.told_[1] = b;
+        told_[0] = x;
+        told_[1] = y;
+    }
+    void untell()
+    {
+        B.toldAt_ = ~0u;
+        toldReg_ = ~2u;
+    }
+    /// `f.call(that, ...)` of a native `f`: what the call of `f` itself is made into, whose window begins one register later.
+    bool nativeVia()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        if (in.opcode() != Op::Call || noted(i_, note::Shape | note::Miss) || in.c < 1 || !isCall(reg(in.b)))
+            return false;
+        const Node fn = at(reg(in.b + 1u));
+        const JSValue g = fn.op == NOp::KTag ? JSValue::raw(fn.imm) : B.guessBefore(i_, in.b + 1u);
+        if (!isFunction(g) || !(static_cast<JSFunction*>(asObject(g))->flags & JSFunction::kNative) || otherRealm(B.vm_, static_cast<JSFunction*>(asObject(g))) ||
+            !static_cast<JSFunction*>(asObject(g))->rare() || !static_cast<JSFunction*>(asObject(g))->rare()->boundTarget.isUndefined())
+            return false;
+        const JSValue call = B.guessBefore(i_, in.b);
+        B.holdValue(call);
+        B.holdValue(g);
+        ckBits(asTag(reg(in.b)), call.bits);
+        ckBits(asTag(reg(in.b + 1u)), g.bits);
+        const unsigned from = toldReg_;
+        const Id was0 = told_[0], was1 = told_[1], that = reg(in.b + 2u);
+        tell(in.b + 1u, g, JSValue::undefined());
+        told_[1] = that;
+        B.told_[1] = at(that).op == NOp::KTag ? JSValue::raw(at(that).imm) : JSValue::undefined();
+        bool done;
+        {
+            // (No other thread reads the instruction now but for a job that was dropped.)
+            struct Window
+            {
+                Ins& now;
+                const Ins was;
+                ~Window() { now = was; }
+            } w{const_cast<Ins&>(in), in};
+            ++w.now.b;
+            --w.now.c;
+            done = mathCall() || nativeCall() || tameCall() || directCall();
+        }
+        if (!done) {
+            untell();
+            toldReg_ = from;
+            told_[0] = was0;
+            told_[1] = was1;
+        }
+        return done;
+    }
+    /// Whether `v` is `Function.prototype.call`, as far as anyone knows.
+    bool isCall(Id v)
+    {
+        const JSValue* const call = B.vm_.protos.function ? B.vm_.protos.function->findOwn(B.vm_, B.vm_.ctx.intern(StringView(u"call"))) : nullptr;
+        const JSValue g = at(v).op == graph::NOp::KTag ? JSValue::raw(at(v).imm) : B.guessBefore(i_, code.code[i_].b);
+        return call && isFunction(*call) && g.bits == call->bits && asObject(*call)->rare() && asObject(*call)->rare()->native == B.vm_.functionCallNative;
+    }
     /// A native that runs no script here: what is known of memory stays.
     bool tameCall()
     {
@@ -3161,6 +3249,8 @@ struct GraphLower
         if (!f || !(f->flags & (JSFunction::kLeaf | JSFunction::kTame)))
             return false;
         const bool leaf = (f->flags & JSFunction::kLeaf) != 0;
+        if ((leaf || in.c > 2) && B.toldAt_ == i_)
+            return false;  // (`quiet` runs the instruction as it is)
         for (unsigned k = 1; k < in.c + 2u && !leaf; ++k)
             if (!(think(in.b + k) & ty::Prim))
                 return false;
@@ -3199,7 +3289,7 @@ struct GraphLower
             if (m == MathOp::None || m >= MathOp::Min || m == MathOp::Imul)
                 f = nullptr;
         }
-        if (!f && in.c == 1 && !noted(i_, note::Shape | note::NotNum) && !nativeGuess() && i_ < code.callProf.size() && !code.callProf[i_] &&
+        if (!f && in.c == 1 && !noted(i_, note::Shape | note::NotNum) && !nativeGuess() && !isFunction(B.guessBefore(i_, in.b)) && i_ < code.callProf.size() && !code.callProf[i_] &&
             (prof(i_) & 3) &&  // (it has given a number)
             (think(in.b) & ty::Obj) && (think(in.b + 2u) & ty::Num)) {
             // A variable's, never a script function so far: the functions of `Math` are the ones worth a guess.
@@ -4048,10 +4138,15 @@ struct GraphLower
     bool call()
     {
         using namespace graph;
-        if (mathCall() || walkCall() || nativeCall() || tameCall() || viaCall() || shiftedCall() || directCall())
+        if (mathCall() || walkCall() || nativeCall() || tameCall() || viaCall() || nativeVia() || shiftedCall() || directCall())
             return true;
         const Ins& in = code.code[i_];
         CodeBlock* C = B.ssaDirectCallee(i_);
+        if (const Node fn = at(reg(in.b)); toldReg_ == in.b && fn.op == NOp::KTag && !(static_cast<JSFunction*>(asObject(JSValue::raw(fn.imm)))->flags & JSFunction::kNative)) {
+            C = static_cast<JSFunction*>(asObject(JSValue::raw(fn.imm)))->code;
+            def(callJs(B.callsPlainly(C, in.c) ? C : nullptr, asTag(reg(in.b)), asTag(reg(in.b + 1u)), ty::Any & ~(ty::Hole | ty::Uninit | ty::Box)));
+            return true;
+        }
         if (i_ < code.callTargetAt.size() && code.callTargetAt[i_] && in.opcode() == Op::Call) {
             // More functions than are kept, or none that is likely: whichever it is.
             const CodeBlock::CallTargets& t = code.callTargets[code.callTargetAt[i_] - 1];
@@ -4117,6 +4212,12 @@ struct GraphLower
         const Ins& in = code.code[i_];
         if (in.opcode() != Op::Call || in.c < 1 || i_ >= code.callTargetAt.size() || !code.callTargetAt[i_] || noted(i_, note::Shape) || !B.vm_.protos.function)
             return false;
+        if (const Node fn = at(reg(in.b + 1u)); toldReg_ == in.b && fn.op == NOp::KTag && isCall(reg(in.b)) && isFunction(JSValue::raw(fn.imm)) &&
+                                                !(static_cast<JSFunction*>(asObject(JSValue::raw(fn.imm)))->flags & JSFunction::kNative)) {
+            CodeBlock* const C = static_cast<JSFunction*>(asObject(JSValue::raw(fn.imm)))->code;
+            def(callJs(B.callsPlainly(C, in.c - 1u) ? C : nullptr, asTag(reg(in.b + 1u)), asTag(reg(in.b + 2u)), ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), 1));
+            return true;
+        }
         const CodeBlock::CallTargets& t = code.callTargets[code.callTargetAt[i_] - 1];
         const bool apply = t.viaApply && in.c == 1;
         if (t.viaCall == apply || t.viaBound || !t.viaUid)
@@ -4427,6 +4528,17 @@ struct GraphLower
     {
         using namespace graph;
         const Ins& in = code.code[i_];
+        const std::uint16_t met = i_ < code.elemProf.size() ? code.elemProf[i_] : 0;  // (of whole numbers only: `jitIn`)
+        constexpr std::uint16_t kinds = elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray;
+        ObjClass cls;
+        if (met && !(met & ~kinds) && (think(in.b) & ty::Int) && !noted(i_, note::Overflow) && (noted(i_, note::Shape | note::Miss) || !oneClass(met, &cls))) {
+            // Of arrays of several classes, or where there was nothing in one.
+            const Id o = asTag(reg(in.c)), v = make(NOp::LdElemAny, ty::Any & ~(ty::Uninit | ty::Box), o, index(in.b), ckCell(o));
+            at(v).aux = met;
+            at(v).cond = 3;
+            def(cmpBits(NE, v, kHole));
+            return true;
+        }
         if (noted(i_, note::Shape | note::Miss) || !(think(in.c) & ty::Obj))
             return false;
         const Id key = asTag(reg(in.b)), o = asTag(reg(in.c));
@@ -4437,22 +4549,22 @@ struct GraphLower
             def(konst(JSValue::boolean(true)));
             return true;
         }
-        // `v !== undefined || k in a` right after `v = a[k]`: the place holds something, as it did for the read.
-        ObjClass cls;
-        const std::uint16_t met = i_ < code.elemProf.size() ? code.elemProf[i_] : 0;  // (of whole numbers only: `jitIn`)
+        // `k in a` of an array, and `v !== undefined || k in a` right after `v = a[k]`: the place holds something, as it did so far.
         const bool number = within(think(in.b), ty::Int) || (met && (think(in.b) & ty::Int));
-        for (std::uint32_t j = i_; number && j-- > 0 && i_ - j < 8;)
-            if (const Ins& read = code.code[j]; read.opcode() == Op::GetElem && read.b == in.c && read.c == in.b && j < code.elemProf.size() &&
-                                                code.elemProf[j] && oneClass(met ? met : code.elemProf[j], &cls)) {
-                const Id idx = index(in.b), tok = ckCls(o, cls);
-                const Id in1 = make(NOp::CkBound, 0, idx, make(NOp::LdLen, ty::Int, o, tok)), els = make(NOp::LdElems, 0, o, tok);
-                if (cls == ObjClass::NumArray)
-                    make(NOp::CkHoleF, 0, make(NOp::LdElemF, ty::Num, els, idx, in1));
-                else
-                    ckNot(make(NOp::LdElem, cls == ObjClass::IntArray ? ty::Int | ty::Hole : (ty::Any & ~(ty::Uninit | ty::Box)), els, idx, in1), kHole);
-                def(konst(JSValue::boolean(true)));
-                return true;
-            }
+        bool dense = number && met && oneClass(met, &cls);
+        for (std::uint32_t j = i_; number && !dense && j-- > 0 && i_ - j < 8;)
+            if (const Ins& read = code.code[j]; read.opcode() == Op::GetElem && read.b == in.c && read.c == in.b && j < code.elemProf.size())
+                dense = code.elemProf[j] && oneClass(met ? met : code.elemProf[j], &cls);
+        if (dense) {
+            const Id idx = index(in.b), tok = ckCls(o, cls);
+            const Id in1 = make(NOp::CkBound, 0, idx, make(NOp::LdLen, ty::Int, o, tok)), els = make(NOp::LdElems, 0, o, tok);
+            if (cls == ObjClass::NumArray)
+                make(NOp::CkHoleF, 0, make(NOp::LdElemF, ty::Num, els, idx, in1));
+            else
+                ckNot(make(NOp::LdElem, cls == ObjClass::IntArray ? ty::Int | ty::Hole : (ty::Any & ~(ty::Uninit | ty::Box)), els, idx, in1), kHole);
+            def(konst(JSValue::boolean(true)));
+            return true;
+        }
         if (met == elemprof::kOther && number && B.vm_.realms_.empty() && B.vm_.plainHoleStores()) {
             // A whole number in a table of them, or in no object's prototype.
             const Id idx = index(in.b), tok = ckCls(o, ObjClass::Plain);
@@ -5322,9 +5434,10 @@ struct GraphLower
                 generic();
             return;
         case Op::Call:
+            bareCall();
             if (!call())
                 generic();
-            return;
+            return untell();
         case Op::CallSpread:
             if (!spreadCall())
                 generic();

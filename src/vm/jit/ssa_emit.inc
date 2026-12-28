@@ -6206,6 +6206,8 @@ JSFunction* Baseline::ssaMathCallee(std::uint32_t i, std::uint32_t callee)
     };
     if (callee != ssa::kNone && sval_[callee].isConst)
         return take(JSValue::raw(sval_[callee].bits));
+    if (i == toldAt_)
+        return take(guessBefore(i, in.b));
     // The instruction that wrote the callee's register last: a read of a property of a global object, through copies (a
     // guess: the call compares the callee).
     std::uint16_t reg = in.b;
@@ -6428,6 +6430,8 @@ JSFunction* Baseline::ssaLeafCallee(std::uint32_t i, std::uint32_t callee)
     };
     if (callee != ssa::kNone && sval_[callee].isConst)
         return take(JSValue::raw(sval_[callee].bits));
+    if (i == toldAt_)
+        return take(guessBefore(i, in.b));
     // (Through copies: a guess, the call compares the callee.)
     std::uint16_t reg = in.b;
     // What the frame that waits for this code holds in `reg`, if it is live there (a dead register may hold anything).
@@ -6914,14 +6918,15 @@ JSFunction* Baseline::ssaViewCallee(std::uint32_t i)
     if (ssaOn_ < 2 || in.opcode() != Op::Call || in.c < 1 || in.c > 3 || !Asm::fpMath() ||
         (i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed)))
         return nullptr;
-    for (std::uint32_t j = i; (j = writerBefore(j, in.b)) != ~0u;) {
+    const bool told = i == toldAt_;
+    for (std::uint32_t j = i; told || (j = writerBefore(j, in.b)) != ~0u;) {
         const Ins& r = code_->code[j];
-        if (r.opcode() != Op::GetProp || r.a != in.b)
+        if (!told && (r.opcode() != Op::GetProp || r.a != in.b))
             return nullptr;
         // The method the read found on a prototype (its cache), or on the prototype of a DataView it ran on.
-        JSValue fv = JSValue::undefined();
+        JSValue fv = told ? guessBefore(i, in.b) : JSValue::undefined();
         bool own = false;  // read from the object itself (`Object.hasOwn`): the value is guessed below, the call checks it
-        for (const ReadEntry& re : ssaReadEntries(j)) {
+        for (const ReadEntry& re : told ? decltype(ssaReadEntries(j)){} : ssaReadEntries(j)) {
             if (re.absent || re.watched || re.view)
                 return nullptr;
             if (!re.holder) {
@@ -7341,6 +7346,10 @@ JSFunction* Baseline::ssaArrayCallee(std::uint32_t i)
     const Ins& in = code_->code[i];
     if (ssaOn_ < 2 || in.opcode() != Op::Call || in.c > 1 || (i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed)))
         return nullptr;
+    if (i == toldAt_) {
+        auto* const f = static_cast<JSFunction*>(asObject(guessBefore(i, in.b)));
+        return f->rare() && f->rare()->native == (in.c == 1 ? arrayPushNative() : arrayPopNative()) ? f : nullptr;
+    }
     for (std::uint32_t j = i; (j = writerBefore(j, in.b)) != ~0u;) {
         const Ins& r = code_->code[j];
         if (r.opcode() != Op::GetProp || r.a != in.b)
@@ -7987,20 +7996,22 @@ JSFunction* Baseline::ssaCharCodeCallee(std::uint32_t i)
     if (ssaOn_ < 2 || in.opcode() != Op::Call || in.c != 1 || (i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed)) ||
         !vm_.protos.string)
         return nullptr;
+    const auto take = [&](JSFunction* f) -> JSFunction* {
+        if (!(f->flags & JSFunction::kNative) || otherRealm(vm_, f) || !f->rare() ||
+            !(f->rare()->native == stringCodePointNative() || f->rare()->native == stringCompareNative() ||
+              (f->rare()->native == stringCharNative() && f->rare()->nativeData == reinterpret_cast<void*>(1))))
+            return nullptr;
+        return f;
+    };
+    if (i == toldAt_)
+        return take(static_cast<JSFunction*>(asObject(guessBefore(i, in.b))));
     for (std::uint32_t j = i; (j = writerBefore(j, in.b)) != ~0u;) {
         const Ins& r = code_->code[j];
         if (r.opcode() != Op::GetProp || r.a != in.b)
             return nullptr;
         std::uint8_t attrs = 0;
         JSValue* slot = vm_.protos.string->findOwn(vm_, code_->atoms[r.c], &attrs);
-        if (!slot || (attrs & attr::kAccessor) || !isFunction(*slot))
-            return nullptr;
-        auto* f = static_cast<JSFunction*>(asObject(*slot));
-        if (!(f->flags & JSFunction::kNative) || otherRealm(vm_, f) || !f->rare() ||
-            !(f->rare()->native == stringCodePointNative() || f->rare()->native == stringCompareNative() ||
-              (f->rare()->native == stringCharNative() && f->rare()->nativeData == reinterpret_cast<void*>(1))))
-            return nullptr;
-        return f;
+        return slot && !(attrs & attr::kAccessor) && isFunction(*slot) ? take(static_cast<JSFunction*>(asObject(*slot))) : nullptr;
     }
     return nullptr;
 }

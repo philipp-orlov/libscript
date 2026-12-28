@@ -548,7 +548,7 @@ static CodeBlock* firstBlock(CodeBlock* code) noexcept
     return code;
 }
 
-Box* VM::sharedBox(CodeBlock* code, std::uint32_t k)
+Box* VM::sharedBox(CodeBlock* code, std::uint32_t k, bool guess)
 {
     code = firstBlock(code);
     while (k < code->upvals.size() && !code->upvals[k].fromParentLocal && code->parent) {
@@ -562,8 +562,10 @@ Box* VM::sharedBox(CodeBlock* code, std::uint32_t k)
             c = c->mergedCopy ? c->mergedCopy : c->selfInlined;
         if (!c->only || k >= c->only->nUpvals())
             return nullptr;
-        code->tries.bornAssumed = true;
-        restOn(code);
+        if (!guess) {
+            code->tries.bornAssumed = true;
+            restOn(code);
+        }
         return c->only->upvals()[k];
     }
     return nullptr;

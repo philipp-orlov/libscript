@@ -241,9 +241,10 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
         if (const Ins& in = code->code[x.bc]; note == graph::note::Shape && x.teach == x.bc && in.opcode() == Op::GetProp && !isObject(fr->R[in.b]))
             if ((&in)[1].opcode() == Op::Cache && !fr->R[in.b].isNullish())
                 code->caches[(&in)[1].a].flags |= InlineCache::kPrimitive;
-        if (const Ins& in = code->code[x.bc]; (note & graph::note::Miss) && x.teach == x.bc && (in.opcode() == Op::GetElem || in.opcode() == Op::PutElem)) {
+        if (const Ins& in = code->code[x.bc]; (note & graph::note::Miss) && x.teach == x.bc &&
+                                                (in.opcode() == Op::GetElem || in.opcode() == Op::PutElem || in.opcode() == Op::In)) {
             // A hole in an array of a class, or one with properties: the code made next knows its shape (`GraphSeen::holes`).
-            const JSValue v = fr->R[in.opcode() == Op::GetElem ? in.b : in.a];
+            const JSValue v = fr->R[in.opcode() == Op::GetElem ? in.b : in.opcode() == Op::In ? in.c : in.a];
             if (isObject(v) && asObject(v)->cls() == ObjClass::Array && vm->plainHoles(static_cast<JSArray*>(asObject(v))))
                 vm->noteHoleShape(code, x.bc, static_cast<JSArray*>(asObject(v)));
         }
@@ -4269,7 +4270,9 @@ struct GraphEmit
         Label& bad = out(v);
         Label& none = labels.emplace_back();
         Label& end = labels.emplace_back();
-        Label& past = n.cond ? labels.emplace_back() : none;  // (`cond`: an iterator's step, which has an end)
+        // (`cond`: an iterator's step, which has an end; 3 for `in`, which asks for the mark of nothing.)
+        const bool in = n.cond == 3;
+        Label& past = n.cond && !in ? labels.emplace_back() : none;
         ld(At::LdrB, kT3, o, kHdrCls);
         const std::uint32_t kinds = n.aux;
         const bool doubles = kinds & elemprof::kNumArray, others = kinds & (elemprof::kArray | elemprof::kIntArray);
@@ -4367,21 +4370,23 @@ struct GraphEmit
         }
         a.bind(end);
         const std::uint32_t bc = n.bc;
-        if (n.cond)
+        if (n.cond && !in)
             later.push_back([this, d, mark = n.cond == 2 ? kUndefined : kHole, &past, &end] {
                 a.bind(past);
                 a.rawImm(d, mark);
                 a.rawBranch(end);
             });
         const graph::List<int> r = kept(keptFor(v));
-        later.push_back([this, o, i, d, bc, r, &none, &end, &bad] {
+        later.push_back([this, o, i, d, bc, r, in, &none, &end, &bad] {
             a.bind(none);
-            Label& below = labels.emplace_back();
+            Label& below = in ? bad : labels.emplace_back();
             cmpWI(i, 0);
             cond(LT, below);
             holes(o, bc, bad);
-            a.rawImm(d, kUndefined);
+            a.rawImm(d, in ? kHole : kUndefined);
             a.rawBranch(end);
+            if (in)
+                return;
             // A negative index names a property.
             a.bind(below);
             const std::int32_t room = save(r);

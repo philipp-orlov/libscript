@@ -7981,6 +7981,11 @@ void Baseline::emit(std::uint32_t i)
         write(in.a, RAX);
         return;
     }
+    case Op::GetSuperCtorOf: helperOp(i, &helperThunk<jitGetSuperCtor>); return;
+    case Op::SetNewTarget:
+        a_.mov(RCX, R(in.a));
+        a_.mov(mem(R13, kFrameNewTarget), RCX);
+        return;
     case Op::FreshThisIfBound: {
         // Nothing unless the flag is true: none at all when it was set to something else in this block before.
         if (notTrueBefore(i, in.b))

@@ -7743,7 +7743,7 @@ int jitArrayPushPop(VM& vm, std::uint32_t index)
 int jitGetSuperCtor(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
-    JSObject* p = c.fr->fn->proto(vm);
+    JSObject* p = (c.ins->opcode() == Op::GetSuperCtorOf ? asObject(c.R[c.ins->b]) : c.fr->fn)->proto(vm);
     if (!p || !isFunction(toJSValue(p)) || !isConstructorFn(static_cast<JSFunction*>(p))) {
         setReg(vm, c.R[c.ins->a], noSuperConstructor(vm));
         return 1;

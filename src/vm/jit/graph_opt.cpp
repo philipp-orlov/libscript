@@ -1319,32 +1319,34 @@ struct Pass
                     return real(k, it->second);
                 const List<std::uint32_t>& from = g.blocks[b].preds;
                 const Id o = Id(k >> 8);
-                if (from.empty()) {
-                    drop(o);  // (it is made before all its uses: never here)
-                    return memo[at] = (k & 0xFF) == kShape ? 0 : nothing();
-                }
-                constexpr std::uint64_t kOpen = ~std::uint64_t(0);
-                if (from.size() == 1) {
-                    const std::uint64_t x = atEnd(from[0], k);
-                    if (x != kOpen)
-                        memo[at] = x;
-                    return x;
-                }
                 if ((k & 0xFF) == kShape) {
-                    memo[at] = kOpen;  // (a loop: as it came in)
-                    std::uint64_t s = kOpen;
-                    for (std::uint32_t q : from) {
-                        const std::uint64_t t = atEnd(q, k);
-                        if (t != kOpen && s != kOpen && t != s)
-                            drop(o);
-                        s = s == kOpen ? t : s;
+                    // One shape on all ways here, or it is made.
+                    std::uint64_t s = 0;
+                    List<std::uint32_t> work{b};
+                    List<std::uint8_t> seen(nb, 0);
+                    while (!work.empty()) {
+                        const List<std::uint32_t>& before = g.blocks[work.back()].preds;
+                        work.pop_back();
+                        if (before.empty())
+                            drop(o);  // (it is made before all its uses: never here)
+                        for (std::uint32_t q : before) {
+                            if (const auto it = end[q].find(k); it != end[q].end()) {
+                                if (s && s != it->second)
+                                    drop(o);
+                                s = it->second;
+                            } else if (!std::exchange(seen[q], 1)) {
+                                work.push_back(q);
+                            }
+                        }
                     }
-                    if (s == kOpen)
-                        memo.erase(at);
-                    else
-                        memo[at] = s;
-                    return s;
+                    return memo[at] = s;
                 }
+                if (from.empty()) {
+                    drop(o);
+                    return memo[at] = nothing();
+                }
+                if (from.size() == 1)
+                    return memo[at] = atEnd(from[0], k);
                 const Id phi = newNode(NOp::Phi, b, g.blocks[b].bc);
                 g.nodes[phi].rep = Rep::Tag;
                 g.nodes[phi].type = ty::Any | ty::Hole | ty::Uninit;

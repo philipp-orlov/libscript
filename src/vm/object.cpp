@@ -1311,6 +1311,45 @@ bool JSObject::takeAllFrom(VM& vm, JSObject* from, const JSArray* but)
     return true;
 }
 
+bool JSObject::mergeFrom(VM& vm, JSObject* from)
+{
+    Shape* const mine = shapeOf(vm);
+    Shape* const theirs = from->shapeOf(vm);
+    constexpr std::uint32_t kMost = 32;
+    const std::uint32_t count = theirs->count;
+    if (cls() != ObjClass::Plain || from->cls() != ObjClass::Plain || isProto() || count > kMost ||
+        ((mine->flags | theirs->flags) & (Shape::kDictionary | Shape::kIndexNames)) ||
+        (h.flags & (cellflags::kFrozen | cellflags::kNotExtensible)))
+        return false;
+    // All the places first: nothing is written before it is known that all can be.
+    const Shape* names[kMost];
+    std::uint32_t places[kMost];
+    const Shape* n = theirs;
+    for (std::uint32_t k = count; k > 0; --k, n = n->parent)
+        names[k - 1] = n;
+    Shape* last = mine;
+    for (std::uint32_t k = 0; k < count; ++k) {
+        const Key key = names[k]->key;
+        std::uint8_t attrs = attr::kDefault;
+        const std::int32_t at = mine->indexOf(key, &attrs);
+        if ((names[k]->attrs & (attr::kEnumerable | attr::kAccessor)) != attr::kEnumerable || attrs != attr::kDefault || key == vm.atoms.symHasInstance)
+            return false;
+        places[k] = at >= 0 ? std::uint32_t(at) : last->count;
+        if (at >= 0)
+            continue;
+        wantsRoom(vm, last);
+        last = last->count < kMaxFastProperties ? last->after(vm, key, attr::kDefault) : nullptr;
+        if (!last)
+            return false;
+    }
+    if (last != mine)
+        reserveSlot(vm, last->count - 1);
+    for (std::uint32_t k = 0; k < count; ++k)
+        *slotAt(places[k]) = *from->slotAt(k);
+    h.shape = last->id;
+    return true;
+}
+
 void JSObject::putOwn(VM& vm, Key key, JSValue value, std::uint8_t attrs)
 {
     materialize(vm);

@@ -1110,7 +1110,7 @@ NATIVE(objectAssign)
             return source;
         Handle sourceKeep = Handle::adopt(source);
         const bool viaProxy = proxyOf(asObject(source)) != nullptr;
-        // An empty object of `Object.prototype`, which has no property of its own under one of the source's names (so
+        // An object of `Object.prototype`, which has no property of its own under one of the source's names (so
         // no setter, and nothing that cannot be written): the source's properties in one step.
         if (JSObject* t = asObject(to.get()); !viaProxy && !proxyOf(t) && t->proto(vm) == vm.protos.object && vm.protos.object &&
                                               !vm.protos.object->proto(vm) && !proxyOf(vm.protos.object)) {
@@ -1128,7 +1128,7 @@ NATIVE(objectAssign)
                     vm.assignOver = top->id;
                 }
             }
-            if (clear && t->takeAllFrom(vm, asObject(source)))
+            if (clear && (t->takeAllFrom(vm, asObject(source)) || t->mergeFrom(vm, asObject(source))))
                 continue;
         }
         Vec<Handle> keys;

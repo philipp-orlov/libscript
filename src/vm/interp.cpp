@@ -2292,7 +2292,7 @@ bool copyOwnProperties(VM& vm, JSObject* target, JSValue source, JSArray* exclud
         const JSValue k = excluded->get(i);
         names = names && (isSymbol(k) || (isString(k) && asString(k)->interned));
     }
-    if (names && isObject(source) && target->takeAllFrom(vm, asObject(source), excluded))
+    if (names && isObject(source) && (target->takeAllFrom(vm, asObject(source), excluded) || (!excluded && target->mergeFrom(vm, asObject(source)))))
         return true;
     // What a rest element leaves out, as property keys: a name, a symbol, or a computed key of any other type.
     Vec<Handle> excludedKeys;

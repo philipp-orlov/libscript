@@ -198,6 +198,9 @@ struct JSObject
     /// objects and every property of `from` (32 at most) is an ordinary data property that can be listed. False,
     /// with nothing done, when not. The caller knows that `from` is no proxy. The names in `but` are left out.
     bool takeAllFrom(VM& vm, JSObject* from, const JSArray* but = nullptr);
+    /// The same onto an object that has properties, as `{ a, ...o }` and `Object.assign` do where no setter has a say: those of `from`
+    /// it has get their values, the others are added. False, with nothing done, when it takes more than that.
+    bool mergeFrom(VM& vm, JSObject* from);
     /// Make sure the buffer holds `index + 1` slots.
     void reserveSlot(VM& vm, std::uint32_t index);
     /// Function objects make `length`, `name` and `prototype` the first time a property is asked about.

@@ -3842,6 +3842,7 @@ private:
         a_.bind(pristine);
         a_.mov(RDI, RSI);
         tableState(RDI, RCX, cold);
+        a_.orI8(mem(RDI, T.walked), 1);
         a_.mov(RDX, mem(RDI, T.entries));
         a_.mov(RAX, mem(RDI, T.entries + 8));
         a_.mov(RCX, mem(RDI, T.nextSeq));

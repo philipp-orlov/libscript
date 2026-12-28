@@ -1044,7 +1044,9 @@ has found to be an int32 (`kFIntKey`): the code tests its tag again, so a pass m
 adds an entry where the entries and the index have room. The first entry of a table, one that needs more room, and any other key
 are `scriptVmTablePut`'s. A table takes room for 4 entries and an index of 8 slots at its first one (`TableState::kFirst`).
 `TableState::front` is the first entry that may be live. `remove` moves it on, so a table used as a queue does not look at its deleted
-entries again at each step.
+entries again at each step. An entry that was added last and is removed leaves nothing behind (a search tries a value and takes it
+back), and its number is given again. This ends with the first walk of the table (`TableState::walked`): a walk knows its place by
+the number.
 
 The first key of a table makes one block for 2 entries and 8 places of the index (`TableState::takeFirst`). The table keeps this
 block as long as it lives. A table that stays empty has no block, so a walk over many such tables reads less memory. `new Map` and `new Set` without a value to copy from are one C call (`scriptVmGraphNewTable`).
@@ -1416,7 +1418,8 @@ give back another one than the `new` made.
 - A comparison that only compares one part of each side (`a.x - b.x`, `a.name < b.name ? -1 : 1`), or a second one when
   the first are the same, is not called either (`sort_keys.cpp`). Its bytecode is run on imagined pairs, one for each
   order of the parts, and the sort compares the parts, read once. An item without that part as a plain property of its
-  own makes the sort call it.
+  own makes the sort call it. What the last such comparison does is kept (`VM::comparison`), so a sort of few items by
+  the same one again does not run its bytecode again.
 - When a comparison must be called for more than `kScriptSort` elements, and the program has sorted enough before
   (`worthScript`), `mergeInScript` runs the same merge sort in JavaScript. It asks for the same comparisons in the same
   order, so an array sorts the same way before and after. The first

@@ -263,6 +263,19 @@ struct KeyIndex
         slots[hash & 7] = 1;
         used = 1;
     }
+    /// Forget the entry at `position`, whose key has this `hash`: false when a probe for another key may go past its slot.
+    bool forget(std::size_t hash, std::uint32_t position) noexcept
+    {
+        const std::size_t mask = slots.size() - 1;
+        std::size_t at = hash & mask;
+        while (slots[at] != position + 1)
+            at = (at + 1) & mask;
+        if (slots[(at + 1) & mask])
+            return false;
+        slots[at] = 0;
+        --used;
+        return true;
+    }
     /// `more`: how many entries are about to be added.
     template <class Entries>
     void rebuild(JSObject* owner, const Entries& entries, std::size_t more = 0)
@@ -306,6 +319,7 @@ struct TableState : NativeState
     std::uint32_t front = 0;  ///< no entry before this one is live
     bool isMap;
     bool weak;
+    mutable bool walked = false;  ///< a walk has begun, so a number is not given twice
 
     TableState(JSObject* o, bool map, bool w) : owner(o), isMap(map), weak(w) {}
     std::size_t cellBytes() const override { return sizeof *this; }  // (in its object's cell: `newTable`)
@@ -478,7 +492,13 @@ struct TableState : NativeState
         const JSValue k = e.key, v = e.value;
         e.live = false;
         e.key = e.value = JSValue::undefined();
-        ++dead;
+        // (The one added last leaves nothing behind, as where a search tries a value and takes it back.)
+        if (!walked && e.seq + 1 == nextSeq && index.forget(KeyIndex::spread(k), std::uint32_t(at))) {
+            entries.cut(std::size_t(at));
+            --nextSeq;
+        } else {
+            ++dead;
+        }
         release(k);
         release(v);
         if (dead > 32 && dead > entries.size() / 2)
@@ -516,6 +536,7 @@ struct TableState : NativeState
     /// The first live entry after sequence `after`. `hint`: where the entry of `seq` was last (an iterator's), kept up.
     const Entry_* after(std::uint64_t seq, std::uint32_t* hint = nullptr) const
     {
+        walked = true;
         auto it = hint && *hint < entries.size() && entries[*hint].seq == seq
                       ? entries.begin() + std::ptrdiff_t(*hint) + 1
                       : std::upper_bound(entries.begin(), entries.end(), seq,
@@ -554,6 +575,7 @@ struct TableIter : IteratorState
         how = kind == 2 ? kTablePairs : kTableValues;
         second = std::uint32_t(state->isMap ? offsetof(Entry_, value) : offsetof(Entry_, key));
         first = kind == 1 ? second : std::uint32_t(offsetof(Entry_, key));
+        state->walked = true;
     }
     ~TableIter() override { release(table); }
     std::size_t cellBytes() const override { return sizeof *this; }
@@ -1203,6 +1225,7 @@ bool tableWalk(VM& vm, JSValue src, JSValue* state)
     // where it has more than a few.)
     if (t->entries.size() > 8 && t->entries.back().seq - first != t->entries.size() - 1)
         return false;
+    t->walked = true;
     *state = JSValue::boxNumber(double(first - 1));
     const bool map = o->cls() == ObjClass::Map;
     std::uint32_t(&shapes)[2] = vm.tableShapes[map];
@@ -2145,6 +2168,7 @@ TableLayout tableLayout() noexcept
         l.live = std::int32_t(offsetof(bi::Entry_, live));
         l.seq = std::int32_t(offsetof(bi::Entry_, seq));
         l.nextSeq = std::int32_t(reinterpret_cast<const char*>(&t.nextSeq) - base);
+        l.walked = std::int32_t(reinterpret_cast<const char*>(&t.walked) - base);
         l.ok = sizeof(bi::Entry_) == 32 && sizeof(bool) == 1;
         return l;
     }();

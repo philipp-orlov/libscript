@@ -939,6 +939,8 @@ const GraphStubs& graphStubs()
             }
             a.bind(pristine);
             stateOf(bad);
+            a.rawImm(16, 1);
+            a.rawMem(At::StrB, 16, 0, t.walked);
             a.rawMem(At::LdrX, 2, 0, t.entries);
             a.rawMem(At::LdrX, 3, 0, t.entries + 8);
             a.rawMem(At::LdrX, kOut, 0, t.nextSeq);

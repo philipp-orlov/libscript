@@ -2210,6 +2210,8 @@ public:
         std::uint32_t epoch = 0, uses = 0;
         std::int32_t at[8] = {};
     } dateParts;
+    std::shared_ptr<void> comparison;  ///< what the comparison of code `comparisonUid` does (`sortByParts`)
+    std::uint64_t comparisonUid = 0;
     std::uint64_t withoutLength = 0;  ///< the shapes of two objects, one the prototype of the other, that have no `length` (`scriptVmJitLength`)
     /// By the low bits of its shape, the first eight bytes of the header (shape, class, flags) of an object that limits no answer
     /// of a `get` or `set` trap as the target of a proxy: what compiled code that called one looks at (`trapStub`).

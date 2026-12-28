@@ -310,6 +310,7 @@ struct TableLayout
     std::int32_t slots = 0, key = 0, value = 0, live = 0, seq = 0;
     std::int32_t used = 0;  ///< in the state: the slots of the index that are not empty
     std::int32_t nextSeq = 0;  ///< in the state: the number of the next entry to come
+    std::int32_t walked = 0;  ///< in the state, a byte: a walk has begun
     bool ok = false;
 };
 TableLayout tableLayout() noexcept;

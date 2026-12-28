@@ -98,6 +98,8 @@ public:
     NodePtr parseFunctionAt(std::uint32_t start, std::uint32_t line, bool isDeclaration, std::size_t lineStart = std::size_t(-1));
     /// The arrow function whose text starts at byte `start`, parsed again on its own: its parameters and a body in braces.
     NodePtr parseArrowAt(std::uint32_t start, std::uint32_t line, std::size_t lineStart = std::size_t(-1));
+    /// The method or accessor whose text starts at byte `start` (`FunctionSummary::isMethod`), parsed again on its own.
+    NodePtr parseMethodAt(std::uint32_t start, std::uint32_t line, std::size_t lineStart = std::size_t(-1));
     /// After `parseFunctionAt` or `parseArrowAt`: where the function's first line starts, for the next function on it.
     std::size_t seekLineStart() const noexcept { return seekLineStart_; }
     /// A regular expression literal is then taken as its text, with no check of the pattern. For a caller that only
@@ -142,8 +144,14 @@ private:
     NodePtr skimmed(NK kind, bool isDeclaration);
     /// The function that starts at the token, if it is one to step over.
     const FunctionSummary* knownInner(bool isArrow) const;
-    /// Steps over it: the node that stands for it.
-    NodePtr stepOver(const FunctionSummary& known, NK kind);
+    /// The same for the method whose parameters start at the token, and whose text starts at `start`: stepped over when it is
+    /// known, read without a tree if it can be, else null.
+    NodePtr leftMethod(std::uint32_t start, std::uint32_t line, PropKind kind, bool async, bool generator);
+    /// Steps over it, whose text starts at `start`: the node that stands for it.
+    NodePtr stepOver(const FunctionSummary& known, NK kind, std::uint32_t start);
+    NodePtr stepOver(const FunctionSummary& known, NK kind) { return stepOver(known, kind, cur_.start); }
+    /// Names that a function stepped over reads, for `noteName`.
+    void noteNames(const FunctionSummary& known);
     /// What a function read may change: the state before it.
     struct BeforeFunction
     {

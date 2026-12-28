@@ -14,7 +14,7 @@ The execution core for JavaScript, TypeScript, Python and Lua (`src/vm`). This p
 | Regexp compiler | `regexp_jit.cpp` | arm64 and x86-64 | native matchers for regular expressions |
 
 Two bytecode-level inliners feed the compilers: merge inlining (`merge_inline.cpp`) and recursion in place
-(`self_inline.cpp`). A function of a large program (64 KB) is compiled to bytecode at its first call (`CodeBlock::kLazy`):
+(`self_inline.cpp`). A function of a large program (64 KB) or of a module is compiled to bytecode at its first call (`CodeBlock::kLazy`):
 until then it is a stub that knows its header and the variables it captures. The parser drops the tree of such a function
 when it has read it. A summary stands for it (`FunctionSummary`: place, name, parameters, the names it mentions). All
 stubs of one program share its summaries, so a stub that is parsed at its first call steps over the functions inside it.

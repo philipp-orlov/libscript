@@ -20,7 +20,7 @@ namespace internal {
 namespace ecmascript {
 
 /// What the code around a function needs to know of it: its text is stepped over, or its tree dropped, until it is first
-/// called. A function of a program in JavaScript, outside classes and with no direct `eval` inside.
+/// called. A function or a method (no constructor) of a program in JavaScript with no direct `eval` inside.
 struct FunctionSummary
 {
     const NameTable* names = nullptr;  ///< the table of its names
@@ -28,11 +28,14 @@ struct FunctionSummary
     std::uint32_t lines = 0;            ///< the line breaks in it
     Name* name = nullptr;
     bool isArrow = false, isDeclaration = false, namedExpr = false, isAsync = false, isGenerator = false;
+    bool isMethod = false;      ///< a method or accessor: its text starts with `async`, `get`, `*` or its key
+    bool strict = false;        ///< it starts with "use strict" (one after another directive is not looked for)
+    bool usesSuper = false;     ///< `super` is in it, outside the functions inside it that have their own
     bool checked = false;       ///< it has no error that compiling it would find
     bool known = false;         ///< an earlier program has it too, and `FunctionTexts` knows it from there
     std::uint16_t nparams = 0;  ///< the parameters before a rest parameter
     std::uint16_t length = 0;   ///< the function's `length`
-    /// The names it mentions and does not declare, and those that code in it binds or stores to.
+    /// The names it mentions and does not declare (private ones, as `#x`, too), and those that code in it binds or stores to.
     Names mentioned, stored;
 };
 
@@ -61,7 +64,7 @@ class FunctionTexts
 {
 public:
     static constexpr std::size_t kProgramBytes = 4 * 1024;   ///< a smaller program is compiled at once
-    /// So is a smaller one that the host loads: it comes once, and its functions mostly run. One from here on reports some errors
+    /// So is a smaller script that the host loads: it comes once, and its functions mostly run. One from here on reports some errors
     /// when the function that has them is called.
     static constexpr std::size_t kLateBytes = 64 * 1024;
     static constexpr std::size_t kFunctionBytes = 32;        ///< likewise a smaller function

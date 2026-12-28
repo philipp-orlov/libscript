@@ -14,7 +14,8 @@ namespace script {
 namespace internal {
 namespace ecmascript {
 
-const FunctionSummary* PreParser::read(const TokenReader& tokens, bool isArrow, bool isDeclaration, std::size_t depth, std::size_t exprDepth)
+template <class Read>
+const FunctionSummary* PreParser::reading(const TokenReader& tokens, bool inClass, std::size_t depth, std::size_t exprDepth, const Read& read)
 {
     static_cast<TokenReader&>(*this) = tokens;
     const bool htmlBefore = lexer_.sawHtmlComment();
@@ -22,14 +23,19 @@ const FunctionSummary* PreParser::read(const TokenReader& tokens, bool isArrow, 
     ahead_.skim();
     failed_ = pieces_ = noIn_ = false;
     covers_ = 0;
-    depth_ = depth, exprDepth_ = exprDepth;
+    depth_ = depth, exprDepth_ = exprDepth, inClass_ = inClass;
     const std::uint32_t start = cur_.start, line = cur_.line;
     settled_ = prevEnd_ = start;
     const FunctionSummary* known = nullptr;
     try {
-        known = isArrow ? arrow(start, line, true) : function(start, line, isDeclaration, true);
+        known = read(start, line);
         if (lexer_.sawHtmlComment() != htmlBefore)
             fail();
+        // (A private name of no class: the parser says so. Whether the classes around have it, the compiler looks.)
+        if (!inClass)
+            for (const Name* name : mentions_)
+                if (name->text[0] == u'#')
+                    fail();
     } catch (const Error&) {
         fail();  // (of the lexer)
     }
@@ -46,6 +52,20 @@ const FunctionSummary* PreParser::read(const TokenReader& tokens, bool isArrow, 
     labels_.clear();
     loopLabels_.clear();
     return known;
+}
+
+const FunctionSummary* PreParser::read(const TokenReader& tokens, bool isArrow, bool isDeclaration, bool inClass, std::size_t depth, std::size_t exprDepth)
+{
+    return reading(tokens, inClass, depth, exprDepth, [&](std::uint32_t start, std::uint32_t line) {
+        return isArrow ? arrow(start, line, true) : function(start, line, isDeclaration, true);
+    });
+}
+
+const FunctionSummary* PreParser::readMethod(const TokenReader& tokens, std::uint32_t start, bool async, bool generator, int accessor, bool inClass,
+                                             std::size_t depth, std::size_t exprDepth)
+{
+    return reading(tokens, inClass, depth, exprDepth,
+                   [&](std::uint32_t, std::uint32_t line) { return method(start, line, async, generator, accessor, kSuper); });
 }
 
 // ------------------------------------------------------------- tokens ---
@@ -136,6 +156,9 @@ void PreParser::closeScope(std::size_t outer)
 
 void PreParser::mention(Name* name)
 {
+    if (name == names_.arguments)
+        if (const Function* f = owner(); f && (f->of & kNoArguments))
+            return fail();
     if (std::exchange(name->mark, fn_->mark) != fn_->mark)
         mentions_.push_back(name);
 }
@@ -239,10 +262,10 @@ const FunctionSummary* PreParser::stepOver(const FunctionSummary& known, std::ui
     return &(functions_.functions[start] = std::move(s));
 }
 
-/// A method, from its parameters on. `accessor`: how many parameters it may have, -1 for any.
-void PreParser::method(bool async, bool generator, int accessor)
+/// A method, from its parameters on, or a constructor (`kSuperCall`, or `start` ~0).
+const FunctionSummary* PreParser::method(std::uint32_t start, std::uint32_t line, bool async, bool generator, int accessor, std::uint8_t of)
 {
-    Function f{fn_, false, async, generator};
+    Function f{fn_, false, async, generator, of};
     const FlagReset allowIn(noIn_);
     const std::size_t outer = enter(f);
     parameters();
@@ -250,7 +273,175 @@ void PreParser::method(bool async, bool generator, int accessor)
         fail();
     body();
     scope_ = outer;
-    finish(f, nullptr, false, false, true, 0, 0);
+    return finish(f, nullptr, false, false, true, start, line);
+}
+
+PreParser::Function* PreParser::owner() const noexcept
+{
+    Function* f = fn_;
+    while (f && f->arrow)
+        f = f->outer;
+    return f;
+}
+
+/// As the parser's: `async` is a modifier of the member, not its name.
+bool PreParser::asyncMethodAhead()
+{
+    const Token& after = peek();
+    return !after.newlineBefore && after.type != Tok::LParen && after.type != Tok::Assign && after.type != Tok::Semicolon &&
+           after.type != Tok::RBrace && after.type != Tok::Colon && after.type != Tok::Comma;
+}
+
+void PreParser::mentionPrivate()
+{
+    mention(names_.name(u'#' + String(cur_.text)));
+    advance();
+}
+
+void PreParser::initializer(bool isBlock)
+{
+    Function f{fn_, false, false, false, std::uint8_t(kSuper | kNoArguments | (isBlock ? kNoReturn : 0))};
+    f.parameters = false;
+    const FlagReset allowIn(noIn_);
+    const std::size_t outer = enter(f);
+    if (isBlock)
+        body();
+    else
+        assignment();
+    scope_ = outer;
+    finish(f, nullptr, false, false, true, ~0u, 0);
+}
+
+/// At `class`. A member with a decorator, an `accessor` field and a key that hides `constructor` in an escape are the parser's.
+void PreParser::classLiteral(bool isDeclaration)
+{
+    NestingScope nest(exprDepth_);
+    if (nest.tooDeep())
+        fail();
+    advance();
+    if (variable()) {
+        Name* const name = cur_.text.name();
+        if (name == names_.arguments || name == names_.eval)
+            fail();
+        if (failed_)
+            return;
+        if (isDeclaration)
+            declare(name, Bind::Lexical);
+        stores(name);
+        advance();
+    } else if (isDeclaration) {
+        fail();
+    }
+    const std::size_t mentions = mentions_.size();
+    const bool derived = eat(Tok::Extends);
+    if (derived && callOrMember(primary(), true).kind == Kind::Arrow)
+        fail();
+    // (What it extends is outside its private names. A name of its own there is a mistake that the compiler finds.)
+    for (std::size_t i = mentions; i < mentions_.size(); ++i)
+        if (mentions_[i]->text[0] == u'#')
+            fail();
+    expect(Tok::LBrace);
+    struct Private
+    {
+        Name* name;
+        unsigned kind;  ///< 1 a getter, 2 a setter, 4 anything else; and 8 when it is static
+    };
+    std::vector<Private> privates;
+    bool hasConstructor = false;
+    while (!at(Tok::RBrace) && !failed_) {
+        if (eat(Tok::Semicolon))
+            continue;
+        const auto names = [&] {  // (the word before the cursor's next token is the name of the member)
+            const Tok after = peek().type;
+            return after == Tok::LParen || after == Tok::Assign || after == Tok::Semicolon || after == Tok::RBrace;
+        };
+        bool isStatic = false;
+        if (at(Tok::Static) && !names()) {
+            isStatic = true;
+            advance();
+            if (at(Tok::LBrace)) {
+                initializer(true);
+                continue;
+            }
+        }
+        const std::uint32_t start = cur_.start, line = cur_.line;
+        if (at(Tok::Identifier) && cur_.text == u"accessor" && !names() && !peek().newlineBefore)
+            fail();
+        bool async = false;
+        int accessor = -1;
+        if (at(Tok::Async) && asyncMethodAhead()) {
+            async = true;
+            advance();
+        }
+        const bool generator = eat(Tok::Star);
+        if (!async && !generator && (at(Tok::Get) || at(Tok::Set)) && !names() && peek().type != Tok::Star) {
+            accessor = at(Tok::Set);
+            advance();
+        }
+        const bool computed = at(Tok::LBracket), isPrivate = at(Tok::PrivateName);
+        const bool isString = at(Tok::StringLit);
+        const std::u16string_view text = cur_.text;
+        // (The text of a string is not kept: one that may be a special name, the parser reads.)
+        if (isString) {
+            const std::string_view key = lexer_.source().substr(cur_.start + 1, cur_.end - cur_.start - 2);
+            if (key == "constructor" || key == "prototype" || key.find('\\') != key.npos)
+                fail();
+        }
+        const bool named = !computed && !isPrivate && !isString;
+        const bool isConstructor = named && !isStatic && text == u"constructor";
+        if (named && isStatic && text == u"prototype")
+            fail();
+        Name* privateName = nullptr;
+        if (isPrivate) {
+            if (text == u"constructor")
+                fail();
+            privateName = names_.name(u'#' + String(text));
+            advance();
+        } else {
+            propertyKey();
+        }
+        if (failed_)
+            return;
+        const bool isMethod = at(Tok::LParen);
+        if (isPrivate) {
+            const unsigned kind = (isMethod && accessor >= 0 ? accessor + 1u : 4u) | (isStatic ? 8u : 0u);
+            for (Private& p : privates)
+                if (p.name == privateName) {
+                    if ((p.kind | kind) != ((p.kind & 8u) | 3u) || (kind & 8u) != (p.kind & 8u) || p.kind == kind)
+                        return fail();
+                }
+            privates.push_back({privateName, kind});
+        }
+        if (isMethod) {
+            if (isConstructor && (std::exchange(hasConstructor, true) || async || generator || accessor >= 0))
+                fail();
+            // (Left to compile, it is read from its start again, on its own: not with a key that is code of the function around it.)
+            method(isConstructor || computed || line != cur_.line ? ~0u : start, line, async, generator, accessor,
+                   std::uint8_t(kSuper | (isConstructor && derived ? kSuperCall : 0)));
+            continue;
+        }
+        if (async || generator || accessor >= 0 || isConstructor)
+            fail();
+        if (named && text == u"constructor")
+            fail();  // (a static field: the compiler says so)
+        if (eat(Tok::Assign))
+            initializer(false);
+        semicolon();
+    }
+    advance();
+    // Its private names are its own. (A later mention of the same name is one of a class around it.)
+    const auto own = [&](Name* n) {
+        return n->text[0] == u'#' && std::any_of(privates.begin(), privates.end(), [&](const Private& p) { return p.name == n; });
+    };
+    if (!privates.empty())
+        mentions_.erase(std::remove_if(mentions_.begin() + std::ptrdiff_t(mentions), mentions_.end(),
+                                       [&](Name* n) {
+                                           if (!own(n))
+                                               return false;
+                                           n->mark = 0;
+                                           return true;
+                                       }),
+                        mentions_.end());
 }
 
 /// At an arrow function: the caller knows that it is one.
@@ -285,7 +476,7 @@ const FunctionSummary* PreParser::arrow(std::uint32_t start, std::uint32_t line,
         assignment();
     }
     scope_ = outer;
-    return finish(f, nullptr, false, false, !waits, start, line);
+    return finish(f, nullptr, false, false, false, waits ? start : ~0u, line);
 }
 
 void PreParser::parameters()
@@ -326,8 +517,11 @@ void PreParser::body()
         return fail();
     expect(Tok::LBrace);
     // (A directive with parameters that are not simple is an error.)
-    if (!fn_->simple && at(Tok::StringLit) && lexer_.source().substr(cur_.start + 1, 10) == "use strict")
-        fail();
+    if (at(Tok::StringLit) && lexer_.source().substr(cur_.start + 1, 10) == "use strict") {
+        if (!fn_->simple)
+            fail();
+        fn_->strict = cur_.end - cur_.start == 12 && (peek().type == Tok::Semicolon || peek().type == Tok::RBrace);
+    }
     while (!at(Tok::RBrace) && !failed_)
         statement();
     advance();
@@ -343,9 +537,9 @@ const FunctionSummary* PreParser::finish(Function& f, Name* name, bool namedExpr
         fail();
     if (failed_)
         return nullptr;
-    bool waits = !isMethod && !pieces_ && start != keepAt_ && prevEnd_ - start >= functions_.least;
+    bool waits = start != ~0u && !pieces_ && start != keepAt_ && prevEnd_ - start >= functions_.least;
     // Called where it stands: it is compiled with what is around it.
-    if (at(Tok::LParen) || at(Tok::Dot) || (at(Tok::RParen) && (lexer_.mayStart('(') || lexer_.mayStart('.'))))
+    if (!isMethod && (at(Tok::LParen) || at(Tok::Dot) || (at(Tok::RParen) && (lexer_.mayStart('(') || lexer_.mayStart('.')))))
         waits = false;
     // The names it declares are its own, but where the parameters have expressions, which run before the body's names exist.
     const std::uint32_t mark = names_.newMark();
@@ -366,8 +560,12 @@ const FunctionSummary* PreParser::finish(Function& f, Name* name, bool namedExpr
     labels_.resize(f.labels);
     loopLabels_.resize(f.labels);
     const auto from = mentions_.begin() + std::ptrdiff_t(f.mentions);
-    if (f.arrow)
-        waits = waits && std::none_of(from, mentions_.end(), [&](Name* n) { return n == names_.self || n == names_.arguments; });
+    if (f.arrow && waits) {
+        // (`this` of a derived constructor is not there before `super()` returned: the parser reads the constructor.)
+        const Function* const around = owner();
+        const bool noThis = around ? (around->of & kSuperCall) != 0 : inClass_;
+        waits = !f.usesSuper && std::none_of(from, mentions_.end(), [&](Name* n) { return (noThis && n == names_.self) || n == names_.arguments; });
+    }
     // (They are the outer function's from here on.)
     if (f.outer)
         f.outer->mark = names_.newMark();
@@ -384,6 +582,9 @@ const FunctionSummary* PreParser::finish(Function& f, Name* name, bool namedExpr
     s.namedExpr = namedExpr && name;
     s.isAsync = f.async;
     s.isGenerator = f.generator;
+    s.isMethod = isMethod;
+    s.strict = f.strict;
+    s.usesSuper = f.usesSuper;
     s.checked = true;
     s.nparams = f.nparams;
     s.length = f.length;
@@ -450,6 +651,8 @@ void PreParser::statement()
             break;
         case Tok::Debugger: advance(); return semicolon();
         case Tok::Return:
+            if (fn_->of & kNoReturn)
+                return fail();
             advance();
             if (!at(Tok::Semicolon) && !at(Tok::RBrace) && !at(Tok::Eof) && !cur_.newlineBefore)
                 expression();
@@ -475,7 +678,7 @@ void PreParser::statement()
                 return fail();
             expression();
             return semicolon();
-        case Tok::Class:
+        case Tok::Class: return classLiteral(true);
         case Tok::At:
         case Tok::With: return fail();
         case Tok::Identifier:
@@ -513,7 +716,7 @@ void PreParser::statement()
 /// The body of an `if`, a loop or a label: no declaration.
 void PreParser::bodyStatement(bool loop)
 {
-    if (at(Tok::Function) || at(Tok::Const) || at(Tok::Let) || (at(Tok::Async) && peek().type == Tok::Function))
+    if (at(Tok::Function) || at(Tok::Class) || at(Tok::Const) || at(Tok::Let) || (at(Tok::Async) && peek().type == Tok::Function))
         return fail();
     fn_->loops += loop;
     fn_->breaks += loop;
@@ -913,7 +1116,17 @@ PreParser::Expr PreParser::binary(int least)
         case Tok::Await: unaryLeft = true; break;
         default: break;
     }
-    Expr left = unary();
+    Expr left;
+    if (at(Tok::PrivateName)) {
+        // `#x in o`.
+        if (least > precedenceOf(Tok::In) || noIn_)
+            fail();
+        mentionPrivate();
+        if (!at(Tok::In))
+            fail();
+    } else {
+        left = unary();
+    }
     if (left.kind == Kind::Arrow)
         return left;
     for (std::size_t links = 1;; ++links) {
@@ -965,6 +1178,8 @@ PreParser::Expr PreParser::unary()
             const bool isDelete = at(Tok::Delete);
             advance();
             const Expr e = unary();
+            if (isDelete && e.isPrivate)
+                fail();
             if (e.kind == Kind::Arrow || (isDelete && e.kind == Kind::Name))
                 fail();
             return {};
@@ -999,10 +1214,14 @@ PreParser::Expr PreParser::callOrMember(Expr base, bool allowCall)
         switch (cur_.type) {
             case Tok::Dot:
                 advance();
-                if (at(Tok::PrivateName) || cur_.text.empty() || at(Tok::StringLit) || at(Tok::BigIntLit))
-                    fail();
-                advance();
-                base = {base.kind == Kind::Chain ? Kind::Chain : Kind::Member};
+                base = {base.kind == Kind::Chain ? Kind::Chain : Kind::Member, nullptr, at(Tok::PrivateName)};
+                if (base.isPrivate) {
+                    mentionPrivate();
+                } else {
+                    if (cur_.text.empty() || at(Tok::StringLit) || at(Tok::BigIntLit))
+                        fail();
+                    advance();
+                }
                 break;
             case Tok::QuestionDot:
                 advance();
@@ -1015,8 +1234,12 @@ PreParser::Expr PreParser::callOrMember(Expr base, bool allowCall)
                     const FlagReset allowIn(noIn_);
                     expression();
                     expect(Tok::RBracket);
+                } else if (at(Tok::PrivateName)) {
+                    mentionPrivate();
+                    base = {Kind::Chain, nullptr, true};
+                    break;
                 } else {
-                    if (at(Tok::PrivateName) || cur_.text.empty() || at(Tok::StringLit) || at(Tok::BigIntLit))
+                    if (cur_.text.empty() || at(Tok::StringLit) || at(Tok::BigIntLit))
                         fail();
                     advance();
                 }
@@ -1086,6 +1309,30 @@ PreParser::Expr PreParser::primary()
             const FlagReset allowIn(noIn_);
             function(cur_.start, cur_.line, false, false);
             return {Kind::Function};
+        }
+        case Tok::Class: classLiteral(false); return {};
+        case Tok::Super: {
+            Function* const f = owner();
+            if (!f || !(f->of & kSuper))
+                fail();
+            advance();
+            if (failed_)
+                return {};
+            for (Function* inner = fn_; inner != f; inner = inner->outer)
+                inner->usesSuper = true;
+            f->usesSuper = true;
+            if (fn_->arrow)
+                mention(names_.self);
+            if (at(Tok::LParen)) {
+                if (!(f->of & kSuperCall))
+                    fail();
+                arguments(false);
+                return {};
+            }
+            // (`super.#x` and `super` alone are errors.)
+            if (at(Tok::Dot) ? peek().type == Tok::PrivateName : !at(Tok::LBracket))
+                fail();
+            return callOrMember({}, true);
         }
         case Tok::LBracket: arrayLiteral(); return {Kind::Array};
         case Tok::LBrace: objectLiteral(); return {Kind::Object};
@@ -1195,7 +1442,7 @@ PreParser::Expr PreParser::parenthesized()
         return {Kind::Arrow};
     }
     // (A name keeps what a call or a `delete` of it asks for; a function in parentheses is no more than a value.)
-    return inner.kind == Kind::Name || inner.kind == Kind::Member ? inner : Expr{};
+    return inner.kind == Kind::Name || inner.kind == Kind::Member ? inner : Expr{Kind::Value, nullptr, inner.isPrivate};
 }
 
 void PreParser::arrayLiteral()
@@ -1225,6 +1472,7 @@ void PreParser::objectLiteral()
                 expect(Tok::Comma);
             continue;
         }
+        const std::uint32_t propStart = cur_.start, propLine = cur_.line;
         bool async = false;
         int accessor = -1;
         const auto modifies = [&] {
@@ -1249,7 +1497,7 @@ void PreParser::objectLiteral()
         const bool computed = at(Tok::LBracket);
         propertyKey();
         if (at(Tok::LParen)) {
-            method(async, generator, accessor);
+            method(propLine == cur_.line && !computed ? propStart : ~0u, propLine, async, generator, accessor, kSuper);
         } else if (async || generator || accessor >= 0) {
             fail();
         } else if (eat(Tok::Colon)) {

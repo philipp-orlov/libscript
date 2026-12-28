@@ -279,6 +279,7 @@ struct LazyInfo
     std::uint32_t line = 0;
     bool isDeclaration = false;
     bool isArrow = false;
+    bool isMethod = false;
     bool strictOuter = false;
     bool typescript = false;  ///< the text is TypeScript: parsed again as such, and its types erased
 };

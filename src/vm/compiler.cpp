@@ -608,6 +608,8 @@ bool containsArguments(const Node& n)
         return false;
     if (n.kind == NK::Identifier && n.text == u"arguments")
         return true;
+    if (const ecmascript::FunctionSummary* known = n.extra().known)
+        return std::any_of(known->mentioned.begin(), known->mentioned.end(), [](const Name* name) { return name->text == u"arguments"; });
     for (const ecmascript::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
         if (*child && containsArguments(**child))
             return true;
@@ -732,6 +734,8 @@ bool mentions(const Node& n, Id name)
     checkNativeStack();
     if (n.kind == NK::Identifier && n.text == name)
         return true;
+    if (const ecmascript::FunctionSummary* known = n.extra().known)
+        return std::any_of(known->mentioned.begin(), known->mentioned.end(), [&](const Name* m) { return m->text == name; });
     for (const ecmascript::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
         if (*child && mentions(**child, name))
             return true;
@@ -1158,6 +1162,8 @@ bool usesSuper(const Node& n)
 /// The same for the function `fn` itself: its body and the default values of its parameters.
 bool functionUsesSuper(const Node& fn)
 {
+    if (const ecmascript::FunctionSummary* known = fn.extra().known)
+        return known->usesSuper;
     if (fn.d && usesSuper(*fn.d))
         return true;
     for (const ecmascript::NodePtr& p : fn.list)
@@ -1329,15 +1335,14 @@ std::size_t lazyProgramBytes() noexcept
 
 /// The bytes of a program whose functions are read without a tree (`ecmascript::PreParser`), and left to compile if that finds
 /// nothing wrong. So a program too small for `lazyProgramBytes` has each error reported when it always was.
-/// `evaluated`: `ecmascript::FunctionTexts` knows the functions of such a program when it comes again.
-std::size_t skimProgramBytes(bool evaluated) noexcept
+std::size_t skimProgramBytes(std::size_t bytes) noexcept
 {
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     // SCRIPT_VM_LAZY=2: every program, and every function in it.
     if (const char* t = std::getenv("SCRIPT_VM_LAZY"); t && *t >= '0' && *t <= '2')
         return *t == '0' ? ~std::size_t(0) : 0;
 #endif
-    return evaluated ? ecmascript::FunctionTexts::kProgramBytes : ecmascript::FunctionTexts::kLateBytes;
+    return bytes;
 }
 
 /// The table for the functions of a program.
@@ -1359,7 +1364,7 @@ bool mayWait(const Node& n, const Names& names, std::size_t least)
     const bool arrow = n.kind == NK::ArrowExpr;
     // An arrow with a body in braces is parsed again from its text; one with an expression for a body can end where the
     // context decides (`in` in a `for` head), and one that names `super` needs the method around it.
-    if ((n.kind != NK::FunctionExpr && !arrow) || (arrow && (n.arrowExprBody || functionUsesSuper(n))) || n.isMethod ||
+    if ((n.kind != NK::FunctionExpr && !arrow) || (arrow && (n.arrowExprBody || functionUsesSuper(n))) || (n.isMethod && !n.extra().known) ||
         n.propKind == PropKind::Constructor || n.propKind == PropKind::Getter || n.propKind == PropKind::Setter || (!n.d && !n.extra().known))
         return false;
     if (n.srcEnd <= n.srcStart || n.srcEnd < n.srcStart + least)
@@ -2527,7 +2532,7 @@ private:
     /// A method of an object literal that mentions `super` looks the prototype up from the literal.
     void homeFor(const Node& value, std::uint16_t fnReg, std::uint16_t object)
     {
-        if (value.kind == NK::FunctionExpr && value.isMethod && value.d && functionUsesSuper(value))
+        if (value.kind == NK::FunctionExpr && value.isMethod && functionUsesSuper(value))
             emit(Op::SetHome, fnReg, object);
     }
     /// The function that owns `this` reads it from register 0 even when an arrow captured it: only a derived constructor,
@@ -7128,13 +7133,19 @@ void Compiler::functionCode(const Node& n, CodeBlock* block, std::uint32_t extra
 }
 
 /// Whether `n` is left to compile when it is first called: a plain function in a big program, whose names mean the same then
-/// as now. Nothing in a class, which brings private names and `super`, and nothing near a direct `eval`. Compiling later also
+/// as now, or a method that the parser stepped over. Nothing near a direct `eval`. Compiling later also
 /// reports what the language forbids later, so a small function (and every program of the conformance suites) is compiled at
 /// once.
 bool Compiler::lazyEligible(const Node& n, const Names& names) const
 {
-    if (!lazy_ || classDepth_ != 0 || pendingFlags_ != 0)
+    if (!lazy_ || pendingFlags_ != 0)
         return false;
+    // (A private name that no class around has is an error now, as `new.target` of no function; the names of a class with very
+    // many are not variables.)
+    for (const Name* name : names)
+        if (!name->text.empty() && ((name->text[0] == u'#' && !manyPrivates_.empty()) ||
+                                    ((name->text[0] == u'#' || name->text == u"%newtarget") && const_cast<Compiler*>(this)->resolve(name->text).kind == Ref::Global)))
+            return false;
     if (!source_ || (source_->size() < lazyProgramBytes() && !n.extra().known) || n.srcEnd > source_->size() || calledAtOnce_.count(&n) || openWiths_)
         return false;
     // (The code of an indirect `eval` has no caller: a function of it is as a program's, but an arrow of its top level.)
@@ -7200,7 +7211,8 @@ CodeBlock* Compiler::lazyStub(const Node& n, const String& name)
     info->line = n.line;
     info->isDeclaration = !n.namedExpr && !n.text.empty();
     info->isArrow = n.kind == NK::ArrowExpr;
-    info->strictOuter = fn_->strict;
+    info->isMethod = n.isMethod;
+    info->strictOuter = fn_->strict || classDepth_ > 0;
     info->typescript = typescript_;
     info->globalConsts = globalConsts_;
     info->globalDeclared = globalDeclared_;
@@ -7208,6 +7220,8 @@ CodeBlock* Compiler::lazyStub(const Node& n, const String& name)
     for (const UpvalDesc& d : descs)
         block->upvals.push_back(d);
     block->flags |= CodeBlock::kLazy;
+    if (info->strictOuter || (n.extra().known ? n.extra().known->strict : hasUseStrict(*n.d)))
+        block->flags |= CodeBlock::kStrict;
     if (!typescript_)
         info->functions = functions_;
     block->lazy = info.release();
@@ -7220,8 +7234,9 @@ const Node& Compiler::whole(const Node& n)
         return n;
     ecmascript::Parser parser(*source_, toUtf8(*file_), /*typescript=*/false);
     parser.useKnown(functions_.get());
-    parsedAgain_.push_back(n.kind == NK::ArrowExpr ? parser.parseArrowAt(n.srcStart, n.line)
-                                                   : parser.parseFunctionAt(n.srcStart, n.line, !n.namedExpr && !n.text.empty()));
+    parsedAgain_.push_back(n.isMethod ? parser.parseMethodAt(n.srcStart, n.line)
+                           : n.kind == NK::ArrowExpr ? parser.parseArrowAt(n.srcStart, n.line)
+                                                     : parser.parseFunctionAt(n.srcStart, n.line, !n.namedExpr && !n.text.empty()));
     return *parsedAgain_.back();
 }
 
@@ -8023,9 +8038,9 @@ CodeBlock* compileProgram(VM& vm, const ecmascript::Node& program, std::string_v
     return compiler.program(program);
 }
 
-FunctionNotes::FunctionNotes(std::string_view source, bool evaluated)
+FunctionNotes::FunctionNotes(std::string_view source, std::size_t from)
 {
-    if (source.size() >= skimProgramBytes(evaluated))
+    if (source.size() >= skimProgramBytes(from))
         functions_ = programFunctions();
 }
 
@@ -8068,6 +8083,7 @@ const ecmascript::FunctionSummary* FunctionNotes::functionRead(const Node& n)
     s.namedExpr = n.namedExpr;
     s.isAsync = n.isAsync;
     s.isGenerator = n.isGenerator;
+    s.strict = hasUseStrict(*n.d);
     std::tie(s.nparams, s.length) = parametersOf(n);
     s.mentioned.assign(names.begin(), names.end());
     return &(functions_->functions[n.srcStart] = std::move(s));
@@ -8093,8 +8109,9 @@ void compileLazy(VM& vm, CodeBlock* stub, bool lazy)
         parser.useKnown(functions.get());
         parser.useSink(&notes);
     }
-    ecmascript::NodePtr node = stub->lazy->isArrow ? parser.parseArrowAt(stub->srcStart, line, lineStart)
-                                             : parser.parseFunctionAt(stub->srcStart, line, stub->lazy->isDeclaration, lineStart);
+    ecmascript::NodePtr node = stub->lazy->isMethod ? parser.parseMethodAt(stub->srcStart, line, lineStart)
+                               : stub->lazy->isArrow ? parser.parseArrowAt(stub->srcStart, line, lineStart)
+                                                     : parser.parseFunctionAt(stub->srcStart, line, stub->lazy->isDeclaration, lineStart);
     // A line the lexer had to look back for, and long enough that the look cost something: keep where it starts.
     if (lineStart == std::size_t(-1) && parser.seekLineStart() != std::size_t(-1) &&
         stub->srcStart - parser.seekLineStart() >= 4096) {

@@ -6995,6 +6995,23 @@ int jitPutProp(VM& vm, std::uint32_t index)
     return 1;
 }
 
+/// Adds a private name to an object as it was added to one of the same shape before, which says that the object has no such name: true
+/// when it did. (A field or a method of a class that others extend: their objects all have shapes of their own.)
+static bool addPrivate(VM& vm, PrivateCache* pc, JSObject* o, Key key, JSValue v, std::uint8_t attrs)
+{
+    if (!pc || !pc->next || (o->h.flags & (cellflags::kIsProto | cellflags::kNotExtensible)) || proxyOf(o))
+        return false;
+    const Shape* const s = o->shapeOf(vm);
+    const Shape* const next = s->findTransition(key, attrs);
+    if (!next)
+        return false;
+    if (s->count < o->h.aux)
+        *pc = PrivateCache{key, o->h.shape, s->count, next->id};
+    storeNewSlot(o, roomForAdd(vm, o, s->count), v);
+    o->h.shape = next->id;
+    return true;
+}
+
 int jitDefPrivate(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
@@ -7002,6 +7019,8 @@ int jitDefPrivate(VM& vm, std::uint32_t index)
     JSValue* R = c.R;
     JSObject* target = asObject(R[ins->a]);
     const JSValue key = R[ins->b];
+    if (addPrivate(vm, privateCacheAt(c.code, index), target, key.asCell(), R[ins->c], attr::kWritable))
+        return 1;
     if (target->findOwn(vm, key.asCell())) {
         vm.throwError(ErrorCode::TypeError, "Cannot initialize " + privateName(key) + " twice on the same object");
         return 0;
@@ -7948,6 +7967,8 @@ int jitDefPrivMethod(VM& vm, std::uint32_t index)
     JSValue* R = c.R;
     JSObject* target = asObject(R[ins->a]);
     const Op which = ins->opcode();
+    if (which == Op::DefPrivMethod && addPrivate(vm, privateCacheAt(c.code, index), target, R[ins->b].asCell(), R[ins->c], 0))
+        return 1;
     if (privateDefinedBefore(vm, target, R[ins->b].asCell(), which)) {
         vm.throwError(ErrorCode::TypeError, "Cannot initialize private methods of class twice on the same object");
         return 0;

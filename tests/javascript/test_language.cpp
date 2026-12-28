@@ -1787,6 +1787,32 @@ TEST(typedArraysThatGoShorterUnderACallback)
              std::string("0\n0:1.5 1.5 NaN NaN:4,0:7 7 0 0 0 0 0 0:8,TypeError4,0:2 2 NaN NaN NaN NaN NaN NaN:8,TypeError4|0:1.5 1.5 NaN NaN:4,0:7 7 0 0 0 0 0 0:8,TypeError4,0:2 2 NaN NaN NaN NaN NaN NaN:8,TypeError4\nMineMine\n540000"));
 }
 
+TEST(privateMembersOfClassesThatOthersExtend)
+{
+    // The objects of each class have shapes of their own at the place that adds the member; a second time it is an error.
+    js::Context ctx;
+    CHECK_EQ(ctx.eval(R"JS(
+        const out = [];
+        class Base { constructor(o) { return o; } }
+        class Marks extends Base { #m() { return this.v; } #x = 1; static has(o) { return (#m in o) + '' + (#x in o); } static ask(o) { return o.#m() + o.#x; } }
+        class Plain { #lists = null; #ask() { return this.v; } v = 7; ask() { return this.#ask(); } }
+        const kinds = Array.from({ length: 6 }, (_, i) => i % 2 ? class extends Plain { #own = i; #more() { return this.#own; } get all() { return this.ask() * 10 + this.#more(); } } : class extends Plain { w = i; get all() { return this.ask() * 10 + this.w; } });
+        let sum = 0, twice = 0, wrong = 0;
+        for (let i = 0; i < 6000; i++) {
+            sum += new kinds[i % 6]().all;
+            const o = i % 3 === 0 ? { v: i } : i % 3 === 1 ? { a: 1, v: i } : Object.create({ v: i });
+            new Marks(o);
+            if (Marks.ask(o) !== i + 1 || Marks.has(o) !== 'truetrue') wrong++;
+            try { new Marks(o); } catch (e) { twice += e instanceof TypeError; }
+        }
+        out.push(sum, wrong, twice);
+        for (const o of [new Proxy({ v: 3 }, {}), Marks.prototype, Object.fromEntries(Array.from({ length: 2000 }, (_, i) => ['k' + i, i])), [1], function () {}]) { new Marks(o); try { new Marks(o); out.push('no'); } catch (e) { out.push(e.name); } out.push(Marks.has(o)); }
+        for (const o of [Object.preventExtensions({ v: 1 }), Object.freeze({ a: 1, v: 1 })]) try { new Marks(o); out.push(Marks.has(o)); } catch (e) { out.push(e.name, Marks.has(o)); }
+        out.join();
+    )JS").toString(),
+             std::string("435000,0,6000,TypeError,truetrue,TypeError,truetrue,TypeError,truetrue,TypeError,truetrue,TypeError,truetrue,TypeError,falsefalse,TypeError,falsefalse"));
+}
+
 TEST(codeMadeForAsWasPrototypesSeesTheirChange)
 {
     // Each in a context of its own: a function made hot, then a change of a prototype, then the answer.

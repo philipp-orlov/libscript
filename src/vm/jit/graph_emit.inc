@@ -7826,9 +7826,8 @@ struct GraphJob
 
     GraphJob(VM& vm, CodeBlock* c)
         : code(c), notes(c->tier1->graphNotes.begin(), c->tier1->graphNotes.end()),
-          B((Asm::longBranchDefault() = c->code.size() > 16000, vm), c)  // (some 10 bytes for an instruction: a conditional branch reaches a megabyte)
+          B(vm, c)
     {
-        Asm::longBranchDefault() = false;
     }
     const std::vector<JSValue>& held() const noexcept { return B.held_; }
     /// The graphs are made. Up to `ends`, what moves is noted, and what moved while they were made counts too (a watch gives an
@@ -8246,6 +8245,9 @@ void GraphEmit::look(VM& vm, GraphJob& job)
         textStubs(vm);
 }
 
+/// The most nodes of graphs whose code is taken to end within a megabyte.
+constexpr std::size_t kNearNodes = 10000;
+
 /// The machine code of a compile whose graphs are ready, but for the pieces in `last` and what is behind them.
 void GraphEmit::write(GraphJob& job)
 {
@@ -8258,9 +8260,11 @@ void GraphEmit::write(GraphJob& job)
         std::move(piece->lower->G.runs.begin(), piece->lower->G.runs.end(), std::back_inserter(job.table->runs));
     std::uint32_t slots = 0;
     std::uint64_t used = 0;
+    std::size_t nodes = 0;
     B.limitNeed_ = 0;
     for (auto& p : job.pieces) {
         graph::Graph& g = p->lower->G;
+        nodes += g.nodes.size();
         p->emit.reset(new GraphEmit{B, B.a_, *job.code, p->front, g, *job.table, p->root, std::move(p->regs), {}, 0,
                                     nullptr, job.outs, job.later, job.last, job.seen, job.labels, job.exit, false, {}});
         p->emit->at_ = graph::List<Label>(g.blocks.size());
@@ -8269,8 +8273,11 @@ void GraphEmit::write(GraphJob& job)
         B.limitNeed_ = std::max(B.limitNeed_, p->lower->need);
     }
     A64& a = B.a_;
-    if (B.n_ <= Baseline::kPoolCode)
+    // A conditional branch and a read of the pool reach a megabyte, far more than the code of so many nodes has.
+    if (nodes <= kNearNodes)
         a.usePool();
+    else
+        a.longBranches = true;
     B.usesKept_ = (used & GraphEmit::kKept & ~(1u << 29)) != 0;
     B.usesX29_ = (used >> 29 & 1) != 0;
     B.keptSlot_ = std::int32_t(slots);

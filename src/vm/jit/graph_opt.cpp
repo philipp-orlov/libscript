@@ -4577,8 +4577,9 @@ struct Pass
             const Node& n = g.nodes[code[place]];
             if (n.op == NOp::Phi)
                 continue;
+            // (That of another object made at this join will do.)
             if (n.state != kNo)
-                return g.states[n.state].kind ? kNo : n.state;
+                return g.states[n.state].kind > (n.op == NOp::NewObj) ? kNo : n.state;
             if ((g.flags(code[place]) & nf::Effect) || std::find(n.in, n.in + 4, p) != n.in + 4)
                 break;
         }

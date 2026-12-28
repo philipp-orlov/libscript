@@ -1276,7 +1276,7 @@ A plain object becomes a dictionary at more than 512 properties (`kMaxFastProper
 (`kMaxPrototypeProperties`): a class may have many methods, and code reads those by the shapes. A dictionary that becomes a
 prototype gets a shape again if it never lost a property (`JSObject::leaveDictionary`).
 
-`{ a, ...o }` and `Object.assign(t, o)` of plain objects of up to 32 plain properties find the place of each first, then copy the values
+`{ a, ...o }` and `Object.assign(t, o)` of plain objects of up to 256 plain properties find the place of each first, then copy the values
 (`takeAllFrom` onto an empty object, `mergeFrom` onto another).
 
 `text.split(separator)` of two cells that came before gives a copy of the pieces kept then (`VM::splitHits`, 64 places, 256 pieces at

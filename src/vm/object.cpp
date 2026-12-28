@@ -1314,7 +1314,7 @@ bool JSObject::takeAllFrom(VM& vm, JSObject* from, const JSArray* but)
         // (Another name can have the same bit: `keyBits` alone does not tell.)
         (!known && (theirs->keyBits & keyBit(vm.atoms.symHasInstance)) && theirs->indexOf(vm.atoms.symHasInstance) >= 0))
         return false;
-    constexpr std::uint32_t kMost = 32;
+    constexpr std::uint32_t kMost = 256;  // (`places` below)
     std::uint32_t count = theirs->count;
     if (count > kMost)
         return false;
@@ -1380,7 +1380,7 @@ bool JSObject::mergeFrom(VM& vm, JSObject* from)
 {
     Shape* const mine = shapeOf(vm);
     Shape* const theirs = from->shapeOf(vm);
-    constexpr std::uint32_t kMost = 32;
+    constexpr std::uint32_t kMost = 256;
     const std::uint32_t count = theirs->count;
     if (cls() != ObjClass::Plain || from->cls() != ObjClass::Plain || isProto() || count > kMost ||
         ((mine->flags | theirs->flags) & (Shape::kDictionary | Shape::kIndexNames)) ||

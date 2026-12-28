@@ -3557,6 +3557,22 @@ struct GraphLower
                     def(make1(NOp::IsCls, ty::Bool, o, 0, 256 | std::uint32_t(ObjClass::Array), ckObj(o)));
                     return true;
                 }
+                if (h->zeros == 1 || (h->zeros == 2 && B.vm_.arraySpeciesEpoch == B.vm_.globalEpoch && !noted(i_, note::Shape))) {
+                    Id n = h->zeros == 1 ? asI32(reg(in.b + 2u)) : kNo;
+                    if (n == kNo) {
+                        // (Of an array that has the shape and the species of all, as `arraySpeciesPristine` asks.)
+                        const Id o = arg(1);
+                        ckEpoch();
+                        ckShape(o, B.vm_.arraySpeciesShape);
+                        n = make(NOp::NonNeg, ty::Int, make(NOp::LdLen, ty::Int, o, ckCls(o, ObjClass::Array)));
+                    }
+                    const Id v = make(NOp::NewArr, ty::Obj, n);
+                    at(v).aux = std::uint32_t(ObjClass::Array);
+                    at(v).cond = 1;
+                    at(v).state = here();
+                    def(v);
+                    return true;
+                }
                 const Id v = callC(ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), reinterpret_cast<std::uint64_t>(h->fn), {kVm, 0, 1}, arg(1),
                                    in.c == 2 ? arg(2) : konst(JSValue::undefined()));
                 at(v).cond = h->writes ? 2 : 0;

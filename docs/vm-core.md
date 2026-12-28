@@ -312,6 +312,8 @@ that instruction (an "exit"), and the next compile does not guess there. What it
 - `const { id, ...rest } = o` copies the slots of the other names in one go (`takeAllFrom` with the names to leave out).
 - `Array.from({ length: n }, f)` has its loop in JavaScript, which runs in place in the caller when the object is written there
   (`arrayLoopAt`). `plainLike` says whether the object is one for the loop; else the native does it (`scriptFromSlow`).
+- The array that the loops of `map`, `filter` and `Array.from` fill is made in place, full of zeros, in the graph tier
+  (`ArrayHelper::zeros`, `arrayOfZeros` past the size that has its elements in the cell). `filter` cuts it at the end.
 - `for (const c of text)` along a string keeps the index in a register (`GraphLower::alongString`). A character of two units leaves.
 - `x ** k` for a constant whole `k` from 3 to 16 is products in line (`smallPower`). They are what `power` answers while the
   result is below 2^53: exact for a whole `x`, and products there too for others. Else the code calls `power`.

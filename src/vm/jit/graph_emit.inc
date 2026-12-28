@@ -4490,19 +4490,22 @@ struct GraphEmit
         }
         const std::uint32_t site = cls == ObjClass::Arguments || (cls == ObjClass::Array && (!literal || n.imm >= JSArray::kSmall)) ? 0 : seen.at(n.bc)->array;
         const std::uint32_t shape = literal ? 0 : std::uint32_t(n.imm >> 32);  // (of a class of arrays)
-        const std::uint64_t hole = cls == ObjClass::NumArray ? JSArray::kNumHole : kHole;
+        const bool zeros = n.cond;  // (as many as it has elements, else holes)
+        const std::uint64_t hole = zeros ? JSValue::int32(0).bits : cls == ObjClass::NumArray ? JSArray::kNumHole : kHole;
         B.allocArray(slow, cls, site, sized || !literal ? JSArray::kSmall : std::uint32_t(n.imm), shape);
         if (sized) {
             a.rawImm(kT3, hole);
             for (std::uint32_t k = 0; k < JSArray::kSmall; ++k)
                 ld(At::StrX, kT3, 8, std::int32_t(offsetof(JSArray, small) + 8 * k));
             ld(At::StrW, gpr(n.in[0], kT0), 8, kArrayLength);
+            if (zeros)
+                ld(At::StrW, gpr(n.in[0], kT0), 8, kArrayPacked);
         }
         Label& long_ = labels.emplace_back();
         if (sized) {
             Label& made = labels.emplace_back();
             a.bind(made);
-            later.push_back([this, x = n.in[0], place = place_, cls, site, hole, shape = shape ? shape : seen.arrayShape, &slow, &long_, &made] {
+            later.push_back([this, x = n.in[0], place = place_, cls, site, hole, zeros, shape = shape ? shape : seen.arrayShape, &slow, &long_, &made] {
                 // More elements than that, still in the cell: its size is found here.
                 static_assert(JSArray::bytesFor(JSArray::kMostSmall) == 512 && sizeof(JSArray) % 16 == 0, "a size class for each two elements");
                 a.bind(slow);
@@ -4543,6 +4546,8 @@ struct GraphEmit
                 ld(At::StrW, w, 8, kArrayCapacity);
                 a.rawImm(kT3, std::uint64_t(site) << 32);
                 ld(At::StrX, kT3, 8, kArrayPacked);
+                if (zeros)
+                    ld(At::StrW, w, 8, kArrayPacked);
                 a.rawImm(kT3, hole);
                 a.bind(more);
                 a.raw(0xA8810000u | std::uint32_t(kT3) << 10 | 3u << 5 | std::uint32_t(kT3));  // stp, 16 bytes on
@@ -4560,7 +4565,14 @@ struct GraphEmit
             return;
         }
         Label& done = labels.emplace_back();
-        coldWays(v, sized ? long_ : slow, [this, x = n.in[0], bc = n.bc, shape](Label&) {
+        coldWays(v, sized ? long_ : slow, [this, x = n.in[0], bc = n.bc, shape, zeros](Label&) {
+            if (zeros) {
+                a.raw(0x2A0003E0u | unsigned(gpr(x, kT0)) << 16 | 1u);  // mov w1, w
+                movX(0, kVm);
+                cCall(reinterpret_cast<std::uint64_t>(&arrayOfZeros));
+                movX(kT3, 8);
+                return;
+            }
             if (x != kNo)
                 a.raw(0x2A0003E0u | unsigned(gpr(x, kT0)) << 16 | 1u);  // mov w1, w
             else

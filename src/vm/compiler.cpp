@@ -1455,14 +1455,15 @@ private:
     /// Object literals get room in their cells for the names that the code after them gives them too (`const o = {}; o.a = 1;`).
     static void roomForLater(CodeBlock& block)
     {
-        constexpr std::uint32_t kLook = 400, kSome = 7, kMost = 15;  // (instructions; names, where some may not be given; names)
+        constexpr std::uint32_t kLook = 4000, kSome = 7, kMost = 15;  // (instructions; names, where some may not be given; names)
+        std::size_t left = 40000;  // (looks at instructions, in a function of many literals)
         for (std::size_t at = 0; at < block.code.size(); ++at) {
             if (block.code[at].opcode() != Op::NewObject)
                 continue;
             std::uint32_t in[2] = {block.code[at].a, block.code[at].a}, n = 0, most = kMost;
             std::uint16_t names[kMost];
             const std::size_t end = std::min<std::size_t>(block.code.size(), at + kLook);
-            for (std::size_t i = at + 1; i < end && n < most; ++i) {
+            for (std::size_t i = at + 1; i < end && n < most && left; ++i, --left) {
                 const Ins& x = block.code[i];
                 const Op op = x.opcode();
                 if (op == Op::Mov && in[0] == in[1] && x.b == in[0]) {

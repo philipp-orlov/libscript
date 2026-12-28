@@ -921,7 +921,7 @@ const Box* boxAt(VM& vm, const CodeBlock& c, std::uint32_t at, unsigned reg, uns
     if (w < 0)
         return nullptr;
     const Ins& in = c.code[std::size_t(w)];
-    if (in.opcode() == Op::LoadK && c.consts[in.kIndex()].isCell() && c.consts[in.kIndex()].asCell()->kind == detail::CellKind::Box)
+    if (in.opcode() == Op::LoadK && c.consts[in.kIndex()].isCell() && kindOf(c.consts[in.kIndex()].asCell()) == Kind::Box)
         return reinterpret_cast<const Box*>(c.consts[in.kIndex()].asCell());
     if (in.opcode() == Op::FnBox)
         if (const JSValue f = heldAt(vm, c, std::uint32_t(w), in.b, depth); isFunction(f))

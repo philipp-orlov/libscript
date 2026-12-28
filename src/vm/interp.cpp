@@ -2852,7 +2852,7 @@ bool asyncGeneratorPristine(VM& vm, JSObject* o)
 bool pairIterator(VM& vm, JSValue iterator, JSValue next) noexcept
 {
     if (bi::walksTable(iterator, next))
-        return asObject(iterator)->cls() == ObjClass::Map && arrayIterationProtosIntact(vm);
+        return asObject(iterator)->cls() == ObjClass::Map && next.asNumber() >= 0 && arrayIterationProtosIntact(vm);
     if (!isFunction(next) || !isObject(iterator) || asObject(iterator)->cls() != ObjClass::Iterator)
         return false;
     bi::IteratorState* st = bi::iteratorStateOf(asObject(iterator));
@@ -2919,6 +2919,13 @@ bool iteratorOf(VM& vm, JSValue src, JSValue* iterator, JSValue* next)
     }
     if (isObject(src) && bi::tableIterate(vm, src, iterator, next))
         return true;
+    if (isObject(src) && bi::nativeIterates(vm, asObject(src))) {
+        retain(src);
+        *iterator = src;
+        *next = vm.origNativeNext[bi::iteratorStateOf(asObject(src))->family];
+        retain(*next);
+        return true;
+    }
     const JSValue method = getPropertyMega(vm, src, vm.atoms.symIterator);
     return !method.isException() && iteratorBy(vm, src, method, iterator, next);
 }
@@ -7010,6 +7017,14 @@ int jitDelegateDone(VM& vm, std::uint32_t index)
     return delegateDone(vm, vm.frameTop - 1, c.ins);
 }
 
+/// What `iteratorOf` finds in `src`, which is no Map and no Set, for `noteIter`.
+static std::uint8_t iterKind(VM& vm, JSValue src)
+{
+    if (!isObject(src))
+        return elemprof::kOtherIter;
+    return generatorPristine(vm, asObject(src)) ? elemprof::kGenIter : bi::nativeIterates(vm, asObject(src)) ? elemprof::kNativeIter : elemprof::kOtherIter;
+}
+
 static void noteIter(CodeBlock* code, std::uint32_t index, std::uint8_t what)
 {
     if (code->elemProf.empty())
@@ -7039,7 +7054,7 @@ int jitGetIteratorObj(VM& vm, std::uint32_t index)
     JitCtx c = jitCtx(vm, index, false);
     JSValue iterator, next;
     const JSValue src = c.R[c.ins->b];
-    noteIter(c.code, index, isObject(src) && generatorPristine(vm, asObject(src)) ? elemprof::kGenIter : elemprof::kOtherIter);
+    noteIter(c.code, index, iterKind(vm, src));
     if (!iteratorOf(vm, src, &iterator, &next))
         return 0;
     setReg(vm, c.R[c.ins->a + 1], next);
@@ -7716,8 +7731,7 @@ int jitIterInit(VM& vm, std::uint32_t index)
         // Any other iterable.
         JSValue iterator, next;
         const bool walk = bi::tableWalk(vm, src, &next);
-        const bool gen = !walk && isObject(src) && generatorPristine(vm, asObject(src));
-        noteIter(c.code, index, walk ? elemprof::kTableIter : gen ? elemprof::kGenIter : elemprof::kOtherIter);
+        noteIter(c.code, index, walk ? elemprof::kTableIter : iterKind(vm, src));
         if (walk) {
             retain(src);
             setReg(vm, R[ins->a + 1], next);
@@ -7845,7 +7859,7 @@ int jitIterNext(VM& vm, std::uint32_t index)
     if (!R[it + 1].isInt32() || !isArray(R[it]))
         noteNotArray(c.code, index);
     if (bi::walksTable(R[it], R[it + 1])) {
-        noteIter(c.code, index, asObject(R[it])->cls() == ObjClass::Set ? elemprof::kTableIter : elemprof::kOtherIter);
+        noteIter(c.code, index, asObject(R[it])->cls() == ObjClass::Set || R[it + 1].asNumber() < 0 ? elemprof::kTableIter : elemprof::kOtherIter);
         JSValue item = bi::tableWalkItem(vm, R[it], &R[it + 1]);
         if (item.isHole()) {
             R[it + 1] = JSValue::undefined();

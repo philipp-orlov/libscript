@@ -321,8 +321,19 @@ struct ArrayIterLayout
     std::int32_t target, index, finished;
     std::uint8_t arrayValues, arrayPairs;
 };
+/// The state of a walk of a Map's keys or values: these bits over the number of the entry given last. (In a double, past the
+/// limit: `bi::walkState`.)
+namespace walk {
+inline constexpr std::uint32_t kLimit = 1u << 30, kKeys = 1u << 31, kValues = kKeys | kLimit;
+}
 namespace bi {
 ArrayIterLayout arrayIterLayout() noexcept;
+/// Whether `next` and `Symbol.iterator` of the iterators of Maps (`map`) or Sets are as made.
+bool tableItersIterate(VM& vm, bool map);
+/// Whether no iterator of an array, a Map or a Set has a `return`; when that changes, `globalEpoch` does.
+bool nothingCloses(VM& vm);
+/// What the native `f` gives for a Map or a Set: 1 the iterator it has as `Symbol.iterator`, 2 a Map's keys, 3 a Map's values; else 0. `map`: of a Map.
+int tableIteratorOf(JSFunction* f, bool* map) noexcept;
 }
 /// `Array.prototype.push` and `pop`: compiled code does the usual case itself.
 FastNative objectCtorNative() noexcept;

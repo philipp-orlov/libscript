@@ -633,7 +633,7 @@ struct RealmState
     std::uint32_t adderEpoch[4] = {~0u, ~0u, ~0u, ~0u};
     const JSObject* adderProto[4] = {};
     std::uint32_t collections = 1;  ///< how many there were (`GraphExits::forgotAt`)
-    std::uint32_t tableNextEpoch[3] = {~0u, ~0u, ~0u};  ///< the same for the iterators of Sets, Maps and arrays (`bi::appendTable`)
+    std::uint32_t nativeIterEpoch[6] = {~0u, ~0u, ~0u, ~0u, ~0u, ~0u};  ///< the same for the families of iterators (`bi::familyIterates`)
     std::uint32_t tableShapes[2][2] = {};  ///< the shapes of such tables, for compiled code (`bi::tableWalk`)
     /// The slot of `Array[Symbol.species]` as made, and where `globalEpoch` was when arrays were found to make plain arrays.
     JSValue arraySpecies = JSValue::undefined();

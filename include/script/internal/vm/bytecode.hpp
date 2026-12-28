@@ -102,9 +102,10 @@ inline constexpr std::uint16_t kArguments = 512;  ///< an `arguments` object: in
 inline constexpr std::uint16_t kNamed = 1024;  ///< an object without elements read by a name (`o[k]` of a string k)
 /// Of an `IterNext`, which reads no element: the iterator was one of a Map's or a Set's keys or values, or another. Of an
 /// `IterInit`: a Map or a Set began to be walked (`bi::tableWalk`), or something else that is no array. Of an `IterInit` or a
-/// `GetIteratorObj`: a generator that iterates as made. Of an `IterInit` or an `IterNext`: a typed array, of doubles or of a kind in
+/// `GetIteratorObj`: a generator that iterates as made, or an iterator of the runtime (`bi::nativeIterates`). Of an `IterInit` or an `IterNext`: a typed array, of doubles or of a kind in
 /// `CodeBlock::elemKinds`. Of a `JNotPairs`: the entries of an array.
-inline constexpr std::uint8_t kTableIter = 1, kOtherIter = 2, kGenIter = 4, kTypedIter = 8, kDoublesIter = 16, kArrayEntries = 32;
+inline constexpr std::uint8_t kTableIter = 1, kOtherIter = 2, kGenIter = 4, kTypedIter = 8, kDoublesIter = 16, kArrayEntries = 32,
+                              kNativeIter = 64;
 }  // namespace elemprof
 
 /// The index of an array's or a string's iteration whose end a pattern has met (`IterNext` with a c): no element is there, also

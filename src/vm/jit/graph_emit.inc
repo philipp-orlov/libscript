@@ -5872,19 +5872,19 @@ struct GraphEmit
             a.rawBranch(end);
         });
     }
-    /// `TabVal`: the value of the entry that ends there, undefined for 0; with `aux` its key, a hole for 0.
+    /// `TabVal`: the value of the entry that ends there, undefined for 0; with bit 0 of `aux` its key, with bit 1 a hole for 0.
     void tabValue(Id v)
     {
-        const bool key = nd(v).aux;
+        const bool key = nd(v).aux & 1, hole = nd(v).aux & 2;
         const int e = gpr(nd(v).in[0], kT3), d = outG(v);
         Label& none = labels.emplace_back();
         Label& end = labels.emplace_back();
         a.rawZero(false, true, e, none);
         ld(At::LdrX, d, e, (key ? tableLayout().key : tableLayout().value) - 32);
         a.bind(end);
-        later.push_back([this, d, key, &none, &end] {
+        later.push_back([this, d, hole, &none, &end] {
             a.bind(none);
-            a.rawImm(d, key ? kHole : kUndefined);
+            a.rawImm(d, hole ? kHole : kUndefined);
             a.rawBranch(end);
         });
     }

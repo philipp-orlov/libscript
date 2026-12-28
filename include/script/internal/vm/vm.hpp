@@ -1473,7 +1473,7 @@ struct VM : EngineRuntime, RealmState
     {
         Key of = nullptr, name = nullptr;
     };
-    BoundName boundNames[16];
+    BoundName boundNames[64];
     /// What `Object.keys` answers for objects of a shape (`names`, which no program sees), by the low bits of the shape's number.
     /// It is made for a shape that comes twice in a row there (`missed`).
     struct ShapeKeys

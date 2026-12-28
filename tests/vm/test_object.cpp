@@ -201,7 +201,7 @@ TEST(aThousandPropertiesKeepOrderAndValues)
     release(toJSValue(o));
 }
 
-TEST(attributesChangeAsATransitionOrByDictionary)
+TEST(attributesChangeByTheShape)
 {
     Fixture f;
     JSObject* o = plain(f);
@@ -213,7 +213,7 @@ TEST(attributesChangeAsATransitionOrByDictionary)
     CHECK(!o->isDictionary(f.vm));  // the last one added: a transition
     CHECK(o->findOwn(f.vm, b, &attrs) && attrs == attr::kEnumerable);
     CHECK(o->setAttrs(f.vm, a, attr::kEnumerable));
-    CHECK(o->isDictionary(f.vm));
+    CHECK(!o->isDictionary(f.vm));  // another: the shape with the same names (`shapeWithAttrs`)
     CHECK(o->findOwn(f.vm, a, &attrs) && attrs == attr::kEnumerable);
     CHECK(!o->setAttrs(f.vm, f.key("nope"), 0));
     // A property that is not configurable stays.

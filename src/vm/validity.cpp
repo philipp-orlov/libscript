@@ -5,6 +5,8 @@
 //
 // `validityOf(P)` is registered with every object above `P` (and `P` itself), so a change to any of them reaches it
 // directly: no walk down from the changed object, and no global epoch that one freed prototype anywhere would move.
+#include <utility>
+
 #include "script/internal/vm/census.hpp"
 #include "script/internal/vm/bytecode.hpp"
 #include "script/internal/vm/object.hpp"
@@ -84,6 +86,20 @@ void VM::endValidity(ValidityCell* cell) noexcept
     cell->valid = 0;
     for (std::uint32_t n = std::exchange(cell->reads, 0); n; n = megaRead->entry[(n - 1) / 2].after[(n - 1) % 2])
         megaRead->place[(n - 1) / 2].tag = 0;
+}
+
+void VM::protoLosesNames() noexcept
+{
+    constexpr std::uint64_t kMost = 16;
+    if (!chainMark)
+        return;
+    chainMark += std::uint64_t(1) << 48;
+    if (chainMark >= kChainMark + (kMost << 48))
+        chainMark = 0;
+    if (ValidityCell* const cell = std::exchange(chainNames_, nullptr)) {
+        endValidity(cell);
+        releaseValidity(cell);
+    }
 }
 
 ValidityCell* VM::absenceOf(JSObject* o)

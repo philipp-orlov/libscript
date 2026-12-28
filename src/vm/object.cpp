@@ -1145,6 +1145,7 @@ void JSObject::setProto(VM& vm, JSObject* next)
         if (vm.hasInstanceSeen && vm.inheritsHasInstance(next))
             vm.hasInstanceGained();
         vm.invalidateChain(this);
+        vm.protoLosesNames();
     }
 }
 
@@ -1422,8 +1423,10 @@ bool JSObject::deleteOwn(VM& vm, Key key)
         *slotAt(t->count) = JSValue::undefined();
         h.shape = t->id;
         release(old);
-        if (isProto())
+        if (isProto()) {
             vm.invalidateChain(this);
+            vm.protoLosesNames();
+        }
         return true;
     }
     Shape* s = shapeOf(vm);
@@ -1467,8 +1470,10 @@ bool JSObject::deleteOwn(VM& vm, Key key)
         }
     }
     release(removed);
-    if (isProto())
+    if (isProto()) {
         vm.invalidateChain(this);
+        vm.protoLosesNames();
+    }
     return true;
 }
 

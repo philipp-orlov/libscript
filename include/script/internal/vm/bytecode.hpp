@@ -416,12 +416,12 @@ struct CodeHead
     CodeBlock* stubParent = nullptr;
     std::uint32_t stubIndex = 0;
     bool constructed = false;  ///< a frame `new` made of it has turned hot
-    bool mixedStrict = false;  ///< a function run in place is strict and this one is not, or the other way round (`strictAt`)
     struct Tries
     {
         bool noHelper : 1;        ///< no helper thread writes its baseline code (`BaseJob::give`)
         bool loopShapesVary : 1;  ///< a loop of its optimized code was refused an object for its shape
-    } tries{false, false};
+        bool mixedStrict : 1;     ///< a function run in place is strict and this one is not, or the other way round (`strictAt`)
+    } tries{false, false, false};
     struct Merges
     {
         std::uint8_t again : 4;  ///< how often merging took in a callee found hot later (`noteHot`)
@@ -609,7 +609,7 @@ struct CodeBlock : CodeHead
     /// Whether the code of instruction `index` is strict: that of the function run in place there, or the block's own.
     bool strictAt(std::size_t index) const noexcept
     {
-        const InlineSite* const in = mixedStrict ? siteAt(index) : nullptr;
+        const InlineSite* const in = tries.mixedStrict ? siteAt(index) : nullptr;
         return ((in && in->callee ? in->callee->flags : flags) & kStrict) != 0;
     }
     struct GenPlan* gen = nullptr;  ///< what a suspended frame of a generator keeps (`planSuspends`); owned

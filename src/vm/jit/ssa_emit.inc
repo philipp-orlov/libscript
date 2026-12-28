@@ -13287,7 +13287,7 @@ void Baseline::loadToInt32(std::uint32_t v, Reg dst, Label& bad)
             a_.bind(dbl);
             a_.test(dst, R14);
             a_.jcc(CNE, number);
-            boolToInt32(dst, dst, bad);
+            primToInt32(dst, dst, bad);
             a_.jmp(done);
             a_.bind(number);
             a_.mov(RDX, dst);

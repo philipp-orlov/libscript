@@ -545,9 +545,10 @@ enum : std::uint16_t {
     X(TabSeq, I32, nf::Load)                                      \
     X(CkGenIter, None, nf::Load | nf::Guard)                      \
     /* The `Dictionary` of a plain object, or an empty one; `o[n]` of a whole number by its `ints` (`aux` 1: what is not there is undefined). */ \
-    /* `for...in`: an object's shape id, a check that such a shape is `Shape::kListed`, and the slot of a whole number. */ \
+    /* `for...in`: an object's shape id, a check that such a shape is `Shape::kListed`, that it gives a mark (`VM::chainMark`), and the slot of a whole number. */ \
     X(LdShape, I32, nf::Load)                                     \
     X(CkListed, None, nf::Load | nf::Guard)                       \
+    X(CkChain, None, nf::Pure | nf::Guard)                        \
     X(LdNth, Tag, nf::Load)                                       \
     X(LdDict, Ptr, nf::Load)                                      \
     X(LdInt, Tag, nf::Load | nf::Guard | nf::CCall)               \

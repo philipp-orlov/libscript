@@ -1817,10 +1817,19 @@ struct GraphEmit
             later.push_back([this, x, d, bad, &dbl, &back] {
                 a.bind(dbl);
                 rrr(0xEB000000u, kT3, x, kOff);
+                Label prim;
                 if (bad)
-                    cond(LO, *bad);
+                    cond(LO, prim);
                 fmovDX(kVT, kT3);
                 a.raw(0x1E7E0000u | unsigned(kVT) << 5 | unsigned(d));
+                a.rawBranch(back);
+                if (!bad)
+                    return;
+                // True is 1, and false, undefined and null are 0: of the four only true is odd, and a cell is far above.
+                a.bind(prim);
+                cmpXI(x, unsigned(kUndefined));
+                cond(HI, *bad);
+                a.raw(0x12000000u | unsigned(x) << 5 | unsigned(d));  // and d, x, 1
                 a.rawBranch(back);
             });
             break;
@@ -2891,6 +2900,12 @@ struct GraphEmit
             a.rawImm(kT2, Shape::kListed);
             rrr(0x6A000000u, kZ, kT3, kT2);
             cond(EQ, out(v));
+            return;
+        case NOp::CkChain:
+            a.rawImm(kT3, n.imm);
+            a.raw(0x8B204000u | unsigned(gpr(n.in[0], kT0)) << 16 | unsigned(kT3) << 5 | unsigned(kT3));  // add x17, x17, w, uxtw
+            cmpX(gpr(n.in[1], kT1), kT3);
+            cond(NE, out(v));
             return;
         case NOp::LdNth: loadNth(v); break;
         case NOp::LdInt: loadInt(v); break;

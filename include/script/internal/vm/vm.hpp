@@ -1454,6 +1454,10 @@ struct VM : EngineRuntime, RealmState
     };
     static constexpr std::size_t kPlainIndexReads = 256;
     PlainIndexRead plainIndexReads[kPlainIndexReads];
+    PlainIndexRead& plainIndexReadOf(std::uint32_t shape, std::int32_t n) noexcept
+    {
+        return plainIndexReads[(shape * 0x9e3779b1u + std::uint32_t(n) * 0x85ebca6bu) >> 24];
+    }
     /// The names of the proxy traps, each interned when first asked for, by the address of its literal (`trapOf`).
     struct TrapKey
     {
@@ -1722,7 +1726,7 @@ struct VM : EngineRuntime, RealmState
     /// The entry holds a count of each name.
     struct ForInNames
     {
-        static constexpr std::size_t kChain = 4;
+        static constexpr std::size_t kChain = 8;
         std::uint32_t shapes[kChain] = {};
         std::uint32_t depth = 0;
         bool own = false;  ///< the names are all the object's own: no prototype lists one
@@ -1731,8 +1735,16 @@ struct VM : EngineRuntime, RealmState
         /// by index (no program sees it then); undefined until one is made.
         JSValue keys = JSValue::undefined();
     };
-    static constexpr std::size_t kForInNames = 16;
+    static constexpr std::size_t kForInNames = 64;
     ForInNames forInNames[kForInNames];
+    /// The mark of a `for...in` whose names are not all the object's own (`forInMark`): this and the object's shape id, together a
+    /// double no program sees. It moves when a prototype loses a name or its own prototype (`protoLosesNames`), and after a few
+    /// times there are no such marks any more (0). `chainNames` is a cell that ends then too, for optimized code.
+    static constexpr std::uint64_t kChainMark = std::uint64_t(0x4000) << 48;
+    std::uint64_t chainMark = kChainMark;
+    ValidityCell* chainNames_ = nullptr;
+    ValidityCell* chainNames() { return chainNames_ ? chainNames_ : (chainNames_ = allocValidity()); }
+    void protoLosesNames() noexcept;
     /// Short joins of two interned strings and the atom they make (`concatStrings`): a name built as `"visit" + name`
     /// each time is found here, not made and then looked up. A pair met once is noted without `joined` (and no count:
     /// a pair noted by mistake only makes a join an atom); met again, the join is made an atom, and the entry holds a

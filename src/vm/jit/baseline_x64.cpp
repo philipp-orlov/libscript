@@ -5714,7 +5714,7 @@ private:
         a_.mov32(dst, src);
         a_.jmp(done);
         a_.bind(other);
-        boolToInt32(dst, src, bad);
+        primToInt32(dst, src, bad);
         a_.jmp(done);
         a_.bind(dbl);
         a_.test(src, R14);
@@ -5736,13 +5736,13 @@ private:
         a_.mov32(dst, dst);
         a_.bind(done);
     }
-    /// `src`, which is no number, as an int32 in `dst` when it is a boolean; else `bad`.
-    void boolToInt32(Reg dst, Reg src, Label& bad)
+    /// `src`, which is no number, as an int32 in `dst` when it is a boolean, undefined or null; else `bad`.
+    void primToInt32(Reg dst, Reg src, Label& bad)
     {
-        a_.mov(RDX, src);
-        a_.aluI(1, RDX, 1);
-        a_.cmpI(RDX, std::int32_t(kTrue));
-        a_.jcc(CNE, bad);
+        // (Of 2, 6, 7 and 10 only `true` is odd: a cell is far above.)
+        static_assert(kNull == 2 && kFalse == 6 && kTrue == 7 && kUndefined == 10, "");
+        a_.cmpI(src, std::int32_t(kUndefined));
+        a_.jcc(CA, bad);
         a_.mov32(dst, src);
         a_.aluI32(4, dst, 1);
     }
@@ -7206,8 +7206,14 @@ void Baseline::emit(std::uint32_t i)
         Label look;
         a_.jcc(CE, look);
         a_.mov(RAX, R(in.b));
-        a_.mov32(RAX, mem(RAX, 0));
+        a_.mov32(RDX, mem(RAX, 0));
+        a_.mov(RAX, RDX);
         a_.or_(RAX, R14);
+        a_.cmp(RAX, RCX);
+        a_.jcc(CE, fall);
+        a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&vm_.chainMark));
+        a_.mov(RAX, mem(RAX, 0));
+        a_.or_(RAX, RDX);
         a_.cmp(RAX, RCX);
         a_.jcc(CE, fall);
         a_.bind(look);
@@ -9402,7 +9408,7 @@ bool Baseline::megaTable()
 void Baseline::keysOf(std::uint32_t i, const Ins& in)
 {
     using Names = VM::ForInNames;
-    static_assert(VM::kForInNames == 16, "the entry is the shape's low four bits");
+    static_assert((VM::kForInNames & (VM::kForInNames - 1)) == 0, "the entry is the shape's low bits");
     Label& bad = slow(i, &helperThunk<jitKeysOf>);
     const auto entries = reinterpret_cast<std::uint64_t>(&vm_.forInNames[0]);
     const auto shapesAt = std::int32_t(offsetof(Names, shapes)), depthAt = std::int32_t(offsetof(Names, depth));
@@ -9451,7 +9457,7 @@ void Baseline::keysOf(std::uint32_t i, const Ins& in)
     if (code_->flags & (CodeBlock::kGenerator | CodeBlock::kAsync)) {
         a_.movImm(RAX, kUndefined);
     } else {
-        Label notOwn, have;
+        Label notOwn, none, have;
         a_.mov(RAX, R(in.b));
         a_.mov32(RDX, mem(RAX, 0));
         entry(RDX);
@@ -9460,7 +9466,15 @@ void Baseline::keysOf(std::uint32_t i, const Ins& in)
         a_.mov32(RAX, mem(RAX, 0));
         a_.or_(RAX, R14);
         a_.jmp(have);
-        a_.bind(notOwn);
+        a_.bind(notOwn);  // (the entry's objects are plain, up to the last)
+        a_.mov32(RDX, mem(RAX, 0));
+        a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&vm_.chainMark));
+        a_.mov(RAX, mem(RAX, 0));
+        a_.test(RAX, RAX);
+        a_.jcc(CE, none);
+        a_.or_(RAX, RDX);
+        a_.jmp(have);
+        a_.bind(none);
         a_.movImm(RAX, kUndefined);
         a_.bind(have);
     }

@@ -753,21 +753,6 @@ struct GraphLower
                 return asI32(v);
         return make(NOp::TruncTag, ty::Int, v);
     }
-    /// ToInt32 of a number, undefined, null or a truth value; 0 for others.
-    static std::uint64_t graphPlainBits(std::uint64_t v) noexcept
-    {
-        const JSValue n = JSValue::raw(graphPlainNumber(v));
-        return n.bits ? JSValue::int32(toInt32(n.asNumber())).bits : 0;
-    }
-    /// The same where no number was met.
-    Id asPlainBits(Id v)
-    {
-        using namespace graph;
-        if (at(v).rep != Rep::Tag || within(at(v).type, ty::Num | ty::Bool))
-            return asBits(v);
-        const Id n = pureC(ty::Int, reinterpret_cast<std::uint64_t>(&graphPlainBits), {0}, asTag(v));
-        return make(NOp::UntagI32, ty::Int, n, ckNot(n, 0));
-    }
     Id asBool(Id v)
     {
         using namespace graph;
@@ -4608,12 +4593,10 @@ struct GraphLower
         case Op::BitAndI: case Op::BitOrI: case Op::BitXorI: case Op::ShlI: case Op::ShrI: case Op::UShrI: case Op::BitNot: {
             const bool imm = op != Op::BitAnd && op != Op::BitOr && op != Op::BitXor && op != Op::Shl && op != Op::Shr && op != Op::UShr;
             const std::uint16_t ta = think(in.b), tb = imm ? std::uint16_t(ty::Int) : think(in.c);
-            const bool plain = noted(i_, note::NotNum) || (prof(i_) & 8) || !(ta & (ty::Num | ty::Bool)) || !(tb & (ty::Num | ty::Bool));
-            constexpr std::uint16_t easy = ty::Num | ty::Bool | ty::Undef | ty::Null;
-            if (plain && (noted(i_, note::Miss) || (prof(i_) & kProfBig) || !(ta & easy) || !(tb & easy)))
+            if (noted(i_, note::NotNum) || (prof(i_) & 8) || !(ta & (ty::Num | ty::Bool | ty::Undef | ty::Null)) || !(tb & (ty::Num | ty::Bool | ty::Undef | ty::Null)))
                 return operatorOf(op, in.b, imm ? code.nregs : in.c);
-            const Id a = plain ? asPlainBits(reg(in.b)) : asBits(reg(in.b));
-            const Id b = op == Op::BitNot ? kint(-1) : imm ? kint(imm16()) : plain ? asPlainBits(reg(in.c)) : asBits(reg(in.c));
+            const Id a = asBits(reg(in.b));
+            const Id b = op == Op::BitNot ? kint(-1) : imm ? kint(imm16()) : asBits(reg(in.c));
             NOp what = NOp::XorI;
             switch (op) {
             case Op::BitAnd: case Op::BitAndI: what = NOp::AndI; break;
@@ -5054,9 +5037,17 @@ struct GraphLower
             return;
         case Op::ForInHas: {
             // The object as the loop found it: it has every name still.
-            if (noted(i_, note::Shape) || (i_ < code.prof.size() && (code.prof[i_] & opt::kProfFailed)) || !within(typeReg(in.b + 1u), ty::Int))
+            const bool own = within(typeReg(in.b + 1u), ty::Int);
+            if (noted(i_, note::Shape) || (i_ < code.prof.size() && (code.prof[i_] & opt::kProfFailed)) || (!own && !B.vm_.chainMark))
                 return branchGeneric();
             const Id o = asTag(reg(in.b));
+            if (!own) {
+                // (Names it inherits too, `forInMark`.)
+                ckValid(B.vm_.chainNames());
+                make1(NOp::CkChain, 0, make(NOp::LdShape, ty::Int, o, ckObj(o)), B.vm_.chainMark, 0, asTag(reg(in.b + 1u)));
+                branch(kint(1), false);
+                return;
+            }
             const Id same = make(NOp::CkI, 0, make(NOp::LdShape, ty::Int, o, ckObj(o)), asI32(reg(in.b + 1u), false));
             at(same).cond = EQ;
             branch(kint(1), false);

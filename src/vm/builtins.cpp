@@ -6392,6 +6392,7 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaHasOwn(VM* vm, std::uint64_t 
     }
 }
 
+FastNative objectCreateNative() noexcept { return objectCreate; }
 FastNative objectNative() noexcept
 {
     return objectCtor;

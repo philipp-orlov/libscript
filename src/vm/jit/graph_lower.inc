@@ -26,6 +26,17 @@ static std::uint64_t graphReadValue(VM* vm, std::uint64_t value, Key key) noexce
     JSObject* const proto = v.isNumber() ? vm->protos.number : isString(v) ? vm->protos.string : v.isBool() ? vm->protos.boolean : nullptr;
     return proto ? graphReadAny(vm, toJSValue(proto).bits, key) : graphReadAny(vm, value, key);
 }
+/// `Object.create(proto)`; 0 where `proto` is no object.
+static std::uint64_t graphCreate(VM* vm, std::uint64_t proto) noexcept
+{
+    if (!isObject(JSValue::raw(proto)))
+        return 0;
+    try {
+        return toJSValue(vm->newObject(asObject(JSValue::raw(proto)))).bits;
+    } catch (...) {
+        return 0;
+    }
+}
 /// The symbols that name properties of `value`, where there are none: a new array; else 0.
 static std::uint64_t graphNoSymbols(VM* vm, std::uint64_t value) noexcept
 {
@@ -3474,6 +3485,14 @@ struct GraphLower
                 newArray();
                 return true;
             }
+        if (in.c == 1 && within(think(in.b + 2u), ty::Null) && inPlace())
+            if (JSFunction* const f = nativeGuess(); f && f->rare() && f->rare()->native == objectCreateNative()) {
+                // `Object.create(null)`: a literal under no prototype.
+                callee(f);
+                ckBits(arg(1), JSValue::null().bits);
+                newObject(B.vm_.rootShapeFor(nullptr, 3)->id, 3 | 0xFFFFFFu << 8);
+                return true;
+            }
         if (JSFunction* const f = in.c == 1 && (think(in.b + 2u) & ty::Obj) ? nativeGuess() : nullptr; f && f->rare() && !otherRealm(B.vm_, f)) {
             if (f->rare()->native == objectNative()) {
                 // `Object(o)` of an object: that one.
@@ -3481,6 +3500,12 @@ struct GraphLower
                 const Id o = arg(1);
                 ckObj(o);
                 def(o);
+                return true;
+            }
+            if (f->rare()->native == objectCreateNative()) {
+                callee(f);
+                def(callC(ty::Obj, reinterpret_cast<std::uint64_t>(&graphCreate), {kVm, 0}, arg(1)));
+                G.callees.back().made = true;
                 return true;
             }
             if (f->rare()->native == ownNamesNative() && f->rare()->nativeData) {
@@ -3524,6 +3549,20 @@ struct GraphLower
             const Id v = make(NOp::ArrCall, in.c ? std::uint16_t(ty::Num) : std::uint16_t(ty::Any & ~(ty::Hole | ty::Uninit | ty::Box)), o, in.c ? arg(1) : kNo, tok);
             at(v).aux = in.c;
             at(v).flag |= rest;
+            at(v).state = here();
+            def(v);
+            return true;
+        }
+        if (JSFunction* const f = in.c == 2 && ((think(in.b + 2u) | think(in.b + 3u)) & ~ty::Num) ? nativeGuess() : nullptr;
+            f && f->rare() && f->rare()->native == arrayPushNative() && !otherRealm(B.vm_, f) && (restHoles() & graph::kFRest)) {
+            // `push(a, b)`: both into a plain array that has the room.
+            callee(f);
+            const Id o = arg(0);
+            const Id second = arg(2);
+            const Id v = make(NOp::ArrCall, ty::Num, o, arg(1), ckObj(o));
+            at(v).in[3] = second;
+            at(v).aux = 2;
+            at(v).flag |= graph::kFRest;
             at(v).state = here();
             def(v);
             return true;

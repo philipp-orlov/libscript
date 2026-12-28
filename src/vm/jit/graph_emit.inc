@@ -4732,16 +4732,16 @@ struct GraphEmit
         cond(EQ, bad);
         std::uint32_t f = 0;
         A64::rawLogical(kShapeIndexMask, false, &f);
-        movX(kT1, o);
+        movX(kT1, o);  // (`o` may be in `kT0`)
         a.rawImm(kT2, reinterpret_cast<std::uint64_t>(B.vm_.shapeTable()));
+        a.rawImm(kT0, n.imm);
         a.bind(walk);
         ld(At::LdrW, kT3, kT1, 0);
         a.raw(0x12000000u | f | unsigned(kT3) << 5 | kT3);
         a.rawMemAt(At::LdrX, kT3, kT2, kT3);
         ld(At::LdrX, kT1, kT3, kShapeProto);
         a.rawZero(false, true, kT1, no);
-        a.rawImm(kT3, n.imm);
-        cmpX(kT1, kT3);
+        cmpX(kT1, kT0);
         cond(NE, walk);
         a.bind(yes);
         return kAlways;
@@ -4884,9 +4884,10 @@ struct GraphEmit
         const Node& n = nd(v);
         const int inputs = n.op == graph::NOp::PutElem ? 3 : 2;  // (then the token)
         std::uint64_t live = keptFor(v);
-        for (int k = 0; k < inputs; ++k)
-            if (const Loc l = A.in(n.in[k], place_); l >= 0)  // (a constant's too)
-                live |= 1ull << l;
+        for (int k = 0; k < 4; ++k)
+            if (n.in[k] != kNo && (k < inputs || (n.op == graph::NOp::ArrCall && n.aux == 2 && k == 3)))
+                if (const Loc l = A.in(n.in[k], place_); l >= 0)  // (a constant's too)
+                    live |= 1ull << l;
         const int o = gpr(n.in[0], kT0);
         const graph::List<int> r = kept(live);
         const std::int32_t room = save(r);
@@ -6222,7 +6223,7 @@ struct GraphEmit
     {
         using namespace graph;
         const Node& n = nd(v);
-        const bool push = n.aux != 0;
+        const bool push = n.aux != 0, two = n.aux == 2;  // (`two`: `push(a, b)`)
         Label& again = labels.emplace_back();
         a.bind(again);
         const int o = gpr(n.in[0], kT0), x = push ? gpr(n.in[1], kT1) : 0, d = outG(v);
@@ -6238,7 +6239,7 @@ struct GraphEmit
         };
         if (n.flag & kFRest) {
             // A plain array with room; the others after the code.
-            Label& other = labels.emplace_back();
+            Label& other = two ? cold : labels.emplace_back();
             holes(o, n.bc, other, true);
             static_assert(kHdrCls == kHdrFlags + 1);
             ld(At::LdrH, kT3, o, kHdrFlags);
@@ -6248,19 +6249,28 @@ struct GraphEmit
             cond(NE, other);
             ld(At::LdrW, 1, o, kArrayLength);
             ld(At::LdrW, kT3, o, kArrayCapacity);
-            cmpW(1, kT3);
+            if (two)
+                a.raw(0x11000400u | 1u << 5 | 8u);  // add w8, w1, 1
+            cmpW(two ? 8 : 1, kT3);
             cond(HS, cold);
             packed(o, 1, x, nd(n.in[1]).type);
             ld(At::LdrX, 2, o, kArrayElems);
             a.rawMemAt(At::StrX, x, 2, 1);
+            if (two) {
+                movX(1, 8);
+                const int y = gpr(n.in[3], kT1);
+                packed(o, 1, y, nd(n.in[3]).type);
+                a.rawMemAt(At::StrX, y, 2, 1);
+            }
             a.raw(0x11000400u | 1u << 5 | 3u);  // add w3, w1, 1
             ld(At::StrW, 3, o, kArrayLength);
             rrr(0xAA000000u, d, 3, kTag);
-            later.push_back([this, any, &other, &back] {
-                a.bind(other);
-                any();
-                a.rawBranch(back);
-            });
+            if (!two)
+                later.push_back([this, any, &other, &back] {
+                    a.bind(other);
+                    any();
+                    a.rawBranch(back);
+                });
         } else {
             any();
         }
@@ -6284,7 +6294,7 @@ struct GraphEmit
                 ld(At::LdrW, kT3, full, kArrayLength);
                 ld(At::LdrW, kT2, full, kArrayCapacity);
                 cmpW(kT3, kT2);
-                cond(graph::NE, no);
+                cond(graph::NE, no);  // (as when `two` have room for one)
                 moreRoom(v, again, no);
                 a.bind(no);
             }

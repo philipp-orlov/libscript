@@ -748,6 +748,8 @@ NATIVE(reflectApply)
     UNUSED();
     if (!isFunction(arg(args, argc, 0)))
         return typeError(vm, describe(vm, arg(args, argc, 0)) + " is not a function");
+    if (argc > 2 && isObject(args[2]))
+        return vm.functionApplyNative(vm, args[0], args + 1, 2, nullptr);  // (which does without the vectors, mostly)
     Vec<Handle> list;
     if (!listFromArrayLike(vm, arg(args, argc, 2), list))
         return JSValue::exception();

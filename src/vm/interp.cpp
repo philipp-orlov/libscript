@@ -7530,7 +7530,7 @@ int jitArrayPushPop(VM& vm, std::uint32_t index)
     vm.nativeCallee = f;
     // A `push` onto an array that is not a plain one, where nothing can intercept it: the site's guard learns its shape.
     const JSValue self = c.R[c.ins->b + 1];
-    if (c.ins->c == 1 && isObject(self) && asObject(self)->cls() == ObjClass::Array && vm.plainHoles(static_cast<JSArray*>(asObject(self))))
+    if (c.ins->c && isObject(self) && asObject(self)->cls() == ObjClass::Array && vm.plainHoles(static_cast<JSArray*>(asObject(self))))
         vm.noteHoleShape(c.code, index, static_cast<JSArray*>(asObject(self)));
     const JSValue res = r->native(vm, self, c.R + c.ins->b + 2, c.ins->c, r->nativeData);
     vm.newTarget = saved;

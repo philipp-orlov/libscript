@@ -293,13 +293,13 @@ that instruction (an "exit"), and the next compile does not guess there. What it
   says where a handler had a trap last. Another handler or trap goes to the routine.
 - The array methods that call back have loops in JavaScript for a proxy too (`kArrayCallbacks` from `kOfProxy`): `k in this`
   and `this[k]` in the order of the language, so that `trapStub` calls the traps.
-- The methods of typed arrays that call back have such loops too (`kArrayCallbacks` from `kOfTyped`, `typedLoop`), made at the first use of
-  one of them. They read `this[k]` up to the length at the start. Big integers, a length that follows the buffer, a species and a value for
-  `this` take the way in C++. `forEach` of a Map and of a Set are two more (`tableForEach`): each walks its table while that iterates as
-  made. The array that such a walk of a Map gives for an entry is not made where only its elements are read (`Pass::literals`).
-  `indexOf`, `lastIndexOf` and `includes` of a number compare the elements as they lie in the buffer (`findNumber`).
+- The methods of typed arrays that call back have such loops too (`kArrayCallbacks` from `kOfTyped`, `typedInScript`). They read `this[k]`
+  up to the length at the start (`sized`). A species that may run script and a value for `this` take the way in C++. `from` with a function
+  has one over an array of numbers (`typedFromInScript`). `forEach` of a Set and of a Map are two more (`tableInScript`): each walks its
+  table while that iterates as made. The array that such a walk of a Map gives for an entry is not made where only its elements are read
+  (`Pass::literals`). `indexOf`, `lastIndexOf` and `includes` of a number compare the elements as they lie in the buffer (`placeOf`).
 - A Date is a number at once (`+date`, `a - b`, `a < b`) while its prototype turns it into one as made (`dateNumber`). The parts of the local
-  time asked for last stay in `VM::dateParts`. A getter in the graph tier reads them there while the time value, the zone and the count of
+  time asked for last stay in `VM::dateParts`, made by one split of the time (`localParts`). A getter in the graph tier reads them there while the time value, the zone and the count of
   uses are the same (`GraphEmit::dateQuick`). `new Date` of up to 3 numbers is one C call (`scriptVmGraphNewDate`), by any name of the function.
 - The natives these loops call (is it an array, an array for the results, cut to length) run no script (`arrayHelperOf`).
   Optimized code tests the class in place and calls the others as C functions. `Array.isArray` is a test in place too (`IsArray`).

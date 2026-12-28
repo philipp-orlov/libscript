@@ -960,34 +960,16 @@ NATIVE(typedSet_)
         if (offset == HUGE_VAL || srcLength + offset > targetLength)
             return vm.throwError(ErrorCode::RangeError, "offset is out of bounds");
         const std::size_t srcSize = kElemSize[std::size_t(src->kind)], dstSize = kElemSize[std::size_t(target->kind)];
-        // The same kind, or two integer kinds of one width (Int8Array to Uint8Array): the bytes are the values.
-        const auto wraps = [](ElemKind k) { return k == ElemKind::Int8 || k == ElemKind::Uint8 || (k >= ElemKind::Int16 && k <= ElemKind::Uint32); };
-        if (src->kind == target->kind || (srcSize == dstSize && wraps(src->kind) && wraps(target->kind)) ||
-            (src->kind == ElemKind::Uint8 && target->kind == ElemKind::Uint8Clamped)) {
-            std::memmove(target->data + std::size_t(offset) * dstSize, src->data, std::size_t(srcLength) * srcSize);
-            return JSValue::undefined();
-        }
-        // Different kinds. Apart: element by element, converting. On one buffer, overlapping: read the source first, as
-        // it was, into a pool buffer of numbers (BigInts as values that keep their counts).
-        const std::uint8_t* sb = src->data;
-        const std::uint8_t* tb = target->data + std::size_t(offset) * dstSize;
+        const std::uint8_t* from = src->data;
+        std::uint8_t* const to = target->data + std::size_t(offset) * dstSize;
         const std::size_t n = std::size_t(srcLength);
-        const bool overlap = sb < tb + n * dstSize && tb < sb + n * srcSize;
-        if (!overlap) {
-            for (std::size_t k = 0; k < n; ++k) {
-                Handle v = Handle::adopt(typedGet(vm, src, std::uint32_t(k)));
-                if (!typedSet(vm, target, offset + double(k), v.get()))
-                    return JSValue::exception();
-            }
-            return JSValue::undefined();
+        // On one buffer, overlapping: the source is read first, as it was.
+        Vec<std::uint8_t> copy;
+        if (src->kind != target->kind && from < to + n * dstSize && to < from + n * srcSize) {
+            copy.assign(from, from + n * srcSize);
+            from = copy.data();
         }
-        Vec<Handle> values;
-        values.reserve(n);
-        for (std::size_t k = 0; k < n; ++k)
-            values.push_back(Handle::adopt(typedGet(vm, src, std::uint32_t(k))));
-        for (std::size_t k = 0; k < n; ++k)
-            if (!typedSet(vm, target, offset + double(k), values[k].get()))
-                return JSValue::exception();
+        convertElements(src->kind, from, target->kind, to, n);
         return JSValue::undefined();
     }
     Handle object = Handle::adopt(toObject(vm, source));

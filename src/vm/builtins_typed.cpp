@@ -410,18 +410,7 @@ NATIVE(typedCtor)
         if (!t)
             return JSValue::exception();
         Handle keep = Handle::adopt(toJSValue(t));
-        if (src->kind == kind) {
-            if (src->length)
-                std::memcpy(t->data, src->data, std::size_t(src->length) * size);
-            return keep.take();
-        }
-        for (std::uint32_t i = 0; i < src->length; ++i) {
-            JSValue v = typedGet(vm, src, i);
-            const bool ok = typedSet(vm, t, double(i), v);
-            release(v);
-            if (!ok)
-                return JSValue::exception();
-        }
+        convertElements(src->kind, src->data, kind, t->data, src->length);
         return keep.take();
     }
     if (!isBigKind(kind) && hasElems(a0) && arrayIterationIntact(vm, a0)) {

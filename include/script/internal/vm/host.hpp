@@ -65,6 +65,8 @@ Value construct(const Value& fn, const std::vector<Value>& args);
 
 // What `Context` makes and hands out when it runs on the vm core.
 Value global(ContextImpl& ctx);
+void keepHostGlobals(ContextImpl& ctx);
+void setHostGlobal(ContextImpl& ctx, std::string_view name, const Value& value);
 /// `Context::createRealm` and what goes with it; `enterRealm` and `leaveRealm` are for two different realms.
 std::uint32_t createRealm(ContextImpl& ctx);
 void releaseRealm(ContextImpl& ctx, std::uint32_t realm);

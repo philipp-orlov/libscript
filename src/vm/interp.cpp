@@ -992,6 +992,18 @@ static void throwUninitialized(VM& vm, Key name)
     vm.throwError(ErrorCode::ReferenceError, "Cannot access '" + toUtf8(static_cast<StringCell*>(name)->text()) + "' before initialization");
 }
 
+/// The value of the global `name` of `reader`, an accessor under the key `own`: of the host's code its copy of an accessor
+/// (`VM::keepHostGlobals`), else a lexical binding that has no value yet. False with the error thrown.
+static bool hostAccessor(VM& vm, const CodeBlock& reader, Key name, Key own, JSValue* value)
+{
+    if (!(reader.flags & (CodeBlock::kHostScope | CodeBlock::kBuiltin))) {
+        throwUninitialized(vm, name);
+        return false;
+    }
+    *value = getProperty(vm, toJSValue(vm.global), own);
+    return !value->isException();
+}
+
 /// A store to the lexical binding `name` of the global scope, whose attributes are `attrs`: false, with the error thrown,
 /// before its declaration has run and for a `const`.
 static bool lexicalWritable(VM& vm, Key name, std::uint8_t attrs)
@@ -3374,8 +3386,12 @@ L_GetGlobalOrUndef: {
     }
     if (own != key) {
         fr->pc = pc;
-        throwUninitialized(vm, key);
-        FAIL();
+        JSValue v;
+        if (!hostAccessor(vm, *code, key, own, &v))
+            FAIL();
+        SETP(ins->a, v);
+        ++pc;
+        NEXT();
     }
     if (!hasProperty(vm, toJSValue(g), key)) {
         if (ins->opcode() == Op::GetGlobalOrUndef) {
@@ -6124,8 +6140,11 @@ int jitGetGlobal(VM& vm, std::uint32_t index)
         return 1;
     }
     if (own != key) {
-        throwUninitialized(vm, key);
-        return 0;
+        JSValue v;
+        if (!hostAccessor(vm, *c.code, key, own, &v))
+            return 0;
+        setReg(vm, c.R[ins->a], v);
+        return 1;
     }
     if (!hasProperty(vm, toJSValue(g), key)) {
         if (ins->opcode() == Op::GetGlobalOrUndef) {

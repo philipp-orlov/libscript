@@ -418,6 +418,11 @@ public:
     /// The JavaScript global object. Top-level declarations of every
     /// TypeScript and JavaScript program land here.
     Value global() const;
+    /// Copies the global variables for the code of the host (`ModuleInfo::hostScope`), once it has made them all: that code
+    /// reads the copies from now on, and what a program does to a global is not its business.
+    void keepHostGlobals();
+    /// Gives that code another value for the global variable `name`: for one that an accessor makes on first use.
+    void setHostGlobal(std::string_view name, const Value& value);
 
     // ---------------------------------------------------------- realms ---
 

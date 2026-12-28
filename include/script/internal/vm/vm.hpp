@@ -533,6 +533,9 @@ struct RealmState
     /// and the compiled code of a global variable serve it as they are. Before its declaration has run the property is
     /// marked an accessor, and a read or a store throws. Here: the name of each one declared, and its symbol.
     std::unordered_map<Key, Key> lexicalKeys;
+    /// The host's own copies of global variables, for its code and the engine's (`VM::keepHostGlobals`): each a property of
+    /// the global object under a private symbol, as a lexical binding is. Here: the name of each one, and its symbol.
+    std::unordered_map<Key, Key> hostKeys;
     /// The script side of each host class (`Class<T>`): its constructor (or the object of a static class) and its prototype,
     /// each holding a count. Keyed by the class record.
     struct HostBinding
@@ -1585,6 +1588,11 @@ struct VM : EngineRuntime, RealmState
     }
     /// The same, made when it is not there (owned by the table).
     Key lexicalKeyFor(Key name);
+    /// Copies every global variable for the code of the host (`CodeBlock::kHostScope`): what a program makes of one later
+    /// is not that code's business.
+    void keepHostGlobals();
+    /// The host's copy of the global variable `name`. A count of `value` is taken over.
+    void setHostGlobal(Key name, JSValue value, std::uint8_t attrs);
     /// What the global variable `name` is: the lexical binding's property if there is one, else the name's own property of
     /// the global object. `*at` is the key the property is under (not `name` for a lexical binding).
     JSValue* globalVar(Key name, std::uint8_t* attrs = nullptr, Key* at = nullptr);

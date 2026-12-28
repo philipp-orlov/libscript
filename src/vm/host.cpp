@@ -970,6 +970,21 @@ Value global(ContextImpl& ctx)
     return toValue(vm, toJSValue(vm.global));
 }
 
+void keepHostGlobals(ContextImpl& ctx)
+{
+    Locked lock(ctx);
+    ctx.vm().keepHostGlobals();
+}
+
+void setHostGlobal(ContextImpl& ctx, std::string_view name, const Value& value)
+{
+    VM& vm = ctx.vm();
+    Locked lock(ctx);
+    const Key key = keyOf(vm, name);
+    vm.setHostGlobal(key, fromValue(vm, value), attr::kWritable | attr::kConfigurable);
+    detail::decRef(key);
+}
+
 std::uint32_t createRealm(ContextImpl& ctx)
 {
     VM& vm = ctx.vm();

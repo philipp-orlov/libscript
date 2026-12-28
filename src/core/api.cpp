@@ -2606,6 +2606,24 @@ Value Context::global() const
 #endif
 }
 
+void Context::keepHostGlobals()
+{
+#if SCRIPT_VM
+    vm::host::keepHostGlobals(*impl_);
+#else
+    noEngine("global");
+#endif
+}
+
+void Context::setHostGlobal([[maybe_unused]] std::string_view name, [[maybe_unused]] const Value& value)
+{
+#if SCRIPT_VM
+    vm::host::setHostGlobal(*impl_, name, value);
+#else
+    noEngine("global");
+#endif
+}
+
 // --------------------------------------------------------------- realms ---
 
 #if SCRIPT_VM

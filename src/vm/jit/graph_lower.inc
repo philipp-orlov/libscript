@@ -3669,7 +3669,14 @@ struct GraphLower
             }
             if (f->rare()->native == objectCreateNative()) {
                 callee(f);
-                def(callC(ty::Obj, reinterpret_cast<std::uint64_t>(&graphCreate), {kVm, 0}, arg(1)));
+                const Id p = arg(1);
+                if (const JSValue proto = JSValue::raw(at(p).imm); at(p).op == NOp::KTag && isObject(proto) && inPlace()) {
+                    // Of one known object: made here, as a literal's.
+                    B.holdValue(proto);
+                    newObject(B.vm_.rootShapeFor(asObject(proto), 3)->id, 3);
+                    return true;
+                }
+                def(callC(ty::Obj, reinterpret_cast<std::uint64_t>(&graphCreate), {kVm, 0}, p));
                 G.callees.back().made = true;
                 return true;
             }

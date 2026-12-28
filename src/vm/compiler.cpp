@@ -7666,7 +7666,7 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
     bool nonSimple = false;
     for (std::size_t i = 0; i < fixed; ++i)
         nonSimple = nonSimple || n.list[i]->kind != NK::Identifier;
-    paramTdz_ = ParamTdz();
+    ParamTdz around = std::exchange(paramTdz_, ParamTdz());  // (this function may stand in a default of the one around it)
     if (nonSimple) {
         paramTdz_.fn = fn_;
         for (std::size_t i = 0; i < fixed; ++i) {
@@ -7727,7 +7727,7 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
         }
     }
 
-    paramTdz_ = ParamTdz();
+    paramTdz_ = std::move(around);
     if (passedOn) {
         Binding b;
         b.name = n.list[fixed]->a->text;

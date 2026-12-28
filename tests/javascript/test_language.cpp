@@ -1804,6 +1804,17 @@ TEST(breakAndContinueInAFinallyThatAJumpRuns)
              std::string("3,1,2,3,3,1,33,3"));
 }
 
+TEST(aParameterReadInItsOwnDefaultBehindAFunction)
+{
+    js::Context ctx;
+    CHECK_EQ(ctx.eval(R"JS(
+        const says = (f) => { try { return f(1); } catch (e) { return e.message; } }, id = (x) => x;
+        const f = (p, q = (function () { return 5; })(q)) => q, g = (p, q = id((x) => x) && r, r = 1) => q, h = (p, q = (() => p)() + p) => q;
+        [says(f), says(g), says(h)].join();
+    )JS").toString(),
+             std::string("Cannot access 'q' before initialization,Cannot access 'r' before initialization,2"));
+}
+
 TEST(expressionsInATemplateAreJavaScript)
 {
     // No type arguments, and no type of an arrow function.

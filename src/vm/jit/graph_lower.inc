@@ -4735,6 +4735,9 @@ struct GraphLower
             def(konst(JSValue::boolean(seen != 0)));
             return true;
         }
+        // (The way out here before may have been of the test for a string: of a symbol.)
+        if (!shapes && !within(think(in.b), ty::Str))
+            return false;
         ckType(key, ty::Str);
         const Id v = hasOwn(o, key);
         at(v).cond = 2;

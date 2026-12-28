@@ -746,19 +746,23 @@ bool mentions(const Node& n, Id name)
     return false;
 }
 
-/// Whether pattern `n` runs an expression while its names are given their values: a default, or a computed key.
-bool patternEvaluates(const Node& n)
+/// Whether pattern `n` runs an expression while its names are given their values: a default, or a computed key; `names`: one that
+/// has any of these in it.
+bool patternEvaluates(const Node& n, const std::vector<Id>* names = nullptr)
 {
     checkNativeStack();
+    const auto counts = [&](const Node& e) {
+        return !names || std::any_of(names->begin(), names->end(), [&](Id name) { return mentions(e, name); });
+    };
     if (n.kind == NK::AssignPattern)
-        return true;
+        return counts(*n.b) || patternEvaluates(*n.a, names);
     if (n.kind == NK::RestElement)
-        return patternEvaluates(*n.a);
+        return patternEvaluates(*n.a, names);
     for (const ecmascript::NodePtr& e : n.list) {
-        if (n.kind == NK::ArrayPattern && e && patternEvaluates(*e))
+        if (n.kind == NK::ArrayPattern && e && patternEvaluates(*e, names))
             return true;
         if (n.kind == NK::ObjectPattern &&
-            (e->kind == NK::RestElement ? patternEvaluates(*e->a) : e->computed || (e->b && patternEvaluates(*e->b))))
+            (e->kind == NK::RestElement ? patternEvaluates(*e->a, names) : (e->computed && counts(*e->a)) || (e->b && patternEvaluates(*e->b, names))))
             return true;
     }
     return false;
@@ -7710,12 +7714,7 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
         } else {
             Ids names;
             collectPatternNames(*target, names);
-            for (const Id name : names) {
-                Binding& b = declare(name, BKind::Let);
-                b.initialized = true;
-                if (b.boxed)
-                    emit(Op::NewBox, b.reg);
-            }
+            declareHead(names, BKind::Let, patternEvaluates(*target, &names));
             bindPattern(*target, reg, true, VarKind::Let);
         }
     }

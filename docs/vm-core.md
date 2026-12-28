@@ -484,6 +484,8 @@ makes the boxes first and then the functions that hold them (`graphBox`). `liter
 that were in an object that is not made now.
 An object that a way out makes gets its shape at once, so all slots of that shape need a value. The list of a way out leaves out
 undefined slots at the end, and `scriptVmGraphExit` fills those: `allocCell` does not clear memory.
+`Unmade::first` counts from the first register of its state. A copy of a state, with all its registers, then needs no change of
+the objects it makes. An absolute place made objects from the slots of another state.
 
 A literal of constants only (`['a', 'b'].includes(x)`, `[1, 2, 4][i]`) that is only read or searched
 (`CCallee::reads`) is one array for all rounds. The lowering makes that array when it meets the last element
@@ -539,6 +541,8 @@ They run in this order. A letter in `GRAPH_OFF` turns a pass off in a build with
 | x | `addresses` | elements a known number apart, two sums or more, share the address of one |
 | q | `orderSums` | in a loop, the part of a sum that waits for the round before is added last |
 | t | `lateSums` | in a loop, a sum that only a way out wants is made there |
+| | `sliceAppends` | `s += t.slice(a, b)` writes the units at the end of `s`, and makes no string of the slice |
+| | `holeTests` | a test for a hole and the test of the kind that follows it become one: the test of the kind, at the first place |
 | i | `combine` | two operations that are one instruction |
 | c | `recurrences` | a double that a loop makes from the last one stays in its register |
 | s | `switches` | many tests of one value become one table |
@@ -602,6 +606,8 @@ A getter that takes away its own element and gives undefined is the one known di
 
 `o[k] += v` makes the key of an object `k` once. `VM::keyPairs` names the read and the store for each block. A copy of the
 bytecode must take the pairs with it (`copyKeyPairs`): a merged function, a function in place of its own call, and a generator's step.
+A function that is compiled at its first call takes them from the block it was compiled in (`Compiler::resume`). An image does
+not keep the pairs, so code from an image makes the key twice.
 
 ### Registers
 
@@ -626,6 +632,10 @@ bytecode must take the pairs with it (`copyKeyPairs`): a merged function, a func
 - If no helper begins within 500 microseconds and 1 microsecond for each instruction, the main thread takes the job back
   (`graphJobHere`). If a helper is at other given work, it waits 12 times as long.
 - The code that a compile rests on names what it assumed (`VM::restOn`). `VM::epochMoved` stops only that code.
+  Without a key it stops all optimized code, so no operation that a program repeats may call it. A buffer that is detached or
+  resized stops only the code that holds the address of its bytes (`VM::restOnBytes`).
+- Each write to a slot that exists tells the code that took its value for a constant (`VM::slotReplaced`), or goes by a cache
+  of a shape that has no such code. This holds for a property that is not enumerable too.
 - A context that ends waits for its jobs.
 - All memory of a compile is in an `Arena` of large pages. Nothing in it is destroyed. `graph::List` and `graph::Map` use it.
 
@@ -1317,6 +1327,7 @@ when it sees more, a `PolyCache` of four entries reached through `InlineCache::p
 getters. The interpreter and the helper `jitGetProp` probe it; tier 1 compiles a guard chain over the entries it has at compile
 time (data entries only). An accessor of the object itself, in JavaScript, runs in place in optimized code: the entry holds
 the id of its code (`PolyEntry::next`), and the call is guarded by that code. Other getters go to the helper, which calls them.
+A place that had not run when tier 1 made its code reads through its inline cache, in a routine that all sites share (`GetPropAt`).
 
 `delete` of a property gives a plain object of up to 16 properties the shape that has the others (`shapeWithout`), so its reads
 stay cached. A program that makes more than 512 new shapes in this way gets dictionaries (`VM::cutShapes`), as larger
@@ -1574,6 +1585,9 @@ another realm takes about 140 ns. A context with one realm pays nothing: `bench/
 
 ## Rules the code keeps
 
+- A test for a repair must fail without the repair. Run it on the engine from before, in the modes of `tests/vm/snippets_jit.inc`.
+- A new way in the graph tier that takes a property, a prototype or a method for given must rest on it (`VM::restOn`,
+  `VM::watchMethod`). Its test changes that object after the code is hot.
 - A collection clears the registers past `stackTop`. Code that allocates while arguments sit past the caller's registers (a rest
   array of a bound call, `scriptVmJitCaptureArgs`) moves `stackTop` over them first.
 - The window of a call that `unwrapBound` may shift starts at the callee's own register: the target goes there.

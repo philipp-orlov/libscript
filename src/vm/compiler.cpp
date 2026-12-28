@@ -1452,9 +1452,41 @@ private:
         swapArrays(block, vm_.spareArrays->back());
         vm_.spareArrays->pop_back();
     }
+    /// Object literals get room in their cells for the names that the code after them gives them too (`const o = {}; o.a = 1;`).
+    static void roomForLater(CodeBlock& block)
+    {
+        constexpr std::uint32_t kLook = 400, kSome = 7, kMost = 15;  // (instructions; names, where some may not be given; names)
+        for (std::size_t at = 0; at < block.code.size(); ++at) {
+            if (block.code[at].opcode() != Op::NewObject)
+                continue;
+            std::uint32_t in[2] = {block.code[at].a, block.code[at].a}, n = 0, most = kMost;
+            std::uint16_t names[kMost];
+            const std::size_t end = std::min<std::size_t>(block.code.size(), at + kLook);
+            for (std::size_t i = at + 1; i < end && n < most; ++i) {
+                const Ins& x = block.code[i];
+                const Op op = x.opcode();
+                if (op == Op::Mov && in[0] == in[1] && x.b == in[0]) {
+                    in[1] = x.a;
+                } else if (x.a != in[0] && x.a != in[1]) {
+                    if (op == Op::Jmp || op == Op::JTrue || op == Op::JFalse || (op >= Op::JLt && op <= Op::JStrictEqI))
+                        most = kSome;
+                } else if (op == Op::PutProp || op == Op::InitProp) {
+                    if (std::find(names, names + n, x.b) == names + n)
+                        names[n++] = x.b;
+                } else if (op != Op::PutElem && op != Op::InitElem && op != Op::Cache) {
+                    // (The register gets something else.)
+                    if (in[0] == in[1])
+                        break;
+                    in[0] = in[1] = x.a == in[0] ? in[1] : in[0];
+                }
+            }
+            block.code[at].b = std::max<std::uint16_t>(block.code[at].b, std::uint16_t(n | 1u));
+        }
+    }
     void endCode(Fn& f)
     {
         constexpr std::size_t kMost = 4, kLargest = 1 << 15;
+        roomForLater(*f.block);
         VM::CodeArrays exact;
         copyExact(exact.code, f.block->code);
         copyExact(exact.consts, f.block->consts);

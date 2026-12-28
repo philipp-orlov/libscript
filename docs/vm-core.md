@@ -1300,6 +1300,9 @@ Up to 4,096 blocks of shapes that are gone are kept for the next shapes (`VM::Sh
 `o[k]` with a key that is no index has an element cache of four ways (`ElemCache`): key, shape, slot, holder, validity
 cell, and whether the slot is an accessor. A getter entry calls the getter (`jitGetElem` through `VM::callHook`).
 
+An object literal has room in its cell for the names that the code after it gives it too (`const o = {}; o.a = 1;`), up to 15,
+or 7 behind a branch (`roomForLater`, when the bytecode is complete).
+
 A literal `InitProp` (`{a: 1, b: 2}`) in baseline code whose cache was empty at compile time reads the cache when it runs
 (shape before, slot index and shape after), for inline slots.
 

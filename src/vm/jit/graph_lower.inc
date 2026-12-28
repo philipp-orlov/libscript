@@ -4338,11 +4338,12 @@ struct GraphLower
                 branch(cmpBits(EQ, is, JSValue::boolean(true).bits), false);
                 return;
             }
-            if (!noted(i_, note::Shape) && !mega && !es.empty()) {
+            const auto placeOf = [&](const PolyEntry& x) { return x.kind == PolyEntry::OwnAccessor ? std::uint64_t(x.index) << 32 | B.liveShape(x.shape)->aux : ~std::uint64_t(0); };
+            if (!noted(i_, note::Shape) && !mega && !es.empty() && std::all_of(es.begin(), es.end(), [&](const PolyEntry& x) { return placeOf(x) == placeOf(es[0]); })) {
                 // Guards the getter's body gains from too.
                 const PolyEntry* const e = &es[0];
                 if (e->kind == PolyEntry::OwnAccessor) {
-                    const Id tok = ckShape(v, e->shape);
+                    const Id tok = es.size() == 1 ? ckShape(v, e->shape) : ckShapes(v, es);
                     pairIs(ldSlot(v, e->shape, e->index, B.liveShape(e->shape)->aux, tok));
                 } else {
                     if (es.size() == 1)

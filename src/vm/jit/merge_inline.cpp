@@ -864,7 +864,9 @@ CodeBlock* getterAt(VM& vm, const CodeBlock& c, std::uint32_t at, JSValue* fn, b
         return nullptr;
     const PolyCache& pc = c.poly[ic.pad - 1];
     const PolyEntry& e = pc.e[0];
-    if (pc.n == 1 && e.kind == PolyEntry::OwnAccessor && e.next) {
+    // (Of one object, which may have had other shapes before.)
+    if (e.kind == PolyEntry::OwnAccessor && e.next &&
+        std::all_of(pc.e, pc.e + pc.n, [&](const PolyEntry& x) { return x.kind == PolyEntry::OwnAccessor && x.next == e.next; })) {
         CodeBlock* own = vm.codeByUid(e.next);
         if (!own || !own->only)
             return nullptr;

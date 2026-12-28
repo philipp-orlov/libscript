@@ -455,7 +455,7 @@ constexpr std::uint64_t kManualShare = 4;
 /// Collections that take more than one part in this of the time are dear: the heap may grow further between them (`paceBudget`).
 constexpr std::uint64_t kDearShare = 20;
 /// Collections before a larger budget that brought nothing is tried again.
-constexpr unsigned kPaceRest = 256;
+constexpr unsigned kPaceRest = 32;
 /// A budget that is large enough while collections do not take twice the share that is dear.
 constexpr std::uint64_t kLargeBudget = 32u << 20;
 /// At most this far, or by twice `Options::gcThreshold`.
@@ -724,24 +724,26 @@ void ContextImpl::collectIfDue()
 
 /// A program that makes a lot and keeps little spends its time collecting a small heap again and again: twice the budget
 /// halves that. Where they still take a tenth of the time, a large budget doubles once more. It goes back once collections are
-/// rare or cheap, and when the program made less in the same time with it: what it makes then no longer fits in the caches,
+/// rare or cheap, and when the program made much less in the same time with it: what it makes then no longer fits in the caches,
 /// which can cost more than the collections (a loop that makes promises and keeps none: 6.6 ns each with 8 MiB, 12 with 32).
 void ContextImpl::paceBudget(std::uint64_t took, std::uint64_t ran) noexcept
 {
     const std::uint64_t made = totalAllocated - madeAtCollect_;
-    const std::uint64_t rate = made * 1024 / std::max<std::uint64_t>(took + ran, 1);
+    // (Of the time without the collections. A program has parts that make more than others: only a large difference tells.)
+    const std::uint64_t rate = made * 1024 / std::max<std::uint64_t>(ran, 1);
     if (paceRest_)
         --paceRest_;
     // (The first time with the new budget takes new memory from the system: the second one counts.)
-    if (paceTrial_ && --paceTrial_ == 0 && rate < rateBefore_ - rateBefore_ / 8 && budgetShare_ > 1) {
+    if (paceTrial_ && --paceTrial_ == 0 && rate < rateBefore_ - rateBefore_ / 3 && budgetShare_ > 1) {
         budgetShare_ /= 2;
         paceRest_ = kPaceRest;
         return;
     }
     const bool room = budgetShare_ == 1 || options.gcThreshold * budgetShare_ * 2 <= kMostBudget;
     if (took * (largeBudget() ? kDearShare / 2 : kDearShare) > ran && room && !paceTrial_ && !paceRest_) {
-        // (What is made between two collections with 16 MiB and more fits in no cache: more of it costs nothing there.)
-        paceTrial_ = options.gcThreshold * budgetShare_ < kWholeBudget ? 2 : 0;
+        // (What is made between two collections with 16 MiB and more, or in a heap of that size, fits in no cache: more of it
+        // costs nothing there.)
+        paceTrial_ = options.gcThreshold * budgetShare_ < kWholeBudget && heapBytes < kWholeBudget ? 2 : 0;
         rateBefore_ = rate;
         budgetShare_ *= 2;
     } else if (took * kDearShare * 4 < ran && budgetShare_ > 1)

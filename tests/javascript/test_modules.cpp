@@ -721,6 +721,7 @@ TEST(aSourceGivenAwayPrintsTheSame)
     CHECK_EQ(script::transpileOwned(source, "m.js", o).code, script::transpile(source, "m.js", o).code);
 }
 
+#if !defined(__SANITIZE_ADDRESS__)  // (there every buffer comes from the system)
 TEST(aTreesTextsComeFromARegionThatStartsAgain)
 {
     using script::internal::String;
@@ -745,6 +746,7 @@ TEST(aTreesTextsComeFromARegionThatStartsAgain)
     cache::treeArena(false);
     delete second;
 }
+#endif
 
 TEST(everyTestAgainThroughThePrinter)
 {

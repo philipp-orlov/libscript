@@ -5848,7 +5848,7 @@ bool arrayTextPristine(VM& vm, JSValue v)
     if (!made(vm.atoms.toString_, arrayToString) || !made(vm.atoms.join, arrayJoin) || ap->proto(vm) != op ||
         ap->findOwn(vm, vm.atoms.symToPrimitive) || op->findOwn(vm, vm.atoms.symToPrimitive))
         return false;
-    if (vm.watchMethod(ap, op))
+    if (vm.watchMethod(ap, ap) && vm.watchMethod(op, op))
         vm.arrayTextEpoch = vm.globalEpoch;
     return true;
 }
@@ -5873,19 +5873,26 @@ JSObject* VM::errorProto(ErrorCode code) const noexcept
 
 void VM::attachStack(JSObject* o)
 {
-    // (`toString` of the language itself, unless the error has its own way to a string.)
-    const Handle own = Handle::adopt(getProperty(*this, toJSValue(o), atoms.toString_));
-    const Handle prim = Handle::adopt(getProperty(*this, toJSValue(o), atoms.symToPrimitive));
+    // (`toString` of the language itself, unless the error has its own way to a string. An error made on that way gets the usual text,
+    // and one made for that no more than "Error": a way that always throws would make errors without end.)
+    static thread_local int depth = 0;
+    const struct Deeper
+    {
+        int was = depth++;
+        ~Deeper() { depth = was; }
+    } deeper;
+    const Handle own = Handle::adopt(deeper.was ? JSValue::undefined() : getProperty(*this, toJSValue(o), atoms.toString_));
+    const Handle prim = Handle::adopt(deeper.was ? JSValue::undefined() : getProperty(*this, toJSValue(o), atoms.symToPrimitive));
     const JSValue f = own.get();
-    const bool usual = prim.get().isUndefined() && isFunction(f) && (static_cast<JSFunction*>(asObject(f))->flags & JSFunction::kNative) &&
-                       static_cast<JSFunction*>(asObject(f))->rare()->native == errorToString;
+    const bool usual = deeper.was || (prim.get().isUndefined() && isFunction(f) && (static_cast<JSFunction*>(asObject(f))->flags & JSFunction::kNative) &&
+                                      static_cast<JSFunction*>(asObject(f))->rare()->native == errorToString);
     if (own.get().isException() || prim.get().isException())
         clearException();
-    JSValue head = usual ? errorToString(*this, toJSValue(o), nullptr, 0, nullptr) : toStringValue(*this, toJSValue(o));
-    if (head.isException()) {
+    JSValue head = JSValue::undefined();
+    if (deeper.was < 2 && (head = usual ? errorToString(*this, toJSValue(o), nullptr, 0, nullptr) : toStringValue(*this, toJSValue(o))).isException())
         clearException();
+    if (!isString(head))
         head = makeString(*this, std::string_view("Error"));
-    }
     // The frames `captureStack` shows from here: when an error was made with them before, their text is there already.
     const std::size_t limit = stackTraceLimit();
     std::size_t top = frameCount();

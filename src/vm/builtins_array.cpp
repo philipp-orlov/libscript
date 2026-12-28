@@ -471,7 +471,7 @@ bool finishLength(VM& vm, JSValue a, double n)
 }
 
 /// Where in `kArrayCallbacks` the loops of a proxy and those of `Array.from` begin, and where those of `sort` are.
-constexpr std::size_t kFromLike = 11, kOfProxy = 12, kFromIterable = 20, kSort = 22, kMerge = 23, kReduceRight = 24, kAt = 26;
+constexpr std::size_t kFromLike = 11, kOfProxy = 12, kFromIterable = 20, kSort = 22, kMerge = 23, kReduceRight = 24, kAt = 26, kFlatMap = 27;
 JSValue scriptCallback(VM& vm, std::size_t index);
 bool worthScript(VM& vm, double length);
 void countRounds(VM& vm, std::uint32_t rounds) noexcept;
@@ -862,8 +862,23 @@ bool flatten(VM& vm, JSValue target, JSValue source, double sourceLen, double* t
     return true;
 }
 
+/// `v` at the end of the array `out`, or its elements when it is one: false, with nothing done, when that asks for more.
+bool flatAdd(VM& vm, JSValue out, JSValue v)
+{
+    auto* const to = static_cast<JSArray*>(asObject(out));
+    if (isArray(v)) {
+        double at = to->length;
+        return appendFlat(vm, out, v, &at);
+    }
+    if (isObject(v) && (proxyOf(asObject(v)) || isArrayExotic(v)))
+        return false;
+    retain(v);
+    to->append(vm, v);
+    return true;
+}
+
 /// flat (data null) and flatMap.
-NATIVE(arrayFlatGeneric)
+NATIVE(flatMapLoop)
 {
     UNUSED();
     Handle o;
@@ -1501,6 +1516,27 @@ NATIVE(scriptCutTo)
     return args[0];
 }
 
+/// `flatMap` of `args[0]` with the arguments after it.
+NATIVE(scriptFlatMapSlow)
+{
+    UNUSED();
+    return flatMapLoop(vm, args[0], args + 1, argc - 1, reinterpret_cast<void*>(1));
+}
+
+/// What `flatMap` does with a value of the callback, `args[1]`: at the end of `args[0]`, or its elements when it is an array.
+NATIVE(scriptFlat)
+{
+    UNUSED();
+    if (flatAdd(vm, args[0], args[1]))
+        return JSValue::undefined();
+    JSArray* const one = vm.newArray(vm.protos.array, 0, 1);
+    const Handle keep = Handle::adopt(toJSValue(one));
+    retain(args[1]);
+    one->append(vm, args[1]);
+    double at = static_cast<JSArray*>(asObject(args[0]))->length;
+    return flatten(vm, args[0], keep.get(), 1, &at, 1, nullptr) ? JSValue::undefined() : JSValue::exception();
+}
+
 /// Place `args[1]` of the array `args[0]` that `scriptFilledLike` made becomes a hole (`map` had no element for it).
 NATIVE(scriptHole)
 {
@@ -1572,7 +1608,14 @@ const ArrayHelper* arrayHelperOf(FastNative native) noexcept
             return 0;
         }
     }, 2, false, true, false};
-    return native == scriptOwnElements ? &own : native == scriptFilledLike ? &filled : native == scriptCutTo ? &cut
+    static constexpr ArrayHelper flat = {[](VM* vm, W out, W v) noexcept -> W {
+        try {
+            return flatAdd(*vm, JSValue::raw(out), JSValue::raw(v)) ? JSValue::undefined().bits : 0;
+        } catch (...) {
+            return 0;
+        }
+    }, 2, false, true, false};
+    return native == scriptFlat ? &flat : native == scriptOwnElements ? &own : native == scriptFilledLike ? &filled : native == scriptCutTo ? &cut
          : native == scriptZeros ? &zeroed : native == scriptLike ? &like : nullptr;
 }
 
@@ -1765,7 +1808,7 @@ NATIVE(scriptAtSlow)
 /// without a `this` of its own; anything else goes back to the native loop. An element is read before it is asked
 /// for (`v !== void 0 || k in this`): for an object that is no proxy that is the same. `map` and `filter` write to
 /// places that are there (zeros), so no setter of a prototype is asked; a place `map` has no element for is made
-/// a hole. The names `own`, `filled`, `cut`, `slow`, `slowReduce` and `hole` are the natives above. `reduce` is there
+/// a hole. The names `own`, `filled`, `cut`, `slow`, `slowReduce`, `hole` and `flat` are the natives above. `reduce` is there
 /// twice: with a start value (two arguments), and without one. (No `delete` and no `arguments`: the
 /// loops are run in place in their callers, merge_inline.cpp.)
 /// Those of a proxy ask it for all the language asks for, in its order, so compiled code calls the traps. `proxy`, `list`,
@@ -2265,6 +2308,20 @@ const struct
     if (k >= 0 && k < len)
         return this[k];
 })JS"},
+    // (The bits: 2 filled, 4 cut, 524288 slowFlatMap, 1048576 flat.)
+    {"flatMap", 1572870, R"JS(function (callback, thisArg = void 0) {
+    let out;
+    if (thisArg !== void 0 || typeof callback !== 'function' || (out = filled(this)) === void 0)
+        return slowFlatMap(this, callback, thisArg);
+    const len = this.length;
+    cut(out, 0);
+    for (let k = 0; k < len; k++) {
+        const v = this[k];
+        if (v !== void 0 || k in this)
+            flat(out, callback(v, k, this));
+    }
+    return out;
+})JS"},
 };
 static_assert(std::size(kArrayCallbacks) == std::extent_v<decltype(VM::scriptCallbacks)>);
 
@@ -2275,12 +2332,12 @@ JSValue scriptCallback(VM& vm, std::size_t index)
     if (vm.scriptCallbacks[index].isUndefined()) {
         static constexpr const char16_t* kNames[] = {u"own",  u"filled", u"cut",  u"slow", u"slowReduce", u"hole",  u"zeros",   u"proxy",
                                                      u"list", u"size",   u"made", u"put",  u"taken",      u"write", u"slowSort", u"like", u"slowFrom", u"slowReduceRight",
-                                                     u"slowAt"};
+                                                     u"slowAt", u"slowFlatMap", u"flat"};
         constexpr int kHelpers = int(std::size(kNames));
         const FastNative natives[kHelpers] = {scriptOwnElements, scriptFilledLike, scriptCutTo, scriptIterateSlow, scriptReduceSlow,
                                               scriptHole,        scriptZeros,      scriptIsProxy, scriptIsList,    scriptToLength,
                                               scriptMade,        scriptPut,        scriptTaken, scriptWrite,       scriptSortSlow,
-                                              scriptLike,        scriptFromSlow,   scriptReduceRightSlow, scriptAtSlow};
+                                              scriptLike,        scriptFromSlow,   scriptReduceRightSlow, scriptAtSlow, scriptFlatMapSlow, scriptFlat};
         Box* boxes[kHelpers];
         for (int i = 0; i < kHelpers; ++i)
         {
@@ -2405,6 +2462,15 @@ NATIVE(arrayReduce)
         return argc >= 2 ? vm.call(scriptCallback(vm, kReduceRight), self, args, 2) : vm.call(scriptCallback(vm, kReduceRight + 1), self, args, 1);
     }
     return arrayReduceLoop(vm, self, args, argc, data);
+}
+
+NATIVE(arrayFlatGeneric)
+{
+    if (data && (argc < 2 || args[1].isUndefined()) && takesScript(vm, self, args, argc, true)) {
+        countRounds(vm, static_cast<JSArray*>(asObject(self))->length);
+        return vm.call(scriptCallback(vm, kFlatMap), self, args, 1);
+    }
+    return flatMapLoop(vm, self, args, argc, data);
 }
 
 }  // namespace
@@ -2569,6 +2635,8 @@ JSFunction* arrayScriptLoop(VM& vm, JSValue method, unsigned argc)
         index = bi::kFromLike;
     else if (r->native == bi::arrayAtGeneric && argc == 1)
         index = bi::kAt;
+    else if (r->native == bi::arrayFlatGeneric && r->nativeData && argc == 1)
+        index = bi::kFlatMap;
     return index < std::size(bi::kArrayCallbacks) ? static_cast<JSFunction*>(asObject(bi::scriptCallback(vm, index))) : nullptr;
 }
 

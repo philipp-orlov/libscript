@@ -947,6 +947,8 @@ NATIVE(arrayToLocaleString)
     const JSValue forElement[] = {arg(args, argc, 0), arg(args, argc, 1)};
     String out;
     for (double k = 0; k < len; ++k) {
+        if (out.size() > ContextImpl::kMaxStringLength)
+            return vm.throwError(ErrorCode::RangeError, "Invalid string length");
         if (k > 0)
             out.push_back(u',');
         Handle e;
@@ -968,7 +970,7 @@ NATIVE(arrayToLocaleString)
             return text.get();
         out += asString(text.get())->text();
     }
-    return makeString(vm, StringView(out));
+    return makeBuilt(vm, out);
 }
 
 /// The first of `p[from..end)` that is one of the `N` words `x`, else `end`: eight a step.

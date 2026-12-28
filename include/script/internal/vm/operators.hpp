@@ -43,7 +43,7 @@ Char* roomAtEnd(VM& vm, JSValue& slot, std::size_t count);
 /// kept after it is built holds less slack and the pool's freed blocks can be used again (2x never fits the next one).
 inline std::size_t appendRoom(std::size_t length) noexcept
 {
-    return length < (std::size_t(32) << 10) ? length * 2 : length + length / 2;
+    return length < (std::size_t(32) << 10) ? length * 2 : std::min(length + length / 2, std::max(length, ContextImpl::kMaxStringLength));
 }
 /// The room of a string that is a register's own, `length` units long now. (`TextStubs::append` makes the same ones, so that both use
 /// one size class.)
@@ -81,6 +81,9 @@ inline std::uint32_t toUint32(double d) noexcept
 /// A string made from text; owned.
 JSValue makeString(VM& vm, StringView text);
 JSValue makeString(VM& vm, std::string_view utf8);
+/// `makeString` of a text that a builtin put together: a RangeError where it is longer than a string may be. (One that a loop
+/// adds to is looked at there too, so that it does not take all memory first.)
+JSValue makeBuilt(VM& vm, StringView text);
 /// `count` characters of the string `whole` from `start`: a long piece that is a good part of it points into its characters
 /// (`ContextImpl::substring`), so cutting the front off a text over and over copies nothing.
 JSValue makeSubstring(VM& vm, JSValue whole, std::size_t start, std::size_t count);

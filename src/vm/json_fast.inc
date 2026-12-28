@@ -762,6 +762,8 @@ struct JsonFastWriter
     [[gnu::noinline]] std::uint8_t* grow(std::uint8_t* p, std::size_t more)
     {
         const std::size_t used = std::size_t(p - data);
+        if (used > ContextImpl::kMaxStringLength)
+            throw JsonTooLong();
         std::size_t room = std::max(used + more + kSlack, 2 * cap);
         // A large text goes on in a new block of 2 MiB, which is one page fault: the block grown in place has one for each 4 KiB.
         const bool huge = cap >= (std::size_t(512) << 10) && room < (std::size_t(2) << 20);
@@ -1101,8 +1103,8 @@ struct JsonFastWriter
             JsonFastReader<std::uint8_t>::widen(cell->mutableChars(), data, n);
             return fromValue(vm, detail::Access::adopt(Type::String, cell));
         }
-        if (n > 0xFFFFFFF0u)
-            throw Error(ErrorCode::OutOfMemory, "string too long");
+        if (n > ContextImpl::kMaxStringLength)
+            throw JsonTooLong();
         // The buffer becomes the string's when its block is the one a buffer of `n` has. (As `ContextImpl::newStringLatin1`,
         // with a buffer that is there. A string's smaller buffers are in the traced heap.)
         if (void* whole = data != small && n > TraceHeap::kMaxSmall ? payload_cache::regrow(data, cap, n) : nullptr) {
@@ -1130,5 +1132,9 @@ JSValue jsonStringifyFast(VM& vm, JSValue v)
     if (!JsonWriter::protosClean(vm, vm.jsonToJson))
         return JSValue::hole();
     JsonFastWriter writer{vm, vm.jsonToJson};
-    return writer.write(v) ? writer.text() : JSValue::hole();
+    try {
+        return writer.write(v) ? writer.text() : JSValue::hole();
+    } catch (const JsonTooLong&) {
+        return vm.throwError(ErrorCode::RangeError, "Invalid string length");
+    }
 }

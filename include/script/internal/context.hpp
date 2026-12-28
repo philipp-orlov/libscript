@@ -250,6 +250,12 @@ struct ContextImpl
     std::uint64_t lastCollectTook_ = 0;  ///< the computing it took
     void useTracedHeap();
 
+    /// The last guard: no size of a cell is cut off (`GCObject::cellBytes` has 32 bits), whatever its maker checked.
+    static void refuseHugeCell(std::size_t bytes)
+    {
+        if (bytes > 0xFFFFFFFFu) [[unlikely]]
+            throw Error(ErrorCode::OutOfMemory, "Out of memory: a cell of more than 4 GB");
+    }
     /// Allocate a cell from the pool and register it with the heap. Budgets
     /// are checked first, so a refused allocation leaves nothing half-made.
     template <class T, class... Args>
@@ -263,6 +269,7 @@ struct ContextImpl
     T* newCellSized(std::size_t extra, Args&&... args)
     {
         const std::size_t bytes = sizeof(T) + extra;
+        refuseHugeCell(bytes);
         if constexpr (T::kTraced) {
             if (traced)
                 return newTraced<T>(T::kLeaf ? TraceHeap::Space::Leaves : TraceHeap::Space::Links, bytes, std::forward<Args>(args)...);

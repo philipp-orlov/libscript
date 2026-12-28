@@ -789,6 +789,8 @@ NATIVE(typedJoin)
         // Numbers: their digits one after another, in one buffer.
         const std::uint32_t n = t->length;
         const std::size_t size = kElemSize[std::size_t(t->kind)], most = size == 1 ? 4 : size == 2 && t->kind != ElemKind::Float16 ? 6 : 32;
+        if (sep.size() * std::uint64_t(n - 1) > ContextImpl::kMaxStringLength)
+            return vm.throwError(ErrorCode::RangeError, "Invalid string length");
         const std::unique_ptr<Char[]> room(new Char[std::min<std::size_t>(n, 256) * (most + sep.size())]);
         String out;
         Char* at = room.get();
@@ -809,6 +811,8 @@ NATIVE(typedJoin)
                 at += formatNumberInto(e, at);
             }
             if (i % 256 == 255 && i + 1 < n) {
+                if (out.size() > ContextImpl::kMaxStringLength)
+                    return vm.throwError(ErrorCode::RangeError, "Invalid string length");
                 out.append(room.get(), std::size_t(at - room.get()));
                 at = room.get();
             }
@@ -816,10 +820,12 @@ NATIVE(typedJoin)
         if (n <= 256)
             return makeString(vm, StringView(room.get(), std::size_t(at - room.get())));
         out.append(room.get(), std::size_t(at - room.get()));
-        return makeString(vm, StringView(out));
+        return makeBuilt(vm, out);
     }
     String out;
     for (double i = 0; i < len; ++i) {
+        if (out.size() > ContextImpl::kMaxStringLength)
+            return vm.throwError(ErrorCode::RangeError, "Invalid string length");
         if (i > 0)
             out += sep;
         Handle e = Handle::adopt(elementAt(vm, t, i));
@@ -831,7 +837,7 @@ NATIVE(typedJoin)
         out += asString(s)->text();
         release(s);
     }
-    return makeString(vm, StringView(out));
+    return makeBuilt(vm, out);
 }
 
 NATIVE(typedToLocaleString)
@@ -850,6 +856,8 @@ NATIVE(typedToLocaleString)
     const JSValue forElement[] = {arg(args, argc, 0), arg(args, argc, 1)};
     String out;
     for (double k = 0; k < len; ++k) {
+        if (out.size() > ContextImpl::kMaxStringLength)
+            return vm.throwError(ErrorCode::RangeError, "Invalid string length");
         if (k > 0)
             out.push_back(u',');
         Handle e = Handle::adopt(elementAt(vm, t, k));
@@ -869,7 +877,7 @@ NATIVE(typedToLocaleString)
             return text.get();
         out += asString(text.get())->text();
     }
-    return makeString(vm, StringView(out));
+    return makeBuilt(vm, out);
 }
 
 /// The elements of `t` sorted: numerically unless `compare` says otherwise, -0 before +0 and NaN last. False with an

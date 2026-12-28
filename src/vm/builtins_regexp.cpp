@@ -857,7 +857,8 @@ String escapeSource(const String& source)
         return u"(?:)";
     String out;
     bool inClass = false;
-    for (std::size_t i = 0; i < source.size(); ++i) {
+    // (Not on past what a string may be: what is made of it is then refused.)
+    for (std::size_t i = 0; i < source.size() && out.size() <= ContextImpl::kMaxStringLength; ++i) {
         const char16_t c = source[i];
         if (c == u'\\' && i + 1 < source.size()) {
             const char16_t e = source[i + 1];
@@ -1556,7 +1557,7 @@ NATIVE(regexpFlagGetter)
             if (toBoolean(v.get()))
                 out.push_back(f.letter);
         }
-        return makeString(vm, StringView(out));
+        return makeBuilt(vm, out);
     }
     RegExpData* d = dataOf(self);
     String room;
@@ -1757,7 +1758,7 @@ JSValue fastReplace(VM& vm, JSValue self, RegExpData* d, JSValue textValue, JSVa
             return textValue;
         }
         noteLegacyBounds(vm, d, textValue, lastMatch.data(), groups);
-        if (total > 0xFFFFFFF0u)
+        if (total > ContextImpl::kMaxStringLength)
             return vm.throwError(ErrorCode::RangeError, "Invalid string length");
         Char small[ContextImpl::kInternedLength];
         StringCell* cell = total > std::size(small) ? vm.ctx.newStringUnset(total) : nullptr;
@@ -1870,7 +1871,7 @@ JSValue fastReplace(VM& vm, JSValue self, RegExpData* d, JSValue textValue, JSVa
     }
     if (copied < s.size())
         out += s.substr(copied);
-    return makeString(vm, StringView(out));
+    return makeBuilt(vm, out);
 }
 
 /// The rest of `replaceMade` for a text `s` where a first match was just found, and one, `w`, with no `$`; `*where` gets where
@@ -2232,7 +2233,7 @@ JSValue genericReplace(VM& vm, JSValue rx, JSValue S, JSValue replaceValue, bool
     }
     if (next < s.size())
         out += s.substr(next);
-    return makeString(vm, StringView(out));
+    return makeBuilt(vm, out);
 }
 
 NATIVE(regexpReplace)
@@ -3058,6 +3059,8 @@ NATIVE(regexpEscape)
             out.push_back(kDigits[(value >> shift) & 15]);
     };
     for (std::size_t i = 0; i < text.size();) {
+        if (out.size() > ContextImpl::kMaxStringLength)
+            return vm.throwError(ErrorCode::RangeError, "Invalid string length");
         std::uint32_t cp = text[i];
         std::size_t width = 1;
         if (base::isHighSurrogate(cp) && i + 1 < text.size() && base::isLowSurrogate(text[i + 1])) {
@@ -3089,7 +3092,7 @@ NATIVE(regexpEscape)
         }
         i += width;
     }
-    return makeString(vm, StringView(out));
+    return makeBuilt(vm, out);
 }
 
 void installRegExpLegacy(VM& vm)

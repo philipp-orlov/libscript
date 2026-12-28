@@ -1006,7 +1006,9 @@ bool base64Options(VM& vm, JSValue options, bool reading, Base64Options* out, bo
 template <class Fill>
 JSValue asciiString(VM& vm, std::size_t length, Fill fill)
 {
-    if (length >= ContextImpl::kLatin1Length && length <= 0xFFFFFFF0u) {
+    if (length > 0x7FFFFFFFu)  // (the text of bytes may have as many units as a cell takes: `newStringLatin1`)
+        return vm.throwError(ErrorCode::RangeError, "Invalid string length");
+    if (length >= ContextImpl::kLatin1Length) {
         StringCell* cell = vm.ctx.newStringLatin1(length);
         fill(const_cast<std::uint8_t*>(cell->latin1()));
         return fromValue(vm, detail::Access::adopt(Type::String, cell));

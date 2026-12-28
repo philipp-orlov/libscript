@@ -848,6 +848,7 @@ void* ContextImpl::allocateTracedSlow(TraceHeap::Space space, std::size_t bytes)
 
 void* ContextImpl::allocateTracedLarge(std::size_t bytes)
 {
+    refuseHugeCell(bytes);
     reserve(bytes);
     collectTracedIfDue();
     payload_cache::unmapIdleFor(bytes);
@@ -1152,6 +1153,7 @@ StringCell* ContextImpl::newString(StringView text)
     const std::size_t bytes = sizeof(StringCell) + room * sizeof(Char);
     if (traced)
         return newTraced<StringCell>(TraceHeap::Space::Leaves, bytes, head, tail);
+    refuseHugeCell(bytes);
     maybeCollect();
     reserve(bytes);
     auto* cell = new (heap.allocate(bytes)) StringCell(head, tail);
@@ -1184,6 +1186,7 @@ StringCell* ContextImpl::newStringUnset(std::size_t length)
         made->length = std::uint32_t(length);
         return made;
     }
+    refuseHugeCell(bytes);
     maybeCollect();
     reserve(bytes);
     auto* cell = new (heap.allocate(bytes)) StringCell(StringView());
@@ -1213,8 +1216,8 @@ StringCell* ContextImpl::newText(std::string_view utf8)
 
 StringCell* ContextImpl::newStringLatin1(std::size_t length)
 {
-    if (length > 0xFFFFFFF0u)
-        throw Error(ErrorCode::OutOfMemory, "string too long");
+    if (length > 0x7FFFFFFFu)  // (a length is an int32 for the compiled code)
+        throw Error(ErrorCode::RangeError, "Invalid string length");
     reserve(length);
     if (traced) {
         // The cell first: making it may collect, and the bytes are found through it.
@@ -1369,8 +1372,8 @@ Value ContextImpl::concat(StringCell* head, StringCell* tail)
     const std::size_t total = std::size_t(head->length) + tail->length;
     if (total < kRopeLength || head->length == 0 || tail->length == 0)
         return concat(head->text(), tail->text());
-    if (total > 0xFFFFFFF0u)
-        throw Error(ErrorCode::OutOfMemory, "string too long");
+    if (total > kMaxStringLength)
+        throw Error(ErrorCode::RangeError, "Invalid string length");
     StringCell* rope = newCellSized<StringCell>(StringCell::kRopeBytes, head, tail);
     if (!traced) {
         detail::incRef(head);

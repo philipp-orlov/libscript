@@ -1092,7 +1092,7 @@ NATIVE(stringFromCodePoint)
         const std::uint32_t c = std::uint32_t(d);
         base::appendCodePointUtf16(out, c);
     }
-    return makeString(vm, StringView(out));
+    return makeBuilt(vm, out);
 }
 
 /// `normalize(form)`: the text in the form asked for, NFC when none is. (A build without the Unicode tables gives the text
@@ -1122,8 +1122,8 @@ NATIVE(stringNormalize)
     const StringView text = asString(t)->text();
     if (ecmascript::unicode::isNormal(text, compose, compatibility))
         return keep.take();
-    const std::u16string normal = ecmascript::unicode::normalize(text, compose, compatibility);
-    return makeString(vm, StringView(normal));
+    const std::u16string normal = ecmascript::unicode::normalize(text, compose, compatibility, ContextImpl::kMaxStringLength);
+    return makeBuilt(vm, normal);
 }
 
 // ------------------------------------------------------------------- Number ---

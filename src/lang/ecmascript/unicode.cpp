@@ -535,12 +535,13 @@ bool isNormal(std::u16string_view text, bool compose, bool compatibility)
     return true;
 }
 
-std::u16string normalize(std::u16string_view text, bool compose, bool compatibility)
+std::u16string normalize(std::u16string_view text, bool compose, bool compatibility, std::size_t most)
 {
     const Normalization& data = normalization();
     std::vector<char32_t> points;
     points.reserve(text.size());
-    for (std::size_t i = 0; i < text.size(); ++i) {
+    // (Of at most four of these is one character composed.)
+    for (std::size_t i = 0; i < text.size() && points.size() <= most * (compose ? 4 : 1); ++i) {
         char32_t c = text[i];
         if (base::isHighSurrogate(c) && i + 1 < text.size() && base::isLowSurrogate(text[i + 1]))
             c = base::joinSurrogates(c, text[++i]);
@@ -590,7 +591,7 @@ bool isNormal(std::u16string_view, bool, bool)
 {
     return true;
 }
-std::u16string normalize(std::u16string_view text, bool, bool)
+std::u16string normalize(std::u16string_view text, bool, bool, std::size_t)
 {
     return std::u16string(text);
 }

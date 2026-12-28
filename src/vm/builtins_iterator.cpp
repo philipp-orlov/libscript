@@ -676,7 +676,7 @@ NATIVE(iteratorJoin)
         if (s < 0)
             return JSValue::exception();
         if (s == 0)
-            return makeString(vm, StringView(joined));
+            return makeBuilt(vm, joined);
         Handle keep = Handle::adopt(v);
         if (!first)
             joined += separator;
@@ -688,6 +688,11 @@ NATIVE(iteratorJoin)
             return JSValue::exception();
         }
         joined += asString(text.get())->text();
+        if (joined.size() > ContextImpl::kMaxStringLength) {
+            vm.throwError(ErrorCode::RangeError, "Invalid string length");
+            closeIterator(vm, iterator.get(), true);
+            return JSValue::exception();
+        }
     }
 }
 

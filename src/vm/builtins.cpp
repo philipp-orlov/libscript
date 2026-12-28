@@ -1810,7 +1810,7 @@ NATIVE(errorToString)
         String all(head);
         all += u": ";
         all += rest;
-        return makeString(vm, StringView(all));
+        return makeBuilt(vm, all);
     }
     Char* at = std::copy(head.begin(), head.end(), few);
     *at++ = u':';
@@ -1996,7 +1996,9 @@ NATIVE(arrayJoin)
             else
                 plain = e.isNullish() || (e.isHole() && vm.plainHoles(a));
         }
-        if (plain && total <= 0x3FFFFFFFu) {
+        if (plain && total > ContextImpl::kMaxStringLength)
+            return vm.throwError(ErrorCode::RangeError, "Invalid string length");
+        if (plain) {
             if (n == 1 && isString(a->get(0))) {
                 const JSValue only = a->get(0);
                 retain(only);
@@ -2033,6 +2035,8 @@ NATIVE(arrayJoin)
     const String sep(sepText);
     String out;
     for (std::uint32_t i = 0; i < length; ++i) {
+        if (out.size() > ContextImpl::kMaxStringLength)
+            return vm.throwError(ErrorCode::RangeError, "Invalid string length");
         if (i)
             out += sep;
         if (i >= a->length)
@@ -2051,7 +2055,7 @@ NATIVE(arrayJoin)
         out += asString(s)->text();
         release(s);
     }
-    return makeString(vm, StringView(out));
+    return makeBuilt(vm, out);
 }
 
 NATIVE(arrayToString)
@@ -2777,7 +2781,7 @@ NATIVE(stringFromCharCode)
             return JSValue::exception();
         out += char16_t(toUint32(d) & 0xFFFF);
     }
-    return makeString(vm, StringView(out));
+    return makeBuilt(vm, out);
 }
 
 NATIVE(stringCharAt)
@@ -3303,6 +3307,8 @@ NATIVE(stringCase)
             out.push_back(char16_t(c));
             continue;
         }
+        if (out.size() > ContextImpl::kMaxStringLength)
+            return vm.throwError(ErrorCode::RangeError, "Invalid string length");
         if (base::isHighSurrogate(c) && i + 1 < text.size() && base::isLowSurrogate(text[i + 1]))
             c = base::joinSurrogates(c, text[++i]);
         char32_t mapped[3];
@@ -3323,7 +3329,7 @@ NATIVE(stringCase)
     }
     if (StringView(out) == text)
         return s.take();  // nothing changed case: the string itself
-    return makeString(vm, StringView(out));
+    return makeBuilt(vm, out);
 }
 
 /// The part of `text` `trim` (mode 0), `trimStart` (1) or `trimEnd` (2) keeps, as [*a, *b).
@@ -3612,8 +3618,19 @@ JSValue stringReplaceText(VM& vm, const Handle& s, JSValue pat, JSValue replacem
     // (A text with no `$` in it, the usual one: put in as it is.)
     const StringView whole = isString(replacement) ? asString(replacement)->text() : StringView();
     const bool plain = isString(replacement) && whole.find(u'$') == StringView::npos;
+    if (plain && all && (text.size() + 1) * whole.size() > ContextImpl::kMaxStringLength) {
+        // It may be too long: the matches are counted first, before any of it is written.
+        std::size_t total = text.size();
+        const std::size_t step = std::max<std::size_t>(sub.size(), 1);
+        for (std::size_t p = at; p != StringView::npos; p = p + step <= text.size() ? findUnits(text, sub, p + step) : StringView::npos)
+            total = total - sub.size() + whole.size();
+        if (total > ContextImpl::kMaxStringLength)
+            return vm.throwError(ErrorCode::RangeError, "Invalid string length");
+    }
     out.reserve(text.size());
     for (; at != StringView::npos; at = findUnits(text, sub, from)) {
+        if (out.size() > ContextImpl::kMaxStringLength)
+            return vm.throwError(ErrorCode::RangeError, "Invalid string length");
         out += text.substr(from, at - from);
         if (plain) {
             out += whole;
@@ -3637,6 +3654,10 @@ JSValue stringReplaceText(VM& vm, const Handle& s, JSValue pat, JSValue replacem
                 if (templ[i] != u'$' || i + 1 >= templ.size()) {
                     out.push_back(templ[i]);
                     continue;
+                }
+                if (out.size() > ContextImpl::kMaxStringLength) {
+                    release(rs);
+                    return vm.throwError(ErrorCode::RangeError, "Invalid string length");
                 }
                 const char16_t n = templ[i + 1];
                 if (n == u'$') {
@@ -3666,7 +3687,7 @@ JSValue stringReplaceText(VM& vm, const Handle& s, JSValue pat, JSValue replacem
     }
     if (from <= text.size())
         out += text.substr(from);
-    return makeString(vm, StringView(out));
+    return makeBuilt(vm, out);
 }
 
 NATIVE(stringConcat)
@@ -3853,9 +3874,14 @@ NATIVE(booleanToString)
 
 // --------------------------------------------------------------------- JSON ---
 
-/// The text being written: room is made ahead, and characters go straight into it.
 bool isRawJson(JSValue v);
 
+/// Thrown while a text grows past what a string may be: `jsonStringify` makes a RangeError of it.
+struct JsonTooLong
+{
+};
+
+/// The text being written: room is made ahead, and characters go straight into it.
 struct JsonOut
 {
     /// Short text (most of it) stays in `small`: no allocation until it outgrows it.
@@ -3917,6 +3943,8 @@ struct JsonOut
     }
     [[gnu::noinline]] void grow(std::size_t more)
     {
+        if (size > ContextImpl::kMaxStringLength && !sink)
+            throw JsonTooLong();
         const std::size_t to = std::max(size + more, 2 * cap);
         if (data != small) {
             // Where it is, or its pages moved: no copy of what is written.
@@ -4878,7 +4906,12 @@ NATIVE(jsonStringify)
         wrapper->putOwn(vm, emptyKey, input, attr::kDefault);
         detail::decRef(emptyKey);
     }
-    const int r = jsonSerialize(j, wrapperKeep.get(), JSValue::undefined(), input, kTopKey);
+    int r;
+    try {
+        r = jsonSerialize(j, wrapperKeep.get(), JSValue::undefined(), input, kTopKey);
+    } catch (const JsonTooLong&) {
+        return vm.throwError(ErrorCode::RangeError, "Invalid string length");
+    }
     if (r == 0)
         return JSValue::exception();
     if (r == 2)
@@ -4890,9 +4923,11 @@ NATIVE(jsonStringify)
     vm.jsonRoom = j.out.size >= 4096 && j.out.size <= (std::size_t(16) << 20) ? j.out.size + j.out.size / 16 : 0;
     // (Not looked up among the names, however short: a text made here is rarely one.)
     const StringView text(j.out.data, j.out.size);
+    if (text.size() > ContextImpl::kMaxStringLength)
+        return vm.throwError(ErrorCode::RangeError, "Invalid string length");
     if (text.size() <= 1)
         return makeString(vm, text);
-    if (text.size() >= ContextImpl::kLatin1Length && text.size() <= 0xFFFFFFF0u) {
+    if (text.size() >= ContextImpl::kLatin1Length) {
         // A long text of units below 256, which most are, is kept as bytes: half the memory. The units are looked at a
         // piece at a time, so a text that is not such is found out at its first piece.
         StringCell* cell = vm.ctx.newStringLatin1(text.size());

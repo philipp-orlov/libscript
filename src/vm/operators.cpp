@@ -352,6 +352,13 @@ JSValue makeString(VM& vm, StringView text)
     return JSValue::cell(vm.ctx.newString(text));  // (its first count is the result's)
 }
 
+JSValue makeBuilt(VM& vm, StringView text)
+{
+    if (text.size() > ContextImpl::kMaxStringLength) [[unlikely]]
+        return vm.throwError(ErrorCode::RangeError, "Invalid string length");
+    return makeString(vm, text);
+}
+
 /// `makeSubstring` of a long part: a slice sharing the string's units. Apart, so that the short way pays no frame for
 /// the `Value` here.
 [[gnu::noinline]] static JSValue makeSlice(VM& vm, StringCell* cell, std::size_t start, std::size_t count)
@@ -1082,7 +1089,7 @@ namespace {
 /// The register gets a new slice; `s` stays what it was.
 bool appendShared(VM& vm, JSValue& slot, StringCell* s, StringView tail, std::size_t length)
 {
-    if (length > 0xFFFFFFF0u)
+    if (length > ContextImpl::kMaxStringLength)
         return false;
     StringCell* base = s->whole();
     StringCell* slice;
@@ -1114,7 +1121,7 @@ bool endsBuffer(StringCell* s) noexcept
 JSValue appendShort(VM& vm, StringCell* s, StringView tail)
 {
     const std::size_t length = std::size_t(s->length) + tail.size();
-    if (length > 0xFFFFFFF0u)
+    if (length > ContextImpl::kMaxStringLength)
         return JSValue::hole();
     StringCell* base = s->whole();
     const bool atEnd = endsBuffer(s);
@@ -1266,7 +1273,7 @@ bool appendText(VM& vm, JSValue& slot, StringView tail)
 {
     StringCell* const s = asString(slot);
     const std::size_t length = std::size_t(s->length) + tail.size();
-    if (length > 0xFFFFFFF0u)
+    if (length > ContextImpl::kMaxStringLength)
         return false;
     const bool sole = (s->bits & StringCell::kSole) && s->rc == 0 && !s->interned;
     if (sole && s->capacity() >= length) {

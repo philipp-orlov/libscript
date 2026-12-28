@@ -89,10 +89,13 @@ NATIVE(stringHtml)
             out.push_back(Char(*c));
         out += u"=\"";
         for (Char c : asString(v)->text()) {
-            if (c == u'"')
+            if (c == u'"') {
+                if (out.size() > ContextImpl::kMaxStringLength)
+                    return vm.throwError(ErrorCode::RangeError, "Invalid string length");
                 out += u"&quot;";
-            else
+            } else {
                 out.push_back(c);
+            }
         }
         out.push_back(u'"');
     }
@@ -102,7 +105,7 @@ NATIVE(stringHtml)
     for (const char* c = m.tag; *c; ++c)
         out.push_back(Char(*c));
     out.push_back(u'>');
-    return makeString(vm, StringView(out));
+    return makeBuilt(vm, out);
 }
 
 NATIVE(stringWellFormed)
@@ -166,6 +169,8 @@ NATIVE(stringRaw)
             return text;
         out += asString(text)->text();
         release(text);
+        if (out.size() > ContextImpl::kMaxStringLength)
+            return vm.throwError(ErrorCode::RangeError, "Invalid string length");
         if (i + 1 < count && std::uint32_t(i) + 1 < argc) {
             JSValue sub = toStringValue(vm, args[std::uint32_t(i) + 1]);
             if (sub.isException())
@@ -174,7 +179,7 @@ NATIVE(stringRaw)
             release(sub);
         }
     }
-    return makeString(vm, StringView(out));
+    return makeBuilt(vm, out);
 }
 
 // ---------------------------------------------------------------------- URI ---
@@ -263,6 +268,8 @@ NATIVE(uriEncode)
     std::size_t most = first;
     for (std::size_t i = first; i < s.size(); ++i)
         most += inSet(s[i], plain) ? 1 : s[i] < 0x80 ? 3 : s[i] < 0x800 ? 6 : 9;
+    if (most > 2 * ContextImpl::kMaxStringLength)  // (twice what is written, or less)
+        return vm.throwError(ErrorCode::RangeError, "Invalid string length");
     UnitRoom room(most);
     Char* p = std::copy_n(s.data(), first, room.data);
     for (std::size_t i = first; i < s.size(); ++i) {
@@ -296,6 +303,8 @@ NATIVE(uriEncode)
         }
         p = putEscaped(p, 0x80 | (cp & 0x3F));
     }
+    if (std::size_t(p - room.data) > ContextImpl::kMaxStringLength)
+        return vm.throwError(ErrorCode::RangeError, "Invalid string length");
     return textOnce(vm, StringView(room.data, std::size_t(p - room.data)));
 }
 
@@ -390,6 +399,8 @@ NATIVE(escapeFn)
     std::size_t most = first;
     for (std::size_t i = first; i < s.size(); ++i)
         most += inSet(s[i], kUnescaped) ? 1 : s[i] < 256 ? 3 : 6;
+    if (most > ContextImpl::kMaxStringLength)
+        return vm.throwError(ErrorCode::RangeError, "Invalid string length");
     UnitRoom room(most);
     Char* p = std::copy_n(s.data(), first, room.data);
     for (std::size_t i = first; i < s.size(); ++i) {

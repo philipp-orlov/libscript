@@ -513,7 +513,7 @@ JSValue appendAll(VM& vm, JSValue& slot, const JSValue* v, std::uint32_t n)
         StringCell* s = asString(slot);
         const std::size_t length = std::size_t(s->length) + pieces.total;
         const bool sole = (s->bits & StringCell::kSole) && s->rc == 0 && !s->interned;
-        if (length <= 0xFFFFFFF0u && (sole || length < kSharedLength)) {
+        if (length <= ContextImpl::kMaxStringLength && (sole || length < kSharedLength)) {
             const std::size_t room = ownRoom(length);
             vm.ctx.reserve(room * sizeof(Char));
             StringCell* const old = s;

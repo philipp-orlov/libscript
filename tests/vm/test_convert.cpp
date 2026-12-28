@@ -4,6 +4,8 @@
 // V-2, V-10, V-12: Value <-> JSValue, symbols, bigints and strings.
 #include "fixture.hpp"
 #include "script/internal/ecmascript/object.hpp"
+#include "script/internal/vm/operators.hpp"
+#include "sys/vm.hpp"
 
 using namespace vmtest;
 using script::Type;
@@ -142,4 +144,28 @@ TEST(concatenationAndComparison)
     CHECK(isString(joined));
     CHECK(asString(joined)->text() == StringView(u"abcabd"));
     release(joined);
+}
+
+// Each way to append in place leaves a string alone that would be longer than one may be: its bytes were more than `cellBytes`
+// can say, and it was freed with a wrong size.
+TEST(noStringIsAppendedToPastTheLongest)
+{
+    Fixture f;
+    const sys::VmRegion region = sys::tryVmMap(ContextImpl::kMaxStringLength * sizeof(Char));  // (never written: no memory)
+    CHECK(region.base != nullptr);
+    if (!region.base)
+        return;
+    const StringView tail(static_cast<const Char*>(region.base), ContextImpl::kMaxStringLength);
+    ContextImpl& ctx = *f.ctx.impl();
+    for (const bool sole : {false, true}) {
+        ContextImpl::NoCollectScope none(ctx);
+        StringCell* const s = ctx.newString(StringView(tail.data(), 300));
+        if (sole)
+            s->bits |= StringCell::kSole;
+        JSValue slot = JSValue::cell(s);
+        CHECK(!appendText(f.vm, slot, tail));
+        CHECK(slot == JSValue::cell(s) && s->length == 300);
+        CHECK(appendShort(f.vm, s, tail) == JSValue::hole());
+    }
+    sys::vmUnmap(region);
 }

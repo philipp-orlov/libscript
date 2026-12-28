@@ -1785,7 +1785,7 @@ struct GraphEmit
     int compare(const Node& n)
     {
         const bool imm = n.flag & graph::kFImm;
-        if (n.op == NOp::CmpI || n.op == NOp::BrI || n.op == NOp::CkI) {
+        if (n.op == NOp::CmpI || n.op == NOp::BrI || n.op == NOp::CkI || n.op == NOp::PickI) {
             if (imm)
                 cmpWI(gpr(n.in[0], kT0), std::int32_t(std::uint32_t(n.imm)));
             else
@@ -2251,6 +2251,11 @@ struct GraphEmit
         case NOp::MinF: f3(0x1E605800u); break;
         case NOp::MaxF: f3(0x1E604800u); break;
         case NOp::NegF: f1(0x1E614000u); break;
+        case NOp::PickI: {
+            const int c = compare(n), x = gpr(n.in[2], kT2), y = gpr(n.in[3], kT3);
+            a.raw(0x1A800000u | unsigned(y) << 16 | unsigned(c) << 12 | unsigned(x) << 5 | unsigned(outG(v)));  // csel w, x, y, cond
+            break;
+        }
         case NOp::NegIfF: {
             const int x = fpr(n.in[0]), d = outF(v);
             a.raw(0x1E602008u | unsigned(x) << 5);  // fcmp x, 0.0

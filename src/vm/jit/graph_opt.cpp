@@ -4020,6 +4020,102 @@ struct Pass
         }
     }
     static constexpr std::uint32_t nowhere = kNo - 1;
+    /// An operation on int32s that rests on nothing the way to it has shown.
+    static bool isWord(NOp op)
+    {
+        switch (op) {
+        case NOp::AddI: case NOp::SubI: case NOp::MulI: case NOp::AndI: case NOp::OrI: case NOp::XorI: case NOp::ShlI: case NOp::ShrI: case NOp::UShrI:
+        case NOp::MinI: case NOp::MaxI: case NOp::ClzI: case NOp::CmpI: case NOp::PickI: return true;
+        default: return false;
+        }
+    }
+    /// `c ? x : y` of int32s that are at hand, or one operation away (`v > 255 ? 255 : v`): no branch, which nobody could foretell. With more
+    /// to make, or two values that depend on it (as in a search by halves), it stays: what comes next would wait for that.
+    void choices()
+    {
+        constexpr std::size_t kMost = 1;
+        bool any = false;
+        for (std::uint32_t b = std::uint32_t(g.blocks.size()); b-- > 0;) {
+            GBlock& at = g.blocks[b];
+            if (at.gone || at.succs.size() != 2 || g.nodes[at.code.back()].op != NOp::Br)
+                continue;
+            const Node c = g.nodes[g.nodes[at.code.back()].in[0]];
+            // The ways: each into the join itself, or through a block that makes its value.
+            std::uint32_t to[2], last[2];
+            std::size_t made = 0;
+            for (int w = 0; w < 2; ++w) {
+                const std::uint32_t s = at.succs[std::size_t(w)];
+                const GBlock& way = g.blocks[s];
+                bool only = way.preds.size() == 1 && g.nodes[way.code.back()].op == NOp::Jump && g.nodes[way.code.back()].state == kNo && way.code.size() <= kMost + 3;
+                std::size_t n = 0;
+                for (std::size_t k = 0; only && k + 1 < way.code.size(); ++k) {
+                    const Node& x = g.nodes[way.code[k]];
+                    if (x.op == NOp::Dead || isConst(x.op))
+                        continue;
+                    only = isWord(x.op);
+                    ++n;
+                }
+                to[w] = only ? way.succs[0] : s;
+                last[w] = only ? s : b;
+                made += only ? n : 0;
+            }
+            const std::uint32_t j = to[0];
+            if (j != to[1] || last[0] == last[1] || g.blocks[j].header || made > kMost)
+                continue;
+            const auto wayOf = [&](int w) {
+                return std::size_t(std::find(g.blocks[j].preds.begin(), g.blocks[j].preds.end(), last[w]) - g.blocks[j].preds.begin());
+            };
+            const std::size_t way[2] = {wayOf(0), wayOf(1)};
+            Id phi = kNo;
+            bool one = true;
+            for (Id v : g.blocks[j].code)
+                if (g.nodes[v].op == NOp::Phi)
+                    if (const auto& l = g.lists[g.nodes[v].ext]; l[way[0]] != l[way[1]]) {
+                        one = one && phi == kNo && g.nodes[v].rep == Rep::I32;
+                        phi = v;
+                    }
+            if (!one || phi == kNo)
+                continue;
+            const Id v = newNode(NOp::PickI, b, c.bc);
+            Node& pick = g.nodes[v];
+            if (c.op == NOp::CmpI) {
+                pick.in[0] = c.in[0], pick.in[1] = c.in[1];
+                pick.imm = c.imm, pick.cond = c.cond, pick.flag = c.flag & kFImm;
+            } else {
+                pick.in[0] = g.nodes[at.code.back()].in[0];
+                pick.cond = NE, pick.flag = kFImm;
+            }
+            auto& l = g.lists[g.nodes[phi].ext];
+            pick.in[2] = l[way[0]], pick.in[3] = l[way[1]];
+            pick.type = g.nodes[phi].type;
+            l[way[0]] = v;
+            const std::uint32_t bc = g.nodes[at.code.back()].bc;
+            g.nodes[at.code.back()] = Node{};
+            at.code.pop_back();
+            for (std::uint32_t s : last)
+                if (s != b) {
+                    GBlock& from = g.blocks[s];
+                    g.nodes[from.code.back()] = Node{};
+                    from.code.pop_back();
+                    for (Id m : from.code)
+                        g.nodes[m].block = b;
+                    at.code.insert(at.code.end(), from.code.begin(), from.code.end());
+                    from.code.clear(), from.succs.clear(), from.preds.clear();
+                    from.gone = true;
+                }
+            at.code.push_back(v);
+            at.code.push_back(newNode(NOp::Jump, b, bc));
+            at.succs = {j};
+            cutEdge(last[1], j);
+            *std::find(g.blocks[j].preds.begin(), g.blocks[j].preds.end(), last[0]) = b;
+            any = true;
+        }
+        if (any) {
+            shape();
+            phis();
+            dead();
+        }
+    }
     /// A block of its own on the way from the branch at the end of `p` to `to`.
     std::uint32_t between(std::uint32_t p, std::uint32_t to, List<std::uint32_t>& order)
     {
@@ -7302,6 +7398,9 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes)
     checked("function tests");
     p.signs();
     checked("signs");
+    if (on('C'))
+        p.choices();
+    checked("choices");
     if (on('x')) {
         addresses(g);
         checked("addresses");

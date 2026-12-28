@@ -453,6 +453,8 @@ enum : std::uint16_t {
     X(MathFn, Ptr, nf::Pure | nf::Guard)                          \
     X(CallF1, F64, nf::Pure | nf::CCall)                          \
     X(CallF2, F64, nf::Pure | nf::CCall)                          \
+    /* `in[2]` when `in[0]` compares so (`cond`) with `in[1]` or `imm`, else `in[3]` (`Pass::choices`). */ \
+    X(PickI, I32, nf::Pure)                                       \
     X(CmpI, I32, nf::Pure)                                        \
     X(CmpF, I32, nf::Pure)                                        \
     X(CmpT, I32, nf::Pure)                                        \

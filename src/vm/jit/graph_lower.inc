@@ -1179,8 +1179,8 @@ struct GraphLower
             const bool right = imm ? big && !k : zero(reg(rb));
             if ((right && (fa & ty::Big)) || (!imm && (fb & ty::Big) && zero(reg(ra)))) {
                 const Id x = right ? reg(ra) : reg(rb);
-                ckType(asTag(x), ty::Big);
-                const Id sign = make(NOp::BigSign, ty::Int, asTag(x)), none = kint(0);
+                const Id tok = ckType(asTag(x), ty::Big);  // (it reads the BigInt: never before the check)
+                const Id sign = make(NOp::BigSign, ty::Int, asTag(x), tok), none = kint(0);
                 return cmp(NOp::CmpI, !order ? EQ : op == Op::Lt ? LT : op == Op::Le ? LE : op == Op::Gt ? GT : GE, right ? sign : none, right ? none : sign);
             }
         }

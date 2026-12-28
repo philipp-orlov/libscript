@@ -6806,7 +6806,7 @@ int jitPutProp(VM& vm, std::uint32_t index)
         }
         // (The length of an array: no cache has it.)
         if (o->cls() == ObjClass::Array && key == vm.atoms.length)
-            return setProperty(vm, base, key, R[ins->c], c.code->strictAt(index)) || vm.exception.isUndefined();
+            return scriptVmJitCutArray(&vm, base.bits, R[ins->c].bits) || setProperty(vm, base, key, R[ins->c], c.code->strictAt(index)) || vm.exception.isUndefined();
         // (A function that has none of its own properties yet gets them first, as before any other: what follows then goes from a
         // shape to the next.)
         if (o->cls() == ObjClass::Function && !cacheable(vm, o) && cacheableKey(vm, o, key))
@@ -8180,6 +8180,19 @@ static Key nameOf(VM& vm, JSValue k) noexcept
 }
 
 /// `n in o` for a plain object: true, a hole if not; 0 where that is not all there is to it.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitCutArray(VM* vm, std::uint64_t objectBits, std::uint64_t n) noexcept
+{
+    const JSValue v = JSValue::raw(objectBits), to = JSValue::raw(n);
+    if (!isObject(v) || asObject(v)->cls() != ObjClass::Array || !to.isInt32())
+        return 0;
+    auto* const a = static_cast<JSArray*>(asObject(v));
+    // (Elements with attributes of their own are properties by name.)
+    if ((a->h.flags & cellflags::kFrozen) || std::uint32_t(to.asInt32()) > a->length || a->propertyCount(*vm) != 0)
+        return 0;
+    a->resize(*vm, std::uint32_t(to.asInt32()));
+    return 1;
+}
+
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitHasIndex(VM* vm, std::uint64_t objectBits, std::uint32_t n) noexcept
 {
     Key key = nullptr;

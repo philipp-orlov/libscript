@@ -1903,6 +1903,10 @@ struct GraphLower
         if (putSame(o) || putMade(o) || putPoly(o))
             return true;
         const std::uint16_t id = code.code[i_ + 1].opcode() == Op::Cache ? code.code[i_ + 1].a : kNoCache;
+        if (!init && code.atoms[in.b] == B.vm_.atoms.length && (id == kNoCache || !code.caches[id].shape) && !noted(i_, note::Ran | note::Shape | note::Miss)) {
+            at(callC(ty::Int, reinterpret_cast<std::uint64_t>(&scriptVmJitCutArray), {CCallee::kVm, 0, 1}, o, asTag(reg(in.c)))).cond = 5;
+            return true;
+        }
         const bool many = init && id != kNoCache && (code.caches[id].flags & InlineCache::kMegaSite);  // (`defineByTable`)
         if (init && id != kNoCache && (many || !code.caches[id].shape) && !noted(i_, many ? note::Miss : note::Ran | note::Shape | note::Miss)) {
             // Or `{ ...o, name: v }` of an `o` that has the name: the place learned no add. By the table.

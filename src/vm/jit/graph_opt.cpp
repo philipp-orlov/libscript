@@ -88,7 +88,7 @@ std::uint16_t writesOf(const Node& n) noexcept
     case NOp::StLit: return mm::Elem | mm::Len;
     case NOp::ArrCall: return mm::Elem | mm::Len;
     case NOp::StFrame: return mm::Frame;
-    case NOp::CallC: return n.cond == 1 ? mm::Slot : n.cond == 3 ? mm::Glob : n.cond == 4 ? mm::Typed : n.cond ? mm::All : 0;  // (1: a regular expression's `lastIndex`; 3: a table; 4: bytes)
+    case NOp::CallC: return n.cond == 1 ? mm::Slot : n.cond == 3 ? mm::Glob : n.cond == 4 ? mm::Typed : n.cond == 5 ? mm::Elem | mm::Len : n.cond ? mm::All : 0;  // (1: a regular expression's `lastIndex`; 3: a table; 4: bytes; 5: an array)
     case NOp::CallN: return mm::Typed;  // (what C code is given of the program's is the bytes of buffers)
     // (What a cold allocation runs is a scan at most: nothing the code has looked at changes.)
     case NOp::NewObj: case NOp::NewArr: case NOp::NewClos: case NOp::NewBox: return 0;

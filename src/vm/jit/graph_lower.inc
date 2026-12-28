@@ -4546,6 +4546,8 @@ struct GraphLower
             def(konst(JSValue::boolean(seen != 0)));
             return true;
         }
+        if (!shapes && !within(think(in.b), ty::Str))
+            return false;  // (a symbol came, and leaves at the look below each time)
         ckType(key, ty::Str);
         const Id v = hasOwn(o, key);
         at(v).cond = 2;

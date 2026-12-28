@@ -459,6 +459,23 @@ function supportedLocales(kind, requested, options) {
     return out;
 }
 
+// ---- what is kept ----
+
+/// What `make` gives for a key, kept in a map: ICU takes long to open a formatter (150 us for a date), and a program makes the
+/// same one at each `toLocaleString`. What is kept has no state that a program sees.
+function kept(map, key, make) {
+    let value = map.get(key);
+    if (value === undefined) {
+        if (map.size >= 200) map.clear();
+        map.set(key, value = make());
+    }
+    return value;
+}
+/// The key of locales that are a string or none, when there are no options: `''`, or the tag. Undefined for the others.
+function plainKey(locales, options) {
+    return options !== undefined ? undefined : locales === undefined ? '' : typeof locales === 'string' ? locales : undefined;
+}
+
 // ---- options ----
 
 function coerceOptions(options) {
@@ -558,6 +575,15 @@ let defaultCollator = null;
 
 function Collator(locales, options) {
     const c = ObjectCreate(protoFromCtor(new.target === undefined ? Collator : new.target, Collator.prototype));
+    collatorSlots.set(c, collatorRecord(locales, options));
+    return c;
+}
+const plainCollators = new Map(), collatorHandles = new Map(), boundCompares = new WeakMap();
+function collatorRecord(locales, options) {
+    const key = plainKey(locales, options);
+    return key === undefined ? makeCollator(locales, options) : kept(plainCollators, key, () => makeCollator(locales, options));
+}
+function makeCollator(locales, options) {
     const requested = canonicalizeLocaleList(locales);
     options = coerceOptions(options);
     const usage = getOption(options, 'usage', 'string', ['sort', 'search'], 'sort');
@@ -580,13 +606,12 @@ function Collator(locales, options) {
         numeric: r.kn === 'true',
         caseFirst: r.kf,
         handle: null,
-        compare: undefined,
     });
     if (s.ignorePunctuation === undefined) s.ignorePunctuation = r.dataLocale.split('-')[0] === 'th';
     const co = s.collation !== 'default' ? '-u-co-' + s.collation : usage === 'search' ? '-u-co-search' : '';
-    s.handle = N.coll(r.dataLocale + co, s.sensitivity, s.caseFirst, s.numeric, s.ignorePunctuation);
-    collatorSlots.set(c, s);
-    return c;
+    s.handle = kept(collatorHandles, `${r.dataLocale + co} ${s.sensitivity} ${s.caseFirst} ${s.numeric} ${s.ignorePunctuation}`,
+        () => N.coll(r.dataLocale + co, s.sensitivity, s.caseFirst, s.numeric, s.ignorePunctuation));
+    return s;
 }
 finishClass(Collator, 0);
 methods(Collator, {
@@ -594,12 +619,10 @@ methods(Collator, {
 });
 methods(Collator.prototype, {
     get compare() {
-        const s = slotsOf(collatorSlots, this, 'Collator', 'compare');
-        if (s.compare === undefined) {
-            const h = s.handle;
-            s.compare = setFunctionName((x, y) => N.collCompare(h, `${x}`, `${y}`), '');
-        }
-        return s.compare;
+        const h = slotsOf(collatorSlots, this, 'Collator', 'compare').handle;
+        let compare = boundCompares.get(this);
+        if (compare === undefined) boundCompares.set(this, compare = setFunctionName((x, y) => N.collCompare(h, `${x}`, `${y}`), ''));
+        return compare;
     },
     resolvedOptions() {
         const s = slotsOf(collatorSlots, this, 'Collator', 'resolvedOptions');
@@ -613,10 +636,10 @@ toStringTag(Collator.prototype, 'Intl.Collator');
 
 function localeCompare(a, b, locales, options) {
     if (locales === undefined && options === undefined) {
-        if (defaultCollator === null) defaultCollator = collatorSlots.get(new Collator()).handle;
+        if (defaultCollator === null) defaultCollator = collatorRecord().handle;
         return N.collCompare(defaultCollator, a, b);
     }
-    return N.collCompare(collatorSlots.get(new Collator(locales, options)).handle, a, b);
+    return N.collCompare(collatorRecord(locales, options).handle, a, b);
 }
 
 // ---- number options (SetNumberFormatDigitOptions) and ICU skeletons ----
@@ -853,7 +876,12 @@ function isWellFormedUnit(unit) {
 
 const nfSlots = new WeakMap();
 
-function initializeNumberFormat(nf, locales, options) {
+const plainNumberFormats = new Map(), numberHandles = new Map(), boundFormats = new WeakMap();
+function numberFormatRecord(locales, options) {
+    const key = plainKey(locales, options);
+    return key === undefined ? makeNumberFormat(locales, options) : kept(plainNumberFormats, key, () => makeNumberFormat(locales, options));
+}
+function makeNumberFormat(locales, options) {
     const requested = canonicalizeLocaleList(locales);
     options = coerceOptions(options);
     getOption(options, 'localeMatcher', 'string', ['lookup', 'best fit'], 'best fit');
@@ -907,10 +935,13 @@ function initializeNumberFormat(nf, locales, options) {
     s.signDisplay = getOption(options, 'signDisplay', 'string', ['auto', 'never', 'always', 'exceptZero', 'negative'], 'auto');
     s.icuLocale = icuLocaleOf(s.dataLocale, s.numberingSystem);
     s.skeleton = numberSkeleton(s);
-    s.handle = N.nf(s.icuLocale, s.skeleton);
-    s.boundFormat = undefined;
-    nfSlots.set(nf, s);
-    return nf;
+    // (The plain notations that quick.hpp knows.)
+    const quick = notation === 'standard' && style !== 'unit' && !(style === 'currency' && currencyDisplay === 'name') && s.signDisplay === 'auto' &&
+        s.roundingType === 'fractionDigits' && s.roundingMode === 'halfExpand' && s.roundingIncrement === 1 && s.trailingZeroDisplay === 'auto' &&
+        s.minimumIntegerDigits === 1;
+    s.handle = kept(numberHandles, s.icuLocale + ' ' + s.skeleton, () => quick
+        ? N.nf(s.icuLocale, s.skeleton, s.minimumFractionDigits, s.maximumFractionDigits, style === 'percent') : N.nf(s.icuLocale, s.skeleton));
+    return s;
 }
 
 function numberSkeleton(s) {
@@ -947,7 +978,7 @@ function numberSkeleton(s) {
 
 function NumberFormat(locales, options) {
     const nf = ObjectCreate(protoFromCtor(new.target === undefined ? NumberFormat : new.target, NumberFormat.prototype));
-    initializeNumberFormat(nf, locales, options);
+    nfSlots.set(nf, numberFormatRecord(locales, options));
     if (new.target === undefined && this !== undefined && this !== null && Object.prototype.isPrototypeOf.call(NumberFormat.prototype, Object(this))) {
         defineProperty(this, FallbackSymbol, { value: nf, writable: false, enumerable: false, configurable: false });
         return this;
@@ -978,9 +1009,10 @@ methods(NumberFormat, {
 });
 methods(NumberFormat.prototype, {
     get format() {
-        const s = unwrapNumberFormat(this, 'format');
-        if (s.boundFormat === undefined) s.boundFormat = setFunctionName(value => formatNumberValue(s, toIntlMathematicalValue(value)), '');
-        return s.boundFormat;
+        const s = unwrapNumberFormat(this, 'format'), self = nfSlots.has(this) ? this : this[FallbackSymbol];
+        let format = boundFormats.get(self);
+        if (format === undefined) boundFormats.set(self, format = setFunctionName(value => formatNumberValue(s, toIntlMathematicalValue(value)), ''));
+        return format;
     },
     formatToParts(value) {
         const s = unwrapNumberFormat(this, 'formatToParts');
@@ -1040,15 +1072,15 @@ function digitResolvedOptions(s, o) {
 let defaultNumberFormat = null;
 function numberToLocaleString(x, locales, options) {
     if (locales === undefined && options === undefined) {
-        if (defaultNumberFormat === null) defaultNumberFormat = nfSlots.get(new NumberFormat());
+        if (defaultNumberFormat === null) defaultNumberFormat = numberFormatRecord();
         return formatNumberValue(defaultNumberFormat, x);
     }
-    return formatNumberValue(nfSlots.get(new NumberFormat(locales, options)), x);
+    return formatNumberValue(numberFormatRecord(locales, options), x);
 }
 
 // ---- PluralRules ----
 
-const prSlots = new WeakMap();
+const prSlots = new WeakMap(), pluralHandles = new Map();
 const pluralOrder = ['zero', 'one', 'two', 'few', 'many', 'other'];
 
 function PluralRules(locales, options) {
@@ -1071,7 +1103,7 @@ function PluralRules(locales, options) {
     else if (notation === 'engineering') skeleton += ' engineering';
     else if (notation === 'compact') skeleton += compactDisplay === 'long' ? ' compact-long' : ' compact-short';
     s.skeleton = skeleton.trim();
-    s.handle = N.pr(s.icuLocale, type, s.skeleton);
+    s.handle = kept(pluralHandles, `${s.icuLocale} ${type} ${s.skeleton}`, () => N.pr(s.icuLocale, type, s.skeleton));
     prSlots.set(pr, s);
     return pr;
 }
@@ -1204,7 +1236,7 @@ function patternFields(pattern) {
 
 function hourCycleOfLocale(locale, twelve) {
     // The locale's own 12-hour or 24-hour cycle: the hour letter of its pattern for that skeleton.
-    const p = N.bestPattern(locale, twelve ? 'h' : 'H');
+    const p = bestPattern(locale, twelve ? 'h' : 'H');
     for (const [ch] of patternFields(p)) if (hourCycleOf[ch]) return hourCycleOf[ch];
     return twelve ? 'h12' : 'h23';
 }
@@ -1264,7 +1296,7 @@ function fieldsPattern(icuLocale, opt, hc) {
     skeleton += pick(opt.second, { '2-digit': 'ss', numeric: 's' });
     if (opt.fractionalSecondDigits !== undefined) skeleton += 'S'.repeat(opt.fractionalSecondDigits);
     skeleton += pick(opt.timeZoneName, { short: 'z', long: 'zzzz', shortOffset: 'O', longOffset: 'OOOO', shortGeneric: 'v', longGeneric: 'vvvv' });
-    let pattern = N.bestPattern(icuLocale, skeleton);
+    let pattern = bestPattern(icuLocale, skeleton);
     if (hc != null) pattern = replaceHourCycle(pattern, hc);
     // With an hour, ICU gives AM and PM: show the day period that was asked for in their place.
     if (opt.dayPeriod !== undefined) pattern = replaceAmPm(pattern, pick(opt.dayPeriod, { narrow: 'BBBBB', short: 'B', long: 'BBBB' }));
@@ -1272,8 +1304,24 @@ function fieldsPattern(icuLocale, opt, hc) {
 }
 
 /// `zone` is the time zone of a Temporal.ZonedDateTime, for its toLocaleString: the options can have none then.
-function createDateTimeFormat(newTarget, locales, options, required, defaults, zone) {
-    const dtf = ObjectCreate(protoFromCtor(newTarget, DateTimeFormat.prototype));
+function dateFormatRecord(locales, options, required, defaults, zone) {
+    const plain = zone === undefined ? plainKey(locales, options) : undefined;
+    if (plain === undefined) return makeDateFormat(locales, options, required, defaults, zone);
+    // A program that sets TZ moves the default zone.
+    const now = N.zoneCount();
+    if (now !== plainZone) {
+        plainZone = now;
+        plainDates.clear();
+    }
+    const fields = required === 'any' && defaults === 'date' ? 'any' : defaults;  // (one name for each pair in use)
+    return kept(plainDates, plain === '' ? fields : fields + plain, () => makeDateFormat(locales, options, required, defaults, zone));
+}
+let plainZone;
+const plainDates = new Map();
+const dateFormats = new Map(), dateHandles = new Map(), patterns = new Map();
+const bestPattern = (locale, skeleton) => kept(patterns, locale + ' ' + skeleton, () => N.bestPattern(locale, skeleton));
+
+function makeDateFormat(locales, options, required, defaults, zone) {
     const requested = canonicalizeLocaleList(locales);
     options = coerceOptions(options);
     getOption(options, 'localeMatcher', 'string', ['lookup', 'best fit'], 'best fit');
@@ -1291,7 +1339,7 @@ function createDateTimeFormat(newTarget, locales, options, required, defaults, z
     const timeZone = options.timeZone;
     if (zone !== undefined && timeZone !== undefined) throw new TypeError('the time zone is the one of the Temporal.ZonedDateTime');
     s.timeZone = zone !== undefined ? zone : resolveTimeZone(timeZone);
-    let opt = ObjectCreate(null);
+    const opt = ObjectCreate(null);
     let explicit = false;
     for (const field of dateFields) {
         let value;
@@ -1303,6 +1351,13 @@ function createDateTimeFormat(newTarget, locales, options, required, defaults, z
     getOption(options, 'formatMatcher', 'string', ['basic', 'best fit'], 'best fit');
     const dateStyle = getOption(options, 'dateStyle', 'string', ['full', 'long', 'medium', 'short'], undefined);
     const timeStyle = getOption(options, 'timeStyle', 'string', ['full', 'long', 'medium', 'short'], undefined);
+    // Everything asked for is read: the rest is the same for the same key.
+    let key = `=${required} ${defaults} ${r.locale} ${r.dataLocale} ${s.calendar} ${s.numberingSystem} ${r.hc} ${hour12} ${s.timeZone} ${dateStyle} ${timeStyle}`;
+    if (explicit) for (const field of dateFields) key += ' ' + opt[field];
+    return kept(dateFormats, key, () => finishDateFormat(s, r, opt, explicit, hour12, dateStyle, timeStyle, required, defaults));
+}
+
+function finishDateFormat(s, r, opt, explicit, hour12, dateStyle, timeStyle, required, defaults) {
     const icuLocale = icuLocaleOf(r.dataLocale, s.numberingSystem, s.calendar);
     s.icuLocale = icuLocale;
     // The hour cycle asked for, if any: hour12 takes the locale's own cycle of 12 or 24 hours.
@@ -1322,7 +1377,7 @@ function createDateTimeFormat(newTarget, locales, options, required, defaults, z
         if (hc != null && timeStyle !== undefined) {
             let skeleton = '';
             for (const ch of N.skeleton(pattern)) skeleton += 'hHkKjJC'.includes(ch) ? hourChars[hc] : ch;
-            pattern = replaceHourCycle(N.bestPattern(icuLocale, skeleton), hc);
+            pattern = replaceHourCycle(bestPattern(icuLocale, skeleton), hc);
         }
     } else {
         opt = fieldOptions(opt, required, defaults, false);
@@ -1351,14 +1406,13 @@ function createDateTimeFormat(newTarget, locales, options, required, defaults, z
             case 'v': s.timeZoneName = n === 1 ? 'shortGeneric' : 'longGeneric'; break;
         }
     }
-    s.handle = N.dtf(icuLocale, pattern, icuZone(s.timeZone));
-    s.boundFormat = undefined;
-    dtfSlots.set(dtf, s);
-    return dtf;
+    s.handle = kept(dateHandles, `${icuLocale} ${s.timeZone} ${pattern}`, () => N.dtf(icuLocale, pattern, icuZone(s.timeZone), s.calendar === 'gregory'));
+    return s;
 }
 
 function DateTimeFormat(locales, options) {
-    const dtf = createDateTimeFormat(new.target === undefined ? DateTimeFormat : new.target, locales, options, 'any', 'date');
+    const dtf = ObjectCreate(protoFromCtor(new.target === undefined ? DateTimeFormat : new.target, DateTimeFormat.prototype));
+    dtfSlots.set(dtf, dateFormatRecord(locales, options, 'any', 'date'));
     if (new.target === undefined && this !== undefined && this !== null && Object.prototype.isPrototypeOf.call(DateTimeFormat.prototype, Object(this))) {
         defineProperty(this, FallbackSymbol, { value: dtf, writable: false, enumerable: false, configurable: false });
         return this;
@@ -1512,15 +1566,13 @@ function dateArgument(s, date, what) {
 }
 
 function formatDate(s, x) {
-    return plainSpaces(N.dtfFormat(s.handle, x, false));
+    return N.dtfFormat(s.handle, x, false);
 }
 
-/// JSC shows the narrow no-break space and the thin space of ICU's date patterns as plain spaces.
+/// JSC shows the narrow no-break space and the thin space of ICU's date patterns as plain spaces. (N.dtfFormat does it itself.)
 const reNarrowSpace = /[\u202f\u2009]/g;
 function plainSpaces(r) {
-    if (r === undefined) return r;
-    if (typeof r === 'string') return r.replace(reNarrowSpace, ' ');
-    r[0] = r[0].replace(reNarrowSpace, ' ');
+    if (r !== undefined) r[0] = r[0].replace(reNarrowSpace, ' ');
     return r;
 }
 
@@ -1547,30 +1599,32 @@ methods(DateTimeFormat, {
 methods(DateTimeFormat.prototype, {
     get format() {
         const s = unwrapDateTimeFormat(this, 'format');
-        if (s.boundFormat === undefined) {
-            s.boundFormat = setFunctionName(date => {
+        const self = dtfSlots.has(this) ? this : this[FallbackSymbol];
+        let format = boundFormats.get(self);
+        if (format === undefined) {
+            boundFormats.set(self, format = setFunctionName(date => {
                 const [handle, x] = dateArgument(s, date, 'format');
-                return plainSpaces(N.dtfFormat(handle, x, false));
-            }, '');
+                return N.dtfFormat(handle, x, false);
+            }, ''));
         }
-        return s.boundFormat;
+        return format;
     },
     formatToParts(date) {
         const s = unwrapDateTimeFormat(this, 'formatToParts');
         const [handle, x] = dateArgument(s, date, 'formatToParts');
-        const [text, fields] = plainSpaces(N.dtfFormat(handle, x, true));
+        const [text, fields] = N.dtfFormat(handle, x, true);
         return dateParts(text, fields, false);
     },
     formatRange(startDate, endDate) {
         const s = slotsOf(dtfSlots, this, 'DateTimeFormat', 'formatRange');
         const [handle, x, r] = rangeDates(s, startDate, endDate, 'formatRange');
-        return r === undefined ? plainSpaces(N.dtfFormat(handle, x, false)) : r[0];
+        return r === undefined ? N.dtfFormat(handle, x, false) : r[0];
     },
     formatRangeToParts(startDate, endDate) {
         const s = slotsOf(dtfSlots, this, 'DateTimeFormat', 'formatRangeToParts');
         const [handle, x, r] = rangeDates(s, startDate, endDate, 'formatRangeToParts');
         if (r === undefined) {
-            const [text, fields] = plainSpaces(N.dtfFormat(handle, x, true));
+            const [text, fields] = N.dtfFormat(handle, x, true);
             return dateParts(text, fields, false).map(p => ({ type: p.type, value: p.value, source: 'shared' }));
         }
         return dateParts(r[0], r[1], true);
@@ -1593,20 +1647,9 @@ methods(DateTimeFormat.prototype, {
 });
 toStringTag(DateTimeFormat.prototype, 'Intl.DateTimeFormat');
 
-const defaultDateFormats = {};
 function dateToLocaleString(t, locales, options, required, defaults) {
     if (Number.isNaN(t)) return 'Invalid Date';
-    if (locales === undefined && options === undefined) {
-        const key = required + defaults;
-        let s = defaultDateFormats[key];
-        if (s === undefined) s = defaultDateFormats[key] = dtfSlots.get(createDateTimeFormat(DateTimeFormat, undefined, undefined, required, defaults));
-        // A program that sets TZ moves the default zone.
-        if (s.timeZone !== defaultTimeZone()) {
-            s = defaultDateFormats[key] = dtfSlots.get(createDateTimeFormat(DateTimeFormat, undefined, undefined, required, defaults));
-        }
-        return formatDate(s, t);
-    }
-    return formatDate(dtfSlots.get(createDateTimeFormat(DateTimeFormat, locales, options, required, defaults)), t);
+    return formatDate(dateFormatRecord(locales, options, required, defaults), t);
 }
 
 // ---- RelativeTimeFormat ----
@@ -1617,13 +1660,7 @@ const relativeUnits = ['second', 'minute', 'hour', 'day', 'week', 'month', 'quar
 const relativeFormatters = new Map();
 
 function relativeFormatter(locale, style) {
-    const key = style + ' ' + locale;
-    let f = relativeFormatters.get(key);
-    if (f === undefined) {
-        if (relativeFormatters.size >= 100) relativeFormatters.clear();
-        relativeFormatters.set(key, f = N.rtf(locale, style));
-    }
-    return f;
+    return kept(relativeFormatters, style + ' ' + locale, () => N.rtf(locale, style));
 }
 
 function RelativeTimeFormat(locales, options) {
@@ -1673,7 +1710,7 @@ toStringTag(RelativeTimeFormat.prototype, 'Intl.RelativeTimeFormat');
 
 // ---- ListFormat ----
 
-const lfSlots = new WeakMap();
+const lfSlots = new WeakMap(), listHandles = new Map();
 
 function ListFormat(locales, options) {
     needNew(new.target, 'ListFormat');
@@ -1687,7 +1724,7 @@ function ListFormat(locales, options) {
         type: getOption(options, 'type', 'string', ['conjunction', 'disjunction', 'unit'], 'conjunction'),
         style: getOption(options, 'style', 'string', ['long', 'short', 'narrow'], 'long'),
     });
-    s.handle = N.lf(r.dataLocale, s.type, s.style);
+    s.handle = kept(listHandles, `${r.dataLocale} ${s.type} ${s.style}`, () => N.lf(r.dataLocale, s.type, s.style));
     lfSlots.set(lf, s);
     return lf;
 }
@@ -1826,7 +1863,7 @@ toStringTag(Segmenter.prototype, 'Intl.Segmenter');
 
 // ---- DisplayNames ----
 
-const dnSlots = new WeakMap();
+const dnSlots = new WeakMap(), nameHandles = new Map();
 const dateTimeFields = ['era', 'year', 'quarter', 'month', 'weekOfYear', 'weekday', 'day', 'dayPeriod', 'hour', 'minute', 'second', 'timeZoneName'];
 
 function DisplayNames(locales, options) {
@@ -1843,7 +1880,7 @@ function DisplayNames(locales, options) {
     const languageDisplay = getOption(options, 'languageDisplay', 'string', ['dialect', 'standard'], 'dialect');
     const s = nullRecord({ locale: r.locale, dataLocale: r.dataLocale, style, type, fallback });
     if (type === 'language') s.languageDisplay = languageDisplay;
-    s.handle = N.dn(r.dataLocale, style, languageDisplay === 'dialect');
+    s.handle = kept(nameHandles, `${r.dataLocale} ${style} ${languageDisplay}`, () => N.dn(r.dataLocale, style, languageDisplay === 'dialect'));
     dnSlots.set(dn, s);
     return dn;
 }
@@ -2266,7 +2303,7 @@ function timeSeparator(s) {
 
 function durationNumberParts(s, value, unit, nfOptions) {
     nfOptions.numberingSystem = s.numberingSystem;
-    const nf = nfSlots.get(new NumberFormat(s.locale, nfOptions));
+    const nf = numberFormatRecord(s.locale, nfOptions);
     const x = typeof value === 'string' ? stringToDecimal(value) : value;
     const [text, fields] = N.nfFormat(nf.handle, x, true);
     return numberParts(text, fields, x, false, unit, true);
@@ -2472,8 +2509,8 @@ const temporal = {
         if (kind === 'Duration') return durationParts(dfSlots.get(new DurationFormat(locales, options)), t).map(p => p.value).join('');
         const zoned = kind === 'ZonedDateTime';
         const [required, defaults] = zoned ? ['any', 'zoned'] : kind === 'Instant' || kind === 'PlainDateTime' ? ['any', 'all'] : kind === 'PlainTime' ? ['time', 'time'] : ['date', 'date'];
-        const s = dtfSlots.get(createDateTimeFormat(DateTimeFormat, locales, options, required, defaults, zoned ? t.zone : undefined));
-        if (!zoned && kind !== 'Instant') return plainSpaces(N.dtfFormat(temporalFormat(s, t).handle, t.ms, false));
+        const s = dateFormatRecord(locales, options, required, defaults, zoned ? t.zone : undefined);
+        if (!zoned && kind !== 'Instant') return N.dtfFormat(temporalFormat(s, t).handle, t.ms, false);
         if (zoned && t.calendar !== 'iso8601' && t.calendar !== s.calendar)
             throw new RangeError('the calendar of the Temporal.ZonedDateTime (' + t.calendar + ') is not the calendar of the locale (' + s.calendar + ')');
         return formatDate(s, t.ms);

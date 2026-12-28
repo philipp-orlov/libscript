@@ -18,12 +18,15 @@
 //     IANA name (ICU 74 and later)
 //   zoneOffset(id, time) -> the offset from UTC in milliseconds; zoneTransition(id, time, next) -> the time of the
 //     next or the previous change of the zone's rules, or undefined
+//   zoneCount() -> how often TZ changed, for a program that sets it
 //   calendarYear(type, year) -> the days from 1970-01-01 to the first day of ICU's extended year of a calendar;
 //     calendarDay(type, days) -> [extended year, month, leap month, day, days in the month] of ICU for a day
 //   bestPattern(tag, skeleton), stylePattern(tag, dateStyle, timeStyle, zone), skeleton(pattern)
-//   dtf(tag, pattern, zone) -> handle; dtfFormat(h, time, parts) -> text, or [text, fields] when parts is true
+//   dtf(tag, pattern, zone, quick) -> handle; dtfFormat(h, time, parts) -> text, or [text, fields] when parts is true.
+//     quick: the calendar is the Gregorian one, so that quick.hpp may write the text
 //   dtfRange(h, tag, skeleton, zone, x, y) -> [text, fields], or undefined when the two show the same
-//   nf(tag, skeleton) -> handle; nfFormat(h, number or decimal string, parts); nfRange(h, tag, skeleton, x, y, parts)
+//   nf(tag, skeleton, minimumFractionDigits, maximumFractionDigits, percent) -> handle (the digits: only when quick.hpp may
+//     write the text); nfFormat(h, number or decimal string, parts); nfRange(h, tag, skeleton, x, y, parts)
 //   pr(tag, type, skeleton) -> handle; prSelect(h, x); prRange(h, tag, skeleton, x, y); prCategories(h)
 //   coll(tag, strength, caseFirst, numeric, shifted) -> handle; collCompare(h, a, b)
 //   lf(tag, type, width) -> handle; lfFormat(h, strings, parts)
@@ -51,6 +54,7 @@
 #endif
 
 #include "icu.hpp"
+#include "quick.hpp"
 #include "script/context.hpp"
 #include "script/value.hpp"
 #include "script/zone.hpp"
@@ -424,6 +428,7 @@ struct DateFormat
 {
     UDateFormat* df = nullptr;
     UDateIntervalFormat* range = nullptr;
+    QuickDate quick;
     ~DateFormat()
     {
         if (df)
@@ -439,6 +444,7 @@ struct NumberFormat
     UFormattedNumber* result = nullptr;
     UNumberRangeFormatter* range = nullptr;
     UFormattedNumberRange* rangeResult = nullptr;
+    QuickNumber quick;
     ~NumberFormat()
     {
         if (nf)
@@ -580,19 +586,32 @@ std::u16string canonicalZone(std::u16string_view id)
     });
 }
 
+/// How often the variable TZ changed, as this thread saw it: 1 for the first call.
+std::uint32_t zoneCount()
+{
+    thread_local std::string text;
+    thread_local bool set = false;
+    thread_local std::uint32_t count = 0;
+    const char* const now = std::getenv("TZ");
+    if (count && (now ? set && text == now : !set))
+        return count;
+    set = now != nullptr;
+    text = now ? now : "";
+    return ++count;
+}
+
 /// The zone of the process: TZ when it names one, else the system's.
 std::u16string hostZone()
 {
     // The last answer for each thread, while TZ stays the same.
-    thread_local std::string lastTz = "\x01";
+    thread_local std::uint32_t last = 0;
     thread_local std::u16string lastId;
-    const char* env = std::getenv("TZ");
-    const std::string now = env ? std::string("=") + env : std::string();
-    if (now == lastTz)
+    if (const std::uint32_t now = zoneCount(); last == now)
         return lastId;
-    lastTz = now;
+    else
+        last = now;
     lastId.clear();
-    if (const char* tz = env; tz && *tz) {
+    if (const char* tz = std::getenv("TZ"); tz && *tz) {
         std::string name = tz[0] == ':' ? tz + 1 : tz;
         if (name.rfind("/usr/share/zoneinfo/", 0) == 0)
             name.erase(0, 20);
@@ -638,6 +657,44 @@ UCalendar* zoneCalendar(CallInfo& ci, std::u16string_view id)
     return cal;
 }
 
+/// The offset from UTC of a zone at a time, from the spans between its changes that this thread asked for last.
+std::int64_t zoneOffsetAt(CallInfo& ci, const std::u16string& id, double time)
+{
+    struct Span
+    {
+        std::u16string id;
+        double from = 0, to = 0;  ///< from <= time < to
+        std::int64_t offset = 0;
+    };
+    thread_local Span spans[8];
+    thread_local unsigned next = 0;
+    for (const Span& s : spans)
+        if (time >= s.from && time < s.to && s.id == id)
+            return s.offset;
+    UCalendar* const cal = zoneCalendar(ci, id);
+    UErrorCode st = U_ZERO_ERROR;
+    ICU(ucal_setMillis)(cal, time, &st);
+    Span& s = spans[next++ % std::size(spans)];
+    s = Span{id, time, time, ICU(ucal_get)(cal, UCAL_ZONE_OFFSET, &st) + ICU(ucal_get)(cal, UCAL_DST_OFFSET, &st)};
+    if (failed(st))
+        fail(ci, st, "ucal_get");
+    if (!ICU(ucal_getTimeZoneTransitionDate)(cal, UCAL_TZ_TRANSITION_PREVIOUS_INCLUSIVE, &s.from, &st))
+        s.from = -8.64e15;
+    if (!ICU(ucal_getTimeZoneTransitionDate)(cal, UCAL_TZ_TRANSITION_NEXT, &s.to, &st))
+        s.to = 8.65e15;
+    if (failed(st))
+        s.to = s.from;
+    return s.offset;
+}
+
+/// JavaScriptCore shows the narrow no-break space and the thin space of ICU's date patterns as plain spaces.
+void plainSpaces(std::u16string& s)
+{
+    for (char16_t& c : s)
+        if (c == u'\u202f' || c == u'\u2009')
+            c = u' ';
+}
+
 // ---- the natives ----
 
 template <class F>
@@ -652,7 +709,7 @@ std::string argText(CallInfo& ci, std::size_t i)
 }
 
 /// A number for ICU's decimal functions: intl.js passes a decimal string, or a number that this writes exactly.
-std::string decimal(const Value& v)
+std::string decimalText(const Value& v)
 {
     if (v.isNumber()) {
         char buf[40];
@@ -885,6 +942,7 @@ Value intlNatives(script::Context& context)
     def(context, n, "hostZone", [](CallInfo& ci) -> Value {
         script::Context& ctx = ci.context();
         return str16(ctx, hostZone()); }, 0);
+    def(context, n, "zoneCount", [](CallInfo&) -> Value { return Value(double(zoneCount())); }, 0);
     def(context, n, "ianaZone", [](CallInfo& ci) -> Value {
         script::Context& ctx = ci.context();
         if (!ICU(ucal_getIanaTimeZoneID))
@@ -995,19 +1053,44 @@ Value intlNatives(script::Context& context)
         }
         // The proleptic Gregorian calendar of ECMAScript: no Julian dates before 1582.
         ICU(ucal_setGregorianChange)(const_cast<UCalendar*>(ICU(udat_getCalendar)(f->df)), -8.64e15, &st);
+        if (ci.arg(3).toBool()) {
+            f->quick.pattern = pattern;
+            f->quick.zone = zone;
+            f->quick.use.state = QuickUse::First;
+        }
         return wrap(ctx, f.release());
-    }, 3);
+    }, 4);
     def(context, n, "dtfFormat", [](CallInfo& ci) -> Value {
         script::Context& ctx = ci.context();
         DateFormat& f = need<DateFormat>(ci, 0);
         const double time = ci.arg(1).toDouble();
         const bool parts = ci.arg(2).toBool();
+        if (!parts) {
+            const auto offset = [&](double t) { return zoneOffsetAt(ci, f.quick.zone, t); };
+            const auto learn = [&] {
+                return f.quick.learn(
+                    [&](int type, int i) {
+                        return units16([&](UChar* b, std::int32_t cap, UErrorCode* s) { return ICU(udat_getSymbols)(f.df, type, i, b, cap, s); });
+                    },
+                    offset,
+                    [&](double t) {
+                        std::u16string s = units16([&](UChar* b, std::int32_t cap, UErrorCode* e) { return ICU(udat_formatForFields)(f.df, t, b, cap, nullptr, e); });
+                        plainSpaces(s);
+                        return s;
+                    });
+            };
+            char16_t text[kQuickText];
+            if (f.quick.use.on(learn))
+                if (const std::size_t n = f.quick.write(time, offset, text))
+                    return str16(ctx, std::u16string_view(text, n));
+        }
         UErrorCode st = U_ZERO_ERROR;
         UFieldPositionIterator* it = parts ? ICU(ufieldpositer_open)(&st) : nullptr;
         UErrorCode fst = U_ZERO_ERROR;
-        const std::u16string text = units16([&](UChar* b, std::int32_t cap, UErrorCode* s) {
+        std::u16string text = units16([&](UChar* b, std::int32_t cap, UErrorCode* s) {
             return ICU(udat_formatForFields)(f.df, time, b, cap, it, s);
         }, &fst);
+        plainSpaces(text);
         if (failed(fst)) {
             if (it)
                 ICU(ufieldpositer_close)(it);
@@ -1103,7 +1186,7 @@ Value intlNatives(script::Context& context)
         static void formatRange(CallInfo& ci, NumberFormat& f, const Value& x, const Value& y)
         {
             UErrorCode st = U_ZERO_ERROR;
-            const std::string a = decimal(x), b = decimal(y);
+            const std::string a = decimalText(x), b = decimalText(y);
             ICU(unumrf_formatDecimalRange)(f.range, a.c_str(), std::int32_t(a.size()), b.c_str(), std::int32_t(b.size()), f.rangeResult, &st);
             if (failed(st))
                 fail(ci, st, "unumrf_format");
@@ -1114,12 +1197,30 @@ Value intlNatives(script::Context& context)
         auto f = std::make_unique<NumberFormat>();
         const Value skeleton = ci.arg(1);
         Numbers::open(ci, *f, localeId(argText(ci, 0)), skeleton.units());
+        if (ci.arg(2).isNumber())
+            f->quick.set(ci.arg(2).toInt(), ci.arg(3).toInt(), ci.arg(4).toBool());
         return wrap(ctx, f.release());
-    }, 2);
+    }, 5);
     def(context, n, "nfFormat", [](CallInfo& ci) -> Value {
         script::Context& ctx = ci.context();
         NumberFormat& f = need<NumberFormat>(ci, 0);
-        Numbers::format(ci, f, ci.arg(1));
+        const Value x = ci.arg(1);
+        if (x.isNumber() && !ci.arg(2).toBool()) {
+            const auto learn = [&] {
+                return f.quick.learn([&](double v) {
+                    UErrorCode st = U_ZERO_ERROR;
+                    std::int32_t n = 0;
+                    ICU(unumf_formatDouble)(f.nf, v, f.result, &st);
+                    const UChar* const s = ICU(ufmtval_getString)(ICU(unumf_resultAsValue)(f.result, &st), &n, &st);
+                    return failed(st) ? std::u16string() : std::u16string(s, std::size_t(n));
+                });
+            };
+            char16_t text[kQuickText];
+            if (f.quick.use.on(learn))
+                if (const std::size_t n = f.quick.write(x.toDouble(), text))
+                    return str16(ctx, std::u16string_view(text, n));
+        }
+        Numbers::format(ci, f, x);
         UErrorCode st = U_ZERO_ERROR;
         return result(ctx, ICU(unumf_resultAsValue)(f.result, &st), ci.arg(2).toBool());
     }, 3);
@@ -1395,24 +1496,24 @@ Value intlNatives(script::Context& context)
 /// `script::icuZoneName` (script/zone.hpp).
 std::string zoneLongName(double utc)
 {
-    std::string fallback;
+    const auto fallback = [utc]() -> std::string {
 #if !defined(_WIN32)
-    {
         const std::time_t seconds = std::time_t(std::floor(utc / 1000));
         std::tm local{};
         if (localtime_r(&seconds, &local) && local.tm_zone)
-            fallback = local.tm_zone;
-    }
+            return local.tm_zone;
 #endif
+        return std::string();
+    };
     if (!api().loaded)
-        return fallback;
-    // One calendar for each thread, opened again when TZ changes.
+        return fallback();
+    // One calendar for each thread, opened again when TZ changes, and the name between two changes of the zone.
     struct Cache
     {
-        std::string tz;
-        bool known = false;
+        std::uint32_t zone = 0;
         UCalendar* cal = nullptr;
-        std::string names[2];
+        std::string names[2], name;
+        double from = 0, to = 0;  ///< from <= utc < to: `name`
         void reset()
         {
             if (cal)
@@ -1420,16 +1521,14 @@ std::string zoneLongName(double utc)
             cal = nullptr;
             names[0].clear();
             names[1].clear();
+            to = from;
         }
         ~Cache() { reset(); }
     };
     thread_local Cache cache;
-    const char* tz = std::getenv("TZ");
-    const std::string now = tz ? std::string("=") + tz : std::string();
-    if (!cache.known || cache.tz != now) {
+    if (const std::uint32_t zone = zoneCount(); cache.zone != zone) {
         cache.reset();
-        cache.tz = now;
-        cache.known = true;
+        cache.zone = zone;
         const std::u16string id = hostZone();
         UErrorCode st = U_ZERO_ERROR;
         if (!id.empty())
@@ -1437,8 +1536,10 @@ std::string zoneLongName(double utc)
         if (failed(st))
             cache.cal = nullptr;
     }
+    if (utc >= cache.from && utc < cache.to)
+        return cache.name;
     if (!cache.cal)
-        return fallback;
+        return fallback();
     UErrorCode st = U_ZERO_ERROR;
     ICU(ucal_setMillis)(cache.cal, utc, &st);
     const bool dst = ICU(ucal_get)(cache.cal, UCAL_DST_OFFSET, &st) != 0;
@@ -1449,7 +1550,18 @@ std::string zoneLongName(double utc)
         });
         name = toAscii(n);
     }
-    return name.empty() ? fallback : name;
+    if (name.empty())
+        return fallback();
+    // (A zone with no change on one side is asked at each call.)
+    UErrorCode bounds = U_ZERO_ERROR;
+    UDate from = 0, to = 0;
+    if (!failed(st) && ICU(ucal_getTimeZoneTransitionDate)(cache.cal, UCAL_TZ_TRANSITION_PREVIOUS_INCLUSIVE, &from, &bounds)
+        && ICU(ucal_getTimeZoneTransitionDate)(cache.cal, UCAL_TZ_TRANSITION_NEXT, &to, &bounds) && !failed(bounds) && from <= utc && utc < to) {
+        cache.from = from;
+        cache.to = to;
+        cache.name = name;
+    }
+    return name;
 }
 
 }  // namespace internal

@@ -3314,7 +3314,7 @@ struct Pass
                     if (n.op == NOp::StAdd)
                         from.push_back(n.imm >> 32);
                 }
-            const bool guards = pb.state != kNo && !noted(g.blocks[h].bc, note::NoHoist);
+            const bool guards = pb.state != kNo && !noted(g.blocks[h].bc, note::NoHoist) && !early_;
             List<std::uint32_t> latches;
             for (std::uint32_t p : g.blocks[h].preds)
                 if (p >= h)
@@ -3395,6 +3395,34 @@ struct Pass
                 g.blocks[b].code.erase(std::remove(g.blocks[b].code.begin(), g.blocks[b].code.end(), kNo), g.blocks[b].code.end());
         }
     }
+
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+    /// For tests (`GRAPH_EARLY`): what is pure goes up as far as its inputs let it, and no check does. A node that reads what a check
+    /// alone makes safe, and does not name the check among its inputs, comes before it then.
+    void early()
+    {
+        for (std::uint32_t b = 0; b < g.blocks.size(); ++b) {
+            if (g.blocks[b].gone)
+                continue;
+            List<Id>& code = g.blocks[b].code;
+            for (std::size_t k = 0; k < code.size(); ++k) {
+                Node& n = g.nodes[code[k]];
+                const std::uint16_t f = kOps[int(n.op)].flags;
+                if (!(f & nf::Pure) || (f & nf::Guard) || (n.flag & kFPin))
+                    continue;
+                std::uint32_t to = b;
+                while (g.blocks[to].idom != kNo && std::all_of(n.in, n.in + 4, [&](Id x) { return x == kNo || dominates(g.nodes[x].block, g.blocks[to].idom); }))
+                    to = g.blocks[to].idom;
+                if (to == b)
+                    continue;
+                n.block = to;
+                g.blocks[to].code.insert(g.blocks[to].code.end() - 1, code[k]);
+                code.erase(code.begin() + std::ptrdiff_t(k--));
+            }
+        }
+    }
+#endif
+    bool early_ = false;
 
     /// A variable in a box or a slot, or an element at a place that stays, that a loop reads and writes is read once before it: `memory` then has its value from round
     /// to round, and no round waits for what the one before it stored.
@@ -7124,6 +7152,10 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes)
         p.values();
         checked("ranges after whole loops");
     }
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+    static const bool early = std::getenv("GRAPH_EARLY") != nullptr;
+    p.early_ = early;
+#endif
     if (on('h')) {
         p.hoist();
         checked("hoist");
@@ -7147,6 +7179,12 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes)
         if (on('v'))
             p.values();
         checked("values after hoist");
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+        if (early) {
+            p.early();
+            checked("early");
+        }
+#endif
         if (on('m') && p.memory())
             p.values();
         checked("memory after hoist");

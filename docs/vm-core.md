@@ -1156,7 +1156,6 @@ The rules:
   which never collects. Put the result in its owner before the next allocation.
 - A cell that owns something that the traced heap does not free calls `VM::needsFinalizer`. `finalize` then runs once the
   cell is dead. It must not read other cells of the traced heap: they may be dead too.
-- A view of an array buffer needs no finalizer. `VM::views` has all views in one list, and `sweepViews` takes the dead ones out.
 
 ### Storing a reference
 

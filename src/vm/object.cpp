@@ -579,9 +579,9 @@ JSFunction* VM::newFunction(JSObject* proto, CodeBlock* code, Box* const* upvalu
         functionMade(code, nullptr);  // (one more that has its body)
         code = code->gen->start;
     }
-    // The copy of the block with its calls run in place, when a function of it has one.
-    while (code->mergedCopy) [[unlikely]]
-        code = code->mergedCopy;
+    // The copy of the block with its calls (`mergeInline`) or its calls of itself (`selfInline`) run in place, when a function of it has one.
+    while (code->mergedCopy || code->selfInlined) [[unlikely]]
+        code = code->mergedCopy ? code->mergedCopy : code->selfInlined;
     f->slots = nullptr;
     f->setCode(code);
     f->flags = JSFunction::kLazyProps | (code->constructor ? JSFunction::kConstructor : 0u) | realmBits;

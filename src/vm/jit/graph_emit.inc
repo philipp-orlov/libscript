@@ -4805,12 +4805,15 @@ struct GraphEmit
         Label& back = labels.emplace_back();
         // (Read from the block's list: a whole block, or its copy with its calls in place, takes its place there.)
         const auto block = [&](int r) {
-            Label last, more;
+            Label last, more, copy;
             a.rawImm(kT3, reinterpret_cast<std::uint64_t>(&code.children[in.b]));
             ld(At::LdrX, r, kT3, 0);
             a.bind(more);
             ld(At::LdrX, kT3, r, kCbMergedCopy);
+            a.rawZero(true, true, kT3, copy);
+            ld(At::LdrX, kT3, r, kCbSelfInlined);
             a.rawZero(false, true, kT3, last);
+            a.bind(copy);
             movX(r, kT3);
             a.jmp(more);
             a.bind(last);

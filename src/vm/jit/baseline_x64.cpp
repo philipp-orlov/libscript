@@ -2864,6 +2864,7 @@ constexpr std::int32_t kVmNativeNext = std::int32_t(offsetof(VM, origNativeNext)
 constexpr std::int32_t kVmStackFloor = std::int32_t(offsetof(VM, jitStackFloor));
 constexpr std::int32_t kCbMade = std::int32_t(offsetof(CodeBlock, made));
 constexpr std::int32_t kCbMergedCopy = std::int32_t(offsetof(CodeBlock, mergedCopy));
+constexpr std::int32_t kCbSelfInlined = std::int32_t(offsetof(CodeBlock, selfInlined));
 constexpr std::int32_t kFnCode = std::int32_t(offsetof(JSFunction, code));
 constexpr std::int32_t kFnRoot = std::int32_t(offsetof(JSFunction, root));
 constexpr std::int32_t kFnFlags = std::int32_t(offsetof(JSFunction, flags));
@@ -8046,7 +8047,12 @@ void Baseline::emit(std::uint32_t i)
             a_.bind(more);
             a_.mov(RDX, mem(RCX, kCbMergedCopy));
             a_.test(RDX, RDX);
+            Label copy;
+            a_.jcc(CNE, copy);
+            a_.mov(RDX, mem(RCX, kCbSelfInlined));
+            a_.test(RDX, RDX);
             a_.jcc(CE, last);
+            a_.bind(copy);
             a_.mov(RCX, RDX);
             a_.jmp(more);
             a_.bind(last);

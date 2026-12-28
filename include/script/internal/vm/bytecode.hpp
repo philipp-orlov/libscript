@@ -430,6 +430,7 @@ struct CodeHead
     /// The block a function of this one runs instead (`mergeInline`), or null. This one keeps the copy in use, with no count
     /// of it, so that the copy outlives the functions that run it (closures, each made for one call): `VM::dropCopies` cuts it off.
     CodeBlock* mergedCopy = nullptr;
+    CodeBlock* selfInlined = nullptr;  ///< the block `selfInline` made from this one, while it lives
     /// The block `mergeInline` made this one from, taking the place of it in the function that was running it; holds a count.
     CodeBlock* mergedFrom = nullptr;
     std::uint64_t rootUid = 0;  ///< the uid of the first block this one was made from by merging, its own when there is none
@@ -627,7 +628,6 @@ struct CodeBlock : CodeHead
     /// The block this one was made from by `selfInline`, which runs the function's calls of itself in place one level deep;
     /// holds a count. Null for a block the compiler made.
     CodeBlock* inlinedFrom = nullptr;
-    CodeBlock* selfInlined = nullptr;  ///< the block `selfInline` made from this one, while it lives
     LeanVec<InlineSite> inlineSites;
     /// The function run in place, the innermost, that instruction `index` is of; null for the block's own.
     const InlineSite* siteAt(std::size_t index) const noexcept

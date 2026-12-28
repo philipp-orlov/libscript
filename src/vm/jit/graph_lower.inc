@@ -4547,7 +4547,7 @@ struct GraphLower
         if (nat == stringIndexOfNative() || nat == arrayIndexOfNative()) {
             callee(f);
             const bool array = nat == arrayIndexOfNative();
-            const Id v = callC(ty::Int | ty::Bool, array ? reinterpret_cast<std::uint64_t>(&scriptVmArraySearch) : reinterpret_cast<std::uint64_t>(&scriptVmSsaSearch),
+            const Id v = callC((array ? data != 0 : data < 2) ? ty::Int : ty::Bool, array ? reinterpret_cast<std::uint64_t>(&scriptVmArraySearch) : reinterpret_cast<std::uint64_t>(&scriptVmSsaSearch),
                                {kVm, 0, 1, 2, kImm + std::int64_t(array ? !data : data)}, arg(0), arg(1),
                                in.c > 1 ? arg(2) : konst(JSValue::undefined()));
             G.callees[at(v).aux].reads = true;

@@ -658,12 +658,20 @@ JSValue forInKeys(VM& vm, JSValue value, bool* own)
 }
 
 /// What `KeysOf` leaves in c+1 for `ForInHas`: the object's shape id while all its keys are its own and that id stays
-/// its shape's for as long as the loop runs (not across a suspension, where shape ids may be made new), else undefined.
-inline JSValue forInMark(const CodeBlock* code, JSValue value, bool own) noexcept
+/// its shape's for as long as the loop runs (not across a suspension, where shape ids may be made new). For a plain object that
+/// inherits names from plain objects, `VM::chainMark` with that id. Else undefined.
+inline JSValue forInMark(VM& vm, const CodeBlock* code, JSValue value, bool own) noexcept
 {
-    if (!own || (code->flags & (CodeBlock::kGenerator | CodeBlock::kAsync)))
+    if (code->flags & (CodeBlock::kGenerator | CodeBlock::kAsync))
         return JSValue::undefined();
-    return JSValue::int32(std::int32_t(asObject(value)->h.shape));
+    if (own)
+        return JSValue::int32(std::int32_t(asObject(value)->h.shape));
+    if (!vm.chainMark || !isObject(value) || asObject(value)->isDictionary(vm))
+        return JSValue::undefined();
+    for (JSObject* o = asObject(value); o; o = o->proto(vm))
+        if (o->cls() != ObjClass::Plain || proxyOf(o) || hasElems(o))
+            return JSValue::undefined();
+    return JSValue::raw(vm.chainMark | asObject(value)->h.shape);
 }
 
 /// `ForInHas` past its test of the shape: 1 when the object a `for...in` started on still has the key, 0 when not, -1
@@ -5425,13 +5433,14 @@ L_KeysOf: {
         FAIL();
     SET(ins->a, keys);
     COPY(ins->c, R[ins->b]);
-    COPY(ins->c + 1, forInMark(code, R[ins->b], own));
+    COPY(ins->c + 1, forInMark(vm, code, R[ins->b], own));
     NEXT();
 }
 L_ForInHas: {
     const JSValue mark = R[ins->b + 1];
-    if (mark.isInt32() && asObject(R[ins->b])->h.shape == std::uint32_t(mark.asInt32()))
-        NEXT();
+    if (!mark.isUndefined())
+        if (const std::uint32_t shape = asObject(R[ins->b])->h.shape; mark.bits == JSValue::int32(std::int32_t(shape)).bits || mark.bits == (vm.chainMark | shape))
+            NEXT();
     fr->pc = pc;
     if (!code->prof.empty())
         code->prof[std::size_t(pc - codeStart) - 1] |= opt::kProfFailed;  // not the SSA tier's way here
@@ -7423,7 +7432,7 @@ int jitKeysOf(VM& vm, std::uint32_t index)
         return 0;
     setReg(vm, c.R[c.ins->a], keys);
     copyReg(vm, c.R[c.ins->c], c.R[c.ins->b]);
-    copyReg(vm, c.R[c.ins->c + 1], forInMark(c.code, c.R[c.ins->b], own));
+    copyReg(vm, c.R[c.ins->c + 1], forInMark(vm, c.code, c.R[c.ins->b], own));
     return 1;
 }
 

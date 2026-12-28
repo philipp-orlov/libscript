@@ -2898,6 +2898,12 @@ struct GraphEmit
             rrr(0x6A000000u, kZ, kT3, kT2);
             cond(EQ, out(v));
             return;
+        case NOp::CkChain:
+            a.rawImm(kT3, n.imm);
+            a.raw(0x8B204000u | unsigned(gpr(n.in[0], kT0)) << 16 | unsigned(kT3) << 5 | unsigned(kT3));  // add x17, x17, w, uxtw
+            cmpX(gpr(n.in[1], kT1), kT3);
+            cond(NE, out(v));
+            return;
         case NOp::LdNth: loadNth(v); break;
         case NOp::LdInt: loadInt(v); break;
         case NOp::StInt: storeInt(v); return;

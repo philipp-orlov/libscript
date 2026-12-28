@@ -4920,9 +4920,17 @@ struct GraphLower
             return;
         case Op::ForInHas: {
             // The object as the loop found it: it has every name still.
-            if (noted(i_, note::Shape) || (i_ < code.prof.size() && (code.prof[i_] & opt::kProfFailed)) || !within(typeReg(in.b + 1u), ty::Int))
+            const bool own = within(typeReg(in.b + 1u), ty::Int);
+            if (noted(i_, note::Shape) || (i_ < code.prof.size() && (code.prof[i_] & opt::kProfFailed)) || (!own && !B.vm_.chainMark))
                 return branchGeneric();
             const Id o = asTag(reg(in.b));
+            if (!own) {
+                // (Names it inherits too, `forInMark`.)
+                ckValid(B.vm_.chainNames());
+                make1(NOp::CkChain, 0, make(NOp::LdShape, ty::Int, o, ckObj(o)), B.vm_.chainMark, 0, asTag(reg(in.b + 1u)));
+                branch(kint(1), false);
+                return;
+            }
             const Id same = make(NOp::CkI, 0, make(NOp::LdShape, ty::Int, o, ckObj(o)), asI32(reg(in.b + 1u), false));
             at(same).cond = EQ;
             branch(kint(1), false);

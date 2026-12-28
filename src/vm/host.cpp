@@ -2351,15 +2351,19 @@ std::uint32_t plainSteps(const Shape* shape, const Shape** steps) noexcept
 }
 
 /// See `Context::sameDataFunction`.
-int sameData(VM& vm, JSValue a, JSValue b, bool strict, std::uint32_t depth)
+enum : std::uint8_t { kLooseData, kStrictData, kBareData };
+std::uint8_t howOf(JSValue v) noexcept { return v == JSValue::boolean(true) ? kStrictData : v == JSValue::int32(2) ? kBareData : kLooseData; }
+int sameData(VM& vm, JSValue a, JSValue b, std::uint8_t how, std::uint32_t depth)
 {
     if (a.bits == b.bits)
         return 1;
     if (!isObject(a) || !isObject(b)) {
+        const bool strict = how != kLooseData;
         if (sameValueZero(a, b) && !(strict && a.isNumber() && std::signbit(a.asNumber()) != std::signbit(b.asNumber()) && a.asNumber() == 0))
             return 1;
         return strict || (isString(a) && isString(b)) || (a.isNumber() && b.isNumber()) ? 0 : -1;
     }
+    const int missing = how == kBareData ? -1 : 0;  // (a property that is undefined is as none)
     JSObject *x = asObject(a), *y = asObject(b);
     if (x->cls() != y->cls() || depth == kPackDepth || nativeStackLow())
         return -1;
@@ -2373,13 +2377,40 @@ int sameData(VM& vm, JSValue a, JSValue b, bool strict, std::uint32_t depth)
             const JSValue e = p->get(i), f = q->get(i);
             if (e.isHole() || f.isHole())
                 return -1;
-            if (const int r = sameData(vm, e, f, strict, depth + 1); r != 1)
+            if (const int r = sameData(vm, e, f, how, depth + 1); r != 1)
                 return r;
         }
         return 1;
     }
-    if (x->cls() != ObjClass::Plain || sx->proto != vm.protos.object || sy->proto != vm.protos.object)
+    if (sx->proto != sy->proto)
+        return how == kStrictData && x->cls() == ObjClass::Plain ? 0 : -1;
+    if (x->cls() != ObjClass::Plain) {
+        if (sx->count != 0 || sy->count != 0 || sx->isDictionary() || sy->isDictionary())
+            return -1;
+        if (x->cls() == ObjClass::Date) {
+            const double t = bi::dateTime(x), u = bi::dateTime(y);
+            return t == u || (how == kStrictData && t != t && u != u);
+        }
+        if ((x->cls() == ObjClass::Map && sx->proto == vm.protos.map) || (x->cls() == ObjClass::Set && sx->proto == vm.protos.set))
+            return bi::sameTables(vm, x, y, how, depth + 1, sameData);
+        if (x->cls() == ObjClass::TypedArray) {
+            const auto *p = static_cast<JSTypedArray*>(x), *q = static_cast<JSTypedArray*>(y);
+            if (p->kind != q->kind || (how != kStrictData && (p->kind == ElemKind::Float32 || p->kind == ElemKind::Float64 || p->kind == ElemKind::Float16)))
+                return -1;
+            return p->length == q->length && (!p->length || !std::memcmp(p->data, q->data, std::size_t(p->length) * kElemSize[std::size_t(p->kind)]));
+        }
+        if (x->cls() == ObjClass::ArrayBuffer) {
+            const auto *p = static_cast<BufferState*>(x->rare()->ext), *q = static_cast<BufferState*>(y->rare()->ext);
+            if (p->shared || q->shared || p->detached || q->detached)
+                return -1;
+            return p->size == q->size && (!p->size || !std::memcmp(p->data, q->data, p->size));
+        }
         return -1;
+    }
+    if (sx->proto != vm.protos.object)
+        for (JSObject* p = sx->proto; p; p = p->shapeOf(vm)->proto)
+            if (p->cls() == ObjClass::Proxy || p->findOwn(vm, vm.atoms.symToStringTag))
+                return -1;  // an object that says what it is: a key, or one with fields that are not seen here
     const Shape* steps[kPackProperties];
     const std::uint32_t count = plainSteps(sx, steps);
     if (count == ~0u)
@@ -2388,16 +2419,16 @@ int sameData(VM& vm, JSValue a, JSValue b, bool strict, std::uint32_t depth)
         const Shape* others[kPackProperties];
         const std::uint32_t n = plainSteps(sy, others);
         if (n != count)
-            return n == ~0u ? -1 : 0;
+            return n == ~0u ? -1 : missing;
     }
     for (std::uint32_t i = 0; i < count; ++i) {
         std::int32_t at = std::int32_t(i);
         if (sx != sy) {
             at = sy->indexOf(steps[i]->key);
             if (at < 0)
-                return 0;
+                return missing;
         }
-        if (const int r = sameData(vm, *x->slotAt(i), *y->slotAt(std::uint32_t(at)), strict, depth + 1); r != 1)
+        if (const int r = sameData(vm, *x->slotAt(i), *y->slotAt(std::uint32_t(at)), how, depth + 1); r != 1)
             return r;
     }
     return 1;
@@ -2407,7 +2438,7 @@ std::uint64_t SCRIPT_JIT_ABI sameDataDirect(VM* vm, const JSValue* thisAndArgs, 
 {
     if (argc < 3)
         return 0;
-    return JSValue::int32(sameData(*vm, thisAndArgs[1], thisAndArgs[2], thisAndArgs[3] == JSValue::boolean(true), 0)).bits;
+    return JSValue::int32(sameData(*vm, thisAndArgs[1], thisAndArgs[2], howOf(thisAndArgs[3]), 0)).bits;
 }
 
 }  // namespace
@@ -2418,7 +2449,7 @@ Value sameDataFunction(ContextImpl& ctx)
     Locked lock(ctx);
     const FastNative native = [](VM& v, JSValue, const JSValue* args, unsigned argc, void*) -> JSValue {
         const JSValue none = JSValue::undefined();
-        return JSValue::int32(sameData(v, argc > 0 ? args[0] : none, argc > 1 ? args[1] : none, argc > 2 && args[2] == JSValue::boolean(true), 0));
+        return JSValue::int32(sameData(v, argc > 0 ? args[0] : none, argc > 1 ? args[1] : none, argc > 2 ? howOf(args[2]) : kLooseData, 0));
     };
     JSFunction* f = vm.newNativeFunction(vm.protos.function, native, nullptr, vm.internKey(std::string_view("sameData")), 3);
     f->rare()->direct = sameDataDirect;

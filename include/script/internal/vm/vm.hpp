@@ -618,7 +618,7 @@ struct RealmState
     /// The array methods that call back, written in JavaScript (builtins_array.cpp): made at the first use, undefined
     /// before. `callbackElements`: the elements the native loops of those methods have done, up to where the
     /// JavaScript loops take over.
-    JSValue scriptCallbacks[44];
+    JSValue scriptCallbacks[43];
     /// The built-in functions written in JavaScript (builtins_script.cpp): made at the first use, undefined before.
     JSValue scriptBuiltins[16];
     /// What intl.js exports (builtins_intl.cpp): undefined before the first use of Intl, null with no ICU on the system.
@@ -1673,12 +1673,27 @@ struct VM : EngineRuntime, RealmState
     /// For a code block, the `GetElem` and the `PutElem` of each member that one expression reads and then stores
     /// (`o[k] += v`): the store takes the property key that the read made of an object (`keepKeyOnce`). Kept here, not in
     /// the block, which stays small; not kept in an image.
-    std::unordered_map<const CodeBlock*, std::vector<std::pair<std::uint32_t, std::uint32_t>>> keyPairs;
+    /// A block made of others has their pairs, each with its `id`: what one block reads another can store, after a way out.
+    struct KeyPair
+    {
+        std::uint32_t get, put;
+        std::uint32_t id;
+    };
+    std::unordered_map<const CodeBlock*, std::vector<KeyPair>> keyPairs;
+    std::uint32_t lastKeyPair = 0;
+    /// The pairs of `from`, whose instruction `k` a copy has at `moved[k]`, for that copy.
+    void copyKeyPairs(const CodeBlock* from, const std::vector<std::uint32_t>& moved, std::vector<KeyPair>& to) const
+    {
+        const auto pairs = keyPairs.find(from);
+        if (pairs != keyPairs.end())
+            for (const KeyPair& p : pairs->second)
+                to.push_back({moved[p.get], moved[p.put], p.id});
+    }
     /// The property keys that reads of `keyPairs` made of objects, each for the store of its pair.
     struct KeyOnce
     {
         const void* frame;
-        std::uint32_t get;
+        std::uint32_t id;
         JSValue from;  ///< the object that was the key (not counted: only compared)
         Key key;
     };
@@ -1791,16 +1806,8 @@ struct VM : EngineRuntime, RealmState
     /// Whether a typed array with prototype `proto` and no names of its own finds the `length` getter as made; one that
     /// does is kept in `typedLengthProto` when the way there can be watched.
     bool typedLengthSlow(JSObject* proto);
-    /// The typed arrays made on a buffer most lately, not yet in their buffers' lists (`BufferState::views`): a ring,
-    /// where a place is null once its view died. A view that dies before the ring comes round to its place leaves by
-    /// clearing the place, and its buffer's list never knew of it; one still alive then goes to its buffer's list
-    /// (`settleView`). (Cells die some time after their last use, when the table of uncounted cells is scanned: the ring
-    /// is long enough for the views made in between.) A buffer that is resized or detached looks here as well as in
-    /// its list (`BufferState::refreshViews`).
-    static constexpr std::uint32_t kFreshViews = 1024;
-    std::uint32_t freshViewNext = 0;  ///< the place the next view takes
-    std::uint32_t freshViewLive = 0;  ///< how many places hold a view
-    void settleView(std::uint32_t place);
+    /// Put a typed array in the list of its buffer.
+    void listView(JSObject* buffer, JSTypedArray* view);
     /// `compileLazy`: the last lines that functions compiled later were on, by source, and where each line starts. A
     /// minified source puts thousands of functions on a few lines of megabytes; each looked back to its line's start.
     struct LazyLine
@@ -1812,20 +1819,28 @@ struct VM : EngineRuntime, RealmState
     LazyLine lazyLines[8];
     /// The functions of large scripts compiled before, for the next one (made by the first large script).
     std::shared_ptr<ecmascript::FunctionTexts> functionTexts;
-    /// The texts `new Function` was given, and the program made of one that came again, for the next time: it is not parsed again, and
-    /// its code stays compiled. One that nothing asked for during two full collections goes (`shrinkIdleBuffers`).
+    /// The texts `new Function` and `eval` were given, and the program made of one that came again, for the
+    /// next time: it is not parsed again, and its code stays compiled. One that nothing asked for during two full collections goes
+    /// (`shrinkIdleBuffers`).
     struct KeptFunction
     {
         std::size_t hash;
-        std::size_t emptyBody;  ///< the length of the text up to the body
+        std::uint64_t sort;  ///< a function: the length of the text up to the body; `kEvalText`, and above it a place of a direct `eval`
         std::uint32_t realmBits;
         std::uint8_t idle;
         CodeBlock* code;  ///< counted; null for a text that came once
         std::string text;
     };
     static constexpr std::size_t kKeptFunctions = 128;
+    static constexpr std::uint64_t kEvalText = std::uint64_t(1) << 32;  ///< (above the length of any text that is kept)
     std::vector<KeptFunction> keptFunctions;
     std::size_t keptNext = 0;  ///< the one to go when there is no room
+    /// The program kept for such a text, or null. Its place in `keptFunctions` goes to `place` for `keepText`: past the end for a
+    /// text that has not come before, `kNotKept` for one that is not kept (it is long, or has a template, whose object is one for
+    /// each text that is compiled).
+    static constexpr std::size_t kNotKept = ~std::size_t(0);
+    CodeBlock* keptText(std::string_view text, std::uint64_t sort, std::size_t* place);
+    void keepText(std::string_view text, std::uint64_t sort, std::size_t place, CodeBlock* code);
     /// Empty arrays for the code of the functions being compiled, with the memory of those before them (`Compiler::beginCode`).
     struct CodeArrays;
     std::shared_ptr<std::vector<CodeArrays>> spareArrays;
@@ -2094,6 +2109,7 @@ private:
     void destroyShape(Shape* shape) noexcept;
 
     GcList finalizable_;  ///< `needsFinalizer`
+    GcList viewed_;       ///< the ArrayBuffers with typed arrays in `BufferState::views`
     GcList foreign_;      ///< `holdForeign`
     std::unordered_map<Shape*, Shape::FirstMade> settling_;  ///< by first root
     internal::Vec<Shape*> deadRoots_;         ///< of prototypes that a collection found dead: their trees go at its end
@@ -2239,7 +2255,6 @@ public:
     Key smallIndexKeys[kSmallIndexKeys] = {};
     /// `makeString`'s strings of one character below 256 (and, last, the empty one), each counted; undefined until made.
     JSValue smallStrings[257];
-    JSTypedArray* freshViews[kFreshViews] = {};
     ForInNames forInNames[kForInNames];
     JoinSeen joinsSeen[kJoinsSeen];
     JsonStep jsonSteps[kJsonSteps];

@@ -18,6 +18,28 @@ JSValue typedGet(VM& vm, const JSTypedArray* t, std::uint32_t i)
     return bigintFromInt64(vm, v, t->kind == ElemKind::BigUint64);
 }
 
+void typedValues(const JSTypedArray* t, std::uint32_t from, std::uint32_t n, JSValue* out) noexcept
+{
+    const auto all = [&](auto kind) {
+        constexpr std::size_t kSize = kElemSize[std::size_t(decltype(kind)::value)];
+        const std::uint8_t* const p = t->data + std::size_t(from) * kSize;
+        for (std::uint32_t i = 0; i < n; ++i)
+            out[i] = loadNumber(decltype(kind)::value, p + i * kSize);
+    };
+    switch (t->kind) {
+        case ElemKind::Int8: return all(std::integral_constant<ElemKind, ElemKind::Int8>());
+        case ElemKind::Uint8:
+        case ElemKind::Uint8Clamped: return all(std::integral_constant<ElemKind, ElemKind::Uint8>());
+        case ElemKind::Int16: return all(std::integral_constant<ElemKind, ElemKind::Int16>());
+        case ElemKind::Uint16: return all(std::integral_constant<ElemKind, ElemKind::Uint16>());
+        case ElemKind::Int32: return all(std::integral_constant<ElemKind, ElemKind::Int32>());
+        case ElemKind::Uint32: return all(std::integral_constant<ElemKind, ElemKind::Uint32>());
+        case ElemKind::Float32: return all(std::integral_constant<ElemKind, ElemKind::Float32>());
+        case ElemKind::Float64: return all(std::integral_constant<ElemKind, ElemKind::Float64>());
+        default: return all(std::integral_constant<ElemKind, ElemKind::Float16>());
+    }
+}
+
 bool typedConvert(VM& vm, ElemKind kind, JSValue v, JSValue* out)
 {
     if (isBigKind(kind)) {

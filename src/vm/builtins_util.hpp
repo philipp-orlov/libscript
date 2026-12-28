@@ -239,17 +239,12 @@ inline JSFunction* method(VM& vm, JSObject* target, const char* name, FastNative
     return f;
 }
 
-/// A method of typed arrays by its loop in JavaScript, when that is worth it for `length` elements (`worthScript`): `kind` 0 to 8 as in
-/// `typedIterate`, 9 `reduce` and 10 `reduceRight` with a start value, 11 and 12 without one, 13 what `from` does with a function.
-/// 14 and 15: `forEach` of a Set and of a Map. Else the hole.
-JSValue typedLoop(VM& vm, unsigned kind, std::uint32_t length, JSValue self, const JSValue* args, std::uint32_t argc);
-/// What those loops call (`kArrayCallbacks`), by the order of the names there.
-extern const FastNative kTypedHelpers[5];
-extern const DirectNative kTypedDirect[5];
-/// The kind of the loop for the native method `r`, as `typedLoop` counts them, or -1.
-int typedLoopKind(const Rare* r, unsigned argc) noexcept;
+/// `forEach` of a Set or a Map of `entries` entries by its loop in JavaScript, when that is worth it (`worthScript`); else the hole.
+JSValue tableInScript(VM& vm, bool isMap, std::uint32_t entries, JSValue self, const JSValue* args);
+/// What those loops call (`kArrayCallbacks`).
 extern const FastNative kTableHelpers[2];
-int tableLoopKind(const Rare* r, unsigned argc) noexcept;
+/// Whether the native method `r` is `forEach` of a Set (0) or of a Map (1); -1: neither.
+int tableLoopKind(const Rare* r) noexcept;
 
 /// Sorts `items` as the comparison `compare` says, without calling it, when it only compares one part of each side
 /// (`a.x - b.x`) and every item has that part, numbers all or strings all. False, with nothing changed, when not.
@@ -306,12 +301,14 @@ struct IteratorState : NativeState
 {
     int family = 0;  ///< an `IteratorFamily`, set by `newNativeIterator`
     /// What compiled code knows of its steps (`iterLayout`): nothing, or the values of an array or a table, or their pairs.
-    enum How : std::uint8_t { kAny, kArrayValues, kTableValues, kTablePairs, kArrayPairs };
+    enum How : std::uint8_t { kAny, kArrayValues, kTableValues, kTablePairs, kArrayPairs, kArrayKeys };
     How how = kAny;
     /// 1: `*out` is the next value; 0: finished; -1: an exception is pending.
     virtual int step(VM& vm, JSValue* out) = 0;
     /// As `step` for an iterator of `[key, value]` pairs (`how` says so): the two elements, owned, with no pair made.
     virtual int stepPair(VM&, JSValue*, JSValue*) { return 0; }
+    /// Whether the next step runs no script and does not throw (but for the memory).
+    virtual bool tame() const { return false; }
 };
 /// Which prototype a native iterator has: its own for each of these, `next` checking the receiver is of its kind.
 enum IteratorFamily : int { kPlainIterator = 0, kArrayIterator, kStringIterator, kMapIterator, kSetIterator, kRegExpStringIterator, kIteratorFamilies };
@@ -341,6 +338,8 @@ JSValue tableIteratorRest(VM& vm, JSObject* o);
 /// The array that `iterator` gives the values of and the index it goes on at, when it is such an iterator with the `next` it
 /// was made with; else null.
 JSArray* arrayWalked(VM& vm, JSValue iterator, JSValue next, std::uint32_t** index);
+/// What an `IterNext` notes of a native iterator (`elemprof`): the values or the indices of an array, or any other.
+std::uint8_t arrayWalkOf(const IteratorState* it) noexcept;
 /// See builtins_collections.cpp.
 bool tableIterate(VM& vm, JSValue src, JSValue* iterator, JSValue* next);
 /// Whether the iterators of `family` have their `next` and `Symbol.iterator` as made, and whether `o` is such an iterator.
@@ -561,6 +560,21 @@ JSValue sortDenseArray(VM& vm, JSValue array, JSValue compare);
 /// The end of `Array.prototype.sort`: `items`, then as many undefineds and holes, are the elements of the array `self` (the
 /// comparison may have changed it); an owned value, or the exception sentinel.
 /// `mergeSort` of `items` by the function `compare` in JavaScript, where optimized code runs `compare` in place: 1 when it is
+/// `forEach` to `findLastIndex` (`kind` 0 to 8), `reduce` and `reduceRight` (9, 10) of a typed array by a loop in JavaScript; the
+/// hole: the native one does it.
+JSValue typedInScript(VM& vm, std::intptr_t kind, JSValue self, const JSValue* args, std::uint32_t argc);
+/// What those loops call, and the methods they stand for (builtins_typedarray.cpp). `typedSizeOf`: the length of a typed array, -1 of
+/// what is none or is out of bounds. `typedAlike`: a new one of `n` elements as the species of `v` makes it, or undefined when
+/// that may run script.
+std::int32_t typedSizeOf(JSValue v) noexcept;
+JSValue typedAlike(VM& vm, JSValue v, std::uint32_t n);
+NATIVE(typedIterate);
+NATIVE(typedReduce);
+NATIVE(scriptTypedSize);
+NATIVE(scriptTypedAlike);
+NATIVE(scriptTypedShorter);
+NATIVE(scriptTypedSlow);
+NATIVE(scriptTypedReduceSlow);
 /// done, -1 when it threw, 0 when it is not worth it (`worthScript`) or another comparison has that sort (`VM::mergedCompare`).
 int mergeInScript(VM& vm, Vec<JSValue>& items, JSValue compare);
 JSValue sortedBack(VM& vm, JSValue self, const Vec<JSValue>& items, std::uint32_t undefinedCount, std::uint32_t holes);
@@ -789,6 +803,11 @@ bool objOwnKeysFiltered(VM& vm, JSObject* o, bool strings, bool symbols, bool on
 int ordinaryOwnProperty(VM& vm, JSObject* o, Key key, PropDesc* out);
 /// A descriptor object for an own property of an ordinary object, or undefined.
 JSValue ownDescriptorObject(VM& vm, JSObject* o, Key key);
+/// The time value of a Date.
+double dateTime(JSObject* date) noexcept;
+/// Whether two Maps or two Sets have the same keys, with the same values by `same`: 1, 0, or -1 when a key is an object, a value of a
+/// Set is not there and `how` is 0, or `same` says so.
+int sameTables(VM& vm, JSObject* a, JSObject* b, std::uint8_t how, std::uint32_t depth, int (*same)(VM&, JSValue, JSValue, std::uint8_t, std::uint32_t));
 /// A global property, taking the count of `v`.
 inline void defineGlobal(VM& vm, const char* name, JSValue v)
 {

@@ -2124,16 +2124,8 @@ CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::
             fr->pc = ins + 1;
             vm.stackTop = R + code->nregs;
             Rare* r = typed->rare();
-            if (argc == 1 && R[base + 2].isInt32() && std::uint32_t(R[base + 2].asInt32()) <= (1u << 24)) {
-                const ElemKind kind = ElemKind(reinterpret_cast<std::intptr_t>(r->nativeData) - 1);
-                JSTypedArray* t = vm.newTypedArray(asObject(pv), kind, std::uint32_t(R[base + 2].asInt32()));
-                return {handOver(vm, (t ? toJSValue(t) : JSValue::exception()).bits), 1};
-            }
-            if (argc == 3) {
-                const ElemKind kind = ElemKind(reinterpret_cast<std::intptr_t>(r->nativeData) - 1);
-                if (JSTypedArray* t = typedViewOfInts(vm, asObject(pv), kind, R[base + 2], R[base + 3], R[base + 4]))
-                    return {handOver(vm, toJSValue(t).bits), 1};
-            }
+            if (const JSValue made = newTypedQuick(vm, asObject(pv), typed, &R[base + 2], argc); !made.isHole())
+                return {handOver(vm, made.bits), 1};
             const JSValue saved = vm.newTarget;
             vm.newTarget = callee;
             vm.nativeCallee = typed;
@@ -2162,21 +2154,11 @@ CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::
             return {handOver(vm, toJSValue(a).bits), 1};
         }
         Rare* r = f->rare();
-        if (isNew && (f->flags & JSFunction::kTypedCtor) && argc == 1 && R[base + 2].isInt32() &&
-            std::uint32_t(R[base + 2].asInt32()) <= (1u << 24)) {
-            // `new Uint8Array(n)`: the typed array, without the call of its constructor.
+        if (isNew && (f->flags & JSFunction::kTypedCtor)) {
+            // The usual typed array, without the call of its constructor.
             vm.stackTop = R + code->nregs;
-            const std::size_t kind = std::size_t(reinterpret_cast<std::intptr_t>(r->nativeData) - 1);
-            JSTypedArray* t = vm.newTypedArray(vm.protos.typedArrays[kind], ElemKind(kind), std::uint32_t(R[base + 2].asInt32()));
-            return {handOver(vm, (t ? toJSValue(t) : JSValue::exception()).bits), 1};
-        }
-        if (isNew && (f->flags & JSFunction::kTypedCtor) && argc == 3) {
-            // `new Uint8Array(buffer, offset, length)` with whole numbers that fit: the view, likewise.
-            const std::size_t kind = std::size_t(reinterpret_cast<std::intptr_t>(r->nativeData) - 1);
-            if (JSTypedArray* t = typedViewOfInts(vm, vm.protos.typedArrays[kind], ElemKind(kind), R[base + 2], R[base + 3], R[base + 4])) {
-                vm.stackTop = R + code->nregs;
-                return {handOver(vm, toJSValue(t).bits), 1};
-            }
+            if (const JSValue made = newTypedQuick(vm, asObject(*f->slotAt(2)), f, &R[base + 2], argc); !made.isHole())
+                return {handOver(vm, made.bits), 1};
         }
         if (isNew && (callee.bits == vm.promiseCtor.bits || (f->flags & JSFunction::kTypedCtor))) {
             setRegister(vm, R[base + 1], JSValue::undefined());  // `new Promise` makes its promise itself

@@ -656,15 +656,16 @@ namespace bi {
 
 namespace {
 
-/// Makes global `name` the data property it is to the program.
-bool redefineGlobal(VM& vm, const char* name, JSValue v)
+/// Makes global `name` of `o` the data property it is to the program.
+bool redefineGlobal(VM& vm, JSObject* o, const char* name, JSValue v)
 {
     PropDesc d;
     d.hasValue = d.hasWritable = d.hasEnumerable = d.hasConfigurable = true;
     d.writable = d.configurable = true;
+    d.enumerable = o != vm.global;
     d.value = Handle::retained(v);
     Key k = vm.internKey(std::string_view(name));
-    const int r = objDefineOwnProperty(vm, vm.global, k, d);
+    const int r = objDefineOwnProperty(vm, o, k, d);
     detail::decRef(k);
     return r >= 0;
 }
@@ -678,7 +679,7 @@ NATIVE(lazyGlobalGet)
     (void)argc;
     const auto* g = static_cast<const LazyGlobal*>(data);
     const Handle value = Handle::adopt(g->make(vm));
-    if (value.get().isException() || !redefineGlobal(vm, g->name, value.get()))
+    if (value.get().isException() || !redefineGlobal(vm, vm.global, g->name, value.get()))
         return JSValue::exception();
     retain(value.get());
     return value.get();
@@ -687,8 +688,9 @@ NATIVE(lazyGlobalGet)
 NATIVE(lazyGlobalSet)
 {
     UNUSED();
-    (void)self;
-    return redefineGlobal(vm, static_cast<const LazyGlobal*>(data)->name, arg(args, argc, 0)) ? JSValue::undefined() : JSValue::exception();
+    // (An object that inherits from the global gets a property of its own.)
+    JSObject* const o = isObject(self) ? asObject(self) : vm.global;
+    return redefineGlobal(vm, o, static_cast<const LazyGlobal*>(data)->name, arg(args, argc, 0)) ? JSValue::undefined() : JSValue::exception();
 }
 
 bool isLazyGlobalGetter(JSValue getter)
@@ -913,7 +915,9 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmReflect(VM* vm, std::uint64_t ta
         return 0;
     JSObject* const o = asObject(t);
     if (how == 16) {
-        JSObject* const p = o->proto(*vm);
+        JSObject* p = o->proto(*vm);
+        if (p && o->cls() == ObjClass::Arguments && vm->isIntrinsic(p, &Intrinsics::arguments))
+            p = p->proto(*vm);  // (as `objGetPrototypeOf`)
         return p ? toJSValue(p).bits : JSValue::null().bits;
     }
     if (hasElems(o)) {

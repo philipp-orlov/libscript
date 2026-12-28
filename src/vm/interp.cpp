@@ -960,14 +960,14 @@ static void keepKeyOnce(VM& vm, const Frame* fr, const CodeBlock* code, std::uin
     const auto pairs = vm.keyPairs.find(code);
     if (pairs == vm.keyPairs.end())
         return;
-    bool paired = false;
-    for (const auto& pair : pairs->second)
-        paired = paired || pair.first == at;
-    if (!paired)
+    std::uint32_t id = 0;
+    for (const VM::KeyPair& pair : pairs->second)
+        id = pair.get == at ? pair.id : id;
+    if (!id)
         return;
     auto& kept = vm.keyOnce;
     for (std::size_t i = kept.size(); i-- > 0;)
-        if (kept[i].frame == fr && kept[i].get == at) {
+        if (kept[i].frame == fr && kept[i].id == id) {
             detail::decRef(kept[i].key);
             kept.erase(kept.begin() + std::ptrdiff_t(i));
         }
@@ -976,21 +976,21 @@ static void keepKeyOnce(VM& vm, const Frame* fr, const CodeBlock* code, std::uin
         kept.erase(kept.begin());
     }
     detail::incRef(key);
-    kept.push_back({fr, at, from, key});
+    kept.push_back({fr, id, from, key});
 }
 
 /// The key the read of the pair kept for the store at `at`, owned; null when there is none.
-static Key takeKeyOnce(VM& vm, const Frame* fr, const CodeBlock* code, std::uint32_t at, JSValue from)
+static Key takeKeyOnce(VM& vm, const CodeBlock* code, std::uint32_t at, JSValue from)
 {
     const auto pairs = vm.keyPairs.find(code);
     if (pairs == vm.keyPairs.end())
         return nullptr;
-    for (const auto& pair : pairs->second) {
-        if (pair.second != at)
+    for (const VM::KeyPair& pair : pairs->second) {
+        if (pair.put != at)
             continue;
         auto& kept = vm.keyOnce;
         for (std::size_t i = kept.size(); i-- > 0;)
-            if (kept[i].frame == fr && kept[i].get == pair.first && kept[i].from == from) {
+            if (kept[i].id == pair.id && kept[i].from == from) {
                 const Key key = kept[i].key;
                 kept.erase(kept.begin() + std::ptrdiff_t(i));
                 return key;
@@ -1962,6 +1962,16 @@ bool spreadArray(VM& vm, JSArray* to, JSValue src)
 {
     if (stringIterationIntact(vm, src)) {
         appendCharacters(vm, to, asString(src), 0);
+        return true;
+    }
+    if (typedIterationIntact(vm, src) && !isBigKind(static_cast<JSTypedArray*>(asObject(src))->kind)) {
+        auto* const t = static_cast<JSTypedArray*>(asObject(src));
+        const std::uint32_t at = to->length;
+        to->reserve(vm, at + t->length);
+        typedValues(t, 0, t->length, to->store + at);
+        to->length = at + t->length;
+        if (to->packed == at)
+            to->packed = to->length;
         return true;
     }
     if (!arrayIterationIntact(vm, src))
@@ -4689,7 +4699,7 @@ L_PutElem: {
             FAIL();
         NEXT();
     }
-    Key key = isObject(k) ? takeKeyOnce(vm, fr, code, std::uint32_t(ins - codeStart), k) : nullptr;
+    Key key = isObject(k) ? takeKeyOnce(vm, code, std::uint32_t(ins - codeStart), k) : nullptr;
     if (!key) {
         JSValue prim = toPrimitive(vm, k, true);
         if (prim.isException())
@@ -6042,7 +6052,8 @@ std::uint64_t stepInstruction(VM& vm, std::uint32_t index)
     }
 #endif
     fr->pc = at;
-    return runImpl<true, true>(vm, fall).bits;
+    // (Nothing follows a `throw`: what comes next in the code may be its own handler, which a generator's step begins right there.)
+    return runImpl<true, true>(vm, op == Op::Throw || op == Op::ThrowError ? nullptr : fall).bits;
 }
 
 
@@ -6703,8 +6714,11 @@ bool putElement(VM& vm, JSArray* a, std::uint32_t index, JSValue value) noexcept
             a->put(vm, index, value);
             return true;
         }
-        if (index > a->length || (a->h.flags & cellflags::kNotExtensible) || !vm.plainHoles(a))
+        if ((index > a->length && (index - a->length > JSArray::kMaxDenseGap || a->cls() != ObjClass::Array)) || (a->h.flags & cellflags::kNotExtensible) ||
+            !vm.plainHoles(a))
             return false;
+        if (index > a->length)
+            a->resize(vm, index + 1);  // (with holes)
         retain(value);
         if (index == a->length)
             a->append(vm, value);
@@ -8007,7 +8021,8 @@ int jitIterNext(VM& vm, std::uint32_t index)
         const JSObject* o = isObject(R[it]) ? asObject(R[it]) : nullptr;
         const bi::IteratorState* const state = o && o->cls() == ObjClass::Iterator ? bi::iteratorStateOf(asObject(R[it])) : nullptr;
         const auto how = state ? state->how : bi::IteratorState::kAny;
-        noteIter(c.code, index, how == bi::IteratorState::kTableValues ? elemprof::kTableIter : how == bi::IteratorState::kTablePairs ? elemprof::kMapIter : elemprof::kOtherIter);
+        noteIter(c.code, index, how == bi::IteratorState::kTableValues ? elemprof::kTableIter : how == bi::IteratorState::kTablePairs ? elemprof::kMapIter :
+                                state && R[it + 1] == vm.origNativeNext[state->family] ? bi::arrayWalkOf(state) : elemprof::kOtherIter);
 #if SCRIPT_VM_TIERS
         if (vm.ticks <= 1 && o && o->cls() == ObjClass::Generator)
             if (const GenPlan* plan = genStateOf(asObject(R[it]))->resumeCode->gen; plan && plan->step)
@@ -8906,7 +8921,7 @@ int jitPutElem(VM& vm, std::uint32_t index)
     // An array of a kind known here that grows, as others did: there is nothing to learn.
     if (index < c.code->prof.size() && (c.code->prof[index] & opt::kProfAppends) && R[ins->b].isInt32() && isObject(base) && asObject(base)->cls() == ObjClass::Array &&
         index < c.code->elemProf.size() && (c.code->elemProf[index] & arrayBit(asObject(base))) &&
-        std::uint32_t(R[ins->b].asInt32()) == static_cast<JSArray*>(asObject(base))->length &&
+        R[ins->b].asInt32() >= 0 && std::uint32_t(R[ins->b].asInt32()) >= static_cast<JSArray*>(asObject(base))->length &&
         putElement(vm, static_cast<JSArray*>(asObject(base)), std::uint32_t(R[ins->b].asInt32()), R[ins->c]))
         return 1;
     JSValue k = indexOfElems(base, R[ins->b]);
@@ -8995,7 +9010,7 @@ int jitPutElem(VM& vm, std::uint32_t index)
     }
     if (!named && !isObject(k) && scriptVmJitKeyedPut(&vm, base.bits, k.bits, R[ins->c].bits))
         return 1;
-    Key key = isObject(k) ? takeKeyOnce(vm, c.fr, c.code, index, k) : nullptr;
+    Key key = isObject(k) ? takeKeyOnce(vm, c.code, index, k) : nullptr;
     if (!key) {
         JSValue prim = toPrimitive(vm, k, true);
         if (prim.isException())

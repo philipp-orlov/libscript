@@ -702,7 +702,24 @@ TEST(plainDataIsComparedByTheEngine)
              std::string("1 1 0 -1 -1 1 1 0 0 1 -1"));
     CHECK_EQ(all("[{get a() { throw 1; }}, {a: 1}], [{[Symbol.iterator]: 1}, {}], [new Date(0), new Date(0)], [Object.create(null), {}], "
                  "[new (class A {}), {}], [{0: 1}, {0: 1}], [Object.defineProperty({}, 'a', {value: 1}), {a: 1}], [Object.assign([], {a: 1}), []], [Map, Map], [() => 1, () => 1]"),
-             std::string("-1 -1 -1 -1 -1 -1 -1 -1 1 -1"));
+             std::string("-1 -1 1 0 0 -1 -1 -1 1 -1"));
+    // Dates, tables, bytes and objects of a class.
+    CHECK_EQ(all("[new Date(1), new Date(2)], [new Date(NaN), new Date(NaN)], [new Date(NaN), new Date(NaN), 2], [new Map([[1, {a: 1}], ['b', 2]]), new Map([['b', 2], [1, {a: 1}]])], [new Map([[1, 2]]), new Map([[1, 3]])], "
+                 "[new Map([[1, 2]]), new Map([[2, 2]])], [new Map([[1, 2]]), new Map([['1', 2]]), false], [new Map([[{}, 2]]), new Map([[{}, 2]])], [new Set([1, 'b', 1.5]), new Set(['b', 1.5, 1])], "
+                 "[new Set([1]), new Set([2])], [new Set([1]), new Set(['1']), false], [new Set([1]), new Set([1, 2])], [new Set, new Map], [Object.assign(new Map, {a: 1}), new Map], [new (class M extends Map {}), new Map]"),
+             std::string("0 1 0 1 0 0 0 -1 1 0 -1 0 -1 -1 -1"));
+    CHECK_EQ(ctx.eval("var gone = new Map([[1, 1], [2, 2], [3, 3]]); gone.delete(2); [same(gone, new Map([[3, 3], [1, 1]]), true), same(gone, new Map([[2, 2], [1, 1]]), true)].join(' ')").toString(), std::string("1 0"));
+    CHECK_EQ(all("[new Uint8Array([1, 2]), new Uint8Array([1, 2])], [new Uint8Array([1, 2]), new Uint8Array([1, 3])], [new Uint8Array(2), new Uint8Array(3)], [new Uint8Array(0), new Uint8Array(0)], "
+                 "[new Uint8Array(2), new Int8Array(2)], [new Float64Array([NaN]), new Float64Array([NaN])], [new Float64Array([0]), new Float64Array([-0])], [new Float64Array(1), new Float64Array(1), false], "
+                 "[new Uint8Array(new Uint8Array([0, 1, 2]).buffer, 1), new Uint8Array([1, 2])], [Object.assign(new Uint8Array(1), {a: 1}), new Uint8Array(1)], [new BigInt64Array([5n]), new BigInt64Array([5n])], "
+                 "[new Uint8Array([7]).buffer, new Uint8Array([7]).buffer], [new ArrayBuffer(1), new Uint8Array([7]).buffer], [new ArrayBuffer(1), new ArrayBuffer(2)], [new SharedArrayBuffer(1), new SharedArrayBuffer(1)]"),
+             std::string("1 0 0 1 -1 1 0 -1 1 -1 1 1 0 0 -1"));
+    CHECK_EQ(ctx.eval("class A { constructor(x) { this.x = x; } } class B extends A {} class P extends A { #p = 1; } class T { x = 1; get [Symbol.toStringTag]() { return 'T'; } } var bare = (x) => Object.assign(Object.create(null), {x});"
+                      "[same(new A(1), new A(1), true), same(new A(1), new A(2), true), same(new A(1), new B(1), true), same(new A(1), new B(1), false), same(new B([1]), new B([1]), true), same(new P(1), new P(1), true),"
+                      "same(new T, new T, true), same(bare(1), bare(1), true), same(bare(1), {x: 1}, true), same(bare(1), {x: 1}, 2), same(new Proxy({}, {}), {}, true)].join(' ')").toString(),
+             std::string("1 0 0 -1 1 -1 -1 1 0 -1 -1"));
+    CHECK_EQ(all("[{a: 1}, {a: 1, b: undefined}, 2], [{a: undefined}, {b: undefined}, 2], [{a: 1}, {a: 2}, 2], [0, -0, 2], [1, '1', 2], [{a: 1}, {a: 1}, 2], [[1], [1, undefined], 2], [new Set([1]), new Set(['1']), 2]"),
+             std::string("-1 -1 0 0 0 1 -1 0"));
     // Loops end at the most levels it goes down; so does deep data.
     CHECK_EQ(ctx.eval("var p = {}; p.p = p; var q = {}; q.p = q; var d = [], e = []; for (let i = 0; i < 1e5; i++) { d = [d]; e = [e]; }"
                       "[same(p, q, true), same(d, e, true), same(p, p, true)].join(' ')").toString(),

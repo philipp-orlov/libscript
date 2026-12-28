@@ -744,6 +744,12 @@ bool argsListIs(VM& vm, JSValue v, std::uint32_t want)
     return !(want & 0x8000u) || arrayIterationProtosIntact(vm);
 }
 
+/// Whether the iterators of a family have a `return`: their prototype as made has none, nor has the one of all iterators.
+static bool hasReturn(VM& vm, JSObject* family)
+{
+    return family->proto(vm) != vm.protos.iterator || family->findOwn(vm, vm.atoms.return_) || vm.protos.iterator->findOwn(vm, vm.atoms.return_);
+}
+
 bool arrayIterationProtosIntact(VM& vm)
 {
     if (vm.arrayIterationEpoch == vm.globalEpoch && !vm.compileRests)  // (a compile notes what it rests on, below)
@@ -753,10 +759,10 @@ bool arrayIterationProtosIntact(VM& vm)
         return false;
     JSObject* family = vm.protos.iteratorFamilies[bi::kArrayIterator];
     JSValue* next = family->findOwn(vm, vm.atoms.next);
-    if (!next || *next != vm.origIteratorNext || family->findOwn(vm, vm.atoms.return_))  // (a `return` is called at an early end)
+    if (!next || *next != vm.origIteratorNext || hasReturn(vm, family))  // (a `return` is called at an early end)
         return false;
     // Both as made: so they stay while nothing changes either object (a change moves the epoch).
-    if (vm.watchMethod(vm.protos.array, vm.protos.array) && vm.watchMethod(family, family))
+    if (vm.watchMethod(vm.protos.array, vm.protos.array) && vm.watchMethod(family, family) && vm.watchMethod(vm.protos.iterator, vm.protos.iterator))
         vm.arrayIterationEpoch = vm.globalEpoch;
     return true;
 }
@@ -775,9 +781,9 @@ bool typedIterationProtosIntact(VM& vm, ElemKind kind)
         return false;
     const JSValue* const it = base->findOwn(vm, vm.atoms.symIterator);
     const JSValue* const next = family->findOwn(vm, vm.atoms.next);
-    if (!it || *it != vm.origTypedValues || !next || *next != vm.origIteratorNext || family->findOwn(vm, vm.atoms.return_))
+    if (!it || *it != vm.origTypedValues || !next || *next != vm.origIteratorNext || hasReturn(vm, family))
         return false;
-    if (vm.watchMethod(proto, base) && vm.watchMethod(family, family)) {
+    if (vm.watchMethod(proto, base) && vm.watchMethod(family, family) && vm.watchMethod(vm.protos.iterator, vm.protos.iterator)) {
         vm.typedIterationEpoch = vm.globalEpoch;
         vm.typedIterationKinds |= bit;
     }

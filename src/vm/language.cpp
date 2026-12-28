@@ -74,9 +74,6 @@ void throughImage(VM& vm, CodeBlock*& code, std::string_view name)
 }
 #endif
 
-/// A source from here on has its tree in blocks of huge pages (`TreeMemory::large`).
-constexpr std::size_t kLargeSourceBytes = std::size_t(1) << 20;
-
 std::shared_ptr<CompiledUnit> compileJavaScript(ContextImpl& ctx, std::string_view source, std::string_view name,
                                                 std::vector<Diagnostic>&)
 {
@@ -353,6 +350,47 @@ struct ScriptTexts
     }
 };
 
+CodeBlock* VM::keptText(std::string_view text, std::uint64_t sort, std::size_t* place)
+{
+    constexpr std::size_t kMostKept = 65536;
+    *place = kNotKept;
+    if (text.size() > kMostKept || text.find('`') != std::string_view::npos)
+        return nullptr;
+    const std::size_t hash = std::hash<std::string_view>()(text);
+    const auto known = std::find_if(keptFunctions.begin(), keptFunctions.end(), [&](const KeptFunction& k) {
+        return k.hash == hash && k.sort == sort && k.realmBits == realmBits && (!k.code || k.text == text);
+    });
+    *place = std::size_t(known - keptFunctions.begin());
+    if (known == keptFunctions.end())
+        return nullptr;
+    known->idle = 0;
+    return known->code;
+}
+
+void VM::keepText(std::string_view text, std::uint64_t sort, std::size_t place, CodeBlock* code)
+{
+    if (place == kNotKept)
+        return;
+    const std::size_t hash = std::hash<std::string_view>()(text);
+    if (place < keptFunctions.size()) {
+        if (keptFunctions[place].hash != hash || keptFunctions[place].code)
+            return;  // (a collection while it was compiled moved them)
+        keptFunctions[place].text = text;
+        keptFunctions[place].code = code;
+        ++code->refs;
+        return;
+    }
+    KeptFunction k{hash, sort, realmBits, 0, nullptr, {}};
+    if (keptFunctions.size() < kKeptFunctions) {
+        keptFunctions.push_back(std::move(k));
+    } else {
+        KeptFunction& old = keptFunctions[keptNext++ % kKeptFunctions];
+        if (old.code)
+            releaseCode(old.code);
+        old = std::move(k);
+    }
+}
+
 JSValue VM::evalSource(std::string_view source, std::string_view name)
 {
     CodeBlock* code = nullptr;
@@ -394,19 +432,9 @@ JSValue VM::functionFromSource(std::string_view text, std::string_view emptyBody
         Handle keep = Handle::adopt(toJSValue(main));
         return call(keep.get(), toJSValue(global), nullptr, 0);
     };
-    // (Not with a template, whose object is one for each text that is compiled.)
-    constexpr std::size_t kMostKept = 65536;
-    const bool keeps = text.size() <= kMostKept && text.find('`') == std::string_view::npos;
-    const std::size_t hash = keeps ? std::hash<std::string_view>()(text) : 0;
-    const auto known = std::find_if(keptFunctions.begin(), keptFunctions.end(), [&](const KeptFunction& k) {
-        return keeps && k.hash == hash && k.emptyBody == emptyBody.size() && k.realmBits == realmBits && (!k.code || k.text == text);
-    });
-    const std::size_t place = std::size_t(known - keptFunctions.begin());
-    if (place < keptFunctions.size()) {
-        keptFunctions[place].idle = 0;
-        if (keptFunctions[place].code)
-            return run(keptFunctions[place].code);
-    }
+    std::size_t place;
+    if (CodeBlock* const kept = keptText(text, emptyBody.size(), &place))
+        return run(kept);
     CodeBlock* code = nullptr;
     try {
         ecmascript::TreeMemory memory;
@@ -426,21 +454,7 @@ JSValue VM::functionFromSource(std::string_view text, std::string_view emptyBody
             return throwError(ErrorCode::SyntaxError, "the body of the function is not a function body");
         fn->namedExpr = false;  // no binding of `anonymous` inside
         code = compileProgram(*this, *tree, "<function>", ownSource(text), /*lazy=*/true);
-        if (place < keptFunctions.size()) {
-            keptFunctions[place].text = text;
-            keptFunctions[place].code = code;
-            ++code->refs;
-        } else if (keeps) {
-            KeptFunction k{hash, emptyBody.size(), realmBits, 0, nullptr, {}};
-            if (keptFunctions.size() < kKeptFunctions) {
-                keptFunctions.push_back(std::move(k));
-            } else {
-                KeptFunction& old = keptFunctions[keptNext++ % kKeptFunctions];
-                if (old.code)
-                    releaseCode(old.code);
-                old = std::move(k);
-            }
-        }
+        keepText(text, emptyBody.size(), place, code);
     } catch (const Error& e) {
         return throwError(e.code() == ErrorCode::CompileError ? ErrorCode::SyntaxError : e.code(), e.what());
     } catch (const std::bad_alloc&) {
@@ -453,8 +467,11 @@ JSValue VM::functionFromSource(std::string_view text, std::string_view emptyBody
 
 JSValue VM::evalIndirect(std::string_view source, bool* compiled)
 {
-    CodeBlock* code = nullptr;
-    try {
+    std::size_t place;
+    CodeBlock* code = keptText(source, kEvalText, &place);
+    if (code)
+        ++code->refs;
+    else try {
         const ScriptTexts known(*this, source);
         FunctionNotes notes(source, ecmascript::FunctionTexts::kProgramBytes);
         ecmascript::TreeMemory memory(notes.names());
@@ -466,6 +483,7 @@ JSValue VM::evalIndirect(std::string_view source, bool* compiled)
         code = compileEval(*this, *tree, "<eval>", own, {}, false, 0, {}, {}, {}, /*lazy=*/true, {}, notes.functions());
         if (known.texts)
             known.texts->keep(own, notes.functions());
+        keepText(source, kEvalText, place, code);
     } catch (const Error& e) {
         return throwError(e.code() == ErrorCode::CompileError ? ErrorCode::SyntaxError : e.code(), e.what());
     } catch (const std::bad_alloc&) {
@@ -484,31 +502,37 @@ JSValue VM::evalDirect(JSValue sourceValue)
     Frame* fr = frameTop - 1;
     const CodeBlock* caller = fr->code;
     const Vec<EvalVar>& vars = caller->evalScopes[evalIndex];
-    std::vector<String> names;
-    std::vector<std::uint16_t> depths;
-    std::vector<String> params;
-    std::vector<std::uint8_t> flags;
-    std::vector<EvalMapped> mapped;
-    for (const EvalVar& v : vars) {
-        names.push_back(String(static_cast<StringCell*>(caller->atoms[v.atom])->text()));
-        depths.push_back(v.depth);
-        if (v.param)
-            params.push_back(names.back());
-        flags.push_back(v.flags);
-        if (v.mapIndex >= 0) {
-            mapped.resize(names.size());
-            mapped.back() = {v.mapIndex, String(static_cast<StringCell*>(caller->atoms[v.margs])->text())};
-        }
-    }
     const std::string text = toUtf8(asString(sourceValue)->text());
-    CodeBlock* code = nullptr;
-    try {
+    // (One text at one place in the code: what the names mean there is the same each time.)
+    const std::uint64_t site = kEvalText + 1 + (caller->uid << 20) + evalIndex;
+    std::size_t place = kNotKept;
+    CodeBlock* code = evalIndex >> 20 ? nullptr : keptText(text, site, &place);
+    if (code)
+        ++code->refs;
+    else try {
+        std::vector<String> names;
+        std::vector<std::uint16_t> depths;
+        std::vector<String> params;
+        std::vector<std::uint8_t> flags;
+        std::vector<EvalMapped> mapped;
+        for (const EvalVar& v : vars) {
+            names.push_back(String(static_cast<StringCell*>(caller->atoms[v.atom])->text()));
+            depths.push_back(v.depth);
+            if (v.param)
+                params.push_back(names.back());
+            flags.push_back(v.flags);
+            if (v.mapIndex >= 0) {
+                mapped.resize(names.size());
+                mapped.back() = {v.mapIndex, String(static_cast<StringCell*>(caller->atoms[v.margs])->text())};
+            }
+        }
         ecmascript::TreeMemory memory;
         ecmascript::Parser parser(text, "<eval>", /*typescript=*/false);
         ecmascript::NodePtr tree = parser.parseProgram();
         code = compileEval(*this, *tree, "<eval>", ownSource(text), names,
                            (caller->flags & CodeBlock::kStrict) != 0, evalIndex < caller->evalHome.size() ? caller->evalHome[evalIndex] : std::uint8_t(0),
                            depths, params, flags, /*lazy=*/false, mapped);
+        keepText(text, site, place, code);
     } catch (const Error& e) {
         return throwError(e.code() == ErrorCode::CompileError ? ErrorCode::SyntaxError : e.code(), e.what());
     } catch (const std::bad_alloc&) {

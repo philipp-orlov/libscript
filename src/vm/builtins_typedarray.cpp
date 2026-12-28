@@ -43,7 +43,7 @@ bool integerOf(VM& vm, JSValue v, double* out)
     double d = 0;
     if (!toNumber(vm, v, &d))
         return false;
-    *out = d != d ? 0 : std::trunc(d);
+    *out = d != d ? 0 : std::trunc(d) + 0.0;  // (-0 is 0)
     return true;
 }
 
@@ -262,6 +262,7 @@ NATIVE(typedIterateLoop)
     if (!t)
         return JSValue::exception();
     const int kind = int(reinterpret_cast<std::intptr_t>(data));
+    // 0 forEach, 1 map, 2 filter, 3 some, 4 every, 5 find, 6 findIndex, 7 findLast, 8 findLastIndex
     const double len = t->length;
     const JSValue callback = arg(args, argc, 0), thisArg = arg(args, argc, 1);
     if (!isFunction(callback))
@@ -274,13 +275,20 @@ NATIVE(typedIterateLoop)
         if (mapped.get().isException())
             return mapped.get();
     }
-    Vec<Handle> kept;
+    Vec<std::uint8_t> kept;  // (the bytes of the elements that stay, as they were)
+    Vec<std::uint32_t> gone;  // (which of them were undefined: a callback before had made the array shorter)
+    const std::size_t size = kElemSize[std::size_t(t->kind)];
     const bool backwards = kind >= 7;
+    const VM::RepeatedCall call = vm.prepareCall(callback, thisArg);
     for (double step = 0; step < len; ++step) {
         const double i = backwards ? len - 1 - step : step;
         Handle e = Handle::adopt(elementAt(vm, t, i));
         JSValue callArgs[3] = {e.get(), JSValue::boxNumber(i), self};
-        JSValue r = vm.call(callback, thisArg, callArgs, 3);
+        std::uint8_t was[8] = {};
+        const bool there = kind == 2 && i < double(t->length);
+        if (there)
+            std::memcpy(was, t->data + std::size_t(i) * size, size);
+        JSValue r = vm.callRepeated(call, callArgs, 3);
         if (r.isException())
             return r;
         Handle rk = Handle::adopt(r);
@@ -290,8 +298,11 @@ NATIVE(typedIterateLoop)
                     return JSValue::exception();
                 break;
             case 2:
-                if (toBoolean(r))
-                    kept.push_back(e);
+                if (!toBoolean(r))
+                    break;
+                if (!there)
+                    gone.push_back(std::uint32_t(kept.size() / size));
+                kept.insert(kept.end(), was, was + size);
                 break;
             case 3:
                 if (toBoolean(r))
@@ -317,13 +328,16 @@ NATIVE(typedIterateLoop)
     switch (kind) {
         case 1: return mapped.take();
         case 2: {
-            const JSValue countArg = JSValue::boxNumber(double(kept.size()));
+            const std::size_t count = kept.size() / size;
+            const JSValue countArg = JSValue::boxNumber(double(count));
             Handle out = Handle::adopt(speciesCreate(vm, self, &countArg, 1));
             if (out.get().isException())
                 return out.get();
             auto* o = static_cast<JSTypedArray*>(asObject(out.get()));
-            for (std::size_t i = 0; i < kept.size(); ++i)
-                if (!typedSet(vm, o, double(i), kept[i].get()))
+            if (count)
+                convertElements(t->kind, kept.data(), o->kind, o->data, count);
+            for (const std::uint32_t k : gone)
+                if (!typedSet(vm, o, k, JSValue::undefined()))
                     return JSValue::exception();
             return out.take();
         }
@@ -357,11 +371,12 @@ NATIVE(typedReduceLoop)
         acc = Handle::adopt(elementAt(vm, t, right ? len - 1 : 0));
         step = 1;
     }
+    const VM::RepeatedCall call = vm.prepareCall(callback, JSValue::undefined());
     for (; step < len; ++step) {
         const double i = right ? len - 1 - step : step;
         Handle e = Handle::adopt(elementAt(vm, t, i));
         JSValue callArgs[4] = {acc.get(), e.get(), JSValue::boxNumber(i), self};
-        JSValue r = vm.call(callback, JSValue::undefined(), callArgs, 4);
+        JSValue r = vm.callRepeated(call, callArgs, 4);
         if (r.isException())
             return r;
         acc = Handle::adopt(r);
@@ -369,92 +384,6 @@ NATIVE(typedReduceLoop)
     return acc.take();
 }
 
-/// Whether a loop in JavaScript walks `t` (`typedLoop`): its elements are numbers, and its length is its own.
-bool loops(const JSTypedArray* t) noexcept { return !isBigKind(t->kind) && !t->tracking && !typedArrayOutOfBounds(t); }
-
-NATIVE(typedIterate)
-{
-    UNUSED();
-    JSTypedArray* t = validate(vm, self);
-    if (!t)
-        return JSValue::exception();
-    const int kind = int(reinterpret_cast<std::intptr_t>(data));
-    // 0 forEach, 1 map, 2 filter, 3 some, 4 every, 5 find, 6 findIndex, 7 findLast, 8 findLastIndex
-    if (argc && (argc < 2 || args[1].isUndefined()) && isFunction(args[0]) && loops(t) && ((kind != 1 && kind != 2) || typedSpeciesPristine(vm, t)))
-        if (const JSValue r = typedLoop(vm, unsigned(kind), t->length, self, args, 1); !r.isHole())
-            return r;
-    return typedIterateLoop(vm, self, args, argc, data);
-}
-
-NATIVE(typedReduce)
-{
-    if (JSTypedArray* const t = typedArrayOf(self); t && argc && isFunction(args[0]) && loops(t) && t->length)
-        if (const JSValue r = typedLoop(vm, (argc > 1 ? 9 : 11) + (data ? 1 : 0), t->length, self, args, std::min(argc, 2u)); !r.isHole())
-            return r;
-    return typedReduceLoop(vm, self, args, argc, data);
-}
-/// How many elements a typed array has that `loops`; -1 for another value.
-inline JSValue typedCount(JSValue v) noexcept
-{
-    const JSTypedArray* const t = typedArrayOf(v);
-    return JSValue::int32(t && loops(t) ? std::int32_t(t->length) : -1);
-}
-NATIVE(scriptTyped)
-{
-    UNUSED();
-    return typedCount(args[0]);
-}
-SCRIPT_JIT_ABI std::uint64_t directTyped(VM*, const JSValue* thisAndArgs, std::uint32_t) noexcept
-{
-    return typedCount(thisAndArgs[1]).bits;
-}
-
-/// Room for what `map` and `filter` make of one that `loops` and has the usual species; else undefined.
-NATIVE(scriptMapped)
-{
-    UNUSED();
-    const JSTypedArray* const t = typedArrayOf(args[0]);
-    if (!t || !loops(t) || !typedSpeciesPristine(vm, t))
-        return JSValue::undefined();
-    JSTypedArray* const made = newTypedArrayOf(vm, t->kind, t->length);
-    return made ? toJSValue(made) : JSValue::exception();
-}
-
-/// What `filter` of `args[0]` gives: the first `args[2]` elements of `args[1]`.
-NATIVE(scriptKept)
-{
-    UNUSED();
-    const auto* const from = static_cast<const JSTypedArray*>(asObject(args[1]));
-    const Handle out = Handle::adopt(speciesCreate(vm, args[0], args + 2, 1));
-    if (out.get().isException())
-        return JSValue::exception();
-    auto* const o = static_cast<JSTypedArray*>(asObject(out.get()));
-    const std::uint32_t n = std::min(std::uint32_t(args[2].asInt32()), o->length);
-    convertElements(from->kind, from->data, o->kind, o->data, n);
-    retain(out.get());
-    return out.get();
-}
-
-/// Method `args[0]` for `this` in `args[1]`, as the loops above do it.
-NATIVE(scriptTypedSlow)
-{
-    UNUSED();
-    return typedIterateLoop(vm, args[1], args + 2, argc - 2, reinterpret_cast<void*>(std::intptr_t(args[0].asInt32())));
-}
-NATIVE(scriptTypedReduceSlow)
-{
-    UNUSED();
-    return typedReduceLoop(vm, args[1], args + 2, argc - 2, args[0] == JSValue::boolean(true) ? reinterpret_cast<void*>(1) : nullptr);
-}
-
-SCRIPT_JIT_ABI std::uint64_t directAt(VM*, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
-{
-    const JSTypedArray* const t = typedArrayOf(thisAndArgs[0]);
-    if (!t || argc != 1 || !thisAndArgs[1].isInt32() || isBigKind(t->kind) || typedArrayOutOfBounds(t))
-        return 0;
-    const std::int64_t i = thisAndArgs[1].asInt32(), k = i < 0 ? i + t->length : i;
-    return k < 0 || k >= t->length ? JSValue::undefined().bits : loadNumber(t->kind, t->data + std::size_t(k) * kElemSize[std::size_t(t->kind)]).bits;
-}
 NATIVE(typedAt)
 {
     UNUSED();
@@ -539,22 +468,47 @@ NATIVE(typedCopyWithin)
     return self;
 }
 
+/// The `n` elements of `T` at `from` in the other order at `to`, which is the same place or apart from it.
+template <class T>
+void reversed(const std::uint8_t* from, std::uint8_t* to, std::size_t n) noexcept
+{
+    constexpr std::size_t kStep = 32 / sizeof(T);
+    const auto turned = [](const std::uint8_t* p, T* out) {
+        T in[kStep];
+        std::memcpy(in, p, sizeof in);
+        for (std::size_t k = 0; k < kStep; ++k)
+            out[k] = in[kStep - 1 - k];
+    };
+    std::size_t i = 0, j = n;
+    for (; j - i >= 2 * kStep; i += kStep, j -= kStep) {
+        T low[kStep], high[kStep];
+        turned(from + i * sizeof(T), low);
+        turned(from + (j - kStep) * sizeof(T), high);
+        std::memcpy(to + i * sizeof(T), high, sizeof high);
+        std::memcpy(to + (j - kStep) * sizeof(T), low, sizeof low);
+    }
+    for (; i < j; ++i, --j) {
+        T low, high;
+        std::memcpy(&low, from + i * sizeof(T), sizeof low);
+        std::memcpy(&high, from + (j - 1) * sizeof(T), sizeof high);
+        std::memcpy(to + i * sizeof(T), &high, sizeof high);
+        std::memcpy(to + (j - 1) * sizeof(T), &low, sizeof low);
+    }
+}
+
+void reverseInto(const std::uint8_t* from, std::uint8_t* to, std::size_t n, std::size_t size) noexcept
+{
+    (size == 1 ? reversed<std::uint8_t> : size == 2 ? reversed<std::uint16_t> : size == 4 ? reversed<std::uint32_t> : reversed<std::uint64_t>)(from, to, n);
+}
+
 NATIVE(typedReverse)
 {
     UNUSED();
     JSTypedArray* t = validate(vm, self, true);
     if (!t)
         return JSValue::exception();
-    const auto turn = [t](auto word) {
-        auto* const p = reinterpret_cast<decltype(word)*>(t->data);
-        std::reverse(p, p + t->length);
-    };
-    switch (kElemSize[std::size_t(t->kind)]) {
-    case 1: turn(std::uint8_t()); break;
-    case 2: turn(std::uint16_t()); break;
-    case 4: turn(std::uint32_t()); break;
-    default: turn(std::uint64_t());
-    }
+    if (t->length)
+        reverseInto(t->data, t->data, t->length, kElemSize[std::size_t(t->kind)]);
     retain(self);
     return self;
 }
@@ -678,79 +632,85 @@ NATIVE(typedSubarray)
     return speciesCreate(vm, self, list, count, false);
 }
 
-/// The place of `target` among the elements of type `T` from `from` up to `to`, or with `back` from `to` down; -1: none.
+/// The place of the first (`last`: the last) of the `n` elements at `p` that is `v`, or -1; `v` as a number is `target`.
 template <class T>
-std::int64_t placeOf(const std::uint8_t* data, std::int64_t from, std::int64_t to, double target, bool back) noexcept
+std::int64_t placeOf(const std::uint8_t* p, std::size_t n, double target, bool last, bool orNaN)
 {
-    const T want = target >= double(std::numeric_limits<T>::lowest()) && target <= double(std::numeric_limits<T>::max()) ? T(target) : T(0);
-    const T* const p = reinterpret_cast<const T*>(data);
-    if (double(want) != target && target - target == 0)
-        return -1;  // (no element of this type has that value)
-    if (back) {
-        while (to > from)
-            if (double(p[--to]) == target)
-                return to;
+    constexpr std::size_t kStep = 64 / sizeof(T);
+    T v;
+    if constexpr (std::is_integral_v<T>) {
+        if (!(target >= double(std::numeric_limits<T>::min()) && target <= double(std::numeric_limits<T>::max())) || target != std::trunc(target))
+            return -1;
+        v = T(target);
+        if (sizeof(T) == 1 && !last) {
+            const void* const at = n ? std::memchr(p, std::uint8_t(v), n) : nullptr;
+            return at ? static_cast<const std::uint8_t*>(at) - p : -1;
+        }
+    } else {
+        v = T(target);
+        if (target != target ? !orNaN : double(v) != target)
+            return -1;
+    }
+    const bool nan = target != target;
+    const auto is = [&](std::size_t i) {
+        T e;
+        std::memcpy(&e, p + i * sizeof(T), sizeof(T));
+        return nan ? e != e : e == v;
+    };
+    // (Many at a time, and those of the step in which it is one by one.)
+    const auto any = [&](std::size_t i) {
+        T e[kStep];
+        std::memcpy(e, p + i * sizeof(T), sizeof e);
+        unsigned found = 0;
+        if (nan)
+            for (std::size_t k = 0; k < kStep; ++k)
+                found |= e[k] != e[k];
+        else
+            for (std::size_t k = 0; k < kStep; ++k)
+                found |= e[k] == v;
+        return found != 0;
+    };
+    if (last) {
+        while (n >= kStep && !any(n - kStep))
+            n -= kStep;
+        while (n)
+            if (is(--n))
+                return std::int64_t(n);
         return -1;
     }
-    // Sixteen at a time first, which the compiler makes a few wide comparisons.
-    for (; target - target == 0 && from + 16 <= to; from += 16) {
-        unsigned hit = 0;
-        for (int k = 0; k < 16; ++k)
-            hit |= p[from + k] == want;
-        if (hit)
-            break;
-    }
-    for (; from < to; ++from)
-        if (double(p[from]) == target)
-            return from;
+    std::size_t i = 0;
+    while (n - i >= kStep && !any(i))
+        i += kStep;
+    for (; i < n; ++i)
+        if (is(i))
+            return std::int64_t(i);
     return -1;
 }
 
-/// `placeOf` in an array of numbers; -2 for one of another kind.
-std::int64_t findNumber(const JSTypedArray* t, std::int64_t from, std::int64_t to, double target, bool back) noexcept
+std::int64_t numberAt(const JSTypedArray* t, std::size_t from, std::size_t end, double target, bool last, bool orNaN)
 {
+    const std::uint8_t* const p = t->data + from * kElemSize[std::size_t(t->kind)];
+    const auto in = [&](auto of) {
+        const std::int64_t at = end > from ? placeOf<decltype(of)>(p, end - from, target, last, orNaN) : -1;
+        return at < 0 ? at : at + std::int64_t(from);
+    };
     switch (t->kind) {
-    case ElemKind::Int8: return placeOf<std::int8_t>(t->data, from, to, target, back);
-    case ElemKind::Uint8:
-    case ElemKind::Uint8Clamped: return placeOf<std::uint8_t>(t->data, from, to, target, back);
-    case ElemKind::Int16: return placeOf<std::int16_t>(t->data, from, to, target, back);
-    case ElemKind::Uint16: return placeOf<std::uint16_t>(t->data, from, to, target, back);
-    case ElemKind::Int32: return placeOf<std::int32_t>(t->data, from, to, target, back);
-    case ElemKind::Uint32: return placeOf<std::uint32_t>(t->data, from, to, target, back);
-    case ElemKind::Float32: return placeOf<float>(t->data, from, to, target, back);
-    case ElemKind::Float64: return placeOf<double>(t->data, from, to, target, back);
-    default: return -2;
+        case ElemKind::Int8: return in(std::int8_t());
+        case ElemKind::Uint8:
+        case ElemKind::Uint8Clamped: return in(std::uint8_t());
+        case ElemKind::Int16: return in(std::int16_t());
+        case ElemKind::Uint16: return in(std::uint16_t());
+        case ElemKind::Int32: return in(std::int32_t());
+        case ElemKind::Uint32: return in(std::uint32_t());
+        case ElemKind::Float32: return in(float());
+        case ElemKind::Float64: return in(double());
+        default: return -2;
     }
-}
-
-/// indexOf (0), lastIndexOf (1) and includes (2) of a number, with no conversion to make; the hole for another call.
-JSValue searchQuick(JSValue self, const JSValue* args, std::uint32_t argc, int mode) noexcept
-{
-    const JSTypedArray* const t = typedArrayOf(self);
-    if (!t || !argc || !args[0].isNumber() || typedArrayOutOfBounds(t))
-        return JSValue::hole();
-    const double target = args[0].asNumber();
-    if (target != target || (argc > 1 && !args[1].isInt32()))
-        return JSValue::hole();
-    std::int64_t from = mode == 1 ? std::int64_t(t->length) - 1 : 0;
-    if (argc > 1)
-        from = args[1].asInt32() < 0 ? std::int64_t(t->length) + args[1].asInt32() : args[1].asInt32();
-    const std::int64_t at = mode == 1 ? findNumber(t, 0, std::min<std::int64_t>(from + 1, t->length), target, true)
-                                      : findNumber(t, std::max<std::int64_t>(from, 0), t->length, target, false);
-    return at < -1 ? JSValue::hole() : mode == 2 ? JSValue::boolean(at >= 0) : JSValue::int32(std::int32_t(at));
-}
-template <int Mode>
-SCRIPT_JIT_ABI std::uint64_t directSearch(VM*, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
-{
-    const JSValue at = searchQuick(thisAndArgs[0], thisAndArgs + 1, argc, Mode);
-    return at.isHole() ? 0 : at.bits;
 }
 
 NATIVE(typedSearch)
 {
     UNUSED();
-    if (const JSValue at = searchQuick(self, args, argc, int(reinterpret_cast<std::intptr_t>(data))); !at.isHole())
-        return at;
     JSTypedArray* t = validate(vm, self);
     if (!t)
         return JSValue::exception();
@@ -768,6 +728,11 @@ NATIVE(typedSearch)
             n = len - 1;
         }
         double k = (n >= 0 ? std::min(n, len - 1) : len + n) + 0.0;
+        if (target.isNumber() && k >= 0) {
+            const double end = typedArrayOutOfBounds(t) ? 0 : std::min(k + 1, double(t->length));
+            if (const std::int64_t at = numberAt(t, 0, std::size_t(end), target.asNumber(), true, false); at != -2)
+                return JSValue::boxNumber(double(at));
+        }
         for (; k >= 0; --k) {
             if (k < double(t->length) && !typedArrayOutOfBounds(t)) {
                 Handle e = Handle::adopt(typedGet(vm, t, std::uint32_t(k)));
@@ -780,6 +745,11 @@ NATIVE(typedSearch)
     if (!integerOf(vm, arg(args, argc, 1), &n))
         return JSValue::exception();
     double k = (n >= 0 ? n : std::max(len + n, 0.0)) + 0.0;
+    if (target.isNumber()) {
+        const double end = typedArrayOutOfBounds(t) ? 0 : std::min(len, double(t->length));
+        if (const std::int64_t at = numberAt(t, std::size_t(std::min(k, end)), std::size_t(end), target.asNumber(), false, mode == 2); at != -2)
+            return mode == 2 ? JSValue::boolean(at >= 0) : JSValue::boxNumber(double(at));
+    }
     for (; k < len; ++k) {
         const bool present = k < double(t->length) && !typedArrayOutOfBounds(t);
         if (mode == 0 && !present)
@@ -806,16 +776,40 @@ NATIVE(typedJoin)
         sep = String(asString(s)->text());
         release(s);
     }
-    String out;
-    if (!isBigKind(t->kind) && !typedArrayOutOfBounds(t) && double(t->length) >= len) {
-        Char digits[kMaxNumberText];
-        for (std::uint32_t i = 0; i < std::uint32_t(len); ++i) {
-            if (i)
-                out += sep;
-            out.append(digits, formatNumberInto(loadNumber(t->kind, t->data + std::size_t(i) * kElemSize[std::size_t(t->kind)]), digits));
+    if (len > 0 && len == double(t->length) && !isBigKind(t->kind) && !typedArrayOutOfBounds(t)) {
+        // Numbers: their digits one after another, in one buffer.
+        const std::uint32_t n = t->length;
+        const std::size_t size = kElemSize[std::size_t(t->kind)], most = size == 1 ? 4 : size == 2 && t->kind != ElemKind::Float16 ? 6 : 32;
+        const std::unique_ptr<Char[]> room(new Char[std::min<std::size_t>(n, 256) * (most + sep.size())]);
+        String out;
+        Char* at = room.get();
+        for (std::uint32_t i = 0; i < n; ++i) {
+            if (i && sep.size() == 1)
+                *at++ = sep[0];
+            else if (i)
+                at = std::copy(sep.begin(), sep.end(), at);
+            const JSValue e = loadNumber(t->kind, t->data + std::size_t(i) * size);
+            if (e.isInt32() && std::uint32_t(e.asInt32()) < 1000) {
+                const std::uint32_t v = std::uint32_t(e.asInt32());
+                if (v >= 100)
+                    *at++ = Char(u'0' + v / 100);
+                if (v >= 10)
+                    *at++ = Char(u'0' + v / 10 % 10);
+                *at++ = Char(u'0' + v % 10);
+            } else {
+                at += formatNumberInto(e, at);
+            }
+            if (i % 256 == 255 && i + 1 < n) {
+                out.append(room.get(), std::size_t(at - room.get()));
+                at = room.get();
+            }
         }
+        if (n <= 256)
+            return makeString(vm, StringView(room.get(), std::size_t(at - room.get())));
+        out.append(room.get(), std::size_t(at - room.get()));
         return makeString(vm, StringView(out));
     }
+    String out;
     for (double i = 0; i < len; ++i) {
         if (i > 0)
             out += sep;
@@ -874,12 +868,13 @@ NATIVE(typedToLocaleString)
 bool sortElements(VM& vm, Vec<Handle>& items, JSValue compare)
 {
     bool failed = false;
+    const VM::RepeatedCall call = vm.prepareCall(compare, JSValue::undefined());
     auto less = [&](const Handle& a, const Handle& b) -> bool {
         if (failed)
             return false;
         if (!compare.isUndefined()) {
             JSValue pair[2] = {a.get(), b.get()};
-            JSValue r = vm.call(compare, JSValue::undefined(), pair, 2);
+            JSValue r = vm.callRepeated(call, pair, 2);
             if (r.isException()) {
                 failed = true;
                 return false;
@@ -951,6 +946,25 @@ bool sortValues(JSTypedArray* t, bool backwards, bool compared)
     return true;
 }
 
+/// `sortValues` of bytes: how often each comes.
+template <class T>
+bool sortBytes(JSTypedArray* t, bool backwards)
+{
+    std::uint32_t counts[256] = {};
+    const std::uint32_t flip = std::is_signed<T>::value ? 128 : 0;  // (the lowest is the first)
+    for (std::uint32_t i = 0; i < t->length; ++i)
+        ++counts[t->data[i] ^ flip];
+    std::uint8_t* at = t->data;
+    for (std::uint32_t k = 0; k < 256; ++k) {
+        const std::uint32_t v = backwards ? 255 - k : k;
+        if (const std::uint32_t n = counts[v]) {
+            std::memset(at, int(v ^ flip), n);
+            at += n;
+        }
+    }
+    return true;
+}
+
 /// `sortValues` for a sort without a comparison, or with one that subtracts.
 bool sortInPlace(JSTypedArray* t, JSValue compare)
 {
@@ -959,9 +973,9 @@ bool sortInPlace(JSTypedArray* t, JSValue compare)
         return false;
     const bool back = numeric < 0, compared = !compare.isUndefined();
     switch (t->kind) {
-    case ElemKind::Int8: return sortValues<std::uint32_t, std::int8_t>(t, back, compared);
+    case ElemKind::Int8: return t->length < 64 ? sortValues<std::uint32_t, std::int8_t>(t, back, compared) : sortBytes<std::int8_t>(t, back);
     case ElemKind::Uint8:
-    case ElemKind::Uint8Clamped: return sortValues<std::uint32_t, std::uint8_t>(t, back, compared);
+    case ElemKind::Uint8Clamped: return t->length < 64 ? sortValues<std::uint32_t, std::uint8_t>(t, back, compared) : sortBytes<std::uint8_t>(t, back);
     case ElemKind::Int16: return sortValues<std::uint32_t, std::int16_t>(t, back, compared);
     case ElemKind::Uint16: return sortValues<std::uint32_t, std::uint16_t>(t, back, compared);
     case ElemKind::Int32: return sortValues<std::uint32_t, std::int32_t>(t, back, compared);
@@ -1013,9 +1027,8 @@ NATIVE(typedToReversed)
     if (!out)
         return JSValue::exception();
     Handle keep = Handle::adopt(toJSValue(out));
-    const std::size_t size = kElemSize[std::size_t(t->kind)];
-    for (std::uint32_t k = 0; k < len; ++k)
-        std::memcpy(out->data + std::size_t(k) * size, t->data + std::size_t(len - k - 1) * size, size);
+    if (len)
+        reverseInto(t->data, out->data, len, kElemSize[std::size_t(t->kind)]);
     return keep.take();
 }
 
@@ -1070,11 +1083,18 @@ NATIVE(typedWith)
     if (!out)
         return JSValue::exception();
     Handle keep = Handle::adopt(toJSValue(out));
-    for (double k = 0; k < len; ++k) {
-        Handle e = k == actual ? Handle::retained(value.get()) : Handle::adopt(elementAt(vm, t, k));
-        if (!typedSet(vm, out, k, e.get()))
-            return JSValue::exception();
+    if (double(t->length) >= len) {
+        std::memcpy(out->data, t->data, std::size_t(len) * kElemSize[std::size_t(t->kind)]);
+    } else {
+        // (The conversion ran code, which made the array shorter: undefined from its end on.)
+        for (double k = 0; k < len; ++k) {
+            Handle e = Handle::adopt(k == actual ? JSValue::int32(0) : elementAt(vm, t, k));
+            if (k != actual && !typedSet(vm, out, k, e.get()))
+                return JSValue::exception();
+        }
     }
+    if (!typedSet(vm, out, actual, value.get()))
+        return JSValue::exception();
     return keep.take();
 }
 
@@ -1136,14 +1156,6 @@ NATIVE(typedSet_)
         }
         convertElements(src->kind, from, target->kind, to, n);
         return JSValue::undefined();
-    }
-    if (isArray(source) && hasElems(source) && !isBigKind(target->kind)) {
-        // An array of numbers: no code runs. (One that is too long throws below.)
-        const auto* const from = static_cast<const JSArray*>(asObject(source));
-        if (from->length + offset <= targetLength && allNumbers(from)) {
-            storeNumbers(target->kind, target->data + std::size_t(offset) * kElemSize[std::size_t(target->kind)], from);
-            return JSValue::undefined();
-        }
     }
     Handle object = Handle::adopt(toObject(vm, source));
     if (object.get().isException())
@@ -1247,33 +1259,8 @@ NATIVE(typedFrom)
             return target.take();
         }
     }
-    const bool script = !mapFn.isUndefined() && thisArg.isUndefined();
-    if ((mapFn.isUndefined() || script) && arrayIterationIntact(vm, source) && static_cast<JSArray*>(asObject(source))->length <= 1u << 20 &&
-        std::any_of(std::begin(vm.typedCtors), std::end(vm.typedCtors), [&](JSValue c) { return c.bits == self.bits; })) {
-        // An array of numbers: they go straight in, or the function gets them from a copy, as it can change the array.
-        auto* const from = static_cast<JSArray*>(asObject(source));
-        if (allNumbers(from)) {
-            const JSValue countArg = JSValue::int32(std::int32_t(from->length));
-            const Handle target = Handle::adopt(createFrom(vm, self, &countArg, 1, double(from->length)));
-            if (target.get().isException())
-                return JSValue::exception();
-            auto* const t = static_cast<JSTypedArray*>(asObject(target.get()));
-            if (!script && !isBigKind(t->kind)) {
-                storeNumbers(t->kind, t->data, from);
-                retain(target.get());
-                return target.get();
-            }
-            if (script) {
-                JSArray* const copy = vm.newArray(vm.protos.array, 0, from->length);
-                const Handle keep = Handle::adopt(toJSValue(copy));
-                copy->appendRange(vm, from, 0, from->length);
-                const JSValue given[4] = {target.get(), keep.get(), mapFn, countArg};
-                if (const JSValue r = typedLoop(vm, 13, from->length, JSValue::undefined(), given, 4); !r.isHole())
-                    return r;
-            }
-        }
-    }
     Vec<Handle> values;
+    const VM::RepeatedCall mapping = vm.prepareCall(mapFn, thisArg);
     if (!usingIterator.get().isNullish()) {
         Handle iterator = Handle::adopt(vm.call(usingIterator.get(), source, nullptr, 0));
         if (iterator.get().isException())
@@ -1300,7 +1287,7 @@ NATIVE(typedFrom)
             Handle mapped = Handle::retained(values[k].get());
             if (!mapFn.isUndefined()) {
                 JSValue callArgs[2] = {values[k].get(), JSValue::boxNumber(double(k))};
-                JSValue r = vm.call(mapFn, thisArg, callArgs, 2);
+                JSValue r = vm.callRepeated(mapping, callArgs, 2);
                 if (r.isException())
                     return r;
                 mapped = Handle::adopt(r);
@@ -1324,11 +1311,6 @@ NATIVE(typedFrom)
     Handle target = Handle::adopt(createFrom(vm, self, &countArg, 1, len));
     if (target.get().isException())
         return target.get();
-    if (script && len <= 1 << 20) {
-        const JSValue given[4] = {target.get(), arrayLike.get(), mapFn, JSValue::int32(std::int32_t(len))};
-        if (const JSValue r = typedLoop(vm, 13, std::uint32_t(len), JSValue::undefined(), given, 4); !r.isHole())
-            return r;
-    }
     for (double k = 0; k < len; ++k) {
         Handle v = Handle::adopt(getIndex(vm, arrayLike.get(), std::uint32_t(k)));
         if (v.get().isException())
@@ -1336,7 +1318,7 @@ NATIVE(typedFrom)
         Handle mapped = Handle::retained(v.get());
         if (!mapFn.isUndefined()) {
             JSValue callArgs[2] = {v.get(), JSValue::boxNumber(k)};
-            JSValue r = vm.call(mapFn, thisArg, callArgs, 2);
+            JSValue r = vm.callRepeated(mapping, callArgs, 2);
             if (r.isException())
                 return r;
             mapped = Handle::adopt(r);
@@ -1353,7 +1335,11 @@ NATIVE(typedOf)
     if (!isConstructor(self))
         return typeError(vm, describe(vm, self) + " is not a constructor");
     const JSValue countArg = JSValue::boxNumber(double(argc));
-    Handle target = Handle::adopt(createFrom(vm, self, &countArg, 1, double(argc)));
+    JSTypedArray* usual = nullptr;
+    for (std::size_t k = 0; k < std::size(vm.typedCtors) && !usual; ++k)
+        if (self.bits == vm.typedCtors[k].bits && vm.typedCtors[k].isCell())
+            usual = newTypedArrayOf(vm, ElemKind(k), argc);
+    Handle target = Handle::adopt(usual ? toJSValue(usual) : createFrom(vm, self, &countArg, 1, double(argc)));
     if (target.get().isException())
         return target.get();
     for (std::uint32_t k = 0; k < argc; ++k)
@@ -1372,6 +1358,30 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmTypedSubarray(VM* vm, const JSVa
     } catch (...) {
         return 0;
     }
+}
+
+/// A native that runs no script and does not throw when `this` is a typed array with elements and its arguments are whole numbers.
+template <JSValue (*native)(VM&, JSValue, const JSValue*, std::uint32_t, void*), std::intptr_t data>
+SCRIPT_JIT_ABI std::uint64_t typedDirect(VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
+{
+    if (!argc || !isObject(thisAndArgs[0]) || asObject(thisAndArgs[0])->cls() != ObjClass::TypedArray || !static_cast<JSTypedArray*>(asObject(thisAndArgs[0]))->length ||
+        immutableView(asObject(thisAndArgs[0])))
+        return 0;
+    for (std::uint32_t i = 1; i <= argc; ++i)
+        if (!thisAndArgs[i].isInt32())
+            return 0;
+    try {
+        return directResult(*vm, native(*vm, thisAndArgs[0], thisAndArgs + 1, argc, reinterpret_cast<void*>(data)));
+    } catch (...) {
+        return 0;
+    }
+}
+
+/// `set` of a typed array into one of its kind.
+SCRIPT_JIT_ABI std::uint64_t typedSetDirect(VM*, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
+{
+    return argc && argc < 3 && isObject(thisAndArgs[0]) && !immutableView(asObject(thisAndArgs[0])) && setBytes(thisAndArgs[0], thisAndArgs[1], argc == 2 ? thisAndArgs[2] : JSValue::undefined())
+               ? JSValue::undefined().bits : 0;
 }
 
 /// `fill(v, from, to)` with whole numbers, where the elements are such.
@@ -1406,15 +1416,77 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmTypedFill(VM* vm, const JSValue*
 
 }  // namespace
 
-const FastNative kTypedHelpers[5] = {scriptTyped, scriptMapped, scriptKept, scriptTypedSlow, scriptTypedReduceSlow};
-const DirectNative kTypedDirect[5] = {directTyped, nullptr, nullptr, nullptr, nullptr};
-
-int typedLoopKind(const Rare* r, unsigned argc) noexcept
+NATIVE(typedIterate)
 {
-    const int data = int(reinterpret_cast<std::intptr_t>(r->nativeData));
-    return r->native == typedIterate && argc == 1                 ? data
-           : r->native == typedReduce && (argc == 1 || argc == 2) ? (argc == 2 ? 9 : 11) + data
-                                                                  : -1;
+    const JSValue made = typedInScript(vm, reinterpret_cast<std::intptr_t>(data), self, args, argc);
+    return made.isHole() ? typedIterateLoop(vm, self, args, argc, data) : made;
+}
+
+NATIVE(typedReduce)
+{
+    const JSValue made = typedInScript(vm, data ? 10 : 9, self, args, argc);
+    return made.isHole() ? typedReduceLoop(vm, self, args, argc, data) : made;
+}
+
+std::int32_t typedSizeOf(JSValue v) noexcept
+{
+    const JSTypedArray* const t = typedArrayOf(v);
+    return !t || typedArrayOutOfBounds(t) || t->length > 0x7FFFFFFFu ? -1 : std::int32_t(t->length);
+}
+
+JSValue typedAlike(VM& vm, JSValue v, std::uint32_t n)
+{
+    auto* const t = isObject(v) && asObject(v)->cls() == ObjClass::TypedArray ? static_cast<JSTypedArray*>(asObject(v)) : nullptr;
+    JSObject* proto = nullptr;
+    const std::uint32_t shape = t ? typedSpeciesShape(vm, t, &proto) : 0;
+    JSTypedArray* const made = shape ? vm.newTypedArrayOfShape(shape, t->kind, n, false) : nullptr;
+    return made ? toJSValue(made) : JSValue::undefined();
+}
+
+/// What the methods written in JavaScript call (builtins_array.cpp). A program cannot reach these functions.
+NATIVE(scriptTypedSize)
+{
+    UNUSED();
+    return JSValue::int32(typedSizeOf(args[0]));
+}
+NATIVE(scriptTypedAlike)
+{
+    UNUSED();
+    return typedAlike(vm, args[0], std::uint32_t(args[1].asInt32()));
+}
+/// What `filter` of `args[0]` gives: the first `args[2]` elements of `args[1]`, which `scriptTypedAlike` made before the callbacks ran.
+/// `args[3]`: one of them has to be made a BigInt of undefined.
+NATIVE(scriptTypedShorter)
+{
+    UNUSED();
+    auto* const t = static_cast<JSTypedArray*>(asObject(args[1]));
+    const std::uint32_t n = std::uint32_t(args[2].asInt32());
+    JSObject* proto = nullptr;
+    if (n == t->length && !toBoolean(args[3]) && typedSpeciesShape(vm, static_cast<JSTypedArray*>(asObject(args[0])), &proto) == t->h.shape) {
+        retain(args[1]);
+        return args[1];
+    }
+    Handle out = Handle::adopt(typedAlike(vm, args[0], n));
+    if (out.get().isUndefined())
+        out = Handle::adopt(speciesCreate(vm, args[0], &args[2], 1));
+    if (out.get().isException())
+        return out.get();
+    auto* const o = static_cast<JSTypedArray*>(asObject(out.get()));
+    if (n)
+        convertElements(t->kind, t->data, o->kind, o->data, n);
+    if (toBoolean(args[3]) && !typedSet(vm, o, 0, JSValue::undefined()))
+        return JSValue::exception();
+    return out.take();
+}
+NATIVE(scriptTypedSlow)
+{
+    UNUSED();
+    return typedIterateLoop(vm, args[1], args + 2, argc - 2, reinterpret_cast<void*>(std::intptr_t(args[0].asInt32())));
+}
+NATIVE(scriptTypedReduceSlow)
+{
+    UNUSED();
+    return typedReduceLoop(vm, args[1], args + 2, argc - 2, reinterpret_cast<void*>(std::intptr_t(args[0].asInt32())));
 }
 
 void installTypedArrayMethods(VM& vm, JSObject* taProto, JSObject* taCtor)
@@ -1441,17 +1513,17 @@ void installTypedArrayMethods(VM& vm, JSObject* taProto, JSObject* taCtor)
     method(vm, taProto, "reduce", typedReduce, 1, nullptr);
     method(vm, taProto, "reduceRight", typedReduce, 1, reinterpret_cast<void*>(1));
     method(vm, taProto, "fill", typedFill, 1)->rare()->direct = scriptVmTypedFill;
-    method(vm, taProto, "copyWithin", typedCopyWithin, 2);
-    method(vm, taProto, "set", typedSet_, 1);
+    method(vm, taProto, "copyWithin", typedCopyWithin, 2)->rare()->direct = typedDirect<typedCopyWithin, 0>;
+    method(vm, taProto, "set", typedSet_, 1)->rare()->direct = typedSetDirect;
     method(vm, taProto, "slice", typedSlice, 2);
     method(vm, taProto, "subarray", typedSubarray, 2)->rare()->direct = scriptVmTypedSubarray;
-    method(vm, taProto, "indexOf", typedSearch, 1, reinterpret_cast<void*>(0))->rare()->direct = directSearch<0>;
-    method(vm, taProto, "lastIndexOf", typedSearch, 1, reinterpret_cast<void*>(1))->rare()->direct = directSearch<1>;
-    method(vm, taProto, "includes", typedSearch, 1, reinterpret_cast<void*>(2))->rare()->direct = directSearch<2>;
+    method(vm, taProto, "indexOf", typedSearch, 1, reinterpret_cast<void*>(0))->rare()->direct = typedDirect<typedSearch, 0>;
+    method(vm, taProto, "lastIndexOf", typedSearch, 1, reinterpret_cast<void*>(1))->rare()->direct = typedDirect<typedSearch, 1>;
+    method(vm, taProto, "includes", typedSearch, 1, reinterpret_cast<void*>(2))->rare()->direct = typedDirect<typedSearch, 2>;
     method(vm, taProto, "join", typedJoin, 1);
     method(vm, taProto, "reverse", typedReverse, 0);
     method(vm, taProto, "sort", typedSort, 1);
-    method(vm, taProto, "at", typedAt, 1)->rare()->direct = directAt;
+    method(vm, taProto, "at", typedAt, 1)->rare()->direct = typedDirect<typedAt, 0>;
     method(vm, taProto, "toLocaleString", typedToLocaleString, 0);
     method(vm, taProto, "toReversed", typedToReversed, 0);
     method(vm, taProto, "toSorted", typedToSorted, 1);

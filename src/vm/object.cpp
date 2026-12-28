@@ -66,7 +66,7 @@ void BufferState::dropBytes() noexcept
 
 void BufferState::refreshViews() noexcept
 {
-    const auto refresh = [this](JSTypedArray* t) noexcept {
+    for (JSTypedArray* t : views) {
         const std::size_t esz = kElemSize[std::size_t(t->kind)];
         t->data = data ? data + t->byteOffset : nullptr;
         if (detached || t->byteOffset > size) {
@@ -76,55 +76,15 @@ void BufferState::refreshViews() noexcept
         } else {
             t->length = t->byteOffset + std::size_t(t->fixedLength) * esz <= size ? t->fixedLength : 0;
         }
-    };
-    for (JSTypedArray* t : views)
-        refresh(t);
-    // The views made lately are not in the list yet (`VM::freshViews`): those of this buffer, where they are.
-    for (std::uint32_t place = 0, left = vm->freshViewLive; left && place < VM::kFreshViews; ++place)
-        if (JSTypedArray* t = vm->freshViews[place]) {
-            --left;
-            if (asObject(t->buffer)->rare()->ext == this)
-                refresh(t);
-        }
-}
-
-void VM::settleView(std::uint32_t place)
-{
-    JSTypedArray* t = freshViews[place];
-    auto& views = static_cast<BufferState*>(asObject(t->buffer)->rare()->ext)->views;
-    // (In the list before it is out of the ring: should the list fail to grow, the view is where it was.)
-    views.push_back(t);
-    t->viewIndex = std::uint32_t(views.size() - 1);
-    freshViews[place] = nullptr;
-    --freshViewLive;
-}
-
-void forgetView(VM& vm, JSTypedArray* view) noexcept
-{
-    const std::uint32_t at = view->viewIndex;
-    if (at & JSTypedArray::kFresh) {
-        // Made lately and never in its buffer's list. (Its place is asked to be its own: a VM being torn down drops
-        // its cells without coming here, and empties the ring first.)
-        const std::uint32_t place = at & ~JSTypedArray::kFresh;
-        view->viewIndex = 0;
-        if (vm.freshViews[place] == view) {
-            vm.freshViews[place] = nullptr;
-            --vm.freshViewLive;
-        }
-        return;
     }
-    if (!isObject(view->buffer))
-        return;
-    Rare* r = asObject(view->buffer)->rare();
-    if (!r || !r->ext)
-        return;
-    auto& views = static_cast<BufferState*>(r->ext)->views;
-    const std::uint32_t i = view->viewIndex;
-    if (i >= views.size() || views[i] != view)
-        return;
-    views[i] = views.back();
-    views[i]->viewIndex = i;
-    views.pop_back();
+}
+
+void VM::listView(JSObject* buffer, JSTypedArray* view)
+{
+    ViewList& views = static_cast<BufferState*>(buffer->rare()->ext)->views;
+    if (views.empty())
+        viewed_.push_back(reinterpret_cast<CellPtr>(buffer));
+    views.push_back(view);
 }
 
 JSObject* VM::newArrayBuffer(std::size_t bytes, std::size_t maxBytes, bool resizable)
@@ -198,18 +158,7 @@ JSTypedArray* VM::newViewOfShape(std::uint32_t shape, ElemKind kind, JSObject* b
     detail::incRef(reinterpret_cast<CellPtr>(buffer));
     if (static_cast<BufferState*>(buffer->rare()->ext)->immutable)
         t->h.cls = std::uint8_t(ObjClass::FixedTypedArray);
-    // Among the views made lately, not in the buffer's list: most views die before the list would be asked for them.
-    // (Last, and the place read here: making the cell can free others. The view whose place this takes goes to its
-    // buffer's list, which can fail for want of memory: this one is then in neither, and no one has it.)
-    t->viewIndex = 0;
-    needsFinalizer(t);
-    const std::uint32_t place = freshViewNext;
-    if (freshViews[place])
-        settleView(place);
-    freshViews[place] = t;
-    t->viewIndex = JSTypedArray::kFresh | place;
-    freshViewNext = (place + 1) & (kFreshViews - 1);
-    ++freshViewLive;
+    listView(buffer, t);
     return t;
 }
 
@@ -232,7 +181,6 @@ JSTypedArray* VM::newTypedArrayOfShape(std::uint32_t shape, ElemKind kind, std::
     t->fixedLength = 0;
     t->tracking = false;
     t->buffer = JSValue::undefined();
-    t->viewIndex = 0;
     if (bytes <= (std::size_t(1) << 31)) {
         try {
             t->data = static_cast<std::uint8_t*>(allocStorage(t, bytes ? bytes : 1));
@@ -264,9 +212,7 @@ JSObject* VM::bufferOfTyped(JSTypedArray* t)
     o->h.cls = std::uint8_t(ObjClass::ArrayBuffer);
     o->rareOf(*this).ext = state;
     t->buffer = toJSValue(o);
-    t->viewIndex = 0;
-    needsFinalizer(t);
-    state->views.push_back(t);
+    listView(o, t);
     return o;
 }
 

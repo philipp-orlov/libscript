@@ -36,6 +36,12 @@ DateState* stateOf(JSValue v)
     return nullptr;
 }
 
+}  // namespace
+
+double dateTime(JSObject* date) noexcept { return stateOf(toJSValue(date))->tv; }
+
+namespace {
+
 DateState* thisDate(VM& vm, JSValue self)
 {
     if (DateState* d = stateOf(self))

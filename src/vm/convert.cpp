@@ -331,7 +331,7 @@ struct Pieces
         written = later = 0;
         total = 0;
         anyNumber = false;
-        if (n < 2 || n > kMost)
+        if (n > kMost)
             return false;
         for (std::uint32_t i = 0; i < n; ++i) {
             if (v[i].isNumber()) {
@@ -426,6 +426,10 @@ struct Pieces
 
 JSValue concatAll(VM& vm, const JSValue* v, std::uint32_t n, CodeBlock* code, std::uint32_t index)
 {
+    if (n == 1 && isString(v[0])) {
+        retain(v[0]);
+        return v[0];
+    }
     // (Names are perhaps one, `VM::joinsSeen`; the empty ones do not count. As compiled code has it: what that leaves for want of room
     // has to make a string here, which finds some.)
     std::size_t length = 0;

@@ -2343,13 +2343,16 @@ struct GraphEmit
                 if (l != 32 + k)
                     m.push_back({l, 32 + k, n.in[k]});
             }
+            moves(m);
             if (n.flag & kFImm) {
+                // (After the number: a constant one comes through kT3.)
                 Loc l = A.in(n.in[1], place_);
                 if (l < 0 && l > kFrameLoc && l != kNowhere)
                     l -= room / 8;
+                m.clear();
                 m.push_back({l, kT3, n.in[1]});
+                moves(m);
             }
-            moves(m);
             if (!(n.flag & kFImm))
                 a.rawImm(kT3, n.imm);
             a.raw(0xAA1E03FBu);  // mov x27, x30
@@ -5095,7 +5098,22 @@ struct GraphEmit
             return 0;  // (the long way says so)
         }
     }
-    void moreRoom(Id v, Label& again, Label& cold)
+    /// Holes from the last element of the plain array to `index`, where the store that comes then is one behind the last. Nothing done and 0
+    /// where that is for the long way.
+    static std::uint64_t graphMakeHoles(VM* vm, JSArray* to, std::uint32_t index) noexcept
+    {
+        try {
+            if (index <= to->length || index - to->length > JSArray::kMaxDenseGap || to->isProto() || to->cls() != ObjClass::Array ||
+                (to->h.flags & (cellflags::kFrozen | cellflags::kNotExtensible)) || !vm->plainHoles(to))
+                return 0;
+            to->reserve(*vm, index + 1);
+            to->resize(*vm, index);
+            return 1;
+        } catch (...) {
+            return 0;
+        }
+    }
+    void moreRoom(Id v, Label& again, Label& cold, bool holes = false)
     {
         const Node& n = nd(v);
         const int inputs = n.op == graph::NOp::PutElem ? 3 : 2;  // (then the token)
@@ -5107,9 +5125,13 @@ struct GraphEmit
         const int o = gpr(n.in[0], kT0);
         const graph::List<int> r = kept(live);
         const std::int32_t room = save(r);
+        if (holes)
+            movX(kT2, gpr(n.in[1], kT1));
         movX(1, o);
+        if (holes)
+            movX(2, kT2);
         movX(0, kVm);
-        cCall(reinterpret_cast<std::uint64_t>(&graphMoreRoom));
+        cCall(holes ? reinterpret_cast<std::uint64_t>(&graphMakeHoles) : reinterpret_cast<std::uint64_t>(&graphMoreRoom));
         cAnswer(r, room);
         a.rawZero(true, true, kT3, again);
         for (int k = 0; k < inputs; ++k)
@@ -5253,6 +5275,7 @@ struct GraphEmit
         const bool rests = n.flag & kFRest, appends = n.flag & kFAppends;
         const std::uint32_t bc = n.bc;
         Label& full = labels.emplace_back();
+        Label& far = labels.emplace_back();
         // (The element's place in x2, and what was there in x3.)
         const auto inside = [this, o, i, x, d, dbl, values, num, type, &hole, &done] {
             ld(At::LdrX, 2, o, kArrayElems);
@@ -5292,8 +5315,8 @@ struct GraphEmit
             }
         };
         // Past the end by one: the length becomes the index and one.
-        const auto past = [this, o, i, x, d, dbl, values, rests, type, bc, &full, &bad, &cold] {
-            cond(NE, cold);
+        const auto past = [this, o, i, x, d, dbl, values, rests, type, bc, &full, &bad, &far] {
+            cond(NE, far);
             ld(At::LdrW, 3, o, kArrayCapacity);
             cmpW(i, 3);
             cond(HS, full);
@@ -5313,7 +5336,7 @@ struct GraphEmit
         const std::uint64_t live = A.across[place_];
         const std::uint32_t place = place_;
         const bool stays = !values && !n.aux;
-        later.push_back([this, v, o, i, x, d, stays, rests, appends, values, dbl, flt, num, type, live, place, bc, inside, past, &again, &bad, &cold, &hole, &append, &done, &full] {
+        later.push_back([this, v, o, i, x, d, stays, rests, appends, values, dbl, flt, num, type, live, place, bc, inside, past, &again, &bad, &cold, &hole, &append, &done, &full, &far] {
             a.bind(hole);
             holes(o, bc, bad, rests);
             if (values) {
@@ -5331,6 +5354,8 @@ struct GraphEmit
             place_ = place;
             a.bind(full);
             moreRoom(v, again, cold);
+            a.bind(far);
+            moreRoom(v, again, cold, true);
             a.bind(cold);
             if (!values && !dbl && !flt && num && type != ty::Int)
                 wholeNumber(o, i, x, bc, rests, bad, done);

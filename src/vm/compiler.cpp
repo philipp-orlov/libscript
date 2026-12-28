@@ -1734,7 +1734,7 @@ private:
             return;
         const auto& code = fn_->block->code;
         if (code[read].opcode() == Op::GetElem && code.back().opcode() == Op::PutElem)
-            vm_.keyPairs[fn_->block].push_back({read, pc() - 1});
+            vm_.keyPairs[fn_->block].push_back({read, pc() - 1, ++vm_.lastKeyPair});
     }
     /// The read of the same member.
     void emitMemberGet(const Node& target, std::uint16_t into, std::uint16_t o, std::uint16_t k)
@@ -8243,6 +8243,7 @@ void compileLazy(VM& vm, CodeBlock* stub, bool lazy)
         stub->lazy->functions = programFunctions();
     const std::shared_ptr<ecmascript::ProgramFunctions> functions = stub->lazy->functions;
     ecmascript::TreeMemory memory(&functions->names);
+    memory.large(stub->srcEnd - stub->srcStart >= kLargeSourceBytes);
     ecmascript::Parser parser(*stub->source, toUtf8(*stub->file), typescript);
     if (!typescript)
         parser.useNumberRuns();

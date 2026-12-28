@@ -270,6 +270,7 @@ CodeBlock* selfInline(VM& vm, CodeBlock* c, JSFunction* f)
     // The function's instructions with registers moved up by `off`; at a level below the top a return goes to the
     // instruction after the copy with the value in `dst` (its jumps are left in `outs`).
     // `callee`: below the top, the register that holds the function (the site's callee, checked by its guard).
+    std::vector<VM::KeyPair> keyPairs;
     auto emitCopy = [&](auto& self, int level, unsigned off, unsigned dst, unsigned callee, std::vector<std::uint32_t>& outs) -> void {
         std::vector<std::uint32_t> moved(n + 1, 0);
         std::vector<std::pair<std::uint32_t, std::uint32_t>> ownJumps;  // (new index, old target)
@@ -341,6 +342,7 @@ CodeBlock* selfInline(VM& vm, CodeBlock* c, JSFunction* f)
                 ownJumps.emplace_back(at, std::uint32_t(t));
         }
         moved[n] = std::uint32_t(d->code.size());
+        vm.copyKeyPairs(c, moved, keyPairs);
         for (const auto& [at, t] : ownJumps) {
             const std::int64_t delta = std::int64_t(moved[t]) - std::int64_t(at) - 1;
             const char* kinds = opKinds(d->code[at].opcode());
@@ -356,6 +358,8 @@ CodeBlock* selfInline(VM& vm, CodeBlock* c, JSFunction* f)
         vm.releaseCode(d);
         return nullptr;
     }
+    if (!keyPairs.empty())
+        vm.keyPairs[d] = std::move(keyPairs);
     d->inlinedFrom = c;
     ++c->refs;
     c->selfInlined = d;

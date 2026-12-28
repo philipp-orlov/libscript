@@ -8,6 +8,12 @@
 #include <mutex>
 #include <new>
 
+#if defined(__SANITIZE_ADDRESS__)
+#include <cstdlib>
+/// Each buffer from the system, not from a pool, where one that was freed is still good memory to the sanitizer.
+#define SCRIPT_BUFFERS_FROM_SYSTEM 1
+#endif
+
 namespace script {
 namespace internal {
 
@@ -264,6 +270,11 @@ void startArena() noexcept
 
 void* take(std::size_t bytes)
 {
+#if defined(SCRIPT_BUFFERS_FROM_SYSTEM)
+    if (void* const p = std::malloc(bytes))
+        return p;
+    throw std::bad_alloc();
+#endif
     const std::size_t bin = (bytes + kGranule - 1) / kGranule;
     Cache& c = t_cache;
     if (c.arena && (bin * kGranule <= kRegionBufferMax || t_carving.startLeft)) {
@@ -286,6 +297,9 @@ void* take(std::size_t bytes)
 
 void give(void* p, std::size_t bytes) noexcept
 {
+#if defined(SCRIPT_BUFFERS_FROM_SYSTEM)
+    return static_cast<void>(bytes), std::free(p);
+#endif
     const std::uintptr_t regions = g_regionsBase.load(std::memory_order_relaxed);
     const std::uintptr_t at = reinterpret_cast<std::uintptr_t>(p);
     if (regions && at - regions < kRegionBytes * kRegionCount) {
@@ -374,6 +388,11 @@ static void alignNext(std::size_t bytes) noexcept
 
 void* takeLarge(std::size_t bytes)
 {
+#if defined(SCRIPT_BUFFERS_FROM_SYSTEM)
+    if (void* const p = std::malloc(bytes))
+        return p;
+    throw std::bad_alloc();
+#endif
     if (t_cache.arena && t_carving.startLeft && bytes && bytes <= kStartBufferMax)
         if (void* p = carveStart(blockBytes(bytes)))
             return p;
@@ -386,12 +405,18 @@ void* takeLarge(std::size_t bytes)
 
 std::size_t blockBytes(std::size_t bytes) noexcept
 {
+#if defined(SCRIPT_BUFFERS_FROM_SYSTEM)
+    return bytes;
+#endif
     const mem::ClassTable& classes = payloadPool().classes();
     return bytes <= classes.maxBytes() ? classes.bytesOf(classes.classOf(bytes)) : bytes;
 }
 
 void giveLarge(void* p, std::size_t bytes) noexcept
 {
+#if defined(SCRIPT_BUFFERS_FROM_SYSTEM)
+    return static_cast<void>(bytes), std::free(p);
+#endif
     if (bytes <= kStartBufferMax && inRegion(p)) {
         releaseRegion(regionOf(g_regionsBase.load(std::memory_order_relaxed), p));
         return;
@@ -403,6 +428,9 @@ void giveLarge(void* p, std::size_t bytes) noexcept
 
 void* regrow(void* p, std::size_t oldBytes, std::size_t newBytes) noexcept
 {
+#if defined(SCRIPT_BUFFERS_FROM_SYSTEM)
+    return static_cast<void>(p), static_cast<void>(oldBytes), static_cast<void>(newBytes), nullptr;
+#endif
     if (oldBytes <= kMaxBytes || newBytes <= kMaxBytes) {
         // The thread's bins: one per granule.
         const bool sameBin = oldBytes <= kMaxBytes && newBytes <= kMaxBytes && oldBytes && newBytes &&

@@ -387,6 +387,14 @@ void addOwn(VM& vm, JSObject* o, Key key, JSValue v, std::uint8_t attrs)
     o->h.shape = next->id;
 }
 
+/// The box that a function made at `in` (a `Closure`) takes for `d`, in a frame of `fn`.
+inline Box* closureBox(const JSValue* R, const Ins& in, const UpvalDesc& d, JSFunction* fn) noexcept
+{
+    if (d.fromParentLocal)
+        return reinterpret_cast<Box*>(R[d.index + closureBase(in)].asCell());
+    return (closureFn(in) >= 0 ? static_cast<JSFunction*>(asObject(R[closureFn(in)])) : fn)->upvals()[d.index];
+}
+
 /// `DefMethod`, `DefGetter` and `DefSetter`: a member of a class, or a method of an object literal that uses `super`.
 void defineMember(VM& vm, JSObject* target, Key key, JSValue fnv, Op op)
 {
@@ -5147,7 +5155,7 @@ L_Closure: {
     }
     for (std::uint32_t i = 0; i < n; ++i) {
         const UpvalDesc& d = child->upvals[i];
-        boxes[i] = d.fromParentLocal ? reinterpret_cast<Box*>(R[d.index + ins->c].asCell()) : fn->upvals()[d.index];
+        boxes[i] = closureBox(R, *ins, d, fn);
     }
     JSFunction* f = vm.newFunction(vm.protos.function, child, boxes, n);
     SET(ins->a, toJSValue(f));
@@ -6498,7 +6506,7 @@ GetterSetter* accessorOf(VM& vm, JSObject* o, Key key) noexcept
 /// Whether objects of `o`'s shape gain `key` by a store, as far as `o` and what is above it have to say.
 static bool plainAdd(VM& vm, JSObject* o, Key key)
 {
-    if (key == vm.atoms.length || key == vm.atoms.symHasInstance || (o->h.flags & cellflags::kNotExtensible))
+    if ((key == vm.atoms.length && o->cls() != ObjClass::Plain) || key == vm.atoms.symHasInstance || (o->h.flags & cellflags::kNotExtensible))
         return false;
     for (JSObject* p = o->proto(vm); p; p = p->proto(vm)) {
         if (answersFor(vm, p, key) || proxyOf(p) || (p->cls() == ObjClass::Function && (static_cast<JSFunction*>(p)->flags & JSFunction::kLazyProps)))
@@ -6529,7 +6537,7 @@ static bool megaFindPut(VM& vm, JSObject* o, Key key, bool lasting, MegaStore* o
 {
     double numeric;
     // (An index names an element on an array of the same shape.)
-    if (key == vm.atoms.length || key == vm.atoms.symHasInstance || canonicalNumericIndex(key, &numeric) || answersFor(vm, o, key) || o->isProto() || o->cls() == ObjClass::Global || vm.isGlobal(o))
+    if ((key == vm.atoms.length && o->cls() != ObjClass::Plain) || key == vm.atoms.symHasInstance || canonicalNumericIndex(key, &numeric) || answersFor(vm, o, key) || o->isProto() || o->cls() == ObjClass::Global || vm.isGlobal(o))
         return false;
     std::uint8_t attrs = 0;
     const std::int32_t index = cachedOwnIndex(vm, o, key, &attrs);
@@ -6608,6 +6616,29 @@ bool megaPut(VM& vm, JSObject* o, Key key, JSValue v) noexcept
             return false;
         storeNewSlot(o, roomForAdd(vm, o, e.index), v);
         o->h.shape = e.next;
+        return true;
+    } catch (...) {
+        return false;  // (no memory: nothing was stored)
+    }
+}
+
+bool putElement(VM& vm, JSArray* a, std::uint32_t index, JSValue value) noexcept
+{
+    if ((a->h.flags & cellflags::kFrozen) || a->isProto())
+        return false;
+    try {
+        if (index < a->length && !a->holeAt(index)) {
+            retain(value);
+            a->put(vm, index, value);
+            return true;
+        }
+        if (index > a->length || (a->h.flags & cellflags::kNotExtensible) || !vm.plainHoles(a))
+            return false;
+        retain(value);
+        if (index == a->length)
+            a->append(vm, value);
+        else
+            a->put(vm, index, value);
         return true;
     } catch (...) {
         return false;  // (no memory: nothing was stored)
@@ -8398,6 +8429,9 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitKeyedPut(VM* vm, std::uint64_
     JSObject* const o = asObject(base);
     if (o->cls() == ObjClass::Array && isSymbol(JSValue::raw(keyBits)) && !static_cast<ecmascript::SymbolCell*>(JSValue::raw(keyBits).asCell())->isPrivate)
         return !o->isDictionary(*vm) && megaPut(*vm, o, JSValue::raw(keyBits).asCell(), JSValue::raw(v));
+    if (o->cls() == ObjClass::Array)
+        return JSValue::raw(keyBits).isInt32() && JSValue::raw(keyBits).asInt32() >= 0 &&
+               putElement(*vm, static_cast<JSArray*>(o), std::uint32_t(JSValue::raw(keyBits).asInt32()), JSValue::raw(v));
     if (o->cls() != ObjClass::Plain)
         return 0;
     if (const JSValue k = JSValue::raw(keyBits); k.isInt32() && k.asInt32() >= 0) {
@@ -8840,7 +8874,7 @@ int jitClosure(VM& vm, std::uint32_t index)
     }
     for (std::uint32_t i = 0; i < n; ++i) {
         const UpvalDesc& d = child->upvals[i];
-        boxes[i] = d.fromParentLocal ? reinterpret_cast<Box*>(R[d.index + ins->c].asCell()) : c.fr->fn->upvals()[d.index];
+        boxes[i] = closureBox(R, *ins, d, c.fr->fn);
     }
     JSFunction* f = vm.newFunction(vm.protos.function, child, boxes, n);
     setReg(vm, R[ins->a], toJSValue(f));

@@ -2820,10 +2820,12 @@ bool Baseline::ssaUpvalConst(std::uint32_t i, std::uint64_t* bits)
             f = onlyFunctionOf(body->gen->start);  // (it runs what starts the generator)
         else if (f && f->code != body)
             f = nullptr;
-        if (body->made != 1 || !f || in.b >= f->nUpvals())
+        if (body->made == 1 && f && in.b < f->nUpvals()) {
+            box = f->upvals()[in.b];
+            of = body;
+        } else if (!(box = vm_.sharedBox(body, in.b))) {
             return false;
-        box = f->upvals()[in.b];
-        of = body;
+        }
     }
     const JSValue v = box->value;
     if ((box->h.aux & Box::kNotConstant) || (box->h.aux & Box::kWrites) == Box::kWrites || v.isUndefined() || v.isHole() || v.isUninit())
@@ -3122,7 +3124,7 @@ bool Baseline::ssaLoadElim(ssa::Graph& g)
                 const CodeBlock* child = code_->children[in.b];
                 for (std::size_t u = 0; u < child->upvals.size() && u < 8; ++u) {
                     const UpvalDesc& ud = child->upvals[u];
-                    const unsigned r = unsigned(ud.index) + in.c;
+                    const unsigned r = ud.index + closureBase(in);
                     if (ud.fromParentLocal && r < names.size() && names[r] != ssa::kNone)
                         k.push_back({g.defBase[i], kFnBox, std::uint32_t(u), names[r]});
                 }
@@ -5226,7 +5228,7 @@ bool Baseline::ssaPlanVirtualClosures(const ssa::Graph& g, const std::vector<std
             std::size_t firstAt = k;
             for (std::size_t u = 0; u < n && ok; ++u) {
                 const UpvalDesc& ud = child->upvals[u];
-                const std::uint32_t vb = ud.fromParentLocal ? ssaValueBefore(i, unsigned(ud.index) + in.c) : ssa::kNone;
+                const std::uint32_t vb = ud.fromParentLocal ? ssaValueBefore(i, ud.index + closureBase(in)) : ssa::kNone;
                 ok = vb != ssa::kNone && !sval_[vb].isConst && g.values[vb].kind == ssa::Value::Def &&
                      !(vb < virt_.size() && virt_[vb]);
                 if (!ok)

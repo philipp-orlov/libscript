@@ -1461,6 +1461,8 @@ private:
         copyExact(exact.atoms, f.block->atoms);
         copyExact(exact.lines, f.block->lines.all());
         f.block->caches.resize(f.caches);
+        for (CodeBlock* child : f.block->children)
+            child->parent = f.block;
         swapArrays(f.block, exact);
         if (vm_.spareArrays->size() == kMost || exact.code.capacity() > kLargest)
             return;
@@ -3121,10 +3123,8 @@ std::uint16_t Compiler::function(const Node& n, const String& inferredName, int 
         child = compileFunction(whole(n), childName);
     const std::size_t index = fn_->block->children.size();
     fn_->block->children.push_back(child);
-    if (child->flags & CodeBlock::kSmall) {
-        child->stubParent = fn_->block;
+    if (child->flags & CodeBlock::kSmall)
         child->stubIndex = std::uint32_t(index);
-    }
     const std::uint16_t d = dest(dst);
     emit(Op::Closure, d, std::uint32_t(index));
     if (n.kind == NK::ArrowExpr && functionUsesSuper(n)) {
@@ -7287,8 +7287,7 @@ void Compiler::resume(const Node& n, CodeBlock* stub)
         stub->atoms.swap(made->atoms);
         stub->children.swap(made->children);
         for (CodeBlock* child : stub->children)
-            if (child->flags & CodeBlock::kSmall)
-                child->stubParent = stub;
+                child->parent = stub;
         stub->evalScopes.swap(made->evalScopes);
         stub->evalHome.swap(made->evalHome);
         stub->handlers.swap(made->handlers);

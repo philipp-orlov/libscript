@@ -554,6 +554,29 @@ struct GraphLower
         at(v).aux = aux;
         return v;
     }
+    /// The box of variable `index` of the function in register `r`. It moves no further out of a loop than the check that this
+    /// is a function with that variable; where a branch asked, it stays.
+    Id fnBox(unsigned r, std::uint32_t index)
+    {
+        const Id f = asTag(reg(r));
+        Id check = kNo;
+        for (Id c : fnChecks_)
+            if (at(c).in[0] == f && dominated(at(c).block))
+                check = c;
+        // (Of a code whose functions all have the same one, that.)
+        if (check != kNo && at(check).op == NOp::CkFn)
+            if (CodeBlock* const of = B.vm_.codeByUid(at(check).imm))
+                if (Box* const one = B.vm_.sharedBox(of, index)) {
+                    const JSValue k = JSValue::cell(reinterpret_cast<CellPtr>(one));
+                    B.holdValue(k);
+                    ckEpoch();
+                    return make1(NOp::KTag, graph::ty::Box, kNo, k.bits);
+                }
+        const Id box = make1(NOp::LdFnBox, graph::ty::Box, f, index, 0, check);
+        if (check == kNo)
+            at(box).flag |= graph::kFPin;
+        return box;
+    }
     Id intImm(NOp op, Id a, std::int32_t k)
     {
         const Id v = make(op, graph::ty::Int, a);
@@ -2771,6 +2794,8 @@ struct GraphLower
             return true;
         }
         const std::uint16_t ep = elemKinds();
+        const std::uint16_t plain = elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray;
+        const bool both = (ep & elemprof::kOther) && (ep & plain) && !(ep & ~(elemprof::kOther | plain));  // (`copy[key] = v` of arrays and objects)
         const bool byName = ep == elemprof::kOther && (think(in.b) & (ty::Str | ty::Sym));  // (objects of several shapes: by the table)
         if (noted(i_, note::NotNum | note::Other) || (noted(i_, note::Shape) && !severalClasses() && !byName))
             return false;
@@ -2790,11 +2815,11 @@ struct GraphLower
             at(v).aux = std::uint32_t(kind);
             return true;
         }
-        if (ep == elemprof::kOther) {
+        if (ep == elemprof::kOther || both) {
             // Objects without elements: by the table under the key, or the runtime.
             if (noted(i_, note::Miss))
                 return false;
-            if (within(think(in.b), ty::Int) && !noted(i_, note::Shape)) {
+            if (!both && within(think(in.b), ty::Int) && !noted(i_, note::Shape)) {
                 const Id idx = index(in.b), n = asTag(reg(in.c));
                 const Id d = make(NOp::LdDict, 0, o, ckCls(o, ObjClass::Plain));
                 const Id v = make(NOp::StInt, 0, o, idx, n);
@@ -2806,13 +2831,12 @@ struct GraphLower
             const Id v = make(NOp::StPoly, 0, o, x, byName ? ckType(o, ty::Cell) : ckObj(o));
             at(v).in[3] = k;
             at(v).aux = std::uint32_t(G.puts.size());
-            at(v).cond = 1;
+            at(v).cond = both ? 2 : 1;
             at(v).flag = kFMega;  // (`imm` 0: by the key)
             at(v).state = here();
             G.puts.emplace_back();
             return true;
         }
-        const std::uint16_t plain = elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray;
         ObjClass cls;
         const std::uint16_t numbers = elemprof::kFloat64 | elemprof::kInt32 | elemprof::kUint8 | elemprof::kOtherTyped;
         if (ep == (elemprof::kInt32 | elemprof::kUint8) && !noted(i_, note::Miss) && (think(in.c) & ty::Num)) {
@@ -2910,6 +2934,16 @@ struct GraphLower
             return true;
         }
         const Id box = in.opcode() == Op::GetUpval ? make1(NOp::LdUpBox, ty::Box, kNo, in.b) : asTag(reg(in.b));
+        if (const JSValue* const k = constant(box); k && !noted(i_, note::Shape | note::Miss)) {
+            Box* const b = reinterpret_cast<Box*>(k->asCell());
+            const JSValue v = b->value;
+            if (!v.isUndefined() && !v.isHole() && !v.isUninit() && watchBox(b, v.bits)) {
+                if (v.isCell())
+                    B.holdValue(v);
+                def(konst(v));
+                return true;
+            }
+        }
         def(make(NOp::LdBox, ty::Any & ~ty::Box, box));
         return true;
     }
@@ -4952,9 +4986,11 @@ struct GraphLower
                 return quiet(ty::Obj);
             graph::List<Id> boxes;
             for (const UpvalDesc& d : child->upvals)
-                boxes.push_back(d.fromParentLocal ? asTag(reg(d.index + in.c)) : make1(NOp::LdUpBox, ty::Box, kNo, d.index));
+                boxes.push_back(d.fromParentLocal ? asTag(reg(d.index + closureBase(in)))
+                                : closureFn(in) >= 0 ? fnBox(unsigned(closureFn(in)), d.index) : make1(NOp::LdUpBox, ty::Box, kNo, d.index));
             const Id v = make(NOp::NewClos, ty::Obj);
             at(v).imm = child->rootUid;
+            at(v).aux = closureFn(in) >= 0;  // (the frame may not hold that function, one never made)
             at(v).state = here();
             at(v).ext = std::uint32_t(G.lists.size());
             G.lists.push_back(std::move(boxes));
@@ -5192,20 +5228,7 @@ struct GraphLower
                 return generic();
             at(make1(NOp::PxOpen, 0, asTag(reg(in.b)), reinterpret_cast<std::uint64_t>(code.atoms[in.c]))).flag |= kFPin;
             return;
-        case Op::FnBox: {
-            // It moves no further out of a loop than the check that this is a function with that variable; where a branch asked,
-            // it stays.
-            const Id f = asTag(reg(in.b));
-            Id check = kNo;
-            for (Id c : fnChecks_)
-                if (at(c).in[0] == f && dominated(at(c).block))
-                    check = c;
-            const Id box = make1(NOp::LdFnBox, ty::Box, f, in.c, 0, check);
-            if (check == kNo)
-                at(box).flag |= kFPin;
-            def(box);
-            return;
-        }
+        case Op::FnBox: return def(fnBox(in.b, in.c));
         case Op::GenAt: case Op::GenGet: case Op::GenFn: case Op::GenPut: case Op::GenRun: case Op::GenStop: case Op::GenRaw:
         case Op::GenEnd:
             generatorState();

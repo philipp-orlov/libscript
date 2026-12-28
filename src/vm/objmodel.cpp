@@ -721,7 +721,7 @@ int objHasProperty(VM& vm, JSObject* o, Key key)
     return vm.exception.isUndefined() ? 0 : -1;
 }
 
-/// `a[key] = value` for an element that is there, the next one, or a `length` that is not longer; false with nothing done for
+/// `a[key] = value` for an element that is there, a hole, the next one, or a `length` that is not longer; false with nothing done for
 /// any other key, and where something else than the array has a say.
 static bool putElement(VM& vm, JSArray* a, Key key, JSValue value) noexcept
 {
@@ -738,22 +738,7 @@ static bool putElement(VM& vm, JSArray* a, Key key, JSValue value) noexcept
         }
         return true;
     }
-    if (!arrayIndexOf(key, &index))
-        return false;
-    try {
-        if (index < a->length && !a->holeAt(index)) {
-            retain(value);
-            a->put(vm, index, value);
-            return true;
-        }
-        if (index != a->length || (a->h.flags & cellflags::kNotExtensible) || !vm.plainHoles(a))
-            return false;
-        retain(value);
-        a->append(vm, value);
-        return true;
-    } catch (...) {
-        return false;  // (no memory: nothing was stored)
-    }
+    return arrayIndexOf(key, &index) && putElement(vm, a, index, value);
 }
 
 bool setThrough(VM& vm, JSObject* o, Key key, JSValue value, JSValue receiver) noexcept

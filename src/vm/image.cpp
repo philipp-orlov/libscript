@@ -546,10 +546,8 @@ bool readBody(VM& vm, Reader& r, CodeBlock* b, const std::shared_ptr<const Strin
         CodeBlock* child = readHead(vm, r, file, source, depth + 1, lazy);
         if (!child)
             return fail();
-        if (child->flags & CodeBlock::kSmall) {
-            child->stubParent = b;
-            child->stubIndex = i;
-        }
+        child->parent = b;
+        child->stubIndex = i;
         b->children.push_back(child);
     }
     for (CodeBlock* child : b->children)

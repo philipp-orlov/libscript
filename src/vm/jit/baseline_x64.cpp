@@ -1239,6 +1239,7 @@ struct GraphSeen
     std::uint32_t arrayShape = 0, argumentsShape = 0, functionShape = 0, realmBits = 0;
     JSObject* arrayProto = nullptr;
     JSObject* global = nullptr;
+    std::uint64_t objectProto = 0;
     std::uint64_t generatorNext = 0;
     std::array<std::uint64_t, 3> protos{};  ///< of numbers, truth values and strings
     const Site* at(std::uint32_t bc) const noexcept
@@ -7934,10 +7935,10 @@ void Baseline::emit(std::uint32_t i)
         for (std::uint32_t k = 0; k < n; ++k) {
             const std::uint32_t index = std::uint32_t(child[3 + k]);
             if (child[3 + k] >> 32) {
-                a_.mov(RCX, R(index + in.c));
+                a_.mov(RCX, R(index + closureBase(in)));
             } else {
                 if (!outer)
-                    a_.mov(RDX, mem(R13, kFrameFn));
+                    a_.mov(RDX, closureFn(in) >= 0 ? R(unsigned(closureFn(in))) : mem(R13, kFrameFn));
                 outer = true;
                 a_.mov(RCX, mem(RDX, std::int32_t(sizeof(JSFunction) + 8 * index)));
             }
@@ -13292,7 +13293,7 @@ void VM::dropColdCode() noexcept
         dropped += code->tier1->bytes;
         releaseTier1(code->tier1, this);
         code->tier1 = nullptr;
-        code->flags &= ~std::uint32_t(CodeBlock::kPlain);
+        code->flags &= ~std::uint32_t(CodeBlock::kPlainAll);
         code->hotness = 0;
         code->tier1Failed = false;
         code->tier2Counter = 0x40000000;
@@ -13351,7 +13352,7 @@ bool VM::forgetShapeIds() noexcept
             codeDropped_ += code->tier1->bytes;
             releaseTier1(code->tier1, this);
             code->tier1 = nullptr;
-            code->flags &= ~std::uint32_t(CodeBlock::kPlain);
+            code->flags &= ~std::uint32_t(CodeBlock::kPlainAll);
             code->hotness = 0;
             code->tier1Failed = false;
             code->tier2Counter = 0x40000000;
@@ -13433,6 +13434,16 @@ bool VM::forgetShapeIds() noexcept
 }
 
 #if defined(SCRIPT_VM_BASELINE)
+
+void makeAgain(VM& vm, CodeBlock* code) noexcept
+{
+    if (!tier2Current(code))
+        return;
+    retireTier2(vm, code);
+    code->tier2->frameless = false;  // (the frame on top may be in it)
+    --code->tier2Tries;
+    code->tier2Counter = std::min(code->tier2Counter, kBackAfter);
+}
 
 void releaseTier2(Tier2Code* code, VM* vm) noexcept
 {
@@ -13640,6 +13651,7 @@ void dropBaseJobs(VM&, CodeBlock*) noexcept {}
 void releaseTier1(Tier1Code*, VM*) noexcept {}
 void dropGraphJobOf(Tier1Code*, VM*) noexcept {}
 void releaseTier2(Tier2Code*, VM*) noexcept {}
+void makeAgain(VM&, CodeBlock*) noexcept {}
 void noteObject(CodeBlock&, std::size_t) noexcept {}
 // (No optimized code is made without the baseline compiler: nothing is ever retired.)
 void VM::noteRetiredCode(CodeBlock*) noexcept {}

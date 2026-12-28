@@ -378,9 +378,8 @@ CodeBlock* VM::fullCode(CodeBlock* code)
     CodeHead& head = *code;
     static_cast<CodeHead&>(*full) = std::move(head);
     full->flags &= ~std::uint32_t(CodeBlock::kSmall);
-    full->stubParent = nullptr;
-    if (head.stubParent)
-        head.stubParent->children[head.stubIndex] = full;
+    if (full->parent)
+        full->parent->children[full->stubIndex] = full;
     if (full->only)
         full->only->setCode(full);
     if (full->flags & CodeBlock::kOrphan)
@@ -479,8 +478,8 @@ void VM::cutCode(CodeBlock* code) noexcept
         delete h;
     }
     for (CodeBlock* child : code->children) {
-        if (child->flags & CodeBlock::kSmall)
-            child->stubParent = nullptr;  // (it may live on, in its function)
+        if (child->parent == code)
+            child->parent = nullptr;  // (it may live on, in its function)
         releaseCode(child);
     }
     for (const InlineSite& s : code->inlineSites)
@@ -503,7 +502,7 @@ void VM::cutCode(CodeBlock* code) noexcept
     if (code->tier1) {
         releaseTier1(code->tier1, this);
         code->tier1 = nullptr;
-        code->flags &= ~std::uint32_t(CodeBlock::kPlain);
+        code->flags &= ~std::uint32_t(CodeBlock::kPlainAll);
     }
     codeByUid_.erase(code->uid);
     for (const auto& [at, id] : code->arraySites) {
@@ -540,6 +539,35 @@ void VM::freeCode(CodeBlock* code) noexcept
     PoolAlloc<CodeBlock>().deallocate(code, 1);
 }
 
+/// The block that `code` is a copy of, or itself.
+static CodeBlock* firstBlock(CodeBlock* code) noexcept
+{
+    while (!(code->flags & CodeBlock::kSmall) && (code->mergedFrom || code->inlinedFrom))
+        code = code->mergedFrom ? code->mergedFrom : code->inlinedFrom;
+    return code;
+}
+
+Box* VM::sharedBox(CodeBlock* code, std::uint32_t k)
+{
+    code = firstBlock(code);
+    while (k < code->upvals.size() && !code->upvals[k].fromParentLocal && code->parent) {
+        k = code->upvals[k].index;
+        code = code->parent;
+        if (code->tries.bornMore)
+            continue;
+        // The one function of it, wherever that has gone.
+        const CodeBlock* c = code;
+        while (!c->only && (c->mergedCopy || c->selfInlined))
+            c = c->mergedCopy ? c->mergedCopy : c->selfInlined;
+        if (!c->only || k >= c->only->nUpvals())
+            return nullptr;
+        code->tries.bornAssumed = true;
+        restOn(code);
+        return c->only->upvals()[k];
+    }
+    return nullptr;
+}
+
 JSFunction* VM::newFunction(JSObject* proto, CodeBlock* code, Box* const* upvalues, std::uint32_t n)
 {
     const std::size_t bytes = JSFunction::bytesFor(n);
@@ -554,6 +582,14 @@ JSFunction* VM::newFunction(JSObject* proto, CodeBlock* code, Box* const* upvalu
     // A stub has one function at most: its place is known when the whole block takes it.
     if ((code->flags & CodeBlock::kSmall) && code->made)
         code = fullCode(code);
+    CodeBlock* const first = firstBlock(code);
+    if (!first->tries.born) {
+        first->tries.born = true;
+    } else if (!first->tries.bornMore) {
+        first->tries.bornMore = true;
+        if (first->tries.bornAssumed)
+            epochMoved(first);
+    }
     JSFunction* f;
     Box** outside = nullptr;  // the variables of a closure of more than its cell holds (`JSFunction::outOfLine`)
     try {
@@ -1707,7 +1743,7 @@ void VM::noteSite(std::uint32_t site, std::uint16_t to) noexcept
 {
     if (!site || site >= arraySites_.size())
         return;
-    const ArraySite& s = arraySites_[site];
+    ArraySite& s = arraySites_[site];
     CodeBlock* code = s.uid ? codeByUid(s.uid) : nullptr;
     if (!code)
         return;
@@ -1720,6 +1756,9 @@ void VM::noteSite(std::uint32_t site, std::uint16_t to) noexcept
     }
     if (s.index < code->elemProf.size())
         code->elemProf[s.index] |= to;
+    // Told so often, it is optimized code that makes them, from before the place knew.
+    if (++s.told == 64 || s.told == 4096)
+        makeAgain(*this, code);
 }
 
 void JSArray::reserve(VM& vm, std::uint32_t wanted)

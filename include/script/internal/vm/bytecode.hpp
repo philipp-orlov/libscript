@@ -61,6 +61,12 @@ struct Ins
     }
 };
 
+/// Of a `Closure`: where the registers its captured variables name start, and the register with the function whose own variables it
+/// takes besides (-1: the one that runs), which is the register before those in a function run in place.
+constexpr std::uint16_t kClosureOfFn = 0x8000;
+inline unsigned closureBase(const Ins& in) noexcept { return in.c & ~unsigned(kClosureOfFn); }
+inline int closureFn(const Ins& in) noexcept { return in.c & kClosureOfFn ? int(closureBase(in)) - 1 : -1; }
+
 /// Whether the `NewRegExp` at `in` makes the first argument of the call that follows it (`s.match(/a/)`), with nothing but
 /// loads of the other arguments between them (`s.replace(/a/g, "b")`): the literal is then made by `bi::argRegExpLiteral`,
 /// which looks at the callee and at `this`. (No `NewRegExp` ends a function, and neither does a load.)
@@ -355,6 +361,10 @@ struct CodeHead
         /// `this` is an object. (Of no program, whose bits here are its realm's.)
         kPlain = 16777216,
         kPlainThis = 33554432,
+        /// `kPlain`, and of no more registers than optimized code keeps room for (`kBareRegs`), and not `kArgCount`: its
+        /// calls of functions it does not know ask for nothing else.
+        kBare = 67108864,
+        kPlainAll = kPlain | kBare,
         /// Code of the host (`ModuleInfo::hostScope`): its global names are the global object's properties, never the
         /// `let`, `const` and `class` that a program's scripts declare. So are those of the engine's own (`kBuiltin`).
         kHostScope = 2097152,
@@ -367,6 +377,7 @@ struct CodeHead
         kOrphan = 4194304,  ///< nothing counts it: in `VM::orphanCode_` until a collection finds no function of it
     };
     static constexpr std::uint32_t kRestRoom = 4;
+    static constexpr std::uint32_t kBareRegs = 256;  ///< see `kBare`
     static constexpr std::uint16_t kRestItself = 0xFFFF;  ///< `Op::RestList`'s c: the array of the rest parameter as it is, into b
 
     std::uint32_t refs = 1;  ///< holders of the block; its functions are not counted (a collection marks their blocks)
@@ -417,9 +428,9 @@ struct CodeHead
     /// The program text, shared by every function of it, and where this function's own text lies in it (bytes).
     std::shared_ptr<const std::string_view> source;
     std::uint32_t srcStart = 0, srcEnd = 0;
-    /// A `kSmall` stub's: the block whose `children` has it at `stubIndex` (null once that block is gone), where the whole
-    /// block goes in its place.
-    CodeBlock* stubParent = nullptr;
+    /// The block whose `children` has it (null once that block is gone, and for the code of a program): the functions of this one
+    /// are made by its functions. `stubIndex`: of a `kSmall` stub, where in `children` the whole block goes in its place.
+    CodeBlock* parent = nullptr;
     std::uint32_t stubIndex = 0;
     bool constructed = false;  ///< a frame `new` made of it has turned hot
     struct Tries
@@ -427,7 +438,12 @@ struct CodeHead
         bool noHelper : 1;        ///< no helper thread writes its baseline code (`BaseJob::give`)
         bool loopShapesVary : 1;  ///< a loop of its optimized code was refused an object for its shape
         bool mixedStrict : 1;     ///< a function run in place is strict and this one is not, or the other way round (`strictAt`)
-    } tries{false, false, false};
+        // Of a block that is no copy of another: whether a function was made of it, of its copies or of what starts it, whether
+        // more than one was, and whether optimized code relies on that there was one only (`VM::sharedBox`).
+        bool born : 1;
+        bool bornMore : 1;
+        bool bornAssumed : 1;
+    } tries{false, false, false, false, false, false};
     struct Merges
     {
         std::uint8_t again : 4;  ///< how often merging took in a callee found hot later (`noteHot`)

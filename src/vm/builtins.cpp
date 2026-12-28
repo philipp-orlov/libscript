@@ -1395,6 +1395,27 @@ NATIVE(functionApply)
             release(values[i]);
         return result;
     }
+    // More of them, or numbers of a typed array: from a copy that nothing else has.
+    JSArray* copy = nullptr;
+    if (isArray(list) && hasElems(list)) {
+        const auto* const a = static_cast<JSArray*>(asObject(list));
+        bool holes = false;
+        for (std::uint32_t i = 0; i < a->length && !holes; ++i)
+            holes = a->holeAt(i);
+        if (!holes) {
+            copy = vm.newArray(vm.protos.array, 0, a->length);
+            copy->appendRange(vm, a, 0, a->length);
+        }
+    } else if (isObject(list) && asObject(list)->cls() == ObjClass::TypedArray) {
+        auto* const t = static_cast<JSTypedArray*>(asObject(list));
+        JSObject* const proto = t->proto(vm);
+        if (!isBigKind(t->kind) && !t->findOwn(vm, vm.atoms.length) && (vm.typedLengthKnown(proto) || vm.typedLengthSlow(proto)))
+            copy = numbersOf(vm, t);
+    }
+    if (copy) {
+        const Handle keep = Handle::adopt(toJSValue(copy));
+        return vm.call(self, arg(args, argc, 0), copy->vals(), copy->length);
+    }
     Vec<Handle> held;
     if (!list.isNullish() && !listFromArrayLike(vm, list, held))
         return JSValue::exception();
@@ -2742,7 +2763,12 @@ NATIVE(stringFromCharCode)
         return makeString(vm, StringView(&c, 1));
     }
     String out;
+    out.reserve(argc);
     for (std::uint32_t i = 0; i < argc; ++i) {
+        if (args[i].isInt32()) {
+            out += char16_t(std::uint32_t(args[i].asInt32()) & 0xFFFF);
+            continue;
+        }
         double d;
         if (!toNumber(vm, args[i], &d))
             return JSValue::exception();
@@ -5636,7 +5662,14 @@ NATIVE(mathMinMax)
     const bool isMax = data != nullptr;
     double result = isMax ? -std::numeric_limits<double>::infinity() : std::numeric_limits<double>::infinity();
     bool nan = false;
-    for (std::uint32_t i = 0; i < argc; ++i) {
+    std::uint32_t i = 0;
+    if (argc && args[0].isInt32()) {
+        std::int32_t best = args[0].asInt32();
+        for (; i < argc && args[i].isInt32(); ++i)
+            best = isMax ? std::max(best, args[i].asInt32()) : std::min(best, args[i].asInt32());
+        result = best;
+    }
+    for (; i < argc; ++i) {
         double d;
         if (!toNumber(vm, args[i], &d))
             return JSValue::exception();

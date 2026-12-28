@@ -572,15 +572,8 @@ NATIVE(arrayFrom)
         (asObject(items)->cls() == ObjClass::Set || asObject(items)->cls() == ObjClass::Map || asObject(items)->cls() == ObjClass::Iterator))
         if (JSArray* const made = arrayOfTable(vm, items))
             return toJSValue(made);
-    if (mapFn.isUndefined() && !viaCtor && typedIterationIntact(vm, items) && !isBigKind(static_cast<JSTypedArray*>(asObject(items))->kind)) {
-        const auto* const t = static_cast<JSTypedArray*>(asObject(items));
-        JSArray* const made = vm.newArray(vm.protos.array, 0, t->length);
-        for (std::uint32_t i = 0; i < t->length; ++i)
-            made->store[i] = loadNumber(t->kind, t->data + std::size_t(i) * kElemSize[std::size_t(t->kind)]);
-        made->length = t->length;
-        made->repack();
-        return toJSValue(made);
-    }
+    if (mapFn.isUndefined() && !viaCtor && typedIterationIntact(vm, items) && !isBigKind(static_cast<JSTypedArray*>(asObject(items))->kind))
+        return toJSValue(numbersOf(vm, static_cast<JSTypedArray*>(asObject(items))));
     const bool plain = !viaCtor && thisArg.isUndefined() && worthScript(vm, 8);
     Handle characters;
     if (!viaCtor && (plain || mapFn.isUndefined()) && stringIterationIntact(vm, items) && asString(items)->length <= 1 << 20) {

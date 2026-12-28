@@ -120,11 +120,12 @@ public:
     const T& front() const noexcept { return *begin_; }
     const T& back() const noexcept { return end_[-1]; }
 
-    void push_back(JSObject* owner, const T& v)
+    /// The place of one more, for the caller to fill.
+    T& push(JSObject* owner)
     {
         if (size() == room_)
             move(owner, room_ ? room_ * 2 : 2);
-        *end_++ = v;
+        return *end_++;
     }
     /// Room for `n` or more; `n` places and no more when it is less than there is.
     void move(JSObject* owner, std::size_t n)
@@ -148,6 +149,13 @@ public:
         begin_ = own;
         end_ = own + n;
         room_ = N;
+    }
+    /// What `from` holds, into an empty one.
+    void copy(JSObject* owner, const TableVec& from)
+    {
+        move(owner, from.size());
+        std::memcpy(static_cast<void*>(begin_), from.begin_, from.size() * sizeof(T));
+        end_ = begin_ + from.size();
     }
     /// The first `n`, no more than there are.
     void cut(std::size_t n) noexcept { end_ = begin_ + n; }
@@ -410,7 +418,7 @@ struct TableState : NativeState
             compact();
         retain(key);
         retain(value);
-        entries.push_back(owner, Entry_{key, value, nextSeq++, true});
+        add(key, value);
         index.add(owner, entries, std::uint32_t(entries.size() - 1), hash);
     }
     /// Room for `n` entries in an empty table.
@@ -420,6 +428,46 @@ struct TableState : NativeState
             entries.move(owner, n);
             index.rebuild(owner, entries, n);
         }
+    }
+    /// An entry at the end, which the index does not have yet. (Field by field: GCC makes a whole one on the stack and reads it
+    /// back in other sizes than it was written in, which costs 12 cycles.)
+    void add(JSValue key, JSValue value)
+    {
+        Entry_& e = entries.push(owner);
+        e.key = key;
+        e.value = value;
+        e.seq = nextSeq++;
+        e.live = true;
+    }
+    /// The entries of `from` into an empty table. With none missing, each has the place it has there, and so the index is the same.
+    void copy(const TableState& from)
+    {
+        const std::size_t n = from.size();
+        if (n <= kFirst) {
+            for (const Entry_& e : from.entries)
+                if (e.live)
+                    set(e.key, e.value);
+            return;
+        }
+        if (from.dead) {
+            entries.move(owner, n);
+            for (const Entry_& e : from.entries)
+                if (e.live) {
+                    retain(e.key);
+                    retain(e.value);
+                    add(e.key, e.value);
+                }
+            index.rebuild(owner, entries);
+            return;
+        }
+        entries.copy(owner, from.entries);
+        nextSeq = from.nextSeq;
+        for (std::size_t i = vmOf(owner).ctx.traced ? n : 0; i < n; ++i) {
+            retain(entries[i].key);
+            retain(entries[i].value);
+        }
+        index.slots.copy(owner, from.index.slots);
+        index.used = from.index.used;
     }
     bool remove(JSValue key)
     {
@@ -637,11 +685,7 @@ static bool fillPlain(VM& vm, JSObject* o, const Kind& k, JSValue init)
         // (Of the other kind only a Set of pairs could be meant: seldom.)
         if (asObject(init)->cls() != k.cls || !tablePristine(vm, asObject(init)))
             return false;
-        const TableState& from = *tableOf(asObject(init));
-        t.reserve(from.size());
-        for (const Entry_& e : from.entries)
-            if (e.live)
-                t.set(e.key, e.value);
+        t.copy(*tableOf(asObject(init)));
         return true;
     }
     const auto* const a = static_cast<const JSArray*>(asObject(init));
@@ -1892,6 +1936,18 @@ JSObject* newMapOrSet(VM& vm, bool map)
     return newTable(vm, vm.rootShapeFor(map ? vm.protos.map : vm.protos.set, 3), kKinds[map ? 0 : 1]);
 }
 
+JSArray* groupInMap(VM& vm, JSValue map, JSValue key)
+{
+    TableState& t = *tableOf(asObject(map));
+    if (key.isDouble() && key.asDouble() == 0)
+        key = JSValue::int32(0);
+    if (const Entry_* const e = t.find(key))
+        return static_cast<JSArray*>(asObject(e->value));
+    JSArray* const group = vm.newArray(vm.protos.array);
+    t.set(storedKey(vm, key), toJSValue(group));
+    return group;
+}
+
 bool cloneEntries(JSObject* from, JSObject* to, JSValue (*copy)(void* context, JSValue v), void* context)
 {
     const TableState& source = *tableOf(from);
@@ -1908,7 +1964,7 @@ bool cloneEntries(JSObject* from, JSObject* to, JSValue (*copy)(void* context, J
         Handle value = Handle::adopt(copy(context, e.value));
         if (value.get().isHole())
             return false;
-        t.entries.push_back(to, Entry_{key.take(), value.take(), t.nextSeq++, true});
+        t.add(key.take(), value.take());
     }
     if (!t.entries.empty())
         t.index.rebuild(to, t.entries);

@@ -1045,6 +1045,7 @@ entries again at each step.
 
 The first key of a table makes one block for 2 entries and 8 places of the index (`TableState::takeFirst`). The table keeps this
 block as long as it lives. A table that stays empty has no block, so a walk over many such tables reads less memory. `new Map` and `new Set` without a value to copy from are one C call (`scriptVmGraphNewTable`).
+`new Map(map)` and `new Set(set)` copy the entries and the index as they are (`TableState::copy`), while such a table iterates as made.
 
 **Calls in the graph tier.** `callJs` calls a function in JavaScript straight. These forms are special:
 

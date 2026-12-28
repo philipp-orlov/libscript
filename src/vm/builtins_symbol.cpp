@@ -211,19 +211,9 @@ struct ArrayIter : IteratorState
             *out = JSValue::boxNumber(double(i));
             return 1;
         }
-        JSValue element;
-        if (isArray(target) && !static_cast<JSArray*>(asObject(target))->at(i).isHole()) {
-            element = static_cast<JSArray*>(asObject(target))->at(i);
-            retain(element);
-        } else {
-            Key k = toPropertyKey(vm, JSValue::boxNumber(double(i)));
-            if (!k)
-                return -1;
-            element = getProperty(vm, target, k);
-            detail::decRef(k);
-            if (element.isException())
-                return -1;
-        }
+        const JSValue element = getIndex(vm, target, i);
+        if (element.isException())
+            return -1;
         if (kind == 1) {
             *out = element;
             return 1;

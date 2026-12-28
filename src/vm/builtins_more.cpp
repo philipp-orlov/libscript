@@ -89,6 +89,10 @@ JSValue getIndex(VM& vm, JSValue base, std::uint32_t i)
         }
     }
     if (isObject(base)) {
+        if (asObject(base)->cls() == ObjClass::TypedArray) {
+            const auto* const t = static_cast<const JSTypedArray*>(asObject(base));
+            return i < t->length ? typedGet(vm, t, i) : JSValue::undefined();
+        }
         JSValue v;
         if (readAbsentIndex(vm, asObject(base), i, &v))
             return v;

@@ -1903,6 +1903,8 @@ void learnElemStore(VM& vm, CodeBlock* code, std::size_t at, JSObject* o, std::u
 /// The array of what `src` iterates, for `f(...src)`: owned, or the exception sentinel.
 JSValue spreadSource(VM& vm, JSValue src)
 {
+    if (typedIterationIntact(vm, src) && !isBigKind(static_cast<JSTypedArray*>(asObject(src))->kind))
+        return toJSValue(numbersOf(vm, static_cast<JSTypedArray*>(asObject(src))));
     Handle out = Handle::adopt(toJSValue(vm.newArray(vm.protos.array)));
     auto* a = static_cast<JSArray*>(asObject(out.get()));
     if (bi::appendTable(vm, a, src))

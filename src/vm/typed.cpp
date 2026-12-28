@@ -111,6 +111,17 @@ void readInts(ElemKind kind, const std::uint8_t* p, N* to, std::size_t n) noexce
 
 }  // namespace
 
+JSArray* numbersOf(VM& vm, const JSTypedArray* t)
+{
+    const std::uint32_t n = t->length, size = kElemSize[std::size_t(t->kind)];
+    JSArray* const made = vm.newArray(vm.protos.array, 0, n);
+    for (std::uint32_t i = 0; i < n; ++i)
+        made->store[i] = loadNumber(t->kind, t->data + std::size_t(i) * size);
+    made->length = n;
+    made->repack();
+    return made;
+}
+
 bool allNumbers(const JSArray* from) noexcept
 {
     const std::uint32_t n = from->length;

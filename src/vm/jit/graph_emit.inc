@@ -5100,6 +5100,45 @@ struct GraphEmit
                 (void)gpr(n.in[k], k == 0 ? kT0 : k == 1 ? kT1 : 1);  // (what was in no register of its own, as `putElem` has it)
         a.rawBranch(cold);
     }
+    /// The number `x`, a double, at place `i` of the array of int32s `o`, over an element or right after the last where there is
+    /// room, when it is whole. Goes on where it is not.
+    void wholeNumber(int o, int i, int x, std::uint32_t bc, bool rests, Label& bad, Label& done)
+    {
+        using namespace graph;
+        Label no, last;
+        cmpX(x, kTag);
+        a.rawCond(HS, no);  // (an int32, which has no room)
+        rrr(0xCB000000u, kT3, x, kOff);  // sub x17, x, offset of doubles
+        fmovDX(kVT, kT3);
+        a.raw(0x1E780000u | unsigned(kVT) << 5 | 2u);  // fcvtzs w2, d
+        a.raw(0x1E620000u | 2u << 5 | unsigned(kVT));  // scvtf d, w2
+        fmovXD(kT2, kVT);
+        cmpX(kT2, kT3);
+        a.rawCond(NE, no);                                                 // (-0 too)
+        a.raw(0x8B204000u | 2u << 16 | unsigned(kTag) << 5 | 2u);  // add x2, x23, w2, uxtw
+        ld(At::LdrW, kT3, o, kArrayLength);
+        cmpW(i, kT3);
+        a.rawCond(HS, last);
+        ld(At::LdrX, 3, o, kArrayElems);
+        a.raw(0x8B204C00u | unsigned(i) << 16 | 3u << 5 | 3u);  // add x3, x3, w, uxtw 3
+        ld(At::LdrX, kT3, 3, 0);
+        cmpXI(kT3, kHole);
+        a.rawCond(EQ, no);
+        ld(At::StrX, 2, 3, 0);
+        a.rawBranch(done);
+        a.bind(last);
+        a.rawCond(NE, no);
+        ld(At::LdrW, kT3, o, kArrayCapacity);
+        cmpW(i, kT3);
+        a.rawCond(HS, no);
+        holes(o, bc, bad, rests);
+        ld(At::LdrX, 3, o, kArrayElems);
+        a.rawMemAt(At::StrX, 2, 3, i);
+        a.raw(0x11000400u | unsigned(i) << 5 | kT3);  // add w17, w, 1
+        ld(At::StrW, kT3, o, kArrayLength);
+        a.rawBranch(done);
+        a.bind(no);
+    }
     void putElem(Id v)
     {
         using namespace graph;
@@ -5257,7 +5296,7 @@ struct GraphEmit
         const std::uint64_t live = A.across[place_];
         const std::uint32_t place = place_;
         const bool stays = !values && !n.aux;
-        later.push_back([this, v, o, i, x, d, stays, rests, appends, values, dbl, type, live, place, bc, inside, past, &again, &bad, &cold, &hole, &append, &done, &full] {
+        later.push_back([this, v, o, i, x, d, stays, rests, appends, values, dbl, flt, num, type, live, place, bc, inside, past, &again, &bad, &cold, &hole, &append, &done, &full] {
             a.bind(hole);
             holes(o, bc, bad, rests);
             if (values) {
@@ -5275,8 +5314,10 @@ struct GraphEmit
             place_ = place;
             a.bind(full);
             moreRoom(v, again, cold);
-            // The runtime's: nothing it does there runs script, with the prototypes as they are.
             a.bind(cold);
+            if (!values && !dbl && !flt && num && type != ty::Int)
+                wholeNumber(o, i, x, bc, rests, bad, done);
+            // The runtime's: nothing it does there runs script, with the prototypes as they are.
             cmpWI(i, 0);
             cond(LT, bad);
             if (stays) {

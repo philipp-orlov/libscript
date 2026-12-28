@@ -450,84 +450,41 @@ NATIVE(groupBy)
         return typeError(vm, describe(vm, items) + " is not iterable");
     if (!isFunction(callback))
         return typeError(vm, describe(vm, callback) + " is not a function");
-    JSValue result;
-    if (toMap) {
-        JSValue ctor = named(vm, toJSValue(vm.global), "Map");
-        if (ctor.isException())
-            return ctor;
-        Handle ctorKeep = Handle::adopt(ctor);
-        result = vm.construct(ctor, nullptr, 0);
-    } else {
-        result = toJSValue(vm.newObject(static_cast<JSObject*>(nullptr)));
-    }
-    if (result.isException())
-        return result;
-    Handle out = Handle::adopt(result);
+    const JSValue result = toMap ? toJSValue(newMapOrSet(vm, true)) : toJSValue(vm.newObject(static_cast<JSObject*>(nullptr)));
+    const Handle out = Handle::adopt(result);
+    const VM::RepeatedCall call = vm.prepareCall(callback, JSValue::undefined());
     double index = 0;
-    bool failed = false;
     const bool ok = forEachIterated(vm, items, [&](JSValue element) {
-        JSValue call[2] = {element, JSValue::boxNumber(index++)};
-        JSValue key = vm.call(callback, JSValue::undefined(), call, 2);
-        if (key.isException()) {
-            failed = true;
-            return Step::Stop;
-        }
-        Handle keyKeep = Handle::adopt(key);
-        JSValue group;
+        const JSValue given[2] = {element, JSValue::boxNumber(index++)};
+        const JSValue key = vm.callRepeated(call, given, 2);
+        if (key.isException())
+            return Step::Fail;
+        const Handle keyKeep = Handle::adopt(key);
         if (toMap) {
-            JSValue getFn = named(vm, result, "get");
-            Handle getKeep = Handle::adopt(getFn);
-            JSValue found = vm.call(getFn, result, &key, 1);
-            if (found.isException()) {
-                failed = true;
-                return Step::Stop;
-            }
-            if (found.isUndefined()) {
-                group = toJSValue(vm.newArray(vm.protos.array));
-                JSValue setFn = named(vm, result, "set");
-                Handle setKeep = Handle::adopt(setFn);
-                JSValue pair[2] = {key, group};
-                JSValue r = vm.call(setFn, result, pair, 2);
-                if (r.isException()) {
-                    release(group);
-                    failed = true;
-                    return Step::Stop;
-                }
-                release(r);
-            } else {
-                group = found;
-            }
-        } else {
-            JSValue prim = toPrimitive(vm, key, true);
-            if (prim.isException()) {
-                failed = true;
-                return Step::Stop;
-            }
-            Key k = toPropertyKey(vm, prim);
-            release(prim);
-            if (!k) {
-                failed = true;
-                return Step::Stop;
-            }
-            JSValue* slot = asObject(result)->findOwn(vm, k);
-            if (slot) {
-                group = *slot;
-                retain(group);
-            } else {
-                group = toJSValue(vm.newArray(vm.protos.array));
-                retain(group);
-                asObject(result)->putOwn(vm, k, group, attr::kDefault);
-            }
-            detail::decRef(k);
+            retain(element);
+            groupInMap(vm, result, key)->append(vm, element);
+            return Step::Continue;
         }
-        Handle groupKeep = Handle::adopt(group);
+        const JSValue prim = toPrimitive(vm, key, true);
+        if (prim.isException())
+            return Step::Fail;
+        const Key k = toPropertyKey(vm, prim);
+        release(prim);
+        if (!k)
+            return Step::Fail;
+        const JSValue* const slot = asObject(result)->findOwn(vm, k);
+        JSArray* const group = slot ? static_cast<JSArray*>(asObject(*slot)) : vm.newArray(vm.protos.array);
+        if (!slot)
+            asObject(result)->putOwn(vm, k, toJSValue(group), attr::kDefault);
+        detail::decRef(k);
         retain(element);
-        static_cast<JSArray*>(asObject(group))->append(vm, element);
+        group->append(vm, element);
         return Step::Continue;
     });
-    if (!ok || failed)
+    if (!ok)
         return JSValue::exception();
-    return out.take();
+    retain(result);
+    return result;
 }
 
 NATIVE(mathF16round)

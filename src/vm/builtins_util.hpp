@@ -629,6 +629,8 @@ void installPromise(VM& vm);
 /// For `Context::cloneData`: a new Date with the time value of the Date `from`, and a new, empty Map or Set. Owned.
 JSObject* cloneDate(VM& vm, JSObject* from);
 JSObject* newMapOrSet(VM& vm, bool map);
+/// The array that the Map `map` has for `key`, or a new one put there (`Map.groupBy`).
+JSArray* groupInMap(VM& vm, JSValue map, JSValue key);
 /// Fills the new Map or Set `to` with what `copy` makes of each key and value of `from`: false when that was a hole.
 /// `copy` gives an owned value and runs no script.
 bool cloneEntries(JSObject* from, JSObject* to, JSValue (*copy)(void* context, JSValue v), void* context);

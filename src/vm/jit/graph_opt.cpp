@@ -46,7 +46,7 @@ std::uint16_t readsOf(const Node& n) noexcept
     case NOp::CkFn: case NOp::IsFn: case NOp::InstOf: return mm::Shape | mm::Slot | mm::Glob;
     case NOp::LdPoly: return mm::Shape | mm::Slot | mm::Glob | (n.cond == kReflects || n.cond == kReflectsOr || n.cond == kArrays || n.cond == kLengths ? mm::Elem | mm::Len : 0);
     case NOp::CkPair: case NOp::CkMem: return mm::Slot | mm::Glob;
-    case NOp::StPoly: return mm::Shape | mm::Glob;
+    case NOp::StPoly: return mm::Shape | mm::Glob | (n.cond == 2 ? mm::Elem | mm::Len : 0);
     case NOp::IsTest: return mm::Shape | mm::Slot | mm::Glob | mm::Len | mm::Epoch;
     case NOp::LdLenAny: return mm::Shape | mm::Len | (n.aux ? mm::TyHdr : 0);
     case NOp::LdElemAny: return mm::Shape | mm::Len | mm::Elem | mm::Glob | (n.aux & ~0xC1u ? mm::Typed | mm::TyHdr : 0);
@@ -79,7 +79,8 @@ std::uint16_t writesOf(const Node& n) noexcept
 {
     switch (n.op) {
     case NOp::StSlot: case NOp::StOut: return mm::Slot;
-    case NOp::StPoly: return n.cond ? mm::Slot | mm::Shape : mm::Slot;  // (`cond`: one of them gains the property)
+    // (`cond`: one of them gains the property; 2: or it is an array, whose element it may be)
+    case NOp::StPoly: return mm::Slot | (n.cond ? mm::Shape : 0) | (n.cond == 2 ? mm::Elem | mm::Len : 0);
     case NOp::StAdd: case NOp::StInt: return mm::Slot | mm::Shape;
     case NOp::StBox: return mm::Box | mm::Epoch;  // (a variable taken for a constant is one no more)
     case NOp::StTyped: case NOp::StTypedAny: case NOp::StView: case NOp::MoveB: return mm::Typed;
@@ -1186,6 +1187,11 @@ struct Pass
         // (The other input is the check before it, no part of the place.)
         case NOp::LdOut: case NOp::LdLen: case NOp::LdElems: case NOp::LdPacked: case NOp::LdTyLen: case NOp::LdTyData:
             return {std::uint8_t(n.op), n.in[0], kNo, n.imm ^ (std::uint64_t(n.aux) << 48)};
+        case NOp::LdPoly:
+            // (By the table, one name is one place, whatever shapes were seen where it is read.)
+            if ((n.flag & kFTable) && n.imm)
+                return {std::uint8_t(n.op), n.in[0], kNo, n.imm, n.cond};
+            [[fallthrough]];
         default: return {std::uint8_t(n.op), n.in[0], n.in[1], n.imm ^ (std::uint64_t(n.aux) << 48), n.cond};
         }
     }

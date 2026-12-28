@@ -1725,6 +1725,13 @@ TEST(intlOnTheSystemsIcu)
                  " Intl.getCanonicalLocales('EN-us')[0], new Intl.Locale('zh-Hant-TW').script,"
                  " [...new Intl.Segmenter('en', { granularity: 'word' }).segment('a b')].length].join('|')"),
              std::string("1.234.567,89 \u20ac|Thursday, January 1, 1970|few|a, b, and c|en-US|Hant|3"));
+    // A numbering system by the option and by the tag, one that is none, and locales that ICU has and has not.
+    CHECK_EQ(run("const system = (l, o) => new Intl.NumberFormat(l, o).resolvedOptions().numberingSystem;"
+                 "[system('en', { numberingSystem: 'arab' }), system('en-u-nu-deva'), system('en', { numberingSystem: 'xxxx' }),"
+                 " Intl.getCanonicalLocales(['EN-us', 'zh-hans-cn', 'iw']).join(), new Intl.NumberFormat('en-XX').resolvedOptions().locale,"
+                 " Intl.NumberFormat.supportedLocalesOf(['zz', 'de-DE', 'zh-CN', 'sr-Latn-RS']).join(),"
+                 " Intl.Collator.supportedLocalesOf(['zz', 'de-DE', 'sv']).join()].join('|')"),
+             std::string("arab|deva|latn|en-US,zh-Hans-CN,he|en|de-DE,zh-CN,sr-Latn-RS|de-DE,sv"));
     // The locale methods of the built-ins go through it.
     CHECK_EQ(run("[(1234.5).toLocaleString(), (1234.5).toLocaleString('de'), 1234567n.toLocaleString('en'), 'a'.localeCompare('B'),"
                  " 'i'.toLocaleUpperCase('tr') === '\\u0130', new Date(0).toLocaleDateString('de', { timeZone: 'UTC' }),"

@@ -4107,7 +4107,7 @@ private:
     }
     /// An empty array of `Array.prototype`, its elements in place, made as `VM::newArray` does; else `slow`. The array,
     /// owned, in rax; clobbers rcx, rdx, rsi. False when it cannot be done here at all. `cls`: its kind, and `site`:
-    /// the place that makes it (`JSArray::site`). `places`: for how many elements, `kSmall` to `kMostSmall`. `shape`: of a class
+    /// the place that makes it (`JSArray::site`). `places`: for how many elements, up to `kMostSmall`. `shape`: of a class
     /// of arrays.
     bool allocArray(Label& slow, ObjClass cls = ObjClass::Array, std::uint32_t site = 0, std::uint32_t places = JSArray::kSmall, std::uint32_t shape = 0)
     {
@@ -7934,10 +7934,10 @@ void Baseline::emit(std::uint32_t i)
         for (std::uint32_t k = 0; k < n; ++k) {
             const std::uint32_t index = std::uint32_t(child[3 + k]);
             if (child[3 + k] >> 32) {
-                a_.mov(RCX, R(index + in.c));
+                a_.mov(RCX, R(index + closureBase(in)));
             } else {
                 if (!outer)
-                    a_.mov(RDX, mem(R13, kFrameFn));
+                    a_.mov(RDX, closureFn(in) >= 0 ? R(unsigned(closureFn(in))) : mem(R13, kFrameFn));
                 outer = true;
                 a_.mov(RCX, mem(RDX, std::int32_t(sizeof(JSFunction) + 8 * index)));
             }
@@ -7965,8 +7965,8 @@ void Baseline::emit(std::uint32_t i)
         return;
     }
     case Op::NewArray: {
-        const std::uint64_t made = *wordsAt(i);
-        const std::uint32_t shape = std::uint32_t(made), place = std::uint32_t(made >> 32);
+        const std::uint64_t made = wordsAt(i)[1];
+        const std::uint32_t places = std::uint32_t(wordsAt(i)[0]), shape = std::uint32_t(made), place = std::uint32_t(made >> 32);
         // A literal of number constants: made with its elements by the runtime.
         if (numberLiteralAt(*code_, i)) {
             helperOp(i, &helperThunk<jitNewArrayFilled>);
@@ -7986,7 +7986,7 @@ void Baseline::emit(std::uint32_t i)
             // of int32s. The place is asked each time: it may learn after this code is made.
             if (code_->elemProf.empty())
                 code_->elemProf.assign(code_->code.size(), 0);
-            allocArray(sl, ObjClass::Array, place, JSArray::kSmall, shape);
+            allocArray(sl, ObjClass::Array, place, places, shape);
             Label made, ints;
             a_.movImm(RDX, reinterpret_cast<std::uint64_t>(&code_->elemProf[i]));
             a_.testI8(mem(RDX, 0), elemprof::kArray);
@@ -7999,7 +7999,7 @@ void Baseline::emit(std::uint32_t i)
             a_.mov8(mem(RAX, kHdrCls), RCX);
             a_.bind(made);
         } else {
-            allocArray(sl, ObjClass::Array, 0, std::max<std::uint32_t>(in.b, JSArray::kSmall), shape);
+            allocArray(sl, ObjClass::Array, place, places, shape);
         }
         write(in.a, RAX);
         break;
@@ -13300,7 +13300,7 @@ void VM::dropColdCode() noexcept
         releaseTier1(code->tier1, this);
         code->tier1 = nullptr;
         code->argsEntry = nullptr;
-        code->flags &= ~std::uint32_t(CodeBlock::kPlain);
+        code->flags &= ~std::uint32_t(CodeBlock::kPlainAll);
         code->hotness = 0;
         code->tier1Failed = false;
         code->tier2Counter = 0x40000000;
@@ -13360,7 +13360,7 @@ bool VM::forgetShapeIds() noexcept
             releaseTier1(code->tier1, this);
             code->tier1 = nullptr;
             code->argsEntry = nullptr;
-            code->flags &= ~std::uint32_t(CodeBlock::kPlain);
+            code->flags &= ~std::uint32_t(CodeBlock::kPlainAll);
             code->hotness = 0;
             code->tier1Failed = false;
             code->tier2Counter = 0x40000000;
@@ -13442,6 +13442,17 @@ bool VM::forgetShapeIds() noexcept
 }
 
 #if defined(SCRIPT_VM_BASELINE)
+
+bool makeAgain(VM& vm, CodeBlock* code) noexcept
+{
+    if (!tier2Current(code))
+        return false;
+    retireTier2(vm, code);
+    code->tier2->frameless = false;  // (the frame on top may be in it)
+    --code->tier2Tries;
+    code->tier2Counter = std::min(code->tier2Counter, kBackAfter);
+    return true;
+}
 
 void releaseTier2(Tier2Code* code, VM* vm) noexcept
 {
@@ -13650,6 +13661,7 @@ void dropBaseJobs(VM&, CodeBlock*) noexcept {}
 void releaseTier1(Tier1Code*, VM*) noexcept {}
 void dropGraphJobOf(Tier1Code*, VM*) noexcept {}
 void releaseTier2(Tier2Code*, VM*) noexcept {}
+bool makeAgain(VM&, CodeBlock*) noexcept { return false; }
 void noteObject(CodeBlock&, std::size_t) noexcept {}
 // (No optimized code is made without the baseline compiler: nothing is ever retired.)
 void VM::noteRetiredCode(CodeBlock*) noexcept {}

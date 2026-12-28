@@ -17,6 +17,7 @@
 #include "script/internal/ecmascript/numconv.hpp"
 #include "script/internal/ecmascript/operators.hpp"
 #include "script/internal/ecmascript/preparser.hpp"
+#include "script/internal/ecmascript/skim_ahead.hpp"
 #include "script/internal/ecmascript/regexp.hpp"
 #include "script/internal/stack_guard.hpp"
 
@@ -1077,6 +1078,40 @@ NodePtr Parser::parseArrowAt(std::uint32_t start, std::uint32_t line, std::size_
     if (n->kind != NK::ArrowExpr)
         fail("an arrow function was expected");
     return n;
+}
+
+NodePtr Parser::parseMethodAt(std::uint32_t start, std::uint32_t line, std::size_t lineStart)
+{
+    seek(start, line, lineStart);
+    prevEnd_ = start;
+    lexNext(false);
+    seekLineStart_ = lexer_.knownLineStart(line);
+    part_ = true;
+    partStart_ = start;
+    NodePtr n = makeNode(NK::FunctionExpr, line);
+    n->isMethod = true;
+    n->isAsync = at(Tok::Async) && asyncMethodAhead();
+    if (n->isAsync)
+        advance();
+    n->isGenerator = eat(Tok::Star);
+    if (!n->isAsync && !n->isGenerator && (at(Tok::Get) || at(Tok::Set)) && peek().type != Tok::LParen)
+        advance();
+    if (at(Tok::PrivateName)) {
+        n->text = ascii("#") + cur_.text;
+        advance();
+    } else {
+        n->text = propertyName();
+    }
+    const FunctionKind kind(*this, n->isGenerator, n->isAsync);
+    const std::uint32_t functions = functions_, argumentsNames = argumentsNames_, appends = appends_;
+    n->list = parameterList();
+    n->d = block();
+    n->nameCol = blockEndLine_ - n->line;
+    n->evalInside = evalCalls_ != 0;
+    n->noArguments = argumentsNames_ == argumentsNames && !n->evalInside;
+    n->noFunctions = functions_ == functions && !n->evalInside;
+    n->noAppends = appends_ == appends;
+    return withSource(std::move(n), start);
 }
 
 NodePtr Parser::statement()
@@ -2993,8 +3028,16 @@ const FunctionSummary* Parser::knownInner(bool isArrow) const
 {
     if (!known_ || (part_ && cur_.start == partStart_))
         return nullptr;
-    const auto it = known_->functions.find(cur_.start);
-    return it != known_->functions.end() && it->second.isArrow == isArrow ? &it->second : nullptr;
+    const FunctionSummary* const known = knownAt(cur_.start);
+    return known && known->isArrow == isArrow && !known->isMethod ? known : nullptr;
+}
+
+/// (While the program itself is read, `skimmed` and `leftMethod` ask for what was read ahead.)
+const FunctionSummary* Parser::knownAt(std::uint32_t start) const
+{
+    if (const auto it = known_->functions.find(start); it != known_->functions.end())
+        return &it->second;
+    return !skim_ && known_->ahead ? known_->ahead->find(start) : nullptr;
 }
 
 /// The node that stands for a function whose tree nobody has.
@@ -3007,6 +3050,7 @@ static NodePtr nodeFor(const FunctionSummary& known, NK kind, std::uint32_t line
     if (known.name)
         n->text = known.names == &names ? known.name : names.name(known.name->text);
     n->namedExpr = known.namedExpr;
+    n->isMethod = known.isMethod;
     n->evalInside = 0;
     n->nameCol = known.lines;
     n->writeExtra().known = &known;
@@ -3052,24 +3096,58 @@ void Parser::skim(ProgramFunctions& functions)
 
 NodePtr Parser::skimmed(NK kind, bool isDeclaration)
 {
-    if (!skim_ || inClass_ || cur_.start < skim_->settled() || cur_.start == keepAt_ || cur_.start == groupStart_)
+    if (!skim_ || cur_.start < skim_->settled() || cur_.start == keepAt_ || cur_.start == groupStart_)
         return nullptr;
+    if (known_->ahead && kind == NK::FunctionExpr)
+        if (const FunctionSummary* known = known_->ahead->find(cur_.start); known && !known->isArrow && !known->isMethod && known->isDeclaration == isDeclaration) {
+            noteNames(*known);
+            return stepOver(*known, kind);
+        }
     TreeMemory& tree = TreeMemory::current();
     const TreeMemory::Mark before = tree.mark();
-    const FunctionSummary* const known = skim_->read(*this, kind == NK::ArrowExpr, isDeclaration, depth_, exprDepth_);
+    const FunctionSummary* const known = skim_->read(*this, kind == NK::ArrowExpr, isDeclaration, inClass_ != 0, depth_, exprDepth_);
     tree.rewind(before);
     if (!known)
         return nullptr;
-    if (scriptNames_)
-        for (const Name* name : known->mentioned)
-            noteName(name->text);
+    noteNames(*known);
     return stepOver(*known, kind);
 }
 
-NodePtr Parser::stepOver(const FunctionSummary& known, NK kind)
+void Parser::noteNames(const FunctionSummary& known)
 {
-    const std::uint32_t start = cur_.start;
+    if (scriptNames_)
+        for (const Name* name : known.mentioned)
+            noteName(name->text);
+}
+
+NodePtr Parser::leftMethod(std::uint32_t start, std::uint32_t line, PropKind kind, bool async, bool generator)
+{
+    if (known_ && !(part_ && start == partStart_))
+        if (const FunctionSummary* known = knownAt(start); known && known->isMethod)
+            return stepOver(*known, NK::FunctionExpr, start);
+    if (!skim_ || noSourceRanges_ || line != cur_.line || start < skim_->settled())
+        return nullptr;
+    if (known_->ahead && !async && !generator && kind != PropKind::Getter && kind != PropKind::Setter)
+        if (const FunctionSummary* known = known_->ahead->find(start); known && known->isMethod) {
+            noteNames(*known);
+            return stepOver(*known, NK::FunctionExpr, start);
+        }
+    TreeMemory& tree = TreeMemory::current();
+    const TreeMemory::Mark before = tree.mark();
+    const int accessor = kind == PropKind::Getter ? 0 : kind == PropKind::Setter ? 1 : -1;
+    const FunctionSummary* const known = skim_->readMethod(*this, start, async, generator, accessor, inClass_ != 0, depth_, exprDepth_);
+    tree.rewind(before);
+    if (!known)
+        return nullptr;
+    noteNames(*known);
+    return stepOver(*known, NK::FunctionExpr, start);
+}
+
+NodePtr Parser::stepOver(const FunctionSummary& known, NK kind, std::uint32_t start)
+{
     NodePtr n = nodeFor(known, kind, cur_.line);
+    if (plainFnDepth_ == 0 && known.isArrow && std::any_of(known.mentioned.begin(), known.mentioned.end(), [](const Name* name) { return name->text == u"%newtarget"; }))
+        noteModuleError("new.target is for a function");
     ++functions_;
     seek(start + known.size, n->line + known.lines);
     prevEnd_ = start + known.size;
@@ -3259,7 +3337,7 @@ NodePtr Parser::classExpression(bool isDeclaration, bool isAbstract)
         }
 
         // A method's text starts here: after `static`, with `async`, `get` or `*` and the name.
-        const std::uint32_t memberStart = cur_.start;
+        const std::uint32_t memberStart = cur_.start, memberLine = cur_.line;
         if (isStatic && at(Tok::LBrace)) {
             if (memberDecorators)
                 fail("a static block takes no decorators");
@@ -3340,31 +3418,36 @@ NodePtr Parser::classExpression(bool isDeclaration, bool isAbstract)
             if (isConstructor && memberDecorators)
                 fail("a constructor takes no decorators");
             const std::uint32_t memberEvalBefore = evalCalls_;
-            NodePtr fn = makeNode(NK::FunctionExpr, line);
-            if (!computed)
+            NodePtr fn = isConstructor || computed ? nullptr : leftMethod(memberStart, memberLine, kind, memberAsync, memberGenerator);
+            if (fn) {
                 fn->text = key->text;
-            fn->isAsync = memberAsync;
-            fn->isGenerator = memberGenerator;
-            fn->isMethod = true;
-            const FunctionKind functionKind(*this, memberGenerator, memberAsync);
-            if (at(Tok::Lt))
-                fn->setTypeParams(typeParameterList());
-            fn->list = parameterList(isConstructor);
-            if (kind == PropKind::Getter && !fn->list.empty())
-                fail("a getter has no parameters");
-            if (kind == PropKind::Setter && (fn->list.size() != 1 || fn->list[0]->kind == NK::RestElement))
-                fail("a setter has one parameter");
-            fn->type = typeAnnotation();
-            // An abstract or ambient method, and a bare overload signature,
-            // declare a type and emit nothing.
-            if (memberAbstract || ambientMember || (typescript_ && !at(Tok::LBrace))) {
-                fn->declared = true;
-                semicolon();
-                fn->evalInside = evalCalls_ != memberEvalBefore;
             } else {
-                fn->d = block();
-                fn->evalInside = evalCalls_ != memberEvalBefore;
-                fn = withSource(std::move(fn), memberStart);
+                fn = makeNode(NK::FunctionExpr, line);
+                if (!computed)
+                    fn->text = key->text;
+                fn->isAsync = memberAsync;
+                fn->isGenerator = memberGenerator;
+                fn->isMethod = true;
+                const FunctionKind functionKind(*this, memberGenerator, memberAsync);
+                if (at(Tok::Lt))
+                    fn->setTypeParams(typeParameterList());
+                fn->list = parameterList(isConstructor);
+                if (kind == PropKind::Getter && !fn->list.empty())
+                    fail("a getter has no parameters");
+                if (kind == PropKind::Setter && (fn->list.size() != 1 || fn->list[0]->kind == NK::RestElement))
+                    fail("a setter has one parameter");
+                fn->type = typeAnnotation();
+                // An abstract or ambient method, and a bare overload signature,
+                // declare a type and emit nothing.
+                if (memberAbstract || ambientMember || (typescript_ && !at(Tok::LBrace))) {
+                    fn->declared = true;
+                    semicolon();
+                    fn->evalInside = evalCalls_ != memberEvalBefore;
+                } else {
+                    fn->d = block();
+                    fn->evalInside = evalCalls_ != memberEvalBefore;
+                    fn = withSource(std::move(fn), memberStart);
+                }
             }
 
             NodePtr m = makeNode(NK::MethodDef, line);
@@ -3487,23 +3570,29 @@ NodePtr Parser::objectLiteral()
 
         if (at(Tok::LParen) || (typescript_ && at(Tok::Lt))) {
             const std::uint32_t evalBefore = evalCalls_;
-            NodePtr fn = makeNode(NK::FunctionExpr, line);
-            fn->text = p->text;
-            fn->isAsync = memberAsync;
-            fn->isGenerator = memberGenerator;
-            fn->isMethod = true;
-            const FunctionKind functionKind(*this, memberGenerator, memberAsync);
-            if (at(Tok::Lt))
-                fn->setTypeParams(typeParameterList());
-            fn->list = parameterList();
-            if (kind == PropKind::Getter && !fn->list.empty())
-                fail("a getter has no parameters");
-            if (kind == PropKind::Setter && (fn->list.size() != 1 || fn->list[0]->kind == NK::RestElement))
-                fail("a setter has one parameter");
-            fn->type = typeAnnotation();
-            fn->d = block();
-            fn->evalInside = evalCalls_ != evalBefore;
-            p->b = withSource(std::move(fn), propStart);
+            NodePtr fn = p->computed ? nullptr : leftMethod(propStart, line, kind, memberAsync, memberGenerator);
+            if (fn) {
+                fn->text = p->text;
+            } else {
+                fn = makeNode(NK::FunctionExpr, line);
+                fn->text = p->text;
+                fn->isAsync = memberAsync;
+                fn->isGenerator = memberGenerator;
+                fn->isMethod = true;
+                const FunctionKind functionKind(*this, memberGenerator, memberAsync);
+                if (at(Tok::Lt))
+                    fn->setTypeParams(typeParameterList());
+                fn->list = parameterList();
+                if (kind == PropKind::Getter && !fn->list.empty())
+                    fail("a getter has no parameters");
+                if (kind == PropKind::Setter && (fn->list.size() != 1 || fn->list[0]->kind == NK::RestElement))
+                    fail("a setter has one parameter");
+                fn->type = typeAnnotation();
+                fn->d = block();
+                fn->evalInside = evalCalls_ != evalBefore;
+                fn = withSource(std::move(fn), propStart);
+            }
+            p->b = std::move(fn);
             if (kind == PropKind::Init)
                 p->propKind = PropKind::Method;
         } else if (memberAsync || memberGenerator) {

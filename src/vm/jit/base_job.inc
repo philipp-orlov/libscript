@@ -104,8 +104,10 @@ void Baseline::wordsOf(VM& vm, CodeBlock* code, std::uint32_t i, std::vector<std
     case Op::StrCat: to.push_back(vm.arraySiteOf(code, i)); return;
     case Op::NewObject: to.push_back(vm.rootShapeFor(vm.protos.object, std::uint8_t(in.b))->id); return;
     case Op::NewArray: {
-        // The shape, and above it the place that a program's empty array learns its kind by.
-        const std::uint64_t site = in.c == 1 && in.b <= JSArray::kSmall && vm.arrayKinds && !numberLiteralAt(*code, i) ? vm.arraySiteOf(code, i) : 0;
+        // The shape, and above it the place that a program's array learns its kind and its room by; the room.
+        const std::uint32_t places = VM::literalPlaces(in, i < code->elemProf.size() ? code->elemProf[i] : std::uint16_t(0));
+        const std::uint64_t site = in.c != 2 && (places < JSArray::kSmall || (in.c && places == JSArray::kSmall && vm.arrayKinds)) ? vm.arraySiteOf(code, i) : 0;
+        to.push_back(places);
         to.push_back(site << 32 | vm.rootShapeFor(in.c == 2 ? vm.protos.arguments : vm.protos.array, 0)->id);
         return;
     }

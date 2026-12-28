@@ -315,10 +315,17 @@ public:
     template <class F>
     void forEach(F&& f)
     {
-        for (Entry& e : slots_)
-            if (e.uid != 0 && e.uid != kGone)
+        forEach(0, slots_.size(), f);
+    }
+    /// Those in the places from `from` on, up to `to`.
+    template <class F>
+    void forEach(std::size_t from, std::size_t to, F&& f)
+    {
+        for (const std::size_t end = std::min(to, slots_.size()); from < end; ++from)
+            if (Entry& e = slots_[from]; e.uid != 0 && e.uid != kGone)
                 f(e.uid, e.code);
     }
+    std::size_t places() const noexcept { return slots_.size(); }
     /// After many went: back to twice the room the live entries need (and the tombstones go).
     void shrinkIfIdle() noexcept
     {
@@ -533,6 +540,9 @@ struct RealmState
     /// and the compiled code of a global variable serve it as they are. Before its declaration has run the property is
     /// marked an accessor, and a read or a store throws. Here: the name of each one declared, and its symbol.
     std::unordered_map<Key, Key> lexicalKeys;
+    /// The host's own copies of global variables, for its code and the engine's (`VM::keepHostGlobals`): each a property of
+    /// the global object under a private symbol, as a lexical binding is. Here: the name of each one, and its symbol.
+    std::unordered_map<Key, Key> hostKeys;
     /// The script side of each host class (`Class<T>`): its constructor (or the object of a static class) and its prototype,
     /// each holding a count. Keyed by the class record.
     struct HostBinding
@@ -985,11 +995,16 @@ struct VM : EngineRuntime, RealmState
     /// known). When `arrayKinds`: one of int32s to start with, unless arrays made at that place turned into doubles or
     /// values before (`noteKindChange`); then it is one of those from the start.
     JSArray* newFreshArray(CodeBlock* code, std::uint32_t index, std::uint32_t length = 0);
+    /// The array that the `NewArray` at `index` of `code` makes, with no element yet.
+    JSArray* newLiteral(CodeBlock* code, std::uint32_t index);
+    /// For how many elements the cell has room of an array that the `NewArray` `in` makes, whose place has learned `met`: for those
+    /// of the literal, until arrays made there have grown.
+    static std::uint32_t literalPlaces(const Ins& in, std::uint16_t met) noexcept;
     /// Array `a` changed its kind (`elemprof::kArray`: to values, `kNumArray`: to doubles) by what a program stored: the
     /// place that made it (`JSArray::site`) makes its arrays that way from now on.
     void noteKindChange(const JSArray* a, std::uint8_t to) noexcept;
     /// `to` in the element profile of place `site` (`arraySiteOf`).
-    void noteSite(std::uint32_t site, std::uint8_t to) noexcept;
+    void noteSite(std::uint32_t site, std::uint16_t to) noexcept;
     /// The number of instruction `index` of `code` as a place that makes arrays (`JSArray::site`) or ropes, given at first use;
     /// 0 when there are too many.
     std::uint32_t arraySiteOf(CodeBlock* code, std::uint32_t index);
@@ -997,6 +1012,8 @@ struct VM : EngineRuntime, RealmState
     {
         std::uint64_t uid = 0;  ///< of the code; 0: not in use
         std::uint32_t index = 0;
+        std::uint16_t told = 0;   ///< how often it was told something, since `makeAgain`
+        std::uint16_t again = 0;  ///< how often that made its code again
     };
     static constexpr std::size_t kMaxArraySites = 1u << 16;
     Vec<ArraySite> arraySites_ = Vec<ArraySite>(1);  ///< [0] is no place
@@ -1323,6 +1340,10 @@ struct VM : EngineRuntime, RealmState
     void boxWritten(Box* box) noexcept;
     /// Another function, `f`, has the code `code`.
     void functionMade(CodeBlock* code, JSFunction* f) noexcept;
+    /// The box of captured variable `k` that every function of `code` has, now and later: the functions are made by one function,
+    /// and the variable is one around that (what a module declares or imports, in functions made anew within its functions). Null
+    /// when that is not known. The code being compiled rests on it.
+    Box* sharedBox(CodeBlock* code, std::uint32_t k);
     /// Optimized code may take the method found on `holder`, through the prototypes from `first` on, for a constant: any
     /// change of those moves `globalEpoch` from now on. False when they have changed too often.
     bool watchMethod(JSObject* first, JSObject* holder);
@@ -1594,6 +1615,11 @@ struct VM : EngineRuntime, RealmState
     }
     /// The same, made when it is not there (owned by the table).
     Key lexicalKeyFor(Key name);
+    /// Copies every global variable for the code of the host (`CodeBlock::kHostScope`): what a program makes of one later
+    /// is not that code's business.
+    void keepHostGlobals();
+    /// The host's copy of the global variable `name`. A count of `value` is taken over.
+    void setHostGlobal(Key name, JSValue value, std::uint8_t attrs);
     /// What the global variable `name` is: the lexical binding's property if there is one, else the name's own property of
     /// the global object. `*at` is the key the property is under (not `name` for a lexical binding).
     JSValue* globalVar(Key name, std::uint8_t* attrs = nullptr, Key* at = nullptr);

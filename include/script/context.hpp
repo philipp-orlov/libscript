@@ -128,6 +128,8 @@ struct SourceReplacements
     std::vector<std::string> drop;                             ///< as `TranspileOptions::drop`
 };
 
+class ParsedModule;
+
 /// What a JavaScript or TypeScript module needs from its host (`Context::compileModule`). The compiled program's value is a
 /// function. A module (`isModule`) is called as `f(module, ns0, ns1, ...)`: `module` is an object of the host's, and each
 /// `nsI` the namespace object of `requests[imports[I].request]`. The module first calls `module.export([name0, getter0,
@@ -370,6 +372,8 @@ public:
     Assembly compileModule(std::string_view source, std::string_view name, ModuleInfo& info,
                            const std::vector<std::string>& scriptParams = {}, Language language = Language::Auto,
                            bool lazy = true);
+    /// The same of a source that was parsed ahead, which is then used up.
+    Assembly compileModule(ParsedModule&& module, ModuleInfo& info);
     /// Read back the image `Assembly::serialize` wrote of a JavaScript program or module function (vm core): no parse and
     /// no compile. `source` is the text the program was compiled from; a function left to compile reads it at its first
     /// call. An empty assembly when the bytes are not an image of this build of the library, or not of `source`: compile
@@ -418,6 +422,11 @@ public:
     /// The JavaScript global object. Top-level declarations of every
     /// TypeScript and JavaScript program land here.
     Value global() const;
+    /// Copies the global variables for the code of the host (`ModuleInfo::hostScope`), once it has made them all: that code
+    /// reads the copies from now on, and what a program does to a global is not its business.
+    void keepHostGlobals();
+    /// Gives that code another value for the global variable `name`: for one that an accessor makes on first use.
+    void setHostGlobal(std::string_view name, const Value& value);
 
     // ---------------------------------------------------------- realms ---
 
@@ -581,6 +590,10 @@ public:
     /// buffers are one block of bytes. Each context runs on a thread of its own; `Atomics.wait` in one blocks its thread
     /// until `Atomics.notify` in another wakes it.
     Value newSharedArrayBuffer(const std::shared_ptr<void>& memory);
+    /// A `SharedArrayBuffer` over `size` bytes the host owns, with no copy. `release(data, owner)` is called once, when no
+    /// buffer of any context has them and no `Value::shareBytes` names them, on the thread that lets go last. If this
+    /// throws, the bytes stay the caller's.
+    Value newSharedArrayBuffer(void* data, std::size_t size, ReleaseBytes release, void* owner = nullptr);
     /// An object with the [[IsHTMLDDA]] slot of the language's Annex B: `typeof` calls it `undefined`, it is false as a
     /// boolean, and `== null` is true of it. Called with no argument or with `""` it returns null. Needs
     /// `Options::htmlDDA`.

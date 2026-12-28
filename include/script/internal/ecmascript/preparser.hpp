@@ -28,7 +28,11 @@ public:
     /// The function or arrow function that starts at the cursor of `tokens`: its summary, now in `functions`. Null when it gave
     /// up or the function is none to leave to compile; the functions inside it that it has read are in `functions` all the same.
     /// The nesting the parser is at counts for what it reads.
-    const FunctionSummary* read(const TokenReader& tokens, bool isArrow, bool isDeclaration, std::size_t depth, std::size_t exprDepth);
+    const FunctionSummary* read(const TokenReader& tokens, bool isArrow, bool isDeclaration, bool inClass, std::size_t depth, std::size_t exprDepth);
+    /// The method whose parameters start at the cursor and whose text starts at `start`, on the same line. `accessor`: how
+    /// many parameters it may have, -1 for any. `inClass`, here and above: there may be private names around it.
+    const FunctionSummary* readMethod(const TokenReader& tokens, std::uint32_t start, bool async, bool generator, int accessor, bool inClass,
+                                      std::size_t depth, std::size_t exprDepth);
     /// After null: no function that starts before this byte and is not in `functions` is worth another try.
     std::uint32_t settled() const noexcept { return settled_; }
 
@@ -50,6 +54,16 @@ private:
     {
         Kind kind = Kind::Value;
         Name* name = nullptr;
+        bool isPrivate = false;  ///< a member or a chain that ends in `.#x`
+    };
+    /// What the code of a method, a constructor, a field or a static block may do that other code may not, and may not.
+    enum Of : std::uint8_t
+    {
+        kPlain = 0,
+        kSuper = 1,        ///< `super.x`
+        kSuperCall = 2,    ///< `super()`
+        kNoArguments = 4,  ///< no `arguments`
+        kNoReturn = 8,     ///< no `return`
     };
     enum class Bind : std::uint8_t
     {
@@ -68,6 +82,8 @@ private:
     {
         Function* outer;
         bool arrow, async, generator;
+        std::uint8_t of = kPlain;
+        bool usesSuper = false, strict = false;
         bool simple = true;        ///< no parameter is a pattern, a rest or has a default
         bool parameters = true;    ///< at them
         std::uint32_t mark = 0;    ///< of the names that are in `mentions_` for it
@@ -124,7 +140,16 @@ private:
     const FunctionSummary* stepOver(const FunctionSummary& known, std::uint32_t start, std::uint32_t line);
     const FunctionSummary* arrow(std::uint32_t start, std::uint32_t line, bool atTop);
     const FunctionSummary* finish(Function& f, Name* name, bool namedExpr, bool isDeclaration, bool isMethod, std::uint32_t start, std::uint32_t line);
-    void method(bool async, bool generator, int accessor);
+    const FunctionSummary* method(std::uint32_t start, std::uint32_t line, bool async, bool generator, int accessor, std::uint8_t of);
+    template <class Read>
+    const FunctionSummary* reading(const TokenReader& tokens, bool inClass, std::size_t depth, std::size_t exprDepth, const Read& read);
+    /// The function whose `this` the code at the cursor has; null when that is one around what is read.
+    Function* owner() const noexcept;
+    void classLiteral(bool isDeclaration);
+    /// The value of a field, or a static block.
+    void initializer(bool block);
+    void mentionPrivate();
+    bool asyncMethodAhead();
     void parameters();
     void body();
 
@@ -166,6 +191,7 @@ private:
     bool noIn_ = false;
     bool pieces_ = false;  ///< in a piece of a template, whose offsets are not the source's
     std::uint32_t settled_ = 0;
+    bool inClass_ = false;  ///< `read`
     std::uint32_t prevEnd_ = 0, prevLine_ = 1;
     std::uint32_t arrowStart_ = ~0u;  ///< where an expression starts that may be an arrow function
     std::uint32_t keepAt_ = ~0u;      ///< where a function starts that is not to wait: a promise's executor

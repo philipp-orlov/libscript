@@ -34,6 +34,19 @@ public:
     static TreeMemory& current() noexcept { return *newest(); }
     NameTable& names() noexcept { return *names_; }
 
+    /// It is no longer the newest of this thread, which it is: another thread may `enter` it, or this one, or destroy it.
+    void leave() noexcept
+    {
+        newest() = outer_;
+        away_ = true;
+    }
+    void enter() noexcept
+    {
+        outer_ = newest();
+        newest() = this;
+        away_ = false;
+    }
+
     /// `bytes` of memory for an object of an alignment up to 8.
     void* take(std::size_t bytes)
     {
@@ -88,6 +101,9 @@ public:
     /// While on, the blocks are of megabytes, which the system backs with huge pages: for the tree of a large source.
     void large(bool on) noexcept { large_ = on; }
 
+    /// The first block is small and each next one twice as large: for one of many trees that wait at the same time.
+    void small() noexcept { blockBytes_ = kSmallBlock; }
+
     std::uint32_t column = 0;  ///< the column the parser is at, which each node takes (0 outside parsing)
 
 private:
@@ -115,14 +131,21 @@ private:
 #endif
     }
 
+    /// A block is a mapping of the compilers' pool, not memory of the general allocator: the tree of a large program goes back
+    /// to the pool whole, and the pool gives idle mappings back to the system.
+    static constexpr std::size_t kBlockBytes = std::size_t(128) << 10;
+    static constexpr std::size_t kSmallBlock = kBlockBytes / 8;
+
     char* at_ = nullptr;
     char* end_ = nullptr;
     Block* block_ = nullptr;
     Owned* owned_ = nullptr;
     std::unique_ptr<NameTable> own_;
     NameTable* names_;
-    TreeMemory* const outer_;
+    TreeMemory* outer_;
+    std::size_t blockBytes_ = kBlockBytes;  ///< of the next block
     bool large_ = false;
+    bool away_ = false;  ///< `leave`
 };
 
 /// The text of a node: a name of the tree's table or a literal, read as the `String` it holds.

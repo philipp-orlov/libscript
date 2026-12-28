@@ -253,7 +253,8 @@ void VM::plainCall(CodeBlock* code) const noexcept
                                     CodeBlock::kNeedsArgs | CodeBlock::kRestRegs | CodeBlock::kProgram | CodeBlock::kRealmKnown;
     const bool anyThis = code->flags & (CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kNoThis);
     if (!(code->flags & kMore) && realms_.empty())
-        code->flags |= CodeBlock::kPlain | (anyThis ? 0u : CodeBlock::kPlainThis);
+        code->flags |= CodeBlock::kPlain | (anyThis ? 0u : CodeBlock::kPlainThis) |
+                       (code->nregs <= CodeBlock::kBareRegs && !(code->flags & CodeBlock::kArgCount) ? CodeBlock::kBare : 0u);
 }
 
 std::uint32_t VM::createRealm()
@@ -261,7 +262,7 @@ std::uint32_t VM::createRealm()
     releaseIdleShadowRealms();
     if (realms_.empty()) {
         realms_.emplace_back();
-        codeByUid_.forEach([](std::uint64_t, CodeBlock* code) { code->flags &= ~std::uint32_t(CodeBlock::kPlain); });
+        codeByUid_.forEach([](std::uint64_t, CodeBlock* code) { code->flags &= ~std::uint32_t(CodeBlock::kPlainAll); });
         // (A realm's global object is written by the runtime only, as a prototype is: `slotWritten` sees every write.)
         global->h.flags |= cellflags::kIsProto;
     }
@@ -757,6 +758,41 @@ Key VM::lexicalKeyFor(Key name)
     return sym.asCell();
 }
 
+void VM::setHostGlobal(Key name, JSValue value, std::uint8_t attrs)
+{
+    Key& own = hostKeys[name];
+    if (!own) {
+        own = newSymbol(static_cast<StringCell*>(name)->text(), true).asCell();
+        static_cast<ecmascript::SymbolCell*>(own)->isPrivate = true;
+        detail::incRef(name);
+    }
+    global->putOwn(*this, own, value, attrs);
+    epochMoved();
+}
+
+void VM::keepHostGlobals()
+{
+    struct Own
+    {
+        Key name;
+        JSValue value;
+        std::uint8_t attrs;
+    };
+    std::vector<Own> all;
+    global->forEachOwn(*this, [&](Key name, std::uint8_t attrs, JSValue value) {
+        // (`Intl` and `Temporal` before their first read: an accessor of native code, which puts the object in its own place.)
+        if (attrs & attr::kAccessor)
+            if (const JSValue get = reinterpret_cast<const GetterSetter*>(value.asCell())->getter; isFunction(get) && (static_cast<JSFunction*>(asObject(get))->flags & JSFunction::kNative))
+                return;
+        if (name->kind == detail::CellKind::String && (attrs & attr::kConfigurable))
+            all.push_back({name, value, std::uint8_t(attrs & (attr::kAccessor | attr::kWritable | attr::kConfigurable))});
+    });
+    for (const Own& own : all) {
+        retain(own.value);
+        setHostGlobal(own.name, own.value, own.attrs);
+    }
+}
+
 JSValue* VM::globalVar(Key name, std::uint8_t* attrs, Key* at)
 {
     if (Key lex = lexicalKeyOf(name)) [[unlikely]] {
@@ -775,6 +811,12 @@ JSValue* VM::globalVar(const CodeBlock& reader, Key name, std::uint8_t* attrs, K
 {
     if (!(reader.flags & (CodeBlock::kHostScope | CodeBlock::kBuiltin)))
         return globalVar(name, attrs, at);
+    if (const auto it = hostKeys.find(name); it != hostKeys.end())
+        if (JSValue* slot = global->findOwn(*this, it->second, attrs)) {
+            if (at)
+                *at = it->second;
+            return slot;
+        }
     if (at)
         *at = name;
     return global->findOwn(*this, name, attrs);

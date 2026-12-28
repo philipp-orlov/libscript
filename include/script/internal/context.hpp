@@ -224,6 +224,20 @@ struct ContextImpl
     /// What the heap weighs, to the byte: `heapBytes` counts room for cells when it is taken, a run at a time.
     std::uint64_t usedBytes() const noexcept { return traced ? heapBytes - (tracedBytes_ - traced->liveBytes()) : heapBytes; }
     std::uint64_t tracedBytes_ = 0;  ///< the part of `heapBytes` that is room taken in `traced`
+    /// While it lives, what is made is there to stay, such as the code of a program: it brings the next collection no nearer.
+    struct Staying
+    {
+        ContextImpl& ctx;
+        const std::uint64_t bytes, runs;
+        explicit Staying(ContextImpl& c) noexcept : ctx(c), bytes(c.heapBytes), runs(c.gcRuns) {}
+        ~Staying()
+        {
+            if (ctx.gcRuns == runs && ctx.heapBytes > bytes)
+                ctx.nextGcBytes += ctx.heapBytes - bytes;
+        }
+        Staying(const Staying&) = delete;
+        Staying& operator=(const Staying&) = delete;
+    };
     /// Memory that `heapBytes` leaves out and only a collection frees (code, compiled or not): the next one comes sooner.
     void hastenCollection(std::uint64_t bytes) noexcept { nextGcBytes -= std::min(nextGcBytes, bytes); }
     /// A heap that has become small again waits long for its budget: `collectTracedIfDue` looks at the time as well.

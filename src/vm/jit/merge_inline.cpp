@@ -96,6 +96,8 @@ bool mergeOp(Op op)
     case Op::ProxyPart: case Op::TrapResult: case Op::ReflectRead: case Op::JHole: case Op::ArgCount: case Op::JNotGetter: case Op::JNotSetter: case Op::NewThis:
     // (What a derived class's constructor leaves in a copy that runs it in place.)
     case Op::GetSuperCtorOf: case Op::SetNewTarget: case Op::SuperCall: case Op::FreshThisIfBound: case Op::CheckBound:
+    case Op::KeysOf: case Op::ForInHas: case Op::SpreadObj: case Op::SpreadArr: case Op::DelProp: case Op::DelElem:
+    case Op::NewRegExp: case Op::SharedRegExp:
     case Op::CheckUnbound: case Op::CheckDerivedRet:
         return true;
     default:
@@ -149,7 +151,7 @@ bool stepMergeable(const CodeBlock* C)
     for (std::uint32_t j = 0; j < C->code.size(); j = opt::nextOf(*C, j)) {
         const Op op = C->code[j].opcode();
         if (mergeOp(op) || needsSelf(op)) {
-            if (op == Op::Closure)
+            if (op == Op::Closure && closureFn(C->code[j]) < 0)
                 for (const UpvalDesc& d : C->children[C->code[j].b]->upvals)
                     if (!d.fromParentLocal)
                         return false;
@@ -457,9 +459,9 @@ bool plainConstructor(const CodeBlock& C)
 /// `upvals`: its variables are read and written through the boxes the caller's `Closure` took (`closureOf`), so a function
 /// made anew for each call is run in place all the same; 2: through the function in the call's register (`FnBox`), so
 /// one of several functions of the code is. `most`: the most instructions it may have, or have run. `self`: the function it is,
-/// where that is known (the parent of a class).
+/// where that is known (the parent of a class). `fnThere`: the register before the callee's first has the function (`closureFn`).
 bool mergeable(VM& vm, const CodeBlock* C, unsigned argc, bool extraArgs = false, bool forNew = false, int upvals = 0,
-               std::uint32_t most = kMergeMaxCallee, JSFunction* self = nullptr)
+               std::uint32_t most = kMergeMaxCallee, JSFunction* self = nullptr, bool fnThere = false)
 {
     const std::uint32_t n = std::uint32_t(C->code.size());
     if (forNew && !C->constructor)
@@ -530,9 +532,9 @@ bool mergeable(VM& vm, const CodeBlock* C, unsigned argc, bool extraArgs = false
         }
         if (op != Op::RestList && op != Op::CallSpread && (opt::opRegsOf(*C, j) & opt::kListed) && !effectsIn(*C, j).ok)
             return false;
-        // A function made in the callee: of its variables only (`Closure`'s base names them in the copy's registers),
-        // none of the callee's own, which the copy has no function to take from.
-        if (op == Op::Closure) {
+        // A function made in the callee: of its variables (`Closure`'s base names them in the copy's registers), and with
+        // `fnThere` of the callee's own too.
+        if (op == Op::Closure && closureFn(C->code[j]) < 0 && !fnThere) {
             const CodeBlock* child = C->children[C->code[j].b];
             for (const UpvalDesc& d : child->upvals)
                 if (!d.fromParentLocal)
@@ -717,7 +719,7 @@ std::int64_t closureOf(const CodeBlock& c, const Writers& w, std::uint32_t at, s
                     return -1;  // (a variable around the function that runs in place, not around this one)
                 continue;
             }
-            const std::uint32_t box = std::uint32_t(d.index) + in.c;
+            const std::uint32_t box = d.index + closureBase(in);
             if (box >= c.nregs)
                 return -1;
             for (std::uint32_t q = w.first[box]; q < w.first[box + 1]; ++q)
@@ -1290,6 +1292,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
         /// A step of `for...of` or `yield*` along a generator: the callee is the generator's step (`stepBlock`), which `JNotGen`
         /// tests for.
         bool step = false;
+        std::uint32_t cost = 0;  ///< of one that needs room (0: a tiny one, or a step, which has its room)
     };
     std::vector<Site> sites;
     Writers writers;  // (for `closureOf`, made at the first callback that needs it)
@@ -1354,11 +1357,10 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                 C = nullptr;
             const std::uint32_t cost = C ? copySize(C) + C->nregs + 6 : 0;
             if (C && C != c && sameGlobals(*c, *C) && mergeable(vm, C, set ? 1u : 0u)) {
-                if (tiny(C) ? sites.size() < kMergeMaxTinySites && addedTiny + cost <= kMergeMaxTinyAdded
-                            : normal < kMergeMaxSites && added + cost <= kMergeMaxAdded) {
-                    (tiny(C) ? addedTiny : added) += cost;
-                    normal += tiny(C) ? 0 : 1;
+                if (!tiny(C) || (sites.size() < kMergeMaxTinySites && addedTiny + cost <= kMergeMaxTinyAdded)) {
+                    addedTiny += tiny(C) ? cost : 0;
                     sites.push_back(Site{j, C});
+                    sites.back().cost = tiny(C) ? 0 : cost;
                     sites.back().getter = true;
                     sites.back().setter = set;
                     sites.back().getterFn = fn;
@@ -1369,10 +1371,9 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                 CodeBlock* T = traps.size() == 1 ? traps[0] : nullptr;
                 const bool viaFn = T && (T->made != 1 || !T->only || T->only->code != T) && !anyRest(T) && takesSelf(T);
                 const std::uint32_t size = T ? std::uint32_t(T->code.size()) + T->nregs + 14 : 0;
-                if (T && T != c && sameGlobals(*c, *T) && mergeable(vm, T, 3u, true, false, viaFn ? 2 : 0) && normal < kMergeMaxSites && added + size <= kMergeMaxAdded) {
-                    added += size;
-                    ++normal;
+                if (T && T != c && sameGlobals(*c, *T) && mergeable(vm, T, 3u, true, false, viaFn ? 2 : 0)) {
                     sites.push_back(Site{j, T});
+                    sites.back().cost = size;
                     sites.back().trap = true;
                     sites.back().viaFn = viaFn;
                 }
@@ -1426,11 +1427,10 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
             for (const InlineSite& s : c->inlineSites)
                 again = again || s.end + 1 == j || (j >= s.start && j < s.end && s.callee == C);
             const std::uint32_t cost = copySize(C) + C->nregs + 5;
-            if (again || normal >= kMergeMaxSites || added + cost > kMergeMaxAdded)
+            if (again)
                 continue;
-            added += cost;
-            ++normal;
             sites.push_back(Site{j, C});
+            sites.back().cost = cost;
             sites.back().construct = true;
             sites.back().self = P;
             continue;
@@ -1459,11 +1459,8 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                         continue;
                 }
                 const std::uint32_t cost = copySize(C) + C->nregs + 5;
-                if (normal >= kMergeMaxSites || added + cost > kMergeMaxAdded)
-                    continue;
-                added += cost;
-                ++normal;
                 sites.push_back(Site{j, C});
+                sites.back().cost = cost;
                 sites.back().construct = true;
             }
             continue;
@@ -1511,10 +1508,9 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                     continue;
             }
             const std::uint32_t cost = C ? std::uint32_t(C->code.size()) + C->nregs + 4 : 0;
-            if (C && sameGlobals(*c, *C) && mergeable(vm, C, in.c, false, false, 0, kMergeMaxLoop) && normal < kMergeMaxSites && added + cost <= kMergeMaxAdded) {
-                added += cost;
-                ++normal;
+            if (C && sameGlobals(*c, *C) && mergeable(vm, C, in.c, false, false, 0, kMergeMaxLoop)) {
                 sites.push_back(Site{j, C, native});
+                sites.back().cost = cost;
             }
             continue;
         }
@@ -1564,7 +1560,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
             const bool viaFn = ssaTier && closureAt < 0 && !inEngineLoop && !list && !apply && bound.isUndefined() && C != c &&
                                (C->made != 1 || !C->only || C->only->code != C) && !anyRest(C) && takesSelf(C);
             if (C == c || !sameGlobals(*c, *C) || (writesNewTarget(C) && readsNewTarget(c)) || !mergeable(vm, C, list ? listed : in.c - (via ? 1u : 0u) + nbound, ssaTier, false,
-                                     closureAt >= 0 ? 1 : viaFn ? 2 : 0)) {
+                                     closureAt >= 0 ? 1 : viaFn ? 2 : 0, kMergeMaxCallee, nullptr, !list && bound.isUndefined() && !anyRest(C))) {
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
                 // The audit of callees too large to run in place (docs/jit.md, "Inlining"): each named once.
                 if (C != c && runSize(C) > kMergeMaxCallee && std::getenv("T2INL") && refusedNoted().insert(C->uid).second) {
@@ -1635,19 +1631,8 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                 sites.back().closureAt = closureAt, sites.back().viaFn = viaFn;
                 continue;
             }
-            if (normal >= kMergeMaxSites || added + cost > kMergeMaxAdded) {
-#if defined(SCRIPT_JIT_ENV_OVERRIDE)
-                if (std::getenv("T2INL"))
-                    std::fprintf(stderr, "no room: %s at %u of %s (%u sites, %u added, cost %u)\n",
-                                 C->name ? toUtf8(static_cast<StringCell*>(C->name)->text()).c_str() : "anon", j,
-                                 c->name ? toUtf8(static_cast<StringCell*>(c->name)->text()).c_str() : "anon", normal, added, cost);
-#endif
-                leftOut(j, C);
-                continue;
-            }
-            added += cost;
-            ++normal;
             sites.push_back(Site{j, C});
+            sites.back().cost = cost;
             sites.back().viaCall = via;
             sites.back().list = list;
             sites.back().listed = std::uint8_t(listed);
@@ -1656,6 +1641,41 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
             sites.back().closureAt = closureAt, sites.back().viaFn = viaFn;
         }
     }
+    // The room goes to the callees in the deepest loops first, and of those of one depth to the smallest. (The loop of an array
+    // method is one more itself.)
+    std::map<std::int64_t, std::uint32_t> loops;  // (the head of each, and its last jump back)
+    for (std::uint32_t j = 0; j < n; j = opt::nextOf(*c, j))
+        if (const std::int64_t to = opt::jumpTarget(*c, j); to >= 0 && to <= std::int64_t(j))
+            loops[to] = j;
+    std::vector<std::uint16_t> depth(n, 0);
+    for (const auto& [head, end] : loops)
+        for (std::int64_t k = head; k <= std::int64_t(end); ++k)
+            ++depth[k];
+    std::vector<Site*> wanting;
+    for (Site& s : sites)
+        if (s.cost)
+            wanting.push_back(&s);
+    const auto level = [&](const Site* s) { return depth[s->at] + !s->native.isUndefined(); };
+    std::stable_sort(wanting.begin(), wanting.end(), [&](const Site* a, const Site* b) {
+        return level(a) != level(b) ? level(a) > level(b) : a->cost < b->cost;
+    });
+    for (Site* s : wanting) {
+        if (normal < kMergeMaxSites && added + s->cost <= kMergeMaxAdded) {
+            added += s->cost;
+            ++normal;
+            continue;
+        }
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+        if (std::getenv("T2INL"))
+            std::fprintf(stderr, "no room: %s at %u of %s (%u sites, %u added, cost %u)\n",
+                         s->callee->name ? toUtf8(static_cast<StringCell*>(s->callee->name)->text()).c_str() : "anon", s->at,
+                         c->name ? toUtf8(static_cast<StringCell*>(c->name)->text()).c_str() : "anon", normal, added, s->cost);
+#endif
+        if (!s->construct && !s->getter && !s->trap && s->native.isUndefined())
+            leftOut(s->at, s->callee);
+        s->callee = nullptr;
+    }
+    sites.erase(std::remove_if(sites.begin(), sites.end(), [](const Site& s) { return !s.callee; }), sites.end());
     // A large function is not copied, compiled again and warmed up again for little.
     const bool worth = hot && std::any_of(sites.begin(), sites.end(), [&](const Site& s) {
         return s.at < c->callTargetAt.size() && c->callTargetAt[s.at] && c->callTargets[c->callTargetAt[s.at] - 1].later == CodeBlock::CallTargets::kMuchLater;
@@ -2557,7 +2577,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                         const bool store = op == Op::PutUpval;
                         const UpvalDesc& ud = C->upvals[store ? ci.a : ci.b];
                         if (ud.fromParentLocal) {
-                            const auto box = std::uint16_t(ud.index + made.c);
+                            const auto box = std::uint16_t(ud.index + closureBase(made));
                             put(store ? Ins::make(Op::PutBox, box, std::uint16_t(ci.b + inner))
                                       : Ins::make(Op::GetBox, std::uint16_t(ci.a + inner), box),
                                 C->lines[m], *C, m);
@@ -2621,8 +2641,11 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                     } else if (op == Op::Closure) {
                         ci.a = std::uint16_t(ci.a + inner);
                         ci.b = childFor(*C, ci.b);
+                        const auto& up = d->children[ci.b]->upvals;
+                        if (std::any_of(up.begin(), up.end(), [](const UpvalDesc& u) { return !u.fromParentLocal; }))
+                            ci.c |= kClosureOfFn;
                         ci.c = std::uint16_t(ci.c + inner);
-                        if (d->children.size() > 0xFFFF)
+                        if (d->children.size() > 0xFFFF || inner + C->nregs >= kClosureOfFn)
                             tooFar = true;
                     } else {
                         const char* kinds = opKinds(op);

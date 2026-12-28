@@ -6,10 +6,12 @@
 
 #include <map>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "lang.hpp"
 #include "script/internal/common.hpp"
+#include "script/parsed_module.hpp"
 #include "script/transpile.hpp"
 #include "tests/test_util.hpp"
 
@@ -712,6 +714,24 @@ TEST(thePrinterGivesAnEsModuleInParts)
     CHECK_EQ(kinds(script::transpile("export const a = require('x');", "m.js", o)), std::string());
 }
 
+TEST(aScriptThatDeclaresItsParameterIsPrintedWithAnotherOne)
+{
+    script::TranspileOptions o;
+    o.form = script::TranspileOptions::Form::Function;
+    o.scriptParams = {"exports", "require", "module"};
+    for (const bool minify : {false, true}) {
+        o.minify = minify;
+        const auto run = [&](const std::string& source) {
+            js::Context ctx;
+            return ctx.eval("var e = {}; (" + script::transpile(source, "m.js", o).code + ")(e, 1, 2, 4); String(e.a)", "run.js").toString();
+        };
+        CHECK_EQ(run("const module = 3; exports.a = module + require;"), std::string("4"));
+        CHECK_EQ(run("let { x: module, ...require } = { x: 5, y: 6 }; exports.a = module + require.y;"), std::string("11"));
+        CHECK_EQ(run("class module {} exports.a = typeof module;"), std::string("function"));
+        CHECK_EQ(run("{ const module = 3; } var require; function f() { const exports = 1; } exports.a = module + require;"), std::string("3"));
+    }
+}
+
 TEST(aSourceGivenAwayPrintsTheSame)
 {
     // The source is freed once it is parsed: the printed names and literals are the tree's own.
@@ -747,6 +767,120 @@ TEST(aTreesTextsComeFromARegionThatStartsAgain)
     delete second;
 }
 #endif
+
+// Parsed by another thread and with no context, then compiled in one: the same module, and its functions are compiled later.
+TEST(aModuleIsParsedAheadByAnotherThread)
+{
+    const std::vector<std::string> params = {"exports", "require", "module"};
+    std::string many = "const a = require('./a'), { b } = require(\"b\"); if (a) require('../c'); function f() { return require('./later'); }\n";
+    for (int i = 0; i < 300; ++i)
+        many += "exports.f" + std::to_string(i) + " = function (x) { const name" + std::to_string(i) + " = 'text " + std::to_string(i) + "'; return name" +
+                std::to_string(i) + " + x + a; };\n";
+    std::vector<script::ParsedModule> modules;
+    std::thread([&] {
+        modules.emplace_back(many, "many.js", params);
+        modules.emplace_back("import d, { x } from './d.js'; export * from 'e'; export const y = x + d;", "esm.js", params);
+        modules.emplace_back("let let = 1 +;", "bad.js", params);
+        modules.emplace_back("export function never() { return `not ${'taken'}`; }", "unused.js", params);
+    }).join();
+    CHECK_EQ(modules[0].needs().size(), std::size_t(3));
+    CHECK_EQ(modules[0].needs()[2], std::string("../c"));
+    CHECK_EQ(modules[1].needs().size(), std::size_t(2));
+    CHECK(bool(modules[0]) && bool(modules[1]) && !modules[2]);
+    CHECK_EQ(modules[0].source(), std::string_view(many));
+
+    js::Context ctx;
+    script::ModuleInfo info;
+    js::Value run = ctx.run(ctx.compileModule(std::move(modules[0]), info));
+    CHECK(!info.isModule);
+    CHECK(!modules[0]);
+    js::Value exports = ctx.object();
+    run.call({exports, ctx.eval("(name) => name === './a' ? 7 : {}"), ctx.object()});
+    CHECK_EQ(exports.get("f12").call({js::Value(1)}).toString(), std::string("text 1217"));
+    CHECK_EQ(exports.get("f299").call({js::Value(1)}).toString(), std::string("text 29917"));
+    ctx.compileModule(std::move(modules[1]), info);
+    CHECK(info.isModule);
+    CHECK_EQ(info.requests.size(), std::size_t(2));
+    CHECK_EQ(info.exports.size(), std::size_t(1));
+}
+
+// The functions of a source this large are read by helper threads too (skim_ahead.hpp): what each of them does stays the same.
+TEST(aLargeModuleIsReadFromItsEndTooByOtherThreads)
+{
+    std::string source = "'use strict'; const kind = 'module'; var made = 0;\nexports.all = {};\n";
+    for (int i = 0; source.size() < 1200000; ++i) {
+        const std::string n = std::to_string(i);
+        source += "function plain" + n + "(a, b = 2, ...rest) {\n  // } not the end {\n  const re = /[/}]\\/function x() {/, t = `}${a + `${b}`}{`;\n"
+                  "  function inner(x) {\n    return x + " + n + ";\n  }\n  made++;\n  return inner(a) + b + rest.length + (re.test('/function x() {') ? 1 : 0);\n}\n";
+        source += "exports.all.plain" + n + " = plain" + n + ";\n";
+        source += "exports.all.object" + n + " = {\n  method(a) {\n    return super.toString === undefined ? 0 : this.own + a;\n  },\n"
+                  "  own: " + n + ",\n  value: function named" + n + "() { return typeof named" + n + "; },\n  async later() { return await 1; },\n"
+                  "  *each() { yield " + n + "; },\n  get two() { return 2; }\n};\n";
+        source += "/*\nfunction plain" + n + "() { return 'of a comment'; }\n*/\nexports.all.text" + n + " = `\nfunction plain" + n + "() { return 'of a text'; }\n`;\n";
+        source += "exports.all.Class" + n + " = class {\n  #x = " + n + ";\n  read() {\n    return this.#x + kind.length;\n  }\n"
+                  "  nested() {\n    return [1, 2].map((v) => v + this.#x);\n  }\n};\n";
+        if (i % 50 == 0)
+            source += "exports.all.where" + n + " = function () { return new Error('here').stack; };\n";
+    }
+    source += "exports.last = i => plain7(i);\n";
+    std::string whole;
+    for (int round = 0; round < 4; ++round) {
+        js::Context ctx;
+        script::ModuleInfo info;
+        js::Value run;
+        if (round % 2) {
+            script::ParsedModule module(source, "large.js", {"exports"});
+            CHECK(bool(module));
+            run = ctx.run(ctx.compileModule(std::move(module), info));
+        } else {
+            run = ctx.run(ctx.compileModule(source, "large.js", info, {"exports"}));
+        }
+        js::Value exports = ctx.object();
+        run.call({exports, ctx.object()});
+        ctx.global().set("m", exports);
+        const std::string got = ctx.eval(R"((() => {
+            const out = [];
+            for (const [name, v] of Object.entries(m.all)) {
+                if (name.startsWith('plain')) out.push(v(1), v(1, 5, 6, 7), v.length, v.name, String(v).length);
+                else if (name.startsWith('object')) out.push(v.method(3), v.value(), [...v.each()][0], v.two, v.method.name, String(v.value));
+                else if (name.startsWith('Class')) out.push(new v().read(), new v().nested().join());
+                else if (name.startsWith('where')) out.push(v().split('\n').filter((l) => l.includes('large.js')).slice(0, 1).join());
+                else out.push(v);
+            }
+            return out.join() + m.last(1);
+        })())").toString();
+        CHECK(got.find("of a comment") == std::string::npos);
+        CHECK(got.find("large.js:") != std::string::npos);
+        if (round == 0)
+            whole = got;
+        CHECK(got == whole);
+    }
+    // An error near the end of the source is the program's error, as if one thread had read it.
+    js::Context ctx;
+    script::ModuleInfo info;
+    try {
+        ctx.compileModule(source + "function wrong() {\n  return 1 + ;\n}\n", "large.js", info, {"exports"});
+        CHECK(false);
+    } catch (const script::Error& e) {
+        CHECK(std::string(e.what()).find("unexpected ';'") != std::string::npos);
+    }
+}
+
+// A source nested too deeply is an error on any thread, not the end of the process.
+TEST(aModuleNestedTooDeeplyIsAnErrorOnAnyThread)
+{
+    for (const auto& [open, close] : {std::pair<std::string, std::string>{"[", "]"}, {"(", ")"}, {"function f() {", "}"}, {"x = {a: ", "}"}, {"{", "}"}, {"() => ", "1"}, {"-", "1"}}) {
+        std::string source;
+        for (int i = 0; i < 200000; ++i)
+            source += open;
+        for (int i = 0; i < (close == "1" ? 1 : 200000); ++i)
+            source += close;
+        std::thread([&] {
+            script::ParsedModule module(source, "deep.js", {});
+            CHECK(!module);
+        }).join();
+    }
+}
 
 TEST(everyTestAgainThroughThePrinter)
 {

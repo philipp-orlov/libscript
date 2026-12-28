@@ -154,6 +154,8 @@ bool typedSet(VM& vm, JSTypedArray* t, double index, JSValue v);
 /// What an element of `kind` is made from `v`: a number, or a BigInt for the 64-bit kinds, owned; false with an exception
 /// pending when the conversion failed.
 bool typedConvert(VM& vm, ElemKind kind, JSValue v, JSValue* out);
+/// `n` elements of kind `from` as elements of kind `to`: both of numbers, or both of BigInts. Of one kind the two may overlap.
+void convertElements(ElemKind from, const std::uint8_t* source, ElemKind to, std::uint8_t* target, std::size_t n) noexcept;
 
 }  // namespace vm
 }  // namespace internal

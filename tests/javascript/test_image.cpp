@@ -327,3 +327,34 @@ TEST(imageWrittenAfterARunRunsInAnotherRealm)
         CHECK_EQ(b.run(loaded).toString(), std::string("2,4,6"));
     }
 }
+
+TEST(theCodeOfTheHostKeepsItsGlobals)
+{
+    js::Context ctx;
+    ctx.global().set("own", 1);
+    ctx.eval("Object.defineProperty(globalThis, 'made', { configurable: true, get: function get() { return this === globalThis ? 'made' : 'not'; }, set(v) {} });");
+    script::ModuleInfo info;
+    info.hostScope = true;
+    const auto host = [&](const char* source) {
+        script::ModuleInfo each = info;
+        return ctx.run(ctx.compileModule(source, "host.js", each, {}));
+    };
+    const js::Value read = host("return function read() { return [own, typeof Map, typeof Object, made, typeof later, typeof Intl].join(); };").call({});
+    const std::string intl = ctx.eval("typeof Intl").toString();
+    CHECK_EQ(read.call({}).toString(), "1,function,function,made,undefined," + intl);
+    ctx.keepHostGlobals();
+    // Stores, definitions, declarations and a delete of a program: its code sees them, the host's does not.
+    ctx.eval("own = 2; globalThis.Map = undefined; Object.defineProperty(globalThis, 'made', { value: 5 });"
+             "var later = 3; delete globalThis.Object;");
+    ctx.eval("let own = 7;");
+    CHECK_EQ(read.call({}).toString(), "1,function,function,made,number," + intl);
+    CHECK_EQ(ctx.eval("[own, globalThis.own, typeof Map, typeof Object, made, Reflect.ownKeys(globalThis).filter((k) => typeof k === 'symbol').length].join()").toString(),
+             std::string("7,2,undefined,undefined,5,0"));
+    // Code that the compilers have made reads the same.
+    CHECK_EQ(host("return function hot() { let n = 0; for (let i = 0; i < 20000; i++) n += own + (Map ? 1 : 0); return n; };").call({}).call({}).toInt(), 40000);
+    ctx.setHostGlobal("made", js::Value(9));
+    CHECK_EQ(read.call({}).toString(), "1,function,function,9,number," + intl);
+    CHECK_EQ(ctx.eval("made").toInt(), 5);
+    CHECK_EQ(host("return function store() { own = 4; return own; };").call({}).call({}).toInt(), 4);
+    CHECK_EQ(ctx.eval("globalThis.own").toInt(), 2);
+}

@@ -52,7 +52,7 @@ void FunctionTexts::list(Program& program)
 {
     program.listed = true;
     for (const auto& [start, f] : program.functions->functions) {
-        if (f.isArrow || f.known || f.size < kFunctionBytes || count_ >= kMost)
+        if (f.isArrow || f.isMethod || f.known || f.size < kFunctionBytes || count_ >= kMost)
             continue;
         auto& list = functions_[hashOf(program.source->substr(start))];
         if (list.size() < kAlike) {

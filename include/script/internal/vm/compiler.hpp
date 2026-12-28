@@ -20,8 +20,8 @@ namespace vm {
 class FunctionNotes final : public ecmascript::FunctionSink
 {
 public:
-    /// For `source`; there are none when it is too small to leave functions to compile.
-    explicit FunctionNotes(std::string_view source, bool evaluated = false);
+    /// For `source`; there are none when it is smaller than `from`.
+    explicit FunctionNotes(std::string_view source, std::size_t from = ecmascript::FunctionTexts::kLateBytes);
     explicit FunctionNotes(std::shared_ptr<ecmascript::ProgramFunctions> functions) : functions_(std::move(functions)) {}
     /// The table for the names of the program's tree (`TreeMemory`), as its functions are parsed again later. Null: any.
     ecmascript::NameTable* names() const noexcept { return functions_ ? &functions_->names : nullptr; }

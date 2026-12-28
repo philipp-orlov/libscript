@@ -14,10 +14,14 @@ The execution core for JavaScript, TypeScript, Python and Lua (`src/vm`). This p
 | Regexp compiler | `regexp_jit.cpp` | arm64 and x86-64 | native matchers for regular expressions |
 
 Two bytecode-level inliners feed the compilers: merge inlining (`merge_inline.cpp`) and recursion in place
-(`self_inline.cpp`). A function of a large program (64 KB) is compiled to bytecode at its first call (`CodeBlock::kLazy`):
+(`self_inline.cpp`). A function of a large program (64 KB) or of a module is compiled to bytecode at its first call (`CodeBlock::kLazy`):
 until then it is a stub that knows its header and the variables it captures. The parser drops the tree of such a function
 when it has read it. A summary stands for it (`FunctionSummary`: place, name, parameters, the names it mentions). All
 stubs of one program share its summaries, so a stub that is parsed at its first call steps over the functions inside it.
+
+`PreParser` reads such a function with no tree at all. What it says goes by the text of the function alone. So helper
+threads read the functions of a source of 512 KB or more too, from its end toward its start (`SkimAhead`). They only guess
+where a function starts. The parser takes the summary of a function when it comes to one that a helper has read.
 
 A large script often comes again with small changes. `FunctionTexts` keeps the summaries and the text of the last few large
 scripts. When the next one begins, it lists their functions by the start of the text. The parser then compares the text and steps
@@ -537,6 +541,11 @@ They run in this order. A letter in `GRAPH_OFF` turns a pass off in a build with
   `for...of`, array patterns and handlers, but then it has 120 instructions at most, with those
   that never ran: the copy has its handlers before those of the caller. Later rounds (`mergeAgain`) take
   calls that turned hot after the first compile. A generator's step may have 200 instructions.
+- **A function made in a callee.** Its `Closure` names in `c` where the callee's registers start in the copy. When it takes
+  variables of the callee's own function, `c` has `kClosureOfFn`, and the register before those holds that function (`closureFn`).
+- **Who gets the room.** All callees that count against the 600 instructions and 8 sites are collected first. Those in the
+  deepest loops go first, and of those of one depth the smallest. The loop of an array method counts as one more level. In the order of the code, a constructor took the room of a
+  callback in postcss, whose function was then made at each call: 7% slower.
 - **Callees of 81 to 130 instructions stay calls.** In place, they made the worst four iterations of
   stanford-crypto-pbkdf2 18% slower, and those of UniPoker and Box2D 11%. The mean did not change.
 - **Direct.** A call of a known function goes to its code. The stack pointer, `x25`, `x26` and `x29` keep their values over it.
@@ -646,6 +655,10 @@ leaves. On x86-64 and in tier 2 the code compares the epoch, so it leaves for an
 A variable of a closure is such a constant only while its block has one function (`CodeBlock::only`). A generator's function
 runs another block (`GenPlan::start`), so its body finds the function through that block. When a second function with the same
 body is made, `VM::functionMade` moves the epoch for the body, and the code of the body and of its step leaves.
+Functions of a block that are made anew all the time can have one box too: that of a variable around the function that makes them,
+when that one was made once. What a module declares or imports is such a variable in all functions within its functions.
+`VM::sharedBox` finds it along `CodeBlock::parent`. `tries.born` and `bornMore` of the block above count what `VM::newFunction`
+made of it and of its copies. When a second function of that block is made, the epoch moves for it.
 
 An object that methods are taken from gets a shape tree of its own (`VM::watchMethod`), so that no store cached before writes
 to it unseen. Of the objects on the way to it only the names matter. A class often has data beside its methods. A write of
@@ -1291,7 +1304,7 @@ the code where a getter answers. Where a function is copied for calls in place, 
 it gives a hole where a getter answers, and the call follows only then. A name read on numbers, strings and truth values goes
 to the table with the object they inherit from (`kAnyValue`).
 Of index names and `length`, the table learns only that a plain object with slots in place lacks them. An object that has elements
-has no slots in place. A String object that does not inherit from `String.prototype` directly is a dictionary, so that no plain
+has no slots in place. A store of `length` to a plain object is one of a name like others to the table of stores. A String object that does not inherit from `String.prototype` directly is a dictionary, so that no plain
 object has its shape. For names that the table does not hold, `hasOwnProperty` of a plain object asks `VM::ownNames`, by shape
 and name. `Reflect.get`, `Reflect.has` and `a[name]` of an array by one digit or `length` use a shared routine
 (`GraphStubs::named`).

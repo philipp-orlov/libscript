@@ -8,8 +8,8 @@
 //   alias(kind, code) -> what CLDR replaces a deprecated code of a kind ("language", "script", "territory", "variant",
 //     "subdivision") with, or undefined; languageAliases() -> [type, replacement, ...] of the language aliases with
 //     more than one subtag; unicodeType(key, type) -> the canonical type of a key of the -u- or -t- extension
-//   likely(tag, maximize) -> the tag with likely subtags added or removed; locales(collator) -> the tags ICU has
-//     data for
+//   likely(tag, maximize) -> the tag with likely subtags added or removed; hasLocale(tag, collator) -> whether ICU has data
+//     for the tag
 //   keywordValues(key, tag, common) -> the values of "ca" or "co" in the locale's order (only the common ones); numberingSystem(tag) -> its default;
 //     hourCycle(tag) -> "h11".."h24"; weekInfo(tag) -> [firstDay, minimalDays, weekend days...];
 //     scriptDirection(script) -> "rtl", "ltr" or undefined;
@@ -38,6 +38,7 @@
 #include <cstring>
 #include <ctime>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -46,6 +47,7 @@
 #include <windows.h>
 #else
 #include <dlfcn.h>
+#include <unistd.h>
 #endif
 
 #include "icu.hpp"
@@ -59,6 +61,37 @@ namespace internal {
 namespace icu {
 
 namespace {
+
+#if !defined(_WIN32) && !defined(__APPLE__)
+/// The highest version of ICU in the loader's list of the system's libraries or in the folders of LD_LIBRARY_PATH, or 0. (To ask
+/// the loader for each version that is not there takes 0.3 ms.)
+int listedMajor()
+{
+    std::string list;
+    if (std::FILE* const f = std::fopen("/etc/ld.so.cache", "rb")) {
+        char part[16 << 10];
+        while (const std::size_t n = std::fread(part, 1, sizeof part, f))
+            list.append(part, n);
+        std::fclose(f);
+    }
+    constexpr std::string_view kName = "libicuuc.so.";
+    int most = 0;
+    const char *at = list.data(), *const end = at + list.size();
+    while ((at = static_cast<const char*>(::memmem(at, std::size_t(end - at), kName.data(), kName.size())))) {
+        at += kName.size();
+        if (end - at > 2 && at[0] >= '6' && at[0] <= '9' && at[1] >= '0' && at[1] <= '9' && at[2] == '\0')
+            most = std::max(most, (at[0] - '0') * 10 + (at[1] - '0'));
+    }
+    if (const char* const path = std::getenv("LD_LIBRARY_PATH")) {
+        std::istringstream folders(path);
+        for (std::string folder; std::getline(folders, folder, ':');)
+            for (int major = 99; major > most; --major)
+                if (::access((folder + "/libicuuc.so." + std::to_string(major)).c_str(), F_OK) == 0)
+                    most = major;
+    }
+    return most;
+}
+#endif
 
 Api load()
 {
@@ -79,18 +112,23 @@ Api load()
     void* uc = nullptr;
     void* i18n = nullptr;
     std::string suffix;
-    for (int major = 99; major >= 60 && !i18n; --major) {
+    const auto open = [&](int major) {
         const std::string v = std::to_string(major);
         uc = ::dlopen(("libicuuc.so." + v).c_str(), RTLD_LAZY | RTLD_LOCAL);
         if (!uc)
-            continue;
+            return false;
         i18n = ::dlopen(("libicui18n.so." + v).c_str(), RTLD_LAZY | RTLD_LOCAL);
         if (!i18n) {
             ::dlclose(uc);
             uc = nullptr;
-            continue;
+            return false;
         }
         suffix = "_" + v;
+        return true;
+    };
+    if (const int listed = listedMajor(); listed == 0 || !open(listed)) {
+        for (int major = 99; major >= 60 && !open(major); --major) {
+        }
     }
 #endif
     if (!uc || !i18n)
@@ -694,19 +732,27 @@ Value intlNatives(script::Context& context)
         });
         return ctx.str(languageTag(out));
     }, 2);
-    def(context, n, "locales", [](CallInfo& ci) -> Value {
-        script::Context& ctx = ci.context();
-        const bool collator = ci.arg(0).toBool();
-        std::vector<std::string> out;
+    def(context, n, "hasLocale", [](CallInfo& ci) -> Value {
+        const std::string tag = argText(ci, 0);
+        const bool collator = ci.arg(1).toBool();
         const std::int32_t count = collator ? ICU(ucol_countAvailable)() : ICU(uloc_countAvailable)();
         for (std::int32_t i = 0; i < count; ++i) {
-            const char* id = collator ? ICU(ucol_getAvailable)(i) : ICU(uloc_getAvailable)(i);
-            const std::string tag = availableTag(id);
-            if (!tag.empty())
-                out.push_back(tag);
+            const char* const id = collator ? ICU(ucol_getAvailable)(i) : ICU(uloc_getAvailable)(i);
+            if (tag.compare(0, 2, id, 0, 2) != 0)
+                continue;
+            std::string had = availableTag(id);
+            if (had == tag)
+                return Value(true);
+            // zh-Hans-CN is there as zh-CN too, as in JavaScriptCore.
+            const std::size_t script = had.find('-');
+            const std::size_t region = script == std::string::npos ? script : had.find('-', script + 1);
+            if (region == std::string::npos || region - script != 5 || had.size() - region > 4 || had.find('-', region + 1) != std::string::npos)
+                continue;
+            if (had.erase(script, 5) == tag)
+                return Value(true);
         }
-        return array(ctx, out);
-    }, 1);
+        return Value(false);
+    }, 2);
     def(context, n, "keywordValues", [](CallInfo& ci) -> Value {
         script::Context& ctx = ci.context();
         const std::string key = argText(ci, 0);

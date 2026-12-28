@@ -520,12 +520,6 @@ bool setProperty(VM& vm, JSValue base, Key key, JSValue value, bool strict)
             return typedSet(vm, static_cast<JSTypedArray*>(receiver), n, value);
         }
     }
-    if (receiver->cls() == ObjClass::String) {
-        JSValue text = unwrapped(base, ObjClass::String);
-        std::uint32_t index;
-        if (isString(text) && (key == vm.atoms.length || (arrayIndexOf(key, &index) && index < asString(text)->length)))
-            return refuse(vm, strict, "Cannot assign to read only property of a String");
-    }
     if (receiver->cls() == ObjClass::Arguments && argumentsWriteGoesSlow(vm, static_cast<JSArray*>(receiver), key)) [[unlikely]]
         slowArguments(vm, static_cast<JSArray*>(receiver));
     if (argumentsKeyIsInherited(vm, receiver, key)) [[unlikely]]
@@ -568,6 +562,12 @@ bool setProperty(VM& vm, JSValue base, Key key, JSValue value, bool strict)
     for (JSObject* p = receiver; p; p = p->proto(vm)) {
         if (p != receiver && proxyOf(p))
             return proxySet(vm, p, key, value, base, strict);
+        if (p->cls() == ObjClass::String) {
+            const JSValue text = unwrapped(toJSValue(p), ObjClass::String);
+            std::uint32_t index;
+            if (isString(text) && (key == vm.atoms.length || (arrayIndexOf(key, &index) && index < asString(text)->length)))
+                return refuse(vm, strict, "Cannot assign to read only property of a String");
+        }
         if (p != receiver && p->cls() == ObjClass::TypedArray) {
             // A typed array on the chain takes a numeric name: nothing is stored for an index it does not have, and an
             // element it has is a writable property that the receiver gets one of its own for.

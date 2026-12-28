@@ -60,7 +60,8 @@ NATIVE(intlTemporal)
 
 }  // namespace
 
-JSValue intlExports(VM& vm)
+/// `dates`: a formatter of dates is about to be made.
+JSValue intlExports(VM& vm, bool dates)
 {
     if (!vm.intl.isUndefined())
         return vm.intl;
@@ -69,8 +70,8 @@ JSValue intlExports(VM& vm)
         return vm.intl;
     }
     // The first formatter of dates or relative times makes ICU build its tables of likely subtags, some 2 ms: a helper has
-    // them made while this thread runs what comes before that.
-    if (vm.ctx.options.helperThreads)
+    // them made while this thread runs what comes before that. (The names that a program has are interned.)
+    if (vm.ctx.options.helperThreads && (dates || vm.ctx.findInterned(u"DateTimeFormat") || vm.ctx.findInterned(u"RelativeTimeFormat")))
         giveHelper([](void*) {
             char out[16];
             icu::UErrorCode status = 0;
@@ -112,7 +113,7 @@ bool intlLoaded() noexcept { return icu::api().loaded; }
 
 bool intlCall(VM& vm, const char* name, const JSValue* args, std::uint32_t argc, JSValue* out)
 {
-    const JSValue exports = intlExports(vm);
+    const JSValue exports = intlExports(vm, std::string_view(name) == "dateToLocaleString");
     if (exports.isNull())
         return false;
     *out = exports;

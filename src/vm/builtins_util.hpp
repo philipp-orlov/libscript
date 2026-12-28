@@ -683,7 +683,7 @@ void lazyGlobal(VM& vm, const LazyGlobal* g);
 /// The global `Intl`, made at its first read (builtins_intl.cpp).
 void installIntl(VM& vm);
 /// What intl.js exports, made at the first call: null when the system has no ICU, or the exception sentinel. Not counted.
-JSValue intlExports(VM& vm);
+JSValue intlExports(VM& vm, bool dates = false);
 /// Append the image of intl.js to `out` (`Context::builtinImage`).
 bool intlImage(VM& vm, std::vector<std::uint8_t>& out);
 /// Calls function `name` of intl.js: `*out` is its result (or the exception sentinel). False, with nothing done, when

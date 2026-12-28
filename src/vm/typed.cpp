@@ -75,6 +75,89 @@ bool typedSet(VM& vm, JSTypedArray* t, double index, JSValue v)
     return true;
 }
 
+namespace {
+
+/// Elements of `T` as `N`s, and back.
+template <class T, class N>
+void readAs(const std::uint8_t* p, N* to, std::size_t n) noexcept
+{
+    for (std::size_t i = 0; i < n; ++i) {
+        T v;
+        std::memcpy(&v, p + i * sizeof(T), sizeof(T));
+        to[i] = N(v);
+    }
+}
+template <class T, class N>
+void writeAs(const N* from, std::uint8_t* p, std::size_t n) noexcept
+{
+    for (std::size_t i = 0; i < n; ++i) {
+        const T v = T(from[i]);
+        std::memcpy(p + i * sizeof(T), &v, sizeof(T));
+    }
+}
+/// The integer kinds, modulo 2^32 as far as `N` is that.
+template <class N>
+void readInts(ElemKind kind, const std::uint8_t* p, N* to, std::size_t n) noexcept
+{
+    switch (kind) {
+    case ElemKind::Int8: readAs<std::int8_t>(p, to, n); break;
+    case ElemKind::Int16: readAs<std::int16_t>(p, to, n); break;
+    case ElemKind::Uint16: readAs<std::uint16_t>(p, to, n); break;
+    case ElemKind::Int32: readAs<std::int32_t>(p, to, n); break;
+    case ElemKind::Uint32: readAs<std::uint32_t>(p, to, n); break;
+    default: readAs<std::uint8_t>(p, to, n); break;
+    }
+}
+
+}  // namespace
+
+void convertElements(ElemKind from, const std::uint8_t* source, ElemKind to, std::uint8_t* target, std::size_t n) noexcept
+{
+    const std::size_t size = kElemSize[std::size_t(from)], out = kElemSize[std::size_t(to)];
+    const auto wraps = [](ElemKind k) { return k == ElemKind::Int8 || k == ElemKind::Uint8 || (k >= ElemKind::Int16 && k <= ElemKind::Uint32); };
+    const bool ints = wraps(from) || from == ElemKind::Uint8Clamped;
+    if (from == to || (size == out && ((ints && wraps(to)) || isBigKind(from))) || (from == ElemKind::Uint8 && to == ElemKind::Uint8Clamped)) {
+        if (n)
+            std::memmove(target, source, n * size);
+        return;
+    }
+    constexpr std::size_t kBlock = 256;
+    for (std::size_t m; n; n -= m, source += m * size, target += m * out) {
+        m = std::min(n, kBlock);
+        if (ints && wraps(to)) {
+            std::uint32_t words[kBlock];
+            readInts(from, source, words, m);
+            if (out == 1)
+                writeAs<std::uint8_t>(words, target, m);
+            else if (out == 2)
+                writeAs<std::uint16_t>(words, target, m);
+            else
+                writeAs<std::uint32_t>(words, target, m);
+            continue;
+        }
+        double numbers[kBlock];
+        if (ints)
+            readInts(from, source, numbers, m);
+        else if (from == ElemKind::Float32)
+            readAs<float>(source, numbers, m);
+        else if (from == ElemKind::Float64)
+            std::memcpy(numbers, source, m * 8);
+        else
+            for (std::size_t i = 0; i < m; ++i) {
+                std::uint16_t half;
+                std::memcpy(&half, source + 2 * i, 2);
+                numbers[i] = halfToDouble(half);
+            }
+        if (to == ElemKind::Float64)
+            std::memcpy(target, numbers, m * 8);
+        else if (to == ElemKind::Float32)
+            writeAs<float>(numbers, target, m);
+        else
+            for (std::size_t i = 0; i < m; ++i)
+                storeNumber(to, target + i * out, numbers[i]);
+    }
+}
+
 }  // namespace vm
 }  // namespace internal
 }  // namespace script

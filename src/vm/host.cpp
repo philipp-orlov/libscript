@@ -970,6 +970,21 @@ Value global(ContextImpl& ctx)
     return toValue(vm, toJSValue(vm.global));
 }
 
+void keepHostGlobals(ContextImpl& ctx)
+{
+    Locked lock(ctx);
+    ctx.vm().keepHostGlobals();
+}
+
+void setHostGlobal(ContextImpl& ctx, std::string_view name, const Value& value)
+{
+    VM& vm = ctx.vm();
+    Locked lock(ctx);
+    const Key key = keyOf(vm, name);
+    vm.setHostGlobal(key, fromValue(vm, value), attr::kWritable | attr::kConfigurable);
+    detail::decRef(key);
+}
+
 std::uint32_t createRealm(ContextImpl& ctx)
 {
     VM& vm = ctx.vm();
@@ -1631,7 +1646,15 @@ struct SharedBlock
     std::uint8_t* data = nullptr;
     std::size_t size = 0;      ///< the byte length when it was shared
     std::size_t capacity = 0;
-    ~SharedBlock() { std::free(data); }
+    void (*release)(void*, void*) = nullptr;  ///< of bytes that the host owns
+    void* owner = nullptr;
+    ~SharedBlock()
+    {
+        if (release)
+            release(data, owner);
+        else
+            std::free(data);
+    }
 };
 
 void releaseShared(void*, void* owner) noexcept { delete static_cast<std::shared_ptr<SharedBlock>*>(owner); }
@@ -1672,6 +1695,19 @@ Value newSharedArrayBuffer(ContextImpl& ctx, const std::shared_ptr<void>& memory
     o->setProto(vm, vm.protos.sharedArrayBuffer);
     bufferStateOf(o)->shared = true;
     return adopt(vm, toJSValue(o));
+}
+
+Value newExternalSharedArrayBuffer(ContextImpl& ctx, void* data, std::size_t size, void (*release)(void*, void*), void* owner)
+{
+    static const auto keep = [](void*, void*) {};
+    const auto block = std::make_shared<SharedBlock>();
+    block->data = static_cast<std::uint8_t*>(data);
+    block->size = block->capacity = size;
+    block->release = keep;  // (While this may throw, the bytes are the caller's.)
+    Value v = newSharedArrayBuffer(ctx, block);
+    block->release = release ? release : +keep;
+    block->owner = owner;
+    return v;
 }
 
 Value newHtmlDDA(ContextImpl& ctx)

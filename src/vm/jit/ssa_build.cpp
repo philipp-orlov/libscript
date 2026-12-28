@@ -496,9 +496,19 @@ Graph build(const CodeBlock& code, const std::vector<std::int8_t>* known, const 
     if (!code.handlers.empty()) {
         // What the handlers write, and the code only they lead to: the baseline code has run it when it comes in at a loop's
         // head.
+        // (Where such code goes back to a loop's head, a turn that ends in the handler is one, and all that the loop writes
+        // before it: a count before the `try`.)
         Bits& w = outside;
-        for (const Block& bl : g.blocks)
-            if (!bl.reached)
+        std::vector<std::uint8_t> around(nb, 0);
+        for (std::uint32_t b = 0; b < nb; ++b) {
+            around[b] = around[b] || !g.blocks[b].reached;
+            if (!g.blocks[b].reached)
+                for (std::uint32_t s : g.blocks[b].succs)
+                    for (std::uint32_t k = s; k < b; ++k)
+                        around[k] = 1;
+        }
+        for (std::uint32_t b = 0; b < nb; ++b)
+            if (const Block& bl = g.blocks[b]; around[b])
                 for (std::uint32_t i = bl.start; i < bl.end; i = opt::nextOf(code, i)) {
                     for (std::uint16_t r : eff[i].wr)
                         bitSet(w, r);

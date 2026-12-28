@@ -4709,14 +4709,15 @@ struct GraphEmit
         a.rawImm(kT3, k + 1);
         ld(At::StrW, kT3, o, kArrayLength);
     }
-    /// Whether the prototype `imm` is on the chain of a value.
+    /// Whether the prototype in the low 48 bits of `imm` is on the chain of a value; its number (`VM::instanceNumber`) is above them.
     int instOf(Id v, int o, Label& no)
     {
         using namespace graph;
         const Node& n = nd(v);
         const std::uint16_t t = nd(n.in[0]).type;
         Label& bad = out(v);
-        Label walk, yes;
+        Label yes;
+        const std::uint32_t number = std::uint32_t(n.imm >> 48);
         if (t != ty::Obj)
             checkType(o, ty::Obj, t && !(t & ~ty::Cell), no);
         if (n.aux) {
@@ -4730,20 +4731,63 @@ struct GraphEmit
         cond(EQ, bad);
         cmpWI(kT3, int(ObjClass::Function));
         cond(EQ, bad);
-        std::uint32_t f = 0;
-        A64::rawLogical(kShapeIndexMask, false, &f);
-        movX(kT1, o);  // (`o` may be in `kT0`)
-        a.rawImm(kT2, reinterpret_cast<std::uint64_t>(B.vm_.shapeTable()));
-        a.rawImm(kT0, n.imm);
-        a.bind(walk);
-        ld(At::LdrW, kT3, kT1, 0);
-        a.raw(0x12000000u | f | unsigned(kT3) << 5 | kT3);
-        a.rawMemAt(At::LdrX, kT3, kT2, kT3);
-        ld(At::LdrX, kT1, kT3, kShapeProto);
-        a.rawZero(false, true, kT1, no);
-        cmpX(kT1, kT0);
-        cond(NE, walk);
+        const auto walkUp = [this, proto = n.imm << 16 >> 16](int from, Label& none) {
+            std::uint32_t f = 0;
+            Label walk;
+            A64::rawLogical(kShapeIndexMask, false, &f);
+            movX(kT1, from);  // (it may be in `kT0`)
+            a.rawImm(kT2, reinterpret_cast<std::uint64_t>(B.vm_.shapeTable()));
+            a.rawImm(kT0, proto);
+            a.bind(walk);
+            ld(At::LdrW, kT3, kT1, 0);
+            a.raw(0x12000000u | f | unsigned(kT3) << 5 | kT3);
+            a.rawMemAt(At::LdrX, kT3, kT2, kT3);
+            ld(At::LdrX, kT1, kT3, kShapeProto);
+            a.rawZero(false, true, kT1, none);
+            cmpX(kT1, kT0);
+            cond(NE, walk);
+        };
+        if (!number) {
+            walkUp(o, no);
+            a.bind(yes);
+            return kAlways;
+        }
+        // The answer for its shape, if it is known (`VM::instances`).
+        const auto place = [this, number](int shape) {
+            std::uint32_t f = 0;
+            A64::rawLogical((1u << VM::kInstanceBits) - 1, false, &f);
+            a.rawImm(kT2, reinterpret_cast<std::uint64_t>(B.vm_.instances));
+            a.raw(0x11000000u | (number * 37 & 0xFFF) << 10 | unsigned(shape) << 5 | unsigned(kT1));  // add w15, shape, #n
+            a.raw(0x12000000u | f | unsigned(kT1) << 5 | unsigned(kT1));
+        };
+        Label& ask = labels.emplace_back();
+        Label& known = labels.emplace_back();
+        ld(At::LdrW, kT3, o, 0);
+        place(kT3);
+        a.rawMemAt(At::LdrX, kT2, kT2, kT1);
+        a.raw(0xF2C00000u | number << 5 | unsigned(kT3));  // movk x17, #number, lsl #32
+        rrr(0xCA000000u, kT3, kT2, kT3);
+        a.rawZero(false, true, kT3, no);
+        rrr(0xAB000000u, kZ, kT3, kT3);  // (the top bit alone)
+        cond(NE, ask);
         a.bind(yes);
+        a.bind(known);
+        later.push_back([this, o, number, walkUp, place, &ask, &known, &no] {
+            constexpr int kT4 = 27;
+            Label none;
+            a.bind(ask);
+            ld(At::LdrW, kT4, o, 0);
+            a.raw(0xF2C00000u | number << 5 | unsigned(kT4));
+            walkUp(o, none);
+            place(kT4);
+            a.raw(0xB2410000u | unsigned(kT4) << 5 | unsigned(kT4));  // orr x27, x27, #1 << 63
+            a.rawMemAt(At::StrX, kT4, kT2, kT1);
+            a.rawBranch(known);
+            a.bind(none);
+            place(kT4);
+            a.rawMemAt(At::StrX, kT4, kT2, kT1);
+            a.rawBranch(no);
+        });
         return kAlways;
     }
     template <class F>

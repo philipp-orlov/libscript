@@ -4450,7 +4450,7 @@ struct GraphLower
             const Id tok = ckShape(k, f->h.shape);
             ckBits(ldSlot(k, f->h.shape, 2, f->h.aux, tok), want.bits);
         }
-        const Id v = make1(NOp::InstOf, ty::Bool, asTag(reg(in.b)), reinterpret_cast<std::uint64_t>(asObject(want)));
+        const Id v = make1(NOp::InstOf, ty::Bool, asTag(reg(in.b)), reinterpret_cast<std::uint64_t>(asObject(want)) | std::uint64_t(vm.instanceNumber(asObject(want))) << 48);
         // A shape of its objects that the code meets, the next one if it can be: compared first.
         for (std::size_t k = 0, n = code.code.size(); k < n && !at(v).aux; ++k) {
             const Ins& c = code.code[(i_ + k) % n];

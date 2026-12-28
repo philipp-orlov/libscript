@@ -1540,6 +1540,20 @@ struct VM : EngineRuntime, RealmState
         std::uint32_t shape;
         bool own;
     };
+    /// Whether objects of a shape are instances of a class, as optimized code found it: by the shape and by the number of the class's
+    /// prototype (`instanceNumber`), the answer in the top bit. Forgotten when a prototype gets another prototype, and at each
+    /// collection. Made with the first number.
+    static constexpr unsigned kInstanceBits = 10;
+    std::uint64_t* instances = nullptr;
+    std::unordered_map<const JSObject*, std::uint32_t> instanceNumbers;  ///< a number is of one object for good; not counted
+    std::uint32_t instancesMade = 0;
+    /// The number of a prototype, 1 to 65535; 0 when there is none left, or no memory.
+    std::uint32_t instanceNumber(const JSObject* proto);
+    void forgetInstances() noexcept
+    {
+        if (instances)
+            std::fill_n(instances, std::size_t(1) << kInstanceBits, std::uint64_t(0));
+    }
     void forgetSupers() noexcept { std::fill(std::begin(emptySupers), std::end(emptySupers), nullptr); }
     void clearTrapSet(TrapSet& s) noexcept
     {

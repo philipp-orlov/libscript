@@ -551,6 +551,8 @@ struct VM::Tracer
             vm.clearTrapSet(s);
         vm.forgetAccessors();
         vm.forgetSupers();
+        vm.forgetInstances();
+        vm.instanceNumbers.clear();
         std::fill(std::begin(vm.ownNames), std::end(vm.ownNames), VM::OwnName{});
         std::fill(std::begin(vm.pristineGenerators), std::end(vm.pristineGenerators), PristineGenerator{});
         for (VM::SplitHit& hit : vm.splitHits)

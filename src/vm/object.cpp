@@ -1148,6 +1148,7 @@ void JSObject::setProto(VM& vm, JSObject* next)
             vm.hasInstanceGained();
         vm.invalidateChain(this);
         vm.protoLosesNames();
+        vm.forgetInstances();
     }
 }
 

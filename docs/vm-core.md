@@ -1247,7 +1247,7 @@ the code where a getter answers. Where a function is copied for calls in place, 
 it gives a hole where a getter answers, and the call follows only then. A name read on numbers, strings and truth values goes
 to the table with the object they inherit from (`kAnyValue`).
 Of index names and `length`, the table learns only that a plain object with slots in place lacks them. An object that has elements
-has no slots in place. A String object that does not inherit from `String.prototype` directly is a dictionary, so that no plain
+has no slots in place. A store of `length` to a plain object is one of a name like others to the table of stores. A String object that does not inherit from `String.prototype` directly is a dictionary, so that no plain
 object has its shape. For names that the table does not hold, `hasOwnProperty` of a plain object asks `VM::ownNames`, by shape
 and name. `Reflect.get`, `Reflect.has` and `a[name]` of an array by one digit or `length` use a shared routine
 (`GraphStubs::named`).

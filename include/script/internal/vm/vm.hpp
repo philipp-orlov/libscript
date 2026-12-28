@@ -548,6 +548,7 @@ struct RealmState
     /// The original `Array.prototype[Symbol.iterator]` and `%ArrayIteratorPrototype%.next`: while they are in place an
     /// array is iterated by index. Not counted (the prototypes hold them).
     JSValue origArrayValues = JSValue::undefined();
+    JSValue origTypedValues = JSValue::undefined();   ///< the same of the typed arrays
     JSValue origIteratorNext = JSValue::undefined();  ///< the `next` of array iterators, as made
     /// `String.prototype[Symbol.iterator]` as made, counted (`stringIterationIntact`).
     JSValue origStringIterator = JSValue::undefined();
@@ -572,6 +573,8 @@ struct RealmState
     /// made (`arrayIterationIntact`), both watched.
     std::uint32_t arrayIterationEpoch = ~0u;
     std::uint32_t stringIterationEpoch = ~0u;  ///< the same for strings
+    std::uint32_t typedIterationEpoch = ~0u;   ///< the same for the kinds of typed arrays in `typedIterationKinds` (a bit each)
+    std::uint32_t typedIterationKinds = 0;
     /// Where `globalEpoch` was when `Object.prototype` was found with no `then`, and plain objects' shapes over it found
     /// with none of their own since (`bi::noThen`): such an object is no thenable while it stands.
     std::uint32_t noThenEpoch = ~0u;
@@ -601,7 +604,7 @@ struct RealmState
     /// The array methods that call back, written in JavaScript (builtins_array.cpp): made at the first use, undefined
     /// before. `callbackElements`: the elements the native loops of those methods have done, up to where the
     /// JavaScript loops take over.
-    JSValue scriptCallbacks[24];
+    JSValue scriptCallbacks[26];
     /// The built-in functions written in JavaScript (builtins_script.cpp): made at the first use, undefined before.
     JSValue scriptBuiltins[16];
     /// What intl.js exports (builtins_intl.cpp): undefined before the first use of Intl, null with no ICU on the system.
@@ -1646,6 +1649,7 @@ struct VM : EngineRuntime, RealmState
     /// `makeString`'s strings of one character below 256 (and, last, the empty one), each counted; undefined until made.
     JSValue smallStrings[257];
     std::uint32_t callbackElements = 0;
+    std::uint64_t mergedCompare = 0;  ///< the block (`rootUid`) of the comparison that `mergeInScript` sorts by, once there is one
     /// The frames `attachStack` described (the limit, then the uid of the code and the place in it for each) and the text
     /// for them: an error made again in the same place takes that text, joined to its own first line.
     struct StackSeen

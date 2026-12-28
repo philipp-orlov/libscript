@@ -9029,6 +9029,9 @@ void Baseline::jumps(std::uint32_t i, const Ins& in)
         restorePool(i);
         a_.test32(RAX, RAX);
         a_.jcc(CE, no);
+        a_.aluI32(7, RAX, 2);
+        a_.jcc(CNE, on);
+        noteElem(i, elemprof::kArrayEntries, RCX);
         a_.bind(on);
         note(kPairsSeen);
         a_.jmp(yes);

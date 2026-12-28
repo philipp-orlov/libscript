@@ -509,6 +509,7 @@ enum : std::uint16_t {
     /* Whether a string begins (`aux` & 1: ends) with the `aux` >> 1 units below 256 that are the bytes of `imm`. */ \
     X(HasText, I32, nf::Pure | nf::Guard)                         \
     X(CharStr, Tag, nf::Pure | nf::Guard)                         \
+    X(NextChar, Tag, nf::Pure | nf::Guard | nf::Cold)             \
     X(Join, Tag, nf::Pure | nf::Guard | nf::Cold)                 \
     X(StrOrder, I32, nf::Pure | nf::Guard | nf::Cold)             \
     X(Append, Tag, nf::Effect | nf::Guard | nf::Cold)             \

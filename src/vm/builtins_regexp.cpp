@@ -2542,7 +2542,8 @@ struct MatchAllIter : IteratorState
             return 0;
         // (A plain RegExp runs no code of the program: what it is stays so over the match.)
         const bool plain = execPristine(vm, re);
-        JSValue r = plain ? builtinExec(vm, re, text) : regExpExec(vm, re, text);
+        const std::uint64_t quick = plain ? execDirect<false>(vm, re, text) : 0;
+        JSValue r = quick ? JSValue::raw(quick) : plain ? builtinExec(vm, re, text) : regExpExec(vm, re, text);
         if (r.isException()) {
             done = true;
             return -1;

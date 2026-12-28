@@ -168,7 +168,8 @@ void Baseline::wordsOf(VM& vm, CodeBlock* code, std::uint32_t i, std::vector<std
         const JSValue* const next = iterators->findOwn(vm, vm.atoms.next, &attrs);
         ValidityCell* const ofArray = vm.validityOf(arrays);
         ValidityCell* const ofNext = vm.validityOf(iterators);
-        if (!iter || !next || *iter != vm.origArrayValues || *next != vm.origIteratorNext || !ofArray->valid || !ofNext->valid) {
+        if (!iter || !next || *iter != vm.origArrayValues || *next != vm.origIteratorNext || !ofArray->valid || !ofNext->valid ||
+            iterators->findOwn(vm, vm.atoms.return_)) {
             to.push_back(0);
             return;
         }

@@ -1214,8 +1214,6 @@ struct Pass
     /// Objects nothing but ways out want are not made: each such way makes them, from what their slots would hold.
     void objects()
     {
-        if (!g.code->handlers.empty())
-            return;  // (a handler finds them in the frame)
         for (GBlock& b : g.blocks)
             b.state = kNo;  // (nothing moves any more)
         const std::uint32_t nb = std::uint32_t(g.blocks.size());
@@ -1454,8 +1452,6 @@ struct Pass
     /// that nothing but ways out want then is not made: they name a `Lit`, one for each number of elements it has by then.
     bool literals()
     {
-        if (!g.code->handlers.empty())
-            return false;  // (a handler finds them in the frame)
         struct Array { Id made; List<Id> puts; bool good = true, open = false; };
         List<Array> all;
         List<std::uint32_t> of(g.nodes.size(), kNo);  // which array: of the array, and of `LdElems`
@@ -1496,6 +1492,7 @@ struct Pass
                             all[of[x]].good = false;
             }
         bool any = false;
+        List<std::pair<std::uint32_t, Id>> loops;  // that read an array made before them at places they count
         for (GBlock& b : g.blocks)
             for (Id v : b.code) {
                 Node& n = g.nodes[v];
@@ -1506,11 +1503,17 @@ struct Pass
                     continue;
                 if (n.op == NOp::LdElem || n.op == NOp::LdElemAny) {
                     const Node& i = g.nodes[g.real(n.in[1])];
-                    if (i.op != NOp::KI32 || i.imm >= a.puts.size()) {
+                    const bool past = i.op == NOp::KI32 && i.imm >= a.puts.size() && i.imm < 1u << 31 && n.op == NOp::LdElemAny && n.cond;
+                    if (i.op != NOp::KI32 || (i.imm >= a.puts.size() && !past)) {
                         a.open = true;
+                        if (i.op != NOp::KI32 && b.loop != kNo && !inLoop(g.nodes[a.made].block, b.loop))
+                            loops.emplace_back(b.loop, a.made);
                         continue;
                     }
-                    replace(v, g.real(g.nodes[a.puts[i.imm]].in[1]));
+                    if (past)
+                        toConst(n, NOp::KTag, n.cond == 1 ? JSValue::hole().bits : JSValue::undefined().bits, n.cond == 1 ? ty::Hole : ty::Undef);
+                    else
+                        replace(v, g.real(g.nodes[a.puts[i.imm]].in[1]));
                 } else if (n.op == NOp::LdLen || n.op == NOp::LdLenAny) {
                     toInt(n, std::int64_t(a.puts.size()));
                 } else {
@@ -1522,7 +1525,80 @@ struct Pass
             if (a.good && !a.open && literals_ < kMostUnmade)
                 unmake(a.made, a.puts), any = true;
         settle();
+        // A loop along one, of rounds that are known: all of them one after the other, and each reads at a place that is known.
+        for (const auto& [h, made] : loops)
+            if (const Ends e = endOf(h, made, std::uint32_t(all[of[made]].puts.size())); e.test != kNo && unrollOne(h, &e)) {
+                values();
+                return true;
+            }
         return any;
+    }
+    /// Where a loop ends: the test of a branch out of it, what that says then, and the round, from 0.
+    struct Ends
+    {
+        Id test = kNo;
+        bool says = false;
+        std::uint32_t round = 0;
+    };
+    static constexpr std::uint32_t kWholeRounds = 9;  ///< the most rounds a loop is copied for (the last may only ask)
+    /// The first end of the loop `h` that a count from a known number to a known number says, or that of a walk along `array`, which has
+    /// `length` elements.
+    Ends endOf(std::uint32_t h, Id array, std::uint32_t length) const
+    {
+        Ends e;
+        e.round = kWholeRounds;
+        if (g.blocks[h].preds.size() != 2)
+            return e;
+        const std::size_t back = g.blocks[h].preds[0] >= h ? 0 : 1;
+        const auto plus = [&](Id v, Id* of) -> std::int64_t {  // (`v` is `*of` and this)
+            const Node& n = g.nodes[v];
+            *of = v;
+            if (n.op != NOp::AddI && n.op != NOp::AddIO)
+                return 0;
+            const bool imm = n.flag & kFImm;
+            if (!imm && g.nodes[g.real(n.in[1])].op != NOp::KI32)
+                return 0;
+            *of = g.real(n.in[0]);
+            return std::int32_t(std::uint32_t(imm ? n.imm : g.nodes[g.real(n.in[1])].imm));
+        };
+        for (std::uint32_t b = h; b < g.blocks.size(); ++b) {
+            const GBlock& bl = g.blocks[b];
+            if (bl.gone || !inLoop(b, h) || bl.succs.size() != 2 || !dominates(b, g.blocks[h].preds[back]) || inLoop(bl.succs[0], h) == inLoop(bl.succs[1], h) ||
+                g.nodes[bl.code.back()].op != NOp::Br)
+                continue;
+            const bool says = !inLoop(bl.succs[0], h);
+            const Id test = g.real(g.nodes[bl.code.back()].in[0]);
+            const Node& c = g.nodes[test];
+            Id x = c.in[0] == kNo ? kNo : g.real(c.in[0]);
+            std::int64_t limit = length;
+            std::uint8_t cond = GE;
+            if (c.op == NOp::CmpT && c.cond == EQ && (c.flag & kFImm) && c.imm == JSValue::hole().bits && g.nodes[x].op == NOp::LdElemAny &&
+                g.nodes[x].cond == 1 && g.real(g.nodes[x].in[0]) == array) {
+                x = g.real(g.nodes[x].in[1]);
+            } else if (c.op == NOp::CmpI && ((c.flag & kFImm) || g.nodes[g.real(c.in[1])].op == NOp::KI32)) {
+                limit = std::int32_t(std::uint32_t(c.flag & kFImm ? c.imm : g.nodes[g.real(c.in[1])].imm));
+                cond = c.cond;
+            } else {
+                continue;
+            }
+            Id i, j;
+            const std::int64_t off = plus(x, &i);
+            if (g.nodes[i].op != NOp::Phi || g.nodes[i].block != h)
+                continue;
+            const auto& in = g.lists[g.nodes[i].ext];
+            const Node& first = g.nodes[g.real(in[1 - back])];
+            const std::int64_t step = plus(g.real(in[back]), &j);
+            if (first.op != NOp::KI32 || j != i || !step)
+                continue;
+            for (std::uint32_t k = 0; k < e.round; ++k) {
+                const std::int64_t at = std::int32_t(std::uint32_t(first.imm)) + step * k + off;
+                const bool is = cond == GE ? at >= limit : cond == LT ? at < limit : cond == GT ? at > limit : cond == LE ? at <= limit
+                              : cond == EQ ? at == limit : cond == NE ? at != limit : !says;
+                if (is == says)
+                    e = Ends{test, says, k};
+            }
+        }
+        return e;
     }
     std::size_t literals_ = 0;
     void unmake(Id made, const List<Id>& puts)
@@ -1651,8 +1727,6 @@ struct Pass
     /// function in each round); the ways out before that make it themselves.
     void closures()
     {
-        if (!g.code->handlers.empty())
-            return;  // (a handler finds it in the frame)
         const std::uint32_t nb = std::uint32_t(g.blocks.size());
         List<Id> all;
         for (const GBlock& b : g.blocks)
@@ -3597,8 +3671,6 @@ struct Pass
     /// one there takes over what is stored by then, and the first is left to the ways out (`objects`).
     bool lateObjects()
     {
-        if (!g.code->handlers.empty())
-            return false;  // (a handler finds them in the frame)
         findOwn(true);
         List<Id> all;
         for (const GBlock& b : g.blocks)
@@ -4129,9 +4201,11 @@ struct Pass
                 }
         return any;
     }
-    /// The nodes it has added.
-    std::size_t unrollOne(std::uint32_t h)
+    /// The nodes it has added. `whole`: as many rounds as the loop has, which ends there.
+    std::size_t unrollOne(std::uint32_t h, const Ends* whole = nullptr)
     {
+        if (whole && !whole->round)
+            return toBool(g.nodes[whole->test], whole->says);
         const std::uint32_t pre = preheader(h), nb = std::uint32_t(g.blocks.size());
         if (pre == kNo || g.blocks[h].preds.size() != 2)
             return 0;
@@ -4152,16 +4226,16 @@ struct Pass
             for (Id v : g.blocks[b].code) {
                 const Node& n = g.nodes[v];
                 // (With `StElemN` the copies took more time to make than they saved: heaps and sorts, whose loops do few rounds.)
-                if (runsCode(n.op) || writesFrame(n.op) || n.op == NOp::StElemN || (g.flags(v) & (nf::Call | nf::Cold | nf::JsCall)))
+                if (runsCode(n.op) || writesFrame(n.op) || n.op == NOp::StElemN || (!whole && (g.flags(v) & (nf::Call | nf::Cold | nf::JsCall))))
                     return 0;
                 size += !isConst(n.op);
                 phis += b == h && n.op == NOp::Phi;
                 elements = elements || n.op == NOp::CkBound;
             }
         }
-        if (size > 200 || body.size() > 8 || (phis < 3 && !elements))
+        if (whole ? size * whole->round > 400 : size > 200 || body.size() > 8 || (phis < 3 && !elements))
             return 0;
-        const std::uint32_t copies = size <= 110 ? 3 : 1;
+        const std::uint32_t copies = whole ? whole->round : size <= 110 ? 3 : 1;
         for (std::uint32_t b : body) {
             auto& code = g.blocks[b].code;
             auto& to = g.blocks[pre].code;
@@ -4244,6 +4318,8 @@ struct Pass
             g.blocks[copyOf(latch, k)].succs = {copyOf(h, k + 1)};
             g.nodes[g.blocks[copyOf(latch, k)].code.back()].state = kNo;  // (the last way back asks whether to stop)
         }
+        if (whole)
+            toBool(g.nodes[at(whole->test, copies)], whole->says);
         g.blocks[h].preds[back] = copyOf(latch, copies);
         for (Id v : g.blocks[h].code)
             if (g.nodes[v].op == NOp::Phi) {
@@ -4284,7 +4360,7 @@ struct Pass
             if (place[b] == kNo)
                 order.push_back(b);
         arrange(order);
-        return size * copies;
+        return size * copies + (whole ? 1 : 0);
     }
 
     // ---- frame ----
@@ -6291,7 +6367,7 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes)
         checked("values");
         // (The second time for the indexes that a length decides.)
         bool lits = false;
-        for (int k = 0; k < 2 && on('p') && p.literals(); ++k) {
+        for (int k = 0; k < 6 && on('p') && p.literals(); ++k) {
             lits = true;
             checked("literals");
             p.types();

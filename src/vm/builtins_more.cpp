@@ -920,6 +920,16 @@ NATIVE(reflectOwnKeys)
     if (!o)
         return JSValue::exception();
     if (o->cls() == ObjClass::Plain && !(o->shapeOf(vm)->flags & (Shape::kDictionary | Shape::kIndexNames))) {
+        // As many names as `Object.keys` keeps for the shape: none is a symbol or hidden.
+        const std::uint32_t id = o->h.shape, listed = o->shapeOf(vm)->count;
+        if (const VM::ShapeKeys& k = vm.shapeKeys[id % std::size(vm.shapeKeys)]; k.shape != id || k.names->length == listed) {
+            const JSValue window[2] = {JSValue::undefined(), args[0]};
+            if (const JSValue names = JSValue::raw(scriptVmObjectKeys(&vm, window, 1)); names.bits) {
+                Handle keep = Handle::adopt(names);
+                if (static_cast<JSArray*>(asObject(names))->length == listed)
+                    return keep.take();
+            }
+        }
         // The names its shape lists, none of them an index: the strings in their order, then the symbols (as `objectKeys`).
         Key order[64];
         std::uint32_t count = 0, symbols = 0;

@@ -996,6 +996,12 @@ A `for...in` over a plain object whose names are all its own gets them from one 
 comparison of the shape id (`LdShape`) with that of the start, which costs nothing in a loop that writes no shape. `o[k]` of the
 name the loop is at reads the slot with the number of the name (`LdNth`), where the shape is marked `Shape::kListed`.
 
+**Templates.** A template (`StrCat`) of 2 or 3 pieces that are strings or numbers is one C call (`graphJoin2`, `graphJoin3`). Of short
+strings and int32s `joinShort` writes the characters in one step.
+
+**Spread.** `[...a, x]` adds `x` to the end of the new list with `PushLit`. `Math.max(...list)` reads the list in one C call
+(`spreadCall`).
+
 **Numbers.** `x ** 2`, `x ** 0.5` and `Math.clz32` are done in place.
 
 **Switches** (builds with `SCRIPT_JIT_ENV_OVERRIDE`): `SSA_DUMP` (bytecode and graph), `SSA_REPS` (representations),

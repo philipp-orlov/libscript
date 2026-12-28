@@ -1016,6 +1016,7 @@ struct GraphEmit
         case NOp::NewObj: w.early = bit(8) | bit(3) | bit(2) | bit(1); w.out = 8; w.regIn = 0; break;
         case NOp::NewBox: case NOp::NewArr: case NOp::NewClos: w.early = bit(8) | bit(3) | bit(2) | bit(1); w.outEarly = true; w.regIn = n.op == NOp::NewArr ? 1 : 0; break;
         case NOp::PutElem: w.early = bit(1) | bit(2) | bit(3); break;
+        case NOp::PushLit: w.early = bit(1) | bit(2); break;
         case NOp::StPoly: w.early = bit(1); break;
         case NOp::LdDict: case NOp::LdInt: case NOp::LdNth: w.outEarly = true; break;
         case NOp::StInt: w.early = bit(1) | bit(2); break;
@@ -2867,6 +2868,7 @@ struct GraphEmit
         case NOp::NewArr: newArr(v); break;
         case NOp::NewClos: newClos(v); break;
         case NOp::StLit: stLit(v); return;
+        case NOp::PushLit: pushLit(v); return;
         case NOp::LdArgc: ld(At::LdrW, outG(v), kFr, kFrameArgc); break;
         case NOp::ArrCall: arrCall(v); break;
         case NOp::TabFind: tabFind(v); break;
@@ -4461,6 +4463,32 @@ struct GraphEmit
         }, back, d);
     }
     /// Element `aux` of a literal being made: nobody else has the array, which has room.
+    void pushLit(Id v)
+    {
+        const Node& n = nd(v);
+        Label& again = labels.emplace_back();
+        a.bind(again);
+        const int o = gpr(n.in[0], kT0), x = gpr(n.in[1], kT1);
+        Label& bad = out(v);
+        Label& full = labels.emplace_back();
+        ld(At::LdrW, 1, o, kArrayLength);
+        ld(At::LdrW, kT3, o, kArrayCapacity);
+        cmpW(1, kT3);
+        cond(graph::HS, full);
+        packed(o, 1, x, nd(n.in[1]).type);
+        ld(At::LdrX, 2, o, kArrayElems);
+        a.rawMemAt(At::StrX, x, 2, 1);
+        a.raw(0x11000400u | 1u << 5 | kT3);  // add kT3, w1, 1
+        ld(At::StrW, kT3, o, kArrayLength);
+        const std::uint32_t place = place_;
+        later.push_back([this, v, place, &again, &full, &bad] {
+            a.bind(full);
+            const std::uint32_t was = place_;
+            place_ = place;
+            moreRoom(v, again, bad);
+            place_ = was;
+        });
+    }
     void stLit(Id v)
     {
         using namespace graph;

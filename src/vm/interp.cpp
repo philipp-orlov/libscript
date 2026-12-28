@@ -7272,7 +7272,8 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSpreadNew(VM* vm, std::uint64_t 
     try {
         const JSArray* const list = static_cast<JSArray*>(asObject(v));
         const std::uint32_t n = list->length;
-        if (n + more <= JSArray::kMostSmall && !list->nums() && arrayIterationIntact(*vm, v)) {
+        if (n + more <= JSArray::kMostSmall && !list->nums() &&
+            ((vm->arrayIterationEpoch == vm->globalEpoch && list->h.shape == vm->arrayRootShape) || arrayIterationIntact(*vm, v))) {
             JSArray* const to = smallArray(*vm, n + std::uint32_t(more));
             to->length = n;
             to->packed = list->boxed() ? list->packed : n;

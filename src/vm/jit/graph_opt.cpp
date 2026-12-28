@@ -85,7 +85,7 @@ std::uint16_t writesOf(const Node& n) noexcept
     case NOp::StTyped: case NOp::StTypedAny: case NOp::StView: case NOp::MoveB: return mm::Typed;
     case NOp::StElemI: case NOp::StElemF: case NOp::StElemN: return mm::Elem;
     case NOp::PutElem: return mm::Elem | mm::Len | (n.aux ? mm::Shape : 0) | (n.aux & 2 ? mm::Typed : 0);
-    case NOp::StLit: return mm::Elem | mm::Len;
+    case NOp::StLit: case NOp::PushLit: return mm::Elem | mm::Len;
     case NOp::ArrCall: return mm::Elem | mm::Len;
     case NOp::StFrame: return mm::Frame;
     case NOp::CallC: return n.cond == 1 ? mm::Slot : n.cond == 3 ? mm::Glob : n.cond == 4 ? mm::Typed : n.cond ? mm::All : 0;  // (1: a regular expression's `lastIndex`; 3: a table; 4: bytes)

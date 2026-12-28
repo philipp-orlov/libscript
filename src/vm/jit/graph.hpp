@@ -538,6 +538,8 @@ enum : std::uint16_t {
     X(StElemF, None, nf::Effect)                                  \
     X(StElemN, None, nf::Effect | nf::Guard)                      \
     X(StLit, None, nf::Effect)                                    \
+    /* One more element at the end of an array of values that a literal makes. */ \
+    X(PushLit, None, nf::Effect | nf::Guard | nf::Cold)           \
     X(PutElem, None, nf::Effect | nf::Cold)                       \
     X(ArrCall, Tag, nf::Effect | nf::Cold)                        \
     X(TabFind, Ptr, nf::Load | nf::Guard | nf::CCall)             \

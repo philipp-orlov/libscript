@@ -2854,7 +2854,7 @@ struct GraphLower
     {
         using namespace graph;
         const Ins& in = code.code[i_];
-        if (in.opcode() != Op::Call)
+        if (in.opcode() != Op::Call && in.opcode() != Op::CallSpread)
             return nullptr;
         const Id fv = reg(in.b);  // (a method the shape of its object settles)
         JSValue g = at(fv).op == NOp::KTag ? JSValue::raw(at(fv).imm) : B.guessBefore(i_, in.b);
@@ -3191,6 +3191,66 @@ struct GraphLower
     }
     static constexpr std::uint64_t (*kSlices[])(VM*, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t) noexcept = {
         &graphSlice<0>, &graphSlice<1>, &graphSlice<2>};
+    /// The pieces of a template, strings and numbers, as one string; 0 where it cannot be made.
+    static std::uint64_t graphJoin(VM* vm, const JSValue* v, std::uint32_t n) noexcept
+    {
+        try {
+            const JSValue made = concatAll(*vm, v, n);
+            if (!made.isException())
+                return handOver(*vm, made.bits);
+            vm->clearException();
+        } catch (...) {
+        }
+        return 0;
+    }
+    static std::uint64_t graphJoin2(VM* vm, std::uint64_t a, std::uint64_t b) noexcept
+    {
+        const JSValue v[2] = {JSValue::raw(a), JSValue::raw(b)};
+        return graphJoin(vm, v, 2);
+    }
+    static std::uint64_t graphJoin3(VM* vm, std::uint64_t a, std::uint64_t b, std::uint64_t c) noexcept
+    {
+        const JSValue v[3] = {JSValue::raw(a), JSValue::raw(b), JSValue::raw(c)};
+        return graphJoin(vm, v, 3);
+    }
+    /// `Math.max` (`max`) or `Math.min` of the elements of a plain array: a number, or 0 for a list that is not one of numbers.
+    static std::uint64_t graphMostOf(VM* vm, std::uint64_t list, std::uint64_t max) noexcept
+    {
+        const JSValue v = JSValue::raw(list);
+        if (!arrayIterationIntact(*vm, v))
+            return 0;
+        const auto* const a = static_cast<const JSArray*>(asObject(v));
+        if (a->boxed() && a->packed < a->length)
+            return 0;
+        double most = max ? -INFINITY : INFINITY;
+        for (std::uint32_t i = 0; i < a->length; ++i) {
+            const JSValue x = a->get(i);
+            if (x.isHole())
+                return 0;
+            const double d = x.asNumber();
+            if (d != d)
+                return JSValue::boxNumber(d).bits;
+            if (max ? d > most || (d == most && !std::signbit(d)) : d < most || (d == most && std::signbit(d)))
+                most = d;
+        }
+        return JSValue::boxNumber(most).bits;
+    }
+    /// `Math.max(...list)`: the array of all arguments (`CallSpread` with 0), or the list itself.
+    bool spreadCall()
+    {
+        using namespace graph;
+        const Ins& in = code.code[i_];
+        if (in.c > 1 || noted(i_, note::Shape | note::Miss))
+            return false;
+        JSFunction* const f = nativeGuess();
+        const MathOp op = f && f->rare() ? mathOp(f->rare()->native, f->rare()->nativeData) : MathOp::None;
+        if (op != MathOp::Max && op != MathOp::Min)
+            return false;
+        B.holdValue(toJSValue(f));
+        ckBits(asTag(reg(in.b)), toJSValue(f).bits);
+        def(callC(ty::Num, reinterpret_cast<std::uint64_t>(&graphMostOf), {CCallee::kVm, 0, CCallee::kImm + (op == MathOp::Max)}, asTag(reg(in.b + 2u))));
+        return true;
+    }
     /// The methods of the runtime done in place or by a plain C call.
     bool nativeCall()
     {
@@ -4674,7 +4734,11 @@ struct GraphLower
             if (it == literals_.end() || it->second.array != reg(in.a) || i_ >= it->second.end || it->second.n >= it->second.room) {
                 if (numberLiteralPush(code, i_))
                     return;  // (the array was made with it: `jitNewArrayFilled`)
-                return quiet(ty::Any, mm::Elem | mm::Len);
+                if (!inPlace())
+                    return quiet(ty::Any, mm::Elem | mm::Len);
+                const Id v = make(NOp::PushLit, 0, asTag(reg(in.a)), asTag(reg(in.b)));
+                at(v).state = here();
+                return;
             }
             Literal& l = it->second;
             const Id x = asTag(reg(in.b));
@@ -4708,7 +4772,23 @@ struct GraphLower
             }
             return !noted(i_, note::Shape) && within(think(in.a), ty::Str) && prim(in.a) && (op == Op::Unshare || prim(in.b)) ? quiet() : generic();
         case Op::ToString: case Op::ToConcat: return prim(in.b) ? quiet(op == Op::ToString ? ty::Str | ty::Num : ty::Any) : generic();
-        case Op::StrCat: return quiet(ty::Str);
+        case Op::StrCat: {
+            // (Of strings only the runtime may make a rope, by what the place has seen.)
+            std::uint16_t t = 0;
+            for (std::uint32_t k = 0; k < in.c && k < 3; ++k)
+                t |= think(in.b + k);
+            if (in.c < 2 || in.c > 3 || !within(t, ty::Str | ty::Num) || !(t & ty::Num) || noted(i_, note::Shape))
+                return quiet(ty::Str);
+            const auto piece = [&](std::uint32_t k) {
+                const Id v = asTag(reg(in.b + k));
+                ckType(v, ty::Str | ty::Num);
+                return v;
+            };
+            const Id x = piece(0), y = piece(1);
+            if (in.c == 2)
+                return def(pureC(ty::Str, reinterpret_cast<std::uint64_t>(&graphJoin2), {CCallee::kVm, 0, 1}, x, y));
+            return def(pureC(ty::Str, reinterpret_cast<std::uint64_t>(&graphJoin3), {CCallee::kVm, 0, 1, 2}, x, y, piece(2)));
+        }
         case Op::NewRegExp: case Op::SharedRegExp: return literalRegExp() ? void() : quiet(ty::Obj);
         case Op::InstanceOf:
             if (!instanceOf())
@@ -4870,6 +4950,10 @@ struct GraphLower
             return;
         case Op::Call:
             if (!call())
+                generic();
+            return;
+        case Op::CallSpread:
+            if (!spreadCall())
                 generic();
             return;
         case Op::NewThis:

@@ -50,7 +50,7 @@ struct Tier1Code
     /// `CodeBlock::mergedCopy` is.
     CodeBlock* copyAhead = nullptr;
     std::uint8_t copyLooks = 0;  ///< how often the block has looked for the copy's baseline code, which a helper writes
-    std::uint8_t graphDrops = 0;        ///< how many of them came too late: what they had taken for constant had moved
+    std::uint8_t graphDrops = 0;        ///< how many of them came too late: what they had taken for constant had moved, or nothing asked for them for long
     // One per compiled function, freed when its code is: from the payload pool, as are its tables (`Vec`).
     static void* operator new(std::size_t bytes) { return PoolAlloc<char>().allocate(bytes); }
     static void operator delete(void* p, std::size_t bytes) noexcept { PoolAlloc<char>().deallocate(static_cast<char*>(p), bytes); }

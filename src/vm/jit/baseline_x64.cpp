@@ -13193,9 +13193,12 @@ void VM::ageCode() noexcept
                                               std::none_of(frameBase, frameTop, [&](const Frame& f) { return f.code == code; }))
             retireTier2(*this, code);
 #if defined(__aarch64__)
-        // (Code that nothing came back for: the block is compiled again when it is hot again.)
-        if (code->tier1 && code->codeAge > 2 && code->tier1->graphJob && graphJobDone(code->tier1->graphJob))
+        // (Code that nothing came back for: the block is compiled again when it is hot again. That counts as a drop: a block that
+        // each round of a program runs once, with more collections between than this, would get no optimized code ever.)
+        if (code->tier1 && code->codeAge > 2 && code->tier1->graphJob && graphJobDone(code->tier1->graphJob)) {
             dropGraphJobOf(code->tier1, this);
+            code->tier1->graphDrops = std::uint8_t(std::min(code->tier1->graphDrops + 1, 255));
+        }
 #endif
     });
 #if defined(__aarch64__)

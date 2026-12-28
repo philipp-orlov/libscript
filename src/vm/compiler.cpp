@@ -7422,6 +7422,8 @@ void Compiler::resume(const Node& n, CodeBlock* stub)
         stub->handlers.swap(made->handlers);
         stub->lines.all().swap(made->lines.all());
         stub->caches.swap(made->caches);
+        if (const auto pairs = vm_.keyPairs.extract(made); !pairs.empty())
+            vm_.keyPairs[stub] = std::move(pairs.mapped());
         stub->nregs = made->nregs;
         stub->nparams = made->nparams;
         stub->flags |= made->flags;

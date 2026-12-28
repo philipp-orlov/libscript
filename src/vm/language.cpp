@@ -9,6 +9,7 @@
 
 #include "script/internal/ecmascript/parser.hpp"
 #include "script/internal/ecmascript/function_texts.hpp"
+#include "script/internal/ecmascript/skim_ahead.hpp"
 #include "script/config.hpp"
 #include "script/parsed_module.hpp"
 #if SCRIPT_LANG_TYPESCRIPT
@@ -127,9 +128,13 @@ struct ModuleTree
             parser.twoStepModule();
         if (info.jsx)
             parser.readJsx();
-        if (notes)
+        if (notes && notes->functions()) {
             notes->watch(parser);
+            notes->functions()->ahead = ecmascript::SkimAhead::start(text, notes->functions()->least, /*checkRegExps=*/true);
+        }
         tree = parser.parseModule(syntax, params);
+        if (notes && notes->functions() && notes->functions()->ahead)
+            notes->functions()->ahead->end();
     }
 };
 

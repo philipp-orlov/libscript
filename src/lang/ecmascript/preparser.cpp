@@ -5,6 +5,7 @@
 
 #include "script/internal/ecmascript/operators.hpp"
 #include "script/internal/ecmascript/regexp.hpp"
+#include "script/internal/ecmascript/skim_ahead.hpp"
 #include "script/internal/stack_guard.hpp"
 
 #include <algorithm>
@@ -209,6 +210,9 @@ const FunctionSummary* PreParser::function(std::uint32_t start, std::uint32_t li
     if (texts_ && !atTop && !pieces_)
         if (const FunctionSummary* known = texts_->find(lexer_.source().substr(start), isDeclaration); known && known->checked)
             return stepOver(*known, start, line);
+    if (functions_.ahead && !atTop && !pieces_ && start != keepAt_)
+        if (const FunctionSummary* known = functions_.ahead->find(start); known && !known->isArrow && !known->isMethod && known->isDeclaration == isDeclaration)
+            return stepOver(*known, start, line);
     Function f{fn_, false, false, false};
     f.async = eat(Tok::Async);
     expect(Tok::Function);
@@ -265,6 +269,9 @@ const FunctionSummary* PreParser::stepOver(const FunctionSummary& known, std::ui
 /// A method, from its parameters on, or a constructor (`kSuperCall`, or `start` ~0).
 const FunctionSummary* PreParser::method(std::uint32_t start, std::uint32_t line, bool async, bool generator, int accessor, std::uint8_t of)
 {
+    if (functions_.ahead && fn_ && start != ~0u && !pieces_ && !async && !generator && accessor < 0 && of == kSuper)
+        if (const FunctionSummary* known = functions_.ahead->find(start); known && known->isMethod)
+            return stepOver(*known, start, line);
     Function f{fn_, false, async, generator, of};
     const FlagReset allowIn(noIn_);
     const std::size_t outer = enter(f);

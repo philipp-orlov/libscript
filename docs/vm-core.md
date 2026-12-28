@@ -19,6 +19,10 @@ until then it is a stub that knows its header and the variables it captures. The
 when it has read it. A summary stands for it (`FunctionSummary`: place, name, parameters, the names it mentions). All
 stubs of one program share its summaries, so a stub that is parsed at its first call steps over the functions inside it.
 
+`PreParser` reads such a function with no tree at all. What it says goes by the text of the function alone. So helper
+threads read the functions of a source of 512 KB or more too, from its end toward its start (`SkimAhead`). They only guess
+where a function starts. The parser takes the summary of a function when it comes to one that a helper has read.
+
 A large script often comes again with small changes. `FunctionTexts` keeps the summaries and the text of the last few large
 scripts. When the next one begins, it lists their functions by the start of the text. The parser then compares the text and steps
 over it (`NodeExtra::known` is its summary), with no tokens and no tree. A function that has to be compiled at once after all is parsed then

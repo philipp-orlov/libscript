@@ -39,6 +39,8 @@ struct FunctionSummary
     Names mentioned, stored;
 };
 
+class SkimAhead;
+
 /// The functions of a program that are left to compile, by where they start. The text of one is parsed again when it is first
 /// called, and those inside it are not.
 struct ProgramFunctions
@@ -46,6 +48,7 @@ struct ProgramFunctions
     NameTable names;
     std::unordered_map<std::uint32_t, FunctionSummary> functions;
     std::size_t least = 0;  ///< the bytes of a function that is left to compile
+    std::shared_ptr<SkimAhead> ahead;  ///< has functions besides (skim_ahead.hpp), when the source is large
 };
 
 /// Told of each function that a parser has read and that may be left to compile (`Parser::useSink`).

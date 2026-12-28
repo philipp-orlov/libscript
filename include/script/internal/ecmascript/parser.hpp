@@ -144,6 +144,7 @@ private:
     NodePtr skimmed(NK kind, bool isDeclaration);
     /// The function that starts at the token, if it is one to step over.
     const FunctionSummary* knownInner(bool isArrow) const;
+    const FunctionSummary* knownAt(std::uint32_t start) const;
     /// The same for the method whose parameters start at the token, and whose text starts at `start`: stepped over when it is
     /// known, read without a tree if it can be, else null.
     NodePtr leftMethod(std::uint32_t start, std::uint32_t line, PropKind kind, bool async, bool generator);

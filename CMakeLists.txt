@@ -203,6 +203,7 @@ set(SCRIPT_DYNAMIC_SOURCES
     src/lang/ecmascript/lexer.cpp
     src/lang/ecmascript/parser.cpp
     src/lang/ecmascript/preparser.cpp
+    src/lang/ecmascript/skim_ahead.cpp
     src/lang/ecmascript/printer.cpp
 )
 

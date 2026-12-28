@@ -786,6 +786,68 @@ TEST(aModuleIsParsedAheadByAnotherThread)
     CHECK_EQ(info.exports.size(), std::size_t(1));
 }
 
+// The functions of a source this large are read by helper threads too (skim_ahead.hpp): what each of them does stays the same.
+TEST(aLargeModuleIsReadFromItsEndTooByOtherThreads)
+{
+    std::string source = "'use strict'; const kind = 'module'; var made = 0;\nexports.all = {};\n";
+    for (int i = 0; source.size() < 1200000; ++i) {
+        const std::string n = std::to_string(i);
+        source += "function plain" + n + "(a, b = 2, ...rest) {\n  // } not the end {\n  const re = /[/}]\\/function x() {/, t = `}${a + `${b}`}{`;\n"
+                  "  function inner(x) {\n    return x + " + n + ";\n  }\n  made++;\n  return inner(a) + b + rest.length + (re.test('/function x() {') ? 1 : 0);\n}\n";
+        source += "exports.all.plain" + n + " = plain" + n + ";\n";
+        source += "exports.all.object" + n + " = {\n  method(a) {\n    return super.toString === undefined ? 0 : this.own + a;\n  },\n"
+                  "  own: " + n + ",\n  value: function named" + n + "() { return typeof named" + n + "; },\n  async later() { return await 1; },\n"
+                  "  *each() { yield " + n + "; },\n  get two() { return 2; }\n};\n";
+        source += "/*\nfunction plain" + n + "() { return 'of a comment'; }\n*/\nexports.all.text" + n + " = `\nfunction plain" + n + "() { return 'of a text'; }\n`;\n";
+        source += "exports.all.Class" + n + " = class {\n  #x = " + n + ";\n  read() {\n    return this.#x + kind.length;\n  }\n"
+                  "  nested() {\n    return [1, 2].map((v) => v + this.#x);\n  }\n};\n";
+        if (i % 50 == 0)
+            source += "exports.all.where" + n + " = function () { return new Error('here').stack; };\n";
+    }
+    source += "exports.last = i => plain7(i);\n";
+    std::string whole;
+    for (int round = 0; round < 4; ++round) {
+        js::Context ctx;
+        script::ModuleInfo info;
+        js::Value run;
+        if (round % 2) {
+            script::ParsedModule module(source, "large.js", {"exports"});
+            CHECK(bool(module));
+            run = ctx.run(ctx.compileModule(std::move(module), info));
+        } else {
+            run = ctx.run(ctx.compileModule(source, "large.js", info, {"exports"}));
+        }
+        js::Value exports = ctx.object();
+        run.call({exports, ctx.object()});
+        ctx.global().set("m", exports);
+        const std::string got = ctx.eval(R"((() => {
+            const out = [];
+            for (const [name, v] of Object.entries(m.all)) {
+                if (name.startsWith('plain')) out.push(v(1), v(1, 5, 6, 7), v.length, v.name, String(v).length);
+                else if (name.startsWith('object')) out.push(v.method(3), v.value(), [...v.each()][0], v.two, v.method.name, String(v.value));
+                else if (name.startsWith('Class')) out.push(new v().read(), new v().nested().join());
+                else if (name.startsWith('where')) out.push(v().split('\n').filter((l) => l.includes('large.js')).slice(0, 1).join());
+                else out.push(v);
+            }
+            return out.join() + m.last(1);
+        })())").toString();
+        CHECK(got.find("of a comment") == std::string::npos);
+        CHECK(got.find("large.js:") != std::string::npos);
+        if (round == 0)
+            whole = got;
+        CHECK(got == whole);
+    }
+    // An error near the end of the source is the program's error, as if one thread had read it.
+    js::Context ctx;
+    script::ModuleInfo info;
+    try {
+        ctx.compileModule(source + "function wrong() {\n  return 1 + ;\n}\n", "large.js", info, {"exports"});
+        CHECK(false);
+    } catch (const script::Error& e) {
+        CHECK(std::string(e.what()).find("unexpected ';'") != std::string::npos);
+    }
+}
+
 // A source nested too deeply is an error on any thread, not the end of the process.
 TEST(aModuleNestedTooDeeplyIsAnErrorOnAnyThread)
 {

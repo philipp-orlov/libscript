@@ -17,6 +17,7 @@
 #include "script/internal/ecmascript/numconv.hpp"
 #include "script/internal/ecmascript/operators.hpp"
 #include "script/internal/ecmascript/preparser.hpp"
+#include "script/internal/ecmascript/skim_ahead.hpp"
 #include "script/internal/ecmascript/regexp.hpp"
 #include "script/internal/stack_guard.hpp"
 
@@ -3027,8 +3028,16 @@ const FunctionSummary* Parser::knownInner(bool isArrow) const
 {
     if (!known_ || (part_ && cur_.start == partStart_))
         return nullptr;
-    const auto it = known_->functions.find(cur_.start);
-    return it != known_->functions.end() && it->second.isArrow == isArrow && !it->second.isMethod ? &it->second : nullptr;
+    const FunctionSummary* const known = knownAt(cur_.start);
+    return known && known->isArrow == isArrow && !known->isMethod ? known : nullptr;
+}
+
+/// (While the program itself is read, `skimmed` and `leftMethod` ask for what was read ahead.)
+const FunctionSummary* Parser::knownAt(std::uint32_t start) const
+{
+    if (const auto it = known_->functions.find(start); it != known_->functions.end())
+        return &it->second;
+    return !skim_ && known_->ahead ? known_->ahead->find(start) : nullptr;
 }
 
 /// The node that stands for a function whose tree nobody has.
@@ -3089,6 +3098,11 @@ NodePtr Parser::skimmed(NK kind, bool isDeclaration)
 {
     if (!skim_ || cur_.start < skim_->settled() || cur_.start == keepAt_ || cur_.start == groupStart_)
         return nullptr;
+    if (known_->ahead && kind == NK::FunctionExpr)
+        if (const FunctionSummary* known = known_->ahead->find(cur_.start); known && !known->isArrow && !known->isMethod && known->isDeclaration == isDeclaration) {
+            noteNames(*known);
+            return stepOver(*known, kind);
+        }
     TreeMemory& tree = TreeMemory::current();
     const TreeMemory::Mark before = tree.mark();
     const FunctionSummary* const known = skim_->read(*this, kind == NK::ArrowExpr, isDeclaration, inClass_ != 0, depth_, exprDepth_);
@@ -3109,10 +3123,15 @@ void Parser::noteNames(const FunctionSummary& known)
 NodePtr Parser::leftMethod(std::uint32_t start, std::uint32_t line, PropKind kind, bool async, bool generator)
 {
     if (known_ && !(part_ && start == partStart_))
-        if (const auto it = known_->functions.find(start); it != known_->functions.end() && it->second.isMethod)
-            return stepOver(it->second, NK::FunctionExpr, start);
+        if (const FunctionSummary* known = knownAt(start); known && known->isMethod)
+            return stepOver(*known, NK::FunctionExpr, start);
     if (!skim_ || noSourceRanges_ || line != cur_.line || start < skim_->settled())
         return nullptr;
+    if (known_->ahead && !async && !generator && kind != PropKind::Getter && kind != PropKind::Setter)
+        if (const FunctionSummary* known = known_->ahead->find(start); known && known->isMethod) {
+            noteNames(*known);
+            return stepOver(*known, NK::FunctionExpr, start);
+        }
     TreeMemory& tree = TreeMemory::current();
     const TreeMemory::Mark before = tree.mark();
     const int accessor = kind == PropKind::Getter ? 0 : kind == PropKind::Setter ? 1 : -1;

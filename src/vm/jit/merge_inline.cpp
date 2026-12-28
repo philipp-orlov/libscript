@@ -553,7 +553,10 @@ bool mergeable(VM& vm, const CodeBlock* C, unsigned argc, bool extraArgs = false
 bool comesLater(const CodeBlock* C)
 {
     for (std::uint32_t j = 0; j < C->code.size(); j = opt::nextOf(*C, j))
-        if (const Op op = C->code[j].opcode(); op == Op::JNotGetter || op == Op::JNotSetter || op == Op::NewThis)
+        if (const Op op = C->code[j].opcode(); op == Op::NewThis ||
+            // (An accessor of a function in place there is a small part of it.)
+            ((op == Op::JNotGetter || op == Op::JNotSetter) &&
+             std::none_of(C->inlineSites.begin(), C->inlineSites.end(), [&](const InlineSite& s) { return j >= s.start && j < s.end; })))
             return true;
     return false;
 }
@@ -1473,7 +1476,8 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                     if (j >= s.start && j < s.end)
                         within = true, again = again || (s.callee && same(s.callee));
                 }
-                if (!within || again)
+                // (Nor one of objects of many shapes, where the test is a call.)
+                if (!within || again || (c->caches[c->code[j + 1].a].flags & InlineCache::kMegaSite))
                     continue;
             }
             const std::uint32_t cost = C ? copySize(C) + C->nregs + 6 : 0;

@@ -5839,7 +5839,7 @@ struct Pass
                 eachUse([&](Id m, Id v) {
                     const Node& n = g.nodes[v];
                     if (n.op != NOp::Phi) {
-                        ok = !inLoop(n.block, h);
+                        ok = !inLoop(n.block, h) || n.op == NOp::CkNotBits;  // (an element's: a number is no hole)
                         return;
                     }
                     for (std::size_t j = 0; j < g.lists[n.ext].size(); ++j)
@@ -5857,6 +5857,10 @@ struct Pass
                 };
                 eachUse([&](Id m, Id v) {
                     const std::uint32_t b = g.nodes[v].block;
+                    if (g.nodes[v].op == NOp::CkNotBits) {
+                        toConst(g.nodes[v], NOp::Proof, 0, 0);
+                        return;
+                    }
                     if (g.nodes[v].op != NOp::Phi) {
                         const Id d = box(m, b, v);
                         for (Id& x : g.nodes[v].in)

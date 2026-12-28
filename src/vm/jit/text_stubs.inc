@@ -519,7 +519,7 @@ const TextStubs& textStubs(VM& vm)
         for (std::uint32_t n = 2; n <= kMostRope; ++n) {
             a.align(16);
             flats[n] = a.here();
-            Label slow, make;
+            Label slow, make, some;
             a.rawImm(0, 0);
             for (std::uint32_t k = 0; k < n; ++k) {
                 a.rawMem(At::LdrX, k ? kY : kX, 1, std::int32_t(8 * k));
@@ -527,8 +527,8 @@ const TextStubs& textStubs(VM& vm)
                 rrr(0x2A000000u, 0, 0, 3);
             }
             notFlat(0, slow);
-            // (Pieces that are all names make a name, pair by pair as `concatStrings` keeps them; not with an empty one.)
-            a.rawZero(true, false, 2, make);
+            // (Pieces that are all names make a name, pair by pair as `concatStrings` keeps them.)
+            a.rawZero(true, false, 2, some);
             cmpWI(5, ContextImpl::kInternedLength);
             a.rawCond(HI, make);
             a.rawMem(At::LdrX, kX, 1, 0);
@@ -539,6 +539,27 @@ const TextStubs& textStubs(VM& vm)
                 a.rawZero(false, true, kX, slow);
             }
             a.rawAdd(8, kX, 0);
+            a.ret();
+            // The same without the empty ones.
+            a.bind(some);
+            a.rawImm(kX, 0);
+            for (std::uint32_t k = 0; k < n; ++k) {
+                Label first, next;
+                a.rawMem(At::LdrX, kY, 1, std::int32_t(8 * k));
+                a.rawMem(At::LdrW, kT, kY, 36);
+                a.rawZero(false, false, kT, next);
+                a.rawZero(false, true, kX, first);
+                cmpWI(5, ContextImpl::kInternedLength);
+                a.rawCond(HI, make);
+                pairSeen(make);
+                a.rawMem(At::LdrX, kX, kT, 16);
+                a.rawZero(false, true, kX, slow);
+                a.rawBranch(next);
+                a.bind(first);
+                a.rawAdd(kX, kY, 0);
+                a.bind(next);
+            }
+            a.rawAdd(8, kX, 0);  // (0 when all are empty)
             a.ret();
             a.bind(make);
             roomFor(5, slow);

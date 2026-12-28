@@ -424,15 +424,21 @@ struct Pieces
 
 JSValue concatAll(VM& vm, const JSValue* v, std::uint32_t n, CodeBlock* code, std::uint32_t index)
 {
-    // (Names are perhaps one: `VM::joinsSeen`. Of more than two none is empty, as compiled code has it: what that leaves for want of
-    // room has to make a string here, which finds some.)
+    // (Names are perhaps one, `VM::joinsSeen`; the empty ones do not count. As compiled code has it: what that leaves for want of room
+    // has to make a string here, which finds some.)
     std::size_t length = 0;
-    std::uint32_t names = 0;
-    while (names < n && isString(v[names]) && asString(v[names])->interned && (n == 2 || asString(v[names])->length))
-        length += asString(v[names++])->length;
-    if (n >= 2 && names == n && length <= ContextImpl::kInternedLength) {
-        JSValue sum = concatStrings(vm, v[0], v[1]);
-        for (std::uint32_t i = 2; i < n; ++i) {
+    std::uint32_t names = 0, first = n;
+    for (; names < n && isString(v[names]) && asString(v[names])->interned; ++names)
+        if (asString(v[names])->length) {
+            length += asString(v[names])->length;
+            first = std::min(first, names);
+        }
+    if (names == n && first < n && length <= ContextImpl::kInternedLength) {
+        retain(v[first]);
+        JSValue sum = v[first];
+        for (std::uint32_t i = first + 1; i < n; ++i) {
+            if (!asString(v[i])->length)
+                continue;
             const Handle head = Handle::adopt(sum);
             sum = concatStrings(vm, sum, v[i]);
         }

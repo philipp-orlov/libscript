@@ -293,6 +293,9 @@ that instruction (an "exit"), and the next compile does not guess there. What it
   says where a handler had a trap last. Another handler or trap goes to the routine.
 - The array methods that call back have loops in JavaScript for a proxy too (`kArrayCallbacks` from `kOfProxy`): `k in this`
   and `this[k]` in the order of the language, so that `trapStub` calls the traps.
+- The methods of typed arrays that call back have such loops too (`kArrayCallbacks` from `kOfTyped`, `typedLoop`), made at the first use of
+  one of them. They read `this[k]` up to the length at the start. Big integers, a length that follows the buffer, a species and a value for
+  `this` take the way in C++. `indexOf`, `lastIndexOf` and `includes` of a number compare the elements as they lie in the buffer (`findNumber`).
 - The natives these loops call (is it an array, an array for the results, cut to length) run no script (`arrayHelperOf`).
   Optimized code tests the class in place and calls the others as C functions. `Array.isArray` is a test in place too (`IsArray`).
   The rounds of such a loop count for its caller too (`countRounds`): the caller's optimized code runs the loop in place.

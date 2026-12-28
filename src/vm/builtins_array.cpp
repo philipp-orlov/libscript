@@ -471,8 +471,8 @@ bool finishLength(VM& vm, JSValue a, double n)
     return setProperty(vm, a, vm.atoms.length, JSValue::boxNumber(n), true);
 }
 
-/// Where in `kArrayCallbacks` the loops of a proxy and those of `Array.from` begin, and where those of `sort` are.
-constexpr std::size_t kFromLike = 11, kOfProxy = 12, kFromIterable = 20, kSort = 22, kMerge = 23, kReduceRight = 24, kAt = 26, kFlatMap = 27;
+/// Where in `kArrayCallbacks` the loops of a proxy, those of `Array.from` and those of typed arrays (`typedLoop`) begin, and where those of `sort` are.
+constexpr std::size_t kFromLike = 11, kOfProxy = 12, kFromIterable = 20, kSort = 22, kMerge = 23, kReduceRight = 24, kAt = 26, kFlatMap = 27, kOfTyped = 28;
 JSValue scriptCallback(VM& vm, std::size_t index);
 bool worthScript(VM& vm, double length);
 void countRounds(VM& vm, std::uint32_t rounds) noexcept;
@@ -572,6 +572,15 @@ NATIVE(arrayFrom)
         (asObject(items)->cls() == ObjClass::Set || asObject(items)->cls() == ObjClass::Map || asObject(items)->cls() == ObjClass::Iterator))
         if (JSArray* const made = arrayOfTable(vm, items))
             return toJSValue(made);
+    if (mapFn.isUndefined() && !viaCtor && typedIterationIntact(vm, items) && !isBigKind(static_cast<JSTypedArray*>(asObject(items))->kind)) {
+        const auto* const t = static_cast<JSTypedArray*>(asObject(items));
+        JSArray* const made = vm.newArray(vm.protos.array, 0, t->length);
+        for (std::uint32_t i = 0; i < t->length; ++i)
+            made->store[i] = loadNumber(t->kind, t->data + std::size_t(i) * kElemSize[std::size_t(t->kind)]);
+        made->length = t->length;
+        made->repack();
+        return toJSValue(made);
+    }
     const bool plain = !viaCtor && thisArg.isUndefined() && worthScript(vm, 8);
     Handle characters;
     if (!viaCtor && (plain || mapFn.isUndefined()) && stringIterationIntact(vm, items) && asString(items)->length <= 1 << 20) {
@@ -584,8 +593,11 @@ NATIVE(arrayFrom)
         if (made && arrayIterationIntact(vm, characters.get()))
             items = characters.get();
     }
-    if (JSValue state; plain && !mapFn.isUndefined() && (arrayIterationIntact(vm, items) || tableWalk(vm, items, &state))) {
-        const std::uint32_t size = hasElems(items) ? static_cast<JSArray*>(asObject(items))->length : tableSizeOf(asObject(items));
+    if (JSValue state; plain && !mapFn.isUndefined() && (arrayIterationIntact(vm, items) || tableWalk(vm, items, &state) || typedIterationIntact(vm, items))) {
+        const JSObject* const list = asObject(items);
+        const std::uint32_t size = hasElems(items)                          ? static_cast<const JSArray*>(list)->length
+                                   : list->cls() == ObjClass::TypedArray ? static_cast<const JSTypedArray*>(list)->length
+                                                                            : tableSizeOf(asObject(items));
         if (size <= 1 << 20) {
             const JSValue given[3] = {items, mapFn, JSValue::int32(std::int32_t(size))};
             return vm.call(scriptCallback(vm, kFromIterable), JSValue::undefined(), given, 3);
@@ -2336,22 +2348,155 @@ const struct
     }
     return out;
 })JS"},
+    // Of typed arrays (`kOfTyped`). `typed` gives how many elements one has whose length is its own, of numbers; -1 for another value.
+    // `mapped` makes one as long and of its kind, `kept` one of its first elements.
+    {"forEach", 18874368, R"JS(function (callback, thisArg = void 0) {
+    let len;
+    if (thisArg !== void 0 || typeof callback !== 'function' || (len = typed(this)) < 0)
+        return slowTyped(0, this, callback, thisArg);
+    for (let k = 0; k < len; k++)
+        callback(this[k], k, this);
+})JS"},
+    {"map", 23068672, R"JS(function (callback, thisArg = void 0) {
+    let out;
+    if (thisArg !== void 0 || typeof callback !== 'function' || (out = mapped(this)) === void 0)
+        return slowTyped(1, this, callback, thisArg);
+    const len = typed(out);
+    for (let k = 0; k < len; k++)
+        out[k] = callback(this[k], k, this);
+    return out;
+})JS"},
+    {"filter", 31457280, R"JS(function (callback, thisArg = void 0) {
+    let out;
+    if (thisArg !== void 0 || typeof callback !== 'function' || (out = mapped(this)) === void 0)
+        return slowTyped(2, this, callback, thisArg);
+    const len = typed(out);
+    let to = 0;
+    for (let k = 0; k < len; k++) {
+        const v = this[k];
+        if (callback(v, k, this))
+            out[to++] = v;
+    }
+    return kept(this, out, to);
+})JS"},
+    {"some", 18874368, R"JS(function (callback, thisArg = void 0) {
+    let len;
+    if (thisArg !== void 0 || typeof callback !== 'function' || (len = typed(this)) < 0)
+        return slowTyped(3, this, callback, thisArg);
+    for (let k = 0; k < len; k++) {
+        if (callback(this[k], k, this))
+            return true;
+    }
+    return false;
+})JS"},
+    {"every", 18874368, R"JS(function (callback, thisArg = void 0) {
+    let len;
+    if (thisArg !== void 0 || typeof callback !== 'function' || (len = typed(this)) < 0)
+        return slowTyped(4, this, callback, thisArg);
+    for (let k = 0; k < len; k++) {
+        if (!callback(this[k], k, this))
+            return false;
+    }
+    return true;
+})JS"},
+    {"find", 18874368, R"JS(function (callback, thisArg = void 0) {
+    let len;
+    if (thisArg !== void 0 || typeof callback !== 'function' || (len = typed(this)) < 0)
+        return slowTyped(5, this, callback, thisArg);
+    for (let k = 0; k < len; k++) {
+        const v = this[k];
+        if (callback(v, k, this))
+            return v;
+    }
+})JS"},
+    {"findIndex", 18874368, R"JS(function (callback, thisArg = void 0) {
+    let len;
+    if (thisArg !== void 0 || typeof callback !== 'function' || (len = typed(this)) < 0)
+        return slowTyped(6, this, callback, thisArg);
+    for (let k = 0; k < len; k++) {
+        if (callback(this[k], k, this))
+            return k;
+    }
+    return -1;
+})JS"},
+    {"findLast", 18874368, R"JS(function (callback, thisArg = void 0) {
+    let len;
+    if (thisArg !== void 0 || typeof callback !== 'function' || (len = typed(this)) < 0)
+        return slowTyped(7, this, callback, thisArg);
+    for (let k = len - 1; k >= 0; k--) {
+        const v = this[k];
+        if (callback(v, k, this))
+            return v;
+    }
+})JS"},
+    {"findLastIndex", 18874368, R"JS(function (callback, thisArg = void 0) {
+    let len;
+    if (thisArg !== void 0 || typeof callback !== 'function' || (len = typed(this)) < 0)
+        return slowTyped(8, this, callback, thisArg);
+    for (let k = len - 1; k >= 0; k--) {
+        if (callback(this[k], k, this))
+            return k;
+    }
+    return -1;
+})JS"},
+    {"reduce", 35651584, R"JS(function (callback, initial) {
+    let len;
+    if (typeof callback !== 'function' || (len = typed(this)) < 0)
+        return slowTypedReduce(false, this, callback, initial);
+    let acc = initial;
+    for (let k = 0; k < len; k++)
+        acc = callback(acc, this[k], k, this);
+    return acc;
+})JS"},
+    {"reduceRight", 35651584, R"JS(function (callback, initial) {
+    let len;
+    if (typeof callback !== 'function' || (len = typed(this)) < 0)
+        return slowTypedReduce(true, this, callback, initial);
+    let acc = initial;
+    for (let k = len - 1; k >= 0; k--)
+        acc = callback(acc, this[k], k, this);
+    return acc;
+})JS"},
+    {"reduce", 35651584, R"JS(function (callback) {
+    let len;
+    if (typeof callback !== 'function' || (len = typed(this)) < 1)
+        return slowTypedReduce(false, this, callback);
+    let acc = this[0];
+    for (let k = 1; k < len; k++)
+        acc = callback(acc, this[k], k, this);
+    return acc;
+})JS"},
+    {"reduceRight", 35651584, R"JS(function (callback) {
+    let len;
+    if (typeof callback !== 'function' || (len = typed(this)) < 1)
+        return slowTypedReduce(true, this, callback);
+    let acc = this[len - 1];
+    for (let k = len - 2; k >= 0; k--)
+        acc = callback(acc, this[k], k, this);
+    return acc;
+})JS"},
+    {"from", 0, R"JS(function (out, items, callback, len) {
+    for (let k = 0; k < len; k++)
+        out[k] = callback(items[k], k);
+    return out;
+})JS"},
 };
 static_assert(std::size(kArrayCallbacks) == std::extent_v<decltype(VM::scriptCallbacks)>);
 
 /// Method `index` of `kArrayCallbacks` as a function the VM keeps. All are made at the first use of one, as stubs:
-/// nothing is parsed until a stub is called (`lazyBuiltin`).
+/// nothing is parsed until a stub is called (`lazyBuiltin`). Those of typed arrays are made apart.
 JSValue scriptCallback(VM& vm, std::size_t index)
 {
     if (vm.scriptCallbacks[index].isUndefined()) {
         static constexpr const char16_t* kNames[] = {u"own",  u"filled", u"cut",  u"slow", u"slowReduce", u"hole",  u"zeros",   u"proxy",
                                                      u"list", u"size",   u"made", u"put",  u"taken",      u"write", u"slowSort", u"like", u"slowFrom", u"slowReduceRight",
-                                                     u"slowAt", u"slowFlatMap", u"flat"};
-        constexpr int kHelpers = int(std::size(kNames));
+                                                     u"slowAt", u"slowFlatMap", u"flat", u"typed", u"mapped", u"kept", u"slowTyped", u"slowTypedReduce"};
+        constexpr int kHelpers = int(std::size(kNames)), kOfTypedHelpers = 21;
         const FastNative natives[kHelpers] = {scriptOwnElements, scriptFilledLike, scriptCutTo, scriptIterateSlow, scriptReduceSlow,
                                               scriptHole,        scriptZeros,      scriptIsProxy, scriptIsList,    scriptToLength,
                                               scriptMade,        scriptPut,        scriptTaken, scriptWrite,       scriptSortSlow,
-                                              scriptLike,        scriptFromSlow,   scriptReduceRightSlow, scriptAtSlow, scriptFlatMapSlow, scriptFlat};
+                                              scriptLike,        scriptFromSlow,   scriptReduceRightSlow, scriptAtSlow, scriptFlatMapSlow, scriptFlat,
+                                              kTypedHelpers[0],  kTypedHelpers[1], kTypedHelpers[2], kTypedHelpers[3], kTypedHelpers[4]};
         Box* boxes[kHelpers];
         for (int i = 0; i < kHelpers; ++i)
         {
@@ -2361,11 +2506,13 @@ JSValue scriptCallback(VM& vm, std::size_t index)
                                 : i == 11 ? directPut
                                 : i == 12 ? directTaken
                                 : i == 13 ? directWrite
+                                : i >= kOfTypedHelpers ? kTypedDirect[i - kOfTypedHelpers]
                                           : nullptr;
             boxes[i] = vm.newBox(toJSValue(f));
         }
         const auto file = std::make_shared<const String>(u"<array>");
-        for (std::size_t m = 0; m < std::size(kArrayCallbacks); ++m) {
+        const bool typed = index >= kOfTyped;
+        for (std::size_t m = typed ? kOfTyped : 0; m < (typed ? std::size(kArrayCallbacks) : kOfTyped); ++m) {
             std::vector<std::u16string> names;
             Box* given[kHelpers];
             std::uint32_t n = 0;
@@ -2374,7 +2521,8 @@ JSValue scriptCallback(VM& vm, std::size_t index)
                     names.emplace_back(kNames[i]);
                     given[n++] = boxes[i];
                 }
-            const std::uint16_t params = m == 10 || m == kSort || m == kReduceRight + 1 || m == kAt ? 1 : m == kFromIterable || m == kFromIterable + 1 ? 3 : 2;
+            const std::uint16_t params = m == 10 || m == kSort || m == kReduceRight + 1 || m == kAt || m == kOfTyped + 11 || m == kOfTyped + 12 ? 1
+                                         : m == kFromIterable || m == kFromIterable + 1 ? 3 : m == kOfTyped + 13 ? 4 : 2;
             CodeBlock* code = lazyBuiltin(vm, kArrayCallbacks[m].text, file, kArrayCallbacks[m].name, 1, params, names);
             vm.scriptCallbacks[m] = toJSValue(vm.newFunction(vm.protos.function, code, given, n));
             vm.releaseCode(code);  // the function has its own count
@@ -2488,6 +2636,14 @@ NATIVE(arrayFlatGeneric)
 }
 
 }  // namespace
+
+JSValue typedLoop(VM& vm, unsigned kind, std::uint32_t length, JSValue self, const JSValue* args, std::uint32_t argc)
+{
+    if (!worthScript(vm, length))
+        return JSValue::hole();
+    countRounds(vm, length);
+    return vm.call(scriptCallback(vm, kOfTyped + kind), self, args, argc);
+}
 
 int mergeInScript(VM& vm, Vec<JSValue>& items, JSValue compare)
 {
@@ -2651,6 +2807,8 @@ JSFunction* arrayScriptLoop(VM& vm, JSValue method, unsigned argc)
         index = bi::kAt;
     else if (r->native == bi::arrayFlatGeneric && r->nativeData && argc == 1)
         index = bi::kFlatMap;
+    else if (const int kind = bi::typedLoopKind(r, argc); kind >= 0)
+        index = bi::kOfTyped + std::size_t(kind);
     return index < std::size(bi::kArrayCallbacks) ? static_cast<JSFunction*>(asObject(bi::scriptCallback(vm, index))) : nullptr;
 }
 

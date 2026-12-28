@@ -1039,7 +1039,7 @@ JSValue reflectGetAt(VM& vm, const CodeBlock& c, std::uint32_t at)
 }
 
 /// A call of an array method that calls back (`a.map(f)`), where the method's read has found the native method on
-/// `Array.prototype`, or of `Array.from` with an object written there: the loop written in JavaScript that stands for it
+/// `Array.prototype` or the prototype of the typed arrays, or of `Array.from` with an object written there: the loop written in JavaScript that stands for it
 /// (builtins_array.cpp), compiled, with the native function in `native`. Null when the call is not one. The guess is tested
 /// where the copy runs: the guard is on that native function.
 CodeBlock* arrayLoopAt(VM& vm, const CodeBlock& c, std::uint32_t at, JSValue* native)
@@ -1061,7 +1061,7 @@ CodeBlock* arrayLoopAt(VM& vm, const CodeBlock& c, std::uint32_t at, JSValue* na
             made = writerBefore(c, std::uint32_t(made), c.code[std::size_t(made)].b);
         if (made < 0 || c.code[std::size_t(made)].opcode() != Op::NewObject)
             return nullptr;
-    } else if (ic.holder != vm.protos.array || !ic.validity || !ic.validity->valid || ic.shape == 0) {
+    } else if ((ic.holder != vm.protos.array && ic.holder != vm.protos.typedArray) || !ic.validity || !ic.validity->valid || ic.shape == 0) {
         return nullptr;
     }
     const JSValue method = *(from ? asObject(vm.arrayConstructor) : const_cast<JSObject*>(ic.holder))->slotAt(ic.index);

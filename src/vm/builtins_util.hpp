@@ -239,6 +239,16 @@ inline JSFunction* method(VM& vm, JSObject* target, const char* name, FastNative
     return f;
 }
 
+/// A method of typed arrays by its loop in JavaScript, when that is worth it for `length` elements (`worthScript`): `kind` 0 to 8 as in
+/// `typedIterate`, 9 `reduce` and 10 `reduceRight` with a start value, 11 and 12 without one, 13 what `from` does with a function.
+/// Else the hole.
+JSValue typedLoop(VM& vm, unsigned kind, std::uint32_t length, JSValue self, const JSValue* args, std::uint32_t argc);
+/// What those loops call (`kArrayCallbacks`), by the order of the names there.
+extern const FastNative kTypedHelpers[5];
+extern const DirectNative kTypedDirect[5];
+/// The kind of the loop for the native method `r`, as `typedLoop` counts them, or -1.
+int typedLoopKind(const Rare* r, unsigned argc) noexcept;
+
 /// Sorts `items` as the comparison `compare` says, without calling it, when it only compares one part of each side
 /// (`a.x - b.x`) and every item has that part, numbers all or strings all. False, with nothing changed, when not.
 bool sortByParts(VM& vm, Vec<JSValue>& items, JSValue compare);

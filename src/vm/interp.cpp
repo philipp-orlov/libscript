@@ -6696,8 +6696,11 @@ bool putElement(VM& vm, JSArray* a, std::uint32_t index, JSValue value) noexcept
             a->put(vm, index, value);
             return true;
         }
-        if (index > a->length || (a->h.flags & cellflags::kNotExtensible) || !vm.plainHoles(a))
+        if ((index > a->length && (index - a->length > JSArray::kMaxDenseGap || a->cls() != ObjClass::Array)) || (a->h.flags & cellflags::kNotExtensible) ||
+            !vm.plainHoles(a))
             return false;
+        if (index > a->length)
+            a->resize(vm, index + 1);  // (with holes)
         retain(value);
         if (index == a->length)
             a->append(vm, value);
@@ -8885,7 +8888,7 @@ int jitPutElem(VM& vm, std::uint32_t index)
     // An array of a kind known here that grows, as others did: there is nothing to learn.
     if (index < c.code->prof.size() && (c.code->prof[index] & opt::kProfAppends) && R[ins->b].isInt32() && isObject(base) && asObject(base)->cls() == ObjClass::Array &&
         index < c.code->elemProf.size() && (c.code->elemProf[index] & arrayBit(asObject(base))) &&
-        std::uint32_t(R[ins->b].asInt32()) == static_cast<JSArray*>(asObject(base))->length &&
+        R[ins->b].asInt32() >= 0 && std::uint32_t(R[ins->b].asInt32()) >= static_cast<JSArray*>(asObject(base))->length &&
         putElement(vm, static_cast<JSArray*>(asObject(base)), std::uint32_t(R[ins->b].asInt32()), R[ins->c]))
         return 1;
     JSValue k = indexOfElems(base, R[ins->b]);

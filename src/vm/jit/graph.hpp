@@ -490,6 +490,9 @@ enum : std::uint16_t {
     X(LdTyLen, I32, nf::Load)                                     \
     X(LdTyData, Ptr, nf::Load)                                    \
     X(LdTyped, None, nf::Load)                                    \
+    /* The same of a place that may be none, `in[2]`: the length; NaN there. And the value of that place, `in[0]`: that number. */ \
+    X(LdTypedOr, F64, nf::Load)                                   \
+    X(NumOrUndef, Tag, nf::Pure)                                  \
     /* `in[0]` and `in[1]` elements of `1 << aux` bytes, which may be below zero. */ \
     X(Address, Ptr, nf::Pure)                                     \
     X(CkView, None, nf::Load | nf::Guard)                         \
@@ -531,6 +534,8 @@ enum : std::uint16_t {
     X(StAdd, None, nf::Effect)                                    \
     X(StBox, None, nf::Effect | nf::Cold)                         \
     X(StTyped, None, nf::Effect)                                  \
+    /* The same, `in[3]`: the length; nothing where there is no such place. */ \
+    X(StTypedOr, None, nf::Effect)                                \
     X(StTypedAny, None, nf::Effect | nf::Guard)                   \
     /* `in[2]` elements of `1 << aux` bytes from `in[1]` to `in[0]`, there from the element `in[3]` on; they may overlap. */ \
     X(MoveB, None, nf::Effect | nf::Cold)                         \

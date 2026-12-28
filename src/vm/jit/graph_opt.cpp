@@ -64,7 +64,7 @@ std::uint16_t readsOf(const Node& n) noexcept
     case NOp::LdElem: case NOp::LdElemF: return mm::Elem;
     case NOp::LdTyLen: case NOp::LdTyData: return mm::TyHdr;
     case NOp::CkView: case NOp::LdViewLen: case NOp::LdViewData: return mm::TyHdr;
-    case NOp::LdTyped: case NOp::LdView: return mm::Typed;
+    case NOp::LdTyped: case NOp::LdTypedOr: case NOp::LdView: return mm::Typed;
     case NOp::LdDict: case NOp::LdShape: case NOp::CkListed: return mm::Shape;
     case NOp::LdNth: return mm::Slot;
     case NOp::LdInt: return mm::Slot | mm::Shape;
@@ -83,7 +83,7 @@ std::uint16_t writesOf(const Node& n) noexcept
     case NOp::StPoly: return mm::Slot | (n.cond ? mm::Shape : 0) | (n.cond == 2 ? mm::Elem | mm::Len : 0);
     case NOp::StAdd: case NOp::StInt: return mm::Slot | mm::Shape;
     case NOp::StBox: return mm::Box | mm::Epoch;  // (a variable taken for a constant is one no more)
-    case NOp::StTyped: case NOp::StTypedAny: case NOp::StView: case NOp::MoveB: return mm::Typed;
+    case NOp::StTyped: case NOp::StTypedOr: case NOp::StTypedAny: case NOp::StView: case NOp::MoveB: return mm::Typed;
     case NOp::StElemI: case NOp::StElemF: case NOp::StElemN: return mm::Elem;
     case NOp::PutElem: return mm::Elem | mm::Len | (n.aux ? mm::Shape : 0) | (n.aux & 2 ? mm::Typed : 0);
     case NOp::StLit: case NOp::PushLit: return mm::Elem | mm::Len;

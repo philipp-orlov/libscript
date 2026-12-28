@@ -2549,6 +2549,40 @@ struct GraphEmit
         }
         case NOp::LdTyLen: ld(At::LdrW, outG(v), gpr(n.in[0], kT0), kTypedLength); break;
         case NOp::LdTyData: ld(At::LdrX, outG(v), gpr(n.in[0], kT0), kTypedData); break;
+        case NOp::LdTypedOr: {
+            Label &past = labels.emplace_back(), &end = labels.emplace_back();
+            cmpW(gpr(n.in[1], kT0), gpr(n.in[2], kT1));
+            cond(HS, past);
+            const int d = outF(v);
+            if (ElemKind(n.aux) == ElemKind::Float64) {
+                elem(At::LdrD, d, n);
+            } else {
+                elem(At::LdrS, d, n);
+                a.raw(0x1E22C000u | unsigned(d) << 5 | unsigned(d));
+            }
+            a.bind(end);
+            later.push_back([this, d, &past, &end] {
+                a.bind(past);
+                a.rawImm(kT3, kCanonicalNaN);
+                a.raw(0x9E670000u | unsigned(kT3) << 5 | unsigned(d));  // fmov d, x17
+                a.rawBranch(end);
+            });
+            break;
+        }
+        case NOp::NumOrUndef: {
+            Label &past = labels.emplace_back(), &end = labels.emplace_back();
+            cmpW(gpr(n.in[1], kT0), gpr(n.in[2], kT1));
+            cond(HS, past);
+            const int d = outG(v);
+            boxF64(d, fpr(n.in[0]), true);
+            a.bind(end);
+            later.push_back([this, d, &past, &end] {
+                a.bind(past);
+                a.rawImm(d, kUndefined);
+                a.rawBranch(end);
+            });
+            break;
+        }
         case NOp::LdTyped:
             switch (ElemKind(n.aux)) {
             case ElemKind::Int8: elem(At::LdrSB, outG(v), n); break;
@@ -2655,7 +2689,12 @@ struct GraphEmit
             a.raw(store[size - 1] | unsigned(i) << 16 | unsigned(data) << 5 | unsigned(kT2));
             return;
         }
-        case NOp::StTyped: {
+        case NOp::StTyped: case NOp::StTypedOr: {
+            Label past;
+            if (n.op == NOp::StTypedOr) {
+                cmpW(gpr(n.in[1], kT0), gpr(n.in[3], kT1));
+                cond(HS, past);
+            }
             const At w = [&] {
                 switch (ElemKind(n.aux)) {
                 case ElemKind::Int8: case ElemKind::Uint8: return At::StrB;
@@ -2675,6 +2714,7 @@ struct GraphEmit
                 x = gpr(n.in[2], kT1);
             }
             elem(w, x, n);
+            a.bind(past);
             return;
         }
         case NOp::MoveB: {

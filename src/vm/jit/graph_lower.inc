@@ -292,6 +292,19 @@ struct GraphLower
 
     std::uint16_t guessOf(Id v) const { return guess_[F.real(v)]; }
 
+    /// Whether the element read or written at `i` is one of a typed array, of a place that may be past its end.
+    bool typedPastEnd(std::uint32_t i, bool put, ElemKind* kind) const
+    {
+        return noted(i, graph::note::Miss) && !noted(i, graph::note::NotNum | graph::note::Other | graph::note::Shape) && B.typedSiteKind(i, put, kind) &&
+               (*kind == ElemKind::Float64 || *kind == ElemKind::Float32 || (put && *kind < ElemKind::BigInt64 && *kind != ElemKind::Uint8Clamped));
+    }
+    /// Whether `v` is what such a read gave: arithmetic takes the number (`pastEnd_`).
+    bool numberPastEnd(Id v) const
+    {
+        ElemKind kind;
+        const graph::FVal& x = F.vals[F.real(v)];
+        return x.kind == graph::FVal::Def && code.code[x.at].opcode() == Op::GetElem && typedPastEnd(x.at, false, &kind);
+    }
     /// What instruction `i` makes, by what goes in. `k`: which of the registers it writes.
     std::uint16_t predict(std::uint32_t i, std::size_t k, const graph::List<Id>& name) const
     {
@@ -324,7 +337,13 @@ struct GraphLower
             return !a || within(a, ty::Str) ? a : std::uint16_t(ty::Any);
         }
         case Op::Sub: case Op::Mul: case Op::Div: case Op::Mod: case Op::Exp: {
-            const std::uint16_t a = g(in.b), b = g(in.c);
+            std::uint16_t a = g(in.b), b = g(in.c);
+            if (a && b && !noted(i, note::NotNum)) {
+                if (numberPastEnd(name[in.b]))
+                    a = ty::Num;
+                if (numberPastEnd(name[in.c]))
+                    b = ty::Num;
+            }
             return a && b ? typeOfArith(arith(i, op, a, b)) : 0;
         }
         case Op::AddI: case Op::SubI: case Op::MulI: case Op::ModI: case Op::Inc: case Op::Dec: case Op::Neg: {
@@ -359,6 +378,8 @@ struct GraphLower
         case Op::IterPair: return k == 0 && alongEntries(i - 1) ? ty::Int : k == 2 && !noted(i, note::Shape) && (within(g(in.b + 1u), ty::Int) || walksMap(i - 1)) ? ty::Int : ty::Any;
         case Op::GetElem: {
             const std::uint16_t ep = i < code.elemProf.size() ? code.elemProf[i] : 0;
+            if (ElemKind past; typedPastEnd(i, false, &past))
+                return ty::Num | ty::Undef;
             if (noted(i, note::NotNum | note::Miss))
                 return ty::Any;
             if (ep == elemprof::kIntArray)
@@ -772,12 +793,23 @@ struct GraphLower
             return make(NOp::UntagBool, ty::Bool, v);
         return make(NOp::UnboxI32, ty::Int, v);
     }
+    /// Reads of typed arrays that may be past the end: the value, and the double that it is for arithmetic.
+    std::vector<std::pair<Id, Id>> pastEnd_;
+    Id numberOf(Id v) const
+    {
+        for (const auto& [value, number] : pastEnd_)
+            if (value == v)
+                return number;
+        return kNo;
+    }
     Id asF64(Id v)
     {
         using namespace graph;
         const Node n = at(v);
         if (n.rep == Rep::F64)
             return v;
+        if (n.op == NOp::NumOrUndef)
+            return numberOf(v);
         if (n.rep == Rep::I32)
             return n.op == NOp::KI32 ? kdbl(std::int32_t(std::uint32_t(n.imm))) : make(NOp::I2F, ty::Num, v);
         if (const JSValue* k = constant(v))
@@ -1043,7 +1075,13 @@ struct GraphLower
     void arithmetic(Op op, unsigned ra, unsigned rb, bool imm, std::int32_t k)
     {
         using namespace graph;
-        const std::uint16_t ta = think(ra), tb = imm ? std::uint16_t(ty::Int) : think(rb);
+        std::uint16_t ta = think(ra), tb = imm ? std::uint16_t(ty::Int) : think(rb);
+        if (!pastEnd_.empty() && !noted(i_, note::NotNum) && (op != Op::Add || (!(ta & ty::Str) && !(tb & ty::Str)))) {
+            if (numberOf(reg(ra)) != kNo)
+                ta = ty::Num;
+            if (!imm && numberOf(reg(rb)) != kNo)
+                tb = ty::Num;
+        }
         const Arith how = (op == Op::Add && (within(ta, ty::Str) || within(tb, ty::Str))) ? kGeneric : arith(i_, op, ta, tb);
         if (how == kGeneric)
             return operatorOf(op, ra, imm ? code.nregs : rb);
@@ -2741,6 +2779,18 @@ struct GraphLower
             return true;
         }
         ElemKind kind;
+        if (typedPastEnd(i_, false, &kind)) {
+            const Id idx = index(in.c);
+            Id data;
+            const Id len = lengthTyped(o, kind, false, &data);
+            const Id x = make(NOp::LdTypedOr, ty::Num, data, idx, len);
+            at(x).aux = std::uint32_t(kind);
+            at(x).flag = kFDirty;
+            const Id v = make(NOp::NumOrUndef, ty::Num | ty::Undef, x, idx, len);
+            pastEnd_.emplace_back(v, x);
+            def(v);
+            return true;
+        }
         if (B.typedSiteKind(i_, false, &kind) && (kind >= ElemKind::BigInt64 || !noted(i_, note::Miss))) {
             if (kind >= ElemKind::BigInt64)
                 return false;
@@ -2868,7 +2918,8 @@ struct GraphLower
         const Id o = asTag(reg(in.a));
         ElemKind kind;
         if (B.typedSiteKind(i_, true, &kind)) {
-            if (noted(i_, note::Miss) || kind >= ElemKind::BigInt64 || kind == ElemKind::Uint8Clamped)
+            const bool past = typedPastEnd(i_, true, &kind);
+            if ((noted(i_, note::Miss) && !past) || kind >= ElemKind::BigInt64 || kind == ElemKind::Uint8Clamped)
                 return false;
             const bool flt = kind == ElemKind::Float32 || kind == ElemKind::Float64;
             if (!within(think(in.c), ty::Num | ty::Bool) && !(think(in.c) & ty::Num))
@@ -2876,8 +2927,12 @@ struct GraphLower
             const Id idx = index(in.b);
             const Id x = flt ? asF64(reg(in.c)) : asBits(reg(in.c));
             Id data;
-            inTyped(o, kind, idx, true, &data);
-            const Id v = make(NOp::StTyped, 0, data, idx, x);
+            const Id len = lengthTyped(o, kind, true, &data);
+            if (!past)
+                make(NOp::CkBound, 0, idx, len);
+            const Id v = make(past ? NOp::StTypedOr : NOp::StTyped, 0, data, idx, x);
+            if (past)
+                at(v).in[3] = len;
             at(v).aux = std::uint32_t(kind);
             return true;
         }

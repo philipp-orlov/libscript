@@ -5619,6 +5619,46 @@ struct GraphEmit
         a.rawBranch(end);
         a.bind(other);
     }
+    /// `getTime`, or a getter in local time of a Date with the time value that `VM::dateParts` has. Goes on where it is another.
+    void dateQuick(Id v, const graph::CCallee& c, Label& end)
+    {
+        using namespace graph;
+        const bool time = c.fn == reinterpret_cast<std::uint64_t>(&scriptVmSsaDateTime);
+        const std::int64_t part = c.args[1] - CCallee::kImm;
+        if (!time && !(part & 1))
+            return;
+        const std::int32_t parts = std::int32_t(offsetof(VM, dateParts)), at = dateTimeOffset();
+        const int o = gpr(nd(v).in[0], kT0), d = outG(v);
+        Label slow;
+        ld(At::LdrB, kT3, o, kHdrCls);
+        cmpWI(kT3, int(ObjClass::Date));
+        a.rawCond(NE, slow);
+        ld(At::LdrB, kT3, o, kHdrFlags);
+        a.raw(0x72000000u | unsigned(32 - __builtin_ctz(cellflags::kHasRare)) % 32 << 16 | unsigned(kT3) << 5 | kZ);  // tst w17, #kHasRare
+        a.rawCond(NE, slow);
+        if (time) {
+            ld(At::LdrD, kVT, o, at);
+            boxF64(d, kVT, true);
+        } else {
+            ld(At::LdrX, kT1, o, at);
+            ld(At::LdrX, kT2, kVm, parts + std::int32_t(offsetof(VM::DateParts, time)));
+            cmpX(kT1, kT2);
+            a.rawCond(NE, slow);
+            a.rawImm(kT1, reinterpret_cast<std::uint64_t>(&ecmascript::datecalc::zoneEpoch()));
+            ld(At::LdrW, kT1, kT1, 0);
+            ld(At::LdrW, kT2, kVm, parts + std::int32_t(offsetof(VM::DateParts, epoch)));
+            cmpW(kT1, kT2);
+            a.rawCond(NE, slow);
+            ld(At::LdrW, kT1, kVm, parts + std::int32_t(offsetof(VM::DateParts, uses)));
+            a.raw(0x71000400u | unsigned(kT1) << 5 | kT1);  // subs w15, w15, #1
+            a.rawCond(LO, slow);
+            ld(At::StrW, kT1, kVm, parts + std::int32_t(offsetof(VM::DateParts, uses)));
+            ld(At::LdrW, kT1, kVm, parts + std::int32_t(offsetof(VM::DateParts, at) + 4 * std::size_t(part >> 1)));
+            a.raw(0x8B204000u | unsigned(kT1) << 16 | unsigned(kTag) << 5 | unsigned(d));  // add d, x23, w15, uxtw
+        }
+        a.rawBranch(end);
+        a.bind(slow);
+    }
     void callC(Id v)
     {
         using namespace graph;
@@ -5633,6 +5673,8 @@ struct GraphEmit
             sliceIs(v, c, end);
         if (c.fn == reinterpret_cast<std::uint64_t>(&GraphLower::graphOrder))
             orderInts(v, c, end);
+        if (c.fn == reinterpret_cast<std::uint64_t>(&scriptVmSsaDateTime) || c.fn == reinterpret_cast<std::uint64_t>(&scriptVmSsaDatePart))
+            dateQuick(v, c, end);
         if (putsInTable(c)) {
             // (What the table has no room for, or is no plain key, is the runtime's.)
             const std::uint64_t none = kUndefined;

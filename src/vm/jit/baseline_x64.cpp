@@ -10,6 +10,7 @@
 // Every instruction either has a template with the interpreter's fast path in machine code, whose failure cases jump to
 // a stub that runs the whole instruction in the interpreter (`stepInstruction`), or is run that way from the start.
 // A template changes nothing before it knows it will not fall back.
+#include "script/internal/ecmascript/datecalc.hpp"
 #include "script/internal/ecmascript/object.hpp"
 #include "script/internal/ecmascript/regexp_program.hpp"
 #include "script/internal/vm/jit.hpp"
@@ -2746,6 +2747,20 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmGraphNewProxy(VM* vm, std::uint6
         return handOver(*vm, makeProxy(*vm, JSValue::raw(target), JSValue::raw(handler)).bits);
     } catch (...) {
         return 0;
+    }
+}
+
+/// `new Date(y, m)` and `new Date(y, m, d)`: null when one of them is no number, and when it cannot be made.
+extern "C" SCRIPT_JIT_ABI JSObject* scriptVmGraphNewDate(VM* vm, std::uint64_t y, std::uint64_t m, std::uint64_t d, std::uint32_t argc)
+{
+    const JSValue args[3] = {JSValue::raw(y), JSValue::raw(m), JSValue::raw(d)};
+    try {
+        JSObject* const made = newDateOf(*vm, args, argc);
+        if (made)
+            handOver(*vm, toJSValue(made).bits);
+        return made;
+    } catch (...) {
+        return nullptr;
     }
 }
 
@@ -13469,6 +13484,7 @@ bool VM::forgetShapeIds() noexcept
         r = PlainIndexRead{};
     for (PlainIndexPut& p : plainIndexPuts)
         p = PlainIndexPut{};
+    withoutLength = 0;
     for (std::uint32_t& id : noThenShapes)
         id = 0;
     for (ForInProto& p : forInProtos)

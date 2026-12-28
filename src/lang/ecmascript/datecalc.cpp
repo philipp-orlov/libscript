@@ -43,6 +43,7 @@ void localZoneChanged() noexcept { g_zoneEpoch.fetch_add(1, std::memory_order_re
 void setLocalZone(const LocalZone& zone)
 {
     std::lock_guard<std::mutex> lock(g_zoneWriters);
+    localZoneChanged();
     if (!zone.offset && !zone.name) {
         g_zone.store(nullptr, std::memory_order_release);
         return;
@@ -85,7 +86,7 @@ const char* const kMonths[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", 
 }  // namespace
 
 
-
+const std::atomic<std::uint32_t>& zoneEpoch() noexcept { return g_zoneEpoch; }
 
 double positiveMod(double a, double b)
 {
@@ -109,7 +110,15 @@ double integerOrInfinity(double v)
 }
 
 double day(double t) { return std::floor(t / kMsPerDay); }
-double timeWithinDay(double t) { return positiveMod(t, kMsPerDay); }
+double timeWithinDay(double t)
+{
+    constexpr std::int64_t kDay = 86400000;
+    if (const auto v = std::fabs(t) < 9e15 ? std::int64_t(t) : 0; double(v) == t) {
+        const std::int64_t left = v % kDay;
+        return double(left < 0 ? left + kDay : left);
+    }
+    return positiveMod(t, kMsPerDay);
+}
 
 /// Days from 1970-01-01 to the first day of `month` (0-based) of `year`, proleptic Gregorian: Howard Hinnant's
 /// days_from_civil. (`year` and `month` are whole numbers, and no year is past the 400,000 of `makeDay`.)
@@ -169,9 +178,14 @@ double makeDay(double year, double month, double date)
 {
     if (!std::isfinite(year) || !std::isfinite(month) || !std::isfinite(date))
         return kNaN;
+    const double dt = integerOrInfinity(date);
+    if (std::fabs(year) < 1e15 && std::fabs(month) < 1e15) {
+        const auto m = std::int64_t(month);
+        const std::int64_t over = m / 12 - (m % 12 < 0), ym = std::int64_t(year) + over;
+        return ym > 400000 || ym < -400000 ? kNaN : daysFromCivil(double(ym), double(m - over * 12), 1) + dt - 1;
+    }
     const double y = integerOrInfinity(year);
     const double m = integerOrInfinity(month);
-    const double dt = integerOrInfinity(date);
     const double ym = y + std::floor(m / 12);
     if (std::fabs(ym) > 400000)  // far past any time value TimeClip lets through
         return kNaN;
@@ -279,6 +293,18 @@ struct Steady
 };
 thread_local Steady t_steady;
 
+/// The steady time that has `utc`, by the C library's zone.
+const Steady& steadyAt(double utc)
+{
+    if (t_steady.holds(utc, utc))
+        return t_steady;
+    const double at = std::floor(utc / kOneChange);
+    const OffsetSpan& s = spanAt(std::int32_t(at));
+    const double from = at * kOneChange, change = from + 1000.0 * s.change;
+    const bool before = utc < change;
+    return t_steady = {before ? from : change, before ? change : from + kOneChange, 1000.0 * (before ? s.first : s.second), s.epoch, s.uses};
+}
+
 }  // namespace
 
 /// The host's offset from UTC at the instant `utc`, in milliseconds.
@@ -288,14 +314,7 @@ double offsetAt(double utc)
         return 0;
     if (const LocalZone* zone = g_zone.load(std::memory_order_acquire); zone && zone->offset)
         return zone->offset(utc, zone->data);
-    if (t_steady.holds(utc, utc))
-        return t_steady.offset;
-    const double at = std::floor(utc / kOneChange);
-    const OffsetSpan& s = spanAt(std::int32_t(at));
-    const double from = at * kOneChange, change = from + 1000.0 * s.change;
-    const bool before = utc < change;
-    t_steady = {before ? from : change, before ? change : from + kOneChange, 1000.0 * (before ? s.first : s.second), s.epoch, s.uses};
-    return t_steady.offset;
+    return steadyAt(utc).offset;
 }
 
 double localTime(double t) { return t + offsetAt(t); }
@@ -306,8 +325,9 @@ double utcOf(double local)
 {
     if (!std::isfinite(local))
         return kNaN;
-    if (!g_zone.load(std::memory_order_acquire) && t_steady.holds(local - kMsPerDay, local + kMsPerDay))
-        return local - t_steady.offset;
+    if (!g_zone.load(std::memory_order_acquire) && std::fabs(local) < 8.6e15)
+        if (const Steady& s = steadyAt(local); local - kMsPerDay >= s.from && local + kMsPerDay < s.to)
+            return local - s.offset;
     const double before = offsetAt(local - kMsPerDay), after = offsetAt(local + kMsPerDay);
     if (before == after || offsetAt(local - before) == before || offsetAt(local - after) != after)
         return local - before;

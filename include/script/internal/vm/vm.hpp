@@ -655,6 +655,8 @@ struct RealmState
     /// While it is `globalEpoch`: the prototype in `adderProto` has the `set` or `add` a Map, a Set, a WeakMap or a WeakSet was made with.
     std::uint32_t adderEpoch[4] = {~0u, ~0u, ~0u, ~0u};
     const JSObject* adderProto[4] = {};
+    std::uint32_t dateEpoch = ~0u;  ///< the same for the prototype in `dateProto`, by which a Date becomes a number as at the start (`dateNumber`)
+    const JSObject* dateProto = nullptr;
     std::uint32_t collections = 1;  ///< how many there were (`GraphExits::forgotAt`)
     std::uint32_t nativeIterEpoch[6] = {~0u, ~0u, ~0u, ~0u, ~0u, ~0u};  ///< the same for the families of iterators (`bi::familyIterates`)
     std::uint32_t tableShapes[2][2] = {};  ///< the shapes of such tables, for compiled code (`bi::tableWalk`)
@@ -2200,6 +2202,15 @@ public:
     TextPlan textPlans[32];
     OwnName ownNames[256] = {};
     PlainIndexPut plainIndexPuts[64];
+    /// The parts in local time of the Date time value whose bits are `time`, once two of them were asked for one after the other, for
+    /// compiled code (`GraphEmit::dateQuick`): in this `datecalc::zoneEpoch`, and `uses` times more.
+    struct DateParts
+    {
+        std::uint64_t time = ~std::uint64_t{0}, asked = ~std::uint64_t{0};
+        std::uint32_t epoch = 0, uses = 0;
+        std::int32_t at[8] = {};
+    } dateParts;
+    std::uint64_t withoutLength = 0;  ///< the shapes of two objects, one the prototype of the other, that have no `length` (`scriptVmJitLength`)
     /// By the low bits of its shape, the first eight bytes of the header (shape, class, flags) of an object that limits no answer
     /// of a `get` or `set` trap as the target of a proxy: what compiled code that called one looks at (`trapStub`).
     std::uint64_t openTargets[256] = {};

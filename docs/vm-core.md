@@ -298,6 +298,9 @@ that instruction (an "exit"), and the next compile does not guess there. What it
   `this` take the way in C++. `forEach` of a Map and of a Set are two more (`tableForEach`): each walks its table while that iterates as
   made. The array that such a walk of a Map gives for an entry is not made where only its elements are read (`Pass::literals`).
   `indexOf`, `lastIndexOf` and `includes` of a number compare the elements as they lie in the buffer (`findNumber`).
+- A Date is a number at once (`+date`, `a - b`, `a < b`) while its prototype turns it into one as made (`dateNumber`). The parts of the local
+  time asked for last stay in `VM::dateParts`. A getter in the graph tier reads them there while the time value, the zone and the count of
+  uses are the same (`GraphEmit::dateQuick`). `new Date` of up to 3 numbers is one C call (`scriptVmGraphNewDate`), by any name of the function.
 - The natives these loops call (is it an array, an array for the results, cut to length) run no script (`arrayHelperOf`).
   Optimized code tests the class in place and calls the others as C functions. `Array.isArray` is a test in place too (`IsArray`).
   The rounds of such a loop count for its caller too (`countRounds`): the caller's optimized code runs the loop in place.

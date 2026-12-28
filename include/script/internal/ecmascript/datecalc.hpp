@@ -4,6 +4,7 @@
 // Time values (milliseconds since 1970 in UTC) and the calendar over them, shared by the engines' Date.
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -44,6 +45,8 @@ double makeDay(double year, double month, double date);
 double makeDate(double dayCount, double time);
 double timeClip(double time);
 double offsetAt(double utc);
+/// Counts the changes of the local zone (`localZoneChanged`, `setLocalZone`).
+const std::atomic<std::uint32_t>& zoneEpoch() noexcept;
 double localTime(double t);
 double utcOf(double local);
 std::string zoneName(double utc);

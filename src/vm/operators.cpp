@@ -476,6 +476,8 @@ JSValue toPrimitiveHint(VM& vm, JSValue v, int hint)
     }
     if (hint == 2 && bi::arrayTextPristine(vm, v))
         return bi::arrayText(vm, v);
+    if (double time; hint == 1 && asObject(v)->cls() == ObjClass::Date && dateNumber(vm, asObject(v), &time))
+        return JSValue::boxNumber(time);
     const TextPlan* plan = textPlanOf(vm, asObject(v));
     if (plainText(plan, hint)) {
         const JSValue text = JSValue::cell(vm.atoms.objectObject);

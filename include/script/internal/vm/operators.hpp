@@ -20,6 +20,8 @@ bool isConstructor(JSValue v) noexcept;
 JSValue toPrimitive(VM& vm, JSValue v, bool preferString);
 /// `hint` 0 default, 1 number, 2 string.
 JSValue toPrimitiveHint(VM& vm, JSValue v, int hint);
+/// The time of the Date `o`, which is what it is as a number while its prototype turns it into one as made; false when that is not known.
+bool dateNumber(VM& vm, JSObject* o, double* out);
 /// `ToNumber` into `out`; false with an exception pending.
 bool toNumber(VM& vm, JSValue v, double* out);
 /// A rope up to this long is joined to be read as a number, as for any other look at its characters: it is read more

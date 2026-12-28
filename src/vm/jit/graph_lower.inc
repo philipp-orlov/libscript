@@ -4758,7 +4758,7 @@ struct GraphLower
     {
         using namespace graph;
         const Ins& in = code.code[i_];
-        const JSValue f = noted(i_, note::Shape | note::NotInt | note::NotNum) || !inPlace() ? JSValue::undefined() : B.ssaNewArrayPlan(i_);
+        JSValue f = noted(i_, note::Shape | note::NotInt | note::NotNum) || !inPlace() ? JSValue::undefined() : B.ssaNewArrayPlan(i_);
         const JSValue guess = in.c == 2 && !noted(i_, note::Shape | note::Miss) && inPlace() ? B.guessBefore(i_, in.b) : JSValue::undefined();
         if (isFunction(guess) && (static_cast<JSFunction*>(asObject(guess))->flags & JSFunction::kNative) &&
             static_cast<JSFunction*>(asObject(guess))->rare()->native == proxyCtorNative() &&
@@ -4776,6 +4776,19 @@ struct GraphLower
             ckBits(asTag(reg(in.b)), g.bits);
             def(callC(ty::Obj, reinterpret_cast<std::uint64_t>(&scriptVmGraphNewTable), {CCallee::kVm, 0, 1}, asTag(reg(in.b)), asTag(reg(in.b + 2u))));
             return true;
+        }
+        // (`new date.constructor(value)` too, whose function is no global.)
+        if (const JSValue g = in.c <= 3 && f.isUndefined() && !noted(i_, note::Shape | note::Miss) && inPlace() ? (at(reg(in.b)).op == NOp::KTag ? JSValue::raw(at(reg(in.b)).imm) : B.guessBefore(i_, in.b)) : JSValue::undefined();
+            isFunction(g) && (static_cast<JSFunction*>(asObject(g))->flags & JSFunction::kNative) &&
+            static_cast<JSFunction*>(asObject(g))->rare()->native == dateCtorNative() && !otherRealm(B.vm_, static_cast<JSFunction*>(asObject(g)))) {
+            if (in.c > 1) {
+                B.holdValue(g);
+                ckBits(asTag(reg(in.b)), g.bits);
+                def(callC(ty::Obj, reinterpret_cast<std::uint64_t>(&scriptVmGraphNewDate), {CCallee::kVm, 0, 1, 2, CCallee::kImm + in.c}, asTag(reg(in.b + 2u)),
+                          asTag(reg(in.b + 3u)), in.c > 2 ? asTag(reg(in.b + 4u)) : konst(JSValue::undefined())));
+                return true;
+            }
+            f = g;
         }
         if (isFunction(f) && !noted(i_, note::Miss) && static_cast<JSFunction*>(asObject(f))->rare()->native == tableCtorNative()) {
             B.holdValue(f);

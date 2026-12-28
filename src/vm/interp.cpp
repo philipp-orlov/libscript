@@ -2134,7 +2134,7 @@ JSArray* captureArgumentsFor(VM& vm, const CodeBlock* c, const JSValue* args, st
     }
     const std::uint32_t fixed = (c->flags & CodeBlock::kRestRegs) ? restFrom(c) : c->nparams;
     const std::uint32_t n = argc > fixed ? argc - fixed : 0;
-    JSArray* rest = vm.newArray(vm.protos.array, 0, n);
+    JSArray* const rest = n <= JSArray::kMostSmall ? smallArray(vm, 0, std::max(n, JSArray::kSmall)) : vm.newArray(vm.protos.array, 0, n);
     rest->fillFresh(args + fixed, n);
     return rest;
 }
@@ -2162,7 +2162,7 @@ bool restList(VM& vm, Frame* fr, const Ins* ins)
         n = fr->argc > fixed ? fr->argc - fixed : 0;
         if (!plain) {
             // What the program iterates is the rest parameter's one array: the frame has it from now on.
-            JSArray* rest = vm.newArray(vm.protos.array, 0, n);
+            JSArray* const rest = n <= JSArray::kMostSmall ? smallArray(vm, 0, std::max(n, JSArray::kSmall)) : vm.newArray(vm.protos.array, 0, n);
             rest->fillFresh(from, n);
             setReg(vm, own, toJSValue(rest));
             fr->argc = fr->code->nparams;
@@ -8335,7 +8335,11 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitLength(VM* vm, std::uint64_t 
         return !(f->flags & JSFunction::kNative) ? JSValue::int32(std::int32_t(f->code->length)).bits : r ? JSValue::int32(std::int32_t(r->fnLength)).bits : 0;
     }
     if (!isObject(v)) {
-        // (A number has none, which the table does not say.)
+        // (A number has none, which the table does not say. Of the last two objects asked, by their shapes, that is known.)
+        JSObject* const top = o->proto(*vm);
+        const std::uint64_t shapes = top ? std::uint64_t(o->h.shape) << 32 | top->h.shape : 0;
+        if (shapes && shapes == vm->withoutLength && !top->proto(*vm))
+            return JSValue::undefined().bits;
         for (JSObject* p = o; p; p = p->proto(*vm)) {
             std::uint8_t attrs = 0;
             if (proxyOf(p) || p->cls() == ObjClass::TypedArray)
@@ -8343,6 +8347,8 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitLength(VM* vm, std::uint64_t 
             if (const JSValue* const slot = p->findOwn(*vm, vm->atoms.length, &attrs))
                 return attrs & attr::kAccessor ? 0 : slot->bits;
         }
+        if (shapes && !o->isDictionary(*vm) && !top->isDictionary(*vm))
+            vm->withoutLength = shapes;
         return JSValue::undefined().bits;
     }
     if (JSValue found; megaReadPlain(*vm, o, vm->atoms.length, &found))

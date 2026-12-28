@@ -1468,6 +1468,10 @@ private:
                 const Op op = x.opcode();
                 if (op == Op::Mov && in[0] == in[1] && x.b == in[0]) {
                     in[1] = x.a;
+                } else if (op == Op::Call && !n && in[0] > x.b + 1u && in[0] <= x.b + 1u + x.c) {
+                    // (An empty one handed to a function is what that gives back, often: `make(options, {})`.)
+                    in[0] = in[1] = x.a;
+                    most = kSome;
                 } else if (x.a != in[0] && x.a != in[1]) {
                     if (op == Op::Jmp || op == Op::JTrue || op == Op::JFalse || (op >= Op::JLt && op <= Op::JStrictEqI))
                         most = kSome;

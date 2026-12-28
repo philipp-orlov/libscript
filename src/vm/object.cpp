@@ -433,6 +433,12 @@ void VM::freeOrphanCode(bool all) noexcept
         freeDeadCode(deadCode_.size());
 }
 
+void VM::dropCopy(CodeBlock* code) noexcept
+{
+    cutCode(code);
+    freeCode(code);
+}
+
 void VM::freeDeadCode(std::size_t most) noexcept
 {
     for (; most && !deadCode_.empty(); --most) {

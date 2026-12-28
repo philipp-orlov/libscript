@@ -3642,6 +3642,15 @@ struct GraphLower
             return a;
         if (v.isCell() && !isString(v))
             return 0;
+        if (const StringCell* const s = v.isCell() ? asString(v) : nullptr; s && s->length && s->length < 9 && !(s->bits & (StringCell::kRope | StringCell::kLatin1))) {
+            // A few digits.
+            const Char* const text = s->text().data();
+            std::uint32_t k = 0, i = 0;
+            for (; i < s->length && std::uint32_t(text[i] - u'0') < 10; ++i)
+                k = k * 10 + std::uint32_t(text[i] - u'0');
+            if (i == s->length)
+                return JSValue::int32(std::int32_t(k)).bits;
+        }
         try {
             return toNumber(*vm, v, &d) ? JSValue::boxNumber(d).bits : 0;
         } catch (...) {
@@ -5215,6 +5224,12 @@ struct GraphLower
                 if (op == Op::ToNumeric && !noted(i_, note::Shape) && (think(in.b) & ty::Big) && prof(i_) == 8) {
                     ckType(asTag(reg(in.b)), ty::Big);
                     return def(reg(in.b));
+                }
+                if ((think(in.b) & ty::Str) && !noted(i_, note::Shape | note::Miss)) {
+                    // (A symbol and a BigInt leave.)
+                    const Id v = asTag(reg(in.b));
+                    ckType(v, ty::Prim);
+                    return def(pureC(ty::Num, reinterpret_cast<std::uint64_t>(&graphToNumber), {CCallee::kVm, 0}, v));
                 }
                 return operatorOf(Op::Sub, in.b, code.nregs);
             }

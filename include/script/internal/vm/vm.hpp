@@ -1058,6 +1058,8 @@ struct VM : EngineRuntime, RealmState
         return codeByUid_.find(uid);
     }
     void releaseCode(CodeBlock* code) noexcept;
+    /// The same of a copy that no function has had and nothing else counts: it goes at once.
+    void dropCopy(CodeBlock* code) noexcept;
     JSFunction* newNativeFunction(JSObject* proto, FastNative fn, void* data, Key name, std::uint32_t length);
 
     // ---- validity (validity.cpp) ----

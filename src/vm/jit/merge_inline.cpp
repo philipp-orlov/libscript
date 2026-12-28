@@ -1804,10 +1804,12 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
     d->srcEnd = c->srcEnd;
     d->upvals = c->upvals;
     d->evalHome = c->evalHome;
+    d->consts.reserve(c->consts.size());
     for (JSValue v : c->consts) {
         retain(v);
         d->consts.push_back(v);
     }
+    d->atoms.reserve(c->atoms.size());
     for (Key k : c->atoms) {
         detail::incRef(k);
         d->atoms.push_back(k);
@@ -1832,6 +1834,21 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
     d->prof.reserve(room + c->nparams + 2);
     d->callProf.reserve(room);
     d->callTargetAt.reserve(room);
+    if (hasElemProf)
+        d->elemProf.reserve(room);
+    if (hasElemKinds)
+        d->elemKinds.reserve(room);
+    if (hasGlobalRecs)
+        d->globalRecs.reserve(room);
+    if (hasElemSite)
+        d->elemSite.reserve(room);
+    std::size_t caches = c->caches.size(), targets = c->callTargets.size();
+    for (const Site& s : sites) {
+        caches += s.callee->caches.size();
+        targets += s.callee->callTargets.size() + 1;
+    }
+    d->caches.reserve(caches);
+    d->callTargets.reserve(targets);
     const auto noteOf = [&](const CodeBlock& from, std::uint32_t at) {
         static const LeanVec<std::uint8_t> none;
         const auto& notes = from.tier1 ? from.tier1->graphNotes : vm.copyNotes.of == from.uid ? vm.copyNotes.notes : none;
@@ -2883,7 +2900,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
     vm.copyNotes.of = d->uid;
     vm.copyNotes.notes = std::move(notes);
     if (tooFar || d->code.size() > (ssaTier ? kMergeMaxTotalSsa : kMergeMaxTotal)) {
-        vm.releaseCode(d);
+        vm.dropCopy(d);
         return nullptr;
     }
     for (const InlineSite& s : c->inlineSites) {
@@ -2936,7 +2953,7 @@ CodeBlock* mergeLevels(VM& vm, CodeBlock* c, CodeBlock* d)
         CodeBlock* e = mergeOnce(vm, d, ~0u, true);
         if (!e)
             break;
-        vm.releaseCode(d);
+        vm.dropCopy(d);
         d = e;
     }
     // (The calls that one more level would take in: each when it is found hot.)

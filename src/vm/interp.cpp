@@ -1743,6 +1743,9 @@ void learnStore(VM& vm, CodeBlock* code, InlineCache& ic, JSObject* o, std::uint
     InlineCache& to = mega ? found : ic;
     if (mega && o->isDictionary(vm))
         return;
+    std::uint8_t attrs = attr::kDefault;
+    if (mega && o->h.shape == before && cachedOwnIndex(vm, o, key, &attrs) >= 0 && attrs != attr::kDefault)
+        return;  // (as in `megaFindPut`)
     if (o->h.shape == before)
         learnOwnWrite(vm, to, o, key, code);
     else
@@ -6499,7 +6502,7 @@ static bool megaFindPut(VM& vm, JSObject* o, Key key, bool lasting, MegaStore* o
     ValidityCell* cell = nullptr;
     std::uint32_t next = 0;
     if (index >= 0) {
-        if (!(attrs & attr::kWritable) || (attrs & attr::kAccessor))
+        if (attrs != attr::kDefault)  // (a definition finds its way here too: `defineByTable`)
             return false;
     } else {
         // An add: nothing above it has the key, and the shape goes on in its tree.
@@ -6575,6 +6578,21 @@ bool megaPut(VM& vm, JSObject* o, Key key, JSValue v) noexcept
     } catch (...) {
         return false;  // (no memory: nothing was stored)
     }
+}
+
+/// `InitProp` where the shape has changed often (more than the few times it does while a class settles how large its objects are): a
+/// field that classes inherit. The table of stores does it when a store is the same: nothing
+/// above the object has the key, or the object has it as a plain property.
+static bool defineByTable(VM& vm, InlineCache& ic, JSObject* o, Key key, JSValue v) noexcept
+{
+    if (ic.shape == 0)
+        return false;
+    if (!(ic.flags & InlineCache::kMegaSite)) {
+        if ((ic.flags += InlineCache::kChange) >= 12 * InlineCache::kChange)
+            ic.flags |= InlineCache::kMegaSite;
+        return false;
+    }
+    return !proxyOf(o) && !o->isDictionary(vm) && megaPut(vm, o, key, v);
 }
 
 JSFunction* constructorToRun(VM& vm, JSFunction* f)
@@ -6868,6 +6886,8 @@ int jitInitProp(VM& vm, std::uint32_t index)
         o->h.shape = ic.next;
         return 1;
     }
+    if (defineByTable(vm, ic, o, c.atoms[ins->b], R[ins->c]))
+        return 1;
     bool done;
     if (initRefused(vm, o, c.atoms[ins->b], R[ins->c], &done)) [[unlikely]]
         return 0;

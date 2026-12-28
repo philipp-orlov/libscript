@@ -1902,6 +1902,19 @@ struct GraphLower
         }
         if (putSame(o) || putMade(o) || putPoly(o))
             return true;
+        const std::uint16_t id = code.code[i_ + 1].opcode() == Op::Cache ? code.code[i_ + 1].a : kNoCache;
+        const bool many = init && id != kNoCache && (code.caches[id].flags & InlineCache::kMegaSite);  // (`defineByTable`)
+        if (init && id != kNoCache && (many || !code.caches[id].shape) && !noted(i_, many ? note::Miss : note::Ran | note::Shape | note::Miss)) {
+            // Or `{ ...o, name: v }` of an `o` that has the name: the place learned no add. By the table.
+            const Id v = make(NOp::StPoly, 0, o, asTag(reg(in.c)), ckType(o, ty::Cell));
+            at(v).aux = std::uint32_t(G.puts.size());
+            at(v).cond = 1;
+            at(v).flag = kFMega;
+            at(v).imm = reinterpret_cast<std::uint64_t>(code.atoms[in.b]);
+            at(v).state = here();
+            G.puts.emplace_back();
+            return true;
+        }
         if (B.ssaPutFast(i_)) {
             const InlineCache& ic = code.caches[code.code[i_ + 1].a];
             const Shape* s = B.liveShape(ic.shape);
@@ -1922,27 +1935,14 @@ struct GraphLower
             if (!s || ic.index >= s->aux || !B.liveShape(ic.next))
                 return false;
             const Id tok = ckShape(o, ic.shape);
-            if (!init) {
-                if (ic.validity)
-                    ckValid(ic.validity);
+            if (!init && ic.validity)
+                ckValid(ic.validity);
+            if (!init || definesField(code, i_))
                 make1(NOp::CkFlags, 0, o, 0, cellflags::kIsProto | cellflags::kNotExtensible, tok);
-            }
             const Id v = make(NOp::StAdd, 0, o, asTag(reg(in.c)), tok);
             at(v).imm = std::uint64_t(ic.shape) << 32 | ic.index;
             at(v).aux = ic.next;
             madeNow(in.a, ic.next);
-            return true;
-        }
-        const std::uint16_t id = code.code[i_ + 1].opcode() == Op::Cache ? code.code[i_ + 1].a : kNoCache;
-        if (init && id != kNoCache && !code.caches[id].shape && !noted(i_, note::Ran | note::Shape | note::Miss)) {
-            // `{ ...o, name: v }` of an `o` that has the name: the place learned no add. By the table.
-            const Id v = make(NOp::StPoly, 0, o, asTag(reg(in.c)), ckType(o, ty::Cell));
-            at(v).aux = std::uint32_t(G.puts.size());
-            at(v).cond = 1;
-            at(v).flag = kFMega;
-            at(v).imm = reinterpret_cast<std::uint64_t>(code.atoms[in.b]);
-            at(v).state = here();
-            G.puts.emplace_back();
             return true;
         }
         return false;

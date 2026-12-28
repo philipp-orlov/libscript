@@ -11232,6 +11232,13 @@ void Baseline::putElem(std::uint32_t i, const Ins& in)
 void Baseline::initProp(std::uint32_t i, const Ins& in)
 {
     const CodeLook::Prop p = propAt(i);
+    // (A literal takes new properties, the object that a class gives a field perhaps not.)
+    auto takes = [&](Label& bad) {
+        if (definesField(*code_, i)) {
+            a_.testI8(mem(RAX, kHdrFlags), std::uint8_t(cellflags::kNotExtensible));
+            a_.jcc(CNE, bad);
+        }
+    };
     if (p.kind == CodeLook::Prop::General) {
         helperOp(i, &helperThunk<jitInitProp>);
         return;
@@ -11248,6 +11255,7 @@ void Baseline::initProp(std::uint32_t i, const Ins& in)
         a_.mov32(RCX, mem(RSI, std::int32_t(offsetof(InlineCache, shape))));
         a_.alu32(7, RCX, mem(RAX, 0));
         a_.jcc(CNE, bad);
+        takes(bad);
         a_.mov32(RCX, mem(RSI, std::int32_t(offsetof(InlineCache, index))));
         a_.movzx8(RDX, mem(RAX, kHdrAux));
         a_.alu32(7, RCX, RDX);
@@ -11264,6 +11272,7 @@ void Baseline::initProp(std::uint32_t i, const Ins& in)
     a_.mov(RAX, R(in.a));
     a_.cmpI32(mem(RAX, 0), std::int32_t(p.ways[0].shape));
     a_.jcc(CNE, bad);
+    takes(bad);
     addSlotOf(p.ways[0].aux, p.ways[0].index, bad);
     a_.mov(RCX, R(in.c));
     a_.mov(mem(RDX, 0), RCX);

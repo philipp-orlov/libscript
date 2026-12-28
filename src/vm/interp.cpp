@@ -3098,6 +3098,13 @@ bool genStepOp(VM& vm, JSValue* R, const Ins& in)
         if (!vm.resumeRaw(iterator, 0, sent, &out, &done, &raw))
             return false;
         what = isObject(raw) ? delegated(vm, raw, &out) : done ? 1 : 0;
+    } else if (const bi::IteratorState* const state = isObject(iterator) && asObject(iterator)->cls() == ObjClass::Iterator ? bi::iteratorStateOf(asObject(iterator)) : nullptr;
+               state && nextFn.bits == vm.origNativeNext[state->family].bits) {
+        // An iterator of an array, a string or a table: its step, without the result object, which nobody else sees.
+        const int step = bi::iteratorStep(vm, iterator, nextFn, &out);
+        if (step == 0)
+            out = JSValue::undefined();
+        what = step < 0 ? -1 : step == 0 ? 1 : 0;
     } else {
         const JSValue res = vm.call(nextFn, iterator, &sent, 1);
         if (res.isException())

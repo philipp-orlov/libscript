@@ -1003,7 +1003,7 @@ may read the box. While the flag is 1, the slice in the box grows in place; else
   the element on the way into the body only (`stepTest`, `stepValue`): it needs no value for the end.
 - The start and the early end of an iteration are the same: `iterBegin` calls the `Symbol.iterator` method of an ordinary object
   or a proxy (`JNotPlainIter`), and `iterEnd` calls `return`. An error in the body closes the iterator by `IterClose`.
-  `[...a]` and `yield*` take the same steps. `Array.from` does so in a loop in JavaScript (`given`).
+  `[...a]` and `yield*` take the same steps (`genStepOp`: a value, no result object). `Array.from` does so in a loop in JavaScript (`given`).
 - A call `f(a, b, ...list)` with one spread, the last, makes no array: `CallSpread` finds `a`, `b` and the list in the registers
   after `this` (its count is odd: 1, and 2 for each argument before the list). A plain array goes over the registers as it is;
   of anything else the runtime makes an array first. Other spread calls collect their arguments in an array (count 0).

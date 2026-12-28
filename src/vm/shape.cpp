@@ -240,6 +240,8 @@ Shape* Shape::after(VM& vm, Key k, std::uint8_t a)
         n->flags |= kIndexNames;
     if ((marks & kPinned) || (!(a & attr::kConfigurable) && (a & (attr::kAccessor | attr::kWritable)) != attr::kWritable))
         n->marks = kPinned;
+    if ((marks & kSymbolNames) || k->kind != detail::CellKind::String)
+        n->marks |= kSymbolNames;
     detail::incRef(k);
 
     try {

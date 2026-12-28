@@ -266,6 +266,7 @@ struct Shape
         kListed = 2,
         /// Whether all of its properties are ordinary data properties with strings for names, once somebody asked (`cloneData`).
         kOrdinary = 4, kNotOrdinary = 8,
+        kSymbolNames = 16,  ///< one of its names is a symbol
     };
     std::uint8_t marks = 0;
     Shape* base = nullptr;

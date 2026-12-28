@@ -26,6 +26,21 @@ static std::uint64_t graphReadValue(VM* vm, std::uint64_t value, Key key) noexce
     JSObject* const proto = v.isNumber() ? vm->protos.number : isString(v) ? vm->protos.string : v.isBool() ? vm->protos.boolean : nullptr;
     return proto ? graphReadAny(vm, toJSValue(proto).bits, key) : graphReadAny(vm, value, key);
 }
+/// The symbols that name properties of `value`, where there are none: a new array; else 0.
+static std::uint64_t graphNoSymbols(VM* vm, std::uint64_t value) noexcept
+{
+    if (!isObject(JSValue::raw(value)))
+        return 0;
+    JSObject* const o = asObject(JSValue::raw(value));
+    const Shape* const s = o->shapeOf(*vm);
+    if ((o->cls() != ObjClass::Plain && o->cls() != ObjClass::Array) || s->isDictionary() || (s->marks & Shape::kSymbolNames))
+        return 0;
+    try {
+        return toJSValue(vm->newArray(vm->protos.array, 0)).bits;
+    } catch (...) {
+        return 0;
+    }
+}
 /// How many names `Object.keys` finds in the plain object `cell`: a number, or 0 for what is not that.
 static std::uint64_t graphKeyCount(VM* vm, std::uint64_t cell) noexcept
 {
@@ -3221,6 +3236,22 @@ struct GraphLower
                 newArray();
                 return true;
             }
+        if (JSFunction* const f = in.c == 1 && (think(in.b + 2u) & ty::Obj) ? nativeGuess() : nullptr; f && f->rare() && !otherRealm(B.vm_, f)) {
+            if (f->rare()->native == objectNative()) {
+                // `Object(o)` of an object: that one.
+                callee(f);
+                const Id o = arg(1);
+                ckObj(o);
+                def(o);
+                return true;
+            }
+            if (f->rare()->native == ownNamesNative() && f->rare()->nativeData) {
+                callee(f);
+                def(callC(ty::Obj, reinterpret_cast<std::uint64_t>(&graphNoSymbols), {kVm, 0}, arg(1)));
+                G.callees.back().made = true;
+                return true;
+            }
+        }
         if (JSFunction* f = in.c == 1 || in.c == 2 ? nativeGuess() : nullptr; f && f->rare())
             if (const ArrayHelper* const h = arrayHelperOf(f->rare()->native); h && h->args == in.c) {
                 callee(f);

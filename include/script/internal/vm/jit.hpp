@@ -107,6 +107,9 @@ const ArrayHelper* arrayHelperOf(FastNative native) noexcept;
 /// `Object.prototype.hasOwnProperty`: compiled code asks `scriptVmSsaHasOwn` for a name on a plain object.
 FastNative hasOwnPropertyNative() noexcept;
 FastNative objectKeysNative() noexcept;
+/// `Object`, and what `Object.getOwnPropertyNames` and `Object.getOwnPropertySymbols` (`nativeData` 1) are.
+FastNative objectNative() noexcept;
+FastNative ownNamesNative() noexcept;
 /// `Object.hasOwn`: the same question with the object and the name as its arguments.
 FastNative objectHasOwnNative() noexcept;
 /// `Math.pow`, `Math.atan2`, `Math.hypot`: of two numbers, compiled code works them out itself (no leaves: they convert

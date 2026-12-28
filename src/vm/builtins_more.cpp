@@ -1419,6 +1419,7 @@ FastNative stringCodePointNative() noexcept
 {
     return bi::stringCodePointAt;
 }
+FastNative ownNamesNative() noexcept { return bi::objectGetOwnPropertyNames; }
 FastNative reflectOpNative() noexcept { return bi::reflectOp; }
 FastNative reflectProtoNative() noexcept { return bi::reflectProto; }
 

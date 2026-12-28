@@ -905,7 +905,8 @@ step of the interpreter (`scriptVmJitStep`, counted by `SCRIPT_VM_STEPS`). A rel
 decided by `ssaStepJump`: two strings by `compareStrings`, any other value by `truth`, with the live registers saved.
 The baseline code orders two strings, and values that are numbers without a string being read, by `siteOrder`; the graph
 tier does so with `graphStringOrder` and `graphPlainNumber` where a comparison has met something that is no number.
-`charCodeAt` and `codePointAt` of a rope join it by a call (`scriptVmSsaFlatten`). `+` of two strings calls
+`charCodeAt` and `codePointAt` of a rope join it by a call (`scriptVmSsaFlatten`). In the graph tier `charAt` is `text[i]` until it
+has met an index that has no character: a comparison with a constant of one unit makes no string. `+` of two strings calls
 `scriptVmJitConcat` from the template directly.
 
 **Built-ins called straight** (`ssaLeafCall`, `ssaNewArray`): no call sequence, the live registers saved around one C call.
@@ -922,7 +923,7 @@ before the way through the code parts, is not made. An exit that finds it alive 
   prototype chain is as it was.
 
 The graph tier does so for objects (`Pass::objects`). A closure moves to the place where all its uses begin, when not every
-way goes there (`Pass::closures`); an exit before that place makes it.
+way goes there (`Pass::closures`); an exit before that place makes it. A closure of up to 27 variables is made in place.
 
 **Strings built piece by piece.** `Op::Append` writes into the cell that its register owns (`StringCell::kSole`), up to the
 end of the cell's size class. In the graph tier, a character that is appended by its code needs no string of its own
@@ -981,6 +982,9 @@ comparison of the first with 0, so `has(k)` and a `get(k)` after it search once,
 table (`mm::Glob` in `readsOf` and `writesOf`). An int32 or an object is looked for in place. So is a key that a check before
 has found to be an int32 (`kFIntKey`): the code tests its tag again, so a pass may move the node. Other keys go to a shared routine
 (`GraphStubs::find`), which also compares the texts of strings that are no atoms. What that leaves goes to `scriptVmTableEntry`.
+`set` and `add` go to `GraphStubs::put` first. It finds the entry of an int32, an object or a short atom and writes the value, or
+adds an entry where the entries and the index have room. The first entry of a table, one that needs more room, and any other key
+are `scriptVmTablePut`'s. A table takes room for 4 entries and an index of 8 slots at its first one (`TableState::kFirst`).
 `TableState::front` is the first entry that may be live. `remove` moves it on, so a table used as a queue does not look at its deleted
 entries again at each step.
 
@@ -1241,10 +1245,12 @@ A smaller one that is asked for whole numbers the long way 32 times does so too 
 A dictionary that is read or written by such numbers a few times gets `Dictionary::ints`: for each number, the slot that has
 the property, or 0. It has at most 64 places and 8 for each such name, and must reach at least half of the names. An
 object has it only while it inherits from `Object.prototype` or nothing, and all its properties so named are plain data.
-`Dictionary::add` and `erase` keep it, and a change of an attribute or of the prototype drops it. The runtime asks
+`Dictionary::add` and `erase` keep it, and a change of an attribute or of the prototype drops it. A store of a number that is not
+there adds the property to both at once (`Dictionary::addInt`), and `ints` grows from what it has (`gainInt`). The runtime asks
 `JSObject::intSlot` first. The graph tier reads and writes the slot in place (`LdDict`, `LdInt`, `StInt`). Where
 `Object.prototype` has no number for a name (`VM::holeStoreCell`), it takes a number that is not there for undefined.
 `n in o` is the same read with a hole for what is not there (`LdInt` with 2 in `aux`, `scriptVmJitHasIndex`).
+The names of larger numbers, which an object keyed by hashes has, are kept for the last 1,024 of them (`VM::numberNames`).
 
 A site that sees more shapes than that is marked megamorphic (`InlineCache::flags`) and reads through one table for the VM
 (4,096 entries, `VM::kMegaBits`), keyed by shape and name. An entry says where the value is: a slot of the object, a slot of

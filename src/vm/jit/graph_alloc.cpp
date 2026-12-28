@@ -420,7 +420,7 @@ struct Scan
                     g.eachState(n, [&](std::uint16_t, Id x) {
                         const bool own = w.stateLate && x == n.in[0] && (n.op == NOp::AddIO || n.op == NOp::SubIO) && (n.flag & kFImm);
                         use(x, false, pos + (w.stateLate && !own ? 4 : 2));
-                    });
+                    }, [&](Id x) { return mark[x] == b; });  // (from the block's start to a node further down already)
                 }
                 if (n.ext != kNo)
                     for (Id x : g.lists[n.ext])

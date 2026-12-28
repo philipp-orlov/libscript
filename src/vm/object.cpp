@@ -35,6 +35,12 @@ JSObject* VM::newObject(JSObject* proto, std::uint8_t aux)
     return newObject(rootShapeFor(proto, aux), aux);
 }
 
+std::uint8_t VM::createSlots(JSObject* proto)
+{
+    // (Objects under none and plain ones are of too many kinds for one of them to tell of the next.)
+    return !proto || proto == protos.object ? 3 : std::max<std::uint8_t>(3, rootShapeFor(proto, 3)->base->slotHint);
+}
+
 BufferState::~BufferState() { dropBytes(); }
 
 void BufferState::dropBytes() noexcept

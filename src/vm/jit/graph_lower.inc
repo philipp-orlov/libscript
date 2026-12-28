@@ -32,7 +32,7 @@ static std::uint64_t graphCreate(VM* vm, std::uint64_t proto) noexcept
     if (!isObject(JSValue::raw(proto)))
         return 0;
     try {
-        return toJSValue(vm->newObject(asObject(JSValue::raw(proto)))).bits;
+        return toJSValue(vm->newObject(asObject(JSValue::raw(proto)), vm->createSlots(asObject(JSValue::raw(proto))))).bits;
     } catch (...) {
         return 0;
     }
@@ -3678,7 +3678,8 @@ struct GraphLower
                 if (const JSValue proto = JSValue::raw(at(p).imm); at(p).op == NOp::KTag && isObject(proto) && inPlace()) {
                     // Of one known object: made here, as a literal's.
                     B.holdValue(proto);
-                    newObject(B.vm_.rootShapeFor(asObject(proto), 3)->id, 3);
+                    const std::uint8_t slots = B.vm_.createSlots(asObject(proto));
+                    newObject(B.vm_.rootShapeFor(asObject(proto), slots)->id, slots);
                     return true;
                 }
                 def(callC(ty::Obj, reinterpret_cast<std::uint64_t>(&graphCreate), {kVm, 0}, p));

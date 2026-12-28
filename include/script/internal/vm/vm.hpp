@@ -986,6 +986,8 @@ struct VM : EngineRuntime, RealmState
     /// A plain object with `aux` inline slots, with the shapes of `root`.
     JSObject* newObject(Shape* root, std::uint8_t aux = 3);
     JSObject* newObject(JSObject* proto, std::uint8_t aux = 3);
+    /// The inline slots `Object.create(proto)` gives: what the objects of its shapes were seen to have use for.
+    std::uint8_t createSlots(JSObject* proto);
     /// `this` for `new f`, whose prototype has the root `root`.
     JSObject* newThis(JSFunction* f, Shape* root);
     /// Give the first objects made under the prototype of the first root `base`, and all to come, the slots those had use for.

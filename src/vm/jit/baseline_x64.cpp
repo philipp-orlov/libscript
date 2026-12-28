@@ -13466,6 +13466,8 @@ bool VM::forgetShapeIds() noexcept
         t = TrapPlace{};
     for (PlainIndexRead& r : plainIndexReads)
         r = PlainIndexRead{};
+    for (PlainIndexPut& p : plainIndexPuts)
+        p = PlainIndexPut{};
     for (std::uint32_t& id : noThenShapes)
         id = 0;
     for (ForInProto& p : forInProtos)

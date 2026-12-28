@@ -8404,11 +8404,12 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitHasIndex(VM* vm, std::uint64_
 
 /// `o` was just written by a whole number, at a place that does so often: with a few such names and no other it becomes a
 /// dictionary, which is read by a number at once (`Dictionary::ints`).
+constexpr std::uint32_t kFewInts = 4;
 static void tableOfInts(VM& vm, JSObject* o) noexcept
 {
-    constexpr std::uint32_t kFew = 4, kMost = 64;
+    constexpr std::uint32_t kMost = 64;
     const Shape* const s = o->shapeOf(vm);
-    if (s->isDictionary() || s->count < kFew || s->count > kMost || !(s->flags & Shape::kIndexNames) || o->proto(vm) != vm.protos.object)
+    if (s->isDictionary() || s->count < kFewInts || s->count > kMost || !(s->flags & Shape::kIndexNames) || o->proto(vm) != vm.protos.object)
         return;
     std::uint32_t n;
     for (const Shape* q = s; q->count; q = q->parent)
@@ -8421,6 +8422,30 @@ static void tableOfInts(VM& vm, JSObject* o) noexcept
     }
     o->rare()->dict->intInside = o->h.aux;
     o->rare()->dict->indexInts();
+}
+
+/// The store of a value under `n` that `o`, of shape `before` until then, has just had: the next one goes by `VM::plainIndexPuts`.
+/// Of an object with few names, which `tableOfInts` leaves as it is.
+static void keepIndexPut(VM& vm, JSObject* o, std::uint32_t before, std::int32_t n) noexcept
+{
+    Shape* const s = o->shapeOf(vm);
+    if (s->isDictionary() || s->count >= kFewInts || s->proto != vm.protos.object || !vm.realms_.empty() || (o->h.flags & cellflags::kHasRare))
+        return;
+    try {
+        ContextImpl::NoCollectScope none(vm.ctx);
+        const Key key = toPropertyKey(vm, JSValue::int32(n));
+        std::uint8_t attrs = 0;
+        const std::int32_t at = s->indexOf(key, &attrs);
+        detail::decRef(key);
+        if (at < 0 || attrs != attr::kDefault)
+            return;
+        if (s->id == before)
+            vm.slotReplaced(s, std::uint32_t(at));
+        else if (!s->parent || s->parent->id != before || !vm.plainHoleStores())
+            return;
+        vm.plainIndexPutOf(before, n) = {before, std::uint32_t(at), s->id == before ? 0 : s->id, n};
+    } catch (...) {  // (no memory: it is found again)
+    }
 }
 
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitKeyedRead(VM* vm, std::uint64_t objectBits, std::uint64_t keyBits) noexcept
@@ -8490,7 +8515,19 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitKeyedPut(VM* vm, std::uint64_
                putElement(*vm, static_cast<JSArray*>(o), std::uint32_t(JSValue::raw(keyBits).asInt32()), JSValue::raw(v));
     if (o->cls() != ObjClass::Plain)
         return 0;
+    const std::uint32_t before = o->h.shape;
     if (const JSValue k = JSValue::raw(keyBits); k.isInt32() && k.asInt32() >= 0) {
+        if (const VM::PlainIndexPut& e = vm->plainIndexPutOf(before, k.asInt32()); e.shape == before && e.n == k.asInt32()) {
+            if (!e.next) {
+                storeSlot(o, o->slotAt(e.slot), JSValue::raw(v));
+                return 1;
+            }
+            if (const Shape* const s = vm->shapeById(e.next); s && s->id == e.next && e.slot < o->h.aux && !(o->h.flags & cellflags::kNotExtensible) && vm->holeCellPlain()) {
+                storeNewSlot(o, o->slotAt(e.slot), JSValue::raw(v));
+                o->h.shape = e.next;
+                return 1;
+            }
+        }
         bool known;
         if (JSValue* const slot = o->intSlot(std::uint32_t(k.asInt32()), &known)) {
             storeSlot(o, slot, JSValue::raw(v));
@@ -8533,6 +8570,8 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitKeyedPut(VM* vm, std::uint64_
         }
     }
     detail::decRef(key);
+    if (done && JSValue::raw(keyBits).isInt32() && JSValue::raw(keyBits).asInt32() >= 0)
+        keepIndexPut(*vm, o, before, JSValue::raw(keyBits).asInt32());
     // (A number far past how many names it has: `Dictionary::ints` would not reach it.)
     if (done && JSValue::raw(keyBits).isInt32() && JSValue::raw(keyBits).asInt32() < 1024)
         tableOfInts(*vm, o);

@@ -1538,6 +1538,16 @@ struct VM : EngineRuntime, RealmState
     {
         return plainIndexReads[(shape * 0x9e3779b1u + std::uint32_t(n) * 0x85ebca6bu) >> 24];
     }
+    /// `o[n] = v` for such an object, one of `Object.prototype`'s: the slot, and the shape that it gets with it (0: it has the name).
+    struct PlainIndexPut
+    {
+        std::uint32_t shape = 0, slot = 0, next = 0;
+        std::int32_t n = -1;
+    };
+    PlainIndexPut& plainIndexPutOf(std::uint32_t shape, std::int32_t n) noexcept
+    {
+        return plainIndexPuts[(shape * 0x9e3779b1u + std::uint32_t(n) * 0x85ebca6bu) >> 26];
+    }
     /// The names of the proxy traps, each interned when first asked for, by the address of its literal (`trapOf`).
     struct TrapKey
     {
@@ -2175,6 +2185,7 @@ public:
     /// How plain objects of the shapes met last become primitive values (`textPlanOf`), by shape: forgotten with `accessors`.
     TextPlan textPlans[32];
     OwnName ownNames[256] = {};
+    PlainIndexPut plainIndexPuts[64];
     /// By the low bits of its shape, the first eight bytes of the header (shape, class, flags) of an object that limits no answer
     /// of a `get` or `set` trap as the target of a proxy: what compiled code that called one looks at (`trapStub`).
     std::uint64_t openTargets[256] = {};

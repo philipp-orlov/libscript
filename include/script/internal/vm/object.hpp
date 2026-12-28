@@ -207,6 +207,8 @@ struct JSObject
     void materialize(VM& vm);
     /// `key`, which is no property of its own yet, becomes one. A count of `value` is taken over.
     void addProperty(VM& vm, Key key, JSValue value, std::uint8_t attrs);
+    /// The same for the number `n` of a table of them (`intSlot`), which `key` names and which it has not.
+    void addInt(VM& vm, Key key, std::uint32_t n, JSValue value);
 
 private:
     void growSlots(VM& vm, std::uint32_t capacity);

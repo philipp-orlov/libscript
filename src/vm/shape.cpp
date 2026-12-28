@@ -22,7 +22,7 @@ static bool wholeName(Key key, std::uint32_t* n) noexcept
     return key->kind == detail::CellKind::String && startsAsIndex(key) && arrayIndexOf(key, n);
 }
 
-std::uint32_t Dictionary::add(Key key, std::uint8_t attrs)
+std::uint32_t Dictionary::append(Key key, std::uint8_t attrs)
 {
     const std::uint32_t index = std::uint32_t(entries.size());
     if (entries.capacity() == 0)
@@ -32,18 +32,57 @@ std::uint32_t Dictionary::add(Key key, std::uint8_t attrs)
     if (index >= kScanLimit && !table.insert(base::hashPointer(key), index))
         rebuild();
     ++live;
+    return index;
+}
+
+std::uint32_t Dictionary::add(Key key, std::uint8_t attrs)
+{
+    const std::uint32_t index = append(key, attrs);
     if (std::uint32_t n; ints && wholeName(key, &n)) {
-        ++intKeys;
         if (attrs != attr::kDefault) {
+            ++intKeys;
             dropInts();
             intTried = ~0u;
-        } else if (n < intCount) {
-            intAt(n, index);
-        } else if (n < intsMost() && 2 * intsMost() >= 3 * intCount) {
-            indexInts();
+        } else {
+            gainInt(n, index);
         }
     }
     return index;
+}
+
+std::uint32_t Dictionary::addInt(Key key, std::uint32_t n)
+{
+    const std::uint32_t index = append(key, attr::kDefault);
+    gainInt(n, index);
+    return index;
+}
+
+void Dictionary::gainInt(std::uint32_t n, std::uint32_t index) noexcept
+{
+    ++intKeys;
+    if (n < intCount) {
+        intAt(n, index);
+        return;
+    }
+    ++intFar;
+    if (n >= intsMost() || 2 * intsMost() < 3 * intCount)
+        return;
+    if (intFar != 1)
+        return indexInts();
+    // (All the others are in `ints`: it only gets longer.)
+    std::uint32_t* const was = ints;
+    const std::uint32_t had = intCount, count = std::min(2 * n + 2, intsMost());
+    try {
+        ints = PoolAlloc<std::uint32_t>().allocate(count);
+    } catch (...) {
+        return;
+    }
+    std::memcpy(ints, was, had * sizeof(std::uint32_t));
+    std::memset(ints + had, 0, (count - had) * sizeof(std::uint32_t));
+    PoolAlloc<std::uint32_t>().deallocate(was, had);
+    intCount = count;
+    intAt(n, index);
+    intFar = 0;
 }
 
 void Dictionary::dropInts() noexcept
@@ -57,7 +96,7 @@ void Dictionary::dropInts() noexcept
 void Dictionary::indexInts() noexcept
 {
     dropInts();
-    intKeys = 0;
+    intKeys = intFar = 0;
     std::uint32_t n;
     for (const Entry& e : entries)
         if (e.key && wholeName(e.key, &n)) {
@@ -84,8 +123,12 @@ void Dictionary::indexInts() noexcept
     intCount = count;
     std::memset(ints, 0, count * sizeof(std::uint32_t));
     for (std::uint32_t i = 0; i < entries.size(); ++i)
-        if (entries[i].key && wholeName(entries[i].key, &n) && n < count)
-            intAt(n, i);
+        if (entries[i].key && wholeName(entries[i].key, &n)) {
+            if (n < count)
+                intAt(n, i);
+            else
+                ++intFar;
+        }
 }
 
 void Dictionary::erase(std::uint32_t index) noexcept
@@ -94,6 +137,8 @@ void Dictionary::erase(std::uint32_t index) noexcept
         --intKeys;
         if (n < intCount)
             ints[n] = 0;
+        else
+            --intFar;
     }
     // The table keeps pointing at the hole, which no key matches: a tombstone until the next rebuild.
     entries[index].key = nullptr;

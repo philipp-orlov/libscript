@@ -1237,6 +1237,19 @@ void JSObject::addProperty(VM& vm, Key key, JSValue value, std::uint8_t attrs)
         vm.invalidateChain(this);
 }
 
+void JSObject::addInt(VM& vm, Key key, std::uint32_t n, JSValue value)
+{
+    if (slotsHeader()->pad)
+        growSlots(vm, 0);
+    Dictionary& d = *rare()->dict;
+    vm.dictionaryGains(d);
+    const std::uint32_t index = std::uint32_t(d.entries.size());
+    reserveSlot(vm, index);
+    d.addInt(key, n);
+    detail::incRef(key);
+    *slotAt(index) = value;
+}
+
 bool JSObject::takeAllFrom(VM& vm, JSObject* from, const JSArray* but)
 {
     Shape* const mine = shapeOf(vm);

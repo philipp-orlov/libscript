@@ -1868,6 +1868,11 @@ struct VM : EngineRuntime, RealmState
     };
     static constexpr std::size_t kNumberTexts = 32;
     std::vector<NumberText> numberTexts = std::vector<NumberText>(kNumberTexts);
+    /// The property names of the numbers from `kIndexKeys` on that named something last (an object used as a map by hashes), as
+    /// `numberTexts`: made at the first one.
+    static constexpr std::size_t kNumberNames = 1024;
+    std::vector<NumberText> numberNames;
+    NumberText& numberNameOf(JSValue v) noexcept { return numberNames[(v.bits * base::kGoldenRatio64) >> 54]; }
     std::uint32_t smallNumberTexts = 0;  ///< texts made of numbers below `kSmallIndexKeys`
     /// The last shape `JSObject::takeAllFrom` made in another tree: the ids of the source's shape, of the empty one and
     /// of the result. Looked at again before it is used.

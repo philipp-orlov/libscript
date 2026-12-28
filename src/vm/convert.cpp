@@ -81,7 +81,18 @@ Key toPropertyKey(VM& vm, JSValue v)
     } else if (isSymbol(v)) {
         s = v.asCell();
     } else if (v.isNumber()) {
-        s = vm.ctx.intern(numberToString(v.asNumber()));
+        if (vm.numberNames.empty())
+            vm.numberNames.resize(VM::kNumberNames);
+        static_assert(VM::kNumberNames == 1024, "the top ten bits index the table");
+        VM::NumberText& kept = vm.numberNameOf(v);
+        if (!kept.text || kept.bits != v.bits) {
+            s = vm.ctx.intern(numberToString(v.asNumber()));
+            if (kept.text)
+                detail::decRef(kept.text);
+            kept = {v.bits, s};
+            detail::incRef(s);  // (the table's own count)
+        }
+        s = kept.text;
     } else if (v.isBool()) {
         s = v.asBool() ? vm.atoms.true_ : vm.atoms.false_;
     } else if (v.isNull()) {

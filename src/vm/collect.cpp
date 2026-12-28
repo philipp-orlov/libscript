@@ -606,6 +606,8 @@ struct VM::Tracer
             m.word(reinterpret_cast<std::uintptr_t>(b));
         for (const NumberText& n : vm.numberTexts)
             m.pointer(n.text);
+        for (const NumberText& n : vm.numberNames)
+            m.pointer(n.text);
         for (const KeyOnce& k : vm.keyOnce)
             m.pointer(k.key);
         for (const ForInNames& e : vm.forInNames)

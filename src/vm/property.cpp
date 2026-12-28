@@ -180,6 +180,8 @@ bool readAbsentIndex(VM& vm, JSObject* start, std::uint32_t index, JSValue* out,
     }
     // Five digits or more, and no such name anywhere: nothing to look up.
     if (named && (index < 10000 || vm.ctx.stringTable.bigIndexNames() != 0)) {
+        if (const JSValue n = JSValue::boxNumber(double(index)); !vm.numberNames.empty() && vm.numberNameOf(n).bits == n.bits)
+            return false;
         Char text[10];
         Char* p = text + 10;
         std::uint32_t n = index;

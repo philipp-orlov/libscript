@@ -8399,8 +8399,21 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitKeyedPut(VM* vm, std::uint64_
             storeSlot(o, slot, JSValue::raw(v));
             return 1;
         }
-        if (!known)
+        if (!known) {
             askInts(*vm, o);
+        } else if (!(o->h.flags & cellflags::kNotExtensible) && (!o->proto(*vm) || vm->holeCellPlain())) {
+            // One more of a table of numbers, under nothing that has such a name.
+            try {
+                ContextImpl::NoCollectScope none(vm->ctx);
+                const Key key = toPropertyKey(*vm, k);
+                o->addInt(*vm, key, std::uint32_t(k.asInt32()), JSValue::raw(v));
+                retain(JSValue::raw(v));
+                detail::decRef(key);
+                return 1;
+            } catch (...) {
+                return 0;
+            }
+        }
     }
     const Key key = nameOf(*vm, JSValue::raw(keyBits));
     if (!key)

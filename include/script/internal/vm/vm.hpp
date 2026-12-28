@@ -1745,7 +1745,7 @@ struct VM : EngineRuntime, RealmState
         /// by index (no program sees it then); undefined until one is made.
         JSValue keys = JSValue::undefined();
     };
-    static constexpr std::size_t kForInNames = 64;
+    static constexpr std::size_t kForInNames = 128;
     ForInNames forInNames[kForInNames];
     /// The mark of a `for...in` whose names are not all the object's own (`forInMark`): this and the object's shape id, together a
     /// double no program sees. It moves when a prototype loses a name or its own prototype (`protoLosesNames`), and after a few

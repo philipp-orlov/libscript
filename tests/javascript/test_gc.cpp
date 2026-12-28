@@ -461,7 +461,7 @@ TEST(namesOutliveACollectionThatTakesAFewOrManyOthers)
     // Those that go leave the table of interned strings one by one, or it is made again: every other is found after.
     js::Context ctx;
     ctx.eval("var o = {}; for (let i = 0; i < 6000; i++) o['name' + i] = i;");
-    for (const int gone : {50, 20000}) {
+    for (const int gone : {400, 20000}) {  // (a shape keeps the names of its first 128 children)
         ctx.eval(("for (let i = 0; i < " + std::to_string(gone) + "; i++) { const t = {}; t['other' + i] = i; t[String(70000 + i)] = i; }").c_str());
         const std::uint64_t before = ctx.stats().strings;
         ctx.collectGarbage();

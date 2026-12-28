@@ -81,8 +81,10 @@ std::uint16_t writesOf(const Node& n) noexcept
     switch (n.op) {
     case NOp::StSlot: case NOp::StOut: return mm::Slot;
     // (`cond`: one of them gains the property; 2: or it is an array, whose element it may be)
-    case NOp::StPoly: return mm::Slot | (n.cond ? mm::Shape : 0) | (n.cond == 2 ? mm::Elem | mm::Len : 0);
-    case NOp::StAdd: case NOp::StInt: return mm::Slot | mm::Shape;
+    // (Under a shape that the code does not know the store may be the first over a value that the code took for a constant.)
+    case NOp::StPoly: return mm::Slot | (n.cond ? mm::Shape : 0) | (n.cond == 2 ? mm::Elem | mm::Len : 0) | (n.flag & kFAll ? 0 : mm::Epoch);
+    case NOp::StAdd: return mm::Slot | mm::Shape;
+    case NOp::StInt: return mm::Slot | mm::Shape | mm::Epoch;
     case NOp::StBox: return mm::Box | mm::Epoch;  // (a variable taken for a constant is one no more)
     case NOp::StTyped: case NOp::StTypedOr: case NOp::StTypedAny: case NOp::StView: case NOp::MoveB: return mm::Typed;
     case NOp::StElemI: case NOp::StElemF: case NOp::StElemN: return mm::Elem;

@@ -388,6 +388,8 @@ enum : std::uint16_t {
     X(BoxI32, Tag, nf::Pure)                                      \
     X(BoxF64, Tag, nf::Pure)                                      \
     X(BoxBool, Tag, nf::Pure)                                     \
+    /* The value, or undefined for the hole. */ \
+    X(Unhole, Tag, nf::Pure)                                      \
     X(UnboxI32, I32, nf::Pure | nf::Guard)                        \
     X(CkInt, None, nf::Pure | nf::Guard)                          \
     X(UnboxNum, F64, nf::Pure | nf::Guard)                        \

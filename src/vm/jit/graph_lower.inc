@@ -3579,6 +3579,33 @@ struct GraphLower
             }
         if (in.c > 3)
             return false;
+        if (JSFunction* const f = !in.c && B.vm_.iterResultShape && inPlace() ? nativeGuess() : nullptr; f && toJSValue(f).bits == B.vm_.origNativeNext[bi::kArrayIterator].bits) {
+            // `i.next()` along an array.
+            const ArrayIterLayout A = bi::arrayIterLayout();
+            const Id o = arg(0);
+            callee(f);
+            ckCls(o, ObjClass::Iterator);
+            make1(NOp::CkFlags, 0, o, 0, cellflags::kHasRare);  // (its state is in its cell)
+            ckBits(iterField(o, iterLayout().how, 2), JSValue::int32(A.arrayValues).bits);
+            ckBits(iterField(o, A.finished, 2), JSValue::int32(0).bits);
+            const Id a = iterField(o, A.target, 0), at0 = asI32(iterField(o, A.index, 1));
+            const Id v = make(NOp::LdElemAny, ty::Any & ~(ty::Uninit | ty::Box), a, at0, ckCell(a));
+            at(v).aux = elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray;
+            at(v).cond = 1;
+            const Id none = cmpBits(EQ, v, kHole), after = make(NOp::AddI, ty::Int, at0, make(NOp::XorI, ty::Int, none, kint(1)));
+            at(make1(NOp::StGen, 0, o, 0, std::uint32_t(A.index), after)).cond = 4;
+            at(make1(NOp::StGen, 0, o, 0, std::uint32_t(A.finished), none)).cond = 1;
+            const Id given[2] = {make(NOp::Unhole, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), v), asTag(none)};
+            const std::uint32_t shape = B.vm_.iterResultShape;
+            const Id r = newObject(shape, 2 | 3u << 8);
+            for (std::uint32_t k = 0; k < 2; ++k) {
+                const Id s = make(NOp::StSlot, 0, r, given[k]);
+                at(s).imm = std::uint64_t(shape) << 32 | k;
+                at(s).aux = 2;
+                at(s).flag |= kFNum;
+            }
+            return true;
+        }
         // `Array(n)`: as `new Array(n)`.
         if (in.c <= 1 && !noted(i_, note::NotInt | note::NotNum) && (!in.c || (think(in.b + 2u) & ty::Int)) && inPlace())
             if (JSFunction* const f = nativeGuess(); f && toJSValue(f).bits == B.vm_.arrayConstructor.bits) {

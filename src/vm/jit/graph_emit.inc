@@ -1886,6 +1886,13 @@ struct GraphEmit
         }
         case NOp::StTarget: ld(At::StrX, gpr(n.in[0], kT0), kFr, kFrameNewTarget); return;
         case NOp::BoxI32: a.raw(0x8B204000u | unsigned(gpr(n.in[0], kT0)) << 16 | unsigned(kTag) << 5 | unsigned(outG(v))); break;  // add x, tag, w, uxtw
+        case NOp::Unhole: {
+            const int x = gpr(n.in[0], kT0);
+            a.rawImm(kT3, kUndefined);
+            cmpXI(x, int(kHole));
+            a.raw(0x9A800000u | unsigned(x) << 16 | std::uint32_t(EQ) << 12 | unsigned(kT3) << 5 | unsigned(outG(v)));  // csel d, x17, x, eq
+            break;
+        }
         case NOp::BoxBool: {
             const int d = outG(v);
             std::uint32_t f = 0;

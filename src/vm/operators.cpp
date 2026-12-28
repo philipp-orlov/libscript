@@ -215,6 +215,16 @@ JSValue bigintUnary(VM& vm, int kind, JSValue a)
 
 JSValue bigintFromText(VM& vm, StringView text, bool* ok)
 {
+    if (!text.empty() && text.size() <= 19) {  // (as many digits always fit)
+        std::uint64_t value = 0;
+        std::size_t i = 0;
+        for (; i < text.size() && text[i] >= '0' && text[i] <= '9'; ++i)
+            value = value * 10 + std::uint64_t(text[i] - '0');
+        if (i == text.size()) {
+            *ok = true;
+            return smallBigInt(vm, value, false);
+        }
+    }
     try {
         ecmascript::bigint::Env env = bigEnv(vm);
         Value v;
@@ -228,6 +238,8 @@ JSValue bigintFromText(VM& vm, StringView text, bool* ok)
 
 JSValue bigintFromDouble(VM& vm, double d)
 {
+    if (std::fabs(d) < 18446744073709551616.0)
+        return smallBigInt(vm, std::uint64_t(std::fabs(d)), d < 0);
     try {
         ecmascript::bigint::Env env = bigEnv(vm);
         return fromValue(vm, ecmascript::bigint::fromDouble(env, d));
@@ -238,23 +250,43 @@ JSValue bigintFromDouble(VM& vm, double d)
 
 JSValue bigintToString(VM& vm, JSValue v, int radix)
 {
+    if (const ecmascript::BigIntCell* x = bigCell(v); x->count <= 1 && radix == 10) {
+        Char room[21];
+        Char *const end = room + 21, *at = end;
+        std::uint64_t rest = x->count ? x->digits()[0] : 0;
+        do
+            *--at = Char('0' + rest % 10);
+        while (rest /= 10);
+        if (x->negative)
+            *--at = '-';
+        const StringView text(at, std::size_t(end - at));
+        // (As a number's text: a new string, not looked for among the atoms.)
+        return text.size() == 1 ? makeString(vm, text) : JSValue::cell(vm.ctx.newString(text));
+    }
     return makeString(vm, StringView(ecmascript::bigint::toString(bigCell(v), radix)));
 }
 
 JSValue bigintFromInt64(VM& vm, std::int64_t v, bool isUnsigned)
 {
-    try {
-        ecmascript::bigint::Env env = bigEnv(vm);
-        return fromValue(vm, isUnsigned ? ecmascript::bigint::fromUint64(env, std::uint64_t(v)) : ecmascript::bigint::fromInt64(env, v));
-    } catch (const Error& e) {
-        return vm.throwError(e.code(), e.what());
-    }
+    const bool negative = v < 0 && !isUnsigned;
+    return smallBigInt(vm, negative ? 0 - std::uint64_t(v) : std::uint64_t(v), negative);
 }
 
 std::uint64_t bigintLow64(JSValue v) { return ecmascript::bigint::toUint64(bigCell(v)); }
 
 JSValue bigintAsN(VM& vm, std::uint64_t bits, JSValue a, bool isSigned)
 {
+    if (const ecmascript::BigIntCell* x = bigCell(a); x->count <= 1) {
+        if (bits > 64 ? isSigned || !x->negative : bits == 64 && !isSigned && !x->negative) {
+            retain(a);
+            return a;
+        }
+        if (bits <= 64) {
+            const std::uint64_t m = x->count ? x->digits()[0] : 0, low = bits ? (x->negative ? 0 - m : m) << (64 - bits) : 0;
+            const unsigned back = unsigned(64 - bits) & 63;  // (of no bits, zero stays zero)
+            return isSigned ? bigintFromInt64(vm, std::int64_t(low) >> back, false) : bigintFromInt64(vm, std::int64_t(low >> back), true);
+        }
+    }
     try {
         ecmascript::bigint::Env env = bigEnv(vm);
         return fromValue(vm, ecmascript::bigint::asIntN(env, bits, bigCell(a), isSigned));

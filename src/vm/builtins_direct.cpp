@@ -599,6 +599,22 @@ DIRECT(scriptVmObjectKeys)
     }
 }
 
+/// `Object.prototype.isPrototypeOf` of objects, none of which answers for its prototype itself.
+DIRECT(scriptVmIsPrototypeOf)
+{
+    if (!argc || !isObject(thisAndArgs[0]) || !isObject(thisAndArgs[1]))
+        return 0;
+    const JSObject* const wanted = asObject(thisAndArgs[0]);
+    for (JSObject* o = asObject(thisAndArgs[1]); o;) {
+        if (proxyOf(o) || o->cls() == ObjClass::Arguments)
+            return 0;
+        o = o->proto(*vm);
+        if (o == wanted)
+            return JSValue::boolean(true).bits;
+    }
+    return JSValue::boolean(false).bits;
+}
+
 /// `Object.getOwnPropertyNames(o)` and `Reflect.ownKeys(o)` of a plain object: `Object.keys` where that has all the names.
 DIRECT(scriptVmOwnNames)
 {
@@ -766,6 +782,7 @@ void installDirect(VM& vm)
     give(ap, "fill", scriptVmArrayFill);
     give(vm.protos.object, "hasOwnProperty", scriptVmHasOwnProperty);
     give(vm.protos.object, "toString", scriptVmObjectToString);
+    give(vm.protos.object, "isPrototypeOf", scriptVmIsPrototypeOf);
     give(vm.protos.function, "apply", scriptVmFunctionApply);
     const JSValue* const ctor = sp->findOwn(vm, vm.atoms.constructor);
     if (ctor && isObject(*ctor))

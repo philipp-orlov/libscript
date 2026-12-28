@@ -522,6 +522,11 @@ bool isNormal(std::u16string_view text, bool compose, bool compatibility)
 {
     static Stable stable;
     std::size_t i = 0;
+    for (std::uint64_t four; i + 4 <= text.size(); i += 4) {
+        std::memcpy(&four, text.data() + i, 8);
+        if (four & 0xFF80FF80FF80FF80u)
+            break;
+    }
     while (i < text.size() && text[i] < 0x80)
         ++i;
     for (; i < text.size(); ++i)

@@ -1406,7 +1406,7 @@ struct Pass
                             };
                             for (std::size_t j = 0; j < list.size(); ++j) {
                                 const Id o = list[j];
-                                Unmade u{std::uint32_t(get(key(o, kShape))), g.nodes[o].aux & 0xFF, std::uint32_t(g.regs.size()), 0};
+                                Unmade u{std::uint32_t(get(key(o, kShape))), g.nodes[o].aux & 0xFF, std::uint32_t(g.regs.size()) - w.first, 0};
                                 u.count = u.aux;
                                 for (std::uint32_t i = 0; i < u.aux; ++i)
                                     put(kSlotReg, g.real(Id(get(key(o, i)))));
@@ -1484,9 +1484,9 @@ struct Pass
             g.regs.push_back(r);
         }
         st.first = first;
-        moveMade(st, from);
+        ownMade(st);
         const List<Id>& boxes = g.lists[g.nodes[v].ext];
-        g.unmade.push_back({Unmade::kClosure, g.nodes[v].bc, std::uint32_t(g.regs.size()), std::uint32_t(boxes.size())});
+        g.unmade.push_back({Unmade::kClosure, g.nodes[v].bc, std::uint32_t(g.regs.size()) - first, std::uint32_t(boxes.size())});
         for (Id x : boxes)
             g.regs.emplace_back(kSlotReg, x);
         st.count = std::uint32_t(g.regs.size()) - first;
@@ -1889,15 +1889,12 @@ struct Pass
         return e;
     }
     std::size_t literals_ = 0;
-    /// The objects that the state `s` makes, whose registers and slots were from `from` on and are copied to `s.first` on.
-    void moveMade(State& s, std::uint32_t from)
+    /// The state `s` gets objects of its own to make, those it has already first.
+    void ownMade(State& s)
     {
         const std::uint32_t made = std::uint32_t(g.unmade.size());
-        for (std::uint32_t k = 0; k < s.makes; ++k) {
-            Unmade u = g.unmade[s.made + k];
-            u.first += s.first - from;
-            g.unmade.push_back(u);
-        }
+        for (std::uint32_t k = 0; k < s.makes; ++k)
+            g.unmade.push_back(Unmade(g.unmade[s.made + k]));
         s.made = made;
     }
     void unmake(Id made, const List<Id>& puts)
@@ -1922,7 +1919,6 @@ struct Pass
                     const auto r = g.regs[from + k];
                     g.regs.emplace_back(r.first, r.second == made ? now : r.second);
                 }
-                moveMade(st, from);
                 to = std::uint32_t(g.states.size());
                 g.states.push_back(st);
             }
@@ -2014,10 +2010,10 @@ struct Pass
             g.regs.emplace_back(r.first, named(r.second));
         }
         st.first = first;
-        moveMade(st, from);
+        ownMade(st);
         for (Id v : lits) {
             const List<Id>& in = g.lists[g.nodes[v].ext];
-            g.unmade.push_back({g.nodes[v].type == ty::Box ? Unmade::kBox : g.nodes[v].aux ? Unmade::kClosure : Unmade::kArray, g.nodes[v].bc, std::uint32_t(g.regs.size()), std::uint32_t(in.size())});
+            g.unmade.push_back({g.nodes[v].type == ty::Box ? Unmade::kBox : g.nodes[v].aux ? Unmade::kClosure : Unmade::kArray, g.nodes[v].bc, std::uint32_t(g.regs.size()) - first, std::uint32_t(in.size())});
             for (Id x : in)
                 g.regs.emplace_back(kSlotReg, g.nodes[x].op == NOp::BoxF64 || g.nodes[x].op == NOp::BoxI32 ? g.nodes[x].in[0] : named(x));
         }

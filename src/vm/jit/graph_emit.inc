@@ -1471,7 +1471,7 @@ struct GraphEmit
         at[s.count] = std::uint32_t(X.slots.size());
         for (std::uint32_t k = 0; k < s.makes; ++k) {
             graph::Unmade u = G.unmade[s.made + k];
-            u.first = at[u.first - s.first];
+            u.first = at[u.first];
             X.unmade.push_back(u);
         }
     }

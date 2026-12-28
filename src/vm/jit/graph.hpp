@@ -715,7 +715,7 @@ struct Unmade
     static constexpr std::uint32_t kClosure = ~0u;
     static constexpr std::uint32_t kArray = ~1u;  ///< and the `NewArray`: its slots are the elements
     static constexpr std::uint32_t kBox = ~2u;    ///< the box of a variable: its one slot is the value
-    std::uint32_t first, count;  ///< its slots, in `Graph::regs` (the others are undefined)
+    std::uint32_t first, count;  ///< its slots, in `Graph::regs` from the state's `first` on, so that a copy of the state needs no other (the rest are undefined)
 };
 
 struct GBlock

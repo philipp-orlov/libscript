@@ -7800,6 +7800,7 @@ void Baseline::ssaLength(std::uint32_t i)
         if (ssaKnownTyped(v, t->kind) && t->length <= 0x7FFFFFFFu) {
             a_.cmpI32(mem(RAX, 0), std::int32_t(typedShape));
             a_.jcc(CNE, bad);
+            vm_.restOnBytes(t);
             a_.movImm(RAX, t->length);
             if (sval_[ssa_->defBase[i]].rep == kRepI32) {
                 ssaDefI32(i);
@@ -12189,7 +12190,9 @@ Mem Baseline::ssaTypedPlace(std::uint32_t i, std::uint32_t vb, std::uint32_t vi,
                               : kind == ElemKind::Float32 || kind == ElemKind::Int32 || kind == ElemKind::Uint32 ? 4
                               : kind == ElemKind::Int16 || kind == ElemKind::Uint16 ? 2
                                                                                     : 1;
-    const JSTypedArray* t = ssaKnownTyped(vb, kind);
+    JSTypedArray* const t = ssaKnownTyped(vb, kind);
+    if (t)
+        vm_.restOnBytes(t);
     if (t)
         ssaEpochCheck(i);  // a global that stays as it is: where its elements are, and how many, is in the code
     const std::int32_t at = intConst(vi) ? JSValue::raw(sval_[vi].bits).asInt32() : -1;

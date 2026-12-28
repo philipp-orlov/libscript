@@ -76,6 +76,8 @@ void BufferState::refreshViews() noexcept
         } else {
             t->length = t->byteOffset + std::size_t(t->fixedLength) * esz <= size ? t->fixedLength : 0;
         }
+        if (std::exchange(t->rested, false))
+            vm->epochMoved(t);
     }
 }
 
@@ -153,7 +155,7 @@ JSTypedArray* VM::newViewOfShape(std::uint32_t shape, ElemKind kind, JSObject* b
     t->kind = kind;
     t->byteOffset = byteOffset;
     t->fixedLength = length;
-    t->tracking = false;
+    t->tracking = t->rested = false;
     t->buffer = toJSValue(buffer);
     detail::incRef(reinterpret_cast<CellPtr>(buffer));
     if (static_cast<BufferState*>(buffer->rare()->ext)->immutable)
@@ -179,7 +181,7 @@ JSTypedArray* VM::newTypedArrayOfShape(std::uint32_t shape, ElemKind kind, std::
     t->kind = kind;
     t->byteOffset = 0;
     t->fixedLength = 0;
-    t->tracking = false;
+    t->tracking = t->rested = false;
     t->buffer = JSValue::undefined();
     if (bytes <= (std::size_t(1) << 31)) {
         try {
@@ -927,6 +929,12 @@ void VM::watchBox(Box* box)
 {
     box->h.aux |= Box::kWatched;
     restOn(box);
+}
+
+void VM::restOnBytes(JSTypedArray* t)
+{
+    t->rested = true;
+    restOn(t);
 }
 
 void VM::restOnChain(const JSObject* first)

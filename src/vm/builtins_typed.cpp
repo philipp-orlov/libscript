@@ -203,7 +203,6 @@ NATIVE(arrayBufferResize)
         std::memset(b->data + b->size, 0, n - b->size);  // what is past the size was never zeroed
     b->size = n;
     b->refreshViews();
-    vm.epochMoved();  // optimized code may know the array of a global
     return JSValue::undefined();
 }
 
@@ -240,8 +239,7 @@ NATIVE(arrayBufferTransfer)
         b->capacity = 0;
         b->detached = true;
         b->refreshViews();
-        vm.epochMoved();  // optimized code may know the array of a global
-        return toJSValue(o);
+            return toJSValue(o);
     }
     JSObject* o = vm.newArrayBuffer(std::size_t(length), keepResizable ? b->capacity : 0, keepResizable);
     if (!o)
@@ -254,7 +252,6 @@ NATIVE(arrayBufferTransfer)
     b->capacity = 0;
     b->detached = true;
     b->refreshViews();
-    vm.epochMoved();  // optimized code may know the array of a global
     return toJSValue(o);
 }
 

@@ -1336,6 +1336,8 @@ struct VM : EngineRuntime, RealmState
         if (compileRests)
             compileRests->push_back(what);
     }
+    /// It has the length of `t` and the place of its bytes in it: until its buffer is detached or resized.
+    void restOnBytes(JSTypedArray* t);
     /// The code being compiled rests on the prototypes from `first` on that are watched already.
     void restOnChain(const JSObject* first);
     /// It takes what `box` holds for a constant.

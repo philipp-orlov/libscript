@@ -479,6 +479,7 @@ struct JSTypedArray : JSObject
     std::uint32_t byteOffset;
     std::uint32_t fixedLength;  ///< the length it was made with
     bool tracking;              ///< made without a length on a resizable buffer: it follows the buffer's size
+    bool rested;                ///< optimized code rests on where its bytes are, and on its length (`VM::restOnBytes`)
 
     /// Whether the bytes are its own: no ArrayBuffer object was made for them yet.
     bool ownsBytes() const noexcept { return data && buffer.isUndefined(); }

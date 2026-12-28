@@ -1557,7 +1557,6 @@ int takeBytes(const Value& v, void** data, std::size_t* size, void (**release)(v
     b->capacity = 0;
     b->detached = true;
     b->refreshViews();
-    b->vm->epochMoved();
     return 1;
 }
 
@@ -1684,7 +1683,6 @@ std::shared_ptr<void> shareBytes(const Value& v)
     b->release = &releaseShared;
     b->owner = new std::shared_ptr<SharedBlock>(block);
     b->refreshViews();
-    b->vm->epochMoved();
     return block;
 }
 

@@ -1342,10 +1342,11 @@ struct GraphLower
         using namespace graph;
         if (const JSValue* const k = constant(o); k && isObject(*k) && asObject(*k)->cls() == ObjClass::TypedArray &&
                                                  !(put && asObject(*k)->h.cls != std::uint8_t(ObjClass::TypedArray))) {  // (one that may not be written)
-            const auto* const t = static_cast<const JSTypedArray*>(asObject(*k));
+            auto* const t = static_cast<JSTypedArray*>(asObject(*k));
             const BufferState* const b = isObject(t->buffer) ? static_cast<const BufferState*>(asObject(t->buffer)->rare()->ext) : nullptr;
             if (t->kind == kind && t->length && t->length <= 0x7FFFFFFF && t->data && !t->tracking && (!b || !b->resizable)) {
                 B.holdValue(*k);
+                B.vm_.restOnBytes(t);
                 *data = make1(NOp::TyBase, 0, kNo, reinterpret_cast<std::uint64_t>(t->data), 0, ckEpoch());
                 return kint(std::int32_t(t->length));
             }

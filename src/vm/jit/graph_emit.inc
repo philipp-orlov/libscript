@@ -1388,7 +1388,7 @@ struct GraphEmit
                 if (l == made && l >= 0) {
                     e.undo = 1;
                     e.undoReg = std::uint8_t(l);
-                    e.undoBy = n.op == NOp::AddIO ? std::int32_t(std::uint32_t(n.imm)) : -std::int32_t(std::uint32_t(n.imm));
+                    e.undoBy = n.op == NOp::AddIO ? std::int32_t(std::uint32_t(n.imm)) : std::int32_t(0 - std::uint32_t(n.imm));
                 }
             } else {
                 l = A.at(x, 4 * place_ + (late ? 3 : 1));

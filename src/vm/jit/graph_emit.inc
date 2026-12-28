@@ -6418,7 +6418,7 @@ struct GraphEmit
     bool forgets(std::uint32_t b) const { return std::find(forget_.begin(), forget_.end(), b) != forget_.end(); }
     std::uint32_t past(std::uint32_t s) const
     {
-        for (int k = 0; k < 64; ++k) {
+        for (std::size_t k = 0; k < G.blocks.size(); ++k) {
             const graph::GBlock& b = G.blocks[s];
             const Id last = b.code.back();
             if (s == 0 || b.header || forgets(s) || nd(last).op != NOp::Jump || nd(last).state != kNo || !A.atStart[s].empty() || !A.atEnd[s].empty() ||

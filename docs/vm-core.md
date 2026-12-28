@@ -490,6 +490,7 @@ They run in this order. A letter in `GRAPH_OFF` turns a pass off in a build with
 | t | `lowSums` | sums of int32s of which only 32 bits are wanted, at most 8 deep, are made without an overflow check |
 | x | `nearIndexes` | `H[p + 12 >> 2]` is `H[(p >> 2) + 3]`: the fields of a record in a typed array of a known length are one index and numbers |
 | r | `narrow` | ranges of int32s: no overflow checks and no bound checks where the range proves them; one bound check for indexes of a block that are near each other |
+| n | `unrollWhole` | a small loop with a known, small number of rounds is written out round by round, with no test and no way back |
 | h | `hoist` | guards and loads before the loop; a bound check also from a block that not each round comes to |
 | y | `carry` | a variable in a box or a slot that a loop reads and writes is read once before it, and `memory` hands it from round to round |
 | u | `unswitch` | one loop for each answer to a question that does not change in the loop, and one for an array that is one of doubles |

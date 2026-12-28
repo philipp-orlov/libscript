@@ -1573,13 +1573,15 @@ struct Pass
         const auto plus = [&](Id v, Id* of) -> std::int64_t {  // (`v` is `*of` and this)
             const Node& n = g.nodes[v];
             *of = v;
-            if (n.op != NOp::AddI && n.op != NOp::AddIO)
+            const bool less = n.op == NOp::SubI || n.op == NOp::SubIO;
+            if (!less && n.op != NOp::AddI && n.op != NOp::AddIO)
                 return 0;
             const bool imm = n.flag & kFImm;
             if (!imm && g.nodes[g.real(n.in[1])].op != NOp::KI32)
                 return 0;
             *of = g.real(n.in[0]);
-            return std::int32_t(std::uint32_t(imm ? n.imm : g.nodes[g.real(n.in[1])].imm));
+            const std::int64_t k = std::int32_t(std::uint32_t(imm ? n.imm : g.nodes[g.real(n.in[1])].imm));
+            return less ? -k : k;
         };
         for (std::uint32_t b = h; b < g.blocks.size(); ++b) {
             const GBlock& bl = g.blocks[b];
@@ -1612,6 +1614,8 @@ struct Pass
                 continue;
             for (std::uint32_t k = 0; k < e.round; ++k) {
                 const std::int64_t at = std::int32_t(std::uint32_t(first.imm)) + step * k + off;
+                if (at != std::int32_t(at))
+                    break;
                 const bool is = cond == GE ? at >= limit : cond == LT ? at < limit : cond == GT ? at > limit : cond == LE ? at <= limit
                               : cond == EQ ? at == limit : cond == NE ? at != limit : !says;
                 if (is == says)
@@ -4225,6 +4229,16 @@ struct Pass
                 }
         return any;
     }
+    /// A small loop of rounds that are known and few: all of them one after the other, with no test and no way back.
+    bool unrollWhole()
+    {
+        bool any = false;
+        for (std::uint32_t h = std::uint32_t(g.blocks.size()); h-- > 0;)
+            if (h < g.blocks.size() && g.blocks[h].header && !g.blocks[h].gone && g.nodes.size() < 6000)
+                if (const Ends e = endOf(h, kNo, 0); e.test != kNo && unrollOne(h, &e))
+                    any = true;
+        return any;
+    }
     /// The nodes it has added. `whole`: as many rounds as the loop has, which ends there.
     std::size_t unrollOne(std::uint32_t h, const Ends* whole = nullptr)
     {
@@ -4250,7 +4264,7 @@ struct Pass
             for (Id v : g.blocks[b].code) {
                 const Node& n = g.nodes[v];
                 // (With `StElemN` the copies took more time to make than they saved: heaps and sorts, whose loops do few rounds.)
-                if (runsCode(n.op) || writesFrame(n.op) || n.op == NOp::StElemN || (!whole && (g.flags(v) & (nf::Call | nf::Cold | nf::JsCall))))
+                if (runsCode(n.op) || writesFrame(n.op) || (!whole && n.op == NOp::StElemN) || (!whole && (g.flags(v) & (nf::Call | nf::Cold | nf::JsCall))))
                     return 0;
                 size += !isConst(n.op);
                 phis += b == h && n.op == NOp::Phi;
@@ -6434,6 +6448,19 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes)
     if (on('r')) {
         p.narrow();
         checked("ranges");
+    }
+    // (Before what a loop makes every time is taken out of the loop around it. That one, which has none in it then, may be next.)
+    for (int round = 0; round < 3 && on('n') && p.unrollWhole(); ++round) {
+        checked("whole loops");
+        p.types();
+        p.values();
+        checked("values after whole loops");
+        if (on('m') && p.memory())
+            p.values();
+        if (on('r'))
+            p.narrow();
+        p.values();
+        checked("ranges after whole loops");
     }
     if (on('h')) {
         p.hoist();

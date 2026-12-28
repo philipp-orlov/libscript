@@ -1787,6 +1787,23 @@ TEST(typedArraysThatGoShorterUnderACallback)
              std::string("0\n0:1.5 1.5 NaN NaN:4,0:7 7 0 0 0 0 0 0:8,TypeError4,0:2 2 NaN NaN NaN NaN NaN NaN:8,TypeError4|0:1.5 1.5 NaN NaN:4,0:7 7 0 0 0 0 0 0:8,TypeError4,0:2 2 NaN NaN NaN NaN NaN NaN:8,TypeError4\nMineMine\n540000"));
 }
 
+TEST(breakAndContinueInAFinallyThatAJumpRuns)
+{
+    // The `finally` runs where the jump is: its own `break` leaves the loop around the try statement, not one within it.
+    js::Context ctx;
+    CHECK_EQ(ctx.eval(R"JS(
+        function a() { let n = 0; for (let i = 0; i < 3; i++) { try { for (;;) { return 1; } } finally { n++; continue; } } return n; }
+        function b() { let n = 0; for (let i = 0; i < 3; i++) { try { for (let k = 0; k < 2; k++) { return 1; } } finally { n++; break; } } return n; }
+        function c() { let n = 0; o: for (let i = 0; i < 3; i++) { try { switch (1) { case 1: continue o; } } finally { n++; if (n === 2) break; } } return n; }
+        function d() { let n = 0; L: { for (let i = 0; i < 3; i++) { try { for (;;) { break L; } } finally { n++; continue; } } } return n; }
+        // One with labels and loops of its own moves the list of what a jump can leave, while the jump is made.
+        function e(m) { let n = 0; for (let i = 0; i < 3; i++) { try { break; } finally { A: { B: { C: for (const x of [1, 2]) { D: for (;;) { n += x; if (m) break B; break; } } } } } } return n; }
+        function f(m) { let n = 0; for (let i = 0; i < 3; i++) { try { if (m) continue; n += 10; } finally { for (;;) { L: { for (const x of [1, 2]) { if (x === 2) break L; n++; } } break; } } } return n; }
+        [a(), b(), c(), d(), e(0), e(1), f(0), f(1)].join();
+    )JS").toString(),
+             std::string("3,1,2,3,3,1,33,3"));
+}
+
 TEST(privateMembersOfClassesThatOthersExtend)
 {
     // The objects of each class have shapes of their own at the place that adds the member; a second time it is an error.

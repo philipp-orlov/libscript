@@ -280,6 +280,7 @@ struct TryCtx
 {
     const Node* finallyBody = nullptr;
     std::size_t scopeDepth = 0;  ///< the scopes of the try statement: a finally copy sees their names only
+    std::size_t jumpDepth = 0;   ///< and what a `break` can leave there
     bool closesIterator = false;  ///< a `for...of` loop: leaving it early closes its iterator
     bool closesAsync = false;     ///< it is a `for await`, which waits for what `return` gives
     bool disposes = false;        ///< a block with `using` declarations: leaving it disposes of `iterReg`'s resources
@@ -6686,7 +6687,11 @@ void Compiler::emitFinallyFor(std::size_t fromDepth)
                 std::vector<Scope> inner(std::make_move_iterator(fn_->scopes.begin() + std::ptrdiff_t(depth)),
                                          std::make_move_iterator(fn_->scopes.end()));
                 fn_->scopes.erase(fn_->scopes.begin() + std::ptrdiff_t(depth), fn_->scopes.end());
+                // (Nor does a `break` of the copy leave a loop within the try block.)
+                std::vector<JumpCtx> within(std::make_move_iterator(fn_->jumps.begin() + std::ptrdiff_t(saved[i].jumpDepth)), std::make_move_iterator(fn_->jumps.end()));
+                fn_->jumps.resize(saved[i].jumpDepth);
                 finallyCopy(*body);
+                fn_->jumps.insert(fn_->jumps.end(), std::make_move_iterator(within.begin()), std::make_move_iterator(within.end()));
                 fn_->scopes.insert(fn_->scopes.end(), std::make_move_iterator(inner.begin()), std::make_move_iterator(inner.end()));
             } else if (saved[i].disposes) {
                 emitDispose(saved[i].iterReg, saved[i].disposesAsync);
@@ -6826,8 +6831,10 @@ void Compiler::breakContinue(const Node& n, bool isBreak)
     }
     if (!target)
         syntaxError(n, isBreak ? "Illegal break statement" : "Illegal continue statement");
+    // (A `finally` with a loop in it may move `jumps`.)
+    Label& to = isBreak ? *target->breakTo : *target->continueTo;
     emitFinallyFor(isBreak ? target->breakDepth : target->tryDepth);
-    jump(isBreak ? *target->breakTo : *target->continueTo);
+    jump(to);
 }
 
 void Compiler::withStatement(const Node& n)
@@ -7047,6 +7054,7 @@ void Compiler::tryStatement(const Node& n)
         TryCtx f;
         f.finallyBody = finallyBody;
         f.scopeDepth = fn_->scopes.size();
+        f.jumpDepth = fn_->jumps.size();
         f.start = pc();
         fn_->tries.push_back(std::move(f));
     }

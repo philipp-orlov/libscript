@@ -379,6 +379,7 @@ enum : std::uint16_t {
     X(TyBase, Ptr, nf::Pure)                                      \
     X(Param, Tag, 0)                                              \
     X(Phi, None, 0)                                               \
+    /* `aux`: what it stands for is so wherever its inputs, checks, have been made. */ \
     X(Proof, None, 0)                                             \
     X(LdFrame, Tag, nf::Effect)                                   \
     X(StFrame, None, nf::Effect)                                  \

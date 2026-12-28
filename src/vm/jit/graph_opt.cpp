@@ -3013,7 +3013,7 @@ struct Pass
                         continue;
                     Node& n = g.nodes[v];
                     const std::uint16_t f = kOps[int(n.op)].flags;
-                    if (!(f & (nf::Pure | nf::Load)) || isConst(n.op) || (n.flag & kFPin))
+                    if ((!(f & (nf::Pure | nf::Load)) && !(n.op == NOp::Proof && n.aux)) || isConst(n.op) || (n.flag & kFPin))
                         continue;
                     bool ok = true;
                     for (Id x : n.in)
@@ -4515,22 +4515,37 @@ struct Pass
     }
     static constexpr std::int64_t kNear = 1 << 24;
     /// `base + c` is known from a block on to be an index below `len`, a length (the sum taken as int32s are added).
-    struct Within { Id base, len; std::int64_t c; std::uint32_t block; };
+    struct Within { Id base, len; std::int64_t c; std::uint32_t block; Id check; };
     List<Within> within_;
     /// Of `p`: 1 surely not negative, 2 surely below `len` (kNo: no more than some length), as others of the same base are. It
     /// takes the first for the second to mean something: the sum of the two is what it is, then, with nothing lost at 32 bits.
-    int besides(Part p, Id len, std::uint32_t b) const
+    /// `from`: the checks that say so, and whether they are all there is to it, no branch before `b`.
+    struct From { Id low = kNo, high = kNo; bool all = false; };
+    int besides(Part p, Id len, std::uint32_t b, From* from = nullptr) const
     {
-        bool low = p.base == kNo ? p.c >= 0 : range_[p.base].lo + p.c >= 0 || rangeAt(p.base, b).lo + p.c >= 0, high = false;
+        bool low = p.base == kNo ? p.c >= 0 : range_[p.base].lo + p.c >= 0, high = false;
+        const bool always = low;
+        low = low || (p.base != kNo && rangeAt(p.base, b).lo + p.c >= 0);
+        From by;
         int left = 32;
         for (std::size_t k = within_.size(); k-- > 0 && left-- > 0;) {
             const Within& w = within_[k];
             if (w.base != p.base || std::abs(w.c - p.c) > kNear || !dominates(w.block, b))
                 continue;
             // (With nothing lost at 32 bits in the sum itself, too, where that is asked.)
-            low = low || (w.c <= p.c && (len != kNo || w.c >= 0));
-            high = high || (len == kNo ? p.c <= w.c + 1 : w.len == len && p.c <= w.c);
+            if (w.c <= p.c && (len != kNo || w.c >= 0)) {
+                by.low = by.low == kNo ? w.check : by.low;
+                low = true;
+            }
+            if (!high && (len == kNo ? p.c <= w.c + 1 : w.len == len && p.c <= w.c)) {
+                by.high = w.check;
+                high = true;
+            }
         }
+        by.all = always || by.low != kNo;
+        by.low = always ? kNo : by.low;
+        if (from)
+            *from = by;
         return (low ? 1 : 0) | (high ? 2 : 0);
     }
     Range rangeAt(Id x, std::uint32_t b) const
@@ -5031,12 +5046,19 @@ struct Pass
                             where = b;
                     }
                     const Part p = partOf(n.in[0]);
-                    const int known = where == kNo ? besides(p, n.in[1], b) : 0;
+                    From from;
+                    if (where == b) {
+                        const auto always = [&](Id v) { return g.nodes[v].op == NOp::KI32 ? rangeAt(v, b) : range_[v]; };
+                        from.all = always(n.in[0]).lo >= 0 && always(n.in[0]).hi < always(n.in[1]).lo;
+                    }
+                    const int known = where == kNo ? besides(p, n.in[1], b, &from) : 0;
                     if (known == 3)
                         where = b;
                     if ((x.lo >= 0 || known == 3) && where != kNo) {
                         const std::uint32_t bc = n.bc;
                         const Id p = newNode(NOp::Proof, where, bc);  // (`n` is no more)
+                        if (from.all && where == b)
+                            g.nodes[p].in[0] = from.low, g.nodes[p].in[1] = from.high, g.nodes[p].aux = 1;
                         if (where == b)
                             out.push_back(p);
                         else
@@ -5063,7 +5085,8 @@ struct Pass
                             if (q.c < least) least = q.c, leastBc = m.bc;
                             if (q.c > most) most = q.c, mostBc = m.bc;
                         }
-                        const bool low = besides({p.base, least}, len, b) & 1;
+                        const bool low = besides({p.base, least}, len, b, &from) & 1;
+                        Id last = kNo, first = low ? from.low : kNo;
                         // (Of an array of a known length one check, of the least, says that all of them are inside.)
                         const std::int64_t room = g.nodes[len].op == NOp::KI32 ? std::int32_t(g.nodes[len].imm) - (most - least) : 0;
                         const bool one = low || least == most || room > 0;
@@ -5081,7 +5104,8 @@ struct Pass
                                 const Id k = newNode(NOp::CkBound, b, bc);
                                 g.nodes[k].state = g.nodes[v].state, g.nodes[k].in[0] = i, g.nodes[k].in[1] = len;
                                 out.push_back(k);
-                                within_.push_back({p.base, len, c, b});
+                                within_.push_back({p.base, len, c, b, k});
+                                (last == kNo ? last : first) = k;
                             };
                             const std::uint32_t bc = n.bc;
                             if (!low && least != most && room > 0) {
@@ -5089,14 +5113,16 @@ struct Pass
                                 g.nodes[less].type = ty::Int, g.nodes[less].imm = std::uint64_t(room);
                                 out.push_back(less);
                                 check(least, leastBc, less);
-                                within_.push_back({p.base, len, least, b});
-                                within_.push_back({p.base, len, most, b});
+                                within_.push_back({p.base, len, least, b, last});
+                                within_.push_back({p.base, len, most, b, last});
                             } else {
                                 check(most, mostBc, len);
                                 if (!low && least != most)
                                     check(least, leastBc, len);
                             }
                             const Id proof = newNode(NOp::Proof, b, bc);
+                            if (!low || from.all)
+                                g.nodes[proof].in[0] = first, g.nodes[proof].in[1] = last, g.nodes[proof].aux = 1;
                             out.push_back(proof);
                             ofX_.resize(g.nodes.size(), kNo);
                             range_.resize(g.nodes.size(), kAll);
@@ -5106,7 +5132,7 @@ struct Pass
                             holds(way, b);
                             break;
                         }
-                        within_.push_back({p.base, len, p.c, b});
+                        within_.push_back({p.base, len, p.c, b, v});
                         way.push_back({n.in[0], n.in[1], 0, LO});
                         holds(way, b);
                     }

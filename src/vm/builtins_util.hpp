@@ -333,6 +333,9 @@ inline int iteratorFamilyOf(JSObject* o) noexcept
     const IteratorState* const state = iteratorStateOf(o);
     return state ? state->family : int(kPlainIterator);
 }
+/// One step of `o`, an iterator of the runtime of `family` along an array, a string, a Map or a Set, that runs no script: the value,
+/// or the hole at the end; 0, with nothing done, for anything else.
+std::uint64_t iteratorStepTame(VM* vm, std::uint64_t o, std::int64_t family) noexcept;
 /// What the iterator `o` of a Map or a Set still gives (`Context::kindFunctions`); undefined for any other object. Owned.
 JSValue tableIteratorRest(VM& vm, JSObject* o);
 /// The array that `iterator` gives the values of and the index it goes on at, when it is such an iterator with the `next` it

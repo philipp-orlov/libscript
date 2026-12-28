@@ -4076,6 +4076,48 @@ struct GraphLower
         def(callC(ty::Num, reinterpret_cast<std::uint64_t>(&graphMostOf), {CCallee::kVm, 0, CCallee::kImm + (op == MathOp::Max)}, asTag(reg(in.b + 2u))));
         return true;
     }
+    /// `i.next()` of the iterator in the register after the callee's, where `f` is the `next` of the iterators of `family`.
+    bool nextOf(JSFunction* f, int family)
+    {
+        using namespace graph;
+        const unsigned callee = code.code[i_].b;
+        const Id o = asTag(reg(callee + 1u));
+        B.holdValue(toJSValue(f));
+        ckBits(asTag(reg(callee)), toJSValue(f).bits);
+        Id v;
+        if (family == bi::kArrayIterator && !noted(i_, note::Other)) {
+            // Along the values of an array: in place.
+            const ArrayIterLayout A = bi::arrayIterLayout();
+            const auto is = [&](std::int32_t field, int value) {
+                const Id c = make(NOp::CkI, 0, asI32(iterField(o, field, 2)), kint(value));
+                at(c).cond = EQ;
+                at(c).flag |= kFFirst;  // (`note::Other`)
+            };
+            ckCls(o, ObjClass::Iterator);
+            make1(NOp::CkFlags, 0, o, 0, cellflags::kHasRare);  // (its state is in its cell)
+            is(iterLayout().how, A.arrayValues);
+            is(A.finished, 0);
+            const Id a = iterField(o, A.target, 0), at0 = asI32(iterField(o, A.index, 1));
+            v = make(NOp::LdElemAny, ty::Any & ~(ty::Uninit | ty::Box), a, at0, ckCell(a));
+            at(v).aux = elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray;
+            at(v).cond = 1;
+            const Id none = cmpBits(EQ, v, kHole), after = make(NOp::AddI, ty::Int, at0, make(NOp::XorI, ty::Int, none, kint(1)));
+            at(make1(NOp::StGen, 0, o, 0, std::uint32_t(A.index), after)).cond = 4;
+            at(make1(NOp::StGen, 0, o, 0, std::uint32_t(A.finished), none)).cond = 1;
+        } else {
+            v = callC(ty::Any & ~(ty::Uninit | ty::Box), reinterpret_cast<std::uint64_t>(&bi::iteratorStepTame), {CCallee::kVm, 0, CCallee::kImm + family}, o);
+        }
+        const Id given[2] = {make(NOp::Unhole, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), v), asTag(cmpBits(EQ, v, kHole))};
+        const std::uint32_t shape = B.vm_.iterResultShape;
+        const Id r = newObject(shape, 2 | 3u << 8);
+        for (std::uint32_t k = 0; k < 2; ++k) {
+            const Id s = make(NOp::StSlot, 0, r, given[k]);
+            at(s).imm = std::uint64_t(shape) << 32 | k;
+            at(s).aux = 2;
+            at(s).flag |= kFNum;
+        }
+        return true;
+    }
     /// The methods of the runtime done in place or by a plain C call.
     bool nativeCall()
     {
@@ -4104,32 +4146,12 @@ struct GraphLower
             }
         if (in.c > 3)
             return false;
-        if (JSFunction* const f = !in.c && B.vm_.iterResultShape && inPlace() ? nativeGuess() : nullptr; f && toJSValue(f).bits == B.vm_.origNativeNext[bi::kArrayIterator].bits) {
-            // `i.next()` along an array.
-            const ArrayIterLayout A = bi::arrayIterLayout();
-            const Id o = arg(0);
-            callee(f);
-            ckCls(o, ObjClass::Iterator);
-            make1(NOp::CkFlags, 0, o, 0, cellflags::kHasRare);  // (its state is in its cell)
-            ckBits(iterField(o, iterLayout().how, 2), JSValue::int32(A.arrayValues).bits);
-            ckBits(iterField(o, A.finished, 2), JSValue::int32(0).bits);
-            const Id a = iterField(o, A.target, 0), at0 = asI32(iterField(o, A.index, 1));
-            const Id v = make(NOp::LdElemAny, ty::Any & ~(ty::Uninit | ty::Box), a, at0, ckCell(a));
-            at(v).aux = elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray;
-            at(v).cond = 1;
-            const Id none = cmpBits(EQ, v, kHole), after = make(NOp::AddI, ty::Int, at0, make(NOp::XorI, ty::Int, none, kint(1)));
-            at(make1(NOp::StGen, 0, o, 0, std::uint32_t(A.index), after)).cond = 4;
-            at(make1(NOp::StGen, 0, o, 0, std::uint32_t(A.finished), none)).cond = 1;
-            const Id given[2] = {make(NOp::Unhole, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), v), asTag(none)};
-            const std::uint32_t shape = B.vm_.iterResultShape;
-            const Id r = newObject(shape, 2 | 3u << 8);
-            for (std::uint32_t k = 0; k < 2; ++k) {
-                const Id s = make(NOp::StSlot, 0, r, given[k]);
-                at(s).imm = std::uint64_t(shape) << 32 | k;
-                at(s).aux = 2;
-                at(s).flag |= kFNum;
-            }
-            return true;
+        if (JSFunction* const f = !in.c && B.vm_.iterResultShape && inPlace() ? nativeGuess() : nullptr) {
+            // `i.next()` along an array, a string, a Map or a Set.
+            const JSValue* const nexts = B.vm_.origNativeNext;
+            const auto family = std::find_if(nexts + bi::kArrayIterator, nexts + bi::kSetIterator + 1, [&](JSValue n) { return n.bits == toJSValue(f).bits; }) - nexts;
+            if (family <= bi::kSetIterator)
+                return nextOf(f, int(family));
         }
         if (JSFunction* const f = !in.c && (think(in.b + 1u) & ty::Obj) ? nativeGuess() : nullptr; f && f->rare() && f->rare()->native == bi::arrayIteratorNative()) {
             callee(f);

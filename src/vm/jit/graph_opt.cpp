@@ -5671,6 +5671,22 @@ struct Pass
                         keep = false;
                     }
                     break;
+                case NOp::ShrI: case NOp::UShrI: case NOp::AndI: {
+                    // `x << 16 >> 16`, `x << 24 >>> 24` and `x & 255` of a number that fits.
+                    const bool mask = n.op == NOp::AndI, sign = n.op == NOp::ShrI;
+                    const Id from = g.real(n.in[0]);
+                    const Node& m = g.nodes[from];
+                    if (!(n.flag & kFImm) || (mask ? n.imm & (n.imm + 1) : m.op != NOp::ShlI || !(m.flag & kFImm) || (m.imm & 31) != (n.imm & 31)))
+                        break;
+                    const Id x = mask ? from : g.real(m.in[0]);
+                    const std::int64_t most = mask ? std::int32_t(n.imm) : std::int64_t(0xFFFFFFFFu >> (n.imm & 31)) >> sign;
+                    const Range r = rangeAt(x, b);
+                    if (r.lo >= (sign ? -most - 1 : 0) && r.hi <= most && standsFor(x, v)) {
+                        replace(v, x);
+                        keep = false;
+                    }
+                    break;
+                }
                 case NOp::CkBound: {
                     const Range x = rangeAt(n.in[0], b), y = rangeAt(n.in[1], b);
                     // (Whoever reads the element stays behind what says so: it names a node there.)

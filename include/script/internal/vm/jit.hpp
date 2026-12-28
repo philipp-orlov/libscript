@@ -302,6 +302,7 @@ struct TableLayout
 {
     std::int32_t entries = 0, dead = 0, last = 0;  ///< `last`: the position of the entry found last
     std::int32_t slots = 0, key = 0, value = 0, live = 0, seq = 0;
+    std::int32_t used = 0;  ///< in the state: the slots of the index that are not empty
     std::int32_t nextSeq = 0;  ///< in the state: the number of the next entry to come
     bool ok = false;
 };

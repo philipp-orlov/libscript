@@ -1357,6 +1357,8 @@ struct VM : EngineRuntime, RealmState
     /// Whether the code being compiled may take what `o` has in slot `index` for a constant while `o` has the shape it has: the
     /// code then rests on it. `*stays`: and take the object to keep that shape.
     bool constantSlot(JSObject* o, std::uint32_t index, bool* stays) noexcept;
+    /// `o` went from `s` to `t`, a shape of its own with the same slots: what rested on `o` staying at `s` rests on it staying at `t`.
+    void restsFollow(const JSObject* o, const Shape* s, Shape* t);
     /// What code rests on: slot `index` of the objects of shape `s`; that no object goes on from it.
     static const void* slotKey(const Shape* s, std::uint32_t index) noexcept { return reinterpret_cast<const char*>(s) + index; }
     static const void* endKey(const Shape* s) noexcept { return reinterpret_cast<const char*>(s) + 64; }

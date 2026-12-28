@@ -7,6 +7,7 @@
 #include <cstring>
 
 #include "script/internal/heap.hpp"
+#include "script/internal/vm/jit.hpp"
 #include "script/internal/vm/object.hpp"
 #include "sys/vm.hpp"
 
@@ -580,9 +581,10 @@ bool VM::ownTree(JSObject* o)
     if (!t)
         return false;
     // (`o` does not come back to the shapes it had without a mark on them: `setProto`, `leaveDictionary`.)
+    if (s->count)
+        t->replaced = s->replaced;
     if (s->marks & Shape::kTaken)
-        epochMoved(o);
-    t->replaced = s->replaced;
+        restsFollow(o, s, t);
     o->h.shape = t->id;
     return true;
 }
@@ -606,6 +608,34 @@ void VM::shapeLeft(Shape* s) noexcept
     }
 }
 
+void VM::restsFollow(const JSObject* o, const Shape* s, Shape* t)
+{
+    const void* const by = s->root->flags & Shape::kOwnRoot ? endKey(s) : o;
+    const auto follow = [&](Vec<const void*>& rests) {
+        const std::size_t n = rests.size();
+        bool any = false;
+        for (std::size_t k = 0; k < n; ++k)
+            any = any || rests[k] == by;
+        if (!any)
+            return false;
+        for (std::size_t k = 0; k < n; ++k) {
+            const auto* const at = static_cast<const char*>(rests[k]);
+            if (at >= slotKey(s, 0) && at < endKey(s))
+                rests.push_back(slotKey(t, std::uint32_t(at - reinterpret_cast<const char*>(s))));
+            else if (rests[k] == by)
+                rests[k] = endKey(t);
+        }
+        t->marks |= Shape::kTaken;
+        return true;
+    };
+    for (Tier2Code* c : epochCodes)
+        if (follow(c->rests))
+            std::sort(c->rests.begin(), c->rests.end(), std::less<const void*>());
+    if (compileRests)
+        follow(*compileRests);
+    noteMoved(by);  // (what a helper compiles is made again)
+}
+
 bool VM::constantSlot(JSObject* o, std::uint32_t index, bool* stays) noexcept
 {
     Shape* const s = o->shapeOf(*this);
@@ -616,7 +646,8 @@ bool VM::constantSlot(JSObject* o, std::uint32_t index, bool* stays) noexcept
     *stays = s->transitions.empty();
     if (*stays) {
         restOn(endKey(s));
-        restOn(o);  // (`ownTree`)
+        if (!(s->root->flags & Shape::kOwnRoot))
+            restOn(o);  // (`restsFollow`)
     }
     return true;
 }

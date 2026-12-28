@@ -7228,12 +7228,14 @@ struct GraphJob
         Asm::longBranchDefault() = false;
     }
     const std::vector<JSValue>& held() const noexcept { return B.held_; }
-    /// The graphs are made: from here to `ends`, what moves is noted.
+    /// The graphs are made. Up to `ends`, what moves is noted, and what moved while they were made counts too (a watch gives an
+    /// object a new shape: `VM::ownTree`).
     void begins(VM& vm)
     {
         rests.assign(vm.compileRests->begin(), vm.compileRests->end());
         std::sort(rests.begin(), rests.end(), std::less<const void*>());
-        since = vm.compileBegins();
+        since = vm.compileSince;
+        vm.compileBegins();
         begun = true;
     }
     /// False when something that they rest on has moved.

@@ -1283,6 +1283,7 @@ struct VM : EngineRuntime, RealmState
     /// While optimized code is compiled, the watched things it rests on go here: the byte of a global's slot in a
     /// `globalWatch`, a `Box`, the `Rare` of a prototype.
     Vec<const void*>* compileRests = nullptr;
+    std::size_t compileSince = 0;  ///< and what had moved when it began (`compileBegins`)
     /// What has moved since a compile that is not installed yet began. Such code is in no list of `epochMoved`: it is
     /// thrown away when it rests on one of these. Only the thread of the VM reads and writes this, so that a compile may
     /// run on another. The change of a block that got a second function is noted by the block (`functionMade`).
@@ -1331,7 +1332,28 @@ struct VM : EngineRuntime, RealmState
             globalWritten(slot);
         else if (reinterpret_cast<const CellHeader*>(o)->flags & cellflags::kIsProto) [[unlikely]]
             protoWritten(o, slot);
+        slotReplaced(o, slot);
     }
+    void slotReplaced(const JSObject* o, const JSValue* slot) noexcept;
+    /// An object of shape `s` gets another value in slot `index`, now or by a cache that is made now. Each way to give one says so
+    /// before compiled code runs again, but for objects that no code can have taken for a constant (those just made, and the
+    /// lists, regular expressions and others that `constantSlot` refuses).
+    void slotReplaced(Shape* s, std::uint32_t index) noexcept
+    {
+        if (index < 64 && !(s->replaced >> index & 1)) {
+            s->replaced |= std::uint64_t(1) << index;
+            if (s->marks & Shape::kTaken)
+                epochMoved(slotKey(s, index));
+        }
+    }
+    /// An object leaves the shape `s` other than by gaining a property.
+    void shapeLeft(Shape* s) noexcept;
+    /// Whether the code being compiled may take what `o` has in slot `index` for a constant while `o` has the shape it has: the
+    /// code then rests on it. `*stays`: and take the object to keep that shape.
+    bool constantSlot(JSObject* o, std::uint32_t index, bool* stays) noexcept;
+    /// What code rests on: slot `index` of the objects of shape `s`; that no object goes on from it.
+    static const void* slotKey(const Shape* s, std::uint32_t index) noexcept { return reinterpret_cast<const char*>(s) + index; }
+    static const void* endKey(const Shape* s) noexcept { return reinterpret_cast<const char*>(s) + 64; }
     void protoWritten(const JSObject* o, const JSValue* slot) noexcept;
     /// The same for a captured variable's box.
     void boxWritten(Box* box) noexcept;

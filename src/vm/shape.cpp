@@ -243,6 +243,8 @@ Shape* Shape::after(VM& vm, Key k, std::uint8_t a)
     if ((marks & kSymbolNames) || k->kind != detail::CellKind::String)
         n->marks |= kSymbolNames;
     detail::incRef(k);
+    if (transitions.empty() && (marks & kTaken))
+        vm.epochMoved(VM::endKey(this));
 
     try {
         transitions.push_back(Transition{k, a, n});
@@ -567,7 +569,45 @@ bool VM::ownTree(JSObject* o)
     hasInstanceSeen = seen;
     if (!t)
         return false;
+    // (`o` does not come back to the shapes it had without a mark on them: `setProto`, `leaveDictionary`.)
+    if (s->marks & Shape::kTaken)
+        epochMoved(o);
+    t->replaced = s->replaced;
     o->h.shape = t->id;
+    return true;
+}
+
+void VM::slotReplaced(const JSObject* o, const JSValue* slot) noexcept
+{
+    if (Shape* const s = o->shapeOf(*this); !s->isDictionary())
+        slotReplaced(s, const_cast<JSObject*>(o)->indexOfSlot(slot));
+}
+
+void VM::shapeLeft(Shape* s) noexcept
+{
+    static_assert(sizeof(Shape) > 64, "each key is an address in the shape");
+    // (The object had those before it too, and may come to them again. What is before one that has the mark has it.)
+    for (; s && !(s->marks & Shape::kLeft); s = s->parent) {
+        s->marks |= Shape::kLeft;
+        for (std::uint32_t i = 0; i < 64 && i < s->count; ++i)
+            slotReplaced(s, i);
+        if (s->marks & Shape::kTaken)
+            epochMoved(endKey(s));
+    }
+}
+
+bool VM::constantSlot(JSObject* o, std::uint32_t index, bool* stays) noexcept
+{
+    Shape* const s = o->shapeOf(*this);
+    if (s->isDictionary() || (s->marks & Shape::kLeft) || index >= 64 || (s->replaced >> index & 1))
+        return false;
+    s->marks |= Shape::kTaken;
+    restOn(slotKey(s, index));
+    *stays = s->transitions.empty();
+    if (*stays) {
+        restOn(endKey(s));
+        restOn(o);  // (`ownTree`)
+    }
     return true;
 }
 

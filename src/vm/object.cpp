@@ -1077,6 +1077,7 @@ void JSObject::toDictionary(VM& vm)
         throw;
     }
     r.dict = d;
+    vm.shapeLeft(s);
     h.shape = ds->id;
 }
 
@@ -1094,6 +1095,7 @@ void JSObject::leaveDictionary(VM& vm)
     if (!t)
         return;
     vm.dictionaryGains(*d);
+    vm.shapeLeft(t);  // (it may have been of that shape before, with other values)
     h.shape = t->id;
     rare()->dict = nullptr;
     d->~Dictionary();
@@ -1172,6 +1174,9 @@ void JSObject::setProto(VM& vm, JSObject* next)
             toDictionary(vm);
             h.shape = vm.sharedDictShape(next, h.aux)->id;
         } else {
+            vm.shapeLeft(s);
+            if (s->root->flags & Shape::kOwnRoot)
+                vm.shapeLeft(t);  // (it may have been of that shape before, with other values)
             h.shape = t->id;
         }
     }
@@ -1380,8 +1385,11 @@ bool JSObject::mergeFrom(VM& vm, JSObject* from)
     }
     if (last != mine)
         reserveSlot(vm, last->count - 1);
-    for (std::uint32_t k = 0; k < count; ++k)
+    for (std::uint32_t k = 0; k < count; ++k) {
         *slotAt(places[k]) = *from->slotAt(k);
+        if (places[k] < mine->count)
+            vm.slotReplaced(mine, places[k]);
+    }
     h.shape = last->id;
     return true;
 }
@@ -1446,6 +1454,7 @@ bool JSObject::harden(VM& vm, bool freeze)
             return false;
         known = {h.shape, t->id, freeze};
     }
+    vm.shapeLeft(shapeOf(vm));
     h.shape = t->id;
     if (isProto())
         vm.invalidateChain(this);
@@ -1481,6 +1490,7 @@ bool JSObject::setAttrs(VM& vm, Key key, std::uint8_t attrs)
                        ? shapeWithAttrs(vm, s, std::uint32_t(i), true, [&](const Entry& e) { return e.key == key ? attrs : e.attrs; })
                        : nullptr;
         if (t) {
+            vm.shapeLeft(s);
             h.shape = t->id;
         } else {
             toDictionary(vm);
@@ -1545,6 +1555,7 @@ bool JSObject::deleteOwn(VM& vm, Key key)
     VM::Cut& cut = vm.cuts[(h.shape ^ reinterpret_cast<std::uintptr_t>(key) >> 4) % std::size(vm.cuts)];
     if (const Shape* const t = cut.from == h.shape && cut.key == key && cls() == ObjClass::Plain && !vm.isGlobal(this) ? vm.shapeById(cut.to) : nullptr;
         t && t->id == cut.to) {
+        vm.shapeLeft(shapeOf(vm));
         const JSValue old = *slotAt(cut.at);
         for (std::uint32_t k = cut.at; k < t->count; ++k)
             *slotAt(k) = *slotAt(k + 1);
@@ -1584,6 +1595,7 @@ bool JSObject::deleteOwn(VM& vm, Key key)
         if (std::uint32_t(i) == s->count - 1) {
             removed = *slotAt(std::uint32_t(i));
             *slotAt(std::uint32_t(i)) = JSValue::undefined();
+            vm.shapeLeft(s);
             h.shape = s->parent->id;
         } else if (Shape* t = cls() == ObjClass::Plain && !vm.isGlobal(this) ? shapeWithout(vm, s, std::uint32_t(i)) : nullptr) {
             removed = *slotAt(std::uint32_t(i));
@@ -1591,6 +1603,7 @@ bool JSObject::deleteOwn(VM& vm, Key key)
                 *slotAt(k - 1) = *slotAt(k);
             *slotAt(s->count - 1) = JSValue::undefined();
             cut = {s->id, t->id, std::uint32_t(i), key};
+            vm.shapeLeft(s);
             h.shape = t->id;
         } else {
             toDictionary(vm);

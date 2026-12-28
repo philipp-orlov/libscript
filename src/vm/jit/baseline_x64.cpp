@@ -1339,7 +1339,7 @@ bool installTier2(VM* vm, CodeBlock* code, const WaitingFrame& frame, bool* late
 #endif
     Vec<const void*> rests;
     rests.push_back(code);  // (it has one function, or none of its variables is a constant)
-    const std::size_t since = vm->compileBegins();
+    const std::size_t since = vm->compileSince = vm->compileBegins();
     vm->compileRests = &rests;
     Tier2Code* t = nullptr;
     try {

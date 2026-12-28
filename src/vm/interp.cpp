@@ -1700,6 +1700,7 @@ void learnOwnWrite(VM& vm, InlineCache& ic, JSObject* o, Key key, CodeBlock* cod
                 return;
             r->storedFields |= std::uint64_t(1) << index;
         }
+    vm.slotReplaced(o->shapeOf(vm), std::uint32_t(index));
     if (code && ic.shape != 0 && ic.shape != o->h.shape) {
         PolyEntry e;
         e.kind = PolyEntry::Write;
@@ -6546,6 +6547,7 @@ static bool megaFindPut(VM& vm, JSObject* o, Key key, bool lasting, MegaStore* o
     if (index >= 0) {
         if (attrs != attr::kDefault)  // (a definition finds its way here too: `defineByTable`)
             return false;
+        vm.slotReplaced(o->shapeOf(vm), std::uint32_t(index));
     } else {
         // An add: nothing above it has the key, and the shape goes on in its tree.
         Shape* const s = cacheable(vm, o) ? o->shapeOf(vm) : nullptr;

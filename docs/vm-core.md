@@ -666,6 +666,15 @@ a slot with data that no code took for a constant (`Rare::fields`) is no change,
 When such a slot holds a method later, the object gets new shapes, which no store has cached, before it is watched on.
 A store of the constant that a prototype holds already (`C.prototype.isC = true` in a constructor) is a check of its shape and no store (`putSame`).
 
+What a constant object holds is a constant too (`util.foo` of a module, a member of an enum), with no shapes of its own. `Shape::replaced`
+has a bit for each of the first 64 slots. The bit is set when an object of the shape gets another value there, or when a cache is
+made that may give it one (`VM::slotReplaced`). `VM::constantSlot` says whether code may take such a value. The code then
+rests on the slot of the shape (`VM::slotKey`) and checks the object's shape. While no shape goes on from the object's shape, the code
+rests on that (`VM::endKey`) and on the object, and needs no check. An object that leaves its shape other than by gaining a property
+may come back with other values. `VM::shapeLeft` marks the shapes it leaves (`Shape::kLeft`), and no code takes a slot of them.
+Each new way to write a slot, or to change a shape, must call one of these before compiled code runs again.
+The merger finds the callee of a call through such constants too (`calleesNow`), where the call has met many functions.
+
 **When code is made again.** An exit teaches its site what it did not know, and the code is retired to be compiled with that
 (`scriptVmOptExit`). A large function has many such sites, and a compile for each would cost more than the exits do. So a
 function may leave some times first (`exitsAllowed`, by its length), and one compile then knows all of the sites that left.

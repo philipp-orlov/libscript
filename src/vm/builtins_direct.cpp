@@ -599,6 +599,16 @@ DIRECT(scriptVmObjectKeys)
     }
 }
 
+/// `Object.getOwnPropertyNames(o)` and `Reflect.ownKeys(o)` of a plain object: `Object.keys` where that has all the names.
+DIRECT(scriptVmOwnNames)
+{
+    if (!argc || !isObject(thisAndArgs[1]) || asObject(thisAndArgs[1])->cls() != ObjClass::Plain)
+        return 0;
+    JSObject* const o = asObject(thisAndArgs[1]);
+    const VM::ShapeKeys& k = vm->shapeKeys[o->h.shape % std::size(vm->shapeKeys)];
+    return k.shape == o->h.shape && k.names->length == o->shapeOf(*vm)->count ? scriptVmObjectKeys(vm, thisAndArgs, argc) : 0;
+}
+
 /// `Object.prototype.toString`.
 DIRECT(scriptVmObjectToString)
 {
@@ -763,6 +773,7 @@ void installDirect(VM& vm)
     const JSValue* const object = vm.protos.object->findOwn(vm, vm.atoms.constructor);
     if (object && isObject(*object)) {
         give(asObject(*object), "keys", scriptVmObjectKeys);
+        give(asObject(*object), "getOwnPropertyNames", scriptVmOwnNames);
         give(asObject(*object), "getPrototypeOf", scriptVmGetPrototypeOf);
         give(asObject(*object), "getOwnPropertyDescriptor", scriptVmGetOwnDescriptor);
         give(asObject(*object), "defineProperty", scriptVmDefineProperty);
@@ -771,6 +782,7 @@ void installDirect(VM& vm)
     if (const JSValue* const slot = vm.global->findOwn(vm, reflect); slot && isObject(*slot)) {
         give(asObject(*slot), "getOwnPropertyDescriptor", scriptVmGetOwnDescriptor);
         give(asObject(*slot), "defineProperty", scriptVmReflectDefineProperty);
+        give(asObject(*slot), "ownKeys", scriptVmOwnNames);
     }
     detail::decRef(reflect);
     give(asObject(vm.arrayConstructor), "from", scriptVmArrayFrom);

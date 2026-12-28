@@ -250,6 +250,48 @@ bool sameValue(JSValue a, JSValue b)
     return strictEquals(a, b);
 }
 
+/// The own names of a plain object as its shape lists them, none of them an index: the strings in their order, then the symbols
+/// (`withSymbols`). Undefined where the shape does not tell.
+JSValue namesOfShape(VM& vm, JSObject* o, bool withSymbols)
+{
+    if (o->cls() == ObjClass::Plain && !(o->shapeOf(vm)->flags & (Shape::kDictionary | Shape::kIndexNames))) {
+        // As many names as `Object.keys` keeps for the shape: none is a symbol or hidden.
+        const std::uint32_t id = o->h.shape, listed = o->shapeOf(vm)->count;
+        if (const VM::ShapeKeys& k = vm.shapeKeys[id % std::size(vm.shapeKeys)]; k.shape != id || k.names->length == listed) {
+            const JSValue window[2] = {JSValue::undefined(), toJSValue(o)};
+            if (const JSValue names = JSValue::raw(scriptVmObjectKeys(&vm, window, 1)); names.bits) {
+                Handle keep = Handle::adopt(names);
+                if (static_cast<JSArray*>(asObject(names))->length == listed)
+                    return keep.take();
+            }
+        }
+        // The names its shape lists, none of them an index: the strings in their order, then the symbols (as `objectKeys`).
+        Key order[64];
+        std::uint32_t count = 0, symbols = 0;
+        const Shape* const shape = o->shapeOf(vm);
+        if (shape->count <= 64) {
+            for (const Shape* s = shape; s->count != 0; s = s->parent) {
+                if (s->key->kind == detail::CellKind::Symbol) {
+                    if (!withSymbols || static_cast<ecmascript::SymbolCell*>(s->key)->isPrivate)
+                        continue;
+                    ++symbols;
+                }
+                order[count++] = s->key;
+            }
+            JSArray* out = vm.newArray(vm.protos.array, 0, count);
+            std::uint32_t name = 0, symbol = count - symbols;
+            for (std::uint32_t k = count; k-- > 0;) {
+                detail::incRef(order[k]);
+                out->store[order[k]->kind == detail::CellKind::Symbol ? symbol++ : name++] = JSValue::cell(order[k]);
+            }
+            out->length = count;
+            out->repack(0);
+            return toJSValue(out);
+        }
+    }
+    return JSValue::undefined();
+}
+
 NATIVE(objectGetOwnPropertyNames)
 {
     UNUSED();
@@ -257,8 +299,11 @@ NATIVE(objectGetOwnPropertyNames)
     Handle obj = Handle::adopt(toObject(vm, v));
     if (obj.get().isException())
         return obj.get();
-    Vec<Handle> keys;
     const int mode = int(reinterpret_cast<std::intptr_t>(data));  // 0 names, 1 symbols
+    if (mode == 0)
+        if (const JSValue names = namesOfShape(vm, asObject(obj.get()), false); !names.isUndefined())
+            return names;
+    Vec<Handle> keys;
     if (!objOwnKeysFiltered(vm, asObject(obj.get()), mode == 0, mode == 1, false, keys))
         return JSValue::exception();
     return keysArray(vm, keys);
@@ -932,41 +977,8 @@ NATIVE(reflectOwnKeys)
     JSObject* o = objectArg(vm, arg(args, argc, 0), "Reflect.ownKeys");
     if (!o)
         return JSValue::exception();
-    if (o->cls() == ObjClass::Plain && !(o->shapeOf(vm)->flags & (Shape::kDictionary | Shape::kIndexNames))) {
-        // As many names as `Object.keys` keeps for the shape: none is a symbol or hidden.
-        const std::uint32_t id = o->h.shape, listed = o->shapeOf(vm)->count;
-        if (const VM::ShapeKeys& k = vm.shapeKeys[id % std::size(vm.shapeKeys)]; k.shape != id || k.names->length == listed) {
-            const JSValue window[2] = {JSValue::undefined(), args[0]};
-            if (const JSValue names = JSValue::raw(scriptVmObjectKeys(&vm, window, 1)); names.bits) {
-                Handle keep = Handle::adopt(names);
-                if (static_cast<JSArray*>(asObject(names))->length == listed)
-                    return keep.take();
-            }
-        }
-        // The names its shape lists, none of them an index: the strings in their order, then the symbols (as `objectKeys`).
-        Key order[64];
-        std::uint32_t count = 0, symbols = 0;
-        const Shape* const shape = o->shapeOf(vm);
-        if (shape->count <= 64) {
-            for (const Shape* s = shape; s->count != 0; s = s->parent) {
-                if (s->key->kind == detail::CellKind::Symbol) {
-                    if (static_cast<ecmascript::SymbolCell*>(s->key)->isPrivate)
-                        continue;
-                    ++symbols;
-                }
-                order[count++] = s->key;
-            }
-            JSArray* out = vm.newArray(vm.protos.array, 0, count);
-            std::uint32_t name = 0, symbol = count - symbols;
-            for (std::uint32_t k = count; k-- > 0;) {
-                detail::incRef(order[k]);
-                out->store[order[k]->kind == detail::CellKind::Symbol ? symbol++ : name++] = JSValue::cell(order[k]);
-            }
-            out->length = count;
-            out->repack(0);
-            return toJSValue(out);
-        }
-    }
+    if (const JSValue names = namesOfShape(vm, o, true); !names.isUndefined())
+        return names;
     Vec<Handle> keys;
     if (!objOwnKeys(vm, o, keys))
         return JSValue::exception();

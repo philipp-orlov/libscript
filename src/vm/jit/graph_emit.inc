@@ -1138,7 +1138,7 @@ struct GraphEmit
         case NOp::AddIO: case NOp::SubIO: w.stateLate = true; break;
         case NOp::MulIO: case NOp::DivIO: case NOp::ModIO: case NOp::AbsIO: w.outEarly = true; break;
         case NOp::TruncTag: case NOp::WholeTag: case NOp::WholeL: w.outEarly = true; break;
-        case NOp::StFrame: w.regIn = 3; break;
+        case NOp::StFrame: case NOp::StLit: w.regIn = 3; break;
         case NOp::CkBound: {
             std::uint32_t k;
             if (boundImm(g, n, &k))
@@ -4731,28 +4731,42 @@ struct GraphEmit
         const int o = gpr(n.in[0], kT0), x = value(n.in[1], kT2);
         const std::uint16_t t = nd(n.in[1]).type;
         const std::uint32_t k = n.aux;
+        const int store = n.imm & 1 ? o : kT1;
+        const std::int32_t first = n.imm & 1 ? std::int32_t(offsetof(JSArray, small)) : 0;
+        if (!(n.imm & 1))
+            ld(At::LdrX, kT1, o, kArrayElems);
         if (t & ty::Num && !(n.imm & 4)) {
-            // One more number when all before are numbers.
+            // So many numbers when all before are numbers.
             Label no;
-            if (t & ~ty::Num) {
-                cmpX(x, kOff);
-                cond(LO, no);
+            bool asked = false;
+            const auto ask = [&](int r) {
+                if (asked)
+                    a.raw(0xFA402000u | unsigned(kOff) << 16 | unsigned(r) << 5);  // ccmp r, off, #0 (lower), hs
+                else
+                    cmpX(r, kOff);
+                asked = true;
+            };
+            if (t & ~ty::Num)
+                ask(x);
+            for (int i = 2; i < 4; ++i)
+                if (n.in[i] != kNo)
+                    ask(gpr(n.in[i], kT3));
+            for (std::uint32_t m = std::uint32_t(n.imm >> 32); m; m &= m - 1) {
+                ld(At::LdrX, kT3, store, first + 8 * __builtin_ctz(m));
+                ask(kT3);
             }
-            if (!n.cond) {
+            if (asked)
+                cond(LO, no);
+            if (!(n.imm & 8)) {
                 ld(At::LdrW, kT3, o, kArrayPacked);
-                cmpWI(kT3, int(k));
+                cmpWI(kT3, int(n.imm >> 16 & 0xFF));
                 cond(NE, no);
             }
             a.rawImm(kT3, k + 1);
             ld(At::StrW, kT3, o, kArrayPacked);
             a.bind(no);
         }
-        if (n.imm & 1) {
-            ld(At::StrX, x, o, std::int32_t(offsetof(JSArray, small) + 8 * k));
-        } else {
-            ld(At::LdrX, kT1, o, kArrayElems);
-            ld(At::StrX, x, kT1, std::int32_t(8 * k));
-        }
+        ld(At::StrX, x, store, first + std::int32_t(8 * k));
         if (n.imm & 2)
             return;
         a.rawImm(kT3, k + 1);

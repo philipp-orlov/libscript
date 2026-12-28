@@ -4395,21 +4395,10 @@ struct GraphLower
         bool numbers;
         std::uint32_t end;
         std::uint32_t room;
-        Id last = kNo;  ///< the store of the element before
         std::uint32_t whole = 0;  ///< how many it will have, while all are constants
         std::vector<JSValue> values{};  ///< those so far
     };
     std::map<unsigned, Literal> literals_;
-    /// Whether nothing between two nodes of a block can ask what an object holds, or leave.
-    bool quietBetween(Id from, Id to)
-    {
-        if (at(from).block != at(to).block)
-            return false;
-        for (Id v = from + 1; v < to; ++v)
-            if (graph::kOps[std::size_t(at(v).op)].flags & ~graph::nf::Pure)
-                return false;
-        return true;
-    }
     /// `new Array(n)`.
     bool newNative()
     {
@@ -5212,7 +5201,7 @@ struct GraphLower
                 for (const FBlock& f : F.blocks)
                     if (f.header && f.start > i_)
                         end = std::min(end, f.start);
-                literals_[in.a] = Literal{v, 0, true, end, std::uint32_t(at(v).imm), kNo, in.c ? 0u : in.b};
+                literals_[in.a] = Literal{v, 0, true, end, std::uint32_t(at(v).imm), in.c ? 0u : in.b};
             }
             return;
         }
@@ -5252,11 +5241,7 @@ struct GraphLower
             at(v).aux = l.n++;
             at(v).cond = l.numbers;
             at(v).imm = 1;
-            const bool number = within(at(x).type, ty::Num);
-            if (l.last != kNo && quietBetween(l.last, v))
-                at(l.last).imm |= number && l.numbers ? 6 : 2;
-            l.last = v;
-            l.numbers = l.numbers && number;
+            l.numbers = l.numbers && within(at(x).type, ty::Num);
             return;
         }
         case Op::Append: case Op::Unshare:

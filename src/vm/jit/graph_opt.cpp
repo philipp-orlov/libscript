@@ -3860,6 +3860,52 @@ struct Pass
             nameIn(b);
         return true;
     }
+    /// The elements a literal gets one after another, where nothing between can ask what the array holds, nor leave: the last of
+    /// them writes the length, and says how many are numbers. (`GraphEmit::stLit`: of `imm`, 2: no length yet; 4: no count; 8:
+    /// all before the first of them are numbers; the first at 16. The ones before this that may be none are the third and fourth
+    /// input and, from 32 on, a bit for each that is read again.)
+    void pushes()
+    {
+        List<Id> ask;  // of those since the count was written, the ones that may be no numbers
+        for (const GBlock& b : g.blocks) {
+            Id last = kNo;
+            bool never = false;  // (one of them is no number: what follows it is not counted)
+            for (Id v : b.code) {
+                Node& n = g.nodes[v];
+                if (n.op != NOp::StLit) {
+                    if ((g.flags(v) & ~(nf::Pure | nf::Load)) || (readsOf(n) & mm::Len))
+                        last = kNo;
+                    continue;
+                }
+                const bool may = g.nodes[n.in[1]].type & ty::Num;
+                n.imm = (n.imm & 1) | (n.cond ? 8 : 0) | std::uint64_t(n.aux) << 16;
+                if (last == kNo || g.nodes[last].in[0] != n.in[0] || g.nodes[last].aux + 1 != n.aux || n.aux >= 32) {
+                    never = false;
+                    ask.clear();
+                } else {
+                    Node& l = g.nodes[last];
+                    if (may && !never) {
+                        if (g.nodes[l.in[1]].type & ~ty::Num)
+                            ask.push_back(last);
+                        n.imm = l.imm & 0xFFFFFFFFu;
+                        for (std::size_t k = ask.size(), slot = 2; k-- > 0;) {
+                            const Node& e = g.nodes[ask[k]];
+                            if (slot < 4)
+                                n.in[slot++] = e.in[1];
+                            else
+                                n.imm |= std::uint64_t(1) << (32 + e.aux);
+                        }
+                        l.in[2] = l.in[3] = kNo;
+                        l.imm |= 4;
+                    }
+                    l.imm |= 2;
+                }
+                never = never || !may;
+                n.imm |= never ? 4 : 0;
+                last = v;
+            }
+        }
+    }
     /// `if (x < 0) x = -x` and its like, of doubles: no branch, which nobody could foretell. (`NegIfF`: -x when `cond` holds of x and
     /// zero, else x.) Other values chosen by a branch stay: a way that is foretold waits for nothing.
     void signs()
@@ -7149,6 +7195,7 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes)
         floats(g);
         checked("floats");
     }
+    p.pushes();
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     if (std::getenv("ESC")) {
         for (const GBlock& b : g.blocks)

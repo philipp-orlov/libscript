@@ -199,6 +199,11 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
                     note = graph::note::Overflow;  // (known, and taken to be gone)
             } else
                 note = graph::note::Shape;
+        } else if (x.bc != x.teach && x.teach < code->prof.size() && code->code[x.teach].opcode() == Op::GetElem && !v.isNumber()) {
+            // (Of a read of an element, the note would say that its index is no number.)
+            code->prof[x.teach] |= profBit(v);
+            kind = true;
+            note = 0;
         } else if (note != graph::note::Miss) {
             note = v.isNumber() ? graph::note::NotInt : graph::note::NotNum;
             if (isBigInt(v) && x.teach < code->prof.size())

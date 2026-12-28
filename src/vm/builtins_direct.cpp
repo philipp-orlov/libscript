@@ -421,9 +421,7 @@ DIRECT(scriptVmArrayShift)
     if (!a->length)
         return JSValue::undefined().bits;
     const JSValue v = a->get(0);  // (its count goes with it)
-    const std::uint32_t old = a->length;
-    const bool few = a->store == a->small && old <= JSArray::kSmall + 1;
-    if (few) {
+    if (const std::uint32_t old = a->length; a->store == a->small && old <= JSArray::kSmall + 1) {
         for (std::uint32_t i = 1; i < old; ++i)
             a->store[i - 1] = a->store[i];
         a->length = old - 1;
@@ -432,8 +430,6 @@ DIRECT(scriptVmArrayShift)
     }
     if (a->packed)
         --a->packed;
-    if (!few)
-        a->shrinkIfIdle(*vm, old);
     return v.isHole() ? JSValue::undefined().bits : directResult(*vm, v);
 }
 
@@ -473,10 +469,16 @@ DIRECT(scriptVmArrayUnshift)
     for (std::uint32_t i = 0; i < argc; ++i)
         if (!fits(a, thisAndArgs[1 + i]))
             return 0;
-    // (One before a few in the cell: they move up here.)
-    if (const std::uint32_t n = a->length; argc == 1 && a->store == a->small && n < a->capacity && n <= JSArray::kSmall) {
-        for (std::uint32_t i = n; i; --i)
-            a->store[i] = a->store[i - 1];
+    // (One before a few in the cell: they move up here. Or into the room at the front.)
+    const std::uint32_t n = a->length;
+    const bool few = a->store == a->small && n < a->capacity && n <= JSArray::kSmall;
+    if (argc == 1 && (few || (a->ownsElems() && a->front()))) {
+        if (few) {
+            for (std::uint32_t i = n; i; --i)
+                a->store[i] = a->store[i - 1];
+        } else {
+            a->moveStart(-1);
+        }
         a->store[0] = stored(a, thisAndArgs[1]);
         a->length = n + 1;
         a->packed = a->boxed() && thisAndArgs[1].isNumber() ? a->packed + 1 : 0;

@@ -5135,6 +5135,24 @@ struct GraphEmit
         a.rawBranch(same);
         a.bind(slow);
     }
+    /// `graphOrder` of two int32s without the call.
+    void orderInts(Id v, const graph::CCallee& c, Label& end)
+    {
+        using namespace graph;
+        static constexpr Cc how[4] = {LT, LE, GT, GE};
+        const Node& n = nd(v);
+        const int x = value(n.in[0], kT0), y = value(n.in[1], kT1), d = outG(v);
+        Label other;
+        cmpX(x, kTag);
+        cond(LO, other);
+        cmpX(y, kTag);
+        cond(LO, other);
+        cmpW(x, y);
+        cset(d, how[c.args[2] - CCallee::kImm]);
+        a.raw(0x8B204000u | unsigned(d) << 16 | unsigned(kTag) << 5 | unsigned(d));  // add x, tag, w, uxtw
+        a.rawBranch(end);
+        a.bind(other);
+    }
     void callC(Id v)
     {
         using namespace graph;
@@ -5147,6 +5165,8 @@ struct GraphEmit
             c.site ? refusesSite(v, c, end) : refuses(v, c, end);
         if (c.fn == reinterpret_cast<std::uint64_t>(sliceTest(0)) || c.fn == reinterpret_cast<std::uint64_t>(sliceTest(1)))  // (`substr` has a count)
             sliceIs(v, c, end);
+        if (c.fn == reinterpret_cast<std::uint64_t>(&GraphLower::graphOrder))
+            orderInts(v, c, end);
         const std::int32_t room = save(r);
         graph::List<Move> m;
         for (std::size_t k = 0; k < c.args.size(); ++k) {

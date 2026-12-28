@@ -1350,14 +1350,73 @@ struct RegistryState : NativeState
 {
     struct Cell
     {
-        JSValue target, held, token;
+        JSValue target, held, token;  ///< a target that is undefined: unregistered
+        std::uint32_t next = 0;       ///< the next in the list of `byToken`, one more than its index
     };
     JSValue cleanup = JSValue::undefined();
     JSValue self = JSValue::undefined();  ///< the registry's object (not counted: it owns this)
     VM* vm = nullptr;
     Vec<Cell> cells;
+    Vec<std::uint32_t> byToken;  ///< by the hash of a token: the first cell with one of that hash, one more than its index
+    std::size_t unregistered = 0;
     internal::Vec<JSValue> ready;
     bool queued = false;
+
+    std::uint32_t& listOf(JSValue token) noexcept
+    {
+        return byToken[std::size_t((token.bits * base::kGoldenRatio64) >> 32) & (byToken.size() - 1)];
+    }
+    void link(std::size_t i) noexcept
+    {
+        if (cells[i].token.isUndefined())
+            return;
+        std::uint32_t& first = listOf(cells[i].token);
+        cells[i].next = first;
+        first = std::uint32_t(i + 1);
+    }
+    /// The cells that were unregistered go, and the lists are made again.
+    void tidy() noexcept
+    {
+        std::size_t n = 0;
+        for (const Cell& c : cells)
+            if (!c.target.isUndefined())
+                cells[n++] = c;
+        cells.resize(n);
+        unregistered = 0;
+        std::fill(byToken.begin(), byToken.end(), 0u);
+        for (std::size_t i = 0; i < n; ++i)
+            link(i);
+    }
+    void add(JSValue target, JSValue held, JSValue token)
+    {
+        if (cells.size() >= byToken.size()) {
+            byToken.resize(std::max<std::size_t>(16, byToken.size() * 2));
+            tidy();
+        }
+        cells.push_back(Cell{target, held, token});
+        link(cells.size() - 1);
+    }
+    /// The cells with `token` go; what they held to `gone`.
+    void remove(JSValue token, Vec<JSValue>& gone)
+    {
+        if (byToken.empty())
+            return;
+        for (std::uint32_t* at = &listOf(token); *at;) {
+            Cell& c = cells[*at - 1];
+            if (c.token != token) {
+                at = &c.next;
+                continue;
+            }
+            gone.push_back(c.target);
+            gone.push_back(c.held);
+            gone.push_back(c.token);
+            *at = c.next;
+            c = Cell{};
+            ++unregistered;
+        }
+        if (unregistered > cells.size() / 2 + 8)
+            tidy();
+    }
     ~RegistryState() override { clear_(); }
     void clear(VM&) noexcept override { clear_(); }
     void clear_() noexcept
@@ -1370,6 +1429,8 @@ struct RegistryState : NativeState
             release(c.token);
         }
         cells.clear();
+        byToken.clear();
+        unregistered = 0;
         for (JSValue v : ready)
             release(v);
         ready.clear();
@@ -1381,6 +1442,8 @@ struct RegistryState : NativeState
         out.push_back(JSValue::undefined());
         out.push_back(cleanup);
         for (const Cell& c : cells) {
+            if (c.target.isUndefined())
+                continue;
             out.push_back(c.target);
             out.push_back(JSValue::undefined());
             out.push_back(c.token);
@@ -1397,7 +1460,7 @@ struct RegistryState : NativeState
     {
         for (std::size_t i = 0; i < cells.size();) {
             Cell& c = cells[i];
-            if (!isDead(context, c.target)) {
+            if (c.target.isUndefined() || !isDead(context, c.target)) {
                 if (isDead(context, c.token)) {  // nothing can unregister with it any more
                     const JSValue t = c.token;
                     c.token = JSValue::undefined();
@@ -1418,6 +1481,7 @@ struct RegistryState : NativeState
             release(gone.target);
             release(gone.token);
         }
+        tidy();
         if (!ready.empty() && !queued && vm) {
             try {
                 vm->enqueueJob(10, self, JSValue::undefined(), JSValue::undefined());
@@ -1475,7 +1539,7 @@ NATIVE(registryRegister)
         return typeError(vm, "FinalizationRegistry.prototype.register: target and holdings must not be same");
     if (!canBeHeldWeakly(token) && !token.isUndefined())
         return typeError(vm, "FinalizationRegistry.prototype.register: invalid unregister token");
-    state->cells.push_back(RegistryState::Cell{target, held, token});
+    state->add(target, held, token);
     retain(target);
     retain(held);
     retain(token);
@@ -1491,24 +1555,11 @@ NATIVE(registryUnregister)
     const JSValue token = arg(args, argc, 0);
     if (!canBeHeldWeakly(token))
         return typeError(vm, "FinalizationRegistry.prototype.unregister: invalid unregister token");
-    bool removed = false;
     Vec<JSValue> gone;  // let go of when the list is as it should be
-    for (std::size_t i = 0; i < state->cells.size();) {
-        if (state->cells[i].token == token) {
-            const RegistryState::Cell c = state->cells[i];
-            gone.push_back(c.target);
-            gone.push_back(c.held);
-            gone.push_back(c.token);
-            state->cells[i] = state->cells.back();
-            state->cells.pop_back();
-            removed = true;
-        } else {
-            ++i;
-        }
-    }
+    state->remove(token, gone);
     for (JSValue v : gone)
         release(v);
-    return JSValue::boolean(removed);
+    return JSValue::boolean(!gone.empty());
 }
 
 }  // namespace

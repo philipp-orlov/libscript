@@ -5779,6 +5779,91 @@ struct Pass
         dead();
     }
 
+    /// A double that goes round a loop, or out of the ways of a test, and that something only wants the low 32 bits of
+    /// (`h = Math.imul(h ^ c, p) >>> 0`): where it is made of whole numbers of 32 bits, those go round beside it.
+    void wordsAround()
+    {
+        constexpr std::size_t kMost = 16;
+        List<Id> word(g.nodes.size(), kNo);  // of a phi of doubles: the phi of its low 32 bits
+        List<Id> phis;
+        bool any = false;
+        for (std::uint32_t b = 0; b < g.blocks.size(); ++b) {
+            if (g.blocks[b].gone)
+                continue;
+            for (std::size_t at = 0; at < g.blocks[b].code.size(); ++at) {
+                const Id v = g.blocks[b].code[at];
+                const Id top = g.nodes[v].in[0];
+                if (g.nodes[v].op != NOp::TruncF || g.nodes[top].op != NOp::Phi)
+                    continue;
+                if (word[top] == kNo) {
+                    // All phis it comes through. What is made of no whole number is cut down where it comes in: only outside of the loop.
+                    phis.assign(1, top);
+                    bool good = true, gains = false;
+                    for (std::size_t k = 0; k < phis.size() && good; ++k) {
+                        const std::uint32_t home = g.nodes[phis[k]].block;
+                        for (std::size_t j = 0; j < g.lists[g.nodes[phis[k]].ext].size() && good; ++j) {
+                            const Node& x = g.nodes[g.lists[g.nodes[phis[k]].ext][j]];
+                            if (x.op == NOp::U2F || x.op == NOp::I2F) {
+                                gains = true;
+                            } else if (x.op == NOp::Phi && x.rep == Rep::F64) {
+                                if (const Id p = g.lists[g.nodes[phis[k]].ext][j]; std::find(phis.begin(), phis.end(), p) == phis.end())
+                                    phis.push_back(p);
+                                good = phis.size() <= kMost;
+                            } else if (x.op != NOp::KF64) {
+                                good = g.blocks[g.blocks[home].preds[j]].depth < g.blocks[b].depth;
+                            }
+                        }
+                    }
+                    if (!good || !gains)
+                        continue;
+                    for (Id p : phis)
+                        if (word[p] == kNo) {
+                            word[p] = newNode(NOp::Phi, g.nodes[p].block, g.nodes[p].bc);
+                            Node& n = g.nodes[word[p]];
+                            n.rep = Rep::I32;
+                            n.type = ty::Int;
+                            n.aux = g.nodes[p].aux;
+                            List<Id>& code = g.blocks[n.block].code;
+                            code.insert(code.begin(), word[p]);
+                            at += n.block == b;
+                        }
+                    for (Id p : phis) {
+                        if (g.nodes[word[p]].ext != kNo)
+                            continue;
+                        List<Id> in = g.lists[g.nodes[p].ext];
+                        for (std::size_t j = 0; j < in.size(); ++j) {
+                            const Node x = g.nodes[in[j]];
+                            if (x.op == NOp::Phi && x.rep == Rep::F64) {
+                                in[j] = word[in[j]];
+                                continue;
+                            }
+                            if (x.op == NOp::U2F || x.op == NOp::I2F) {
+                                in[j] = x.in[0];
+                                continue;
+                            }
+                            const std::uint32_t pred = g.blocks[g.nodes[p].block].preds[j];
+                            const Id w = newNode(NOp::TruncF, pred, g.nodes[p].bc);
+                            g.nodes[w].in[0] = in[j];
+                            g.nodes[w].type = ty::Int;
+                            List<Id>& code = g.blocks[pred].code;
+                            code.insert(code.end() - 1, w);
+                            in[j] = w;
+                        }
+                        g.nodes[word[p]].ext = std::uint32_t(g.lists.size());
+                        g.lists.push_back(std::move(in));
+                    }
+                    any = true;
+                }
+                if (word[top] != kNo)
+                    g.nodes[v].alias = word[top];
+            }
+        }
+        if (!any)
+            return;
+        settle();
+        dead();
+    }
+
     /// A value that goes round a loop as a boxed double, and that the loop only takes for a number (a variable in a box or a slot
     /// that `memory` keeps out of it), goes round as the double: that it is one is asked before the loop. What wants it boxed
     /// behind the loop boxes it there.
@@ -6656,6 +6741,8 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes)
     if (on('d')) {
         p.doublesAround();
         checked("doubles around loops");
+        p.wordsAround();
+        checked("words around loops");
     }
     p.functionTests();
     checked("function tests");

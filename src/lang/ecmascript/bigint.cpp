@@ -579,14 +579,6 @@ Value power(Env& rt, const BigIntCell* a, const BigIntCell* b)
 
 }  // namespace
 
-Value fromUint64(Env& rt, std::uint64_t value)
-{
-    Digits d;
-    if (value)
-        d.push_back(value);
-    return make(rt, false, std::move(d));
-}
-
 Value fromInt64(Env& rt, std::int64_t value)
 {
     const std::uint64_t magnitude = value < 0 ? ~std::uint64_t(value) + 1 : std::uint64_t(value);

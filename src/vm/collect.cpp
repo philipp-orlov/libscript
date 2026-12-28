@@ -874,13 +874,7 @@ struct VM::Tracer
         ctx.sweepTraced();
         vm.freeDeadCode(vm.deadCode_.size());
         vm.freeOrphanCode(false);
-        for (Shape* first : vm.deadRoots_)
-            for (Shape* s = first; s;) {
-                Shape* const next = s->nextAux;
-                vm.retireShapeTree(s);
-                s = next;
-            }
-        vm.deadRoots_.clear();
+        vm.retireDeadShapes();
     }
 };
 

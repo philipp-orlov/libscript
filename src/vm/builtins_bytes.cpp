@@ -8,6 +8,7 @@
 #include "builtins_util.hpp"
 #include "parts.hpp"
 
+#include "script/internal/ecmascript/object.hpp"
 #include "script/internal/vm/host.hpp"
 #include "script/internal/vm/object.hpp"
 #include "script/internal/vm/vm.hpp"
@@ -177,6 +178,103 @@ JSValue findText(VM&, const JSValue* a)
     return JSValue::int32(-1);
 }
 
+/// See `Context::kindFunctions`.
+JSValue kindOf(VM&, const JSValue* a)
+{
+    if (!isObject(a[0]))
+        return JSValue::int32(0);
+    JSObject* const o = asObject(a[0]);
+    if (proxyOf(o))
+        return JSValue::int32(int(ObjClass::Proxy));
+    switch (o->cls()) {
+    case ObjClass::RegExpCell: return JSValue::int32(int(ObjClass::RegExp));
+    case ObjClass::SparseArray: return JSValue::int32(int(ObjClass::Array));
+    case ObjClass::SlowArguments: return JSValue::int32(int(ObjClass::Arguments));
+    case ObjClass::AsyncGenerator: return JSValue::int32(int(ObjClass::Generator));
+    case ObjClass::ArrayBuffer:
+        if (static_cast<BufferState*>(o->rare()->ext)->shared)
+            return JSValue::int32(23);
+        break;
+    case ObjClass::Iterator:
+        if (const int family = bi::iteratorFamilyOf(o); family == bi::kMapIterator || family == bi::kSetIterator)
+            return JSValue::int32(family == bi::kMapIterator ? 24 : 25);
+        break;
+    default: break;
+    }
+    return JSValue::int32(o->cls() <= ObjClass::Generator ? int(o->cls()) : 0);
+}
+static_assert(int(ObjClass::Array) == 1 && int(ObjClass::Date) == 9 && int(ObjClass::Promise) == 15 && int(ObjClass::Proxy) == 19 && int(ObjClass::Generator) == 22, "");
+
+JSValue restOf(VM& vm, const JSValue* a) { return isObject(a[0]) ? bi::tableIteratorRest(vm, asObject(a[0])) : JSValue::undefined(); }
+
+template <JSValue ProxyState::*Part>
+JSValue proxyPart(VM&, const JSValue* a)
+{
+    const ProxyState* const p = isObject(a[0]) ? proxyOf(asObject(a[0])) : nullptr;
+    if (!p)
+        return JSValue::undefined();
+    if (!isObject(p->handler))  // revoked
+        return JSValue::null();
+    retain(p->*Part);
+    return p->*Part;
+}
+
+JSValue namesOf(VM& vm, const JSValue* a)
+{
+    if (!isObject(a[0]) || proxyOf(asObject(a[0])))
+        return JSValue::undefined();
+    JSObject* const o = asObject(a[0]);
+    const bool hidden = a[1] == JSValue::boolean(true), bare = a[2] == JSValue::boolean(true);
+    JSArray* const out = vm.newArray(vm.protos.array, 0, 0);
+    Handle keep = Handle::adopt(toJSValue(out));
+    const auto add = [&](JSValue v) {
+        retain(v);
+        out->append(vm, v);
+    };
+    o->materialize(vm);
+    if (o->cls() == ObjClass::Arguments)
+        ownArgumentsProps(vm, o);
+    const bool elements = hasElems(o) || o->cls() == ObjClass::TypedArray || o->cls() == ObjClass::String || o->cls() == ObjClass::SparseArray;
+    bool index = elements && !bare, symbols = false;
+    if (!index) {
+        if (hidden && (hasElems(o) || o->cls() == ObjClass::SparseArray || o->cls() == ObjClass::String))
+            add(JSValue::cell(vm.atoms.length));
+        o->forEachOwn(vm, [&](Key k, std::uint8_t attrs, JSValue) {
+            std::uint32_t place;
+            if (!hidden && !(attrs & attr::kEnumerable))
+                return;
+            if (k->kind == detail::CellKind::Symbol)
+                symbols = symbols || !static_cast<ecmascript::SymbolCell*>(k)->isPrivate;
+            else if (arrayIndexOf(k, &place))
+                index = index || !bare;
+            else if (!(k == vm.atoms.length && o->cls() == ObjClass::SparseArray))
+                add(JSValue::cell(k));
+        });
+    }
+    if (index) {  // (numbers come first, in their order)
+        out->resize(vm, 0);
+        Vec<Handle> all;
+        if (!bi::ownKeys(vm, o, true, true, !hidden, all))
+            return JSValue::exception();
+        for (const Handle& k : all)
+            add(k.get());
+    } else if (symbols) {
+        o->forEachOwn(vm, [&](Key k, std::uint8_t attrs, JSValue) {
+            if (k->kind == detail::CellKind::Symbol && (hidden || (attrs & attr::kEnumerable)) && !static_cast<ecmascript::SymbolCell*>(k)->isPrivate)
+                add(JSValue::cell(k));
+        });
+    }
+    return keep.take();
+}
+
+JSValue makeCallable(VM&, const JSValue* a)
+{
+    if (isFunction(a[0]))
+        if (auto* f = static_cast<JSFunction*>(asObject(a[0])); !(f->flags & JSFunction::kNative) && (f->code->flags & CodeBlock::kClassConstructor))
+            f->flags |= JSFunction::kCallable;
+    return JSValue::undefined();
+}
+
 using Bytes = JSValue (*)(VM&, const JSValue*);
 
 template <Bytes F>
@@ -224,6 +322,18 @@ JSValue newBytesFunctions(VM& vm)
     add<writeText, 4>(vm, o, "write");
     add<textOfBytes, 3>(vm, o, "text");
     add<findText, 3>(vm, o, "find");
+    return toJSValue(o);
+}
+
+JSValue newKindFunctions(VM& vm)
+{
+    JSObject* const o = vm.newObject(vm.protos.object);
+    add<kindOf, 1>(vm, o, "kind");
+    add<restOf, 1>(vm, o, "rest");
+    add<namesOf, 3>(vm, o, "names");
+    add<proxyPart<&ProxyState::target>, 1>(vm, o, "target");
+    add<proxyPart<&ProxyState::handler>, 1>(vm, o, "handler");
+    add<makeCallable, 1>(vm, o, "callable");
     return toJSValue(o);
 }
 

@@ -1335,6 +1335,32 @@ bool appendTable(VM& vm, JSArray* to, JSValue src)
     return true;
 }
 
+JSValue tableIteratorRest(VM& vm, JSObject* o)
+{
+    if (o->cls() != ObjClass::Iterator || (iteratorFamilyOf(o) != kMapIterator && iteratorFamilyOf(o) != kSetIterator))
+        return JSValue::undefined();
+    const auto* const it = static_cast<const TableIter*>(iteratorStateOf(o));
+    JSArray* const out = vm.newArray(vm.protos.array, 0, 0);
+    Handle keep = Handle::adopt(toJSValue(out));
+    const auto add = [&](JSValue v) {
+        retain(v);
+        out->append(vm, v);
+    };
+    if (isObject(it->table)) {
+        std::uint32_t at = it->at;
+        for (const Entry_* e = it->state->after(it->last, &at); e; e = it->state->after(e->seq, &at)) {
+            if (it->kind != 1)
+                add(e->key);
+            if (it->kind != 0)
+                add(it->state->isMap ? e->value : e->key);
+        }
+    }
+    Key pairs = vm.internKey(std::string_view("pairs"));
+    out->putOwn(vm, pairs, JSValue::boolean(it->kind == 2), attr::kDefault);
+    detail::decRef(pairs);
+    return keep.take();
+}
+
 JSArray* arrayOfTable(VM& vm, JSValue src)
 {
     // (As large as the whole table: an iterator of it is nearly always a new one.)

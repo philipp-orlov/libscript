@@ -669,6 +669,20 @@ public:
     ///  - `text(bytes, start, end)`: the text of bytes;
     ///  - `find(bytes, text, from)`: where `text` begins in up to 1 KB of bytes, or -1.
     Value bytesFunctions();
+    /// An object of functions of the engine that tell what a value is, for a host's `inspect` and `util.types`. No code of the
+    /// program runs in them, and a changed prototype or `Symbol.toStringTag` does not show.
+    ///  - `kind(value)`: a number. 0 a primitive or an ordinary object, 1 array, 2 function, 3 error, 4 Boolean, 5 Number,
+    ///    6 String, 7 Symbol, 8 BigInt (objects of these), 9 Date, 10 RegExp, 11 Map, 12 Set, 13 WeakMap, 14 WeakSet, 15 Promise,
+    ///    16 ArrayBuffer, 17 typed array, 18 DataView, 19 proxy, 20 another iterator of the engine, 21 arguments,
+    ///    22 generator, 23 SharedArrayBuffer, 24 iterator of a Map, 25 iterator of a Set;
+    ///  - `rest(iterator)`: what such an iterator still gives, in an array, with the iterator left where it is (a pair is two
+    ///    elements, and then `rest.pairs` is true);
+    ///  - `target(proxy)`: its target, null when it is revoked, undefined for another value; `handler(proxy)`: the same;
+    ///  - `names(value, hidden, bare)`: its own names and symbols in the language's order, those that are not enumerable too with
+    ///    `hidden`; with `bare` none that is an index, which costs nothing for an array however long. Undefined for a proxy.
+    /// And `callable(class)`: from then on the class can be called without `new`, as an old constructor function: `Class.call(this)`
+    /// sets up an object that inherits from it, with its fields, and any other call makes a new one.
+    Value kindFunctions();
 
     // --------------------------------------------------------- bindings ---
 

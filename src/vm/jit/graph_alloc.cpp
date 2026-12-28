@@ -210,8 +210,9 @@ struct Scan
                         calls[h] = 1;
         Map<std::pair<std::uint8_t, std::uint64_t>, Id> one;
         List<Id> same(g.nodes.size(), kNo);  // per constant: the one of `one`
-        List<std::uint32_t> target(g.nodes.size(), kNo);
-        List<Id> found;
+        struct Use { Id node; int k; std::uint32_t block; };
+        List<std::uint32_t> at(g.nodes.size(), kNo);  // per constant: its place in `uses`
+        List<std::pair<Id, List<Use>>> uses;
         for (std::uint32_t b = 0; b < nb; ++b) {
             for (Id v : g.blocks[b].code) {
                 Node& n = g.nodes[v];
@@ -231,25 +232,45 @@ struct Scan
                     n.in[k] = v1;
                     if (!(regIn >> k & 1))
                         continue;
-                    if (target[v1] == kNo) {
-                        target[v1] = b;
-                        found.push_back(v1);
-                    } else {
-                        target[v1] = dom(target[v1], b);
+                    if (at[v1] == kNo) {
+                        at[v1] = std::uint32_t(uses.size());
+                        uses.push_back({v1, {}});
                     }
+                    uses[at[v1]].second.push_back({v, k, b});
                 }
             }
         }
         for (GBlock& b : g.blocks)
             b.code.erase(std::remove_if(b.code.begin(), b.code.end(), [&](Id v) { return constant(v); }), b.code.end());
         List<List<Id>> put(nb);
-        for (Id v : found) {
-            std::uint32_t b = target[v];
-            bool moved = false;
-            for (std::uint32_t h = g.blocks[b].loop; h != kNo && !calls[h]; h = g.blocks[b].loop) {
-                b = g.blocks[h].idom;
-                moved = true;
+        for (std::size_t i = 0; i < uses.size(); ++i) {
+            const Id v = uses[i].first;
+            List<Use> of = std::move(uses[i].second);
+            std::uint32_t b = of[0].block;
+            for (const Use& u : of)
+                b = dom(b, u.block);
+            const auto hoists = [&] { return g.blocks[b].loop != kNo && !calls[g.blocks[b].loop]; };
+            if (!hoists() && std::none_of(of.begin(), of.end(), [&](const Use& u) { return u.block == b; })) {
+                // (Several ways on from there want it, perhaps none of those that run: each makes its own.)
+                const auto way = [&](std::uint32_t x) {
+                    while (g.blocks[x].idom != b)
+                        x = g.blocks[x].idom;
+                    return x;
+                };
+                const std::uint32_t first = way(of[0].block);
+                const auto rest = std::stable_partition(of.begin(), of.end(), [&](const Use& u) { return way(u.block) == first; });
+                const Id copy = Id(g.nodes.size());
+                g.nodes.push_back(Node(g.nodes[v]));
+                for (auto u = rest; u != of.end(); ++u)
+                    g.nodes[u->node].in[u->k] = copy;
+                uses.push_back({copy, List<Use>(rest, of.end())});
+                of.erase(rest, of.end());
+                uses[i--].second = std::move(of);
+                continue;
             }
+            bool moved = false;
+            for (; hoists(); moved = true)
+                b = g.blocks[g.blocks[b].loop].idom;
             g.nodes[v].block = b;
             g.nodes[v].uses = moved;
             put[b].push_back(v);

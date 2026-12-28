@@ -6181,6 +6181,10 @@ void Baseline::ssaPutAdd(std::uint32_t i)
     loadValue(x, RCX);
     a_.mov(mem(RDX, 0), RCX);
     a_.mov32(mem(RAX, 0), std::int32_t(ic.next));
+    // (Another value of the shape it had may be the same object.)
+    for (const std::uint32_t other : touched_)
+        if (vShape_[other] == ic.shape)
+            vShape_[other] = 0;
     ssaKnow(v, kVObj, ic.next);
 }
 

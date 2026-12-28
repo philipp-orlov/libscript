@@ -3128,6 +3128,7 @@ void Context::enqueueMicrotask(const Value& fn) { SCRIPT_VM_ONLY("enqueueMicrota
 Value Context::asyncContextFunction() { SCRIPT_VM_ONLY("asyncContextFunction", vm::host::asyncContextFunction(*impl_)) }
 Value Context::cloneDataFunction() { SCRIPT_VM_ONLY("cloneDataFunction", vm::host::cloneDataFunction(*impl_)) }
 Value Context::bytesFunctions() { SCRIPT_VM_ONLY("bytesFunctions", vm::host::bytesFunctions(*impl_)) }
+Value Context::kindFunctions() { SCRIPT_VM_ONLY("kindFunctions", vm::host::kindFunctions(*impl_)) }
 Value Context::sameDataFunction() { SCRIPT_VM_ONLY("sameDataFunction", vm::host::sameDataFunction(*impl_)) }
 Value Context::asyncContext() { SCRIPT_VM_ONLY("asyncContext", vm::host::asyncContext(*impl_)) }
 void Context::setAsyncContext(const Value& value) { SCRIPT_VM_ONLY("setAsyncContext", vm::host::setAsyncContext(*impl_, value)) }

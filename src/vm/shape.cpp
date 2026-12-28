@@ -7,6 +7,7 @@
 #include <cstring>
 
 #include "script/internal/heap.hpp"
+#include "script/internal/vm/jit.hpp"
 #include "script/internal/vm/object.hpp"
 #include "sys/vm.hpp"
 
@@ -288,6 +289,8 @@ Shape* Shape::after(VM& vm, Key k, std::uint8_t a)
     if ((marks & kSymbolNames) || k->kind != detail::CellKind::String)
         n->marks |= kSymbolNames;
     detail::incRef(k);
+    if (transitions.empty() && (marks & kTaken))
+        vm.epochMoved(VM::endKey(this));
 
     try {
         transitions.push_back(Transition{k, a, n});
@@ -409,6 +412,9 @@ void VM::releaseShapeId(std::uint32_t id) noexcept
     }
     if (takenIds >> (id & 63) & 1) [[unlikely]]
         forgetTaken();  // (`JSObject::takeAllFrom` trusts the table while its ids are alive)
+    for (FunctionShapes& f : functionShapes)
+        if (id == f.from || id == f.to)
+            f = FunctionShapes();
     if ((id >> kShapeIndexBits) + 1 >= shapeGenerations) {
         // Worn out: kept aside until everything that may hold one of its ids has forgotten them (`recycleShapeIds`).
         ++retiredShapes_;
@@ -460,17 +466,23 @@ void VM::destroyShape(Shape* shape) noexcept
     shapeBlocks_.give(shape);
 }
 
-void VM::retireShapeTree(Shape* root) noexcept
+void VM::retireDeadShapes() noexcept
 {
-    Vec<Shape*> pending{root};
-    while (!pending.empty()) {
-        Shape* s = pending.back();
-        pending.pop_back();
+    // (Each behind those that wait, none of which is in the cache.)
+    Vec<Shape*>& pending = deadRoots_;
+    for (std::size_t i = 0; i < pending.size(); ++i) {
+        if (i + 8 < pending.size()) {
+            __builtin_prefetch(pending[i + 8]);
+            __builtin_prefetch(reinterpret_cast<const char*>(pending[i + 8]) + 64);
+        }
+        Shape* s = pending[i];
         try {
             for (const Transition& t : s->transitions)
                 pending.push_back(t.next);
             if ((s->flags & Shape::kRoot) && s->dictShape)
                 pending.push_back(s->dictShape);
+            if ((s->flags & Shape::kRoot) && s->nextAux)
+                pending.push_back(s->nextAux);
         } catch (...) {
             // What cannot be listed stays, as it did.
         }
@@ -480,6 +492,7 @@ void VM::retireShapeTree(Shape* root) noexcept
         destroyShape(s);
         releaseShapeId(id);
     }
+    pending.clear();
 }
 
 void VM::freeShape(Shape* shape) noexcept
@@ -612,7 +625,75 @@ bool VM::ownTree(JSObject* o)
     hasInstanceSeen = seen;
     if (!t)
         return false;
+    // (`o` does not come back to the shapes it had without a mark on them: `setProto`, `leaveDictionary`.)
+    if (s->count)
+        t->replaced = s->replaced;
+    if (s->marks & Shape::kTaken)
+        restsFollow(o, s, t);
     o->h.shape = t->id;
+    return true;
+}
+
+void VM::slotReplaced(const JSObject* o, const JSValue* slot) noexcept
+{
+    if (Shape* const s = o->shapeOf(*this); !s->isDictionary())
+        slotReplaced(s, const_cast<JSObject*>(o)->indexOfSlot(slot));
+}
+
+void VM::shapeLeft(Shape* s) noexcept
+{
+    static_assert(sizeof(Shape) > 64, "each key is an address in the shape");
+    // (The object had those before it too, and may come to them again. What is before one that has the mark has it.)
+    for (; s && !(s->marks & Shape::kLeft); s = s->parent) {
+        s->marks |= Shape::kLeft;
+        for (std::uint32_t i = 0; i < 64 && i < s->count; ++i)
+            slotReplaced(s, i);
+        if (s->marks & Shape::kTaken)
+            epochMoved(endKey(s));
+    }
+}
+
+void VM::restsFollow(const JSObject* o, const Shape* s, Shape* t)
+{
+    const void* const by = s->root->flags & Shape::kOwnRoot ? endKey(s) : o;
+    const auto follow = [&](Vec<const void*>& rests) {
+        const std::size_t n = rests.size();
+        bool any = false;
+        for (std::size_t k = 0; k < n; ++k)
+            any = any || rests[k] == by;
+        if (!any)
+            return false;
+        for (std::size_t k = 0; k < n; ++k) {
+            const auto* const at = static_cast<const char*>(rests[k]);
+            if (at >= slotKey(s, 0) && at < endKey(s))
+                rests.push_back(slotKey(t, std::uint32_t(at - reinterpret_cast<const char*>(s))));
+            else if (rests[k] == by)
+                rests[k] = endKey(t);
+        }
+        t->marks |= Shape::kTaken;
+        return true;
+    };
+    for (Tier2Code* c : epochCodes)
+        if (follow(c->rests))
+            std::sort(c->rests.begin(), c->rests.end(), std::less<const void*>());
+    if (compileRests)
+        follow(*compileRests);
+    noteMoved(by);  // (what a helper compiles is made again)
+}
+
+bool VM::constantSlot(JSObject* o, std::uint32_t index, bool* stays) noexcept
+{
+    Shape* const s = o->shapeOf(*this);
+    if (s->isDictionary() || (s->marks & Shape::kLeft) || index >= 64 || (s->replaced >> index & 1))
+        return false;
+    s->marks |= Shape::kTaken;
+    restOn(slotKey(s, index));
+    *stays = s->transitions.empty();
+    if (*stays) {
+        restOn(endKey(s));
+        if (!(s->root->flags & Shape::kOwnRoot))
+            restOn(o);  // (`restsFollow`)
+    }
     return true;
 }
 

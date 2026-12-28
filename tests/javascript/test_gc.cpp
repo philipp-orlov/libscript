@@ -16,7 +16,7 @@ TEST(garbageGoesOnceEnoughOfItIsMade)
     js::Context ctx;
     ctx.eval("0");  // the first evaluation creates the engine's intrinsics
     const auto before = ctx.stats();
-    ctx.eval("for (let i = 0; i < 2000000; i++) { const o = { a: i, b: [i, i] }; o.a; }");
+    ctx.eval("var kept; for (let i = 0; i < 2000000; i++) kept = { a: i, b: [i, i] };");  // (kept: what nothing keeps may not be made at all)
     const auto after = ctx.stats();
     CHECK(after.gcRuns > before.gcRuns);
     CHECK(after.heapBytes < before.heapBytes + (80u << 20));  // of 200 MiB made; a budget is 16 MiB, or up to 64 where collections are dear

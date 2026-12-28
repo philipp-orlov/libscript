@@ -576,7 +576,7 @@ struct RealmState
     {
         std::uint32_t shape = 0, protoShape = 0;
         JSObject* proto = nullptr;
-    } pristineGenerators[32];  // (each at the low bits of its shape's id)
+    } pristineGenerators[256];  // (each at the low bits of its shape's id)
     /// `%AsyncGeneratorPrototype%.next` and `%AsyncIteratorPrototype%[Symbol.asyncIterator]` as made, and where
     /// `globalEpoch` was when both were found so.
     JSValue origAsyncGenNext = JSValue::undefined();
@@ -988,9 +988,9 @@ struct VM : EngineRuntime, RealmState
     {
         return shapeCount_ - std::uint32_t(freeShapeIds_.size() - freeShapeHead_) - retiredShapes_ - 1;
     }
-    /// Free the shapes of a prototype that is gone and of everything inherited from it. Their ids stay taken: native code and
-    /// inline caches may still name one, and must never meet another shape under it.
-    void retireShapeTree(Shape* root) noexcept;
+    /// Free the shapes of the prototypes that are gone (`deadRoots_`) and of everything inherited from them. Their ids stay taken:
+    /// native code and inline caches may still name one, and must never meet another shape under it.
+    void retireDeadShapes() noexcept;
 
     // ---- objects (object.cpp) ----
     /// A plain object with `aux` inline slots, with the shapes of `root`.
@@ -1208,6 +1208,9 @@ struct VM : EngineRuntime, RealmState
     std::uint32_t tier1Threshold = 0;
     /// Entries and loop back edges of baseline code before the optimizing compiler is asked; 0 leaves it off.
     std::int32_t tier2Threshold = 0;
+    /// Microseconds that the optimizing tier has taken of the program's own thread lately, and when that was last (`CompileBudget`).
+    double compileDebt = 0;
+    std::chrono::steady_clock::time_point compiledAt{};
     /// Whether an array a program makes empty (`[]`, `new Array(n)`) starts as one of int32s (`JSArray`).
     bool arrayKinds = true;
     /// How many levels deep a function that calls itself by name runs those calls in place, from when it turns hot
@@ -1287,6 +1290,9 @@ struct VM : EngineRuntime, RealmState
     /// `new callee(...args)`.
     /// `new callee(...args)`; `target` is the new.target when it is not the callee (Reflect.construct).
     JSValue construct(JSValue callee, const JSValue* args, std::uint32_t argc, JSValue target = JSValue::undefined());
+    /// A call without `new` of a class whose code is there: an error, but for one with `JSFunction::kCallable`. That one sets
+    /// up a `this` that inherits from it, as `Base.call(this)` of an old constructor function does, and is `new` for any other.
+    JSValue callClass(JSValue callee, JSValue thisValue, const JSValue* args, std::uint32_t argc);
     /// Set while a native function runs as a constructor: the function itself; otherwise undefined. A native that
     /// constructs is handed a fresh `this` made from the function's `prototype`.
     JSValue newTarget = JSValue::undefined();
@@ -1299,6 +1305,7 @@ struct VM : EngineRuntime, RealmState
     /// While optimized code is compiled, the watched things it rests on go here: the byte of a global's slot in a
     /// `globalWatch`, a `Box`, the `Rare` of a prototype.
     Vec<const void*>* compileRests = nullptr;
+    std::size_t compileSince = 0;  ///< and what had moved when it began (`compileBegins`)
     /// What has moved since a compile that is not installed yet began. Such code is in no list of `epochMoved`: it is
     /// thrown away when it rests on one of these. Only the thread of the VM reads and writes this, so that a compile may
     /// run on another. The change of a block that got a second function is noted by the block (`functionMade`).
@@ -1347,7 +1354,30 @@ struct VM : EngineRuntime, RealmState
             globalWritten(slot);
         else if (reinterpret_cast<const CellHeader*>(o)->flags & cellflags::kIsProto) [[unlikely]]
             protoWritten(o, slot);
+        slotReplaced(o, slot);
     }
+    void slotReplaced(const JSObject* o, const JSValue* slot) noexcept;
+    /// An object of shape `s` gets another value in slot `index`, now or by a cache that is made now. Each way to give one says so
+    /// before compiled code runs again, but for objects that no code can have taken for a constant (those just made, and the
+    /// lists, regular expressions and others that `constantSlot` refuses).
+    void slotReplaced(Shape* s, std::uint32_t index) noexcept
+    {
+        if (index < 64 && !(s->replaced >> index & 1)) {
+            s->replaced |= std::uint64_t(1) << index;
+            if (s->marks & Shape::kTaken)
+                epochMoved(slotKey(s, index));
+        }
+    }
+    /// An object leaves the shape `s` other than by gaining a property.
+    void shapeLeft(Shape* s) noexcept;
+    /// Whether the code being compiled may take what `o` has in slot `index` for a constant while `o` has the shape it has: the
+    /// code then rests on it. `*stays`: and take the object to keep that shape.
+    bool constantSlot(JSObject* o, std::uint32_t index, bool* stays) noexcept;
+    /// `o` went from `s` to `t`, a shape of its own with the same slots: what rested on `o` staying at `s` rests on it staying at `t`.
+    void restsFollow(const JSObject* o, const Shape* s, Shape* t);
+    /// What code rests on: slot `index` of the objects of shape `s`; that no object goes on from it.
+    static const void* slotKey(const Shape* s, std::uint32_t index) noexcept { return reinterpret_cast<const char*>(s) + index; }
+    static const void* endKey(const Shape* s) noexcept { return reinterpret_cast<const char*>(s) + 64; }
     void protoWritten(const JSObject* o, const JSValue* slot) noexcept;
     /// The same for a captured variable's box.
     void boxWritten(Box* box) noexcept;
@@ -1517,13 +1547,13 @@ struct VM : EngineRuntime, RealmState
     TrapKey trapKeys[16];
     /// From the low bits of the handler's shape on, within `kTrapProbe` places. A set is made over when a shape finds these
     /// taken: proxies point to it, and look at its shape.
-    /// What `Object.prototype.toString` answered for the value of a `Symbol.toStringTag` (undefined: of a plain object without
-    /// one; `true`: of an array), by the low bits of that value's cell.
+    /// What `Object.prototype.toString` answered for the value of a `Symbol.toStringTag`, by the low bits of that value's cell, and for
+    /// each kind of value without one (a small number, `bi::objectText`).
     struct TagText
     {
         JSValue tag = JSValue::hole(), text;
     };
-    TagText tagTexts[8];
+    TagText tagTexts[32];
     /// The name `bind` gave a function of name `of` (null: none), by the low bits of `of`.
     struct BoundName
     {
@@ -1940,6 +1970,8 @@ struct VM : EngineRuntime, RealmState
         std::fill(std::begin(taken), std::end(taken), Taken{});
         takenIds = 0;
     }
+    /// The shape of a function that nothing was asked of yet, and the one that its `length` and `name` give it (1: and its `prototype`).
+    struct FunctionShapes { std::uint32_t from = 0, to = 0; } functionShapes[2];
     /// Set by `SetEvalScope` just before a call that may be a direct `eval`.
     const CodeBlock* evalCode = nullptr;
     std::uint32_t evalIndex = 0;

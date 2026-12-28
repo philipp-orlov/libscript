@@ -218,6 +218,13 @@ struct GraphLower
     std::uint32_t defAt_ = 0;           // the front's next value
     bool ended_ = false;
     graph::List<Id> fnChecks_;          // the checks of `JNotCode`
+    struct FnFork
+    {
+        Id fn;
+        std::uint32_t on;  // the block where it is of that code
+        CodeBlock* code;
+    };
+    graph::List<FnFork> fnForks_;  // the `JNotCode` that go on for a function of another code
 
     GraphLower(Baseline& base, const graph::Front& f, std::vector<std::uint8_t>& n, const WaitingFrame& w)
         : B(base), code(*f.code), F(f), notes(n), waiting(w)
@@ -576,15 +583,17 @@ struct GraphLower
         for (Id c : fnChecks_)
             if (at(c).in[0] == f && dominated(at(c).block))
                 check = c;
+        CodeBlock* of = check != kNo && at(check).op == NOp::CkFn ? B.vm_.codeByUid(at(check).imm) : nullptr;
+        for (const FnFork& k : fnForks_)
+            if (!of && k.fn == f && G.blocks[k.on].preds.size() == 1 && dominated(k.on))
+                of = k.code;
         // (Of a code whose functions all have the same one, that.)
-        if (check != kNo && at(check).op == NOp::CkFn)
-            if (CodeBlock* const of = B.vm_.codeByUid(at(check).imm))
-                if (Box* const one = B.vm_.sharedBox(of, index)) {
-                    const JSValue k = JSValue::cell(reinterpret_cast<CellPtr>(one));
-                    B.holdValue(k);
-                    ckEpoch();
-                    return make1(NOp::KTag, graph::ty::Box, kNo, k.bits);
-                }
+        if (Box* const one = of ? B.vm_.sharedBox(of, index) : nullptr) {
+            const JSValue k = JSValue::cell(reinterpret_cast<CellPtr>(one));
+            B.holdValue(k);
+            ckEpoch();
+            return make1(NOp::KTag, graph::ty::Box, kNo, k.bits);
+        }
         const Id box = make1(NOp::LdFnBox, graph::ty::Box, f, index, 0, check);
         if (check == kNo)
             at(box).flag |= graph::kFPin;
@@ -688,8 +697,10 @@ struct GraphLower
             n.imm = kUndefined;
         } else {
             n.op = NOp::Param;
-            n.type = graph::ty::Any;
             n.aux = F.vals[r].reg;
+            // (What a caller gives.)
+            const bool given = F.root == 0 && n.aux >= 1 && n.aux <= code.nparams && !(code.flags & CodeHead::kRestRegs);
+            n.type = given ? graph::ty::Any & ~(graph::ty::Hole | graph::ty::Uninit | graph::ty::Box) : graph::ty::Any;
         }
         const Id v = put(n);
         if (b != 0) {
@@ -955,6 +966,7 @@ struct GraphLower
             }
             const Id s = make(NOp::StFrame, 0, asTag(reg(r)));
             at(s).aux = r;
+            at(s).cond = !want[r];
             f.reads.push_back(std::uint16_t(r));
         }
         for (std::uint16_t r : e.wr)
@@ -1356,6 +1368,44 @@ struct GraphLower
     }
     /// See `constantRead`: what `o` has under `key`, now watched.
     bool constantOf(JSObject* const o, const Key key, std::int32_t atom, JSValue* out, unsigned depth = 0)
+    {
+        if (keptSlot(o, key, true, out))
+            return true;
+        if (watchedRead(o, key, atom, out, depth))
+            return true;
+        return keptSlot(o, key, false, out);
+    }
+    /// What `o` has itself under `key`, when no object of its shape got another value there (`VM::constantSlot`). `free`: only
+    /// where that needs no check of the shape. (Not of a function or a prototype: another read, `new` or `instanceof` puts a watch
+    /// on it, and it gets shapes of its own.)
+    bool keptSlot(JSObject* const o, const Key key, bool free, JSValue* out)
+    {
+        VM& vm = B.vm_;
+        const ObjClass c = o->cls();
+        if ((c != ObjClass::Plain && c != ObjClass::Function) || o == vm.global || key->kind != detail::CellKind::String || o->isDictionary(vm) ||
+            (c == ObjClass::Function && (static_cast<JSFunction*>(o)->flags & JSFunction::kLazyProps)) || (o->rare() && o->rare()->watched))
+            return false;
+        std::uint8_t attrs = 0;
+        const std::int32_t at = o->shapeOf(vm)->indexOf(key, &attrs);
+        if (at < 0 || (attrs & attr::kAccessor))
+            return false;
+        const JSValue v = *o->slotAt(std::uint32_t(at));
+        // (Null and undefined hold the place of what is to come.)
+        if (v.isNullish() || (v.isCell() && !isObject(v) && !isString(v)))
+            return false;
+        bool stays = false;
+        if ((free ? c == ObjClass::Function || (o->h.flags & cellflags::kIsProto) || !o->shapeOf(vm)->transitions.empty() : noted(i_, graph::note::Shape)) || !vm.constantSlot(o, std::uint32_t(at), &stays))
+            return false;
+        ckEpoch();
+        if (!stays) {
+            B.holdValue(toJSValue(o));
+            ckShape(konst(toJSValue(o)), o->h.shape);
+        }
+        *out = v;
+        return true;
+    }
+    /// What `o` has or inherits under `key`, with a watch on it and on all objects up to the one that has it.
+    bool watchedRead(JSObject* const o, const Key key, std::int32_t atom, JSValue* out, unsigned depth)
     {
         VM& vm = B.vm_;
         JSObject* holder = o;
@@ -1902,6 +1952,8 @@ struct GraphLower
                     return false;
         } else if (!(attrs & attr::kWritable) || (attrs & attr::kAccessor)) {
             return false;
+        } else {
+            B.vm_.slotReplaced(s, std::uint32_t(index));
         }
         const Id tok = ckShape(o, s->id);
         if (next) {
@@ -3853,6 +3905,27 @@ struct GraphLower
             def(pureC(ty::Str, reinterpret_cast<std::uint64_t>(&graphFromCodePoint), {kVm, 0}, arg(1)));
             return true;
         }
+        if (JSFunction* f = in.c == 1 ? nativeGuess() : nullptr; f && f->rare() && !otherRealm(B.vm_, f)) {
+            if (f->rare()->native == booleanCtorNative()) {
+                callee(f);
+                def(asBool(reg(in.b + 2u)));
+                return true;
+            }
+            // `Number(x)` of a number: that number; of another primitive what it stands for (else 0: the code is left).
+            if (const std::uint16_t t = think(in.b + 2u); f->rare()->native == numberCtorNative() && (t & (ty::Prim & ~(ty::Sym | ty::Big)))) {
+                callee(f);
+                const Id v = reg(in.b + 2u);
+                if (at(v).rep == Rep::F64 || (at(v).rep == Rep::I32 && at(v).type != ty::Bool))
+                    def(v);
+                else if (at(v).type == ty::Bool)
+                    def(make(NOp::AndI, ty::Int, asI32(v), kint(1)));
+                else if (within(t, ty::Num) && !noted(i_, note::NotNum))
+                    def(within(t, ty::Int) && !noted(i_, note::NotInt) ? asI32(v) : asF64(v));
+                else
+                    def(pureC(ty::Num, reinterpret_cast<std::uint64_t>(&graphToNumber), {CCallee::kVm, 0}, asTag(v)));
+                return true;
+            }
+        }
         if (JSFunction* f = in.c < 2 ? nativeGuess() : nullptr; f && f->rare() && f->rare()->native == numberTextNative(in.c == 1) && !otherRealm(B.vm_, f)) {
             // `String(n)` and `n.toString()` of a number, and `String(s)` of a string.
             const unsigned of = in.b + 1u + in.c;
@@ -4615,18 +4688,21 @@ struct GraphLower
             def(cmpBits(NE, v, kHole));
             return true;
         }
-        if (noted(i_, note::Shape | note::Miss) || !(think(in.c) & ty::Obj))
+        if (noted(i_, note::Miss) || !(think(in.c) & ty::Obj))
             return false;
+        const bool shapes = !noted(i_, note::Shape);
         const Id key = asTag(reg(in.b)), o = asTag(reg(in.c));
         const JSValue *const k = constant(key), *const known = constant(o);
-        if (k && known && isObject(*known) && asObject(*known)->cls() == ObjClass::Plain && (isSymbol(*k) || (isString(*k) && asString(*k)->interned)) &&
+        if (shapes && k && known && isObject(*known) && asObject(*known)->cls() == ObjClass::Plain && (isSymbol(*k) || (isString(*k) && asString(*k)->interned)) &&
             !asObject(*known)->isDictionary(B.vm_) && asObject(*known)->findOwn(B.vm_, k->asCell())) {
             ckShape(o, asObject(*known)->h.shape);
             def(konst(JSValue::boolean(true)));
             return true;
         }
         // `k in a` of an array, and `v !== undefined || k in a` right after `v = a[k]`: the place holds something, as it did so far.
-        const bool number = within(think(in.b), ty::Int) || (met && (think(in.b) & ty::Int));
+        if (met && !shapes)
+            return false;
+        const bool number = shapes && (within(think(in.b), ty::Int) || (met && (think(in.b) & ty::Int)));
         bool dense = number && met && oneClass(met, &cls);
         for (std::uint32_t j = i_; number && !dense && j-- > 0 && i_ - j < 8;)
             if (const Ins& read = code.code[j]; read.opcode() == Op::GetElem && read.b == in.c && read.c == in.b && j < code.elemProf.size())
@@ -4655,11 +4731,36 @@ struct GraphLower
         // (A symbol may be a private name, which no prototype and no trap is asked for.)
         if (!(think(in.b) & ty::Str) || met)
             return false;
+        if (const int seen = shapes && k ? hadAtRead(o, in.c, *k) : -1; seen >= 0) {
+            def(konst(JSValue::boolean(seen != 0)));
+            return true;
+        }
         ckType(key, ty::Str);
         const Id v = hasOwn(o, key);
         at(v).cond = 2;
         def(v);
         return true;
+    }
+    /// `o[k]` and then `k in o`: whether `o`, in register `r`, has or inherits `k`, as the shapes say that a read of it before met,
+    /// which are checked. -1: not known.
+    int hadAtRead(Id o, unsigned r, JSValue k)
+    {
+        for (std::uint32_t j = i_, most = 200; j-- > 0 && most--;) {
+            const Ins& read = code.code[j];
+            if (read.opcode() != Op::GetProp || read.b != r || reinterpret_cast<const void*>(code.atoms[read.c]) != k.asCell())
+                continue;
+            if (code.code[j + 1].opcode() != Op::Cache || code.code[j + 1].a == kNoCache || (code.caches[code.code[j + 1].a].flags & InlineCache::kMegaSite))
+                return -1;
+            const std::vector<Baseline::ReadEntry> es = B.ssaReadEntries(j);
+            if (es.empty() || std::any_of(es.begin(), es.end(), [&](const Baseline::ReadEntry& e) { return e.watched || e.view || e.absent != es[0].absent || !B.liveShape(e.shape); }))
+                return -1;
+            es.size() == 1 ? ckShape(o, es[0].shape) : ckShapes(o, es);
+            for (const Baseline::ReadEntry& e : es)
+                if (e.validity)
+                    ckValid(e.validity);
+            return !es[0].absent;
+        }
+        return -1;
     }
     /// `v instanceof f` for a function whose `prototype` is where it is made: a walk along the shapes' prototypes.
     bool instanceOf()
@@ -4972,6 +5073,8 @@ struct GraphLower
                 at(obj).aux = ty::Obj;
                 is = make(NOp::AndI, ty::Bool, is, obj);
             }
+            if (C)
+                fnForks_.push_back({v, G.blocks[b_].succs[0], C});
             branch(is, false);
         };
         if (!want.isInt32()) {
@@ -5750,6 +5853,10 @@ struct GraphLower
                 G.lists.emplace_back(f.preds.size(), kNo);
                 nodeOf_[v] = phiNode[v] = put(n);
             }
+            // (Behind the phis, which are at a block's start.)
+            for (Id v : f.phis)
+                if (const Id k = f.header || F.vals[v].alias != kNo ? kNo : sameConstant(v, f.preds.size()); k != kNo)
+                    nodeOf_[v] = put(at(k));
             if (f.cold) {
                 // What has not run as far as the site's own caches say: out, and next time it is taken in.
                 Node n;
@@ -5831,4 +5938,20 @@ struct GraphLower
     }
     struct Input { Id phi; std::size_t way; Id value; };
     graph::List<Input> inputs_;
+    /// The constant that every way in brings to the phi `v`, or none.
+    Id sameConstant(Id v, std::size_t ways) const
+    {
+        using namespace graph;
+        Id k = kNo;
+        for (std::size_t i = inputs_.size(); ways && i-- > 0;) {
+            if (inputs_[i].phi != v)
+                continue;
+            const Node& n = G.nodes[inputs_[i].value];
+            if ((n.op != NOp::KTag && n.op != NOp::KI32 && n.op != NOp::KF64) || (k != kNo && (G.nodes[k].op != n.op || G.nodes[k].imm != n.imm || G.nodes[k].type != n.type)))
+                return kNo;
+            k = inputs_[i].value;
+            --ways;
+        }
+        return ways ? kNo : k;
+    }
 };

@@ -1712,6 +1712,7 @@ void learnOwnWrite(VM& vm, InlineCache& ic, JSObject* o, Key key, CodeBlock* cod
                 return;
             r->storedFields |= std::uint64_t(1) << index;
         }
+    vm.slotReplaced(o->shapeOf(vm), std::uint32_t(index));
     if (code && ic.shape != 0 && ic.shape != o->h.shape) {
         PolyEntry e;
         e.kind = PolyEntry::Write;
@@ -5316,8 +5317,13 @@ do_call: {
     }
     CodeBlock* c = f->code;
     if ((c->flags & CodeBlock::kClassConstructor) && !isNew && !isSuper) [[unlikely]] {
-        vm.throwError(ErrorCode::TypeError, classCallMessage(c));
-        FAIL();
+        JSValue res = vm.callClass(toJSValue(f), R[base + 1], &R[base + 2], argc);
+        vm.stackTop = R + code->nregs;
+        argsDone(vm, vm.stackTop);
+        if (res.isException())
+            FAIL();
+        SETP(ins->a, res);
+        NEXT();
     }
     if (c->flags & CodeBlock::kGenerator) [[unlikely]] {
         JSValue made = vm.makeGenerator(f, R[base + 1], &R[base + 2], argc, awaitsResult(fr->pc, ins->a));
@@ -6570,6 +6576,7 @@ static bool megaFindPut(VM& vm, JSObject* o, Key key, bool lasting, MegaStore* o
     if (index >= 0) {
         if (attrs != attr::kDefault)  // (a definition finds its way here too: `defineByTable`)
             return false;
+        vm.slotReplaced(o->shapeOf(vm), std::uint32_t(index));
     } else {
         // An add: nothing above it has the key, and the shape goes on in its tree.
         Shape* const s = cacheable(vm, o) ? o->shapeOf(vm) : nullptr;
@@ -9147,7 +9154,7 @@ JSValue VM::callInternal(JSValue callee, JSValue thisValue, const JSValue* args,
         }
     }
     if ((c->flags & CodeBlock::kClassConstructor) && !construct)
-        return throwError(ErrorCode::TypeError, classCallMessage(c));
+        return callClass(callee, thisValue, args, argc);
     if (c->flags & CodeBlock::kGenerator)
         return makeGenerator(f, thisValue, args, argc);
     JSValue* R = stackTop;
@@ -9687,6 +9694,26 @@ bool VM::resumeRaw(JSValue generator, int mode, JSValue sent, JSValue* out, bool
         return false;
     }
     return yielded(*this, g, result, finished, out, done, rawResult);
+}
+
+JSValue VM::callClass(JSValue callee, JSValue thisValue, const JSValue* args, std::uint32_t argc)
+{
+    auto* f = static_cast<JSFunction*>(asObject(callee));
+    if (!(f->flags & JSFunction::kCallable))
+        return throwError(ErrorCode::TypeError, classCallMessage(f->code));
+    const JSValue proto = getProperty(*this, callee, atoms.prototype);
+    if (proto.isException())
+        return proto;
+    release(proto);  // (the class holds it: the property cannot be written)
+    for (JSObject* o = isObject(thisValue) ? asObject(thisValue)->proto(*this) : nullptr; o; o = o->proto(*this))
+        if (toJSValue(o).bits == proto.bits) {
+            const JSValue result = callInternal(callee, thisValue, args, argc, true, callee);
+            if (result.isException())
+                return result;
+            release(result);
+            return JSValue::undefined();
+        }
+    return construct(callee, args, argc);
 }
 
 JSValue VM::construct(JSValue callee, const JSValue* args, std::uint32_t argc, JSValue target)

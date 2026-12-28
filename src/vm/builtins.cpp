@@ -966,7 +966,8 @@ JSValue defineOrdinaryImpl(VM& vm, JSObject* o, Key key, const PropDesc& desc, b
         JSValue* where = o->findOwn(vm, key);
         const JSValue old = *where;
         *where = fresh;
-        vm.slotWritten(o, where);
+        if (old != fresh)
+            vm.slotWritten(o, where);
         release(old);
     };
     if (desc.isAccessor()) {
@@ -1207,44 +1208,75 @@ NATIVE(hasOwnProperty)
     return JSValue::boolean(has);
 }
 
+/// The text for the `Symbol.toStringTag` `tag`, or for the kind of value `name` with the number `tag`: borrowed.
+static JSValue tagText(VM& vm, JSValue tag, const char* name)
+{
+    VM::TagText& known = vm.tagTexts[(tag.bits >> 4 ^ tag.bits) % std::size(vm.tagTexts)];
+    if (known.tag != tag)
+        known = {tag, JSValue::cell(vm.internKey(StringView(String(u"[object ") + (name ? internal::ascii(name) : String(asString(tag)->text())) + u"]")))};
+    return known.text;
+}
+
+/// The kind of value `self` is to `Object.prototype.toString`: -1 with an exception pending.
+static int kindForText(VM& vm, JSValue self)
+{
+    if (!isObject(self))
+        return self.isUndefined() ? 1 : self.isNull() ? 2 : self.isNumber() ? 7 : isString(self) ? 8 : self.isBool() ? 9 : 0;
+    switch (asObject(self)->cls()) {
+    case ObjClass::Plain: return 0;
+    case ObjClass::Arguments: case ObjClass::SlowArguments: return 4;
+    case ObjClass::Function: return 5;
+    case ObjClass::Error: return 6;
+    case ObjClass::Number: return 7;
+    case ObjClass::String: return 8;
+    case ObjClass::Boolean: return 9;
+    case ObjClass::Date: return 10;
+    case ObjClass::RegExp: case ObjClass::RegExpCell: return 11;
+    default: break;
+    }
+    const int array = isArrayValue(vm, self);
+    return array < 0 ? -1 : array ? 3 : isFunction(self) ? 5 : 0;
+}
+
+static JSValue kindText(VM& vm, int kind)
+{
+    static constexpr const char* kNames[] = {"Object", "Undefined", "Null", "Array", "Arguments", "Function", "Error", "Number", "String", "Boolean", "Date", "RegExp"};
+    return tagText(vm, JSValue::int32(kind), kNames[kind]);
+}
+
+static JSValue textOfObject(VM& vm, JSValue self)
+{
+    if (!self.isNullish()) {
+        JSObject* from = isObject(self) ? asObject(self) : self.isNumber() ? vm.protos.number : isString(self) ? vm.protos.string : self.isBool() ? vm.protos.boolean : nullptr;
+        // (A function whose `name` and `length` nobody asked for has no other properties.)
+        if (from && from->cls() == ObjClass::Function && (static_cast<JSFunction*>(from)->flags & JSFunction::kLazyProps))
+            from = from->proto(vm);
+        JSValue tag;
+        if (!from || from->cls() == ObjClass::Proxy || !megaReadPlain(vm, from, vm.atoms.symToStringTag, &tag))
+            return JSValue::hole();
+        if (isString(tag))
+            return tagText(vm, tag, nullptr);
+    }
+    return kindText(vm, kindForText(vm, self));
+}
+
 NATIVE(objectToString)
 {
     UNUSED();
-    const char* tag = "[object Object]";
-    if (self.isUndefined())
-        tag = "[object Undefined]";
-    else if (self.isNull())
-        tag = "[object Null]";
-    else if (isArrayValue(vm, self) != 0) {
-        if (isArrayValue(vm, self) < 0)
-            return JSValue::exception();
-        tag = "[object Array]";
+    if (const JSValue text = textOfObject(vm, self); !text.isHole()) {
+        retain(text);
+        return text;
     }
-    else if (isObject(self) && (asObject(self)->cls() == ObjClass::Arguments || asObject(self)->cls() == ObjClass::SlowArguments))
-        tag = "[object Arguments]";
-    else if (isFunction(self))
-        tag = "[object Function]";
-    else if (isObject(self) && asObject(self)->cls() == ObjClass::Error)
-        tag = "[object Error]";
-    else if (self.isNumber() || (isObject(self) && asObject(self)->cls() == ObjClass::Number))
-        tag = "[object Number]";
-    else if (isString(self) || (isObject(self) && asObject(self)->cls() == ObjClass::String))
-        tag = "[object String]";
-    else if (self.isBool() || (isObject(self) && asObject(self)->cls() == ObjClass::Boolean))
-        tag = "[object Boolean]";
-    else if (isObject(self) && asObject(self)->cls() == ObjClass::Date)
-        tag = "[object Date]";
-    else if (isObject(self) && (asObject(self)->cls() == ObjClass::RegExp || asObject(self)->cls() == ObjClass::RegExpCell))
-        tag = "[object RegExp]";
-    if (!self.isNullish()) {
-        JSValue custom = getProperty(vm, self, vm.atoms.symToStringTag);
-        if (custom.isException())
-            return custom;
-        Handle keep = Handle::adopt(custom);
-        if (isString(custom))
-            return makeString(vm, StringView(String(u"[object ") + String(asString(custom)->text()) + u"]"));
-    }
-    return str(vm, tag);
+    const int kind = kindForText(vm, self);
+    if (kind < 0)
+        return JSValue::exception();
+    JSValue custom = getProperty(vm, self, vm.atoms.symToStringTag);
+    if (custom.isException())
+        return custom;
+    Handle keep = Handle::adopt(custom);
+    const JSValue text = isString(custom) ? tagText(vm, custom, nullptr) : kindText(vm, kind);
+    retain(text);
+    return text;
 }
 
 NATIVE(objectValueOf)
@@ -5773,6 +5805,7 @@ bool arrayTextPristine(VM& vm, JSValue v)
 }
 
 bool isObjectValueOf(JSValue fn) noexcept { return isFunction(fn) && asObject(fn)->rare() && asObject(fn)->rare()->native == objectValueOf; }
+JSValue objectText(VM& vm, JSValue self) { return textOfObject(vm, self); }
 bool isObjectToString(JSValue fn) noexcept { return isFunction(fn) && asObject(fn)->rare() && asObject(fn)->rare()->native == objectToString; }
 
 JSValue arrayText(VM& vm, JSValue v) { return arrayJoin(vm, v, nullptr, 0, nullptr); }
@@ -6530,6 +6563,8 @@ FastNative arrayPopNative() noexcept
 }
 
 /// `String` (`of`), or `Number.prototype.toString`.
+FastNative numberCtorNative() noexcept { return numberCtor; }
+FastNative booleanCtorNative() noexcept { return booleanCtor; }
 FastNative numberTextNative(bool of) noexcept
 {
     return of ? stringCtor : numberToString;

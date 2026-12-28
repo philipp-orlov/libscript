@@ -467,6 +467,10 @@ An array literal goes the same way (`Pass::literals`): `[a, b] = [b, a]`, a pair
 states name. The way out makes it once, for all registers that name it (`graphLiteral`). A read past the end, a hole, a phi, a
 call or a store of the array leaves it as it was. Where a loop with several copies is left, a `Lit` of the joined elements
 stands for the `Lit` of each copy (`afterLoop`).
+The box of a variable goes the same way (`Pass::boxes`) while only loads, stores and ways out name it: the variable is a plain
+value, with a phi where stores meet. A function that captures it and that only ways out name is a `Lit` too. The way out
+makes the boxes first and then the functions that hold them (`graphBox`). `literals` runs again after `objects`, for arrays
+that were in an object that is not made now.
 
 A literal of constants only (`['a', 'b'].includes(x)`, `[1, 2, 4][i]`) that is only read or searched
 (`CCallee::reads`) is one array for all rounds. The lowering makes that array when it meets the last element
@@ -475,6 +479,8 @@ A loop along such an array (`for (const x of rest)`, `for (i = 0; i < rest.lengt
 finds it, and `unrollOne` makes up to 8 rounds one after the other. Each then reads at a place that is known, and there is no array.
 A handler reads registers from the frame. A `StFrame` before each call writes those (`Facts::held`), and it counts as a use
 of an object like any other, so these passes also take functions with handlers.
+A `StFrame` with `cond` is there for the scan of a collection only. It is no use of the object, and it goes away with it: the
+values of the object are in the state of the call, so they stay in saved registers or spill slots, which the scan reads.
 
 **What a way out teaches.** `scriptVmGraphExit` writes a note for the instruction (`Tier1Code::graphNotes`): not an int32, not a
 number, another shape, never ran, overflow, or miss. The next compile does not make that guess again. A note at one read of a
@@ -495,6 +501,7 @@ They run in this order. A letter in `GRAPH_OFF` turns a pass off in a build with
 |---|---|---|
 | | `builders` | `s += c` on a variable in a box adds to the string in place |
 | v | `values` | value numbering, constant folding, and types from the checks and branches passed |
+| A | `boxes` | the box of a variable that only loads, stores and ways out name is not made |
 | p | `literals`, `arrays` | a short array literal that only reads at constant places and ways out want is not made: its elements are used as they are, and a way out makes it |
 | k | `kinds` | shapes known by the way taken; one test in place of many |
 | m | `memory` | loads and checks that are known already; a store takes away only the places it can change |
@@ -673,6 +680,16 @@ a slot with data that no code took for a constant (`Rare::fields`) is no change,
 (`Rare::storedFields`). Code takes neither such a slot nor null or undefined for a constant.
 When such a slot holds a method later, the object gets new shapes, which no store has cached, before it is watched on.
 A store of the constant that a prototype holds already (`C.prototype.isC = true` in a constructor) is a check of its shape and no store (`putSame`).
+
+What a constant object holds is a constant too (`util.foo` of a module, a member of an enum), with no shapes of its own. `Shape::replaced`
+has a bit for each of the first 64 slots. The bit is set when an object of the shape gets another value there, or when a cache is
+made that may give it one (`VM::slotReplaced`). `VM::constantSlot` says whether code may take such a value. The code then
+rests on the slot of the shape (`VM::slotKey`) and checks the object's shape. While no shape goes on from the object's shape, the code
+rests on that (`VM::endKey`) and on the object, and needs no check. When the object gets shapes of its own (`VM::ownTree`), the code
+rests on those from then on (`VM::restsFollow`). An object that leaves its shape other than by gaining a property
+may come back with other values. `VM::shapeLeft` marks the shapes it leaves (`Shape::kLeft`), and no code takes a slot of them.
+Each new way to write a slot, or to change a shape, must call one of these before compiled code runs again.
+The merger finds the callee of a call through such constants too (`calleesNow`), where the call has met many functions.
 
 **When code is made again.** An exit teaches its site what it did not know, and the code is retired to be compiled with that
 (`scriptVmOptExit`). A large function has many such sites, and a compile for each would cost more than the exits do. So a
@@ -1340,6 +1357,9 @@ Up to 4,096 blocks of shapes that are gone are kept for the next shapes (`VM::Sh
 
 `o[k]` with a key that is no index has an element cache of four ways (`ElemCache`): key, shape, slot, holder, validity
 cell, and whether the slot is an accessor. A getter entry calls the getter (`jitGetElem` through `VM::callHook`).
+
+An object literal has room in its cell for the names that the code after it gives it too (`const o = {}; o.a = 1;`), up to 15,
+or 7 behind a branch (`roomForLater`, when the bytecode is complete).
 
 A literal `InitProp` (`{a: 1, b: 2}`) in baseline code whose cache was empty at compile time reads the cache when it runs
 (shape before, slot index and shape after), for inline slots. A field of a class, which is an `InitProp` too, goes by

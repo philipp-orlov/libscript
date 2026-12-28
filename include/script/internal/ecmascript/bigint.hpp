@@ -56,7 +56,6 @@ void divideShifted(std::uint64_t* u, const std::uint64_t* v, std::size_t n, std:
 inline BigIntCell* cellOf(const Value& v) noexcept { return static_cast<BigIntCell*>(detail::Access::ptr(v)); }
 
 Value fromInt64(Env& rt, std::int64_t value);
-Value fromUint64(Env& rt, std::uint64_t value);
 /// Of a number with no fraction, which the caller has checked.
 Value fromDouble(Env& rt, double value);
 /// Digits in the radix, with nothing else in them. False, leaving `out` alone, when they are not.

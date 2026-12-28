@@ -558,23 +558,22 @@ static CodeBlock* firstBlock(CodeBlock* code) noexcept
 
 Box* VM::sharedBox(CodeBlock* code, std::uint32_t k, bool guess)
 {
-    code = firstBlock(code);
-    while (k < code->upvals.size() && !code->upvals[k].fromParentLocal && code->parent) {
-        k = code->upvals[k].index;
-        code = code->parent;
-        if (code->tries.bornMore)
-            continue;
-        // The one function of it, wherever that has gone.
-        const CodeBlock* c = code;
-        while (!c->only && (c->mergedCopy || c->selfInlined))
-            c = c->mergedCopy ? c->mergedCopy : c->selfInlined;
-        if (!c->only || k >= c->only->nUpvals())
-            return nullptr;
-        if (!guess) {
-            code->tries.bornAssumed = true;
-            restOn(code);
+    for (code = firstBlock(code); k < code->upvals.size(); k = code->upvals[k].index, code = code->parent) {
+        if (!code->tries.bornMore) {
+            // The one function of it, wherever that has gone.
+            const CodeBlock* c = code;
+            while (!c->only && (c->mergedCopy || c->selfInlined))
+                c = c->mergedCopy ? c->mergedCopy : c->selfInlined;
+            if (c->only && k < c->only->nUpvals()) {
+                if (!guess) {
+                    code->tries.bornAssumed = true;
+                    restOn(code);
+                }
+                return c->only->upvals()[k];
+            }
         }
-        return c->only->upvals()[k];
+        if (code->upvals[k].fromParentLocal || !code->parent)
+            break;
     }
     return nullptr;
 }
@@ -1088,6 +1087,7 @@ void JSObject::toDictionary(VM& vm)
         throw;
     }
     r.dict = d;
+    vm.shapeLeft(s);
     h.shape = ds->id;
 }
 
@@ -1105,6 +1105,7 @@ void JSObject::leaveDictionary(VM& vm)
     if (!t)
         return;
     vm.dictionaryGains(*d);
+    vm.shapeLeft(t);  // (it may have been of that shape before, with other values)
     h.shape = t->id;
     rare()->dict = nullptr;
     d->~Dictionary();
@@ -1183,6 +1184,9 @@ void JSObject::setProto(VM& vm, JSObject* next)
             toDictionary(vm);
             h.shape = vm.sharedDictShape(next, h.aux)->id;
         } else {
+            vm.shapeLeft(s);
+            if (s->root->flags & Shape::kOwnRoot)
+                vm.shapeLeft(t);  // (it may have been of that shape before, with other values)
             h.shape = t->id;
         }
     }
@@ -1405,8 +1409,11 @@ bool JSObject::mergeFrom(VM& vm, JSObject* from)
     }
     if (last != mine)
         reserveSlot(vm, last->count - 1);
-    for (std::uint32_t k = 0; k < count; ++k)
+    for (std::uint32_t k = 0; k < count; ++k) {
         *slotAt(places[k]) = *from->slotAt(k);
+        if (places[k] < mine->count)
+            vm.slotReplaced(mine, places[k]);
+    }
     h.shape = last->id;
     return true;
 }
@@ -1471,6 +1478,7 @@ bool JSObject::harden(VM& vm, bool freeze)
             return false;
         known = {h.shape, t->id, freeze};
     }
+    vm.shapeLeft(shapeOf(vm));
     h.shape = t->id;
     if (isProto())
         vm.invalidateChain(this);
@@ -1506,6 +1514,7 @@ bool JSObject::setAttrs(VM& vm, Key key, std::uint8_t attrs)
                        ? shapeWithAttrs(vm, s, std::uint32_t(i), true, [&](const Entry& e) { return e.key == key ? attrs : e.attrs; })
                        : nullptr;
         if (t) {
+            vm.shapeLeft(s);
             h.shape = t->id;
         } else {
             toDictionary(vm);
@@ -1570,6 +1579,7 @@ bool JSObject::deleteOwn(VM& vm, Key key)
     VM::Cut& cut = vm.cuts[(h.shape ^ reinterpret_cast<std::uintptr_t>(key) >> 4) % std::size(vm.cuts)];
     if (const Shape* const t = cut.from == h.shape && cut.key == key && cls() == ObjClass::Plain && !vm.isGlobal(this) ? vm.shapeById(cut.to) : nullptr;
         t && t->id == cut.to) {
+        vm.shapeLeft(shapeOf(vm));
         const JSValue old = *slotAt(cut.at);
         for (std::uint32_t k = cut.at; k < t->count; ++k)
             *slotAt(k) = *slotAt(k + 1);
@@ -1609,6 +1619,7 @@ bool JSObject::deleteOwn(VM& vm, Key key)
         if (std::uint32_t(i) == s->count - 1) {
             removed = *slotAt(std::uint32_t(i));
             *slotAt(std::uint32_t(i)) = JSValue::undefined();
+            vm.shapeLeft(s);
             h.shape = s->parent->id;
         } else if (Shape* t = cls() == ObjClass::Plain && !vm.isGlobal(this) ? shapeWithout(vm, s, std::uint32_t(i)) : nullptr) {
             removed = *slotAt(std::uint32_t(i));
@@ -1616,6 +1627,7 @@ bool JSObject::deleteOwn(VM& vm, Key key)
                 *slotAt(k - 1) = *slotAt(k);
             *slotAt(s->count - 1) = JSValue::undefined();
             cut = {s->id, t->id, std::uint32_t(i), key};
+            vm.shapeLeft(s);
             h.shape = t->id;
         } else {
             toDictionary(vm);
@@ -1663,27 +1675,48 @@ void JSObject::materialize(VM& vm)
         name = r && r->fnName ? r->fnName : f->code->name;
     }
     constexpr std::uint8_t kReadOnlyConfigurable = attr::kConfigurable;
-    putOwn(vm, vm.atoms.length, JSValue::int32(std::int32_t(length)), kReadOnlyConfigurable);
     Key text = name ? name : vm.internKey(StringView());  // either way a count for the property to take
     if (name)
         detail::incRef(text);
-    putOwn(vm, vm.atoms.name, JSValue::cell(text), kReadOnlyConfigurable);
     const bool script = !(f->flags & JSFunction::kNative);
     const std::uint32_t kind = script ? kindFlags(f->code) : 0;
     const bool plainAsync = (kind & CodeBlock::kAsync) && !(kind & CodeBlock::kAsyncGen);
-    if ((kind & CodeBlock::kGenerator) && !plainAsync) {
+    const bool generator = (kind & CodeBlock::kGenerator) && !plainAsync, constructs = !generator && script && (f->flags & JSFunction::kConstructor);
+    // Most functions have the shape that the last one got: its properties come at once.
+    VM::FunctionShapes& shapes = vm.functionShapes[generator || constructs];
+    const std::uint32_t from = h.shape;
+    reserveSlot(vm, 2);  // (first: a collection there may let go of the shape)
+    const bool known = from == shapes.from && !isProto();
+    if (known) {
+        *slotAt(0) = JSValue::int32(std::int32_t(length));
+        *slotAt(1) = JSValue::cell(text);
+        *slotAt(2) = JSValue::undefined();
+        h.shape = shapes.to;
+    } else {
+        putOwn(vm, vm.atoms.length, JSValue::int32(std::int32_t(length)), kReadOnlyConfigurable);
+        putOwn(vm, vm.atoms.name, JSValue::cell(text), kReadOnlyConfigurable);
+    }
+    const auto putPrototype = [&](JSValue prototype) {
+        if (known)
+            *slotAt(2) = prototype;
+        else
+            putOwn(vm, vm.atoms.prototype, prototype, attr::kWritable);
+    };
+    if (generator) {
         // A generator function's `prototype` is what its generators inherit from; it has no `constructor`.
         JSObject* prototype = vm.newObject((kind & CodeBlock::kAsyncGen) ? vm.protos.asyncGenerator : vm.protos.generator);
-        putOwn(vm, vm.atoms.prototype, toJSValue(prototype), attr::kWritable);
-    } else if ((f->flags & JSFunction::kConstructor) && !(f->flags & JSFunction::kNative)) {
+        putPrototype(toJSValue(prototype));
+    } else if (constructs) {
         JSObject* prototype = vm.newObject(vm.protos.object);
         Handle keep = Handle::adopt(toJSValue(prototype));
         // The one cycle a function makes, and only for a function that is asked about its properties.
         detail::incRef(reinterpret_cast<CellPtr>(f));
         prototype->putOwn(vm, vm.atoms.constructor, JSValue::cell(reinterpret_cast<CellPtr>(f)),
                           attr::kWritable | attr::kConfigurable);
-        putOwn(vm, vm.atoms.prototype, keep.take(), attr::kWritable);
+        putPrototype(keep.take());
     }
+    if (const Shape* const s = known || isProto() ? nullptr : shapeOf(vm); s && !s->isDictionary() && s->count == (generator || constructs ? 3u : 2u))
+        shapes = {from, s->id};
 }
 
 // -------------------------------------------------------------------- arrays ---

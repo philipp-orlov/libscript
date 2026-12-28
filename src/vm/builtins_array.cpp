@@ -2498,19 +2498,30 @@ bool arraySearchQuick(VM& vm, JSValue self, JSValue needle, JSValue from, bool i
             return true;
         }
     }
-    if (at < n && needle.isCell() && !isObject(needle)) {
-        // A string, a BigInt or a symbol: compared by what it holds.
-        const StringCell* const s = isString(needle) ? asString(needle) : nullptr;
-        const StringView text = s ? s->text() : StringView();
+    if (at < n && isString(needle) && a->boxed()) {
+        // (Two interned strings are equal as the same cell only, and those of a program's text all are: one with other
+        // characters is seldom looked into.)
+        const StringCell* const s = asString(needle);
+        const JSValue* const p = a->store;
+        for (; at < n; ++at) {
+            const JSValue v = p[at];
+            if (v.bits == needle.bits)
+                break;
+            if (v.isHole())
+                return false;
+            if (!isString(v))
+                continue;
+            const StringCell* const t = asString(v);
+            if (t->length == s->length && !(s->interned && t->interned) && sameChars(t->text().data(), s->text().data(), s->length))
+                break;
+        }
+    } else if (at < n && needle.isCell() && !isObject(needle)) {
+        // A BigInt or a symbol, or no element is a string: compared by what it holds.
         for (; at < n; ++at) {
             const JSValue v = a->get(std::uint32_t(at));
             if (v.isHole())
                 return false;
-            if (v == needle)
-                break;
-            if (!s ? strictEquals(v, needle)
-                   : isString(v) && asString(v)->length == s->length && !(s->interned && asString(v)->interned) &&
-                         sameChars(asString(v)->text().data(), text.data(), text.size()))
+            if (strictEquals(v, needle))
                 break;
         }
     } else if (at < n) {

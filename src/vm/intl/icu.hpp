@@ -59,7 +59,7 @@ enum : int {
     UCAL_MONTH = 2, UCAL_DATE = 5, UCAL_EXTENDED_YEAR = 19, UCAL_IS_LEAP_MONTH = 22, UCAL_ACTUAL_MAXIMUM = 5,
     UCAL_STANDARD = 0, UCAL_DST = 2,
     UCAL_ZONE_OFFSET = 15, UCAL_DST_OFFSET = 16,
-    UCAL_TZ_TRANSITION_NEXT = 0, UCAL_TZ_TRANSITION_PREVIOUS = 2,
+    UCAL_TZ_TRANSITION_NEXT = 0, UCAL_TZ_TRANSITION_PREVIOUS = 2, UCAL_TZ_TRANSITION_PREVIOUS_INCLUSIVE = 3,
     UCAL_ZONE_TYPE_ANY = 0, UCAL_ZONE_TYPE_CANONICAL = 1, UCAL_ZONE_TYPE_CANONICAL_LOCATION = 2,
     UCAL_FIRST_DAY_OF_WEEK = 1, UCAL_MINIMAL_DAYS_IN_FIRST_WEEK = 2,
     UCAL_WEEKDAY = 0, UCAL_WEEKEND = 1, UCAL_WEEKEND_ONSET = 2, UCAL_WEEKEND_CEASE = 3,
@@ -115,6 +115,7 @@ enum : int {
     X(std::int32_t, udat_formatForFields, (const UDateFormat*, UDate, UChar*, std::int32_t, UFieldPositionIterator*, UErrorCode*)) \
     X(std::int32_t, udat_toPattern, (const UDateFormat*, UBool, UChar*, std::int32_t, UErrorCode*)) \
     X(const UCalendar*, udat_getCalendar, (const UDateFormat*)) \
+    X(std::int32_t, udat_getSymbols, (const UDateFormat*, int, std::int32_t, UChar*, std::int32_t, UErrorCode*)) \
     X(void, ucal_setGregorianChange, (UCalendar*, UDate, UErrorCode*)) \
     X(UDateTimePatternGenerator*, udatpg_open, (const char*, UErrorCode*)) \
     X(void, udatpg_close, (UDateTimePatternGenerator*)) \

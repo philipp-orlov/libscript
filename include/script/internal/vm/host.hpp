@@ -156,8 +156,10 @@ Value asyncContextFunction(ContextImpl& ctx);
 Value sameDataFunction(ContextImpl& ctx);
 Value cloneDataFunction(ContextImpl& ctx);
 Value bytesFunctions(ContextImpl& ctx);
+Value kindFunctions(ContextImpl& ctx);
 /// (builtins_bytes.cpp) An owned value.
 JSValue newBytesFunctions(VM& vm);
+JSValue newKindFunctions(VM& vm);
 bool hasPendingJobs(ContextImpl& ctx) noexcept;
 void* nativeHandle(const Value& v, const void* typeKey) noexcept;
 

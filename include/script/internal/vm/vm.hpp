@@ -1277,6 +1277,9 @@ struct VM : EngineRuntime, RealmState
     /// `new callee(...args)`.
     /// `new callee(...args)`; `target` is the new.target when it is not the callee (Reflect.construct).
     JSValue construct(JSValue callee, const JSValue* args, std::uint32_t argc, JSValue target = JSValue::undefined());
+    /// A call without `new` of a class whose code is there: an error, but for one with `JSFunction::kCallable`. That one sets
+    /// up a `this` that inherits from it, as `Base.call(this)` of an old constructor function does, and is `new` for any other.
+    JSValue callClass(JSValue callee, JSValue thisValue, const JSValue* args, std::uint32_t argc);
     /// Set while a native function runs as a constructor: the function itself; otherwise undefined. A native that
     /// constructs is handed a fresh `this` made from the function's `prototype`.
     JSValue newTarget = JSValue::undefined();

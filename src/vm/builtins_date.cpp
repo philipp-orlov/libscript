@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Date over the calendar arithmetic of (src/lang/ecmascript/datecalc.cpp).
+#include <algorithm>
 #include <cmath>
 
 #include "script/internal/ecmascript/datecalc.hpp"
 #include "builtins_util.hpp"
+#include "parts.hpp"
 #include "script/internal/vm/jit.hpp"
 
 namespace script {
@@ -275,12 +277,21 @@ NATIVE(dateFormat)
     }
     char buf[dc::kDateTextMax];
     const std::size_t n = dc::formatDate(tv, dc::DateForm(which), buf);
+    char16_t units[dc::kDateTextMax + 64];
+    char16_t* to = std::copy(buf, buf + n, units);
     if (which == 0 || which == 2) {
         const std::string name = dc::zoneName(tv);  // (empty for a zone the host names none)
-        if (!name.empty())
+        if (name.size() > 60 || !std::all_of(name.begin(), name.end(), [](char c) { return c > 0; }))
             return text(vm, std::string(buf, n) + " (" + name + ")");
+        if (!name.empty()) {
+            *to++ = u' ';
+            *to++ = u'(';
+            to = std::copy(name.begin(), name.end(), to);
+            *to++ = u')';
+        }
     }
-    return makeString(vm, std::string_view(buf, n));
+    // (A text of a time is made for one use: not entered in the table of strings.)
+    return textOnce(vm, std::u16string_view(units, std::size_t(to - units)));
 }
 
 NATIVE(dateToJSON)

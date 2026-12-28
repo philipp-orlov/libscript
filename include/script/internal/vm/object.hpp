@@ -693,6 +693,9 @@ struct JSFunction : JSObject
         /// false as a boolean, loosely equal to null and to undefined. Only the runtime's functions know: a context that
         /// can have one makes no native code (`Context::Options::htmlDDA`).
         kHtmlDDA = 128,
+        /// Of a class: a call without `new` works as one of an old constructor function (`VM::callClass`). (The bit is one of a
+        /// native's, `kPairMask`.)
+        kCallable = 1u << 22,
     };
     /// A promise's resolve or reject function has the number of its pair in the bits from here (`JSPromise`).
     static constexpr unsigned kPairShift = 8;

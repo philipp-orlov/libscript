@@ -2442,6 +2442,13 @@ Value bytesFunctions(ContextImpl& ctx)
     return adopt(vm, newBytesFunctions(vm));
 }
 
+Value kindFunctions(ContextImpl& ctx)
+{
+    VM& vm = ctx.vm();
+    Locked lock(ctx);
+    return adopt(vm, newKindFunctions(vm));
+}
+
 bool hasPendingJobs(ContextImpl& ctx) noexcept
 {
     VM* vm = ctx.vmIfAny();

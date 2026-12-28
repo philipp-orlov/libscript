@@ -373,14 +373,24 @@ String numberToPrecision(double d, int digits, RoundTies ties)
 
 double stringToNumber(StringView s)
 {
-    // Up to fifteen decimal digits and nothing else (an id, a count): the number they spell, which a double holds exactly.
-    if (s.size() - 1 < 15) {
+    // Up to fifteen decimal digits, with a sign and a point perhaps, and nothing else (an id, a count, a price): a double holds the
+    // number they spell exactly, and the power of ten, so one division rounds as the decimal text does.
+    if (s.size() - 1 < 16) {
+        static constexpr double kTen[] = {1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15};
+        const bool negative = s[0] == u'-';
         std::uint64_t n = 0;
-        std::size_t i = 0;
-        for (; i < s.size() && s[i] >= u'0' && s[i] <= u'9'; ++i)
+        std::size_t i = negative, digits = 0, point = 0;
+        for (; i < s.size() && s[i] >= u'0' && s[i] <= u'9'; ++i, ++digits)
             n = n * 10 + std::uint64_t(s[i] - u'0');
-        if (i == s.size())
-            return double(n);
+        if (i < s.size() && s[i] == u'.')
+            for (++i, point = digits; i < s.size() && s[i] >= u'0' && s[i] <= u'9'; ++i, ++digits)
+                n = n * 10 + std::uint64_t(s[i] - u'0');
+        else
+            point = digits;
+        if (i == s.size() && digits - 1 < 15) {
+            const double value = double(n) / kTen[digits - point];
+            return negative ? -value : value;
+        }
     }
     // A text of thousands of characters, seldom a number at all: read where it lies, with no copy of it made.
     if (s.size() > 1024) {

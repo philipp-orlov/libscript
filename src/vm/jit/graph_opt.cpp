@@ -3085,7 +3085,7 @@ struct Pass
         }
     }
 
-    /// A variable in a box or a slot that a loop reads and writes is read once before it: `memory` then has its value from round
+    /// A variable in a box or a slot, or an element at a place that stays, that a loop reads and writes is read once before it: `memory` then has its value from round
     /// to round, and no round waits for what the one before it stored.
     void carry()
     {
@@ -3094,6 +3094,9 @@ struct Pass
             if (!g.blocks[h].header || g.blocks[h].gone)
                 continue;
             const auto outside = [&](Id x) { return x == kNo || isConst(g.nodes[x].op) || (!inLoop(g.nodes[x].block, h) && dominates(g.nodes[x].block, preheader(h))); };
+            const auto there = [&](Id x) {  // (or what says that checks made outside do)
+                return outside(x) || (g.nodes[x].op == NOp::Proof && g.nodes[x].aux && std::all_of(g.nodes[x].in, g.nodes[x].in + 4, outside));
+            };
             List<Id> loads, stores;
             std::uint16_t others = 0;  // what the rest of it changes
             for (std::uint32_t b = h; b < nb; ++b) {
@@ -3101,11 +3104,11 @@ struct Pass
                     continue;
                 for (Id v : g.blocks[b].code) {
                     const Node& n = g.nodes[v];
-                    if (n.op == NOp::StBox || n.op == NOp::StSlot)
+                    if (n.op == NOp::StBox || n.op == NOp::StSlot || n.op == NOp::StElemN || n.op == NOp::StElemF)
                         stores.push_back(v);
                     else
                         others |= writesOf(n);
-                    if ((n.op == NOp::LdBox || n.op == NOp::LdSlot) && std::all_of(n.in, n.in + 4, outside))
+                    if ((n.op == NOp::LdBox || n.op == NOp::LdSlot || n.op == NOp::LdElem || n.op == NOp::LdElemF) && std::all_of(n.in, n.in + 4, there))
                         loads.push_back(v);
                 }
             }
@@ -3114,10 +3117,25 @@ struct Pass
                 const Node n = g.nodes[v];
                 const Place place = placeOf(n);
                 const auto same = [&](const Place& q) { return q.kind == place.kind && q.base == place.base && q.index == place.index && q.more == place.more; };
-                if ((others & readsOf(n)) || std::any_of(made.begin(), made.end(), [&](Id m) { return !isConst(g.nodes[m].op) && same(placeOf(g.nodes[m])); }))
+                if ((others & readsOf(n)) || std::any_of(made.begin(), made.end(), [&](Id m) { return !isConst(g.nodes[m].op) && g.nodes[m].op != NOp::Proof && same(placeOf(g.nodes[m])); }))
                     continue;
+                if (n.op == NOp::LdElem || n.op == NOp::LdElemF) {
+                    const NOp by = n.op == NOp::LdElem ? NOp::StElemN : NOp::StElemF;
+                    bool here = false, near = false;
+                    for (Id s : stores) {
+                        const Node& t = g.nodes[s];
+                        if (t.op != NOp::StElemN && t.op != NOp::StElemF)
+                            continue;
+                        const bool at = t.op == by && g.real(t.in[0]) == g.real(n.in[0]) && (t.flag & kFImm) == (n.flag & kFImm) &&
+                                        (n.flag & kFImm ? t.imm == n.imm : sameIndex(t.in[1], n.in[1]));
+                        here = here || at;
+                        near = near || (!at && !apart(t, n.op, n.in[0], n.in[1]));
+                    }
+                    if (!here || near)
+                        continue;
+                }
                 const NOp by = n.op == NOp::LdBox ? NOp::StBox : NOp::StSlot;
-                if (std::none_of(stores.begin(), stores.end(), [&](Id s) {
+                if (n.op != NOp::LdElem && n.op != NOp::LdElemF && std::none_of(stores.begin(), stores.end(), [&](Id s) {
                         const Node& t = g.nodes[s];
                         return t.op == by && t.in[0] == n.in[0] && (by == NOp::StBox || slotIndex(t) == slotIndex(n)) && g.nodes[t.in[1]].rep == n.rep;
                     }))
@@ -3128,7 +3146,7 @@ struct Pass
                 g.nodes[m].block = block;
                 g.nodes[m].bc = bc;
                 for (Id x : n.in)
-                    if (x != kNo && isConst(g.nodes[x].op) && inLoop(g.nodes[x].block, h)) {
+                    if (x != kNo && (isConst(g.nodes[x].op) || g.nodes[x].op == NOp::Proof) && inLoop(g.nodes[x].block, h)) {
                         List<Id>& at = g.blocks[g.nodes[x].block].code;
                         at.erase(std::find(at.begin(), at.end(), x));
                         g.nodes[x].block = block;

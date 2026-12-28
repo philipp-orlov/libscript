@@ -492,7 +492,7 @@ They run in this order. A letter in `GRAPH_OFF` turns a pass off in a build with
 | r | `narrow` | ranges of int32s: no overflow checks and no bound checks where the range proves them; one bound check for indexes of a block that are near each other |
 | n | `unrollWhole` | a small loop with a known, small number of rounds is written out round by round, with no test and no way back |
 | h | `hoist` | guards and loads before the loop; a bound check also from a block that not each round comes to |
-| y | `carry` | a variable in a box or a slot that a loop reads and writes is read once before it, and `memory` hands it from round to round |
+| y | `carry` | a variable in a box, a slot or an element that a loop reads and writes is read once before it, and `memory` hands it from round to round |
 | u | `unswitch` | one loop for each answer to a question that does not change in the loop, and one for an array that is one of doubles |
 | n | `unroll` | two or more rounds for each way back, in small loops without calls that put no values of any kind into an array |
 | e | `births` | a new object is made where it is first seen, with the shape and the slots it has there |

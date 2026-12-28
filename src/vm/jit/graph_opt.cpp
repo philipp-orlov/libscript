@@ -5033,7 +5033,7 @@ struct Pass
                             const auto check = [&](std::int64_t c, std::uint32_t bc, Id len) {
                                 Id i = index;
                                 if (c != p.c) {
-                                    i = c == 0 ? p.base : newNode(p.base == kNo ? NOp::KI32 : NOp::AddI, b, bc);
+                                    i = c == 0 && p.base != kNo ? p.base : newNode(p.base == kNo ? NOp::KI32 : NOp::AddI, b, bc);
                                     if (c != 0 || p.base == kNo) {
                                         Node& m = g.nodes[i];
                                         m.type = ty::Int, m.in[0] = p.base, m.imm = std::uint32_t(std::int32_t(c)), m.flag = p.base == kNo ? 0 : kFImm;

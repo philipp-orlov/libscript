@@ -425,8 +425,18 @@ struct Pieces
 JSValue concatAll(VM& vm, const JSValue* v, std::uint32_t n, CodeBlock* code, std::uint32_t index)
 {
     // (Two names are perhaps one: `VM::joinsSeen`.)
-    if (n == 2 && isString(v[0]) && isString(v[1]) && asString(v[0])->interned && asString(v[1])->interned)
-        return concatStrings(vm, v[0], v[1]);
+    std::size_t length = 0;
+    std::uint32_t names = 0;
+    while (names < n && isString(v[names]) && asString(v[names])->interned)
+        length += asString(v[names++])->length;
+    if (n >= 2 && names == n && length <= ContextImpl::kInternedLength) {
+        JSValue sum = concatStrings(vm, v[0], v[1]);
+        for (std::uint32_t i = 2; i < n; ++i) {
+            const Handle head = Handle::adopt(sum);
+            sum = concatStrings(vm, sum, v[i]);
+        }
+        return sum;
+    }
     if (StringCell* const made = joinShort(vm, v, n))
         return JSValue::cell(made);
     // Up to `kFlat` units in one new string; more, and the pieces are joined in pairs as `+` joins them.

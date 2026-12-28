@@ -526,13 +526,18 @@ const TextStubs& textStubs(VM& vm)
                 rrr(0x2A000000u, 0, 0, 2);
             }
             notFlat(0, slow);
-            if (n == 2) {
-                cmpWI(5, ContextImpl::kInternedLength);
-                a.rawCond(HI, make);
+            // (Pieces that are all names make a name, pair by pair as `concatStrings` keeps them.)
+            cmpWI(5, ContextImpl::kInternedLength);
+            a.rawCond(HI, make);
+            a.rawMem(At::LdrX, kX, 1, 0);
+            for (std::uint32_t k = 1; k < n; ++k) {
+                a.rawMem(At::LdrX, kY, 1, std::int32_t(8 * k));
                 pairSeen(make);
-                a.rawMem(At::LdrX, 8, kT, 16);
-                a.ret();
+                a.rawMem(At::LdrX, kX, kT, 16);
+                a.rawZero(false, true, kX, slow);
             }
+            a.rawAdd(8, kX, 0);
+            a.ret();
             a.bind(make);
             roomFor(5, slow);
             a.rawImm(kT, sizeof(StringCell));

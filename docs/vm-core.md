@@ -1061,10 +1061,15 @@ block as long as it lives. A table that stays empty has no block, so a walk over
   call of what it is bound to, on the object that it is bound to (`bareCall`). The code compares the function first. While the
   instruction is lowered, `told_` has the two registers of the window. An exit finds the registers as the program left them.
 - A place with more functions than the profile keeps, or with none that is likely, calls whichever it finds (`callAny`).
+- A getter on a prototype that only reads (`return this.reader.index`, where `index` may be such a getter too) is read in place in the graph
+  tier, with one way through it (`readByGetter`). The checks leave for the place of the first read, which then calls the getter.
+- An element of a `Uint32Array` is an int32 in the graph tier while the place has met no other (`smallWords`); an exit takes the rest.
 - A native with a direct form (`Rare::direct`) is a C call (`directCall`). The direct form runs no script and throws nothing. It
   answers 0 when the case is not its own. It must have changed nothing then, because the call is made again outside.
 
-**Iteration in the graph tier.** `IterInit` of a Map or a Set (`TabWalk`) and of a generator that iterates as made (`CkGenIter`),
+**Iteration in the graph tier.** An array has the shape that arrays start with, or that of a match with its three properties (`noteWalk`
+says which): `const [, name] = s.match(re)` reads the elements in place.
+`IterInit` of a Map or a Set (`TabWalk`) and of a generator that iterates as made (`CkGenIter`),
 and each step along a Map or a Set (`TabStep`, with the number of the entry from `TabSeq`), use shared routines of `GraphStubs`.
 A step looks in place first at the entry whose number is one more: it is at that number less the number of the first entry while no
 entry before it was dropped. `TabSeq` guesses the same number, so that no round of a loop waits for a read of the round before.
@@ -1081,7 +1086,9 @@ name the loop is at reads the slot with the number of the name (`LdNth`), where 
 
 **Templates.** A string and a number make a `Join`: its routine takes the name of a small number (`VM::smallIndexKeys`), once a
 program has written 256 of them, and leaves the others to C. A template (`StrCat`) of more pieces is one of `ropeStubs`, which
-takes such names too. Of short strings and int32s `joinShort` writes the characters in one step.
+takes such names too, and an empty piece. Of short strings and int32s `joinShort` writes the characters in one step.
+Short pieces that are all names make a name, as `x + y` of two names does: pair by pair from `VM::joinsSeen`, or in one step where a pair
+is new. So a key like `type + '-' + name` is not looked up in the table of names again.
 
 **Spread.** `[...a, x]` adds `x` to the end of the new list with `PushLit`. `Math.max(...list)` reads the list in one C call
 (`spreadCall`).

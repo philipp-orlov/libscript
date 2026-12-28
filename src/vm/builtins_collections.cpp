@@ -306,7 +306,8 @@ struct TableState : NativeState
     static void operator delete(void* p, std::size_t n) noexcept { PoolAlloc<char>().deallocate(static_cast<char*>(p), n); }
     ~TableState() override
     {
-        if (owner)
+        // (One cleared before has nothing left: its owner may be gone, and the memory where it was.)
+        if (entries.capacity() || index.slots.capacity())
             clear(vmOf(owner));
     }
     void clear(VM& vm) noexcept override

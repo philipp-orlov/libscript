@@ -45,6 +45,8 @@ inline constexpr std::uint32_t kShapeIndexBits = 23;
 inline constexpr std::uint32_t kShapeIndexMask = kShapeIdSpace - 1;
 /// Properties an object may have before it becomes a dictionary instead of growing its shape tree.
 inline constexpr std::uint32_t kMaxFastProperties = 512;
+/// The same for a prototype: what the sites of a program read and call through is a tree, however many methods a class has.
+inline constexpr std::uint32_t kMaxPrototypeProperties = 4096;
 /// A plain object of this many properties that gains one more whole number for a name becomes a dictionary (`Dictionary::ints`).
 inline constexpr std::uint32_t kTableNames = 16;
 /// Properties an object may have when it changes prototype and keeps a shape of the new tree (they are replayed there).

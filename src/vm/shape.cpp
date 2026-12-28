@@ -513,6 +513,7 @@ Shape* VM::rootShapeSlow(JSObject* proto, std::uint8_t aux)
         root->slotHint = Shape::kUnsettled;
         if (proto) {
             proto->h.flags |= cellflags::kIsProto;
+            proto->leaveDictionary(*this);
             noteProtoChain(proto->proto(*this));  // a proxy as `proto` itself is met by the walks that fill the cache
             first = &proto->rareOf(*this).childRoot;
         }

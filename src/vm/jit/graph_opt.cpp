@@ -4676,6 +4676,7 @@ struct Pass
             g.regs.push_back(r);
         }
         st.first = first;
+        st.kind = 1;  // (it does not name what the phi was: no other way out may take it for its own)
         List<Id> phis, puts;
         for (std::uint32_t k = 0; k < cap; ++k) {
             if (!(stored >> k & 1))

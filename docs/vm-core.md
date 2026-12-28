@@ -519,6 +519,7 @@ They run in this order. A letter in `GRAPH_OFF` turns a pass off in a build with
 | k | `kinds` | shapes known by the way taken; one test in place of many |
 | m | `memory` | loads and checks that are known already; a store takes away only the places it can change |
 | j | `shortcuts` | a way that decides the next branch itself, by what it stored in an object or chose for a phi, goes on behind that branch |
+| O | `joinedObjects` | an object made on each way to a join is made behind the join, from the slots of those: one made anew in each round of a loop is not made |
 | z | `lateObjects` | an object that is filled and then wanted on some ways only is made on those |
 | g | `storesOver` | a store over an element of a plain array writes the element only, where the loop reads that array too: its length, class and room stay known |
 | w | `wholeSums` | sums of doubles of which only 32 bits are wanted become sums of int32s |
@@ -1155,6 +1156,7 @@ The rules:
   which never collects. Put the result in its owner before the next allocation.
 - A cell that owns something that the traced heap does not free calls `VM::needsFinalizer`. `finalize` then runs once the
   cell is dead. It must not read other cells of the traced heap: they may be dead too.
+- A view of an array buffer needs no finalizer. `VM::views` has all views in one list, and `sweepViews` takes the dead ones out.
 
 ### Storing a reference
 

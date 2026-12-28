@@ -3037,6 +3037,11 @@ Value Context::newSharedArrayBuffer(const std::shared_ptr<void>& memory)
     SCRIPT_VM_ONLY("newSharedArrayBuffer", vm::host::newSharedArrayBuffer(*impl_, memory))
 }
 
+Value Context::newSharedArrayBuffer(void* data, std::size_t size, ReleaseBytes release, void* owner)
+{
+    SCRIPT_VM_ONLY("newSharedArrayBuffer", vm::host::newExternalSharedArrayBuffer(*impl_, data, size, release, owner))
+}
+
 
 Value Context::newHtmlDDA() { SCRIPT_VM_ONLY("newHtmlDDA", vm::host::newHtmlDDA(*impl_)) }
 

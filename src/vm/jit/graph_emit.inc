@@ -96,8 +96,8 @@ bool replaceTier2(VM& vm, CodeBlock* code, const Frame* fr)
     return done || later;
 }
 
-/// The boxes of a closure that a cell of 128 bytes holds.
-constexpr std::uint32_t kMostBoxes = (128 - sizeof(JSFunction)) / 8;
+/// The boxes of a closure that a cell of 256 bytes holds.
+constexpr std::uint32_t kMostBoxes = (256 - sizeof(JSFunction)) / 8;
 
 /// An empty array for the literal at `bc`; null when there is no memory.
 JSArray* graphLiteral(VM* vm, CodeBlock* code, std::uint32_t bc) noexcept
@@ -1524,6 +1524,22 @@ struct GraphEmit
             ld(At::LdrB, kT3, r, kHdrKind);
             cmpWI(kT3, kObjectKind);
             cond(EQ, bad);
+            a.bind(fine);
+            return;
+        }
+        if (set == (ty::Str | ty::Num) || set == (ty::Prim & ~(ty::Sym | ty::Big))) {
+            // A piece of a template: a string, or a number or any value but a cell.
+            Label fine;
+            if (!cellKnown) {
+                if (set & ty::Undef) {
+                    tstX(r, kNotCell);
+                    cond(NE, fine);
+                } else {
+                    cmpX(r, kOff);
+                    cond(HS, fine);
+                }
+            }
+            checkType(r, ty::Str, cellKnown || (set & ty::Undef), bad);
             a.bind(fine);
             return;
         }
@@ -4383,7 +4399,7 @@ struct GraphEmit
             cmpWI(gpr(n.in[0], kT0), int(JSArray::kSmall));
             cond(graph::HI, slow);
         }
-        const std::uint32_t site = cls == ObjClass::Array || cls == ObjClass::Arguments ? 0 : seen.at(n.bc)->array;
+        const std::uint32_t site = cls == ObjClass::Arguments || (cls == ObjClass::Array && (!literal || n.imm >= JSArray::kSmall)) ? 0 : seen.at(n.bc)->array;
         const std::uint32_t shape = literal ? 0 : std::uint32_t(n.imm >> 32);  // (of a class of arrays)
         const std::uint64_t hole = cls == ObjClass::NumArray ? JSArray::kNumHole : kHole;
         B.allocArray(slow, cls, site, sized || !literal ? JSArray::kSmall : std::uint32_t(n.imm), shape);
@@ -5903,19 +5919,19 @@ struct GraphEmit
             a.rawBranch(end);
         });
     }
-    /// `TabVal`: the value of the entry that ends there, undefined for 0; with `aux` its key, a hole for 0.
+    /// `TabVal`: the value of the entry that ends there, undefined for 0; with bit 0 of `aux` its key, with bit 1 a hole for 0.
     void tabValue(Id v)
     {
-        const bool key = nd(v).aux;
+        const bool key = nd(v).aux & 1, hole = nd(v).aux & 2;
         const int e = gpr(nd(v).in[0], kT3), d = outG(v);
         Label& none = labels.emplace_back();
         Label& end = labels.emplace_back();
         a.rawZero(false, true, e, none);
         ld(At::LdrX, d, e, (key ? tableLayout().key : tableLayout().value) - 32);
         a.bind(end);
-        later.push_back([this, d, key, &none, &end] {
+        later.push_back([this, d, hole, &none, &end] {
             a.bind(none);
-            a.rawImm(d, key ? kHole : kUndefined);
+            a.rawImm(d, hole ? kHole : kUndefined);
             a.rawBranch(end);
         });
     }

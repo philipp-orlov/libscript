@@ -163,8 +163,8 @@ TEST(everySnippetGivesItsValue)
 TEST(everySnippetGivesItsValueInCompiledCode)
 {
     int failed = 0;
-    auto check = [&](const Snippet& s, bool eager) {
-        const Outcome got = runOn(s.source, false, eager, !eager);
+    auto check = [&](const Snippet& s, bool eager, bool runtimeCode = false) {
+        const Outcome got = runOn(s.source, runtimeCode, eager, !eager);
         if (!matches(s.want, got)) {
             ++failed;
             std::fprintf(stderr, "MISMATCH (%s): %s\n  want: %s\n   got: %s%s [%s]\n", eager ? "eager" : "tiered", s.source,
@@ -176,8 +176,8 @@ TEST(everySnippetGivesItsValueInCompiledCode)
         check(s, false);
     }
     for (const Snippet& s : kJitSnippets) {
-        check(s, true);
-        check(s, false);
+        check(s, true, true);
+        check(s, false, true);
     }
     CHECK_EQ(failed, 0);
 }

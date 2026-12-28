@@ -597,12 +597,11 @@ JSValue toStringValue(VM& vm, JSValue v)
     }
     if (v.isDouble())
         return numberText(vm, v, [&] { return freshNumberText(vm, v); });
-    if (v.isUndefined())
-        return makeString(vm, std::string_view("undefined"));
-    if (v.isNull())
-        return makeString(vm, std::string_view("null"));
-    if (v.isBool())
-        return makeString(vm, std::string_view(v.asBool() ? "true" : "false"));
+    if (v.isNullish() || v.isBool()) {
+        const JSValue name = JSValue::cell(v.isUndefined() ? vm.atoms.undefined_ : v.isNull() ? vm.atoms.null_ : v.asBool() ? vm.atoms.true_ : vm.atoms.false_);
+        retain(name);
+        return name;
+    }
     if (isSymbol(v))
         return vm.throwError(ErrorCode::TypeError, "Cannot convert a Symbol value to a string");
     if (isBigInt(v))

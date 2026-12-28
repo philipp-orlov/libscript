@@ -122,7 +122,8 @@ TEST(churnUniqueKeys)
 TEST(churnDictionary)
 {
     churn("dict", "var d = {}; for (var i = 0; i < 20000; i++) { d['k' + r + '_' + i] = i; if (i >= 64) delete d['k' + r + '_' + (i - 64)]; }"
-                  " return Object.keys(d).length;");
+                  " return Object.keys(d).length;",
+          240, 140);  // (each round gives the empty object's shape one more child, up to `kMaxRuntimeTransitions`)
 }
 
 TEST(churnDelete)

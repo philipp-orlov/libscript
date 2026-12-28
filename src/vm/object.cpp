@@ -1347,6 +1347,45 @@ bool JSObject::takeAllFrom(VM& vm, JSObject* from, const JSArray* but)
     return true;
 }
 
+bool JSObject::mergeFrom(VM& vm, JSObject* from)
+{
+    Shape* const mine = shapeOf(vm);
+    Shape* const theirs = from->shapeOf(vm);
+    constexpr std::uint32_t kMost = 32;
+    const std::uint32_t count = theirs->count;
+    if (cls() != ObjClass::Plain || from->cls() != ObjClass::Plain || isProto() || count > kMost ||
+        ((mine->flags | theirs->flags) & (Shape::kDictionary | Shape::kIndexNames)) ||
+        (h.flags & (cellflags::kFrozen | cellflags::kNotExtensible)))
+        return false;
+    // All the places first: nothing is written before it is known that all can be.
+    const Shape* names[kMost];
+    std::uint32_t places[kMost];
+    const Shape* n = theirs;
+    for (std::uint32_t k = count; k > 0; --k, n = n->parent)
+        names[k - 1] = n;
+    Shape* last = mine;
+    for (std::uint32_t k = 0; k < count; ++k) {
+        const Key key = names[k]->key;
+        std::uint8_t attrs = attr::kDefault;
+        const std::int32_t at = mine->indexOf(key, &attrs);
+        if ((names[k]->attrs & (attr::kEnumerable | attr::kAccessor)) != attr::kEnumerable || attrs != attr::kDefault || key == vm.atoms.symHasInstance)
+            return false;
+        places[k] = at >= 0 ? std::uint32_t(at) : last->count;
+        if (at >= 0)
+            continue;
+        wantsRoom(vm, last);
+        last = last->count < kMaxFastProperties ? last->after(vm, key, attr::kDefault) : nullptr;
+        if (!last)
+            return false;
+    }
+    if (last != mine)
+        reserveSlot(vm, last->count - 1);
+    for (std::uint32_t k = 0; k < count; ++k)
+        *slotAt(places[k]) = *from->slotAt(k);
+    h.shape = last->id;
+    return true;
+}
+
 void JSObject::putOwn(VM& vm, Key key, JSValue value, std::uint8_t attrs)
 {
     materialize(vm);
@@ -1393,7 +1432,7 @@ static Shape* shapeWithAttrs(VM& vm, Shape* s, std::uint32_t i, bool counted, F&
 
 bool JSObject::harden(VM& vm, bool freeze)
 {
-    if (cls() != ObjClass::Plain || vm.isGlobal(this) || shapeOf(vm)->isDictionary())
+    if ((cls() != ObjClass::Plain && cls() != ObjClass::Function) || vm.isGlobal(this) || shapeOf(vm)->isDictionary())
         return false;
     VM::Hardened& known = vm.hardened[h.shape % std::size(vm.hardened)];
     const Shape* t = known.from == h.shape && known.frozen == freeze ? vm.shapeById(known.to) : nullptr;
@@ -1438,7 +1477,7 @@ bool JSObject::setAttrs(VM& vm, Key key, std::uint8_t attrs)
         if (s->entryAt(std::uint32_t(i)).attrs == attrs)
             return true;
         Shape* t = std::uint32_t(i) == s->count - 1 ? s->withLastAttrs(vm, attrs)
-                   : cls() == ObjClass::Plain && !vm.isGlobal(this)
+                   : (cls() == ObjClass::Plain || cls() == ObjClass::Function) && !vm.isGlobal(this)
                        ? shapeWithAttrs(vm, s, std::uint32_t(i), true, [&](const Entry& e) { return e.key == key ? attrs : e.attrs; })
                        : nullptr;
         if (t) {
@@ -1624,6 +1663,35 @@ void JSObject::materialize(VM& vm)
 
 // -------------------------------------------------------------------- arrays ---
 
+std::uint32_t VM::literalPlaces(const Ins& in, std::uint16_t met) noexcept
+{
+    const std::uint32_t n = in.b;
+    if (n >= JSArray::kSmall)
+        return n;
+    if (in.c == 2 || (met & elemprof::kGrowsMore))
+        return JSArray::kSmall;
+    return n ? (n + 1) & ~1u : met & elemprof::kGrows ? 2 : 0;
+}
+
+JSArray* VM::newLiteral(CodeBlock* code, std::uint32_t index)
+{
+    const Ins& in = code->code[index];
+    const std::uint32_t places = literalPlaces(in, index < code->elemProf.size() ? code->elemProf[index] : std::uint16_t(0));
+    if (places > JSArray::kMostSmall)
+        return newArray(protos.array, 0, places);
+    JSArray* const a = smallArray(*this, 0, places);
+    if (places < JSArray::kSmall || (in.c && arrayKinds)) {
+        try {
+            a->site = arraySiteOf(code, index);
+        } catch (...) {
+        }
+    }
+    if (in.c && arrayKinds)
+        if (const std::uint16_t turned = index < code->elemProf.size() ? code->elemProf[index] : 0; !(turned & elemprof::kArray))
+            a->h.cls = std::uint8_t(turned & elemprof::kNumArray ? ObjClass::NumArray : ObjClass::IntArray);
+    return a;
+}
+
 JSArray* VM::newFreshArray(CodeBlock* code, std::uint32_t index, std::uint32_t length)
 {
     if (!arrayKinds)
@@ -1671,7 +1739,7 @@ std::uint32_t VM::arraySiteOf(CodeBlock* code, std::uint32_t index)
 
 void VM::noteKindChange(const JSArray* a, std::uint8_t to) noexcept { noteSite(a->site & ~JSArray::kFronted, to); }
 
-void VM::noteSite(std::uint32_t site, std::uint8_t to) noexcept
+void VM::noteSite(std::uint32_t site, std::uint16_t to) noexcept
 {
     if (!site || site >= arraySites_.size())
         return;
@@ -1699,6 +1767,8 @@ void JSArray::reserve(VM& vm, std::uint32_t wanted)
         return;
     if (h.flags & cellflags::kIsProto) [[unlikely]]
         vm.invalidateChain(this);
+    if (capacity < kSmall && site && h.cls != std::uint8_t(ObjClass::Arguments) && !ownsElems())
+        vm.noteSite(site & ~kFronted, capacity ? elemprof::kGrowsMore : elemprof::kGrows);
     // The room `shift` left at the front, when it is enough and the elements fill half of the buffer or less: they
     // move back to its start, and nothing is allocated. (A queue of push and shift stays in one buffer.)
     if (ownsElems()) {
@@ -1980,11 +2050,11 @@ void JSArray::cutTo(VM& vm, std::uint32_t newLength)
     resize(vm, newLength);
     if (!ownsElems() || capacity / 2 < length)
         return;
-    if (length <= kSmall) {
+    if (const std::uint32_t places = cellPlaces(); length <= places) {
         std::memcpy(small, store, 8u * length);
         freeStore(vm);
         store = small;
-        capacity = kSmall;
+        capacity = places;
         return;
     }
     auto* fresh = static_cast<JSValue*>(vm.allocStorage(this, 8u * (std::size_t(length) + 1)));

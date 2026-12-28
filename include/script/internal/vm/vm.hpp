@@ -315,10 +315,17 @@ public:
     template <class F>
     void forEach(F&& f)
     {
-        for (Entry& e : slots_)
-            if (e.uid != 0 && e.uid != kGone)
+        forEach(0, slots_.size(), f);
+    }
+    /// Those in the places from `from` on, up to `to`.
+    template <class F>
+    void forEach(std::size_t from, std::size_t to, F&& f)
+    {
+        for (const std::size_t end = std::min(to, slots_.size()); from < end; ++from)
+            if (Entry& e = slots_[from]; e.uid != 0 && e.uid != kGone)
                 f(e.uid, e.code);
     }
+    std::size_t places() const noexcept { return slots_.size(); }
     /// After many went: back to twice the room the live entries need (and the tombstones go).
     void shrinkIfIdle() noexcept
     {
@@ -633,7 +640,7 @@ struct RealmState
     std::uint32_t adderEpoch[4] = {~0u, ~0u, ~0u, ~0u};
     const JSObject* adderProto[4] = {};
     std::uint32_t collections = 1;  ///< how many there were (`GraphExits::forgotAt`)
-    std::uint32_t tableNextEpoch[3] = {~0u, ~0u, ~0u};  ///< the same for the iterators of Sets, Maps and arrays (`bi::appendTable`)
+    std::uint32_t nativeIterEpoch[6] = {~0u, ~0u, ~0u, ~0u, ~0u, ~0u};  ///< the same for the families of iterators (`bi::familyIterates`)
     std::uint32_t tableShapes[2][2] = {};  ///< the shapes of such tables, for compiled code (`bi::tableWalk`)
     /// The slot of `Array[Symbol.species]` as made, and where `globalEpoch` was when arrays were found to make plain arrays.
     JSValue arraySpecies = JSValue::undefined();
@@ -892,6 +899,15 @@ struct VM : EngineRuntime, RealmState
     };
     static constexpr std::size_t kReplaceHits = 4096;  // (the 55 of `replaceMade` is for half of them, by `kWays`)
     std::unique_ptr<ReplaceHit[]> replaceHits;
+    /// What `text.split(separator)` gave for two cells that came again, for the next time (a path, a list of classes): a copy of the pieces,
+    /// which no program sees. A collection takes out what was not asked for since the one before.
+    struct SplitHit
+    {
+        JSValue text = JSValue::undefined(), separator = JSValue::undefined();
+        JSArray* pieces = nullptr;  ///< null: they came once
+        bool again = false;
+    };
+    static constexpr std::size_t kSplitHits = 64, kSplitPieces = 256;
     unsigned replaceTurn = 0;  ///< which of `ReplaceHit::kWays` is taken next, when none is free
     /// What the RegExps of the patterns that the constructor was given last have in common (`RegExpText`), with a count each:
     /// a pattern given again is not read, checked or copied again. Null, or `kMadeRegExps` places.
@@ -952,7 +968,6 @@ struct VM : EngineRuntime, RealmState
         std::uint16_t slot = 0;
         std::uint8_t inside = 0;
     };
-    TrapPlace trapPlaces[64];
     /// Dictionary shapes inline caches were let hold: their ids are reused only after every cache forgets them, so there is a budget.
     std::uint32_t cachedDictionaries = 0;
     std::uint32_t shapesAlive() const noexcept
@@ -977,11 +992,16 @@ struct VM : EngineRuntime, RealmState
     /// known). When `arrayKinds`: one of int32s to start with, unless arrays made at that place turned into doubles or
     /// values before (`noteKindChange`); then it is one of those from the start.
     JSArray* newFreshArray(CodeBlock* code, std::uint32_t index, std::uint32_t length = 0);
+    /// The array that the `NewArray` at `index` of `code` makes, with no element yet.
+    JSArray* newLiteral(CodeBlock* code, std::uint32_t index);
+    /// For how many elements the cell has room of an array that the `NewArray` `in` makes, whose place has learned `met`: for those
+    /// of the literal, until arrays made there have grown.
+    static std::uint32_t literalPlaces(const Ins& in, std::uint16_t met) noexcept;
     /// Array `a` changed its kind (`elemprof::kArray`: to values, `kNumArray`: to doubles) by what a program stored: the
     /// place that made it (`JSArray::site`) makes its arrays that way from now on.
     void noteKindChange(const JSArray* a, std::uint8_t to) noexcept;
     /// `to` in the element profile of place `site` (`arraySiteOf`).
-    void noteSite(std::uint32_t site, std::uint8_t to) noexcept;
+    void noteSite(std::uint32_t site, std::uint16_t to) noexcept;
     /// The number of instruction `index` of `code` as a place that makes arrays (`JSArray::site`) or ropes, given at first use;
     /// 0 when there are too many.
     std::uint32_t arraySiteOf(CodeBlock* code, std::uint32_t index);
@@ -1446,7 +1466,6 @@ struct VM : EngineRuntime, RealmState
         std::uint8_t pad[7] = {};
     };
     static constexpr std::uint32_t kInstanceEntries = 64;
-    InstanceEntry instanceCache[kInstanceEntries];
     /// A prototype that something inherits from: when a proxy is on its chain, the instance cache is off for good.
     void noteProtoChain(JSObject* proto);
     void clearInstanceCache() noexcept
@@ -1468,7 +1487,6 @@ struct VM : EngineRuntime, RealmState
         std::int32_t n = -1;
     };
     static constexpr std::size_t kPlainIndexReads = 256;
-    PlainIndexRead plainIndexReads[kPlainIndexReads];
     PlainIndexRead& plainIndexReadOf(std::uint32_t shape, std::int32_t n) noexcept
     {
         return plainIndexReads[(shape * 0x9e3779b1u + std::uint32_t(n) * 0x85ebca6bu) >> 24];
@@ -1482,7 +1500,6 @@ struct VM : EngineRuntime, RealmState
     TrapKey trapKeys[16];
     /// From the low bits of the handler's shape on, within `kTrapProbe` places. A set is made over when a shape finds these
     /// taken: proxies point to it, and look at its shape.
-    TrapSet trapSets[32];
     /// What `Object.prototype.toString` answered for the value of a `Symbol.toStringTag` (undefined: of a plain object without
     /// one; `true`: of an array), by the low bits of that value's cell.
     struct TagText
@@ -1503,7 +1520,6 @@ struct VM : EngineRuntime, RealmState
         std::uint32_t shape = 0, missed = 0;
         JSArray* names = nullptr;
     };
-    ShapeKeys shapeKeys[64];
     static constexpr std::uint32_t kTrapProbe = 8;
     /// The set for handlers of `shape`; `make`: else a free one, or one made over, which is `shape`'s from now on. Null: none.
     TrapSet* trapSetFor(std::uint32_t shape, bool make) noexcept
@@ -1522,10 +1538,6 @@ struct VM : EngineRuntime, RealmState
         s.shape = shape;
         return &s;
     }
-    /// The accessors `accessorOf` found last, by shape and key: forgotten at each collection, which would keep the prototypes.
-    AccessorEntry accessors[256];
-    /// How plain objects of the shapes met last become primitive values (`textPlanOf`), by shape: forgotten with `accessors`.
-    TextPlan textPlans[32];
     std::uint32_t textMissed = 0;  ///< the shape that had no plan the last time
     void forgetAccessors() noexcept;
     /// The native function whose text was asked for last (`functionToString`), and the text: not counted, forgotten as the accessors.
@@ -1545,11 +1557,7 @@ struct VM : EngineRuntime, RealmState
         std::uint32_t shape;
         bool own;
     };
-    OwnName ownNames[256] = {};
     void forgetSupers() noexcept { std::fill(std::begin(emptySupers), std::end(emptySupers), nullptr); }
-    /// By the low bits of its shape, the first eight bytes of the header (shape, class, flags) of an object that limits no answer
-    /// of a `get` or `set` trap as the target of a proxy: what compiled code that called one looks at (`trapStub`).
-    std::uint64_t openTargets[256] = {};
     void clearTrapSet(TrapSet& s) noexcept
     {
         for (TrapSet::Slot& t : s.slot)
@@ -1560,7 +1568,6 @@ struct VM : EngineRuntime, RealmState
     /// The property names of `null`, `undefined`, `true` and `false`, by the value's bits.
     Key wordNames[kUndefined + 1] = {};
     static constexpr std::size_t kSmallIndexKeys = 1024;
-    Key smallIndexKeys[kSmallIndexKeys] = {};
     /// The same for the integers below `kIndexKeys` (an object used as a map by ids): 1024 to a chunk, each chunk made when
     /// first asked for. Bounded: at most `kIndexKeys` names stay for the life of the VM.
     static constexpr std::size_t kIndexKeys = 65536;
@@ -1665,8 +1672,6 @@ struct VM : EngineRuntime, RealmState
     std::uint32_t evalEnvSerial = 0;             ///< numbers the hidden variables that hold eval objects, so no two share a name
     bool overflowing = false;                    ///< raising a stack overflow right now
     std::string ambient;                         ///< TypeScript declarations the embedder added with `Context::declare`
-    /// `makeString`'s strings of one character below 256 (and, last, the empty one), each counted; undefined until made.
-    JSValue smallStrings[257];
     std::uint32_t callbackElements = 0;
     std::uint64_t mergedCompare = 0;  ///< the block (`rootUid`) of the comparison that `mergeInScript` sorts by, once there is one
     /// The frames `attachStack` described (the limit, then the uid of the code and the place in it for each) and the text
@@ -1692,7 +1697,6 @@ struct VM : EngineRuntime, RealmState
     /// is long enough for the views made in between.) A buffer that is resized or detached looks here as well as in
     /// its list (`BufferState::refreshViews`).
     static constexpr std::uint32_t kFreshViews = 1024;
-    JSTypedArray* freshViews[kFreshViews] = {};
     std::uint32_t freshViewNext = 0;  ///< the place the next view takes
     std::uint32_t freshViewLive = 0;  ///< how many places hold a view
     void settleView(std::uint32_t place);
@@ -1707,6 +1711,20 @@ struct VM : EngineRuntime, RealmState
     LazyLine lazyLines[8];
     /// The functions of large scripts compiled before, for the next one (made by the first large script).
     std::shared_ptr<ecmascript::FunctionTexts> functionTexts;
+    /// The texts `new Function` was given, and the program made of one that came again, for the next time: it is not parsed again, and
+    /// its code stays compiled. One that nothing asked for during two full collections goes (`shrinkIdleBuffers`).
+    struct KeptFunction
+    {
+        std::size_t hash;
+        std::size_t emptyBody;  ///< the length of the text up to the body
+        std::uint32_t realmBits;
+        std::uint8_t idle;
+        CodeBlock* code;  ///< counted; null for a text that came once
+        std::string text;
+    };
+    static constexpr std::size_t kKeptFunctions = 128;
+    std::vector<KeptFunction> keptFunctions;
+    std::size_t keptNext = 0;  ///< the one to go when there is no room
     /// Empty arrays for the code of the functions being compiled, with the memory of those before them (`Compiler::beginCode`).
     struct CodeArrays;
     std::shared_ptr<std::vector<CodeArrays>> spareArrays;
@@ -1750,8 +1768,7 @@ struct VM : EngineRuntime, RealmState
         /// by index (no program sees it then); undefined until one is made.
         JSValue keys = JSValue::undefined();
     };
-    static constexpr std::size_t kForInNames = 64;
-    ForInNames forInNames[kForInNames];
+    static constexpr std::size_t kForInNames = 128;
     /// The mark of a `for...in` whose names are not all the object's own (`forInMark`): this and the object's shape id, together a
     /// double no program sees. It moves when a prototype loses a name or its own prototype (`protoLosesNames`), and after a few
     /// times there are no such marks any more (0). `chainNames` is a cell that ends then too, for optimized code.
@@ -1771,7 +1788,6 @@ struct VM : EngineRuntime, RealmState
         StringCell* joined = nullptr;
     };
     static constexpr std::size_t kJoinsSeen = 1024;
-    JoinSeen joinsSeen[kJoinsSeen];
     /// The last count of one character in a long text (`text.match(/\n/g)`): the beginning of a program is asked about again and
     /// again, each time a little longer. The collector reads `whole` here, so its characters stay.
     struct UnitCount
@@ -1837,7 +1853,6 @@ struct VM : EngineRuntime, RealmState
     };
     static constexpr std::size_t kJsonStepBits = 8;  ///< two steps in each of 2^bits buckets
     static constexpr std::size_t kJsonSteps = std::size_t{2} << kJsonStepBits;
-    JsonStep jsonSteps[kJsonSteps];
     /// A text made by JSON.parse, by what the source has at its place: one met again in the same parse (`turn`) is the same
     /// string. Not held: what is being read holds each of them, until a property is given a value a second time (then all are
     /// forgotten).
@@ -1849,7 +1864,6 @@ struct VM : EngineRuntime, RealmState
         JSValue value;
     };
     static constexpr std::size_t kJsonTexts = 512;  ///< two in each of 256 buckets
-    JsonText jsonTexts[kJsonTexts];
     std::uint32_t jsonTurn = 0;
     /// A shape of JSON.parse's steps, and the shape of the same names whose objects have room in place for all of them.
     /// (An id of a shape that is gone is no shape's: the reader looks.)
@@ -1881,7 +1895,7 @@ struct VM : EngineRuntime, RealmState
     std::uint32_t evalFrames = 0;
     /// Room for the boxes a closure with many captures gathers; the interpreter cannot hold a vector across its jumps.
     Vec<Box*> boxScratch;
-    Box* closureBoxes[16] = {};  ///< for a call out of optimized code that makes a closure (they are held elsewhere)
+    Box* closureBoxes[32] = {};  ///< for a call out of optimized code that makes a closure (they are held elsewhere)
     // ---- promises (builtins_promise.cpp) ----
     JobQueue jobs;
     /// Counts the jobs: the target of a WeakRef made or read in the job that runs is held until the job ends.
@@ -2066,6 +2080,29 @@ public:
     bool resetContextAfterJobs = false;
     void setAsyncContext(JSValue owned);
 
+    // ---- the large tables, last: a field behind them is too far for one instruction ----
+    SplitHit splitHits[kSplitHits];
+    TrapPlace trapPlaces[64];
+    InstanceEntry instanceCache[kInstanceEntries];
+    PlainIndexRead plainIndexReads[kPlainIndexReads];
+    TrapSet trapSets[32];
+    ShapeKeys shapeKeys[64];
+    /// The accessors `accessorOf` found last, by shape and key: forgotten at each collection, which would keep the prototypes.
+    AccessorEntry accessors[256];
+    /// How plain objects of the shapes met last become primitive values (`textPlanOf`), by shape: forgotten with `accessors`.
+    TextPlan textPlans[32];
+    OwnName ownNames[256] = {};
+    /// By the low bits of its shape, the first eight bytes of the header (shape, class, flags) of an object that limits no answer
+    /// of a `get` or `set` trap as the target of a proxy: what compiled code that called one looks at (`trapStub`).
+    std::uint64_t openTargets[256] = {};
+    Key smallIndexKeys[kSmallIndexKeys] = {};
+    /// `makeString`'s strings of one character below 256 (and, last, the empty one), each counted; undefined until made.
+    JSValue smallStrings[257];
+    JSTypedArray* freshViews[kFreshViews] = {};
+    ForInNames forInNames[kForInNames];
+    JoinSeen joinsSeen[kJoinsSeen];
+    JsonStep jsonSteps[kJsonSteps];
+    JsonText jsonTexts[kJsonTexts];
 };
 
 /// A frame register written by the runtime.

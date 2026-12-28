@@ -142,6 +142,13 @@ public:
         end_ = fresh + used;
         room_ = fresh == own ? N : n;
     }
+    /// `n` places of its part of the first block, which hold what they held.
+    void begin(std::size_t n) noexcept
+    {
+        begin_ = own;
+        end_ = own + n;
+        room_ = N;
+    }
     /// The first `n`, no more than there are.
     void cut(std::size_t n) noexcept { end_ = begin_ + n; }
     /// `n` zeros.
@@ -239,6 +246,14 @@ struct KeyIndex
             rebuild(owner, entries);
         else
             place(hash, position);
+    }
+    /// The one entry of a table has a key of this `hash`.
+    void first(std::size_t hash) noexcept
+    {
+        slots.begin(8);
+        std::memset(static_cast<void*>(slots.begin()), 0, 8 * sizeof(std::uint32_t));
+        slots[hash & 7] = 1;
+        used = 1;
     }
     /// `more`: how many entries are about to be added.
     template <class Entries>
@@ -366,6 +381,16 @@ struct TableState : NativeState
     {
         if (key.isDouble() && key.asDouble() == 0)
             key = JSValue::int32(0);
+        if (!entries.begin()) {
+            // The first of a new table: nothing to look for, and the block is as `KeyIndex::rebuild` would leave it.
+            takeFirst();
+            entries.begin(1);
+            entries[0] = Entry_{key, value, nextSeq++, true};
+            index.first(KeyIndex::spread(key));
+            retain(key);
+            retain(value);
+            return;
+        }
         const int near = nearLast(key);
         const std::size_t hash = near < 0 ? KeyIndex::spread(key) : 0;
         if (const int at = near < 0 ? position(key, hash) : near; at >= 0) {
@@ -383,8 +408,6 @@ struct TableState : NativeState
             compact();
         retain(key);
         retain(value);
-        if (!entries.begin())
-            takeFirst();
         entries.push_back(owner, Entry_{key, value, nextSeq++, true});
         index.add(owner, entries, std::uint32_t(entries.size() - 1), hash);
     }
@@ -1121,11 +1144,38 @@ bool walksTable(JSValue src, JSValue state) noexcept
     return state.isNumber() && isObject(src) && (asObject(src)->cls() == ObjClass::Map || asObject(src)->cls() == ObjClass::Set);
 }
 
-/// The next entry of a walk, whose sequence is its state then; null at the end.
+/// The state of a walk as the number `last` of the entry given last, and what a step gives: 0 a Map's pair or a Set's value, 1 and
+/// 2 the key and the value of a Map's entry (`WalkState`).
+static int walkGives(double state, std::uint64_t* last) noexcept
+{
+    if (state >= 0) {
+        *last = std::uint64_t(state);
+        return 0;
+    }
+    if (state >= -2147483648.0) {
+        const auto bits = std::uint32_t(std::int32_t(state));
+        *last = bits & (walk::kLimit - 1);
+        return bits & walk::kLimit ? 2 : 1;
+    }
+    const auto far = std::uint64_t(-state - 4294967296.0);
+    *last = far >> 1;
+    return far & 1 ? 2 : 1;
+}
+static JSValue walkState(std::uint64_t last, int gives) noexcept
+{
+    if (!gives)
+        return JSValue::boxNumber(double(last));
+    if (last < walk::kLimit)
+        return JSValue::int32(std::int32_t(std::uint32_t(last) | (gives == 2 ? walk::kValues : walk::kKeys)));
+    return JSValue::boxNumber(-4294967296.0 - double(last * 2 + (gives == 2)));
+}
+
+/// The next entry of a walk, whose number goes into its state then; null at the end.
 static const Entry_* walkStep(JSValue src, JSValue* state) noexcept
 {
     const TableState* t = tableOf(asObject(src));
-    const auto last = std::uint64_t(state->asNumber());
+    std::uint64_t last;
+    const int gives = walkGives(state->asNumber(), &last);
     if (t->entries.empty() || t->entries.back().seq <= last)
         return nullptr;
     // Where the entry after `last` is while no numbers are missing before it.
@@ -1133,7 +1183,7 @@ static const Entry_* walkStep(JSValue src, JSValue* state) noexcept
     std::uint32_t before = last >= first ? std::uint32_t(std::min<std::uint64_t>(last - first, t->entries.size() - 1)) : ~0u;
     const Entry_* e = t->after(last, &before);
     if (e)
-        *state = JSValue::boxNumber(double(e->seq));
+        *state = walkState(e->seq, gives);
     return e;
 }
 
@@ -1151,18 +1201,71 @@ bool tableWalkPair(JSValue src, JSValue* state, JSValue* first, JSValue* second)
 
 JSValue tableWalkItem(VM& vm, JSValue src, JSValue* state)
 {
+    std::uint64_t last;
+    const int gives = walkGives(state->asNumber(), &last);
     const Entry_* e = walkStep(src, state);
     if (!e)
         return JSValue::hole();
     Handle key = Handle::retained(e->key);
-    if (asObject(src)->cls() == ObjClass::Set)
+    if (asObject(src)->cls() == ObjClass::Set || gives == 1)
         return key.take();
     Handle value = Handle::retained(e->value);
+    if (gives == 2)
+        return value.take();
     JSArray* pair = vm.newArray(vm.protos.array, 0, 2);
     Handle keep = Handle::adopt(toJSValue(pair));
     pair->append(vm, key.take());
     pair->append(vm, value.take());
     return keep.take();
+}
+
+bool nativeIterates(VM& vm, JSObject* o)
+{
+    const IteratorState* const state = o->cls() == ObjClass::Iterator ? iteratorStateOf(o) : nullptr;
+    const Shape* const shape = o->shapeOf(vm);
+    return state && state->family > 0 && !shape->isDictionary() && !shape->count && o->proto(vm) == vm.protos.iteratorFamilies[state->family] &&
+           familyIterates(vm, state->family);
+}
+
+bool familyIterates(VM& vm, int family)
+{
+    std::uint32_t& epoch = vm.nativeIterEpoch[family];
+    if (epoch == vm.globalEpoch)
+        return true;
+    JSObject* const proto = vm.protos.iteratorFamilies[family];
+    std::uint8_t attrs = 0;
+    if (proto->proto(vm) != vm.protos.iterator || proto->findOwn(vm, vm.atoms.symIterator))
+        return false;
+    const JSValue* slot = proto->findOwn(vm, vm.atoms.next, &attrs);
+    if (!slot || (attrs & attr::kAccessor) || slot->bits != vm.origNativeNext[family].bits)
+        return false;
+    slot = vm.protos.iterator->findOwn(vm, vm.atoms.symIterator, &attrs);
+    if (!slot || (attrs & attr::kAccessor) || slot->bits != vm.origIteratorSelf.bits)
+        return false;
+    if (vm.watchMethod(proto, proto) && vm.watchMethod(vm.protos.iterator, vm.protos.iterator))
+        epoch = vm.globalEpoch;
+    return true;
+}
+
+bool tableItersIterate(VM& vm, bool map) { return familyIterates(vm, map ? kMapIterator : kSetIterator); }
+
+bool nothingCloses(VM& vm)
+{
+    for (JSObject* const p : {vm.protos.iteratorFamilies[kArrayIterator], vm.protos.iteratorFamilies[kMapIterator], vm.protos.iteratorFamilies[kSetIterator],
+                              vm.protos.iterator, vm.protos.object})
+        if (p->findOwn(vm, vm.atoms.return_) || !vm.watchMethod(p, p))
+            return false;
+    return true;
+}
+
+int tableIteratorOf(JSFunction* f, bool* map) noexcept
+{
+    if (f->rare()->native != tableIterator)
+        return 0;
+    const std::intptr_t packed = reinterpret_cast<std::intptr_t>(f->rare()->nativeData);
+    *map = kKinds[packed & 3].isMap;
+    const int kind = int(packed >> 2);
+    return *map ? kind == 2 ? 1 : 2 + kind : kind == 1;
 }
 
 bool appendTable(VM& vm, JSArray* to, JSValue src)
@@ -1176,24 +1279,8 @@ bool appendTable(VM& vm, JSArray* to, JSValue src)
         IteratorState* const state = iteratorStateOf(o);
         if (!state || (state->family != kMapIterator && state->family != kSetIterator && state->family != kArrayIterator))
             return false;
-        // Its `Symbol.iterator` and `next`, where the runtime put them.
-        JSObject* const proto = vm.protos.iteratorFamilies[state->family];
-        std::uint8_t attrs = 0;
-        if (o->isDictionary(vm) || o->shapeOf(vm)->count != 0 || o->proto(vm) != proto || proto->proto(vm) != vm.protos.iterator)
+        if (!nativeIterates(vm, o))
             return false;
-        std::uint32_t& epoch = vm.tableNextEpoch[state->family == kArrayIterator ? 2 : state->family == kMapIterator];
-        if (epoch != vm.globalEpoch) {
-            if (proto->findOwn(vm, vm.atoms.symIterator))
-                return false;
-            const JSValue* slot = proto->findOwn(vm, vm.atoms.next, &attrs);
-            if (!slot || (attrs & attr::kAccessor) || slot->bits != vm.origNativeNext[state->family].bits)
-                return false;
-            slot = vm.protos.iterator->findOwn(vm, vm.atoms.symIterator, &attrs);
-            if (!slot || (attrs & attr::kAccessor) || slot->bits != vm.origIteratorSelf.bits)
-                return false;
-            if (vm.watchMethod(proto, proto) && vm.watchMethod(vm.protos.iterator, vm.protos.iterator))
-                epoch = vm.globalEpoch;
-        }
         if (state->family == kArrayIterator)
             return appendArrayWalk(vm, to, state);
         it = static_cast<TableIter*>(state);
@@ -1209,6 +1296,21 @@ bool appendTable(VM& vm, JSArray* to, JSValue src)
     const Entry_* const end = t.entries.end();
     to->reserve(vm, std::uint32_t(to->length + t.size()));
     // (No code of the program runs: the entries stay where they are.)
+    if (kind != 2 && to->boxed()) {
+        const bool second = kind == 1 && t.isMap;
+        const std::uint32_t before = to->length;
+        JSValue* out = to->store + before;
+        for (const Entry_* e = first; e && e != end; ++e)
+            if (e->live) {
+                *out = second ? e->value : e->key;
+                retain(*out++);
+            }
+        to->length = std::uint32_t(out - to->store);
+        to->repack(before);
+        if (it)
+            it->clear(vm);
+        return true;
+    }
     for (const Entry_* e = first; e && e != end; ++e) {
         if (!e->live)
             continue;
@@ -1268,8 +1370,10 @@ JSValue tableWalkIterator(VM& vm, JSValue src, JSValue state)
     for (JSObject* p = vm.protos.iteratorFamilies[family]; p; p = p->proto(vm)) {
         if (p->cls() != ObjClass::Proxy && !p->findOwn(vm, vm.atoms.return_))
             continue;
-        const JSValue it = newNativeIterator<TableIter>(vm, family, src, map ? 2 : 1);
-        static_cast<TableIter*>(iteratorStateOf(asObject(it)))->last = std::uint64_t(state.asNumber());
+        std::uint64_t last;
+        const int gives = walkGives(state.asNumber(), &last);
+        const JSValue it = newNativeIterator<TableIter>(vm, family, src, !map ? 1 : gives ? gives - 1 : 2);
+        static_cast<TableIter*>(iteratorStateOf(asObject(it)))->last = last;
         return it;
     }
     return JSValue::undefined();
@@ -1350,14 +1454,73 @@ struct RegistryState : NativeState
 {
     struct Cell
     {
-        JSValue target, held, token;
+        JSValue target, held, token;  ///< a target that is undefined: unregistered
+        std::uint32_t next = 0;       ///< the next in the list of `byToken`, one more than its index
     };
     JSValue cleanup = JSValue::undefined();
     JSValue self = JSValue::undefined();  ///< the registry's object (not counted: it owns this)
     VM* vm = nullptr;
     Vec<Cell> cells;
+    Vec<std::uint32_t> byToken;  ///< by the hash of a token: the first cell with one of that hash, one more than its index
+    std::size_t unregistered = 0;
     internal::Vec<JSValue> ready;
     bool queued = false;
+
+    std::uint32_t& listOf(JSValue token) noexcept
+    {
+        return byToken[std::size_t((token.bits * base::kGoldenRatio64) >> 32) & (byToken.size() - 1)];
+    }
+    void link(std::size_t i) noexcept
+    {
+        if (cells[i].token.isUndefined())
+            return;
+        std::uint32_t& first = listOf(cells[i].token);
+        cells[i].next = first;
+        first = std::uint32_t(i + 1);
+    }
+    /// The cells that were unregistered go, and the lists are made again.
+    void tidy() noexcept
+    {
+        std::size_t n = 0;
+        for (const Cell& c : cells)
+            if (!c.target.isUndefined())
+                cells[n++] = c;
+        cells.resize(n);
+        unregistered = 0;
+        std::fill(byToken.begin(), byToken.end(), 0u);
+        for (std::size_t i = 0; i < n; ++i)
+            link(i);
+    }
+    void add(JSValue target, JSValue held, JSValue token)
+    {
+        if (cells.size() >= byToken.size()) {
+            byToken.resize(std::max<std::size_t>(16, byToken.size() * 2));
+            tidy();
+        }
+        cells.push_back(Cell{target, held, token});
+        link(cells.size() - 1);
+    }
+    /// The cells with `token` go; what they held to `gone`.
+    void remove(JSValue token, Vec<JSValue>& gone)
+    {
+        if (byToken.empty())
+            return;
+        for (std::uint32_t* at = &listOf(token); *at;) {
+            Cell& c = cells[*at - 1];
+            if (c.token != token) {
+                at = &c.next;
+                continue;
+            }
+            gone.push_back(c.target);
+            gone.push_back(c.held);
+            gone.push_back(c.token);
+            *at = c.next;
+            c = Cell{};
+            ++unregistered;
+        }
+        if (unregistered > cells.size() / 2 + 8)
+            tidy();
+    }
     ~RegistryState() override { clear_(); }
     void clear(VM&) noexcept override { clear_(); }
     void clear_() noexcept
@@ -1370,6 +1533,8 @@ struct RegistryState : NativeState
             release(c.token);
         }
         cells.clear();
+        byToken.clear();
+        unregistered = 0;
         for (JSValue v : ready)
             release(v);
         ready.clear();
@@ -1381,6 +1546,8 @@ struct RegistryState : NativeState
         out.push_back(JSValue::undefined());
         out.push_back(cleanup);
         for (const Cell& c : cells) {
+            if (c.target.isUndefined())
+                continue;
             out.push_back(c.target);
             out.push_back(JSValue::undefined());
             out.push_back(c.token);
@@ -1397,7 +1564,7 @@ struct RegistryState : NativeState
     {
         for (std::size_t i = 0; i < cells.size();) {
             Cell& c = cells[i];
-            if (!isDead(context, c.target)) {
+            if (c.target.isUndefined() || !isDead(context, c.target)) {
                 if (isDead(context, c.token)) {  // nothing can unregister with it any more
                     const JSValue t = c.token;
                     c.token = JSValue::undefined();
@@ -1418,6 +1585,7 @@ struct RegistryState : NativeState
             release(gone.target);
             release(gone.token);
         }
+        tidy();
         if (!ready.empty() && !queued && vm) {
             try {
                 vm->enqueueJob(10, self, JSValue::undefined(), JSValue::undefined());
@@ -1475,7 +1643,7 @@ NATIVE(registryRegister)
         return typeError(vm, "FinalizationRegistry.prototype.register: target and holdings must not be same");
     if (!canBeHeldWeakly(token) && !token.isUndefined())
         return typeError(vm, "FinalizationRegistry.prototype.register: invalid unregister token");
-    state->cells.push_back(RegistryState::Cell{target, held, token});
+    state->add(target, held, token);
     retain(target);
     retain(held);
     retain(token);
@@ -1491,24 +1659,11 @@ NATIVE(registryUnregister)
     const JSValue token = arg(args, argc, 0);
     if (!canBeHeldWeakly(token))
         return typeError(vm, "FinalizationRegistry.prototype.unregister: invalid unregister token");
-    bool removed = false;
     Vec<JSValue> gone;  // let go of when the list is as it should be
-    for (std::size_t i = 0; i < state->cells.size();) {
-        if (state->cells[i].token == token) {
-            const RegistryState::Cell c = state->cells[i];
-            gone.push_back(c.target);
-            gone.push_back(c.held);
-            gone.push_back(c.token);
-            state->cells[i] = state->cells.back();
-            state->cells.pop_back();
-            removed = true;
-        } else {
-            ++i;
-        }
-    }
+    state->remove(token, gone);
     for (JSValue v : gone)
         release(v);
-    return JSValue::boolean(removed);
+    return JSValue::boolean(!gone.empty());
 }
 
 }  // namespace

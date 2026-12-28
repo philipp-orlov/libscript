@@ -1187,6 +1187,11 @@ struct Pass
         // (The other input is the check before it, no part of the place.)
         case NOp::LdOut: case NOp::LdLen: case NOp::LdElems: case NOp::LdPacked: case NOp::LdTyLen: case NOp::LdTyData:
             return {std::uint8_t(n.op), n.in[0], kNo, n.imm ^ (std::uint64_t(n.aux) << 48)};
+        case NOp::LdPoly:
+            // (By the table, one name is one place, whatever shapes were seen where it is read.)
+            if ((n.flag & kFTable) && n.imm)
+                return {std::uint8_t(n.op), n.in[0], kNo, n.imm, n.cond};
+            [[fallthrough]];
         default: return {std::uint8_t(n.op), n.in[0], n.in[1], n.imm ^ (std::uint64_t(n.aux) << 48), n.cond};
         }
     }
@@ -2016,7 +2021,7 @@ struct Pass
             };
             // Its place there: before the first use, at a node with a way out, up to which nothing happens.
             std::size_t place = 0;
-            std::uint32_t there = kNo;
+            std::uint32_t state = kNo;
             List<std::uint8_t> later(nb, 0);  // reached from there, without making it again
             if (to != kNo) {
                 const List<Id>& code = g.blocks[to].code;
@@ -2025,7 +2030,6 @@ struct Pass
                        !(g.nodes[code[use]].op != NOp::Phi && g.nodes[code[use]].ext != kNo &&
                          std::find(g.lists[g.nodes[code[use]].ext].begin(), g.lists[g.nodes[code[use]].ext].end(), v) != g.lists[g.nodes[code[use]].ext].end()))
                     ++use;
-                std::uint32_t state = kNo;
                 for (std::size_t k = use + 1; k-- > 0 && state == kNo;)
                     if (g.nodes[code[k]].state != kNo && g.nodes[code[k]].op != NOp::Phi)
                         state = g.nodes[code[k]].state, place = k;
@@ -2037,7 +2041,6 @@ struct Pass
                 }
                 if (state == kNo || g.states[state].kind)
                     continue;
-                there = names(state) ? without(state, v) : state;
                 List<std::uint32_t> work{to};
                 while (!work.empty()) {
                     const std::uint32_t b = work.back();
@@ -2085,8 +2088,8 @@ struct Pass
                 continue;
             }
             g.nodes[v].aux = 1;
-            g.nodes[v].state = there;
             g.nodes[v].block = to;
+            g.nodes[v].state = names(state) ? without(state, v) : state;
             g.blocks[to].code.insert(g.blocks[to].code.begin() + std::ptrdiff_t(place), v);
         }
     }

@@ -119,6 +119,29 @@ TEST(sharedArrayBufferIsOneBlockInTwoContexts)
     CHECK(threw);
 }
 
+TEST(sharedArrayBufferOverBytesOfTheHost)
+{
+    std::int32_t bytes[4] = {1, 2, 3, 4};
+    int released = 0;
+    {
+        std::shared_ptr<void> memory;
+        {
+            js::Context a;
+            js::Value sab = a.newSharedArrayBuffer(bytes, sizeof bytes, [](void*, void* n) { ++*static_cast<int*>(n); }, &released);
+            a.global().set("sab", sab);
+            CHECK_EQ(a.eval("const v = new Int32Array(sab); v[1] = 20; [sab instanceof SharedArrayBuffer, v.join()].join()").toString(),
+                     std::string("true,1,20,3,4"));
+            CHECK_EQ(bytes[1], 20);
+            memory = sab.shareBytes();
+        }
+        CHECK_EQ(released, 0);
+        js::Context b;
+        b.global().set("sab", b.newSharedArrayBuffer(memory));
+        CHECK_EQ(b.eval("new Int32Array(sab)[1]").toDouble(), 20.0);
+    }
+    CHECK_EQ(released, 1);
+}
+
 TEST(atomicsWaitAndWaitAsync)
 {
     js::Context ctx;

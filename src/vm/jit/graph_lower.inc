@@ -4948,7 +4948,7 @@ struct GraphLower
         case Op::Closure: {
             const CodeBlock* child = code.children[in.b];
             const std::uint32_t n = std::uint32_t(child->upvals.size());
-            if (!inPlace() || JSFunction::bytesFor(n) > 128 || JSFunction::outOfLine(n) || (child->flags & CodeBlock::kGenerator))
+            if (!inPlace() || JSFunction::bytesFor(n) > 256 || JSFunction::outOfLine(n) || (child->flags & CodeBlock::kGenerator))
                 return quiet(ty::Obj);
             graph::List<Id> boxes;
             for (const UpvalDesc& d : child->upvals)

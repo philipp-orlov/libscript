@@ -1978,8 +1978,16 @@ struct VM : EngineRuntime, RealmState
     void forgetTaken() noexcept
     {
         std::fill(std::begin(taken), std::end(taken), Taken{});
+        std::fill(std::begin(groupsShapes), std::end(groupsShapes), GroupsShape{});
         takenIds = 0;
     }
+    /// The shapes of the `groups` objects of matches: the pattern's number, the shape of an object with no prototype and no property,
+    /// and the one with the pattern's names (in `takenIds` as well).
+    struct GroupsShape
+    {
+        std::uint64_t pattern = 0;
+        std::uint32_t root = 0, shape = 0;
+    } groupsShapes[8];
     /// The shape of a function that nothing was asked of yet, and the one that its `length` and `name` give it (1: and its `prototype`).
     struct FunctionShapes { std::uint32_t from = 0, to = 0; } functionShapes[2];
     /// Set by `SetEvalScope` just before a call that may be a direct `eval`.

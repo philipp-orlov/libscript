@@ -312,6 +312,7 @@ that instruction (an "exit"), and the next compile does not guess there. What it
 - `const { id, ...rest } = o` copies the slots of the other names in one go (`takeAllFrom` with the names to leave out).
 - `{ [k]: v }` with a name is a store by the table of stores (`GraphLower::initElem`), for an object that the code made itself: one
   of a class may have a property that a definition changes and a store does not. A name is its own key (`ToKey`).
+- The `groups` object of a match takes the shape that the pattern's last one had (`VM::groupsShapes`, `addGroups`).
 - `VM::taken` keeps the shapes that `takeAllFrom` made last, 64 of them by the source's shape and the prototype's.
 - `Object.create(p)` makes an object with the slots that objects of that prototype had use for (`VM::createObject`).
 - `length` of what is a number, a text, a list or an object in turn is one read by the megamorphic table (`manyLengths`).

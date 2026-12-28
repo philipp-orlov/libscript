@@ -6045,7 +6045,8 @@ std::uint64_t stepInstruction(VM& vm, std::uint32_t index)
     }
 #endif
     fr->pc = at;
-    return runImpl<true, true>(vm, fall).bits;
+    // (Nothing follows a `throw`: what comes next in the code may be its own handler, which a generator's step begins right there.)
+    return runImpl<true, true>(vm, op == Op::Throw || op == Op::ThrowError ? nullptr : fall).bits;
 }
 
 

@@ -532,7 +532,10 @@ bool Baseline::shortGet(std::uint32_t i, const Ins& in)
     const unsigned n = p.n;
     operands(in.b);
     if ((!isLength && !n) || p.kind == Prop::Accessor) {
-        site(Site::GetProp, i);
+        const std::uint32_t cache = code_->code[i + 1].a;
+        if (cache != kNoCache)
+            a_.movImm(RCX, reinterpret_cast<std::uint64_t>(&code_->caches[cache]));
+        site(cache != kNoCache ? Site::GetPropAt : Site::GetProp, i);
         result(in.a);
         return true;
     }
@@ -969,13 +972,51 @@ void Baseline::writeSites(void** table)
     writeCallSite(at, stepRead, false, true);
     writeElemSites(at, helper, helperRead);
 
-    begin(Site::GetProp);
     {
         Label miss, poly, given, own, notObject, number, length, stringLength, table;
+        // The same with the site's cache in rcx, for a place that had not run when its code was made.
+        a.align(16);
+        at[unsigned(Site::GetPropAt)] = a.here();
+        Label byCache, else_, notCell, outside;
+        a.test(RAX, R15);
+        a.jcc(CNE, notCell);
+        a.cmpI8(mem(RAX, kHdrKind), kObjectKind);
+        a.jcc(CNE, notCell);
+        a.mov32(RDX, mem(RCX, kIcShape));
+        a.alu32(7, RDX, mem(RAX, 0));
+        a.jcc(CNE, else_);
+        a.cmpI32(mem(RCX, kIcNext), 0);
+        a.jcc(CNE, else_);
+        a.mov(R9, mem(RCX, kIcHolder));
+        a.test(R9, R9);
+        a.jcc(CNE, else_);
+        a.mov32(R8, mem(RCX, kIcIndex));
+        a.movzx8(RDX, mem(RAX, kHdrAux));
+        a.alu32(7, R8, RDX);
+        a.jcc(CAE, outside);
+        static_assert(kObjInline % 8 == 0);
+        a.aluI32(0, R8, kObjInline / 8);  // (no address that needs a register of the assembler's: x16 is the way back)
+        a.mov(RAX, mem(RAX, R8, 8));
+        a.movImm(RDX, 0);
+        a.siteLeaf();
+        a.bind(outside);
+        a.alu32(5, R8, RDX);
+        a.mov(RDX, mem(RAX, kObjSlots));
+        a.mov(RAX, mem(RDX, R8, 8));
+        a.movImm(RDX, 0);
+        a.siteLeaf();
+        a.bind(notCell);
+        a.siteEnter();
+        instruction();
+        a.jmp(notObject);
+        a.bind(else_);
+        a.siteEnter();
+        instruction();
+        a.jmp(byCache);
+        begin(Site::GetProp);
         instruction();
         needObject(RAX, notObject);
         cacheOf(miss);
-        Label byCache;
         a.bind(byCache);
         a.mov32(RDX, mem(RCX, kIcShape));
         a.alu32(7, RDX, mem(RAX, 0));

@@ -667,6 +667,7 @@ public:
     }
     void siteEnter() {}
     void siteRet() { ret(); }
+    void siteLeaf() { ret(); }
     void siteCallReg(Reg r, Reg keep)
     {
         push(keep);

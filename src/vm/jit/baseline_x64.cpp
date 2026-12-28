@@ -3008,7 +3008,7 @@ enum class Site : unsigned
     Call, New, GetElem, PutElem, GetProp, PutProp, GetGlobal, TypeOf, InstanceOf, Truth, Strict, Loose, Lt, Le, Gt, Ge, CallSpread, CallApply,
     Arith,                    // Add to UShr, then the same with an immediate, Inc and Dec (`arithSites`)
     Helper = Arith + 24,      // the helpers of `siteHelpers`: rdx 0 or 1, or 2 for what the interpreter is to run
-    Step = Helper + 72, Throw, Tier2, Tail, Ret, RetNew, BoxWritten,
+    Step = Helper + 72, Throw, Tier2, Tail, Ret, RetNew, BoxWritten, GetPropAt,
     Count
 };
 static_assert(unsigned(Site::Count) == sizeof(VM::siteCode) / sizeof(void*), "the VM has room for them");

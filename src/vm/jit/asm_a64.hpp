@@ -1459,6 +1459,13 @@ public:
         popX(30);
         ins(0xD65F0200u);  // ret x16
     }
+    /// Back from one before its `siteEnter`: x16 has not been written since the call.
+    void siteLeaf()
+    {
+        ins(0xAA1E03F1u);  // mov x17, x30
+        ins(0xAA1003FEu);  // mov x30, x16
+        ins(0xD65F0220u);  // ret x17
+    }
     /// The calls and jumps to them in code that will run from `rx`, `table` with the address of each piece.
     void linkSites(const std::uint8_t* rx, void* const* table) noexcept
     {

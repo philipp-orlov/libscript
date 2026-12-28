@@ -714,6 +714,24 @@ TEST(thePrinterGivesAnEsModuleInParts)
     CHECK_EQ(kinds(script::transpile("export const a = require('x');", "m.js", o)), std::string());
 }
 
+TEST(aScriptThatDeclaresItsParameterIsPrintedWithAnotherOne)
+{
+    script::TranspileOptions o;
+    o.form = script::TranspileOptions::Form::Function;
+    o.scriptParams = {"exports", "require", "module"};
+    for (const bool minify : {false, true}) {
+        o.minify = minify;
+        const auto run = [&](const std::string& source) {
+            js::Context ctx;
+            return ctx.eval("var e = {}; (" + script::transpile(source, "m.js", o).code + ")(e, 1, 2, 4); String(e.a)", "run.js").toString();
+        };
+        CHECK_EQ(run("const module = 3; exports.a = module + require;"), std::string("4"));
+        CHECK_EQ(run("let { x: module, ...require } = { x: 5, y: 6 }; exports.a = module + require.y;"), std::string("11"));
+        CHECK_EQ(run("class module {} exports.a = typeof module;"), std::string("function"));
+        CHECK_EQ(run("{ const module = 3; } var require; function f() { const exports = 1; } exports.a = module + require;"), std::string("3"));
+    }
+}
+
 TEST(aSourceGivenAwayPrintsTheSame)
 {
     // The source is freed once it is parsed: the printed names and literals are the tree's own.

@@ -2188,6 +2188,24 @@ void Printer::module(const Node& program, const ModuleSyntax& syntax)
 /// From this size of source the tree is freed apart (see transpile): below it a thread costs more than it saves.
 constexpr std::size_t kFreeApartBytes = std::size_t(512) << 10;
 
+/// The parameters of a script's function `fn` whose names its top level declares with `let`, `const` or `class` get names that no code
+/// reads: the source is one that runs as a module, where they are free.
+void giveWay(Node& fn)
+{
+    std::vector<const String*> names;
+    for (const NodePtr& s : fn.d->list) {
+        if (s->kind == NK::ClassDecl)
+            names.push_back(&s->text.str());
+        else if (s->kind == NK::VarDecl && s->varKind != VarKind::Var)
+            for (const NodePtr& d : s->list)
+                if (d->a)
+                    patternNames(*d->a, names);
+    }
+    for (const NodePtr& p : fn.list)
+        if (std::any_of(names.begin(), names.end(), [&](const String* name) { return *name == p->text.str(); }))
+            p->text = internal::ascii("%own_") + p->text.str();
+}
+
 /// `owned`, when given, is the text that `source` views: it is freed once it is parsed.
 TranspileResult transpileSource(std::string_view source, std::string* owned, std::string_view name, const TranspileOptions& options)
 {
@@ -2247,6 +2265,8 @@ TranspileResult transpileSource(std::string_view source, std::string* owned, std
     if (options.typescript)
         erase(*tree);
 #endif
+    if (!syntax.hasModuleSyntax && !options.scriptParams.empty())
+        giveWay(*tree->list[0]->a);
     TranspileResult result;
     ModuleInfo& info = result.info;
     for (const ModuleSyntax::Request& r : syntax.requests)

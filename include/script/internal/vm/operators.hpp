@@ -150,6 +150,9 @@ bool arrayIterationIntact(VM& vm, JSValue v);
 bool arrayIterationProtosIntact(VM& vm);
 /// Whether `v` is a string and strings iterate as made, so that its characters can be taken by index.
 bool stringIterationIntact(VM& vm, JSValue v);
+/// The same of a typed array of a class of the language's own, whose elements are there; and of all of a kind.
+bool typedIterationIntact(VM& vm, JSValue v);
+bool typedIterationProtosIntact(VM& vm, ElemKind kind);
 /// What `JNotArgs` tests: `v` is a plain array of `want & 0x7FFF` elements, of the shape arrays start with, and (bit 15) its
 /// iteration is as made. The array root shape is set on the first test.
 bool argsListIs(VM& vm, JSValue v, std::uint32_t want);

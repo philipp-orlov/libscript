@@ -132,9 +132,9 @@ TEST(hostCloneDataCopiesPlainDataAndRefusesTheRest)
     CHECK_EQ(clone("({ u: undefined })") == "{}true" && ctx.eval("'u' in copy", "<test>").toBool(), true);
     for (const char* refused :
          {"[1, , 3]", "(() => { const a = [1]; a.x = 1; return a; })()", "({ get g() { return 1; } })", "({ [Symbol('s')]: 1 })", "({ 0: 'a', b: 1 })",
-          "({ s: Symbol('v') })", "({ f() {} })", "Object.assign(new Date(0), { x: 1 })", "new (class M extends Map {})()", "new Map([[1, () => 1]])", "new Set([Symbol()])", "/a/", "Object.create(null)", "Object.create({ inherited: 1 })",
+          "({ s: Symbol('v') })", "({ f() {} })", "Object.assign(new Date(0), { x: 1 })", "new (class M extends Map {})()", "new Map([[1, () => 1]])", "new Set([Symbol()])", "Object.create(null)", "Object.create({ inherited: 1 })",
           "Object.freeze({ a: 1 })", "Object.defineProperty({}, 'h', { value: 1 })", "new (class X { constructor() { this.p = 1; } })()",
-          "new Proxy({}, {})", "(function () { return arguments; })(1)", "Math", "new Uint8Array(2)", "({ a: { b: [new WeakSet()] } })",
+          "new Proxy({}, {})", "(function () { return arguments; })(1)", "Math", "new Uint8Array(new ArrayBuffer(2, { maxByteLength: 4 }))", "new Uint8Array(new SharedArrayBuffer(2))", "new DataView(new ArrayBuffer(2))", "({ a: { b: [new WeakSet()] } })",
           "(() => { const o = {}; for (let i = 0; i < 700; i++) o['k' + i] = i; for (let i = 0; i < 690; i++) delete o['k' + i]; return o; })()"})
         CHECK_EQ(clone(refused), std::string("refused"));
     js::Value none;
@@ -565,6 +565,17 @@ TEST(plainDataIsCopiedByAFunctionOfTheEngine)
     CHECK_EQ(ctx.eval("var l = []; for (let i = 0; i < 100; i++) l.push({i, prev: l[i >> 1]}); var m = clone(l), good = 0;"
                       "for (let i = 1; i < 100; i++) good += m[i].i === i && m[i].prev === (i > 1 ? m[i >> 1] : m[0]) && m[i] !== l[i]; good").toInt(), 99);
     CHECK_EQ(ctx.eval("var n = 0; for (let i = 0; i < 20000; i++) n += clone([i, 'x', [i]])[2][0] === i; n").toInt(), 20000);
+    // Bytes, with their buffer when there is one, and RegExps.
+    CHECK_EQ(ctx.eval("class My extends Uint8Array {} var u = new My([1, 2, 3]); u.x = 1; var c = clone(u); u[0] = 9; [c, c.constructor.name, c.x, c.buffer.byteLength,"
+                      "clone(new Float64Array([1.5, NaN])), clone(new BigInt64Array(1)), clone(new Uint8Array()).length].join(' ')").toString(),
+             std::string("1,2,3 Uint8Array  3 1.5,NaN 0 0"));
+    CHECK_EQ(ctx.eval("var b = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]).buffer, o = {b, v: new Uint16Array(b, 2, 2), w: new Uint8Array(b, 1)}, c = clone(o); new Uint8Array(b).fill(0);"
+                      "[c.b !== b, c.v.buffer === c.b, c.w.buffer === c.b, c.v.byteOffset, c.v, c.w, c.b.byteLength, clone(new ArrayBuffer(0)).byteLength].join(' ')").toString(),
+             std::string("true true true 2 1027,1541 2,3,4,5,6,7,8 8 0"));
+    CHECK_EQ(ctx.eval("b = new Uint8Array(4); b.buffer.transfer(); [clone(b), clone(b.buffer), clone(new Uint8Array(new ArrayBuffer(2, {maxByteLength: 4})))].join(' ')").toString(),
+             std::string("  "));
+    CHECK_EQ(ctx.eval("var r = /a(b)/gi; r.lastIndex = 3; r.x = 1; var c = clone([r, r]); [c[0] !== r, c[0] === c[1], c[0], c[0].lastIndex, c[0].x, 'xAB'.replace(c[0], '$1')].join(' ')").toString(),
+             std::string("true true /a(b)/gi 0  xB"));
 }
 
 TEST(shortTextAndBytesByFunctionsOfTheEngine)

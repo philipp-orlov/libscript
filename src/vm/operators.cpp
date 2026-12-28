@@ -660,12 +660,44 @@ bool arrayIterationProtosIntact(VM& vm)
         return false;
     JSObject* family = vm.protos.iteratorFamilies[bi::kArrayIterator];
     JSValue* next = family->findOwn(vm, vm.atoms.next);
-    if (!next || *next != vm.origIteratorNext)
+    if (!next || *next != vm.origIteratorNext || family->findOwn(vm, vm.atoms.return_))  // (a `return` is called at an early end)
         return false;
     // Both as made: so they stay while nothing changes either object (a change moves the epoch).
     if (vm.watchMethod(vm.protos.array, vm.protos.array) && vm.watchMethod(family, family))
         vm.arrayIterationEpoch = vm.globalEpoch;
     return true;
+}
+
+bool typedIterationProtosIntact(VM& vm, ElemKind kind)
+{
+    if (vm.typedIterationEpoch != vm.globalEpoch)
+        vm.typedIterationKinds = 0;
+    const std::uint32_t bit = 1u << std::uint32_t(kind);
+    if ((vm.typedIterationKinds & bit) && !vm.compileRests)  // (as `arrayIterationProtosIntact`)
+        return true;
+    JSObject* const proto = vm.protos.typedArrays[std::size_t(kind)];
+    JSObject* const base = vm.protos.typedArray;
+    JSObject* const family = vm.protos.iteratorFamilies[bi::kArrayIterator];
+    if (proto->proto(vm) != base || proto->findOwn(vm, vm.atoms.symIterator))
+        return false;
+    const JSValue* const it = base->findOwn(vm, vm.atoms.symIterator);
+    const JSValue* const next = family->findOwn(vm, vm.atoms.next);
+    if (!it || *it != vm.origTypedValues || !next || *next != vm.origIteratorNext || family->findOwn(vm, vm.atoms.return_))
+        return false;
+    if (vm.watchMethod(proto, base) && vm.watchMethod(family, family)) {
+        vm.typedIterationEpoch = vm.globalEpoch;
+        vm.typedIterationKinds |= bit;
+    }
+    return true;
+}
+
+bool typedIterationIntact(VM& vm, JSValue v)
+{
+    if (!isObject(v) || asObject(v)->cls() != ObjClass::TypedArray)
+        return false;
+    auto* const t = static_cast<JSTypedArray*>(asObject(v));
+    return t->h.shape == vm.rootShapeFor(vm.protos.typedArrays[std::size_t(t->kind)], 0)->id && !bi::typedArrayOutOfBounds(t) &&
+           typedIterationProtosIntact(vm, t->kind);
 }
 
 bool stringIterationIntact(VM& vm, JSValue v)

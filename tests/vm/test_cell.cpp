@@ -145,6 +145,7 @@ TEST(cellsStillAliveWhenTheContextEndsAreFreedWithIt)
     ctx.reset();
 }
 
+#if !defined(__SANITIZE_ADDRESS__)  // (there every buffer comes from the system)
 TEST(aSmallPayloadTakesASmallBlock)
 {
     // The payload pool has classes from 16 bytes: of many blocks of one size, some two are that class apart.
@@ -165,6 +166,7 @@ TEST(aSmallPayloadTakesASmallBlock)
             f.vm.freePayload(reinterpret_cast<void*>(block), p[0]);
     }
 }
+#endif
 
 TEST(leanVecIsAVectorInOnePointer)
 {

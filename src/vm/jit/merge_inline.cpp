@@ -110,19 +110,29 @@ bool needsSelf(Op op)
     return op == Op::GetUpval || op == Op::PutUpval || op == Op::LoadCallee;
 }
 
+/// What walks something iterable: a `for...of`, an array pattern.
+bool iterOp(Op op)
+{
+    switch (op) {
+    case Op::IterInit: case Op::IterNext: case Op::JNotPairs: case Op::IterPair: case Op::IterClose: case Op::JNotScriptFn:
+    case Op::JNotPlainIter: case Op::CheckObject: case Op::IterBegin: case Op::GetIteratorObj:
+        return true;
+    default:
+        return false;
+    }
+}
+
 /// What a step (`stepBlock`) or a start (`startBlock`) has besides what `mergeOp` lets through.
 bool stepOp(Op op)
 {
     switch (op) {
     case Op::GenAt: case Op::GenGet: case Op::GenPut: case Op::GenRun: case Op::GenStop: case Op::GenRaw: case Op::GenEnd:
-    case Op::GenFn: case Op::GenStep: case Op::JNotAwaited: case Op::AwaitVal: case Op::JNotGen: case Op::IterInit:
-    case Op::IterNext: case Op::JNotPairs: case Op::IterPair: case Op::IterClose: case Op::JNotScriptFn: case Op::JNotPlainIter: case Op::CheckObject:
-    case Op::IterBegin: case Op::GetIteratorObj: case Op::CallSpread: case Op::CopyBox: case Op::GenNew: case Op::AsyncStop: case Op::AsyncRet:
+    case Op::GenFn: case Op::GenStep: case Op::JNotAwaited: case Op::AwaitVal: case Op::JNotGen: case Op::CallSpread: case Op::CopyBox: case Op::GenNew: case Op::AsyncStop: case Op::AsyncRet:
     case Op::AsyncFail: case Op::AsyncEnter: case Op::AsyncLeave: case Op::AsyncIterInit:
     case Op::AsyncGenNext:
         return true;
     default:
-        return false;
+        return iterOp(op);
     }
 }
 
@@ -463,7 +473,9 @@ bool mergeable(VM& vm, const CodeBlock* C, unsigned argc, bool extraArgs = false
         return argc <= 16 && C->lines.size() == n && !JSFunction::outOfLine(C->upvals.size()) && !(parentOf(vm, self)->flags & JSFunction::kNative);
     const bool rest = anyRest(C);
     extraArgs = extraArgs || rest || argc <= C->nparams + 8u;
-    if (!n || (copySize(C) > most && runSize(C) > most) || (!C->handlers.empty() && !startsOther(C)) || !C->evalScopes.empty() || C->lines.size() != n ||
+    // (One with a loop of an iterator or a handler counts whole, and may have half as much again.)
+    const bool small = copySize(C) <= most + most / 2;
+    if (!n || (copySize(C) > most && runSize(C) > most) || (!small && !C->handlers.empty() && !startsOther(C)) || !C->evalScopes.empty() || C->lines.size() != n ||
         (C->prof.empty() && !(C->flags & CodeBlock::kBuiltin)) || (argc > C->nparams && !extraArgs) || C->uid > 0x7fffffffu ||
         C->inlinedFrom || JSFunction::outOfLine(C->upvals.size()))
         return false;
@@ -513,7 +525,7 @@ bool mergeable(VM& vm, const CodeBlock* C, unsigned argc, bool extraArgs = false
             // (The registers that have them, passed on.)
         } else if (derived && op == Op::GetSuperCtor) {
             // (Of the function in the call's register.)
-        } else if (needsSelf(op) || (forNew && op == Op::FieldInit) ? !self : !mergeOp(op) && !(startsOther(C) && stepOp(op))) {
+        } else if (needsSelf(op) || (forNew && op == Op::FieldInit) ? !self : !mergeOp(op) && !(small && iterOp(op)) && !(startsOther(C) && stepOp(op))) {
             return false;
         }
         if (op != Op::RestList && op != Op::CallSpread && (opt::opRegsOf(*C, j) & opt::kListed) && !effectsIn(*C, j).ok)
@@ -2776,6 +2788,8 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
         if (s.callee)
             ++s.callee->refs;
     }
+    for (const InlineSite& s : d->inlineSites)
+        d->mixedStrict = d->mixedStrict || (s.callee && ((s.callee->flags ^ d->flags) & CodeBlock::kStrict));
     // The loop heads of the first block, where they are now (`CodeBlock::loopHeads` of a copy): through `c`'s own pairs
     // when `c` is a copy already.
     if (!c->inlineSites.empty()) {

@@ -453,6 +453,8 @@ int mapLookup(JSValue map, JSValue key, JSValue* out);
 bool mapStore(JSValue map, JSValue key, JSValue value);
 /// A new RegExp object (a literal's, or `new RegExp`): owned, or the exception sentinel with a SyntaxError.
 JSValue newRegExp(VM& vm, StringView pattern, StringView flags);
+/// A new RegExp object with the pattern and the flags of the RegExp `from`, `lastIndex` 0. Owned.
+JSValue cloneRegExp(VM& vm, JSObject* from);
 /// A regular expression literal: its pattern and flags are string constants of the code.
 JSValue newRegExpLiteral(VM& vm, JSValue pattern, JSValue flags);
 /// Lets go of `VM::madeRegExps`.
@@ -532,8 +534,8 @@ JSValue arraySortGeneric(VM& vm, JSValue self, const JSValue* args, std::uint32_
 JSValue sortDenseArray(VM& vm, JSValue array, JSValue compare);
 /// The end of `Array.prototype.sort`: `items`, then as many undefineds and holes, are the elements of the array `self` (the
 /// comparison may have changed it); an owned value, or the exception sentinel.
-/// `mergeSort` of `items` by the function `compare` in JavaScript, which optimized code calls sooner than C++ does: 1 when it is
-/// done, -1 when it threw, 0 when it is not worth it (`worthScript`).
+/// `mergeSort` of `items` by the function `compare` in JavaScript, where optimized code runs `compare` in place: 1 when it is
+/// done, -1 when it threw, 0 when it is not worth it (`worthScript`) or another comparison has that sort (`VM::mergedCompare`).
 int mergeInScript(VM& vm, Vec<JSValue>& items, JSValue compare);
 JSValue sortedBack(VM& vm, JSValue self, const Vec<JSValue>& items, std::uint32_t undefinedCount, std::uint32_t holes);
 /// `Array.prototype.sort`, and as it is when it is not left to JavaScript.

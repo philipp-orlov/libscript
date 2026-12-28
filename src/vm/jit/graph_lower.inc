@@ -318,8 +318,8 @@ struct GraphLower
         case Op::NewObject: case Op::NewArray: case Op::Closure: case Op::New: case Op::LoadCallee: case Op::NewThis: case Op::NewRegExp:
             return op == Op::New && k != 0 ? ty::Any : ty::Obj;
         case Op::NewBox: case Op::CopyBox: case Op::FnBox: return ty::Box;
-        case Op::IterInit: case Op::IterNext: return k == 1 && (alongArray(i) || alongString(i) || iterates(i) == elemprof::kTableIter) ? ty::Int : ty::Any;
-        case Op::IterPair: return k == 2 && !noted(i, note::Shape) && (within(g(in.b + 1u), ty::Int) || walksMap(i - 1)) ? ty::Int : ty::Any;
+        case Op::IterInit: case Op::IterNext: return k == 1 && (alongArray(i) || alongString(i) || iterates(i) == elemprof::kTableIter || alongTyped(i, nullptr)) ? ty::Int : ty::Any;
+        case Op::IterPair: return k == 0 && alongEntries(i - 1) ? ty::Int : k == 2 && !noted(i, note::Shape) && (within(g(in.b + 1u), ty::Int) || walksMap(i - 1)) ? ty::Int : ty::Any;
         case Op::GetElem: {
             const std::uint16_t ep = i < code.elemProf.size() ? code.elemProf[i] : 0;
             if (noted(i, note::NotNum | note::Miss))
@@ -1203,6 +1203,23 @@ struct GraphLower
         const Id len = lengthTyped(o, kind, put, data);
         return make(graph::NOp::CkBound, 0, idx, len);
     }
+    /// The element `idx` of a typed array with its elements at `data`; `in1`: the check that it has one.
+    Id ldTyped(Id data, Id idx, ElemKind kind, Id in1)
+    {
+        using namespace graph;
+        Node n;
+        n.op = NOp::LdTyped;
+        n.aux = std::uint32_t(kind);
+        const bool flt = kind == ElemKind::Float32 || kind == ElemKind::Float64;
+        n.rep = flt ? Rep::F64 : Rep::I32;
+        n.type = flt ? ty::Num : ty::Int;
+        n.flag = flt ? kFDirty : 0;
+        n.in[0] = data;
+        n.in[1] = idx;
+        n.in[2] = in1;
+        const Id v = put(n);
+        return kind == ElemKind::Uint32 ? make(NOp::U2F, ty::Num, v) : v;
+    }
     /// The length of such an array, and where its elements are.
     Id lengthTyped(Id o, ElemKind kind, bool put, Id* data)
     {
@@ -1982,6 +1999,56 @@ struct GraphLower
                B.vm_.stringIterationEpoch == B.vm_.globalEpoch &&
                !noted(i, graph::note::NotInt | graph::note::NotNum | graph::note::Miss | graph::note::Other);
     }
+    /// A field of the state in an iterator's cell (as `generatorState` reads one).
+    Id iterField(Id o, std::int32_t field, std::uint8_t size)
+    {
+        const Id v = make1(NOp::LdGen, size ? graph::ty::Int : graph::ty::Any, o, 0, std::uint32_t(field));
+        at(v).cond = size;
+        return v;
+    }
+    /// Whether it has been a typed array of one kind.
+    bool alongTyped(std::uint32_t i, ElemKind* kind) const
+    {
+        const std::uint16_t met = i < code.elemProf.size() ? code.elemProf[i] : 0;
+        const std::uint32_t kinds = met == elemprof::kDoublesIter ? 1u << std::uint32_t(ElemKind::Float64) : met == elemprof::kTypedIter ? code.elemKinds[i] : 0;
+        if (!kinds || (kinds & (kinds - 1)) || noted(i, graph::note::Shape | graph::note::NotInt | graph::note::NotNum | graph::note::Miss | graph::note::Other))
+            return false;
+        const ElemKind k = ElemKind(__builtin_ctz(kinds));
+        if (kind)
+            *kind = k;
+        return typedIterationProtosIntact(B.vm_, k) && B.vm_.typedIterationEpoch == B.vm_.globalEpoch;
+    }
+    /// Whether the `JNotPairs` at `i` has met the entries of plain arrays only (`a.entries()`), and the code after it is a loop's.
+    bool alongEntries(std::uint32_t i) const
+    {
+        return i < code.elemProf.size() && code.code[i].opcode() == Op::JNotPairs && code.elemProf[i] == elemprof::kArrayEntries && code.prof[i] == kPairsSeen &&
+               !noted(i, graph::note::Shape) && !noted(i + 1, graph::note::Shape | graph::note::Miss);
+    }
+    /// The test that ends a loop, of an iterator instruction before it that knows more than that its `JHole` finds no hole: `none`
+    /// (a truth value) says that there was no element. `v` of the step is a value the way on makes itself (`stepValue`).
+    struct Step { std::uint32_t block, test, on; Id none, v, data, at, length; ElemKind kind; };
+    graph::List<Step> steps_;
+    /// The `JHole` of the step at `i_`, which writes `a` and `n - 1` registers after it: ~0 unless it is the next instruction, and nothing
+    /// reads those registers where it jumps to.
+    std::uint32_t stepTest(unsigned a, unsigned n) const
+    {
+        const graph::FBlock& f = F.blocks[b_];
+        const std::uint32_t j = opt::nextOf(code, i_);
+        const auto& to = G.blocks[b_].succs;
+        if (j >= f.end || code.code[j].opcode() != Op::JHole || code.code[j].a != a || to.size() != 2 || F.blocks[to[0]].preds.size() != 1 || F.blocks[to[0]].cold)
+            return ~0u;
+        for (unsigned r = a; r < a + n; ++r)
+            if (ssa::bitTest(F.blocks[to[1]].liveIn, r))
+                return ~0u;
+        return j;
+    }
+    /// At the start of block `b_`: the element of a typed array whose step came here.
+    void stepValue()
+    {
+        for (const Step& s : steps_)
+            if (s.on == b_ && s.v != kNo)
+                nodeOf_[s.v] = ldTyped(s.data, s.at, s.kind, make(NOp::CkBound, 0, s.at, s.length));
+    }
     /// What the iteration at `i` has met, when it is of one kind and no array (`elemprof::kTableIter`, `kGenIter`), else 0.
     std::uint8_t iterates(std::uint32_t i) const
     {
@@ -1993,7 +2060,7 @@ struct GraphLower
     bool walksMap(std::uint32_t i) const
     {
         return i < code.prof.size() && code.code[i].opcode() == Op::JNotPairs && code.prof[i] == kPairsSeen &&
-               !noted(i, graph::note::Shape | graph::note::NotInt | graph::note::NotNum | graph::note::Miss | graph::note::Other);
+               !(i < code.elemProf.size() && code.elemProf[i]) && !noted(i, graph::note::Shape | graph::note::NotInt | graph::note::NotNum | graph::note::Miss | graph::note::Other);
     }
     /// One step of the walk of a Map or a Set, whose class is checked: the end of the next entry, 0 without one. `state`: the
     /// number of that entry, or the one there was.
@@ -2034,9 +2101,33 @@ struct GraphLower
                 def(kint(0), 1);
             } else {
                 const Id at0 = asI32(reg(in.b + 1u));
-                def(pureC(ty::Str | ty::Hole, reinterpret_cast<std::uint64_t>(&graphNextChar), {CCallee::kVm, 0, 1}, o, make(NOp::BoxI32, ty::Int, at0)), 0);
+                def(make(NOp::NextChar, ty::Str | ty::Hole, o, at0), 0);
                 def(make(NOp::AddI, ty::Int, at0, kint(1)), 1);
             }
+            return true;
+        }
+        if (ElemKind kind; op != Op::GetIteratorObj && alongTyped(i_, &kind)) {
+            Id data;
+            if (op == Op::IterInit) {
+                ckEpoch();
+                ckShape(o, B.vm_.rootShapeFor(B.vm_.protos.typedArrays[std::size_t(kind)], 0)->id);
+                // (An empty one may have lost its buffer.)
+                const Id some = make(NOp::CkI, 0, lengthTyped(o, kind, false, &data));
+                at(some).cond = graph::NE;
+                at(some).flag |= kFImm;
+                def(o, 0);
+                def(kint(0), 1);
+                return true;
+            }
+            const std::uint32_t test = in.c ? ~0u : stepTest(in.a, 1);
+            if (test == ~0u || !within(think(in.b + 1u), ty::Int))
+                return false;
+            const Id at0 = asI32(reg(in.b + 1u), false), len = lengthTyped(o, kind, false, &data);
+            // (It has not become shorter than what was read: that ends the loop, or is an error.)
+            at(make(NOp::CkI, 0, at0, len)).cond = LE;
+            steps_.push_back({b_, test, G.blocks[b_].succs[0], cmp(NOp::CmpI, GE, at0, len), F.real(defAt_), data, at0, len, kind});
+            def(konst(JSValue::hole()), 0);
+            def(make(NOp::AddI, ty::Int, at0, kint(1)), 1);
             return true;
         }
         if (op == Op::GetIteratorObj || !alongArray(i_)) {
@@ -2090,7 +2181,8 @@ struct GraphLower
         const JSValue* next = family->findOwn(vm, vm.atoms.next);
         ValidityCell* const ofArray = vm.validityOf(vm.protos.array);
         ValidityCell* const ofNext = vm.validityOf(family);
-        if (!iter || !next || *iter != vm.origArrayValues || *next != vm.origIteratorNext || !ofArray->valid || !ofNext->valid)
+        if (!iter || !next || *iter != vm.origArrayValues || *next != vm.origIteratorNext || !ofArray->valid || !ofNext->valid ||
+            family->findOwn(vm, vm.atoms.return_))
             return false;
         make(NOp::LdLenAny, ty::Int, o, ckShape(o, vm.arrayRootShape));  // (an array of some class: its length is not wanted)
         const auto still = [&](ValidityCell* cell, const JSValue* slot, JSValue value) {
@@ -2202,16 +2294,20 @@ struct GraphLower
         *tok = ckShape(o, pc.shape);
         return o;
     }
-    /// Whether plain objects of shape `s` have no name that a whole number could be, but on `Object.prototype`.
+    /// Whether plain objects of shape `s` are lists of a length alone (`{ length: n }`): they have no name that a whole number could
+    /// be, but on `Object.prototype`. (What has no `length` is a table that is being filled.)
     bool noNumbers(const Shape& s) const
     {
+        bool list = false;
         if (s.isDictionary() || s.proto != B.vm_.protos.object)
             return false;
-        for (const Shape* q = &s; q->count; q = q->parent)
+        for (const Shape* q = &s; q->count; q = q->parent) {
+            list |= q->key == B.vm_.atoms.length;
             if (isString(JSValue::cell(q->key)))
                 if (const StringView name = asString(JSValue::cell(q->key))->text(); name.empty() || name[0] < u'A')
                     return false;
-        return true;
+        }
+        return list;
     }
     /// What the place `o[k]` in hand found under one symbol or name in objects of one shape (`ElemCache`), while such objects live. Null
     /// for a place that has met more, and where `k` need not be a symbol.
@@ -2318,6 +2414,7 @@ struct GraphLower
                 return true;
         }
         const std::uint16_t ep = elemKinds();
+        const std::uint16_t named = elemprof::kNamed | elemprof::kOther;
         const std::uint16_t plain = elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray;
         if (noted(i_, note::NotNum) && !noted(i_, note::Miss | note::Other) && ep && !(ep & ~plain) && (think(in.c) & ty::Str)) {
             // Arrays by names that are numbers (`for (i in a) a[i]`).
@@ -2347,11 +2444,13 @@ struct GraphLower
             }
             return true;
         }
-        if (noted(i_, note::Shape) && !noted(i_, note::NotNum | note::Other | note::Miss) && ep == elemprof::kNamed && B.megaTable() &&
-            within(think(in.c), ty::Str | ty::Sym)) {
-            // Objects of several shapes: by the table.
+        if (noted(i_, note::Shape) && !noted(i_, note::NotNum | note::Other | note::Miss) && (ep & named) && !(ep & ~(named | plain)) && B.megaTable() &&
+            (think(in.c) & (ty::Str | ty::Sym))) {
+            // Objects of several shapes: by the table (the guess of one shape, `keyedSite`, may have come first).
             const Id o = asTag(reg(in.b));
-            def(readTable(o, asTag(reg(in.c)), ckType(o, ty::Cell), 0));
+            const Id v = readTable(o, asTag(reg(in.c)), ckType(o, ty::Cell), 0);
+            at(v).cond = ep & plain ? kArrays : 0;
+            def(v);
             return true;
         }
         if (noted(i_, note::NotNum | note::Other) || (noted(i_, note::Shape) && !severalClasses()))
@@ -2372,25 +2471,13 @@ struct GraphLower
             const Id idx = index(in.c);
             Id data;
             const Id in1 = inTyped(o, kind, idx, false, &data);
-            Node n;
-            n.op = NOp::LdTyped;
-            n.aux = std::uint32_t(kind);
-            const bool flt = kind == ElemKind::Float32 || kind == ElemKind::Float64;
-            n.rep = flt ? Rep::F64 : Rep::I32;
-            n.type = flt ? ty::Num : ty::Int;
-            n.flag = flt ? kFDirty : 0;
-            n.in[0] = data;
-            n.in[1] = idx;
-            n.in[2] = in1;
-            const Id v = put(n);
-            def(kind == ElemKind::Uint32 ? make(NOp::U2F, ty::Num, v) : v);
+            def(ldTyped(data, idx, kind, in1));
             return true;
         }
         if (const Id nth = listed(o, asTag(reg(in.c))); nth != kNo) {
             def(nth);
             return true;
         }
-        const std::uint16_t named = elemprof::kNamed | elemprof::kOther;
         if (ep && !(ep & ~named) && within(think(in.c), ty::Int) && !noted(i_, note::Miss | note::Shape)) {
             // A table of whole numbers. What is not in it is undefined while `Object.prototype` has no such name.
             const Id idx = index(in.c);
@@ -2497,7 +2584,7 @@ struct GraphLower
             return true;
         }
         const std::uint16_t ep = elemKinds();
-        const bool byName = ep == elemprof::kOther && within(think(in.b), ty::Str | ty::Sym);  // (objects of several shapes: by the table)
+        const bool byName = ep == elemprof::kOther && (think(in.b) & (ty::Str | ty::Sym));  // (objects of several shapes: by the table)
         if (noted(i_, note::NotNum | note::Other) || (noted(i_, note::Shape) && !severalClasses() && !byName))
             return false;
         const Id o = asTag(reg(in.a));
@@ -3974,9 +4061,11 @@ struct GraphLower
         }
         // `v !== undefined || k in a` right after `v = a[k]`: the place holds something, as it did for the read.
         ObjClass cls;
-        for (std::uint32_t j = i_; within(think(in.b), ty::Int) && j-- > 0 && i_ - j < 8;)
+        const std::uint16_t met = i_ < code.elemProf.size() ? code.elemProf[i_] : 0;  // (of whole numbers only: `jitIn`)
+        const bool number = within(think(in.b), ty::Int) || (met && (think(in.b) & ty::Int));
+        for (std::uint32_t j = i_; number && j-- > 0 && i_ - j < 8;)
             if (const Ins& read = code.code[j]; read.opcode() == Op::GetElem && read.b == in.c && read.c == in.b && j < code.elemProf.size() &&
-                                                code.elemProf[j] && oneClass(code.elemProf[j], &cls)) {
+                                                code.elemProf[j] && oneClass(met ? met : code.elemProf[j], &cls)) {
                 const Id idx = index(in.b), tok = ckCls(o, cls);
                 const Id in1 = make(NOp::CkBound, 0, idx, make(NOp::LdLen, ty::Int, o, tok)), els = make(NOp::LdElems, 0, o, tok);
                 if (cls == ObjClass::NumArray)
@@ -3986,8 +4075,19 @@ struct GraphLower
                 def(konst(JSValue::boolean(true)));
                 return true;
             }
+        if (met == elemprof::kOther && number && B.vm_.realms_.empty() && B.vm_.plainHoleStores()) {
+            // A whole number in a table of them, or in no object's prototype.
+            const Id idx = index(in.b), tok = ckCls(o, ObjClass::Plain);
+            ckValid(B.vm_.holeStoreCell());
+            const Id v = make(NOp::LdInt, ty::Any & ~(ty::Uninit | ty::Box), o, idx, make(NOp::LdDict, 0, o, tok));
+            at(v).in[3] = tok;
+            at(v).aux = 3;
+            const Id has = cmpBits(NE, v, kHole);
+            def(has);
+            return true;
+        }
         // (A symbol may be a private name, which no prototype and no trap is asked for.)
-        if (!(think(in.b) & ty::Str))
+        if (!(think(in.b) & ty::Str) || met)
             return false;
         ckType(key, ty::Str);
         const Id v = hasOwn(o, key);
@@ -4218,6 +4318,10 @@ struct GraphLower
         }
         if (kind == 2 && !noted(i_, note::Shape) && listAsSeen(v))
             return;
+        // Always the jump: of what is no object no script function, and `IterInit` takes what never ran the way on here as well.
+        const auto& to = G.blocks[b_].succs;
+        if (to.size() > 1 && ((kind == 1 && !(typeReg(in.a) & ty::Obj)) || (kind == 3 && F.blocks[to[0]].cold)))
+            return branch(kint(0), false);
         const Id c = make1(NOp::IsTest, ty::Bool, v, kind == 0 ? i_ : kind == 2 ? in.b : 0, kind);
         branch(c, false);
     }
@@ -4794,6 +4898,17 @@ struct GraphLower
                 generic();
             return;
         case Op::JNotPairs: {
+            if (alongEntries(i_) && arraysWatched()) {
+                const Id o = asTag(reg(in.a)), next = asTag(reg(in.a + 1u));
+                ckEpoch();
+                ckCls(o, ObjClass::Iterator);
+                make1(NOp::CkFlags, 0, o, 0, cellflags::kHasRare);  // (its state is in its cell)
+                B.holdValue(B.vm_.origNativeNext[bi::kArrayIterator]);
+                ckBits(next, B.vm_.origNativeNext[bi::kArrayIterator].bits);
+                ckBits(iterField(o, iterLayout().how, 2), JSValue::int32(bi::arrayIterLayout().arrayPairs).bits);
+                branch(kint(1), false);
+                return;
+            }
             // The walk of a Map, while arrays iterate as made; an array's has a number for its state too.
             if (!(within(typeReg(in.a + 1u), ty::Int) || walksMap(i_)) || noted(i_, note::Shape) || !arraysWatched())
                 return branchGeneric();
@@ -4804,6 +4919,24 @@ struct GraphLower
             return;
         }
         case Op::IterPair: {
+            if (const std::uint32_t test = alongEntries(i_ - 1) && arraysWatched() ? stepTest(in.a, 2) : ~0u; test != ~0u) {
+                // Along an array: the iterator's own index, and its end, which it keeps.
+                const ArrayIterLayout A = bi::arrayIterLayout();
+                const Id o = asTag(reg(in.b));
+                ckBits(iterField(o, A.finished, 2), JSValue::int32(0).bits);
+                const Id a = iterField(o, A.target, 0), at0 = asI32(iterField(o, A.index, 1));
+                const Id v = make(NOp::LdElemAny, ty::Any & ~(ty::Uninit | ty::Box), a, at0, ckCell(a));
+                at(v).aux = elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray;
+                at(v).cond = 1;
+                const Id after = make(NOp::AddI, ty::Int, at0, kint(1)), none = cmpBits(EQ, v, kHole);
+                at(make1(NOp::StGen, 0, o, 0, std::uint32_t(A.index), after)).cond = 4;
+                at(make1(NOp::StGen, 0, o, 0, std::uint32_t(A.finished), none)).cond = 1;
+                steps_.push_back({b_, test, 0, none, kNo, kNo, kNo, kNo, ElemKind::Int8});
+                def(at0, 0);
+                def(v, 1);
+                def(reg(in.b + 1u), 2);
+                return;
+            }
             if (!(within(typeReg(in.b + 1u), ty::Int) || walksMap(i_ - 1)) || noted(i_, note::Shape) || !tableLayout().ok)
                 return generic();
             const Id o = asTag(reg(in.b));
@@ -4838,7 +4971,12 @@ struct GraphLower
             branch(kint(1), false);
             return;
         }
-        case Op::JHole: branch(cmpBits(EQ, asTag(reg(in.a)), kHole), true); return;
+        case Op::JHole:
+            for (const Step& s : steps_)
+                if (s.block == b_ && s.test == i_)
+                    return branch(s.none, true);
+            branch(cmpBits(EQ, asTag(reg(in.a)), kHole), true);
+            return;
         case Op::JNotCallee: branch(cmp(NOp::CmpT, EQ, asTag(reg(in.a)), make(NOp::LdFn, ty::Obj)), false); return;
         case Op::JNotCode: codeTest(); return;
         case Op::JNotGen:
@@ -4964,6 +5102,7 @@ struct GraphLower
             }
             F.liveAfter(b, after_);
             defAt_ = f.defs;
+            stepValue();
             for (std::uint32_t i = f.start; i < f.end && !ended_; i = opt::nextOf(code, i), ++k_) {
                 i_ = i;
                 state_ = kNo;
@@ -4976,7 +5115,8 @@ struct GraphLower
                 const Id made = defAt_;
                 for (std::uint16_t r : F.eff[i].wr)
                     name_[r] = defAt_++;
-                if (!ended_ && defAt_ != made && asked_[F.real(made)] && within(guessOf(made), ty::Num))
+                // (Not of a value `stepValue` makes.)
+                if (!ended_ && defAt_ != made && (steps_.empty() || steps_.back().v != F.real(made)) && asked_[F.real(made)] && within(guessOf(made), ty::Num))
                     settleKind(made, i, liveState(opt::nextOf(code, i), 1, afterOf(k_), name_.data()));
             }
             if (ended_)

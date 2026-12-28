@@ -12214,6 +12214,7 @@ bool Baseline::ssaArrayIterPristine()
     const JSValue* iter = vm_.protos.array->findOwn(vm_, vm_.atoms.symIterator, &attrs);
     const JSValue* next = vm_.protos.iteratorFamilies[bi::kArrayIterator]->findOwn(vm_, vm_.atoms.next, &attrs);
     return iter && next && *iter == vm_.origArrayValues && *next == vm_.origIteratorNext &&
+           !vm_.protos.iteratorFamilies[bi::kArrayIterator]->findOwn(vm_, vm_.atoms.return_) &&
            vm_.validityOf(vm_.protos.array)->valid && vm_.validityOf(vm_.protos.iteratorFamilies[bi::kArrayIterator])->valid;
 }
 

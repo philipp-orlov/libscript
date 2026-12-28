@@ -2157,10 +2157,18 @@ bool initRefused(VM& vm, JSObject* o, Key key, JSValue value, bool* done)
 /// mapping that ended is kept.
 constexpr std::uint32_t kArgMapped = 0x7FFFFFFFu, kArgSaved = 0x80000000u;
 
-/// A step of a walk by index over an array that became sparse since the walk began (`makeSparse`): `*done` at or past
+/// A step of a walk by index over a typed array, or over an array that became sparse since the walk began (`makeSparse`): `*done` at or past
 /// its `length`, else the element, owned (an exception when the read threw one).
 static JSValue sparseStep(VM& vm, JSValue src, std::uint32_t index, bool* done)
 {
+    if (asObject(src)->cls() == ObjClass::TypedArray) {
+        auto* const t = static_cast<JSTypedArray*>(asObject(src));
+        *done = false;
+        if (bi::typedArrayOutOfBounds(t))
+            return vm.throwError(ErrorCode::TypeError, "the typed array's buffer is detached or too short for it");
+        *done = index >= t->length;
+        return *done ? JSValue::undefined() : typedGet(vm, t, index);
+    }
     *done = index >= sparseLength(vm, asObject(src));
     if (*done)
         return JSValue::undefined();
@@ -5435,7 +5443,7 @@ L_ForInHas: {
 }
 L_IterInit: {
     const JSValue src = R[ins->b];
-    if (!arrayIterationIntact(vm, src) && !stringIterationIntact(vm, src)) {
+    if (!arrayIterationIntact(vm, src) && !stringIterationIntact(vm, src) && !typedIterationIntact(vm, src)) {
         fr->pc = pc;
         JSValue iterator, next;
         if (bi::tableWalk(vm, src, &next)) {
@@ -5447,7 +5455,7 @@ L_IterInit: {
         }
         if (!iteratorOf(vm, src, &iterator, &next))
             FAIL();
-        // Registers a and a+1: the iterator and its `next`; the pair is an index for an array or a string.
+        // Registers a and a+1: the iterator and its `next`; the pair is an index for an array, a typed array or a string.
         setReg<Def>(vm, R[ins->a + 1], keptNext(vm, next));
         setReg<Def>(vm, R[ins->a], iterator);
         NEXT();
@@ -6913,17 +6921,28 @@ int jitDelegateDone(VM& vm, std::uint32_t index)
     return delegateDone(vm, vm.frameTop - 1, c.ins);
 }
 
-int jitIterBegin(VM& vm, std::uint32_t index)
-{
-    const JitCtx c = jitCtx(vm, index, false);
-    return iterBegin(vm, c.R, *c.ins);
-}
-
 static void noteIter(CodeBlock* code, std::uint32_t index, std::uint8_t what)
 {
     if (code->elemProf.empty())
         code->elemProf.assign(code->code.size(), 0);
     code->elemProf[index] |= what;
+}
+
+/// An `IterInit` or an `IterNext` that met the typed array `t`.
+static void noteTyped(CodeBlock* code, std::uint32_t index, JSValue t)
+{
+    const ElemKind kind = static_cast<JSTypedArray*>(asObject(t))->kind;
+    noteIter(code, index, kind < ElemKind::Float64 ? elemprof::kTypedIter : kind == ElemKind::Float64 ? elemprof::kDoublesIter : elemprof::kOtherIter);
+    if (code->elemKinds.empty())
+        code->elemKinds.assign(code->code.size(), 0);
+    if (kind < ElemKind::Float64)
+        code->elemKinds[index] |= std::uint8_t(1u << std::uint32_t(kind));
+}
+
+int jitIterBegin(VM& vm, std::uint32_t index)
+{
+    const JitCtx c = jitCtx(vm, index, false);
+    return iterBegin(vm, c.R, *c.ins);
 }
 
 int jitGetIteratorObj(VM& vm, std::uint32_t index)
@@ -7026,6 +7045,13 @@ int jitIn(VM& vm, std::uint32_t index)
         return 0;
     const JSValue key = c.R[c.ins->b], o = c.R[c.ins->c];
     noteTrapOf(vm, c.code, index, o, TrapSet::kHas);
+    if (key.isInt32())
+        noteElem(c.code, index, o);  // (for the graph tier's `inObject`)
+    if (key.isInt32() && key.asInt32() >= 0 && isObject(o) && asObject(o)->cls() == ObjClass::Plain)
+        if (const JSValue has = JSValue::raw(scriptVmJitHasIndex(&vm, o.bits, std::uint32_t(key.asInt32()))); has.bits) {
+            setReg(vm, c.R[c.ins->a], JSValue::boolean(!has.isHole()));
+            return 1;
+        }
     if (const std::uint64_t has = isSymbol(key) && static_cast<ecmascript::SymbolCell*>(key.asCell())->isPrivate ? 0 : scriptVmReflect(&vm, o.bits, key.bits, 2)) {
         setReg(vm, c.R[c.ins->a], JSValue::raw(has));
         return 1;
@@ -7476,7 +7502,9 @@ std::int64_t jitSpreadArgs(VM& vm, std::uint32_t index)
 
 int jitIsPairs(VM* vm, JSValue iterator, JSValue next) noexcept
 {
-    return pairIterator(*vm, iterator, next);
+    if (!pairIterator(*vm, iterator, next))
+        return 0;
+    return !next.isNumber() && bi::iteratorStateOf(asObject(iterator))->how == bi::IteratorState::kArrayPairs ? 2 : 1;
 }
 
 int jitAwaited(VM* vm, JSValue v) noexcept
@@ -7582,7 +7610,10 @@ int jitIterInit(VM& vm, std::uint32_t index)
     const bool array = arrayIterationIntact(vm, src);
     if (!array)
         noteNotArray(c.code, index);
-    if (!array && !stringIterationIntact(vm, src)) {
+    const bool typed = !array && typedIterationIntact(vm, src);
+    if (typed)
+        noteTyped(c.code, index, src);
+    if (!array && !typed && !stringIterationIntact(vm, src)) {
         // Any other iterable.
         JSValue iterator, next;
         const bool walk = bi::tableWalk(vm, src, &next);
@@ -7772,6 +7803,8 @@ int jitIterNext(VM& vm, std::uint32_t index)
             owned = true;
         }
     } else if (isObject(src)) {
+        if (asObject(src)->cls() == ObjClass::TypedArray)
+            noteTyped(c.code, index, src);
         out = sparseStep(vm, src, std::uint32_t(at), &done);
         if (out.isException())
             return 0;
@@ -8095,6 +8128,57 @@ static Key nameOf(VM& vm, JSValue k) noexcept
     d.indexInts();
 }
 
+/// `n in o` for a plain object: true, a hole if not; 0 where that is not all there is to it.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitHasIndex(VM* vm, std::uint64_t objectBits, std::uint32_t n) noexcept
+{
+    Key key = nullptr;
+    std::uint64_t has = JSValue::hole().bits;
+    for (JSObject* o = asObject(JSValue::raw(objectBits)); o; o = o->proto(*vm)) {
+        if (o->cls() != ObjClass::Plain || answersForKeys(o)) {
+            has = 0;
+            break;
+        }
+        bool known;
+        JSValue* slot = o->intSlot(n, &known);
+        if (!known && (o->shapeOf(*vm)->flags & (Shape::kIndexNames | Shape::kDictionary))) {
+            askInts(*vm, o);
+            if (!key && !(key = nameOf(*vm, JSValue::int32(std::int32_t(n))))) {
+                has = 0;
+                break;
+            }
+            slot = o->findOwn(*vm, key);
+        }
+        if (slot) {
+            has = JSValue::boolean(true).bits;
+            break;
+        }
+    }
+    if (key)
+        detail::decRef(key);
+    return has;
+}
+
+/// `o` was just written by a whole number, at a place that does so often: with a few such names and no other it becomes a
+/// dictionary, which is read by a number at once (`Dictionary::ints`).
+static void tableOfInts(VM& vm, JSObject* o) noexcept
+{
+    constexpr std::uint32_t kFew = 4, kMost = 64;
+    const Shape* const s = o->shapeOf(vm);
+    if (s->isDictionary() || s->count < kFew || s->count > kMost || !(s->flags & Shape::kIndexNames) || o->proto(vm) != vm.protos.object)
+        return;
+    std::uint32_t n;
+    for (const Shape* q = s; q->count; q = q->parent)
+        if (!isString(JSValue::cell(q->key)) || !arrayIndexOf(q->key, &n))
+            return;
+    try {
+        o->toDictionary(vm);
+    } catch (...) {  // (no memory: it stays as it is)
+        return;
+    }
+    o->rare()->dict->intInside = o->h.aux;
+    o->rare()->dict->indexInts();
+}
+
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitKeyedRead(VM* vm, std::uint64_t objectBits, std::uint64_t keyBits) noexcept
 {
     const JSValue base = JSValue::raw(objectBits), k = JSValue::raw(keyBits);
@@ -8169,7 +8253,7 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitKeyedPut(VM* vm, std::uint64_
         } else if (plainAdd(*vm, o, key)) {
             try {
                 ContextImpl::NoCollectScope none(vm->ctx);
-                o->putOwn(*vm, key, JSValue::raw(v), attr::kDefault);
+                o->addProperty(*vm, key, JSValue::raw(v), attr::kDefault);
                 retain(JSValue::raw(v));
                 done = true;
             } catch (...) {  // (no memory: nothing was stored)
@@ -8177,6 +8261,9 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitKeyedPut(VM* vm, std::uint64_
         }
     }
     detail::decRef(key);
+    // (A number far past how many names it has: `Dictionary::ints` would not reach it.)
+    if (done && JSValue::raw(keyBits).isInt32() && JSValue::raw(keyBits).asInt32() < 1024)
+        tableOfInts(*vm, o);
     return done;
 }
 
@@ -8532,6 +8619,8 @@ int jitPutElem(VM& vm, std::uint32_t index)
         learnPrivate(vm, pc, base, k, true);
         return 1;
     }
+    if (!named && !isObject(k) && scriptVmJitKeyedPut(&vm, base.bits, k.bits, R[ins->c].bits))
+        return 1;
     Key key = isObject(k) ? takeKeyOnce(vm, c.fr, c.code, index, k) : nullptr;
     if (!key) {
         JSValue prim = toPrimitive(vm, k, true);

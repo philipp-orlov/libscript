@@ -568,7 +568,7 @@ void VM::shrinkIdleBuffers() noexcept
     for (StackSeen& s : stacksSeen)
         release(s.text);
     Vec<StackSeen>().swap(stacksSeen);
-    shrinkIfIdle(boxScratch, 64);
+    // (Not `boxScratch`: a collection comes while a closure is made from it.)
     shrinkIfIdle(rejectedUnhandled, 64);
     jobs.shrinkIfIdle(256);
     jobContexts.shrinkIfIdle(64);

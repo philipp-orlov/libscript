@@ -102,8 +102,9 @@ inline constexpr std::uint16_t kArguments = 512;  ///< an `arguments` object: in
 inline constexpr std::uint16_t kNamed = 1024;  ///< an object without elements read by a name (`o[k]` of a string k)
 /// Of an `IterNext`, which reads no element: the iterator was one of a Map's or a Set's keys or values, or another. Of an
 /// `IterInit`: a Map or a Set began to be walked (`bi::tableWalk`), or something else that is no array. Of an `IterInit` or a
-/// `GetIteratorObj`: a generator that iterates as made.
-inline constexpr std::uint8_t kTableIter = 1, kOtherIter = 2, kGenIter = 4;
+/// `GetIteratorObj`: a generator that iterates as made. Of an `IterInit` or an `IterNext`: a typed array, of doubles or of a kind in
+/// `CodeBlock::elemKinds`. Of a `JNotPairs`: the entries of an array.
+inline constexpr std::uint8_t kTableIter = 1, kOtherIter = 2, kGenIter = 4, kTypedIter = 8, kDoublesIter = 16, kArrayEntries = 32;
 }  // namespace elemprof
 
 /// The index of an array's or a string's iteration whose end a pattern has met (`IterNext` with a c): no element is there, also
@@ -369,6 +370,7 @@ struct CodeHead
     JSValue sourceText = JSValue::undefined();  ///< what `Function.prototype.toString` gave, made once; holds a count
     // (The one-byte members are next to each other in the gaps of the wider ones: a block is 48 bytes smaller.)
     bool constructor = false;
+    bool mixedStrict = false;  ///< a function run in place is strict and this one is not, or the other way round (`strictAt`)
     bool selfInlineTried = false;  ///< see `selfInlined`
     bool mergeTried = false;       ///< see `mergedFrom`
     bool constructed = false;      ///< a frame `new` made of it has turned hot
@@ -606,7 +608,7 @@ struct CodeBlock : CodeHead
     /// Whether the code of instruction `index` is strict: that of the function run in place there, or the block's own.
     bool strictAt(std::size_t index) const noexcept
     {
-        const InlineSite* const in = siteAt(index);
+        const InlineSite* const in = mixedStrict ? siteAt(index) : nullptr;
         return ((in && in->callee ? in->callee->flags : flags) & kStrict) != 0;
     }
     struct GenPlan* gen = nullptr;  ///< what a suspended frame of a generator keeps (`planSuspends`); owned

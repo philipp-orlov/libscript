@@ -433,6 +433,7 @@ enum : std::uint16_t {
     X(DivF, F64, nf::Pure)                                        \
     X(CopyF, F64, nf::Pure)                                       \
     X(NegF, F64, nf::Pure)                                        \
+    X(NegIfF, F64, nf::Pure)                                      \
     X(AbsF, F64, nf::Pure)                                        \
     X(SqrtF, F64, nf::Pure)                                       \
     X(FloorF, F64, nf::Pure)                                      \
@@ -508,6 +509,7 @@ enum : std::uint16_t {
     /* Whether a string begins (`aux` & 1: ends) with the `aux` >> 1 units below 256 that are the bytes of `imm`. */ \
     X(HasText, I32, nf::Pure | nf::Guard)                         \
     X(CharStr, Tag, nf::Pure | nf::Guard)                         \
+    X(NextChar, Tag, nf::Pure | nf::Guard | nf::Cold)             \
     X(Join, Tag, nf::Pure | nf::Guard | nf::Cold)                 \
     X(StrOrder, I32, nf::Pure | nf::Guard | nf::Cold)             \
     X(Append, Tag, nf::Effect | nf::Guard | nf::Cold)             \
@@ -784,6 +786,7 @@ struct Graph
     std::vector<std::unique_ptr<PutRun>> runs;
     const CodeBlock* code = nullptr;
     std::uint32_t arrayShape = 0;  ///< of a plain array
+    const std::uint64_t* typeNames = nullptr;  ///< what `typeof` gives, by `VM::typeofName`'s numbers (none when nothing asks for one)
     List<Node> nodes;
     List<GBlock> blocks;  ///< in layout order, each after its dominator
     List<List<Id>> lists;

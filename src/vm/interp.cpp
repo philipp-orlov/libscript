@@ -6480,7 +6480,7 @@ GetterSetter* accessorOf(VM& vm, JSObject* o, Key key) noexcept
 /// Whether objects of `o`'s shape gain `key` by a store, as far as `o` and what is above it have to say.
 static bool plainAdd(VM& vm, JSObject* o, Key key)
 {
-    if (key == vm.atoms.length || key == vm.atoms.symHasInstance || (o->h.flags & cellflags::kNotExtensible))
+    if ((key == vm.atoms.length && o->cls() != ObjClass::Plain) || key == vm.atoms.symHasInstance || (o->h.flags & cellflags::kNotExtensible))
         return false;
     for (JSObject* p = o->proto(vm); p; p = p->proto(vm)) {
         if (answersFor(vm, p, key) || proxyOf(p) || (p->cls() == ObjClass::Function && (static_cast<JSFunction*>(p)->flags & JSFunction::kLazyProps)))
@@ -6511,7 +6511,7 @@ static bool megaFindPut(VM& vm, JSObject* o, Key key, bool lasting, MegaStore* o
 {
     double numeric;
     // (An index names an element on an array of the same shape.)
-    if (key == vm.atoms.length || key == vm.atoms.symHasInstance || canonicalNumericIndex(key, &numeric) || answersFor(vm, o, key) || o->isProto() || o->cls() == ObjClass::Global || vm.isGlobal(o))
+    if ((key == vm.atoms.length && o->cls() != ObjClass::Plain) || key == vm.atoms.symHasInstance || canonicalNumericIndex(key, &numeric) || answersFor(vm, o, key) || o->isProto() || o->cls() == ObjClass::Global || vm.isGlobal(o))
         return false;
     std::uint8_t attrs = 0;
     const std::int32_t index = cachedOwnIndex(vm, o, key, &attrs);

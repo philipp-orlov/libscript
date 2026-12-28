@@ -3682,6 +3682,8 @@ struct GraphLower
                 const Id v = reg(in.b + 2u);
                 if (at(v).rep == Rep::F64 || (at(v).rep == Rep::I32 && at(v).type != ty::Bool))
                     def(v);
+                else if (at(v).type == ty::Bool)
+                    def(make(NOp::AndI, ty::Int, asI32(v), kint(1)));
                 else if (within(t, ty::Num) && !noted(i_, note::NotNum))
                     def(within(t, ty::Int) && !noted(i_, note::NotInt) ? asI32(v) : asF64(v));
                 else
@@ -5518,6 +5520,10 @@ struct GraphLower
                 G.lists.emplace_back(f.preds.size(), kNo);
                 nodeOf_[v] = phiNode[v] = put(n);
             }
+            // (Behind the phis, which are at a block's start.)
+            for (Id v : f.phis)
+                if (const Id k = f.header || F.vals[v].alias != kNo ? kNo : sameConstant(v, f.preds.size()); k != kNo)
+                    nodeOf_[v] = put(at(k));
             if (f.cold) {
                 // What has not run as far as the site's own caches say: out, and next time it is taken in.
                 Node n;
@@ -5599,4 +5605,20 @@ struct GraphLower
     }
     struct Input { Id phi; std::size_t way; Id value; };
     graph::List<Input> inputs_;
+    /// The constant that every way in brings to the phi `v`, or none.
+    Id sameConstant(Id v, std::size_t ways) const
+    {
+        using namespace graph;
+        Id k = kNo;
+        for (std::size_t i = inputs_.size(); ways && i-- > 0;) {
+            if (inputs_[i].phi != v)
+                continue;
+            const Node& n = G.nodes[inputs_[i].value];
+            if ((n.op != NOp::KTag && n.op != NOp::KI32 && n.op != NOp::KF64) || (k != kNo && (G.nodes[k].op != n.op || G.nodes[k].imm != n.imm || G.nodes[k].type != n.type)))
+                return kNo;
+            k = inputs_[i].value;
+            --ways;
+        }
+        return ways ? kNo : k;
+    }
 };

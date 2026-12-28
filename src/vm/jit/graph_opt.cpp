@@ -6150,13 +6150,43 @@ struct Pass
             }
         }
     }
+    /// A block that only one other goes to, which goes nowhere else, is the end of that one.
+    void straighten()
+    {
+        bool any = false;
+        // (What others put at the end of the first block is for all that follow it.)
+        for (std::uint32_t b = 1; b < g.blocks.size(); ++b)
+            while (!g.blocks[b].gone && g.nodes[g.blocks[b].code.back()].op == NOp::Jump) {
+                const std::uint32_t t = g.blocks[b].succs[0];
+                GBlock &from = g.blocks[b], &to = g.blocks[t];
+                if (to.preds.size() != 1 || to.header || g.nodes[to.code[0]].op == NOp::Phi)
+                    break;
+                g.nodes[from.code.back()] = Node{};
+                from.code.pop_back();
+                for (Id v : to.code)
+                    g.nodes[v].block = b;
+                from.code.insert(from.code.end(), to.code.begin(), to.code.end());
+                from.succs = to.succs;
+                for (std::uint32_t x : to.succs)
+                    *std::find(g.blocks[x].preds.begin(), g.blocks[x].preds.end(), t) = b;
+                to.code.clear(), to.preds.clear(), to.succs.clear();
+                to.gone = true;
+                any = true;
+            }
+        if (any)
+            shape();
+    }
     /// Blocks that only compare one value with one constant after another become one that looks the value up.
     void switches()
     {
+        straighten();
         functionNumbers();
         bool any = false;
         std::vector<std::uint32_t> chain;
-        for (std::uint32_t b = 0; b < g.blocks.size(); ++b) {
+        const std::uint32_t nb = std::uint32_t(g.blocks.size());
+        List<std::uint32_t> order(nb);
+        std::iota(order.begin(), order.end(), 0u);
+        for (std::uint32_t b = 0; b < nb; ++b) {
             Case c;
             if (g.blocks[b].gone || !caseOf(b, c))
                 continue;
@@ -6170,7 +6200,7 @@ struct Pass
             for (Case d = c;;) {
                 const std::uint32_t hit = g.blocks[at].succs[std::size_t(d.hit)], miss = g.blocks[at].succs[std::size_t(1 - d.hit)];
                 const std::uint64_t lo = std::min(least, d.key), hi = std::max(most, d.key);
-                if (hit == miss || g.blocks[hit].preds.size() != 1 || g.blocks[miss].preds.size() != 1 || g.blocks[hit].header || g.blocks[miss].header ||
+                if (hit == miss || g.blocks[hit].header || g.blocks[miss].header ||
                     (s.cells && hi - lo > 0xFFFFFFFFu) || std::find(s.keys.begin(), s.keys.end(), d.key) != s.keys.end())
                     break;
                 least = lo, most = hi;
@@ -6180,7 +6210,7 @@ struct Pass
                 chain.push_back(at);
                 at = rest = miss;
                 const List<Id>& code = g.blocks[at].code;
-                if (!std::all_of(code.begin(), code.end() - 1, [&](Id v) { return isConst(g.nodes[v].op); }) || !caseOf(at, d) || d.x != x || d.cell != s.cells)
+                if (g.blocks[at].preds.size() != 1 || !std::all_of(code.begin(), code.end() - 1, [&](Id v) { return isConst(g.nodes[v].op); }) || !caseOf(at, d) || d.x != x || d.cell != s.cells)
                     break;
             }
             // (Whole numbers close together are found by a table of ways, others by their hash: a few are compared as they are. For
@@ -6192,6 +6222,12 @@ struct Pass
                 const std::uint32_t n = s.strings && isString(JSValue::raw(k)) ? asString(JSValue::raw(k))->length : 64;
                 s.lengths = n < 64 && (s.lengths || k == s.keys[0]) ? s.lengths | std::uint64_t(1) << n : 0;
             }
+            // (What several cases share, or others come to too, is reached by a block of the case's own.)
+            for (std::size_t k = 0; k < to.size(); ++k)
+                if (g.blocks[to[k]].preds.size() != 1)
+                    to[k] = between(chain[k], to[k], order);
+            if (g.blocks[rest].preds.size() != 1)
+                rest = between(chain.back(), rest, order);
             GBlock& from = g.blocks[b];
             const Id t = from.code.back();
             from.code.pop_back();
@@ -6218,6 +6254,8 @@ struct Pass
             any = true;
         }
         if (any) {
+            if (order.size() > nb)
+                arrange(order);
             shape();
             dead();
         }

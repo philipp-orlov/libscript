@@ -809,27 +809,44 @@ JSValue forInKeysNow(VM& vm, JSValue value, bool* own)
         }
         remember(level);
     };
-    if (isObject(value) && asObject(value)->cls() == ObjClass::Plain && !asObject(value)->isDictionary(vm)) {
-        // A plain object under prototypes with no name to list: its own names, in order.
+    if (isObject(value) && (asObject(value)->cls() == ObjClass::Plain || hasElems(asObject(value))) && !asObject(value)->isDictionary(vm)) {
+        // A plain object or an array under prototypes with no name to list: its own names, in order.
         JSObject* o = asObject(value);
         bool clean = true;
+        const auto noNames = [&](JSObject* p) {
+            p->forEachOwn(vm, [&](Key k, std::uint8_t attrs, JSValue) {
+                clean = clean && !(k->kind == detail::CellKind::String && (attrs & attr::kEnumerable));
+            });
+        };
         for (JSObject* p = o->proto(vm); p && clean; p = p->proto(vm)) {
             VM::ForInProto& known = vm.forInProtos[(reinterpret_cast<std::uintptr_t>(p) >> 5) % VM::kForInProtos];
-            if (known.object == p && known.shape == p->h.shape && p->cls() == ObjClass::Plain)
+            clean = (p->cls() == ObjClass::Plain && !proxyOf(p)) || (p->cls() == ObjClass::Array && !static_cast<JSArray*>(p)->length);
+            if (!clean || (known.object == p && known.shape == p->h.shape))
                 continue;
-            clean = p->cls() == ObjClass::Plain && !proxyOf(p);
-            if (clean)
-                p->forEachOwn(vm, [&](Key k, std::uint8_t attrs, JSValue) {
-                    clean = clean && !(k->kind == detail::CellKind::String && (attrs & attr::kEnumerable));
-                });
-            if (clean) {
+            noNames(p);
+            if (clean && !p->isDictionary(vm)) {  // (a dictionary keeps its id when a name is added)
                 known.object = p;
                 known.shape = p->h.shape;
             }
         }
+        if (hasElems(o)) {
+            if (clean)
+                noNames(o);
+            if (clean) {
+                const auto* a = static_cast<JSArray*>(o);
+                for (std::uint32_t i = 0; i < a->length; ++i) {
+                    if (a->holeAt(i))
+                        continue;
+                    const Key k = toPropertyKey(vm, JSValue::boxNumber(double(i)));
+                    add(k);
+                    release(JSValue::cell(k));
+                }
+                return keep.take();
+            }
+        }
         Shape* shape = o->shapeOf(vm);
         const std::uint32_t count = shape->count;
-        if (clean) {
+        if (clean && !hasElems(o)) {
             result->reserve(vm, count);
             for (std::uint32_t i = 0; i < count && clean; ++i) {
                 const Entry e = shape->entryAt(i);

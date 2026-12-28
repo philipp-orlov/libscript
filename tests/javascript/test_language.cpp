@@ -1810,9 +1810,12 @@ TEST(aParameterReadInItsOwnDefaultBehindAFunction)
     CHECK_EQ(ctx.eval(R"JS(
         const says = (f) => { try { return f(1); } catch (e) { return e.message; } }, id = (x) => x;
         const f = (p, q = (function () { return 5; })(q)) => q, g = (p, q = id((x) => x) && r, r = 1) => q, h = (p, q = (() => p)() + p) => q;
-        [says(f), says(g), says(h)].join();
+        // Within one pattern, by a function called there, and by one called later.
+        const k = ({ a = b, b } = {}) => a, m = ({ a = (() => b)(), b } = {}) => a, n = (...[a = b, b]) => a, o = ({ b, [b]: a = b, c = () => d, d = 4 }) => b + a + c();
+        [says(f), says(g), says(h), says(k), says(m), n(1), says(() => n()), o({ b: 'b' })].join();
     )JS").toString(),
-             std::string("Cannot access 'q' before initialization,Cannot access 'r' before initialization,2"));
+             std::string("Cannot access 'q' before initialization,Cannot access 'r' before initialization,2,Cannot access 'b' before initialization,"
+                         "Cannot access 'b' before initialization,1,Cannot access 'b' before initialization,bb4"));
 }
 
 TEST(expressionsInATemplateAreJavaScript)

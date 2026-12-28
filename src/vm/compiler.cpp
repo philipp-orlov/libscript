@@ -747,23 +747,33 @@ bool mentions(const Node& n, Id name)
     return false;
 }
 
-/// Whether pattern `n` runs an expression while its names are given their values: a default, or a computed key; `names`: one that
-/// has any of these in it.
-bool patternEvaluates(const Node& n, const std::vector<Id>* names = nullptr)
+/// Whether an expression that pattern `n` runs, a default or a computed key, reads `name`.
+bool patternReads(const Node& n, Id name)
 {
     checkNativeStack();
-    const auto counts = [&](const Node& e) {
-        return !names || std::any_of(names->begin(), names->end(), [&](Id name) { return mentions(e, name); });
-    };
     if (n.kind == NK::AssignPattern)
-        return counts(*n.b) || patternEvaluates(*n.a, names);
+        return mentions(*n.b, name) || patternReads(*n.a, name);
     if (n.kind == NK::RestElement)
-        return patternEvaluates(*n.a, names);
+        return patternReads(*n.a, name);
+    if (n.kind == NK::Property)
+        return (n.computed && n.a && mentions(*n.a, name)) || (n.b && patternReads(*n.b, name));
+    return (n.kind == NK::ArrayPattern || n.kind == NK::ObjectPattern) &&
+           std::any_of(n.list.begin(), n.list.end(), [&](const ecmascript::NodePtr& e) { return e && patternReads(*e, name); });
+}
+
+/// Whether pattern `n` runs an expression while its names are given their values: a default, or a computed key.
+bool patternEvaluates(const Node& n)
+{
+    checkNativeStack();
+    if (n.kind == NK::AssignPattern)
+        return true;
+    if (n.kind == NK::RestElement)
+        return patternEvaluates(*n.a);
     for (const ecmascript::NodePtr& e : n.list) {
-        if (n.kind == NK::ArrayPattern && e && patternEvaluates(*e, names))
+        if (n.kind == NK::ArrayPattern && e && patternEvaluates(*e))
             return true;
         if (n.kind == NK::ObjectPattern &&
-            (e->kind == NK::RestElement ? patternEvaluates(*e->a, names) : (e->computed && counts(*e->a)) || (e->b && patternEvaluates(*e->b, names))))
+            (e->kind == NK::RestElement ? patternEvaluates(*e->a) : e->computed || (e->b && patternEvaluates(*e->b))))
             return true;
     }
     return false;
@@ -7722,7 +7732,15 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
         } else {
             Ids names;
             collectPatternNames(*target, names);
-            declareHead(names, BKind::Let, patternEvaluates(*target, &names));
+            for (const Id name : names) {
+                Binding& b = declare(name, BKind::Let);
+                b.tdz = patternReads(*target, name);
+                b.initialized = !b.tdz;
+                if (b.tdz)
+                    emit(Op::LoadUninit, b.reg);
+                if (b.boxed)
+                    emit(Op::NewBox, b.reg);
+            }
             bindPattern(*target, reg, true, VarKind::Let);
         }
     }
@@ -7743,7 +7761,10 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
         collectPatternNames(target, names);
         for (const Id name : names) {
             Binding& b = declare(name, BKind::Let);
-            b.initialized = true;
+            b.tdz = patternReads(target, name);
+            b.initialized = !b.tdz;
+            if (b.tdz)
+                emit(Op::LoadUninit, b.reg);
             if (b.boxed)
                 emit(Op::NewBox, b.reg);
         }

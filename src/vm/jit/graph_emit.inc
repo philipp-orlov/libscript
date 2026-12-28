@@ -5378,9 +5378,29 @@ struct GraphEmit
             a.rawZero(true, true, d, end);
             a.bind(text);
         }
-        for (int k = 0; k < 2; ++k)
-            if (const std::uint16_t t = nd(n.in[k]).type; !(t && !(t & ~graph::ty::Str)))
-                checkType(k ? kT1 : kT0, graph::ty::Str, false, slow);
+        const auto text = [&](int k) {
+            const std::uint16_t t = nd(n.in[k]).type;
+            return t && !(t & ~graph::ty::Str);
+        };
+        for (int k = 0; k < 2; ++k) {
+            if (text(k))
+                continue;
+            Label other, named;
+            if (text(1 - k)) {
+                // A small number beside a string: its name.
+                rrr(0xCB000000u, kT2, kT0 + k, kTag);
+                cmpXI(kT2, std::int32_t(VM::kSmallIndexKeys));
+                cond(graph::HS, other);
+                rrr(0x8B000C00u, kT2, kVm, kT2);  // add x16, x21, x16, lsl 3
+                ld(At::LdrX, kT2, kT2, std::int32_t(offsetof(VM, smallIndexKeys)));
+                a.rawZero(false, true, kT2, slow);
+                movX(kT0 + k, kT2);
+                a.rawBranch(named);
+                a.bind(other);
+            }
+            checkType(k ? kT1 : kT0, graph::ty::Str, false, slow);
+            a.bind(named);
+        }
         tableCall(append ? textStubs(B.vm_).append : textStubs(B.vm_).join, slow);
         movX(d, kT3);
         a.bind(end);

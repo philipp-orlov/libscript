@@ -374,6 +374,10 @@ struct GraphLower
         case Op::InstanceOf: case Op::Not: case Op::DelProp: case Op::DelElem: case Op::WithHas: case Op::WithStill: case Op::EnvHas:
             return ty::Bool;
         case Op::TypeOf: case Op::ToString: case Op::StrCat: return ty::Str;
+        case Op::ToConcat: {
+            const std::uint16_t a = g(in.b);
+            return !a || within(a, ty::Str | ty::Num) ? a : std::uint16_t(ty::Str | ty::Num);
+        }
         case Op::NewObject: case Op::NewArray: case Op::Closure: case Op::New: case Op::LoadCallee: case Op::NewThis: case Op::NewRegExp:
             return op == Op::New && k != 0 ? ty::Any : ty::Obj;
         case Op::NewBox: case Op::CopyBox: case Op::FnBox: return ty::Box;
@@ -3489,7 +3493,7 @@ struct GraphLower
         using namespace graph;
         const Ins& in = code.code[i_];
         JSFunction* f = noted(i_, note::Shape | note::NotNum) ? nullptr : B.ssaMathCallee(i_, ssa::kNone);
-        if (!f && in.c == 1 && !noted(i_, note::Shape | note::NotNum)) {
+        if (!f && in.c && in.c <= 3 && !noted(i_, note::Shape | note::NotNum)) {
             f = nativeGuess();
             const MathOp m = f ? mathOp(f->rare()->native, f->rare()->nativeData) : MathOp::None;
             if (m == MathOp::None || m >= MathOp::Min || m == MathOp::Imul)
@@ -3714,18 +3718,6 @@ struct GraphLower
     }
     static constexpr std::uint64_t (*kSlices[])(VM*, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t) noexcept = {
         &graphSlice<0>, &graphSlice<1>, &graphSlice<2>};
-    /// The pieces of a template, strings and numbers, as one string; 0 where it cannot be made.
-    static std::uint64_t graphJoin(VM* vm, const JSValue* v, std::uint32_t n) noexcept
-    {
-        try {
-            const JSValue made = concatAll(*vm, v, n);
-            if (!made.isException())
-                return handOver(*vm, made.bits);
-            vm->clearException();
-        } catch (...) {
-        }
-        return 0;
-    }
     /// A primitive value as a piece of a template: a name, but for a string and a number.
     static std::uint64_t graphPiece(VM* vm, std::uint64_t a) noexcept
     {
@@ -3755,16 +3747,6 @@ struct GraphLower
         } catch (...) {
             return 0;
         }
-    }
-    static std::uint64_t graphJoin2(VM* vm, std::uint64_t a, std::uint64_t b) noexcept
-    {
-        const JSValue v[2] = {JSValue::raw(a), JSValue::raw(b)};
-        return graphJoin(vm, v, 2);
-    }
-    static std::uint64_t graphJoin3(VM* vm, std::uint64_t a, std::uint64_t b, std::uint64_t c) noexcept
-    {
-        const JSValue v[3] = {JSValue::raw(a), JSValue::raw(b), JSValue::raw(c)};
-        return graphJoin(vm, v, 3);
     }
     /// `Math.max` (`max`) or `Math.min` of the elements of a plain array: a number, or 0 for a list that is not one of numbers.
     static std::uint64_t graphMostOf(VM* vm, std::uint64_t list, std::uint64_t max) noexcept
@@ -4070,7 +4052,8 @@ struct GraphLower
             def(pureC(ty::Str, reinterpret_cast<std::uint64_t>(&graphFromCodePoint), {kVm, 0}, arg(1)));
             return true;
         }
-        if (JSFunction* f = in.c == 1 ? nativeGuess() : nullptr; f && f->rare() && !otherRealm(B.vm_, f)) {
+        // (`list.map(Number)` gives them more, which they do not look at.)
+        if (JSFunction* f = in.c ? nativeGuess() : nullptr; f && f->rare() && !otherRealm(B.vm_, f)) {
             if (f->rare()->native == booleanCtorNative()) {
                 callee(f);
                 def(asBool(reg(in.b + 2u)));
@@ -4091,9 +4074,9 @@ struct GraphLower
                 return true;
             }
         }
-        if (JSFunction* f = in.c < 2 ? nativeGuess() : nullptr; f && f->rare() && f->rare()->native == numberTextNative(in.c == 1) && !otherRealm(B.vm_, f)) {
+        if (JSFunction* f = nativeGuess(); f && f->rare() && f->rare()->native == numberTextNative(in.c != 0) && !otherRealm(B.vm_, f)) {
             // `String(n)` and `n.toString()` of a number, and `String(s)` of a string.
-            const unsigned of = in.b + 1u + in.c;
+            const unsigned of = in.b + (in.c ? 2u : 1u);
             const std::uint16_t t = think(of);
             const bool text = in.c && (t & (ty::Num | ty::Str)) == ty::Str;
             if ((text || (t & ty::Num)) && !noted(i_, note::Shape | note::Miss)) {
@@ -5668,7 +5651,7 @@ struct GraphLower
                 return def(v);
             }
             return !noted(i_, note::Shape) && within(think(in.a), ty::Str) && prim(in.a) && (op == Op::Unshare || prim(in.b)) ? quiet() : generic();
-        case Op::ToString:
+        case Op::ToString: case Op::ToConcat:
             // (A number stays one: `StrCat` writes its digits.)
             if (const std::uint16_t t = think(in.b); within(t, ty::Prim & ~(ty::Sym | ty::Big)) && !noted(i_, note::Shape)) {
                 const bool text = within(t, ty::Str | ty::Num);
@@ -5676,24 +5659,16 @@ struct GraphLower
                 ckType(v, text ? ty::Str | ty::Num : ty::Prim & ~(ty::Sym | ty::Big));
                 return def(text ? v : pureC(ty::Str | ty::Num, reinterpret_cast<std::uint64_t>(&graphPiece), {CCallee::kVm, 0}, v));
             }
-            [[fallthrough]];
-        case Op::ToConcat: return prim(in.b) ? quiet(op == Op::ToString ? ty::Str | ty::Num : ty::Any) : generic();
+            return prim(in.b) ? quiet(op == Op::ToString ? ty::Str | ty::Num : ty::Any) : generic();
         case Op::StrCat: {
-            // (Of strings only the runtime may make a rope, by what the place has seen.)
-            std::uint16_t t = 0;
-            for (std::uint32_t k = 0; k < in.c && k < 3; ++k)
-                t |= think(in.b + k);
-            if (in.c < 2 || in.c > 3 || !within(t, ty::Str | ty::Num) || !(t & ty::Num) || noted(i_, note::Shape))
+            // (More pieces, and a rope by what the place has seen, are `ropeStubs`'.)
+            const std::uint16_t x = in.c == 2 ? think(in.b) : 0, y = in.c == 2 ? think(in.b + 1u) : 0;
+            if (noted(i_, note::Shape) || !(within(x, ty::Str) ? within(y, ty::Num) : within(x, ty::Num) && within(y, ty::Str)))
                 return quiet(ty::Str);
-            const auto piece = [&](std::uint32_t k) {
-                const Id v = asTag(reg(in.b + k));
-                ckType(v, ty::Str | ty::Num);
-                return v;
-            };
-            const Id x = piece(0), y = piece(1);
-            if (in.c == 2)
-                return def(pureC(ty::Str, reinterpret_cast<std::uint64_t>(&graphJoin2), {CCallee::kVm, 0, 1}, x, y));
-            return def(pureC(ty::Str, reinterpret_cast<std::uint64_t>(&graphJoin3), {CCallee::kVm, 0, 1, 2}, x, y, piece(2)));
+            const Id v = asTag(reg(in.b)), w = asTag(reg(in.b + 1u));
+            ckType(v, x);
+            ckType(w, y);
+            return def(make(NOp::Join, ty::Str, v, w));
         }
         case Op::NewRegExp: case Op::SharedRegExp: return literalRegExp() ? void() : quiet(ty::Obj);
         case Op::InstanceOf:

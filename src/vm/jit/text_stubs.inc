@@ -58,6 +58,8 @@ static std::uint64_t graphAppend(VM* vm, std::uint64_t x, std::uint64_t y) noexc
 {
     JSValue slot = JSValue::raw(x);
     try {
+        if (JSValue::raw(y).isInt32())
+            nameSmall(*vm, JSValue::raw(y));
         if (appendInPlace(*vm, slot, JSValue::raw(y), true))
             return slot.bits;
     } catch (...) {

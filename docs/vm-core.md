@@ -1079,8 +1079,9 @@ A `for...in` over a plain object whose names are all its own gets them from one 
 comparison of the shape id (`LdShape`) with that of the start, which costs nothing in a loop that writes no shape. `o[k]` of the
 name the loop is at reads the slot with the number of the name (`LdNth`), where the shape is marked `Shape::kListed`.
 
-**Templates.** A template (`StrCat`) of 2 or 3 pieces that are strings or numbers is one C call (`graphJoin2`, `graphJoin3`). Of short
-strings and int32s `joinShort` writes the characters in one step.
+**Templates.** A string and a number make a `Join`: its routine takes the name of a small number (`VM::smallIndexKeys`), once a
+program has written 256 of them, and leaves the others to C. A template (`StrCat`) of more pieces is one of `ropeStubs`, which
+takes such names too. Of short strings and int32s `joinShort` writes the characters in one step.
 
 **Spread.** `[...a, x]` adds `x` to the end of the new list with `PushLit`. `Math.max(...list)` reads the list in one C call
 (`spreadCall`).
@@ -1413,7 +1414,8 @@ give back another one than the `new` made.
   came from elsewhere: `s` becomes a rope that has `kSole`, and what comes next goes to the end of its last piece
   (`roomAtEnd`, `TextStubs::append` and `appendAll`, with cells of the same sizes). So text that is built in levels, as
   markup is, is copied once. A chain of `+` keeps its numbers as numbers until the text is written
-  (`ToConcat`, `concatAll`).
+  (`ToConcat`, `concatAll`), from the value before its first literal on. `s = s + '<' + x` is an `AppendAll` too
+  (`Compiler::growsAt`).
 - An atom cannot be appended in place, so a change that interns more strings must leave out strings that will grow.
 - `sort` with a comparison is a merge sort of the runs that are there (`mergeSort`: powersort, with galloping). The
   comparison is called through `VM::callRepeated`, which keeps what its checks found. A comparison that is only

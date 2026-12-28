@@ -3294,8 +3294,8 @@ struct IterStubs
 
 const IterStubs& iterStubs();
 
-/// `ropeStubs(vm)[n]` makes the string of the `n` strings at rsi as `concatAll` makes a rope: in rax, or 0 where that is not what it
-/// makes. In rdi where the profile of the place is, in r8 its `VM::arraySiteOf`. Null where there is none.
+/// `ropeStubs(vm)[n]` makes the string of the `n` strings or small numbers at rsi as `concatAll` makes a rope: in rax, or 0 where
+/// that is not what it makes. In rdi where the profile of the place is, in r8 its `VM::arraySiteOf`. Null where there is none.
 constexpr std::uint32_t kMostRope = 5;
 void* const* ropeStubs(VM& vm);
 #if defined(__aarch64__)
@@ -9772,14 +9772,16 @@ void* const* ropeStubs(VM& vm)
             a.align(16);
             at[n] = a.here();
             a.alu32(6, R9, R9);
+            Label number[kMostRope], text[kMostRope];
             for (std::uint32_t k = 0; k < n; ++k) {
                 a.mov(RAX, mem(RSI, std::int32_t(8 * k)));
                 a.test(RAX, R15);
-                a.jcc(CNE, no);
+                a.jcc(CNE, number[k]);
                 a.testI8(mem(RAX, 7), 0x80);
                 a.jcc(CNE, no);
                 a.cmpI8(mem(RAX, kGcKind), std::uint8_t(detail::CellKind::String));
                 a.jcc(CNE, no);
+                a.bind(text[k]);
                 a.mov32(RCX, mem(RAX, kStrLength));
                 a.test32(RCX, RCX);
                 a.jcc(CE, no);  // (the string beside it, perhaps)
@@ -9830,6 +9832,18 @@ void* const* ropeStubs(VM& vm)
                 a.jmp(RAX);
             }
 #endif
+            // A small number is the string that is its name, once there is one (`joinShort`).
+            for (std::uint32_t k = 0; k < n; ++k) {
+                a.bind(number[k]);
+                a.sub(RAX, R14);
+                a.aluI(7, RAX, std::int32_t(VM::kSmallIndexKeys));
+                a.jcc(CAE, no);
+                a.mov(RAX, mem(R12, RAX, 8, std::int32_t(offsetof(VM, smallIndexKeys))));
+                a.test(RAX, RAX);
+                a.jcc(CE, no);
+                a.mov(mem(RSI, std::int32_t(8 * k)), RAX);
+                a.jmp(text[k]);
+            }
             a.bind(no);
             a.movImm(RAX, 0);
             a.ret();

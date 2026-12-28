@@ -389,6 +389,7 @@ struct Pieces
             writeDigits(k, to, digits);
             to += digits;
             number = true;
+            nameSmall(vm, v[i]);
         } else if (isString(v[i])) {
             const StringCell* const c = asString(v[i]);
             if ((c->bits & (StringCell::kRope | StringCell::kLatin1)) || c->length > std::size_t(text + kRoom - to))
@@ -448,6 +449,14 @@ JSValue concatAll(VM& vm, const JSValue* v, std::uint32_t n, CodeBlock* code, st
         StringCell* cell = vm.ctx.newStringUnset(pieces.total);
         pieces.write(cell->mutableChars());
         return JSValue::cell(cell);
+    }
+    if (n > 2 && isString(v[0]) && asString(v[0])->length >= kSharedLength) {
+        // (Pieces at the end of a long text: joined first, they go there as one.)
+        const JSValue tail = concatAll(vm, v + 1, n - 1);
+        if (tail.isException())
+            return tail;
+        const Handle keep = Handle::adopt(tail);
+        return concatStrings(vm, v[0], tail);
     }
     // (A template may begin with a number.)
     JSValue sum = n ? toStringValue(vm, v[0]) : makeString(vm, StringView());

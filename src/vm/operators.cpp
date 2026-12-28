@@ -1011,6 +1011,7 @@ JSValue add(VM& vm, JSValue a, JSValue b)
     // made for the number alone.
     if ((isString(a) && b.isInt32()) || (a.isInt32() && isString(b))) {
         const bool numberLast = b.isInt32();
+        nameSmall(vm, numberLast ? b : a);
         StringCell* text = asString(numberLast ? a : b);
         if (!text->length)
             return toStringValue(vm, numberLast ? b : a);

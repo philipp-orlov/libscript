@@ -1728,6 +1728,41 @@ TEST(anEvalOrAScriptThatComesAgainIsAsNew)
     CHECK_EQ(ctx.eval("out.join()").toString(), std::string("40000,1,10"));
 }
 
+TEST(theMethodsOfTypedArraysThatCallBackAreLoops)
+{
+    // Each of them hot, in calls of their own and in place, over kinds of numbers and of BigInts, and over a Buffer-like class.
+    js::Context ctx;
+    CHECK_EQ(ctx.eval(R"JS(
+        class Sub extends Uint8Array {}
+        const kinds = [new Uint8Array([3, 1, 200, 7, 0, 9, 8, 5, 2]), new Float64Array([1.5, -0, 2, 3, 4, 5, 6, 7, 8]), new BigInt64Array([1n, -2n, 3n, 4n, 5n, 6n, 7n, 8n, 9n]), new Sub([1, 2, 3, 4, 5, 6, 7, 8, 9])];
+        const all = (a) => {
+            let n = 0;
+            a.forEach((v, i, o) => { n += Number(v) * i + (o === a ? 1 : 0); });
+            const m = a.map((v, i) => typeof v === 'bigint' ? v * 2n : v * 100 + i), f = a.filter((v, i) => v > 2 && i !== 3);
+            return [n, m.constructor.name, m.join(' '), f.constructor.name, f.join(' '), a.some((v) => v > 8), a.every((v) => v >= 0), a.find((v) => v > 4), a.findIndex((v) => v > 4), a.findLast((v) => v < 5), a.findLastIndex((v) => v < 5),
+                    a.reduce((x, y) => x + y), a.reduce((x, y) => x + String(y), ''), a.reduceRight((x, y) => x + '' + y), a.reduceRight((x, y, i) => x + i, ''), a.map(function () { return this.k; }, { k: typeof a[0] === 'bigint' ? 4n : 4 }).join('')].join();
+        };
+        const first = kinds.map(all); let bad = 0;
+        for (let i = 0; i < 3000; i++) kinds.forEach((a, k) => { if (all(a) !== first[k]) bad++; });
+        const errors = [];
+        for (const f of [() => kinds[0].map(5), () => new Uint8Array(0).reduce((a, b) => a), () => Uint8Array.prototype.forEach.call([1], () => {}), () => kinds[2].map(() => 1), () => kinds[0].map(() => { throw new RangeError('mine'); })])
+            try { f(); errors.push('none'); } catch (e) { errors.push(e.name); }
+        // The buffer goes shorter under the walk: the rest is undefined.
+        const under = []; for (const m of ['map', 'filter', 'reduce', 'findLast']) { const r = new ArrayBuffer(12, { maxByteLength: 12 }), a = new Uint8Array(r).fill(1); let k = 0; const seen = []; a[m]((x, y) => { const v = m === 'reduce' ? y : x; if (k++ === 4) r.resize(6); seen.push(v); return m === 'filter'; }, 0); under.push(seen.map(v => v === undefined ? '-' : v).join('')); }
+        // The species changes once the loops are made.
+        class Other extends Uint8Array {} Object.defineProperty(Uint8Array, Symbol.species, { value: Other });
+        errors.push(kinds[0].map((v) => v).constructor.name, kinds[0].filter((v) => v).constructor.name);
+        [bad, first.join('|'), errors, under].join('\n')
+    )JS").toString(),
+             std::string("0\n575,Uint8Array,44 101 34 191 4 137 38 251 208,Uint8Array,3 200 9 8 5,true,true,200,2,2,8,235,31200709852,25890720013,876543210,444444444"
+                         "|212,Float64Array,150 1 202 303 404 505 606 707 808,Float64Array,4 5 6 7 8,false,true,5,5,4,4,36.5,1.502345678,876543201.5,876543210,444444444|245,BigInt64Array,2 -4 6 8 10 12 14 16 18,BigInt64Array,3 5 6 7 8 9,true,false,5,4,4,3,41,1-23456789,9876543-21,876543210,444444444"
+                         "|249,Sub,100 201 46 147 248 93 194 39 140,Sub,3 5 6 7 8 9,true,true,5,4,4,3,45,123456789,987654321,876543210,444444444\nTypeError,TypeError,TypeError,TypeError,RangeError,Other,Other\n111111------,111111------,111111------,11111-111111"));
+    CHECK_EQ(ctx.eval("const u = Uint8Array.from({ length: 300 }, (_, i) => i * 7), g = Float32Array.of(1.5, NaN, -0, 1e10), h = new Uint32Array([1, 4294967295]);"
+                      "[[...u].length, [...u][299], [0, ...g, ...h].join(), Array.from(h).join(), u.slice().reverse()[0], g.toReversed().join(), u.toHex().slice(-6), u.slice().sort().join('').length, h.join('--'), g.join(), u.indexOf(7), u.lastIndexOf(7), u.includes(1.5), g.includes(NaN), g.indexOf(NaN), g.indexOf(0),"
+                      "h.indexOf(-1), h.with(-1, 5).join(), u.at(-1), Int8Array.from([5, -3, 127, -128]).sort().join(), new Int8Array(100).map((_, i) => 50 - i).sort().subarray(0, 3).join()].join(' ')").toString(),
+             std::string("300 45 0,1.5,NaN,0,10000000000,1,4294967295 1,4294967295 45 10000000000,0,NaN,1.5 1f262d 765 1--4294967295 1.5,NaN,0,10000000000 1 257 false true -1 2 -1 1,5 45 -128,-3,5,127 -49,-48,-47"));
+}
+
 TEST(codeMadeForAsWasPrototypesSeesTheirChange)
 {
     // Each in a context of its own: a function made hot, then a change of a prototype, then the answer.

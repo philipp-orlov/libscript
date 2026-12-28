@@ -1091,9 +1091,11 @@ NATIVE(bytesToHex)
     const std::uint8_t* b = t->data;
     const std::size_t n = t->length;
     return asciiString(vm, n * 2, [&](auto* out) {
+        // (Reckoned, not looked up: so many at a time.)
+        const auto digit = [](std::uint8_t v) { return std::uint8_t(v + (v > 9 ? 'a' - 10 : '0')); };
         for (std::size_t i = 0; i < n; ++i) {
-            out[2 * i] = "0123456789abcdef"[b[i] >> 4];
-            out[2 * i + 1] = "0123456789abcdef"[b[i] & 15];
+            out[2 * i] = digit(b[i] >> 4);
+            out[2 * i + 1] = digit(b[i] & 15);
         }
     });
 }

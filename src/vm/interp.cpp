@@ -1957,6 +1957,16 @@ bool spreadArray(VM& vm, JSArray* to, JSValue src)
         appendCharacters(vm, to, asString(src), 0);
         return true;
     }
+    if (typedIterationIntact(vm, src) && !isBigKind(static_cast<JSTypedArray*>(asObject(src))->kind)) {
+        auto* const t = static_cast<JSTypedArray*>(asObject(src));
+        const std::uint32_t at = to->length;
+        to->reserve(vm, at + t->length);
+        typedValues(t, 0, t->length, to->store + at);
+        to->length = at + t->length;
+        if (to->packed == at)
+            to->packed = to->length;
+        return true;
+    }
     if (!arrayIterationIntact(vm, src))
         return bi::appendTable(vm, to, src);
     auto* list = static_cast<JSArray*>(asObject(src));

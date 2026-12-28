@@ -148,6 +148,8 @@ inline bool isBigKind(ElemKind k) noexcept { return k == ElemKind::BigInt64 || k
 
 /// Element `i` as a value, owned. A 64-bit kind makes a BigInt.
 JSValue typedGet(VM& vm, const JSTypedArray* t, std::uint32_t i);
+/// `n` elements from `from` on, of a kind that holds numbers, as values.
+void typedValues(const JSTypedArray* t, std::uint32_t from, std::uint32_t n, JSValue* out) noexcept;
 /// Convert `v` as the language does for this kind (even when `i` is out of range) and store it: false, with an exception
 /// pending, when the conversion failed.
 bool typedSet(VM& vm, JSTypedArray* t, double index, JSValue v);

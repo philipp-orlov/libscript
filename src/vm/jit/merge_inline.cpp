@@ -1061,7 +1061,7 @@ CodeBlock* arrayLoopAt(VM& vm, const CodeBlock& c, std::uint32_t at, JSValue* na
             made = writerBefore(c, std::uint32_t(made), c.code[std::size_t(made)].b);
         if (made < 0 || c.code[std::size_t(made)].opcode() != Op::NewObject)
             return nullptr;
-    } else if (ic.holder != vm.protos.array || !ic.validity || !ic.validity->valid || ic.shape == 0) {
+    } else if ((ic.holder != vm.protos.array && ic.holder != vm.protos.typedArray) || !ic.validity || !ic.validity->valid || ic.shape == 0) {
         return nullptr;
     }
     const JSValue method = *(from ? asObject(vm.arrayConstructor) : const_cast<JSObject*>(ic.holder))->slotAt(ic.index);

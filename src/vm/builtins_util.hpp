@@ -553,6 +553,21 @@ JSValue sortDenseArray(VM& vm, JSValue array, JSValue compare);
 /// The end of `Array.prototype.sort`: `items`, then as many undefineds and holes, are the elements of the array `self` (the
 /// comparison may have changed it); an owned value, or the exception sentinel.
 /// `mergeSort` of `items` by the function `compare` in JavaScript, where optimized code runs `compare` in place: 1 when it is
+/// `forEach` to `findLastIndex` (`kind` 0 to 8), `reduce` and `reduceRight` (9, 10) of a typed array by a loop in JavaScript; the
+/// hole: the native one does it.
+JSValue typedInScript(VM& vm, std::intptr_t kind, JSValue self, const JSValue* args, std::uint32_t argc);
+/// What those loops call, and the methods they stand for (builtins_typedarray.cpp). `typedSizeOf`: the length of a typed array, -1 of
+/// what is none or is out of bounds. `typedAlike`: a new one of `n` elements as the species of `v` makes it, or undefined when
+/// that may run script.
+std::int32_t typedSizeOf(JSValue v) noexcept;
+JSValue typedAlike(VM& vm, JSValue v, std::uint32_t n);
+NATIVE(typedIterate);
+NATIVE(typedReduce);
+NATIVE(scriptTypedSize);
+NATIVE(scriptTypedAlike);
+NATIVE(scriptTypedShorter);
+NATIVE(scriptTypedSlow);
+NATIVE(scriptTypedReduceSlow);
 /// done, -1 when it threw, 0 when it is not worth it (`worthScript`) or another comparison has that sort (`VM::mergedCompare`).
 int mergeInScript(VM& vm, Vec<JSValue>& items, JSValue compare);
 JSValue sortedBack(VM& vm, JSValue self, const Vec<JSValue>& items, std::uint32_t undefinedCount, std::uint32_t holes);

@@ -213,7 +213,7 @@ JSValue proxyPart(VM&, const JSValue* a)
     const ProxyState* const p = isObject(a[0]) ? proxyOf(asObject(a[0])) : nullptr;
     if (!p)
         return JSValue::undefined();
-    if (!isObject(p->*Part))
+    if (!isObject(p->handler))  // revoked
         return JSValue::null();
     retain(p->*Part);
     return p->*Part;

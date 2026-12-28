@@ -118,7 +118,7 @@ inline bool isBigInt(JSValue v) noexcept
 Key toPropertyKey(VM& vm, JSValue v);
 /// `a + b` on strings, owned; a rope when long.
 JSValue concatStrings(VM& vm, JSValue a, JSValue b);
-/// `((v[0] + v[1]) + v[2]) ...` for `n` values, strings and numbers with a string first (`Op::StrCat`): one string of the whole length when
+/// `((v[0] + v[1]) + v[2]) ...` for `n` values, strings and numbers (`Op::StrCat`; a number that comes first is made a string): one string of the whole length when
 /// that is short, the sums one after another when a piece is long (a long sum is a rope, not a copy). Owned, or the
 /// exception sentinel. `code`, `index`: the instruction. Of strings only, it makes a rope of them until a program looks at
 /// the characters of one made there.

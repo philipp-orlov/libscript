@@ -447,9 +447,8 @@ JSValue concatAll(VM& vm, const JSValue* v, std::uint32_t n, CodeBlock* code, st
         pieces.write(cell->mutableChars());
         return JSValue::cell(cell);
     }
-    JSValue sum = n ? v[0] : makeString(vm, StringView());
-    if (n)
-        retain(sum);
+    // (A template may begin with a number.)
+    JSValue sum = n ? toStringValue(vm, v[0]) : makeString(vm, StringView());
     for (std::uint32_t i = 1; i < n; ++i) {
         const JSValue next = add(vm, sum, v[i]);
         release(sum);

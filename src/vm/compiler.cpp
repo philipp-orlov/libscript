@@ -2927,6 +2927,7 @@ std::uint16_t Compiler::templateLit(const Node& n, int dst)
     // around it here, so the run of constant text is one piece.
     std::uint32_t count = 1;
     bool first = true;  // (`t` not loaded yet)
+    bool value = false;  // (a substitution is in `t`: `ToString` leaves a number as it is, `StrCat` makes the string)
     String text = strs.empty() ? String() : strs[0];
     const auto room = [&] {
         if (count < 16)
@@ -2934,6 +2935,7 @@ std::uint16_t Compiler::templateLit(const Node& n, int dst)
         emit(Op::StrCat, t, t, std::uint16_t(count));
         fn_->top = std::uint16_t(t + 1);
         count = 1;
+        value = false;
     };
     const auto flush = [&] {
         if (first) {
@@ -2951,19 +2953,27 @@ std::uint16_t Compiler::templateLit(const Node& n, int dst)
         if (e.kind == NK::StringLit && !e.legacyOctal) {
             text += e.text;
         } else {
-            flush();
-            room();
-            const std::uint16_t s = temp();
-            const std::uint16_t v = exprAny(e);
-            emit(Op::ToString, s, v);
-            fn_->top = std::uint16_t(s + 1);
-            ++count;
+            if (first && text.empty()) {
+                const std::uint16_t v = exprAny(e);
+                emit(Op::ToString, t, v);
+                fn_->top = std::uint16_t(t + 1);
+                first = false;
+                value = true;
+            } else {
+                flush();
+                room();
+                const std::uint16_t s = temp();
+                const std::uint16_t v = exprAny(e);
+                emit(Op::ToString, s, v);
+                fn_->top = std::uint16_t(s + 1);
+                ++count;
+            }
         }
         if (i + 1 < strs.size())
             text += strs[i + 1];
     }
     flush();
-    if (count > 1)
+    if (count > 1 || value)
         emit(Op::StrCat, t, t, std::uint16_t(count));
     fn_->top = std::uint16_t(t + 1);
     if (dst >= 0) {

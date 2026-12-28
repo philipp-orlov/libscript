@@ -911,9 +911,11 @@ NATIVE(reflectOp)
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmReflect(VM* vm, std::uint64_t target, std::uint64_t key, std::uint32_t how) noexcept
 {
     const JSValue t = JSValue::raw(target), k = JSValue::raw(key);
-    if (!isObject(t) || asObject(t)->cls() == ObjClass::Proxy || asObject(t)->cls() == ObjClass::Function)
+    if (!isObject(t) || asObject(t)->cls() == ObjClass::Proxy)
         return 0;
     JSObject* const o = asObject(t);
+    if (o->cls() == ObjClass::Function && (static_cast<JSFunction*>(o)->flags & JSFunction::kLazyProps))
+        return 0;
     if (how == 16) {
         JSObject* p = o->proto(*vm);
         if (p && o->cls() == ObjClass::Arguments && vm->isIntrinsic(p, &Intrinsics::arguments))

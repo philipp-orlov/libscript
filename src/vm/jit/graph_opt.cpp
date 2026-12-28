@@ -1480,7 +1480,7 @@ struct Pass
         List<std::uint32_t> of(g.nodes.size(), kNo);  // which array: of the array, and of `LdElems`
         for (const GBlock& b : g.blocks)
             for (Id v : b.code)
-                if (const Node& n = g.nodes[v]; n.op == NOp::NewArr && ObjClass(n.aux) == ObjClass::Array && g.code->code[n.bc].opcode() == Op::NewArray) {
+                if (const Node& n = g.nodes[v]; n.op == NOp::NewArr && ObjClass(n.aux) != ObjClass::Arguments && g.code->code[n.bc].opcode() == Op::NewArray) {
                     of[v] = std::uint32_t(all.size());
                     all.push_back({v, {}});
                 }
@@ -1507,7 +1507,7 @@ struct Pass
                         a.good = a.good && k == 0 &&
                                  (in ? n.op == NOp::LdElem
                                      : (n.op == NOp::CkType && (n.aux & ty::Obj)) || (n.op == NOp::CkShape && n.imm == g.arrayShape) ||
-                                           (n.op == NOp::CkCls && ObjClass(n.aux) == ObjClass::Array) || n.op == NOp::LdLen || n.op == NOp::LdLenAny ||
+                                           (n.op == NOp::CkCls && n.aux == g.nodes[a.made].aux) || n.op == NOp::LdLen || n.op == NOp::LdLenAny ||
                                            n.op == NOp::LdElems || n.op == NOp::LdElemAny);
                     }
                 }
@@ -6989,6 +6989,13 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes)
     checked("frame");
     if (on('o'))
         p.objects();
+    // (Arrays that were in objects made nowhere now.)
+    while (on('p') && p.literals()) {
+        checked("literals after objects");
+        p.types();
+        p.values();
+        checked("values after objects");
+    }
     p.arrays();
     if (on('o'))
         p.closures();

@@ -5237,7 +5237,8 @@ struct GraphLower
                 return true;
             }
         }
-        JSFunction* const one = onlyFunctionOf(C);
+        // (One handed in is asked for its code alone: the next call may hand in another, and the test stands before a loop.)
+        JSFunction* const one = at(v).op == NOp::Param ? nullptr : onlyFunctionOf(C);
         if (one && !noted(i_, note::Shape)) {
             B.holdValue(toJSValue(one));
             if (exits) {

@@ -43,7 +43,8 @@ std::uint16_t readsOf(const Node& n) noexcept
 {
     switch (n.op) {
     case NOp::CkShape: case NOp::CkShapes: case NOp::IsShape: case NOp::IsCls: case NOp::CkCls: case NOp::CkFlags: case NOp::CkFill: case NOp::LdOut: case NOp::IsArray: return mm::Shape;
-    case NOp::CkFn: case NOp::IsFn: case NOp::InstOf: return mm::Shape | mm::Slot | mm::Glob;
+    case NOp::CkFn: case NOp::IsFn: return 0;  // (a function's `root` stays)
+    case NOp::InstOf: return mm::Shape | mm::Slot | mm::Glob;
     case NOp::LdPoly: return mm::Shape | mm::Slot | mm::Glob | (n.cond == kReflects || n.cond == kReflectsOr || n.cond == kArrays || n.cond == kLengths ? mm::Elem | mm::Len : 0);
     case NOp::CkPair: case NOp::CkMem: return mm::Slot | mm::Glob;
     case NOp::StPoly: return mm::Shape | mm::Glob | (n.cond == 2 ? mm::Elem | mm::Len : 0);

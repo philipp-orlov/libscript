@@ -977,9 +977,9 @@ struct VM : EngineRuntime, RealmState
     {
         return shapeCount_ - std::uint32_t(freeShapeIds_.size() - freeShapeHead_) - retiredShapes_ - 1;
     }
-    /// Free the shapes of a prototype that is gone and of everything inherited from it. Their ids stay taken: native code and
-    /// inline caches may still name one, and must never meet another shape under it.
-    void retireShapeTree(Shape* root) noexcept;
+    /// Free the shapes of the prototypes that are gone (`deadRoots_`) and of everything inherited from them. Their ids stay taken:
+    /// native code and inline caches may still name one, and must never meet another shape under it.
+    void retireDeadShapes() noexcept;
 
     // ---- objects (object.cpp) ----
     /// A plain object with `aux` inline slots, with the shapes of `root`.
@@ -1504,13 +1504,13 @@ struct VM : EngineRuntime, RealmState
     TrapKey trapKeys[16];
     /// From the low bits of the handler's shape on, within `kTrapProbe` places. A set is made over when a shape finds these
     /// taken: proxies point to it, and look at its shape.
-    /// What `Object.prototype.toString` answered for the value of a `Symbol.toStringTag` (undefined: of a plain object without
-    /// one; `true`: of an array), by the low bits of that value's cell.
+    /// What `Object.prototype.toString` answered for the value of a `Symbol.toStringTag`, by the low bits of that value's cell, and for
+    /// each kind of value without one (a small number, `bi::objectText`).
     struct TagText
     {
         JSValue tag = JSValue::hole(), text;
     };
-    TagText tagTexts[8];
+    TagText tagTexts[32];
     /// The name `bind` gave a function of name `of` (null: none), by the low bits of `of`.
     struct BoundName
     {

@@ -367,6 +367,8 @@ bool arrayTextPristine(VM& vm, JSValue v);
 /// Whether `fn` is `Object.prototype.valueOf`, `Object.prototype.toString`.
 bool isObjectValueOf(JSValue fn) noexcept;
 bool isObjectToString(JSValue fn) noexcept;
+/// What `Object.prototype.toString` gives for `self`, borrowed; a hole where it asks a proxy or runs a getter.
+JSValue objectText(VM& vm, JSValue self);
 JSValue arrayText(VM& vm, JSValue v);
 /// For the end of a walk before its last entry: the iterator it stands for, when something gave its prototypes a `return`;
 /// undefined otherwise.

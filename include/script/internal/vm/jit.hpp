@@ -344,6 +344,9 @@ FastNative stringFromCharCodeNative() noexcept;
 /// `String.fromCodePoint`: the same.
 FastNative stringFromCodePointNative() noexcept;
 FastNative numberTextNative(bool of) noexcept;
+/// `Number`, `Boolean`.
+FastNative numberCtorNative() noexcept;
+FastNative booleanCtorNative() noexcept;
 /// Whether a `Math` native's data is `Math.sqrt`'s, which compiled code does with one instruction.
 bool mathUnaryIsSqrt(const void* data) noexcept;
 

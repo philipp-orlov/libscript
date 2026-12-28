@@ -415,17 +415,23 @@ void VM::destroyShape(Shape* shape) noexcept
     shapeBlocks_.give(shape);
 }
 
-void VM::retireShapeTree(Shape* root) noexcept
+void VM::retireDeadShapes() noexcept
 {
-    Vec<Shape*> pending{root};
-    while (!pending.empty()) {
-        Shape* s = pending.back();
-        pending.pop_back();
+    // (Each behind those that wait, none of which is in the cache.)
+    Vec<Shape*>& pending = deadRoots_;
+    for (std::size_t i = 0; i < pending.size(); ++i) {
+        if (i + 8 < pending.size()) {
+            __builtin_prefetch(pending[i + 8]);
+            __builtin_prefetch(reinterpret_cast<const char*>(pending[i + 8]) + 64);
+        }
+        Shape* s = pending[i];
         try {
             for (const Transition& t : s->transitions)
                 pending.push_back(t.next);
             if ((s->flags & Shape::kRoot) && s->dictShape)
                 pending.push_back(s->dictShape);
+            if ((s->flags & Shape::kRoot) && s->nextAux)
+                pending.push_back(s->nextAux);
         } catch (...) {
             // What cannot be listed stays, as it did.
         }
@@ -435,6 +441,7 @@ void VM::retireShapeTree(Shape* root) noexcept
         destroyShape(s);
         releaseShapeId(id);
     }
+    pending.clear();
 }
 
 void VM::freeShape(Shape* shape) noexcept

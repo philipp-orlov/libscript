@@ -3425,6 +3425,21 @@ struct GraphLower
         const JSValue v = JSValue::raw(a);
         return v.isNumber() || v.isCell() ? a : toStringValue(*vm, v).bits;
     }
+    /// `Number(a)`: 0 for a symbol, a BigInt and an object.
+    static std::uint64_t graphToNumber(VM* vm, std::uint64_t a) noexcept
+    {
+        const JSValue v = JSValue::raw(a);
+        double d;
+        if (v.isNumber())
+            return a;
+        if (v.isCell() && !isString(v))
+            return 0;
+        try {
+            return toNumber(*vm, v, &d) ? JSValue::boxNumber(d).bits : 0;
+        } catch (...) {
+            return 0;
+        }
+    }
     static std::uint64_t graphJoin2(VM* vm, std::uint64_t a, std::uint64_t b) noexcept
     {
         const JSValue v[2] = {JSValue::raw(a), JSValue::raw(b)};
@@ -3654,6 +3669,25 @@ struct GraphLower
             B.ssaSmallStrings();
             def(pureC(ty::Str, reinterpret_cast<std::uint64_t>(&graphFromCodePoint), {kVm, 0}, arg(1)));
             return true;
+        }
+        if (JSFunction* f = in.c == 1 ? nativeGuess() : nullptr; f && f->rare() && !otherRealm(B.vm_, f)) {
+            if (f->rare()->native == booleanCtorNative()) {
+                callee(f);
+                def(asBool(reg(in.b + 2u)));
+                return true;
+            }
+            // `Number(x)` of a number: that number; of another primitive what it stands for (else 0: the code is left).
+            if (const std::uint16_t t = think(in.b + 2u); f->rare()->native == numberCtorNative() && (t & (ty::Prim & ~(ty::Sym | ty::Big)))) {
+                callee(f);
+                const Id v = reg(in.b + 2u);
+                if (at(v).rep == Rep::F64 || (at(v).rep == Rep::I32 && at(v).type != ty::Bool))
+                    def(v);
+                else if (within(t, ty::Num) && !noted(i_, note::NotNum))
+                    def(within(t, ty::Int) && !noted(i_, note::NotInt) ? asI32(v) : asF64(v));
+                else
+                    def(pureC(ty::Num, reinterpret_cast<std::uint64_t>(&graphToNumber), {CCallee::kVm, 0}, asTag(v)));
+                return true;
+            }
         }
         if (JSFunction* f = in.c < 2 ? nativeGuess() : nullptr; f && f->rare() && f->rare()->native == numberTextNative(in.c == 1) && !otherRealm(B.vm_, f)) {
             // `String(n)` and `n.toString()` of a number, and `String(s)` of a string.

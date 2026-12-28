@@ -582,33 +582,17 @@ DIRECT(scriptVmObjectKeys)
     }
 }
 
-/// `Object.prototype.toString` of an object whose `Symbol.toStringTag` the megamorphic table answers for.
+/// `Object.prototype.toString`.
 DIRECT(scriptVmObjectToString)
 {
-    if (!isObject(thisAndArgs[0]))
+    if (!vm->deferred)
         return 0;
-    JSObject* const o = asObject(thisAndArgs[0]);
-    JSValue tag = JSValue::raw(scriptVmReflect(vm, toJSValue(o).bits, JSValue::cell(vm->atoms.symToStringTag).bits, 0));
-    if (!tag.bits)
+    try {
+        const JSValue text = objectText(*vm, thisAndArgs[0]);
+        return text.isHole() ? 0 : text.bits;
+    } catch (...) {
         return 0;
-    if (!isString(tag)) {
-        if (o->cls() != ObjClass::Plain && o->cls() != ObjClass::Array)
-            return 0;
-        tag = o->cls() == ObjClass::Array ? JSValue::boolean(true) : JSValue::undefined();
     }
-    VM::TagText& t = vm->tagTexts[(tag.bits >> 4 ^ tag.bits) % std::size(vm->tagTexts)];
-    if (t.tag != tag || !vm->deferred) {
-        if (!vm->deferred)
-            return 0;
-        try {
-            const Key text = vm->internKey(StringView(
-                String(u"[object ") + (isString(tag) ? String(asString(tag)->text()) : tag.isUndefined() ? String(u"Object") : String(u"Array")) + u"]"));
-            t = {tag, JSValue::cell(text)};
-        } catch (...) {
-            return 0;
-        }
-    }
-    return t.text.bits;
 }
 
 /// `Array.from(x)` of a Map, a Set or an iterator of one.

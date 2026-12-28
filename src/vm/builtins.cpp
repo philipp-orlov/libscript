@@ -5848,7 +5848,7 @@ bool arrayTextPristine(VM& vm, JSValue v)
     if (!made(vm.atoms.toString_, arrayToString) || !made(vm.atoms.join, arrayJoin) || ap->proto(vm) != op ||
         ap->findOwn(vm, vm.atoms.symToPrimitive) || op->findOwn(vm, vm.atoms.symToPrimitive))
         return false;
-    if (vm.watchMethod(ap, op))
+    if (vm.watchMethod(ap, ap) && vm.watchMethod(op, op))
         vm.arrayTextEpoch = vm.globalEpoch;
     return true;
 }

@@ -6,6 +6,7 @@
 // instruction. Registers own their values: every write releases what was there.
 #include <cctype>
 #include <algorithm>
+#include <chrono>
 #include <unordered_set>
 #include <cmath>
 #include <cstdio>
@@ -1803,8 +1804,8 @@ void learnElemStore(VM& vm, CodeBlock* code, std::size_t at, JSObject* o, std::u
         return;
     double numeric;
     InlineCache found;
-    if (o->cls() != ObjClass::TypedArray && o->cls() != ObjClass::String && !hasElems(o) && !canonicalNumericIndex(key, &numeric) &&
-        cacheable(vm, o)) {
+    if (o->cls() != ObjClass::TypedArray && o->cls() != ObjClass::String && (!hasElems(o) || key->kind == detail::CellKind::Symbol) &&
+        key != vm.atoms.symHasInstance && !canonicalNumericIndex(key, &numeric) && cacheable(vm, o)) {
         if (o->h.shape == before)
             learnOwnWrite(vm, found, o, key);
         else
@@ -5981,11 +5982,46 @@ void noteElem(CodeBlock* code, std::uint32_t index, JSValue base)
     code->elemProf[index] |= bit;
 }
 
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+/// HELPERS=n: after n calls of the helpers that compiled code calls for what it does not do itself, the places of the next n.
+void countHelper(CodeBlock* code, std::uint32_t index, unsigned long from)
+{
+    static std::unordered_map<std::uint64_t, std::pair<std::string, unsigned long>> all;
+    static unsigned long n = 0;
+    static std::chrono::steady_clock::time_point start;
+    if (++n == from)
+        start = std::chrono::steady_clock::now();
+    if (n <= from || n > 2 * from)
+        return;
+    auto& at = all[std::uint64_t(reinterpret_cast<std::uintptr_t>(code)) << 16 ^ index];
+    if (!at.second++) {
+        const InlineSite* const in = code->siteAt(index);
+        const auto name = [](const CodeBlock* c) {
+            return (c->name ? toUtf8(static_cast<StringCell*>(c->name)->text()) : std::string("anon")) + ":" + std::to_string(c->lines.empty() ? 0u : unsigned(positionLine(c->lines[0])));
+        };
+        at.first = std::string(opName(code->code[index].opcode())) + " @" + std::to_string(index) + " " + (in && in->callee ? name(in->callee) + " in " : "") + name(code);
+    }
+    if (n < 2 * from)
+        return;
+    std::vector<std::pair<unsigned long, std::string>> top;
+    for (const auto& [k, v] : all)
+        top.push_back({v.second, v.first});
+    std::sort(top.rbegin(), top.rend());
+    std::fprintf(stderr, "HELPER calls each ms: %.0f\n", double(from) / std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+    for (std::size_t i = 0; i < top.size() && i < 60; ++i)
+        std::fprintf(stderr, "HELPER %5.2f%% %s\n", 100. * double(top[i].first) / double(from), top[i].second.c_str());
+}
+#endif
+
 inline JitCtx jitCtx(VM& vm, std::uint32_t index, bool hasCache)
 {
     Frame* fr = vm.frameTop - 1;
     CodeBlock* code = fr->code;
     const Ins* ins = code->code.data() + index;
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+    if (static const char* const e = std::getenv("HELPERS"); e) [[unlikely]]
+        countHelper(code, index, std::strtoul(e, nullptr, 10));
+#endif
     fr->pc = ins + (hasCache ? 2 : 1);
     vm.stackTop = fr->R + code->nregs;
     return JitCtx{fr, code, ins, fr->R, code->atoms.data(), hasCache ? ins[1].a : std::uint16_t(kNoCache)};
@@ -8171,6 +8207,8 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitKeyedRead(VM* vm, std::uint64
     if (!isObject(base) || asObject(base)->cls() != ObjClass::Plain)
         return 0;
     if (k.isInt32() && k.asInt32() >= 0) {
+        if (const VM::PlainIndexRead& e = vm->plainIndexReadOf(asObject(base)->h.shape, k.asInt32()); e.shape == asObject(base)->h.shape && e.n == k.asInt32())
+            return asObject(base)->slotAt(e.slot)->bits;
         // Plain objects without a name that is an index, all the way up: it is not there.
         JSObject* p = asObject(base);
         while (p->cls() == ObjClass::Plain && !(p->shapeOf(*vm)->flags & (Shape::kIndexNames | Shape::kDictionary)))
@@ -8202,6 +8240,8 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitKeyedRead(VM* vm, std::uint64
         }
         if (const JSValue* slot = o->findOwn(*vm, key, &attrs)) {
             found = (attrs & attr::kAccessor) ? 0 : slot->bits;
+            if (found && k.isInt32() && o == asObject(base) && !o->isDictionary(*vm))
+                vm->plainIndexReadOf(o->h.shape, k.asInt32()) = {o->h.shape, o->indexOfSlot(slot), k.asInt32()};
             break;
         }
     }
@@ -8214,9 +8254,13 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitKeyedPut(VM* vm, std::uint64_
 {
     const JSValue base = JSValue::raw(objectBits);
     // (Not the global object or a prototype, whose writes the runtime watches.)
-    if (!isObject(base) || asObject(base)->cls() != ObjClass::Plain || asObject(base) == vm->global || asObject(base)->isProto())
+    if (!isObject(base) || asObject(base) == vm->global || asObject(base)->isProto())
         return 0;
     JSObject* const o = asObject(base);
+    if (o->cls() == ObjClass::Array && isSymbol(JSValue::raw(keyBits)) && !static_cast<ecmascript::SymbolCell*>(JSValue::raw(keyBits).asCell())->isPrivate)
+        return !o->isDictionary(*vm) && megaPut(*vm, o, JSValue::raw(keyBits).asCell(), JSValue::raw(v));
+    if (o->cls() != ObjClass::Plain)
+        return 0;
     if (const JSValue k = JSValue::raw(keyBits); k.isInt32() && k.asInt32() >= 0) {
         bool known;
         if (JSValue* const slot = o->intSlot(std::uint32_t(k.asInt32()), &known)) {
@@ -8372,7 +8416,7 @@ int jitGetElem(VM& vm, std::uint32_t index)
         // A plain object used as a map by small numbers: its own data property of that name (`VM::plainIndexReads`).
         JSObject* o = asObject(base);
         const std::int32_t n = k.asInt32();
-        VM::PlainIndexRead& e = vm.plainIndexReads[(o->h.shape * 0x9e3779b1u + std::uint32_t(n) * 0x85ebca6bu) >> 24];
+        VM::PlainIndexRead& e = vm.plainIndexReadOf(o->h.shape, n);
         if (e.shape == o->h.shape && e.n == n) {
             copyReg(vm, R[ins->a], *o->slotAt(e.slot));
             return 1;
@@ -8540,7 +8584,8 @@ int jitPutElem(VM& vm, std::uint32_t index)
     const bool named = isObject(base) && k.isCell() && (isSymbol(k) || (isString(k) && asString(k)->interned));
     if (named && elemStore(vm, c.code, index, asObject(base), k.asCell(), R[ins->c]))
         return 1;
-    noteElem(c.code, index, base);
+    // (Of an array too, a symbol names no element: `array[symbol] = type`, as Dart's compiler writes.)
+    noteElem(c.code, index, isSymbol(k) && isObject(base) && hasElems(asObject(base)) ? JSValue::undefined() : base);
     if (k.isInt32() && isObject(base) && index < c.code->prof.size() &&
         (asObject(base)->cls() == ObjClass::Array || asObject(base)->h.cls == std::uint8_t(ObjClass::IntArray) || asObject(base)->h.cls == std::uint8_t(ObjClass::NumArray))) {
         // (Of a plain array: when it has to grow, most of the time.)

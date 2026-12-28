@@ -4476,7 +4476,7 @@ struct GraphLower
         case Op::BitAndI: case Op::BitOrI: case Op::BitXorI: case Op::ShlI: case Op::ShrI: case Op::UShrI: case Op::BitNot: {
             const bool imm = op != Op::BitAnd && op != Op::BitOr && op != Op::BitXor && op != Op::Shl && op != Op::Shr && op != Op::UShr;
             const std::uint16_t ta = think(in.b), tb = imm ? std::uint16_t(ty::Int) : think(in.c);
-            if (noted(i_, note::NotNum) || (prof(i_) & 8) || !(ta & (ty::Num | ty::Bool)) || !(tb & (ty::Num | ty::Bool)))
+            if (noted(i_, note::NotNum) || (prof(i_) & 8) || !(ta & (ty::Num | ty::Bool | ty::Undef | ty::Null)) || !(tb & (ty::Num | ty::Bool | ty::Undef | ty::Null)))
                 return operatorOf(op, in.b, imm ? code.nregs : in.c);
             const Id a = asBits(reg(in.b));
             const Id b = op == Op::BitNot ? kint(-1) : imm ? kint(imm16()) : asBits(reg(in.c));

@@ -1454,6 +1454,10 @@ struct VM : EngineRuntime, RealmState
     };
     static constexpr std::size_t kPlainIndexReads = 256;
     PlainIndexRead plainIndexReads[kPlainIndexReads];
+    PlainIndexRead& plainIndexReadOf(std::uint32_t shape, std::int32_t n) noexcept
+    {
+        return plainIndexReads[(shape * 0x9e3779b1u + std::uint32_t(n) * 0x85ebca6bu) >> 24];
+    }
     /// The names of the proxy traps, each interned when first asked for, by the address of its literal (`trapOf`).
     struct TrapKey
     {

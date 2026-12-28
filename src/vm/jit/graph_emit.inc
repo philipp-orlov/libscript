@@ -1814,10 +1814,19 @@ struct GraphEmit
             later.push_back([this, x, d, bad, &dbl, &back] {
                 a.bind(dbl);
                 rrr(0xEB000000u, kT3, x, kOff);
+                Label prim;
                 if (bad)
-                    cond(LO, *bad);
+                    cond(LO, prim);
                 fmovDX(kVT, kT3);
                 a.raw(0x1E7E0000u | unsigned(kVT) << 5 | unsigned(d));
+                a.rawBranch(back);
+                if (!bad)
+                    return;
+                // True is 1, and false, undefined and null are 0: of the four only true is odd, and a cell is far above.
+                a.bind(prim);
+                cmpXI(x, unsigned(kUndefined));
+                cond(HI, *bad);
+                a.raw(0x12000000u | unsigned(x) << 5 | unsigned(d));  // and d, x, 1
                 a.rawBranch(back);
             });
             break;

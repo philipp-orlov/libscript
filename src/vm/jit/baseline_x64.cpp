@@ -10570,7 +10570,7 @@ void Baseline::accessorCall(std::uint32_t i, const Ins& in, const CodeLook::Prop
     sideDoor();
     // The accessor's frame goes above this function's registers: `this` (not counted: the receiver register holds it until
     // the call is done) and a setter's argument (counted as a register's value is: the setter may assign its parameter),
-    // nothing else, the rest of the stack there being undefined already.
+    // nothing else but the parameters there is no value for.
     const unsigned recv = set ? in.a : in.b;
     Label& bad = slow(i, set ? &helperThunk<jitPutProp> : &helperThunk<jitGetProp>, true);
     throws_.emplace_back(i, Label{});
@@ -10648,6 +10648,7 @@ void Baseline::accessorCall(std::uint32_t i, const Ins& in, const CodeLook::Prop
             retain(RDI);
         a_.mov(mem(R9, 8), RDI);
     }
+    clearWindow(set ? 1 : 0);
     a_.dec32(mem(R12, kVmTicks));
     a_.movImm(RDI, reinterpret_cast<std::uint64_t>(&code_->code[i + length(i)]));
     a_.mov(mem(R13, kFramePc), RDI);

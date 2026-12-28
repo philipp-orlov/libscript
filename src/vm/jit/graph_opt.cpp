@@ -5930,6 +5930,45 @@ struct Pass
                 g.eachState(g.nodes[v], [&](std::uint16_t, Id x) { g.nodes[x].uses = std::uint16_t(std::min(0xFFFF, g.nodes[x].uses + 1)); });
             }
     }
+    /// An element that is no hole and then of a type that a hole is not of: the test of the type, made where the hole was looked for,
+    /// is both. (Its way out is that of the first; what it teaches is of its own place.)
+    void holeTests()
+    {
+        const auto refuses = [](const Node& n) {
+            constexpr std::uint16_t sets[] = {ty::Num, ty::Int, ty::Bool, ty::Obj, ty::Str, ty::Big, ty::Cell, ty::Str | ty::Num};
+            return n.op == NOp::CkInt || n.op == NOp::UnboxI32 || n.op == NOp::UnboxNum ||
+                   (n.op == NOp::CkType && std::find(std::begin(sets), std::end(sets), n.aux) != std::end(sets));
+        };
+        for (GBlock& b : g.blocks)
+            for (std::size_t k = 0; k < b.code.size(); ++k) {
+                const Node& c = g.nodes[b.code[k]];
+                if (c.op != NOp::CkNotBits || c.imm != JSValue::hole().bits || g.nodes[c.in[0]].rep != Rep::Tag)
+                    continue;
+                // (On into the blocks that only this one leads to, as those of a function run in place.)
+                GBlock* in = &b;
+                for (std::size_t j = k + 1;; ++j) {
+                    if (j >= in->code.size()) {
+                        if (in->succs.size() != 1 || g.blocks[in->succs[0]].preds.size() != 1 || in->succs[0] <= Id(in - g.blocks.data()))
+                            break;
+                        in = &g.blocks[in->succs[0]];
+                        j = std::size_t(-1);
+                        continue;
+                    }
+                    const Id v = in->code[j];
+                    Node& t = g.nodes[v];
+                    if (kOps[int(t.op)].flags & nf::Effect)
+                        break;
+                    if (t.in[0] != c.in[0] || !refuses(t) || t.state == kNo)
+                        continue;
+                    t.state = c.state;
+                    t.block = c.block;
+                    in->code.erase(in->code.begin() + std::ptrdiff_t(j));
+                    g.nodes[b.code[k]].op = NOp::Dead;
+                    b.code[k] = v;
+                    break;
+                }
+            }
+    }
     void fuse()
     {
         countUses();
@@ -7171,6 +7210,8 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes)
         p.wordsAround();
         checked("words around loops");
     }
+    p.holeTests();
+    checked("tests of holes");
     p.functionTests();
     checked("function tests");
     p.signs();

@@ -41,6 +41,9 @@ CodeBlock* compileProgram(VM& vm, const ecmascript::Node& program, std::string_v
                           std::shared_ptr<const std::string_view> source = nullptr, bool lazy = false, bool typescript = false, bool hostScope = false,
                           std::shared_ptr<ecmascript::ProgramFunctions> functions = nullptr);
 
+/// A source, or a function compiled by itself, from here on has its tree in blocks of huge pages (`TreeMemory::large`).
+inline constexpr std::size_t kLargeSourceBytes = std::size_t(1) << 20;
+
 /// Compile the body of a stub (`CodeBlock::kLazy`) in place: the text is parsed again from `source` (as TypeScript, its
 /// types erased, when the program was TypeScript). Throws what `compileProgram` throws. `lazy` false compiles the functions
 /// inside it too, for an image of the whole text.

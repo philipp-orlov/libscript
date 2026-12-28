@@ -5,6 +5,7 @@
 // receiver and the arguments are as most programs give them, and no code of the program can run. An answer of 0 says
 // that nothing happened: the native itself is called then, and it is the native that knows every rule and throws.
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <string>
 
@@ -518,6 +519,25 @@ DIRECT(scriptVmArrayFill)
     return sameValue(*vm, thisAndArgs[0]);
 }
 
+// ----------------------------------------------------------------- numbers ---
+
+/// `Math.max` and `Math.min` of numbers, none of them NaN.
+template <bool Max>
+std::uint64_t SCRIPT_JIT_ABI mostOf(VM*, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
+{
+    double result = Max ? -HUGE_VAL : HUGE_VAL;
+    for (std::uint32_t i = 1; i <= argc; ++i) {
+        if (!thisAndArgs[i].isNumber())
+            return 0;
+        const double d = thisAndArgs[i].asNumber();
+        if (d != d)
+            return 0;
+        if (Max ? d > result || (d == result && !std::signbit(d)) : d < result || (d == result && std::signbit(d)))
+            result = d;
+    }
+    return JSValue::boxNumber(result).bits;
+}
+
 // ----------------------------------------------------------------- functions ---
 
 /// `f.apply(that, list)` of a native `f` with a direct way in and a short plain list.
@@ -795,6 +815,12 @@ void installDirect(VM& vm)
         give(asObject(*object), "getOwnPropertyDescriptor", scriptVmGetOwnDescriptor);
         give(asObject(*object), "defineProperty", scriptVmDefineProperty);
     }
+    const Key math = vm.internKey(std::string_view("Math"));
+    if (const JSValue* const slot = vm.global->findOwn(vm, math); slot && isObject(*slot)) {
+        give(asObject(*slot), "max", mostOf<true>);
+        give(asObject(*slot), "min", mostOf<false>);
+    }
+    detail::decRef(math);
     const Key reflect = vm.internKey(std::string_view("Reflect"));
     if (const JSValue* const slot = vm.global->findOwn(vm, reflect); slot && isObject(*slot)) {
         give(asObject(*slot), "getOwnPropertyDescriptor", scriptVmGetOwnDescriptor);

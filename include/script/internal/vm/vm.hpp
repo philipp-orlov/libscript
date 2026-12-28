@@ -1195,6 +1195,9 @@ struct VM : EngineRuntime, RealmState
     std::uint32_t tier1Threshold = 0;
     /// Entries and loop back edges of baseline code before the optimizing compiler is asked; 0 leaves it off.
     std::int32_t tier2Threshold = 0;
+    /// Microseconds that the optimizing tier has taken of the program's own thread lately, and when that was last (`CompileBudget`).
+    double compileDebt = 0;
+    std::chrono::steady_clock::time_point compiledAt{};
     /// Whether an array a program makes empty (`[]`, `new Array(n)`) starts as one of int32s (`JSArray`).
     bool arrayKinds = true;
     /// How many levels deep a function that calls itself by name runs those calls in place, from when it turns hot
@@ -1920,6 +1923,8 @@ struct VM : EngineRuntime, RealmState
     /// The last shape `JSObject::takeAllFrom` made in another tree: the ids of the source's shape, of the empty one and
     /// of the result. Looked at again before it is used.
     std::uint32_t takenFrom = 0, takenRoot = 0, takenTo = 0;
+    /// The shape of a function that nothing was asked of yet, and the one that its `length` and `name` give it (1: and its `prototype`).
+    struct FunctionShapes { std::uint32_t from = 0, to = 0; } functionShapes[2];
     /// Set by `SetEvalScope` just before a call that may be a direct `eval`.
     const CodeBlock* evalCode = nullptr;
     std::uint32_t evalIndex = 0;

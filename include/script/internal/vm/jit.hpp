@@ -49,6 +49,7 @@ struct Tier1Code
     /// The copy that takes the block's place once a helper has made its optimized code (`noteHotCallee`), or null; kept as
     /// `CodeBlock::mergedCopy` is.
     CodeBlock* copyAhead = nullptr;
+    std::uint8_t putOff = 0;     ///< how often its first optimized code was put off (`CompileBudget`)
     std::uint8_t copyLooks = 0;  ///< how often the block has looked for the copy's baseline code, which a helper writes
     std::uint8_t graphDrops = 0;        ///< how many of them came too late: what they had taken for constant had moved, or nothing asked for them for long
     // One per compiled function, freed when its code is: from the payload pool, as are its tables (`Vec`).

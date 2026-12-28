@@ -1563,6 +1563,45 @@ std::int32_t lookAgain(const VM& vm, const CodeBlock& code) noexcept
 /// frame often comes to a loop that has none.
 constexpr std::int32_t kBackAfter = 60;
 
+#if defined(__aarch64__)
+/// What the optimizing tier may take of the program's own thread. A large program that starts turns hundreds of functions hot at
+/// once, and most of them have no more than a few thousand calls to go: a function's first optimized code is put off by as many calls again while
+/// the compiles of late have taken more than `kShare` of the time, and `kAtOnce` microseconds.
+struct CompileBudget
+{
+    static constexpr double kShare = 0.3, kAtOnce = 1000;
+    static constexpr std::uint8_t kPutOff = 6;
+    using Clock = std::chrono::steady_clock;
+    static double micros(Clock::duration d) noexcept { return std::chrono::duration<double, std::micro>(d).count(); }
+
+    VM& vm;
+    Clock::time_point begun = Clock::now();
+
+    explicit CompileBudget(VM& v) : vm(v) { vm.compileDebt = std::max(0.0, vm.compileDebt - kShare * micros(begun - vm.compiledAt)); }
+    CompileBudget(const CompileBudget&) = delete;
+    CompileBudget& operator=(const CompileBudget&) = delete;
+    ~CompileBudget()
+    {
+        vm.compiledAt = Clock::now();
+        vm.compileDebt += micros(vm.compiledAt - begun);
+    }
+    /// Whether `code` waits. (Not when all of a compile is done here, nor when code is compiled almost at once: tests.)
+    bool putsOff(CodeBlock& code) const noexcept
+    {
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+        static const bool never = std::getenv("GRAPH_SYNC") || std::getenv("GRAPH_CHECK") || std::getenv("GRAPH_MAX") || std::getenv("GRAPH_MIN") || std::getenv("GRAPH_DUMP");
+        if (never)
+            return false;
+#endif
+        if (vm.compileDebt <= kAtOnce || code.tier2 || code.tier2Tries || code.tier1->graphJob || code.tier1->putOff >= kPutOff ||
+            !vm.ctx.options.helperThreads || vm.tier2Threshold < 1000)
+            return false;
+        ++code.tier1->putOff;
+        return true;
+    }
+};
+#endif
+
 /// The baseline code's counter ran out at the function's entry (`header` is ~0u) or a loop's back edge: compile the
 /// optimizing tier if it is not there, and return the way into it from the loop, if there is one.
 extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
@@ -1689,6 +1728,13 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
                 code->tier2Counter = 0x40000000;
                 return nullptr;
             }
+        }
+#endif
+#if defined(__aarch64__)
+        const CompileBudget budget(*vm);
+        if (!active && budget.putsOff(*code)) {
+            code->tier2Counter = vm->tier2Threshold;
+            return nullptr;
         }
 #endif
         // A function turning hot for the first time takes in the code of the functions its calls reached; its function runs
@@ -13430,6 +13476,7 @@ bool VM::forgetShapeIds() noexcept
     for (RootHit& h : rootHits_)
         h = RootHit{};
     takenFrom = takenRoot = takenTo = 0;
+    functionShapes[0] = functionShapes[1] = FunctionShapes();
     return true;
 }
 

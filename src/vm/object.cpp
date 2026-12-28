@@ -1651,27 +1651,48 @@ void JSObject::materialize(VM& vm)
         name = r && r->fnName ? r->fnName : f->code->name;
     }
     constexpr std::uint8_t kReadOnlyConfigurable = attr::kConfigurable;
-    putOwn(vm, vm.atoms.length, JSValue::int32(std::int32_t(length)), kReadOnlyConfigurable);
     Key text = name ? name : vm.internKey(StringView());  // either way a count for the property to take
     if (name)
         detail::incRef(text);
-    putOwn(vm, vm.atoms.name, JSValue::cell(text), kReadOnlyConfigurable);
     const bool script = !(f->flags & JSFunction::kNative);
     const std::uint32_t kind = script ? kindFlags(f->code) : 0;
     const bool plainAsync = (kind & CodeBlock::kAsync) && !(kind & CodeBlock::kAsyncGen);
-    if ((kind & CodeBlock::kGenerator) && !plainAsync) {
+    const bool generator = (kind & CodeBlock::kGenerator) && !plainAsync, constructs = !generator && script && (f->flags & JSFunction::kConstructor);
+    // Most functions have the shape that the last one got: its properties come at once.
+    VM::FunctionShapes& shapes = vm.functionShapes[generator || constructs];
+    const std::uint32_t from = h.shape;
+    reserveSlot(vm, 2);  // (first: a collection there may let go of the shape)
+    const bool known = from == shapes.from && !isProto();
+    if (known) {
+        *slotAt(0) = JSValue::int32(std::int32_t(length));
+        *slotAt(1) = JSValue::cell(text);
+        *slotAt(2) = JSValue::undefined();
+        h.shape = shapes.to;
+    } else {
+        putOwn(vm, vm.atoms.length, JSValue::int32(std::int32_t(length)), kReadOnlyConfigurable);
+        putOwn(vm, vm.atoms.name, JSValue::cell(text), kReadOnlyConfigurable);
+    }
+    const auto putPrototype = [&](JSValue prototype) {
+        if (known)
+            *slotAt(2) = prototype;
+        else
+            putOwn(vm, vm.atoms.prototype, prototype, attr::kWritable);
+    };
+    if (generator) {
         // A generator function's `prototype` is what its generators inherit from; it has no `constructor`.
         JSObject* prototype = vm.newObject((kind & CodeBlock::kAsyncGen) ? vm.protos.asyncGenerator : vm.protos.generator);
-        putOwn(vm, vm.atoms.prototype, toJSValue(prototype), attr::kWritable);
-    } else if ((f->flags & JSFunction::kConstructor) && !(f->flags & JSFunction::kNative)) {
+        putPrototype(toJSValue(prototype));
+    } else if (constructs) {
         JSObject* prototype = vm.newObject(vm.protos.object);
         Handle keep = Handle::adopt(toJSValue(prototype));
         // The one cycle a function makes, and only for a function that is asked about its properties.
         detail::incRef(reinterpret_cast<CellPtr>(f));
         prototype->putOwn(vm, vm.atoms.constructor, JSValue::cell(reinterpret_cast<CellPtr>(f)),
                           attr::kWritable | attr::kConfigurable);
-        putOwn(vm, vm.atoms.prototype, keep.take(), attr::kWritable);
+        putPrototype(keep.take());
     }
+    if (const Shape* const s = known || isProto() ? nullptr : shapeOf(vm); s && !s->isDictionary() && s->count == (generator || constructs ? 3u : 2u))
+        shapes = {from, s->id};
 }
 
 // -------------------------------------------------------------------- arrays ---

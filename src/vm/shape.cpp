@@ -366,6 +366,9 @@ void VM::releaseShapeId(std::uint32_t id) noexcept
     }
     if (id == takenFrom || id == takenRoot || id == takenTo)
         takenFrom = takenRoot = takenTo = 0;  // (`JSObject::takeAllFrom` trusts the pair while its ids are alive)
+    for (FunctionShapes& f : functionShapes)
+        if (id == f.from || id == f.to)
+            f = FunctionShapes();
     if ((id >> kShapeIndexBits) + 1 >= shapeGenerations) {
         // Worn out: kept aside until everything that may hold one of its ids has forgotten them (`recycleShapeIds`).
         ++retiredShapes_;

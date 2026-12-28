@@ -99,6 +99,11 @@ When more is left, threads that belong to the process (`runWithHelpers`) mark ne
 to it, at most `Options::helperThreads` (4 by default; 0 starts none). They sleep
 between collections and take no signal. The program waits while they mark.
 
+Which code blocks are in use is found out by one collection in eight, and by each
+that the host asks for. For the others all blocks are in use: what they hold is
+then read in the order of `VM::codeByUid_`. A program with 3,000 blocks or more
+has its helpers begin with that at once, while its own thread reads the roots.
+
 ### What goes back to the system
 
 At most once a second, and whenever the host calls `collectGarbage`, a collection

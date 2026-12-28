@@ -315,10 +315,17 @@ public:
     template <class F>
     void forEach(F&& f)
     {
-        for (Entry& e : slots_)
-            if (e.uid != 0 && e.uid != kGone)
+        forEach(0, slots_.size(), f);
+    }
+    /// Those in the places from `from` on, up to `to`.
+    template <class F>
+    void forEach(std::size_t from, std::size_t to, F&& f)
+    {
+        for (const std::size_t end = std::min(to, slots_.size()); from < end; ++from)
+            if (Entry& e = slots_[from]; e.uid != 0 && e.uid != kGone)
                 f(e.uid, e.code);
     }
+    std::size_t places() const noexcept { return slots_.size(); }
     /// After many went: back to twice the room the live entries need (and the tombstones go).
     void shrinkIfIdle() noexcept
     {

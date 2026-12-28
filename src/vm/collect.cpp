@@ -77,7 +77,14 @@ struct VM::Tracer
     std::atomic<std::uint32_t> idle{0}, markers{0};
     std::atomic<bool> done{false};
 
-    explicit Tracer(VM& v) noexcept : vm(v), ctx(v.ctx), heap(*v.ctx.traced), epoch(v.nextMarkEpoch()) {}
+    /// Which code is in use is found out by one collection in eight. For the others all is: what it holds is then read in the order
+    /// of its table, with nothing followed from block to block, and by several threads at once when there is much.
+    const bool codeStays;
+    bool together = false;            ///< the roots too are read with helpers at work
+    const void* stackFrom = nullptr;  ///< then: where the scan of the machine stack begins (null: none)
+    std::atomic<std::size_t> codeAt{0};
+
+    Tracer(VM& v, bool accurate) noexcept : vm(v), ctx(v.ctx), heap(*v.ctx.traced), epoch(v.nextMarkEpoch()), codeStays(!accurate && v.collections % 8) {}
 
     /// One thread's part. `Shared`: others mark at the same time.
     template <bool Shared>
@@ -151,6 +158,27 @@ struct VM::Tracer
             if (__atomic_load_n(&c->markedAt, __ATOMIC_RELAXED) == t.epoch)
                 return;
             __atomic_store_n(&c->markedAt, t.epoch, __ATOMIC_RELAXED);
+            holds(c);
+            if (c->flags & CodeBlock::kSmall)
+                return;
+            heldBy(c, [this](CodeBlock* other) { code(other); });
+            // The blocks made from it, which hold a count of it: they live as long as it does.
+            if (c->mergedCopy)
+                code(c->mergedCopy);
+            if (c->tier1 && c->tier1->copyAhead)
+                code(c->tier1->copyAhead);
+            if (c->gen) {
+                if (c->gen->step)
+                    code(c->gen->step);
+                if (c->gen->start)
+                    code(c->gen->start);
+            }
+            offer();
+        }
+
+        /// The cells that `c` holds itself.
+        void holds(CodeBlock* c)
+        {
             pointer(c->name);
             value(c->sourceText);
             if (c->flags & CodeBlock::kSmall)
@@ -169,19 +197,6 @@ struct VM::Tracer
                 for (JSValue v : graphJobHeld(c->tier1->graphJob))
                     value(v);
 #endif
-            heldBy(c, [this](CodeBlock* other) { code(other); });
-            // The blocks made from it, which hold a count of it: they live as long as it does.
-            if (c->mergedCopy)
-                code(c->mergedCopy);
-            if (c->tier1 && c->tier1->copyAhead)
-                code(c->tier1->copyAhead);
-            if (c->gen) {
-                if (c->gen->step)
-                    code(c->gen->step);
-                if (c->gen->start)
-                    code(c->gen->start);
-            }
-            offer();
         }
 
         /// The blocks that `c` holds a count of.
@@ -482,6 +497,46 @@ struct VM::Tracer
 
     // ---- roots ----
 
+    /// What the blocks hold when all count as in use (`codeStays`), its memory fetched ahead: some places of their table at a time.
+    template <class M>
+    void code(M& m)
+    {
+        constexpr std::size_t kPlaces = 1024;
+        for (std::size_t from; (from = codeAt.fetch_add(kPlaces, std::memory_order_relaxed)) < vm.codeByUid_.places();)
+            code(m, from, from + kPlaces);
+    }
+    template <class M>
+    void code(M& m, std::size_t from, std::size_t to)
+    {
+        constexpr unsigned kAhead = 64;
+        CodeBlock* ahead[kAhead] = {};
+        unsigned at = 0;
+        const auto step = [&](CodeBlock* next) {
+            if (next) {
+                __builtin_prefetch(next);
+                __builtin_prefetch(&next->consts);
+                __builtin_prefetch(&next->elemCaches);
+            }
+            if (CodeBlock* const near = ahead[(at + kAhead / 2) % kAhead])
+                for (const void* p : {static_cast<const void*>(near->consts.begin()), static_cast<const void*>(near->atoms.begin()),
+                                      static_cast<const void*>(near->elemCaches.begin()), static_cast<const void*>(near->tier2)})
+                    __builtin_prefetch(p);
+            CodeBlock* const c = std::exchange(ahead[at], next);
+            at = (at + 1) % kAhead;
+            if (!c)
+                return;
+            __atomic_store_n(&c->markedAt, epoch, __ATOMIC_RELAXED);
+            m.holds(c);
+            for (CodeBlock* child : c->children)
+                if (child->flags & CodeBlock::kSmall)
+                    m.code(child);
+            m.offer();
+        };
+        vm.codeByUid_.forEach(from, to, [&](std::uint64_t, CodeBlock* c) { step(c); });
+        for (unsigned k = 0; k < kAhead; ++k)
+            step(nullptr);
+    }
+
     void listOutside()
     {
         const auto add = [this](const void* p, std::size_t bytes, detail::GCObject* owner) {
@@ -639,9 +694,14 @@ struct VM::Tracer
             for (std::uint32_t i = 0; i < (1u << kMegaBits); ++i)
                 m.pointer(vm.megaStores[i].key);
 
-        for (std::uint32_t id = 1; id < vm.shapeCount_; ++id)
+        for (std::uint32_t id = 1; id < vm.shapeCount_; ++id) {
+            if (id + 64 < vm.shapeCount_)
+                __builtin_prefetch(vm.shapeTable_[id + 64]);
             if (const Shape* s = vm.shapeTable_[id])
                 m.pointer(s->key);
+        }
+        if (codeStays)
+            return;  // (`code`)
         // Code that something other than code holds: what is left of the counts without those of the blocks to each other.
         const auto each = [this](auto&& visit) { vm.codeByUid_.forEach([&](std::uint64_t, CodeBlock* c) { visit(c); }); };
         each([](CodeBlock* c) { M::heldBy(c, [](CodeBlock* other) { --other->refs; }); });
@@ -692,10 +752,25 @@ struct VM::Tracer
         listOutside();
         heap.beginMark();
         Marker<false> m(*this);
+        const unsigned helpers = ctx.options.helperThreads;
+        std::size_t much = 4096;
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+        if (ctx.gcStress)
+            much = 0;
+#endif
+        if (helpers && codeStays && vm.codeByUid_.places() >= much) {
+            together = true;
+            stackFrom = stack ? here : nullptr;
+            markers = 1;
+            runWithHelpers(helpers, &Tracer::markShared, this);
+            weak(m);
+            return;
+        }
         roots(m);
         if (stack)
             machineStack(m, here);
-        const unsigned helpers = ctx.options.helperThreads;
+        if (codeStays)
+            code(m);
         if (!m.drain(helpers ? kAlone : 0)) {
             shared.swap(m.work);
             sharedRanges.swap(m.ranges);
@@ -715,7 +790,13 @@ struct VM::Tracer
             if (t.done.load())
                 return;
             ++t.markers;
+        } else if (t.together) {
+            t.roots(m);
+            if (t.stackFrom)
+                t.machineStack(m, t.stackFrom);
         }
+        if (t.together)
+            t.code(m);
         m.drain();
         std::lock_guard<std::mutex> lock(t.mutex);
         t.tables.insert(t.tables.end(), m.found.begin(), m.found.end());
@@ -841,7 +922,7 @@ void VM::collect(bool paced) noexcept
     else
         releaseRetiredCode();
     {
-        Tracer t(*this);
+        Tracer t(*this, !paced || ctx.trimsNow);
         // The registers of this function's callers that a call keeps, on the stack. (Cleared first: `setjmp` leaves parts of it
         // as they were, and an old pointer there would keep garbage.)
         std::jmp_buf registers{};

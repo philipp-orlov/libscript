@@ -1762,6 +1762,7 @@ struct Cloned
     Vec<Pair> many;
     Vec<std::uint32_t> index;  ///< where a pair is, by its object, plus one (0: empty): from the 17th pair on
     Pair* pairs = few;
+    std::uint32_t* asked = nullptr;  ///< the entry of the index that the last `placeOf` came to
 
     std::uint32_t& slot(const JSObject* from) noexcept
     {
@@ -1780,12 +1781,13 @@ struct Cloned
     std::uint32_t placeOf(const JSObject* from) noexcept
     {
         if (!index.empty())
-            return slot(from);
+            return *(asked = &slot(from));
         for (std::size_t i = 0; i < count; ++i)
             if (pairs[i].from == from)
                 return std::uint32_t(i + 1);
         return 0;
     }
+    /// `from` is what `find` or `placeOf` was asked for last, and is not there.
     void add(JSObject* from, JSObject* to)
     {
         if (count < kFew) {
@@ -1798,10 +1800,10 @@ struct Cloned
         pairs = many.data();
         ++count;
         if (count * 2 <= index.size()) {
-            slot(from) = std::uint32_t(count);
+            *asked = std::uint32_t(count);
             return;
         }
-        index.assign(index.empty() ? 64 : index.size() * 2, 0);
+        index.assign(index.empty() ? 64 : index.size() * 4, 0);
         for (std::size_t i = 0; i < count; ++i)
             slot(pairs[i].from) = std::uint32_t(i + 1);
     }
@@ -1856,6 +1858,52 @@ JSValue cloneDataOf(VM& vm, JSValue v, Cloned& seen)
         }
         return keep.take();
     }
+    if (o->cls() == ObjClass::RegExpCell || o->cls() == ObjClass::RegExp) {
+        JSObject* out = asObject(bi::cloneRegExp(vm, o));
+        Handle keep = Handle::adopt(toJSValue(out));
+        seen.add(o, out);
+        return keep.take();
+    }
+    if (o->cls() == ObjClass::ArrayBuffer) {
+        const BufferState* b = bufferStateOf(o);
+        if (!b || b->detached || b->resizable || b->shared || b->immutable)
+            return JSValue::hole();
+        JSObject* out = vm.newArrayBuffer(b->size);
+        if (!out) {
+            vm.clearException();
+            return JSValue::hole();
+        }
+        Handle keep = Handle::adopt(toJSValue(out));
+        std::memcpy(bufferStateOf(out)->data, b->data, b->size);
+        seen.add(o, out);
+        return keep.take();
+    }
+    if (o->cls() == ObjClass::TypedArray) {
+        // The kind of the view, whatever its class is. The buffer goes with it, whole, if there is one.
+        auto* t = static_cast<JSTypedArray*>(o);
+        const Shape* root = vm.rootShapeFor(vm.protos.typedArrays[std::size_t(t->kind)], 0);
+        if (t->tracking || !(t->ownsBytes() || isObject(t->buffer)))
+            return JSValue::hole();
+        JSTypedArray* out;
+        if (t->ownsBytes()) {
+            out = vm.newTypedArrayOfShape(root->id, t->kind, t->length, false);
+            if (!out) {
+                vm.clearException();
+                return JSValue::hole();
+            }
+            std::memcpy(out->data, t->data, std::size_t(t->length) * kElemSize[std::size_t(t->kind)]);
+        } else {
+            const JSValue buffer = cloneDataOf(vm, t->buffer, seen);
+            if (buffer.isHole())
+                return buffer;
+            Handle keep = Handle::adopt(buffer);
+            out = vm.newTypedArrayOfShape(root->id, t->kind, asObject(buffer), t->byteOffset, t->length);
+            seen.find(o);  // (`add` asks for it)
+        }
+        Handle keep = Handle::adopt(toJSValue(out));
+        seen.add(o, out);
+        return keep.take();
+    }
     if (o->cls() == ObjClass::Date || o->cls() == ObjClass::Map || o->cls() == ObjClass::Set) {
         // One as it is made, with no property of its own.
         const bool date = o->cls() == ObjClass::Date, map = o->cls() == ObjClass::Map;
@@ -1880,26 +1928,34 @@ JSValue cloneDataOf(VM& vm, JSValue v, Cloned& seen)
     const std::uint32_t count = shape->count;
     if (o->cls() != ObjClass::Plain || shape->proto != vm.protos.object || (shape->flags & Shape::kIndexNames) || count > kMost)
         return JSValue::hole();
-    std::uint32_t ids[kMost + 1];
-    Shape* s = shape;
-    for (std::uint32_t k = count; k > 0; --k, s = s->parent) {
-        if (s->attrs != attr::kDefault || s->key->kind != detail::CellKind::String)
-            return JSValue::hole();
-        ids[k] = s->id;
+    if (!(shape->marks & (Shape::kOrdinary | Shape::kNotOrdinary))) [[unlikely]] {
+        Shape* s = shape;
+        while (s->parent && s->attrs == attr::kDefault && s->key->kind == detail::CellKind::String)
+            s = s->parent;
+        shape->marks |= s->parent || (s->flags & Shape::kOwnRoot) ? Shape::kNotOrdinary : Shape::kOrdinary;
     }
-    if (s->flags & Shape::kOwnRoot)
+    if (shape->marks & Shape::kNotOrdinary)
         return JSValue::hole();
-    JSObject* out = vm.newObject(s, o->h.aux);
+    JSObject* out = vm.newObject(shape->root, o->h.aux);
     Handle keep = Handle::adopt(toJSValue(out));
     seen.add(o, out);
     if (count > o->h.aux)
         out->reserveSlot(vm, count - 1);
+    // What is copied as it is, then the rest: the copy has all of its slots before the next object is made.
+    std::uint64_t rest = 0;
     for (std::uint32_t i = 0; i < count; ++i) {
+        const JSValue value = *o->slotAt(i);
+        const bool whole = !value.isCell() || isString(value);
+        rest |= std::uint64_t(!whole) << i;
+        *out->slotAt(i) = whole ? value : JSValue::undefined();
+    }
+    out->h.shape = shape->id;
+    for (; rest; rest &= rest - 1) {
+        const auto i = std::uint32_t(__builtin_ctzll(rest));
         const JSValue copy = cloneDataOf(vm, *o->slotAt(i), seen);
         if (copy.isHole())
             return copy;
         *out->slotAt(i) = copy;
-        out->h.shape = ids[i + 1];
     }
     return keep.take();
 }

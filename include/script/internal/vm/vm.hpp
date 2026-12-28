@@ -1128,7 +1128,7 @@ struct VM : EngineRuntime, RealmState
     void retainValidity(ValidityCell* cell) noexcept { ++cell->refs; }
     /// The megamorphic read cache: one table for every read site, by shape and key, that compiled code probes when the
     /// shapes it was made for do not match (`megaReadSlot` places an entry). Filled by the runtime after a read it could cache.
-    static constexpr unsigned kMegaBits = 12, kMegaOften = 32;
+    static constexpr unsigned kMegaBits = 12, kMegaOften = 4;
     /// Of two reads with one place in the table, the other has a second place behind it, where only the runtime looks.
     static constexpr std::uint32_t kMegaSecond = 512, kMegaPlaces = (1u << kMegaBits) + kMegaSecond;
     struct MegaTable

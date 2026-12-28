@@ -3296,7 +3296,7 @@ const IterStubs& iterStubs();
 
 /// `ropeStubs(vm)[n]` makes the string of the `n` strings or small numbers at rsi as `concatAll` makes a rope: in rax, or 0 where
 /// that is not what it makes. In rdi where the profile of the place is, in r8 its `VM::arraySiteOf`. Null where there is none.
-constexpr std::uint32_t kMostRope = 5;
+constexpr std::uint32_t kMostRope = 8;
 void* const* ropeStubs(VM& vm);
 #if defined(__aarch64__)
 void* appendAllStub(VM& vm);  // (`TextStubs::appendAll`)
@@ -9769,23 +9769,33 @@ void* const* ropeStubs(VM& vm)
         Asm a;
         for (std::uint32_t n = 2; n <= kMostRope; ++n) {
             Label no, small;
-            a.align(16);
-            at[n] = a.here();
-            a.alu32(6, R9, R9);
-            Label number[kMostRope], text[kMostRope];
-            for (std::uint32_t k = 0; k < n; ++k) {
-                a.mov(RAX, mem(RSI, std::int32_t(8 * k)));
-                a.test(RAX, R15);
-                a.jcc(CNE, number[k]);
+            const auto isText = [&] {
                 a.testI8(mem(RAX, 7), 0x80);
                 a.jcc(CNE, no);
                 a.cmpI8(mem(RAX, kGcKind), std::uint8_t(detail::CellKind::String));
                 a.jcc(CNE, no);
+            };
+            a.align(16);
+            at[n] = a.here();
+            a.alu32(6, R9, R9);
+            a.alu32(6, RDX, RDX);  // (the empty pieces)
+            Label number[kMostRope], text[kMostRope], empty[kMostRope], next[kMostRope], some, few;
+            for (std::uint32_t k = 0; k < n; ++k) {
+                a.mov(RAX, mem(RSI, std::int32_t(8 * k)));
+                a.test(RAX, R15);
+                a.jcc(CNE, number[k]);
+                isText();
                 a.bind(text[k]);
                 a.mov32(RCX, mem(RAX, kStrLength));
                 a.test32(RCX, RCX);
-                a.jcc(CE, no);  // (the string beside it, perhaps)
+                a.jcc(CE, empty[k]);
                 a.add(R9, RCX);
+                a.bind(next[k]);
+            }
+            if (n > 2) {
+                a.test32(RDX, RDX);
+                a.jcc(CNE, some);
+                a.bind(few);
             }
             a.testI8(mem(RDI, 0), elemprof::kRead);
             a.jcc(CNE, small);
@@ -9843,6 +9853,27 @@ void* const* ropeStubs(VM& vm)
                 a.jcc(CE, no);
                 a.mov(mem(RSI, std::int32_t(8 * k)), RAX);
                 a.jmp(text[k]);
+            }
+            // Of two, the other one is the text. Of more, two at least have some.
+            for (std::uint32_t k = 0; k < n; ++k) {
+                a.bind(empty[k]);
+                if (n > 2) {
+                    a.aluI32(0, RDX, 1);
+                    a.jmp(next[k]);
+                    continue;
+                }
+                a.mov(RAX, mem(RSI, std::int32_t(8 * (1 - k))));
+                if (k == 0) {
+                    a.test(RAX, R15);
+                    a.jcc(CNE, no);
+                    isText();
+                }
+                a.ret();
+            }
+            if (n > 2) {
+                a.bind(some);
+                a.aluI32(7, RDX, std::int32_t(n - 1));
+                a.jcc(CB, few);
             }
             a.bind(no);
             a.movImm(RAX, 0);

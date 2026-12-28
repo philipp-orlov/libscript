@@ -2683,7 +2683,7 @@ struct GraphLower
             def(make(NOp::OrI, ty::Int, make(NOp::AddI, ty::Int, at0, one), ended), 1);
             return true;
         }
-        // A plain array of the shape arrays start with, while arrays iterate as made.
+        // A plain array of the shape arrays start with, or a match's, while arrays iterate as made.
         VM& vm = B.vm_;
         if (!vm.arrayRootShape)
             vm.arrayRootShape = vm.rootShapeFor(vm.protos.array, 0)->id;
@@ -2695,7 +2695,7 @@ struct GraphLower
         if (!iter || !next || *iter != vm.origArrayValues || *next != vm.origIteratorNext || !ofArray->valid || !ofNext->valid ||
             family->findOwn(vm, vm.atoms.return_))
             return false;
-        const Id shape = ckShape(o, vm.arrayRootShape);
+        const Id shape = ckShape(o, i_ < code.prof.size() && (code.prof[i_] & 4) && vm.matchShape ? vm.matchShape : vm.arrayRootShape);
         if (i_ < code.prof.size() && !(code.prof[i_] & 3) && !noted(i_, note::Ran))
             ckCls(o, ObjClass::Array);
         else

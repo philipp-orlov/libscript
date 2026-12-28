@@ -424,10 +424,11 @@ struct Pieces
 
 JSValue concatAll(VM& vm, const JSValue* v, std::uint32_t n, CodeBlock* code, std::uint32_t index)
 {
-    // (Two names are perhaps one: `VM::joinsSeen`.)
+    // (Names are perhaps one: `VM::joinsSeen`. Of more than two none is empty, as compiled code has it: what that leaves for want of
+    // room has to make a string here, which finds some.)
     std::size_t length = 0;
     std::uint32_t names = 0;
-    while (names < n && isString(v[names]) && asString(v[names])->interned)
+    while (names < n && isString(v[names]) && asString(v[names])->interned && (n == 2 || asString(v[names])->length))
         length += asString(v[names++])->length;
     if (n >= 2 && names == n && length <= ContextImpl::kInternedLength) {
         JSValue sum = concatStrings(vm, v[0], v[1]);

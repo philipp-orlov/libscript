@@ -12,7 +12,8 @@ struct TextStubs
     void* append = nullptr;  ///< the same for a register that builds a string (`Op::Append`): its own string may grow in place
     void* order = nullptr;   ///< 1, 2 or 3 as `x14` comes before, is or comes behind `x15`
     void* locale = nullptr;  ///< the same by `localeCompare` with ICU (`compareLetters`)
-    /// `[n]`: the text of the `n` strings at x1, none empty and `x5` units in all, in one string, as `ropeStubs` answers: in x8, or 0.
+    /// `[n]`: the text of the `n` strings at x1, `w2` of them empty and `x5` units in all, in one string, as `ropeStubs` answers: in
+    /// x8, or 0.
     /// Uses x0, x2, x3 and x14-x17.
     void* flat[kMostRope + 1] = {};
     /// The `w2` pieces at x1, strings or small numbers, after the string in x8, a register's own with room for them: that string in x8,
@@ -522,11 +523,12 @@ const TextStubs& textStubs(VM& vm)
             a.rawImm(0, 0);
             for (std::uint32_t k = 0; k < n; ++k) {
                 a.rawMem(At::LdrX, k ? kY : kX, 1, std::int32_t(8 * k));
-                a.rawMem(At::LdrB, 2, k ? kY : kX, kBits);
-                rrr(0x2A000000u, 0, 0, 2);
+                a.rawMem(At::LdrB, 3, k ? kY : kX, kBits);
+                rrr(0x2A000000u, 0, 0, 3);
             }
             notFlat(0, slow);
-            // (Pieces that are all names make a name, pair by pair as `concatStrings` keeps them.)
+            // (Pieces that are all names make a name, pair by pair as `concatStrings` keeps them; not with an empty one.)
+            a.rawZero(true, false, 2, make);
             cmpWI(5, ContextImpl::kInternedLength);
             a.rawCond(HI, make);
             a.rawMem(At::LdrX, kX, 1, 0);

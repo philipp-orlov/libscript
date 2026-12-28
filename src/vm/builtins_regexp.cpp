@@ -1807,9 +1807,12 @@ JSValue fastReplace(VM& vm, JSValue self, RegExpData* d, JSValue textValue, JSVa
         }
         at = me == ms ? advance(s, me, unicode) : me;
     }
+    if (!count) {
+        retain(textValue);
+        return textValue;
+    }
     const std::int32_t* const all = more.empty() ? few : more.data();
-    if (count)
-        noteLegacyBounds(vm, d, textValue, all + (count - 1) * width, groups);
+    noteLegacyBounds(vm, d, textValue, all + (count - 1) * width, groups);
     String out;
     out.reserve(s.size());
     std::size_t copied = 0;

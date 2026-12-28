@@ -7820,11 +7820,11 @@ static void noteNotArray(CodeBlock* code, std::uint32_t index)
         code->prof[index] |= opt::kProfFailed;
 }
 
-/// What an `IterInit` notes of the plain array it met: 1 for one of int32s, 2 for one of doubles.
-static std::uint8_t noteWalk(JSValue array)
+/// What an `IterInit` notes of the plain array it met: 1 for one of int32s, 2 for one of doubles, 4 for a match's.
+static std::uint8_t noteWalk(const VM& vm, JSValue array)
 {
     const auto* const a = static_cast<const JSArray*>(asObject(array));
-    return a->ints() ? 1 : a->nums() ? 2 : 0;
+    return a->ints() ? 1 : a->nums() ? 2 : a->h.shape == vm.matchShape ? 4 : 0;
 }
 
 int jitIterInit(VM& vm, std::uint32_t index)
@@ -7837,7 +7837,7 @@ int jitIterInit(VM& vm, std::uint32_t index)
     if (!array)
         noteNotArray(c.code, index);
     else if (index < c.code->prof.size())
-        c.code->prof[index] |= noteWalk(src);
+        c.code->prof[index] |= noteWalk(vm, src);
     const bool typed = !array && typedIterationIntact(vm, src);
     if (typed)
         noteTyped(c.code, index, src);

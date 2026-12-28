@@ -13751,6 +13751,15 @@ int ssaTierMode() noexcept
     return mode;
 }
 
+bool hasGraphTier() noexcept
+{
+#if defined(__aarch64__)
+    return graphTierOn();
+#else
+    return false;
+#endif
+}
+
 }  // namespace vm
 }  // namespace internal
 }  // namespace script

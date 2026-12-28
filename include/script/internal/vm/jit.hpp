@@ -462,6 +462,8 @@ constexpr std::uint32_t kMergeLarge = 1000;
 /// The SSA tier's mode: 0 off (tier 2 compiles every function), 1 every instruction through the baseline templates, 2
 /// with its own fast paths. `SCRIPT_VM_SSA` sets it; by default it is 2 on every target.
 int ssaTierMode() noexcept;
+/// Whether the graph tier compiles here: it takes a variable that all functions of a code share for a constant.
+bool hasGraphTier() noexcept;
 /// From a loop that turned hot (`loop`, its header): only when a call in that loop is one to take in.
 CodeBlock* mergeInline(VM& vm, CodeBlock* code, std::uint32_t loop = ~0u, bool* elsewhere = nullptr);
 /// The same in a block looked at already, which may be a copy: for the callees found hot since (`noteHot`), or for the calls of

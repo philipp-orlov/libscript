@@ -630,6 +630,23 @@ Writers writersOf(const CodeBlock& c)
     return w;
 }
 
+/// Whether the value of register `r` before instruction `j` is, as far as the instructions stand in order, a parameter of `c`
+/// or a function made in it. A guess.
+bool handedIn(const CodeBlock& c, const Writers& w, std::uint32_t j, std::uint16_t r)
+{
+    for (unsigned steps = 0; steps < 6; ++steps) {
+        const auto first = w.at.begin() + w.first[r], last = w.at.begin() + w.first[r + 1u];
+        const auto next = std::lower_bound(first, last, j);
+        if (next == first)
+            return r >= 1 && r <= c.nparams;
+        j = next[-1];
+        if (c.code[j].opcode() != Op::Mov)
+            return c.code[j].opcode() == Op::Closure;
+        r = c.code[j].b;
+    }
+    return false;
+}
+
 /// Whether a path of `c` from the instructions after `from` (from the entry when `from` is negative) reaches `to` without
 /// passing `skip`. (Every instruction but `Jmp` is taken to go on to the next as well as to where it jumps: more paths than
 /// run, never fewer.)
@@ -1632,9 +1649,16 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                 }
                 closureAt = closureOf(*c, writers, j, in.b, C);
             }
-            // One of several functions of its code that reads its variables: through the function the call names.
-            const bool viaFn = ssaTier && closureAt < 0 && !inEngineLoop && !list && !apply && bound.isUndefined() && C != c &&
-                               (C->made != 1 || !C->only || C->only->code != C) && !anyRest(C) && takesSelf(C);
+            // One of several functions of its code that reads its variables: through the function the call names. So is one that
+            // was handed in, the only one so far: the next call may hand in another.
+            bool viaFn = ssaTier && closureAt < 0 && !inEngineLoop && !list && !apply && bound.isUndefined() && C != c && !anyRest(C) && takesSelf(C);
+            if (viaFn && C->made == 1 && C->only && C->only->code == C) {
+                if (hasGraphTier() && !writers.ok && !writersTried) {
+                    writers = writersOf(*c);
+                    writersTried = true;
+                }
+                viaFn = hasGraphTier() && writers.ok && handedIn(*c, writers, j, in.b);
+            }
             if (C == c || !sameGlobals(*c, *C) || (writesNewTarget(C) && readsNewTarget(c)) || !mergeable(vm, C, list ? listed : in.c - (via ? 1u : 0u) + nbound, ssaTier, false,
                                      closureAt >= 0 ? 1 : viaFn ? 2 : 0, kMergeMaxCallee, nullptr, !list && bound.isUndefined() && !anyRest(C))) {
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)

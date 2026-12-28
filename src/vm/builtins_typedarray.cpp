@@ -43,7 +43,7 @@ bool integerOf(VM& vm, JSValue v, double* out)
     double d = 0;
     if (!toNumber(vm, v, &d))
         return false;
-    *out = d != d ? 0 : std::trunc(d);
+    *out = d != d ? 0 : std::trunc(d) + 0.0;  // (-0 is 0)
     return true;
 }
 
@@ -276,6 +276,7 @@ NATIVE(typedIterateLoop)
             return mapped.get();
     }
     Vec<std::uint8_t> kept;  // (the bytes of the elements that stay, as they were)
+    Vec<std::uint32_t> gone;  // (which of them were undefined: a callback before had made the array shorter)
     const std::size_t size = kElemSize[std::size_t(t->kind)];
     const bool backwards = kind >= 7;
     const VM::RepeatedCall call = vm.prepareCall(callback, thisArg);
@@ -284,7 +285,8 @@ NATIVE(typedIterateLoop)
         Handle e = Handle::adopt(elementAt(vm, t, i));
         JSValue callArgs[3] = {e.get(), JSValue::boxNumber(i), self};
         std::uint8_t was[8] = {};
-        if (kind == 2 && i < double(t->length))
+        const bool there = kind == 2 && i < double(t->length);
+        if (there)
             std::memcpy(was, t->data + std::size_t(i) * size, size);
         JSValue r = vm.callRepeated(call, callArgs, 3);
         if (r.isException())
@@ -296,8 +298,11 @@ NATIVE(typedIterateLoop)
                     return JSValue::exception();
                 break;
             case 2:
-                if (toBoolean(r))
-                    kept.insert(kept.end(), was, was + size);
+                if (!toBoolean(r))
+                    break;
+                if (!there)
+                    gone.push_back(std::uint32_t(kept.size() / size));
+                kept.insert(kept.end(), was, was + size);
                 break;
             case 3:
                 if (toBoolean(r))
@@ -331,6 +336,9 @@ NATIVE(typedIterateLoop)
             auto* o = static_cast<JSTypedArray*>(asObject(out.get()));
             if (count)
                 convertElements(t->kind, kept.data(), o->kind, o->data, count);
+            for (const std::uint32_t k : gone)
+                if (!typedSet(vm, o, k, JSValue::undefined()))
+                    return JSValue::exception();
             return out.take();
         }
         case 3: return JSValue::boolean(false);
@@ -1446,24 +1454,28 @@ NATIVE(scriptTypedAlike)
     UNUSED();
     return typedAlike(vm, args[0], std::uint32_t(args[1].asInt32()));
 }
-/// Of the first `args[1]` elements of `args[0]`, which `scriptTypedAlike` made.
+/// What `filter` of `args[0]` gives: the first `args[2]` elements of `args[1]`, which `scriptTypedAlike` made before the callbacks ran.
+/// `args[3]`: one of them has to be made a BigInt of undefined.
 NATIVE(scriptTypedShorter)
 {
     UNUSED();
-    auto* const t = static_cast<JSTypedArray*>(asObject(args[0]));
-    const std::uint32_t n = std::uint32_t(args[1].asInt32());
-    if (n == t->length) {
-        retain(args[0]);
-        return args[0];
+    auto* const t = static_cast<JSTypedArray*>(asObject(args[1]));
+    const std::uint32_t n = std::uint32_t(args[2].asInt32());
+    JSObject* proto = nullptr;
+    if (n == t->length && !toBoolean(args[3]) && typedSpeciesShape(vm, static_cast<JSTypedArray*>(asObject(args[0])), &proto) == t->h.shape) {
+        retain(args[1]);
+        return args[1];
     }
     Handle out = Handle::adopt(typedAlike(vm, args[0], n));
     if (out.get().isUndefined())
-        out = Handle::adopt(speciesCreate(vm, args[0], &args[1], 1));
+        out = Handle::adopt(speciesCreate(vm, args[0], &args[2], 1));
     if (out.get().isException())
         return out.get();
     auto* const o = static_cast<JSTypedArray*>(asObject(out.get()));
     if (n)
         convertElements(t->kind, t->data, o->kind, o->data, n);
+    if (toBoolean(args[3]) && !typedSet(vm, o, 0, JSValue::undefined()))
+        return JSValue::exception();
     return out.take();
 }
 NATIVE(scriptTypedSlow)

@@ -1397,6 +1397,8 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
         /// A step of `for...of` or `yield*` along a generator: the callee is the generator's step (`stepBlock`), which `JNotGen`
         /// tests for.
         bool step = false;
+        /// A loose function that reads its `this`, called with undefined for sure: the global object stands there until the guard fails.
+        bool ofGlobal = false;
         std::uint32_t cost = 0;  ///< of one that needs room (0: a tiny one, or a step, which has its room)
     };
     std::vector<Site> sites;
@@ -1822,6 +1824,24 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
         }
     }
 
+    if (ssaTier)
+        for (Site& s : sites) {  // (`ofGlobal`)
+            const std::uint16_t self = std::uint16_t(c->code[s.at].b + 1u + (s.viaCall || s.list == 2 ? 1u : 0u));
+            const Op op = c->code[s.at].opcode();
+            if ((op != Op::Call && op != Op::CallSpread) || s.getter || s.step || !s.bound.isUndefined() || !s.native.isUndefined() ||
+                (s.callee->flags & (CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kNoThis)))
+                continue;
+            const std::int64_t w = writerBefore(*c, s.at, self);
+            if (w < 0 || c->code[std::size_t(w)].opcode() != Op::LoadUndef)
+                continue;
+            if (!writers.ok && !writersTried) {
+                writers = writersOf(*c);
+                writersTried = true;
+            }
+            std::vector<std::uint8_t> seen;
+            s.ofGlobal = writers.ok && soleWriter(*c, writers, self, s.at, seen) == w;
+        }
+
     CodeBlock* d = vm.newCodeBlock(c->name, c->length, c->constructor);
     d->flags = c->flags & ~std::uint32_t(CodeBlock::kOrphan);  // (that `c` is in the list, not `d`)
     // A function that names `#x` keeps a `PrivateCache` for each instruction: the copy has those of its instructions,
@@ -2212,18 +2232,18 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                 // `NewThis` makes it. The call the long way sets the register itself.)
                 if (site->construct && !site->self)
                     put(Ins::make(Op::Mov, std::uint16_t(given), in.b), line, *c, n);
+                auto konst = [&](JSValue v, std::uint16_t reg) {
+                    retain(v);
+                    d->consts.push_back(v);
+                    Ins load = Ins::make(Op::LoadK, reg);
+                    load.b = std::uint16_t((d->consts.size() - 1) & 0xFFFF);
+                    load.c = std::uint16_t((d->consts.size() - 1) >> 16);
+                    put(load, line, *c, n);
+                    if (d->consts.size() > 0xFFFFFFu)
+                        tooFar = true;
+                };
                 if (!site->bound.isUndefined()) {
                     // That bound function itself, then its `this` and arguments before the call's own (moved up first).
-                    auto konst = [&](JSValue v, std::uint16_t reg) {
-                        retain(v);
-                        d->consts.push_back(v);
-                        Ins load = Ins::make(Op::LoadK, reg);
-                        load.b = std::uint16_t((d->consts.size() - 1) & 0xFFFF);
-                        load.c = std::uint16_t((d->consts.size() - 1) >> 16);
-                        put(load, line, *c, n);
-                        if (d->consts.size() > 0xFFFFFFu)
-                            tooFar = true;
-                    };
                     const auto held = std::uint16_t(beyond + 1 + past);
                     konst(site->bound, held);
                     guard = put(Ins::make(Op::JStrictNe, in.b, held, 0), line, *c, k);
@@ -2235,6 +2255,8 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                         konst(br->boundArgs->vals()[p], std::uint16_t(given + 1 + p));
                     konst(br->boundThis, std::uint16_t(given));
                 } else {
+                if (site->ofGlobal)
+                    konst(toJSValue(vm.global), std::uint16_t(given));
                 guard = put(Ins::make(Op::JNotCode, std::uint16_t(in.b + via), std::uint16_t(0), 0), line, *c, k);
                 d->callProf.back() = 0;  // (not the callee)
                 {
@@ -2865,6 +2887,8 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                     if (guardList >= 0)
                         jumpTo(std::uint32_t(guardList), std::uint32_t(d->code.size()));
                 }
+                if (site->ofGlobal)
+                    put(Ins::make(Op::LoadUndef, std::uint16_t(given)), line, *c, n);
             }
             if (const auto literal = literals.find(k); literal != literals.end()) {
                 const Ins& lit = c->code[literal->second.at];

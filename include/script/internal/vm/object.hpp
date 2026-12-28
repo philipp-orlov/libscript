@@ -805,10 +805,10 @@ JSFunction* constructorToRun(VM& vm, JSFunction* f);
 /// A class with no constructor of its own over a built-in one (`class M extends Array {}`): the built-in its `super(...args)`
 /// calls with the same arguments and `new.target`, or null.
 JSFunction* builtinUnderImplicit(VM& vm, JSFunction* f);
-/// `new Kind(buffer, offset, length)` with `proto` for what it makes, when the two are whole numbers that fit a buffer
-/// that is there (a view a `subarray` written in script makes): nothing to convert, nothing to throw. Null when the view
+/// `new f(...args)` of a typed array's constructor `f` with `proto` for what it makes: of a length, of a whole buffer, of a
+/// buffer with an offset and a length that are whole numbers and fit, or of an array of numbers. No code runs. A hole when it
 /// has to be made the long way, which also says what is wrong.
-JSTypedArray* typedViewOfInts(VM& vm, JSObject* proto, ElemKind kind, JSValue buffer, JSValue offset, JSValue length);
+JSValue newTypedQuick(VM& vm, JSObject* proto, JSFunction* f, const JSValue* args, std::uint32_t argc);
 /// The same by the megamorphic table where that knows: for a read the runtime makes often of few names.
 JSValue getPropertyMega(VM& vm, JSValue base, Key key);
 /// The value `key` reads on `o` by the megamorphic table, when it says (borrowed); and after a read, the table told of it.

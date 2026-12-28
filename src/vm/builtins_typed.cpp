@@ -1344,9 +1344,25 @@ void installTypedArrays(VM& vm)
 
 }  // namespace bi
 
-JSTypedArray* typedViewOfInts(VM& vm, JSObject* proto, ElemKind kind, JSValue buffer, JSValue offset, JSValue length)
+JSValue newTypedQuick(VM& vm, JSObject* proto, JSFunction* f, const JSValue* args, std::uint32_t argc)
 {
-    return bi::viewOfInts(vm, proto, kind, buffer, offset, length);
+    const ElemKind kind = ElemKind(reinterpret_cast<std::intptr_t>(f->rare()->nativeData) - 1);
+    JSTypedArray* made = nullptr;
+    if (argc == 3) {
+        made = bi::viewOfInts(vm, proto, kind, args[0], args[1], args[2]);
+    } else if (argc == 1 && args[0].isInt32() && std::uint32_t(args[0].asInt32()) <= (1u << 24)) {
+        made = vm.newTypedArray(proto, kind, std::uint32_t(args[0].asInt32()));
+        if (!made)
+            return JSValue::exception();
+    } else if (argc == 1) {
+        const BufferState* const b = bi::bufferOf(args[0]);
+        if (!b)
+            return bi::typedOfNumbers(vm, kind, proto, args[0]);
+        const std::uint32_t size = kElemSize[std::size_t(kind)];
+        if (!b->detached && !b->resizable && !(b->size & (size - 1)) && b->size <= UINT32_MAX)
+            made = vm.newTypedArray(proto, kind, asObject(args[0]), 0, std::uint32_t(b->size / size));
+    }
+    return made ? toJSValue(made) : JSValue::hole();
 }
 
 FastNative dataViewAccessNative() noexcept

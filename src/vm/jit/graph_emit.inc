@@ -2341,13 +2341,16 @@ struct GraphEmit
                 if (l != 32 + k)
                     m.push_back({l, 32 + k, n.in[k]});
             }
+            moves(m);
             if (n.flag & kFImm) {
+                // (After the number: a constant one comes through kT3.)
                 Loc l = A.in(n.in[1], place_);
                 if (l < 0 && l > kFrameLoc && l != kNowhere)
                     l -= room / 8;
+                m.clear();
                 m.push_back({l, kT3, n.in[1]});
+                moves(m);
             }
-            moves(m);
             if (!(n.flag & kFImm))
                 a.rawImm(kT3, n.imm);
             a.raw(0xAA1E03FBu);  // mov x27, x30

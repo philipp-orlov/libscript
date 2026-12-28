@@ -2332,7 +2332,7 @@ const struct
 })JS"},
     // (Only run in place in its caller. The bits: 1 own, 262144 slowAt.)
     {"at", 262145, R"JS(function (index) {
-    if (index !== (index | 0) || !own(this))
+    if (typeof index !== 'number' || index !== (index | 0) || !own(this))
         return slowAt(this, index);
     const len = this.length;
     const k = index < 0 ? len + index : index;

@@ -1732,7 +1732,7 @@ private:
             return;
         const auto& code = fn_->block->code;
         if (code[read].opcode() == Op::GetElem && code.back().opcode() == Op::PutElem)
-            vm_.keyPairs[fn_->block].push_back({read, pc() - 1});
+            vm_.keyPairs[fn_->block].push_back({read, pc() - 1, ++vm_.lastKeyPair});
     }
     /// The read of the same member.
     void emitMemberGet(const Node& target, std::uint16_t into, std::uint16_t o, std::uint16_t k)

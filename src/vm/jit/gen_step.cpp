@@ -414,6 +414,7 @@ private:
         // The code.
         std::vector<std::uint32_t> moved(items_.size() + 1, 0);
         std::vector<std::pair<std::uint32_t, std::uint32_t>> starts;  // (of each copy: its first item, its first instruction)
+        std::vector<VM::KeyPair> keyPairs;
         std::size_t next = 0;
         for (std::uint32_t copy : order_) {
             std::vector<std::uint32_t> where(n_ + 1, 0);
@@ -430,6 +431,7 @@ private:
             }
             for (; pc <= n_; ++pc)
                 where[pc] = here();
+            vm_.copyKeyPairs(c_, where, keyPairs);
             for (const Handler& h : c_->handlers)
                 if (where[h.start] < where[h.end])
                     handlers_.push_back({Handler{where[h.start], where[h.end], 0, std::uint16_t(h.reg + kOwn), h.isCatch}, h.target});
@@ -445,6 +447,8 @@ private:
             vm_.releaseCode(d);
             return nullptr;
         }
+        if (!keyPairs.empty())
+            vm_.keyPairs[d] = std::move(keyPairs);
         return d;
     }
 

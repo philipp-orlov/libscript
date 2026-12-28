@@ -955,14 +955,14 @@ static void keepKeyOnce(VM& vm, const Frame* fr, const CodeBlock* code, std::uin
     const auto pairs = vm.keyPairs.find(code);
     if (pairs == vm.keyPairs.end())
         return;
-    bool paired = false;
-    for (const auto& pair : pairs->second)
-        paired = paired || pair.first == at;
-    if (!paired)
+    std::uint32_t id = 0;
+    for (const VM::KeyPair& pair : pairs->second)
+        id = pair.get == at ? pair.id : id;
+    if (!id)
         return;
     auto& kept = vm.keyOnce;
     for (std::size_t i = kept.size(); i-- > 0;)
-        if (kept[i].frame == fr && kept[i].get == at) {
+        if (kept[i].frame == fr && kept[i].id == id) {
             detail::decRef(kept[i].key);
             kept.erase(kept.begin() + std::ptrdiff_t(i));
         }
@@ -971,21 +971,21 @@ static void keepKeyOnce(VM& vm, const Frame* fr, const CodeBlock* code, std::uin
         kept.erase(kept.begin());
     }
     detail::incRef(key);
-    kept.push_back({fr, at, from, key});
+    kept.push_back({fr, id, from, key});
 }
 
 /// The key the read of the pair kept for the store at `at`, owned; null when there is none.
-static Key takeKeyOnce(VM& vm, const Frame* fr, const CodeBlock* code, std::uint32_t at, JSValue from)
+static Key takeKeyOnce(VM& vm, const CodeBlock* code, std::uint32_t at, JSValue from)
 {
     const auto pairs = vm.keyPairs.find(code);
     if (pairs == vm.keyPairs.end())
         return nullptr;
-    for (const auto& pair : pairs->second) {
-        if (pair.second != at)
+    for (const VM::KeyPair& pair : pairs->second) {
+        if (pair.put != at)
             continue;
         auto& kept = vm.keyOnce;
         for (std::size_t i = kept.size(); i-- > 0;)
-            if (kept[i].frame == fr && kept[i].get == pair.first && kept[i].from == from) {
+            if (kept[i].id == pair.id && kept[i].from == from) {
                 const Key key = kept[i].key;
                 kept.erase(kept.begin() + std::ptrdiff_t(i));
                 return key;
@@ -4692,7 +4692,7 @@ L_PutElem: {
             FAIL();
         NEXT();
     }
-    Key key = isObject(k) ? takeKeyOnce(vm, fr, code, std::uint32_t(ins - codeStart), k) : nullptr;
+    Key key = isObject(k) ? takeKeyOnce(vm, code, std::uint32_t(ins - codeStart), k) : nullptr;
     if (!key) {
         JSValue prim = toPrimitive(vm, k, true);
         if (prim.isException())
@@ -8988,7 +8988,7 @@ int jitPutElem(VM& vm, std::uint32_t index)
     }
     if (!named && !isObject(k) && scriptVmJitKeyedPut(&vm, base.bits, k.bits, R[ins->c].bits))
         return 1;
-    Key key = isObject(k) ? takeKeyOnce(vm, c.fr, c.code, index, k) : nullptr;
+    Key key = isObject(k) ? takeKeyOnce(vm, c.code, index, k) : nullptr;
     if (!key) {
         JSValue prim = toPrimitive(vm, k, true);
         if (prim.isException())

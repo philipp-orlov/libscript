@@ -1654,12 +1654,27 @@ struct VM : EngineRuntime, RealmState
     /// For a code block, the `GetElem` and the `PutElem` of each member that one expression reads and then stores
     /// (`o[k] += v`): the store takes the property key that the read made of an object (`keepKeyOnce`). Kept here, not in
     /// the block, which stays small; not kept in an image.
-    std::unordered_map<const CodeBlock*, std::vector<std::pair<std::uint32_t, std::uint32_t>>> keyPairs;
+    /// A block made of others has their pairs, each with its `id`: what one block reads another can store, after a way out.
+    struct KeyPair
+    {
+        std::uint32_t get, put;
+        std::uint32_t id;
+    };
+    std::unordered_map<const CodeBlock*, std::vector<KeyPair>> keyPairs;
+    std::uint32_t lastKeyPair = 0;
+    /// The pairs of `from`, whose instruction `k` a copy has at `moved[k]`, for that copy.
+    void copyKeyPairs(const CodeBlock* from, const std::vector<std::uint32_t>& moved, std::vector<KeyPair>& to) const
+    {
+        const auto pairs = keyPairs.find(from);
+        if (pairs != keyPairs.end())
+            for (const KeyPair& p : pairs->second)
+                to.push_back({moved[p.get], moved[p.put], p.id});
+    }
     /// The property keys that reads of `keyPairs` made of objects, each for the store of its pair.
     struct KeyOnce
     {
         const void* frame;
-        std::uint32_t get;
+        std::uint32_t id;
         JSValue from;  ///< the object that was the key (not counted: only compared)
         Key key;
     };

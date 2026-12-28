@@ -2093,6 +2093,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
 
     // The caller's instruction `k` (and its cache word) as it was, its registers, names and constants its own.
     std::vector<std::uint32_t> moved(n + 1, 0);
+    std::vector<VM::KeyPair> keyPairs;
     std::vector<std::pair<std::uint32_t, std::uint32_t>> ownJumps;  // (new index, old target)
     std::vector<Handler> handlers;  // (of what runs in place: before the caller's)
     std::map<std::string_view, std::uint16_t> nameOf;
@@ -2817,6 +2818,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                         calleeJumps.emplace_back(at, std::uint32_t(t));
                 }
                 cmoved[cn] = std::uint32_t(d->code.size());
+                vm.copyKeyPairs(C, cmoved, keyPairs);
                 for (const auto& [at, t] : calleeJumps) {
                     const char* kinds = opKinds(d->code[at].opcode());
                     if (kinds[1] != '-' && kinds[1] != 'J' && kinds[2] == 'J' && !fits16(at, cmoved[t]))
@@ -2939,6 +2941,9 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
         vm.dropCopy(d);
         return nullptr;
     }
+    vm.copyKeyPairs(c, moved, keyPairs);
+    if (!keyPairs.empty())
+        vm.keyPairs[d] = std::move(keyPairs);
     for (const InlineSite& s : c->inlineSites) {
         d->inlineSites.push_back(InlineSite{moved[s.start], moved[s.end], moved[s.site], s.callee});
         if (s.callee)

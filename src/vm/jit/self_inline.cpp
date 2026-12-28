@@ -226,7 +226,7 @@ CodeBlock* selfInline(VM& vm, CodeBlock* c, JSFunction* f)
     const std::vector<bool> needInit = readBeforeWritten(*c, reached);
 
     CodeBlock* d = vm.newCodeBlock(c->name, c->length, c->constructor);
-    d->flags = c->flags;
+    d->flags = c->flags & ~std::uint32_t(CodeBlock::kOrphan);  // (that `c` is in the list, not `d`)
     d->nparams = c->nparams;
     d->nregs = c->nregs;
     for (JSValue v : c->consts) {

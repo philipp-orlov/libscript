@@ -54,7 +54,7 @@ CodeBlock* functionOf(VM& vm, CodeBlock* c)
 {
     CodeBlock* d = vm.newCodeBlock(c->name, c->length, false);
     d->flags = c->flags & ~(CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs |
-                            CodeBlock::kSmall | CodeBlock::kLazy | CodeBlock::kArgCount | CodeBlock::kRestOnly);
+                            CodeBlock::kSmall | CodeBlock::kLazy | CodeBlock::kArgCount | CodeBlock::kRestOnly | CodeBlock::kOrphan);
     for (JSValue v : c->consts) {
         retain(v);
         d->consts.push_back(v);

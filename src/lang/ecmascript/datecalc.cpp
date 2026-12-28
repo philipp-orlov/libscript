@@ -386,6 +386,15 @@ Split split(double t)
     f.second = int(inDay / 1000 % 60);
     f.ms = int(inDay % 1000);
     f.weekDay = int(((days + 4) % 7 + 7) % 7);
+    // (Mostly the day of the one before.)
+    thread_local std::int64_t lastDay = INT64_MIN;
+    thread_local Split last;
+    if (days == lastDay) {
+        f.year = last.year;
+        f.month = last.month;
+        f.date = last.date;
+        return f;
+    }
     // Howard Hinnant's civil_from_days, in integers.
     const std::int64_t z = days + 719468;
     const std::int64_t era = floorDiv(z, 146097);
@@ -397,10 +406,19 @@ Split split(double t)
     const int m = int(mp < 10 ? mp + 3 : mp - 9);  // 1..12
     f.month = m - 1;
     f.year = yoe + era * 400 + (m <= 2 ? 1 : 0);
+    last = f;
+    lastDay = days;
     return f;
 }
 
 }  // namespace
+
+void localParts(double t, std::int32_t* parts)
+{
+    const Split f = split(localTime(t));
+    const std::int64_t all[8] = {f.year, f.month, f.date, f.weekDay, f.hour, f.minute, f.second, f.ms};
+    std::copy(all, all + 8, parts);
+}
 
 double partOf(double t, bool local, unsigned part)
 {

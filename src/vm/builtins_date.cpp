@@ -503,8 +503,7 @@ bool datePartQuick(JSValue self, std::uintptr_t part, JSValue* out)
         std::uint64_t time;
         std::memcpy(&time, &d->tv, sizeof time);
         if (p.asked == time) {
-            for (unsigned k = 0; k < 8; ++k)
-                p.at[k] = std::int32_t(bi::dc::partOf(d->tv, true, k));
+            bi::dc::localParts(d->tv, p.at);
             p.time = time;
             p.epoch = bi::dc::zoneEpoch().load(std::memory_order_relaxed);
             p.uses = 500;

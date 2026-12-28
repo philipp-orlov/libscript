@@ -1812,10 +1812,13 @@ TEST(aParameterReadInItsOwnDefaultBehindAFunction)
         const f = (p, q = (function () { return 5; })(q)) => q, g = (p, q = id((x) => x) && r, r = 1) => q, h = (p, q = (() => p)() + p) => q;
         // Within one pattern, by a function called there, and by one called later.
         const k = ({ a = b, b } = {}) => a, m = ({ a = (() => b)(), b } = {}) => a, n = (...[a = b, b]) => a, o = ({ b, [b]: a = b, c = () => d, d = 4 }) => b + a + c();
-        [says(f), says(g), says(h), says(k), says(m), n(1), says(() => n()), o({ b: 'b' })].join();
+        // By a function called in a default: what comes later, and what is its own.
+        const u = (p = (() => q)(), q) => p, v = (p, q = (() => q)()) => q, w = (p = () => q, q = 5, r = (() => q)()) => p() + q + r, x = (p, q = (() => { q = 1; })()) => q;
+        [says(f), says(g), says(h), says(k), says(m), n(1), says(() => n()), o({ b: 'b' })].join() + [says(() => u(undefined, 2)), u(1, 2), says(v), v(1, 4), w(), w(undefined, 7, 1), says(x)];
     )JS").toString(),
              std::string("Cannot access 'q' before initialization,Cannot access 'r' before initialization,2,Cannot access 'b' before initialization,"
-                         "Cannot access 'b' before initialization,1,Cannot access 'b' before initialization,bb4"));
+                         "Cannot access 'b' before initialization,1,Cannot access 'b' before initialization,bb4"
+                         "Cannot access 'q' before initialization,1,Cannot access 'q' before initialization,4,15,15,Cannot access 'q' before initialization"));
 }
 
 TEST(expressionsInATemplateAreJavaScript)

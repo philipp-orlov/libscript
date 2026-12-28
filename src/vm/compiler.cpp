@@ -7689,6 +7689,7 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
     // With a default or a pattern among the parameters, a closure or an `eval` in one of them can reach a parameter that
     // comes after it, so every captured parameter has its box from the start.
     std::vector<bool> earlyBox(fixed, false);
+    std::vector<std::uint16_t> waits(fixed, 0);
     if (nonSimple) {
         for (std::size_t i = 0; i < fixed; ++i) {
             const Node& p = *n.list[i];
@@ -7697,6 +7698,14 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
                 continue;
             Binding* b = findInScopes(*fn_, target->text);
             if (b && b->reg == std::uint16_t(i + 1) && b->boxed) {
+                // (What a function in a default up to its own can read is not there before its turn: the argument waits elsewhere.)
+                b->tdz = std::any_of(n.list.begin(), n.list.begin() + std::ptrdiff_t(i) + 1, [&](const ecmascript::NodePtr& q) { return patternReads(*q, b->name); });
+                b->initialized = !b->tdz;
+                if (b->tdz) {
+                    waits[i] = temp();
+                    emit(Op::Mov, waits[i], b->reg);
+                    emit(Op::LoadUninit, b->reg);
+                }
                 emit(Op::NewBox, b->reg);
                 earlyBox[i] = true;
             }
@@ -7711,11 +7720,13 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
             paramTdz_.current = i;
             if (earlyBox[i]) {
                 const std::uint16_t mark = fn_->top;
-                const std::uint16_t t = temp();
-                emit(Op::GetBox, t, reg);
+                const std::uint16_t t = waits[i] ? waits[i] : temp();
+                if (!waits[i])
+                    emit(Op::GetBox, t, reg);
                 emitJump(Op::JNotUndefined, t, has);
                 exprNamed(*p.b, t, p.a->kind == NK::Identifier ? p.a->text : String());
-                emit(Op::PutBox, reg, t);
+                if (!waits[i])
+                    emit(Op::PutBox, reg, t);
                 fn_->top = mark;
             } else {
                 emitJump(Op::JNotUndefined, reg, has);
@@ -7727,6 +7738,10 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
         paramTdz_.current = i + 1;
         if (target->kind == NK::Identifier) {
             Binding* b = findInScopes(*fn_, target->text);
+            if (waits[i]) {
+                emit(Op::PutBox, reg, waits[i]);
+                b->initialized = true;
+            }
             if (b && b->reg == reg && b->boxed && !earlyBox[i])
                 emit(Op::NewBox, reg);
         } else {

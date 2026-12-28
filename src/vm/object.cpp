@@ -1732,12 +1732,22 @@ void JSObject::materialize(VM& vm)
         Handle keep = Handle::adopt(toJSValue(prototype));
         // The one cycle a function makes, and only for a function that is asked about its properties.
         detail::incRef(reinterpret_cast<CellPtr>(f));
-        prototype->putOwn(vm, vm.atoms.constructor, JSValue::cell(reinterpret_cast<CellPtr>(f)),
-                          attr::kWritable | attr::kConfigurable);
+        const JSValue self = JSValue::cell(reinterpret_cast<CellPtr>(f));
+        const std::uint32_t root = prototype->h.shape;
+        if (shapes.root == root) {
+            *prototype->slotAt(0) = self;
+            prototype->h.shape = shapes.holder;
+        } else {
+            prototype->putOwn(vm, vm.atoms.constructor, self, attr::kWritable | attr::kConfigurable);
+            shapes.root = root;
+            shapes.holder = prototype->h.shape;
+        }
         putPrototype(keep.take());
     }
-    if (const Shape* const s = known || isProto() ? nullptr : shapeOf(vm); s && !s->isDictionary() && s->count == (generator || constructs ? 3u : 2u))
-        shapes = {from, s->id};
+    if (const Shape* const s = known || isProto() ? nullptr : shapeOf(vm); s && !s->isDictionary() && s->count == (generator || constructs ? 3u : 2u)) {
+        shapes.from = from;
+        shapes.to = s->id;
+    }
 }
 
 // -------------------------------------------------------------------- arrays ---

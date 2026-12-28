@@ -750,7 +750,16 @@ bool defineNew(VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
     try {
         JSObject* const d = asObject(thisAndArgs[3]);
         const VM::DescriptorSlots* const at = vm->descriptorSlotsOf(d);
-        if (!at || o->findOwn(*vm, key))
+        if (!at)
+            return false;
+        // (The shape that the last such object got: alive, it is of this name after that shape.)
+        const std::uint32_t from = o->h.shape;
+        std::uint32_t& hit = vm->defineHits[(from ^ reinterpret_cast<std::uintptr_t>(key) >> 4) % std::size(vm->defineHits)];
+        const auto known = [&]() -> const Shape* {
+            const Shape* const next = hit && !o->isProto() ? vm->shapeById(hit) : nullptr;
+            return next && next->id == hit && next->key == key && next->parent && next->parent->id == from ? next : nullptr;
+        };
+        if (!known() && o->findOwn(*vm, key))
             return false;
         for (unsigned k = 0; k < 6; ++k) {
             has[k] = at->at[k] >= 0;
@@ -771,7 +780,14 @@ bool defineNew(VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
                 attrs |= attr::kWritable;
             retain(value);
         }
+        if (const Shape* const next = known(); next && next->attrs == attrs && next->count <= o->h.aux) {
+            *o->slotAt(next->count - 1) = value;
+            o->h.shape = hit;
+            return true;
+        }
         o->addProperty(*vm, key, value, attrs);
+        if (!o->isProto() && !o->isDictionary(*vm) && key != vm->atoms.symHasInstance)
+            hit = o->h.shape;
     } catch (...) {
         return false;
     }

@@ -2012,8 +2012,11 @@ struct VM : EngineRuntime, RealmState
         std::uint64_t pattern = 0;
         std::uint32_t root = 0, shape = 0;
     } groupsShapes[8];
-    /// The shape of a function that nothing was asked of yet, and the one that its `length` and `name` give it (1: and its `prototype`).
-    struct FunctionShapes { std::uint32_t from = 0, to = 0; } functionShapes[2];
+    /// The shape of a function that nothing was asked of yet, and the one that its `length` and `name` give it (1: and its `prototype`,
+    /// an object of shape `root` that its `constructor` makes one of shape `holder`).
+    struct FunctionShapes { std::uint32_t from = 0, to = 0, root = 0, holder = 0; } functionShapes[2];
+    /// The shapes that `Object.defineProperty` gave last, by the shape before and the key (`defineNew`).
+    std::uint32_t defineHits[16] = {};
     /// Set by `SetEvalScope` just before a call that may be a direct `eval`.
     const CodeBlock* evalCode = nullptr;
     std::uint32_t evalIndex = 0;

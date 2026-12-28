@@ -413,7 +413,7 @@ void VM::releaseShapeId(std::uint32_t id) noexcept
     if (takenIds >> (id & 63) & 1) [[unlikely]]
         forgetTaken();  // (`JSObject::takeAllFrom` trusts the table while its ids are alive)
     for (FunctionShapes& f : functionShapes)
-        if (id == f.from || id == f.to)
+        if (id == f.from || id == f.to || id == f.root || id == f.holder)
             f = FunctionShapes();
     if ((id >> kShapeIndexBits) + 1 >= shapeGenerations) {
         // Worn out: kept aside until everything that may hold one of its ids has forgotten them (`recycleShapeIds`).

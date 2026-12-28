@@ -1995,6 +1995,33 @@ struct Pass
             return true;
         return fresh1(b) && older(x, y);
     }
+    bool sameIndex(Id a, Id b) const
+    {
+        a = g.real(a), b = g.real(b);
+        return a == b || (g.nodes[a].op == NOp::KI32 && g.nodes[b].op == NOp::KI32 && g.nodes[a].imm == g.nodes[b].imm);
+    }
+    bool sameValue(Id a, Id b) const
+    {
+        a = g.real(a), b = g.real(b);
+        return a == b || (g.nodes[a].op == NOp::KTag && g.nodes[b].op == NOp::KTag && g.nodes[a].imm == g.nodes[b].imm);
+    }
+    /// The store `t` of an element leaves what a read `op` finds among the elements `from` as it is: an array of doubles is no array of
+    /// values, and of a `StElemN` it is known which arrays it does not write (`storesOver`).
+    bool apart(const Node& t, NOp op, Id from, Id index) const
+    {
+        if ((op == NOp::LdElem || op == NOp::LdElemF) && (t.op == NOp::StElemN || t.op == NOp::StElemF) && index != kNo && t.in[1] != kNo) {
+            const Part x = partOf(t.in[1]), y = partOf(index);
+            if (x.base == y.base && x.c != y.c)
+                return true;
+        }
+        if (op == NOp::LdElemF)
+            return t.op == NOp::StElemN;
+        if (op != NOp::LdElem || t.op == NOp::StElemF)
+            return op == NOp::LdElem;
+        const Node& e = g.nodes[g.real(from)];
+        return t.op == NOp::StElemN && t.ext != kNo && e.op == NOp::LdElems &&
+               std::any_of(g.lists[t.ext].begin(), g.lists[t.ext].end(), [&](Id x) { return sameValue(x, e.in[0]); });
+    }
     /// How a store takes places away: by the kind of memory they read (`mm`), of which the slots by shape and the facts of
     /// shapes are apart, as most stores leave most of those.
     static constexpr int kMemSlots = 9, kMemShapes = 10, kMems = 11;
@@ -2034,7 +2061,7 @@ struct Pass
         };
         List<std::uint32_t> placeAt(g.nodes.size(), kNo);  // of each load
         List<std::pair<std::uint32_t, std::uint32_t>> bySlot;  // slots by number
-        List<std::uint32_t> facts, boxes;  // facts of shapes, but for classes; boxes
+        List<std::uint32_t> facts, boxes, elems;  // facts of shapes, but for classes; boxes; elements
         for (const GBlock& b : g.blocks)
             for (Id v : b.code) {
                 const Node& n = g.nodes[v];
@@ -2056,6 +2083,8 @@ struct Pass
                         facts.push_back(at);
                     else if (n.op == NOp::LdBox)
                         boxes.push_back(at);
+                    else if (readsOf(n) & mm::Elem)
+                        elems.push_back(at);
                 } else if (n.op == NOp::LdSlot && info[at].shape != slotShape(n)) {
                     info[at].shape = 0;
                 }
@@ -2144,6 +2173,10 @@ struct Pass
                         if (!distinct(places[p].base, n.in[0]))
                             takeAway(p);
                     takeKinds(mm::Epoch);
+                } else if (n.op == NOp::StElemN || n.op == NOp::StElemF) {
+                    for (std::uint32_t p : elems)
+                        if (!apart(n, NOp(places[p].kind), places[p].base, places[p].index))
+                            takeAway(p);
                 } else {
                     takeKinds(w | (w & mm::Slot ? 1u << kMemSlots : 0) | (w & mm::Shape ? 1u << kMemShapes : 0));
                 }
@@ -2960,7 +2993,7 @@ struct Pass
                 for (Id v : g.blocks[b].code) {
                     const Node& n = g.nodes[v];
                     const std::uint16_t w = writesOf(n) & mm::All;
-                    if (n.op == NOp::StSlot || n.op == NOp::StAdd || n.op == NOp::StBox)
+                    if (n.op == NOp::StSlot || n.op == NOp::StAdd || n.op == NOp::StBox || n.op == NOp::StElemN || n.op == NOp::StElemF)
                         stores.push_back(v);
                     else
                         clobbers |= w;
@@ -2981,7 +3014,7 @@ struct Pass
                     return false;
                 for (Id s : stores) {
                     const Node& t = g.nodes[s];
-                    if (!(writesOf(t) & r))
+                    if (!(writesOf(t) & r) || apart(t, n.op, n.in[0], n.in[1]))
                         continue;
                     if (n.op == NOp::LdSlot && t.op == NOp::StSlot &&
                         (slotIndex(n) != slotIndex(t) || distinct(n.in[0], t.in[0]) || (slotShape(n) != slotShape(t) && steady(slotShape(n)) && steady(slotShape(t)))))

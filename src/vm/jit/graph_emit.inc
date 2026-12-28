@@ -942,7 +942,8 @@ const GraphStubs& graphStubs()
         commitCode(span, a.buf.data(), a.buf.size());
         st.store = span.rx;
         st.find = span.rx + find;
-        perfMapStub(st.store, std::size_t(stored), "megaStore");
+        perfMapStub(st.store, own, "megaStore");
+        perfMapStub(span.rx + own, std::size_t(stored) - own, "hasOwn");
         perfMapStub(st.find, std::size_t(found - find), "tableFind");
         st.walk = span.rx + walk;
         st.step = span.rx + step;

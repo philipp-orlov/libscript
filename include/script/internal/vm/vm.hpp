@@ -1306,6 +1306,10 @@ struct VM : EngineRuntime, RealmState
     void boxWritten(Box* box) noexcept;
     /// Another function, `f`, has the code `code`.
     void functionMade(CodeBlock* code, JSFunction* f) noexcept;
+    /// The box of captured variable `k` that every function of `code` has, now and later: the functions are made by one function,
+    /// and the variable is one around that (what a module declares or imports, in functions made anew within its functions). Null
+    /// when that is not known. The code being compiled rests on it.
+    Box* sharedBox(CodeBlock* code, std::uint32_t k);
     /// Optimized code may take the method found on `holder`, through the prototypes from `first` on, for a constant: any
     /// change of those moves `globalEpoch` from now on. False when they have changed too often.
     bool watchMethod(JSObject* first, JSObject* holder);

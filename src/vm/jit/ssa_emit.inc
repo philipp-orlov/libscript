@@ -2820,10 +2820,12 @@ bool Baseline::ssaUpvalConst(std::uint32_t i, std::uint64_t* bits)
             f = onlyFunctionOf(body->gen->start);  // (it runs what starts the generator)
         else if (f && f->code != body)
             f = nullptr;
-        if (body->made != 1 || !f || in.b >= f->nUpvals())
+        if (body->made == 1 && f && in.b < f->nUpvals()) {
+            box = f->upvals()[in.b];
+            of = body;
+        } else if (!(box = vm_.sharedBox(body, in.b))) {
             return false;
-        box = f->upvals()[in.b];
-        of = body;
+        }
     }
     const JSValue v = box->value;
     if ((box->h.aux & Box::kNotConstant) || (box->h.aux & Box::kWrites) == Box::kWrites || v.isUndefined() || v.isHole() || v.isUninit())

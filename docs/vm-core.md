@@ -635,6 +635,10 @@ leaves. On x86-64 and in tier 2 the code compares the epoch, so it leaves for an
 A variable of a closure is such a constant only while its block has one function (`CodeBlock::only`). A generator's function
 runs another block (`GenPlan::start`), so its body finds the function through that block. When a second function with the same
 body is made, `VM::functionMade` moves the epoch for the body, and the code of the body and of its step leaves.
+Functions of a block that are made anew all the time can have one box too: that of a variable around the function that makes them,
+when that one was made once. What a module declares or imports is such a variable in all functions within its functions.
+`VM::sharedBox` finds it along `CodeBlock::parent`. `tries.born` and `bornMore` of the block above count what `VM::newFunction`
+made of it and of its copies. When a second function of that block is made, the epoch moves for it.
 
 An object that methods are taken from gets a shape tree of its own (`VM::watchMethod`), so that no store cached before writes
 to it unseen. Of the objects on the way to it only the names matter. A class often has data beside its methods. A write of

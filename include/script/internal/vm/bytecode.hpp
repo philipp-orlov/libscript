@@ -416,9 +416,9 @@ struct CodeHead
     /// The program text, shared by every function of it, and where this function's own text lies in it (bytes).
     std::shared_ptr<const std::string_view> source;
     std::uint32_t srcStart = 0, srcEnd = 0;
-    /// A `kSmall` stub's: the block whose `children` has it at `stubIndex` (null once that block is gone), where the whole
-    /// block goes in its place.
-    CodeBlock* stubParent = nullptr;
+    /// The block whose `children` has it (null once that block is gone, and for the code of a program): the functions of this one
+    /// are made by its functions. `stubIndex`: of a `kSmall` stub, where in `children` the whole block goes in its place.
+    CodeBlock* parent = nullptr;
     std::uint32_t stubIndex = 0;
     bool constructed = false;  ///< a frame `new` made of it has turned hot
     struct Tries
@@ -426,7 +426,12 @@ struct CodeHead
         bool noHelper : 1;        ///< no helper thread writes its baseline code (`BaseJob::give`)
         bool loopShapesVary : 1;  ///< a loop of its optimized code was refused an object for its shape
         bool mixedStrict : 1;     ///< a function run in place is strict and this one is not, or the other way round (`strictAt`)
-    } tries{false, false, false};
+        // Of a block that is no copy of another: whether a function was made of it, of its copies or of what starts it, whether
+        // more than one was, and whether optimized code relies on that there was one only (`VM::sharedBox`).
+        bool born : 1;
+        bool bornMore : 1;
+        bool bornAssumed : 1;
+    } tries{false, false, false, false, false, false};
     struct Merges
     {
         std::uint8_t again : 4;  ///< how often merging took in a callee found hot later (`noteHot`)

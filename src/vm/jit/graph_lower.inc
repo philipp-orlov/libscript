@@ -550,6 +550,29 @@ struct GraphLower
         at(v).aux = aux;
         return v;
     }
+    /// The box of variable `index` of the function in register `r`. It moves no further out of a loop than the check that this
+    /// is a function with that variable; where a branch asked, it stays.
+    Id fnBox(unsigned r, std::uint32_t index)
+    {
+        const Id f = asTag(reg(r));
+        Id check = kNo;
+        for (Id c : fnChecks_)
+            if (at(c).in[0] == f && dominated(at(c).block))
+                check = c;
+        // (Of a code whose functions all have the same one, that.)
+        if (check != kNo && at(check).op == NOp::CkFn)
+            if (CodeBlock* const of = B.vm_.codeByUid(at(check).imm))
+                if (Box* const one = B.vm_.sharedBox(of, index)) {
+                    const JSValue k = JSValue::cell(reinterpret_cast<CellPtr>(one));
+                    B.holdValue(k);
+                    ckEpoch();
+                    return make1(NOp::KTag, graph::ty::Box, kNo, k.bits);
+                }
+        const Id box = make1(NOp::LdFnBox, graph::ty::Box, f, index, 0, check);
+        if (check == kNo)
+            at(box).flag |= graph::kFPin;
+        return box;
+    }
     Id intImm(NOp op, Id a, std::int32_t k)
     {
         const Id v = make(op, graph::ty::Int, a);
@@ -2742,6 +2765,16 @@ struct GraphLower
             return true;
         }
         const Id box = in.opcode() == Op::GetUpval ? make1(NOp::LdUpBox, ty::Box, kNo, in.b) : asTag(reg(in.b));
+        if (const JSValue* const k = constant(box); k && !noted(i_, note::Shape | note::Miss)) {
+            Box* const b = reinterpret_cast<Box*>(k->asCell());
+            const JSValue v = b->value;
+            if (!v.isUndefined() && !v.isHole() && !v.isUninit() && watchBox(b, v.bits)) {
+                if (v.isCell())
+                    B.holdValue(v);
+                def(konst(v));
+                return true;
+            }
+        }
         def(make(NOp::LdBox, ty::Any & ~ty::Box, box));
         return true;
     }
@@ -4916,20 +4949,7 @@ struct GraphLower
                 return generic();
             at(make1(NOp::PxOpen, 0, asTag(reg(in.b)), reinterpret_cast<std::uint64_t>(code.atoms[in.c]))).flag |= kFPin;
             return;
-        case Op::FnBox: {
-            // It moves no further out of a loop than the check that this is a function with that variable; where a branch asked,
-            // it stays.
-            const Id f = asTag(reg(in.b));
-            Id check = kNo;
-            for (Id c : fnChecks_)
-                if (at(c).in[0] == f && dominated(at(c).block))
-                    check = c;
-            const Id box = make1(NOp::LdFnBox, ty::Box, f, in.c, 0, check);
-            if (check == kNo)
-                at(box).flag |= kFPin;
-            def(box);
-            return;
-        }
+        case Op::FnBox: return def(fnBox(in.b, in.c));
         case Op::GenAt: case Op::GenGet: case Op::GenFn: case Op::GenPut: case Op::GenRun: case Op::GenStop: case Op::GenRaw:
         case Op::GenEnd:
             generatorState();

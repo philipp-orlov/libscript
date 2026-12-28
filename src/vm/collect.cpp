@@ -622,6 +622,8 @@ struct VM::Tracer
             vm.clearTrapSet(s);
         vm.forgetAccessors();
         vm.forgetSupers();
+        vm.forgetInstances();
+        vm.instanceNumbers.clear();
         std::fill(std::begin(vm.ownNames), std::end(vm.ownNames), VM::OwnName{});
         std::fill(std::begin(vm.pristineGenerators), std::end(vm.pristineGenerators), PristineGenerator{});
         for (VM::SplitHit& hit : vm.splitHits)
@@ -676,6 +678,8 @@ struct VM::Tracer
         for (Box* b : vm.boxScratch)
             m.word(reinterpret_cast<std::uintptr_t>(b));
         for (const NumberText& n : vm.numberTexts)
+            m.pointer(n.text);
+        for (const NumberText& n : vm.numberNames)
             m.pointer(n.text);
         for (const KeyOnce& k : vm.keyOnce)
             m.pointer(k.key);

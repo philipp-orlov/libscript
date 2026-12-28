@@ -502,6 +502,7 @@ void VM::cutCode(CodeBlock* code) noexcept
     if (code->tier1) {
         releaseTier1(code->tier1, this);
         code->tier1 = nullptr;
+        code->argsEntry = nullptr;
         code->flags &= ~std::uint32_t(CodeBlock::kPlainAll);
     }
     codeByUid_.erase(code->uid);
@@ -1187,6 +1188,7 @@ void JSObject::setProto(VM& vm, JSObject* next)
             vm.hasInstanceGained();
         vm.invalidateChain(this);
         vm.protoLosesNames();
+        vm.forgetInstances();
     }
 }
 
@@ -1275,6 +1277,19 @@ void JSObject::addProperty(VM& vm, Key key, JSValue value, std::uint8_t attrs)
     }
     if (isProto())
         vm.invalidateChain(this);
+}
+
+void JSObject::addInt(VM& vm, Key key, std::uint32_t n, JSValue value)
+{
+    if (slotsHeader()->pad)
+        growSlots(vm, 0);
+    Dictionary& d = *rare()->dict;
+    vm.dictionaryGains(d);
+    const std::uint32_t index = std::uint32_t(d.entries.size());
+    reserveSlot(vm, index);
+    d.addInt(key, n);
+    detail::incRef(key);
+    *slotAt(index) = value;
 }
 
 bool JSObject::takeAllFrom(VM& vm, JSObject* from, const JSArray* but)
@@ -1955,10 +1970,11 @@ void JSArray::appendAll(VM& vm, const JSValue* values, std::uint32_t n)
         }
         return;
     }
-    for (std::uint32_t i = 0; i < n; ++i) {
-        retain(values[i]);
-        store[length + i] = values[i];
-    }
+    if (n)
+        std::memcpy(store + length, values, 8u * std::size_t(n));
+    if (!vm.ctx.traced)
+        for (std::uint32_t i = 0; i < n; ++i)
+            retain(values[i]);
     length += n;
     repack(length - n);
 }

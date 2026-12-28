@@ -1172,8 +1172,9 @@ public:
     void movI8(const Mem& m, std::uint8_t v)
     {
         const Ea a = ea(m, 0);
-        imm(kVal, v);
-        access(kStrB, 0, kVal, a);
+        if (v != 0)
+            imm(kVal, v);
+        access(kStrB, 0, v ? kVal : kZr, a);
     }
     void andI8(const Mem& m, std::uint8_t v)
     {
@@ -1508,18 +1509,21 @@ public:
     /// Both pushed (`a` first), and `bytes` of stack below them; and back.
     /// `sub rsp, bytes` (asm_x64.hpp probes the pages of a large frame on Windows; Linux grows the stack on any touch).
     void reserveStack(std::int32_t bytes) { aluI(5, RSP, bytes); }
+    /// (The return address is 8 bytes and `bytes` is 8 more than a multiple of 16. The two are where a pair of words does not
+    /// cross 32 bytes: one that did was read back 3 cycles later, in every other alignment of the stack, on a Cortex-X925.)
+    static constexpr std::int32_t kEnterBytes = 32;
     void enter(Reg a, Reg b, std::int32_t bytes)
     {
-        addImm(31, 31, -std::int64_t(16 + bytes));
-        ins(0xA9800000u | (0x7Eu << 15) | (std::uint32_t(X(a)) << 10) | (std::uint32_t(kStack) << 5) | std::uint32_t(X(b)));  // stp b, a, [x28, #-16]!
-        addImm(kStack, kStack, -std::int64_t(bytes));
+        addImm(31, 31, -std::int64_t(kEnterBytes + bytes));
+        ins(0xA9800000u | (0x7Du << 15) | (std::uint32_t(X(a)) << 10) | (std::uint32_t(kStack) << 5) | std::uint32_t(X(b)));  // stp b, a, [x28, #-24]!
+        addImm(kStack, kStack, -std::int64_t(kEnterBytes - 24 + bytes));
         flags_ = Flags::None;
     }
     void leave(Reg a, Reg b, std::int32_t bytes)
     {
-        addImm(kStack, kStack, bytes);
-        ins(0xA8C00000u | (0x02u << 15) | (std::uint32_t(X(a)) << 10) | (std::uint32_t(kStack) << 5) | std::uint32_t(X(b)));  // ldp b, a, [x28], #16
-        addImm(31, 31, 16 + bytes);
+        addImm(kStack, kStack, kEnterBytes - 24 + bytes);
+        ins(0xA8C00000u | (0x03u << 15) | (std::uint32_t(X(a)) << 10) | (std::uint32_t(kStack) << 5) | std::uint32_t(X(b)));  // ldp b, a, [x28], #24
+        addImm(31, 31, kEnterBytes + bytes);
         flags_ = Flags::None;
     }
     void push(Reg r) { pushX(X(r)); }

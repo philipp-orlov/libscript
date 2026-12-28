@@ -502,7 +502,7 @@ void retireTier2(VM& vm, CodeBlock* code) noexcept
         std::fprintf(stderr, "retire block %llu, budget %d exits %u\n", static_cast<unsigned long long>(code->uid), code->tier2Budget, code->optExits);
 #endif
     if (code->tier1 && code->tier2 && code->tier1->entry == code->tier2->entry)
-        code->tier1->entry = code->tier1->ctorEntry = code->tier1->argsEntry = code->tier1->rx;
+        code->tier1->entry = code->tier1->ctorEntry = code->argsEntry = code->tier1->rx;
     if (code->tier2 && !code->tier2->retired) {
         code->tier2->retired = true;
         // Retired on the way out of it (each caller is an exit of the frame on top): with no other frame of the block on
@@ -1239,7 +1239,6 @@ struct GraphSeen
     std::uint32_t arrayShape = 0, argumentsShape = 0, functionShape = 0, realmBits = 0;
     JSObject* arrayProto = nullptr;
     JSObject* global = nullptr;
-    std::uint64_t objectProto = 0;
     std::uint64_t generatorNext = 0;
     std::array<std::uint64_t, 3> protos{};  ///< of numbers, truth values and strings
     const Site* at(std::uint32_t bc) const noexcept
@@ -1403,7 +1402,7 @@ bool installTier2(VM* vm, CodeBlock* code, const WaitingFrame& frame, bool* late
 #endif
     setResumes(code);
     code->tier1->entry = t->entry;
-    code->tier1->argsEntry = t->argsEntry ? t->argsEntry : t->entry;
+    code->argsEntry = t->argsEntry ? t->argsEntry : t->entry;
     code->tier1->ctorEntry = t->ctor ? t->entry : code->tier1->rx;
     code->optExits = 0;
     // Optimized code may have been made before parts of the function had run: it makes way after those have run
@@ -1807,7 +1806,7 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
         }
         if (code->mergedCopy) {
             // The block has a copy (above): its optimized code serves this loop, and its entry stays the baseline code's.
-            code->tier1->entry = code->tier1->ctorEntry = code->tier1->argsEntry = code->tier1->rx;
+            code->tier1->entry = code->tier1->ctorEntry = code->argsEntry = code->tier1->rx;
             void* const to = fr->construct && !code->tier2->ctor ? nullptr : code->tier2->osrAddress(header);
             code->tier2Counter = to ? 1 : 1000;  // (without a way into this loop, each round would come here)
             return to;
@@ -1862,7 +1861,7 @@ void takeCopyAhead(VM& vm, Frame* fr, CodeBlock* code, CodeBlock** owner, bool o
         if (!d->tier2 && vm.tier2Threshold > 0)
             d->tier2Counter = copyWait(vm, *d);
         // Its other functions take the copy at their next call (`scriptVmJitTier2`).
-        code->tier1->entry = code->tier1->ctorEntry = code->tier1->argsEntry = code->tier1->rx;
+        code->tier1->entry = code->tier1->ctorEntry = code->argsEntry = code->tier1->rx;
         code->tier2Counter = 1;
     }
     code->tier1->copyAhead = nullptr;
@@ -2885,7 +2884,7 @@ constexpr std::int32_t kCbCallProf = std::int32_t(offsetof(CodeBlock, callProf))
 constexpr std::int32_t kCbTargetAt = std::int32_t(offsetof(CodeBlock, callTargetAt));
 constexpr std::int32_t kCbTargets = std::int32_t(offsetof(CodeBlock, callTargets));
 constexpr std::int32_t kTierEntry = std::int32_t(offsetof(Tier1Code, entry));
-constexpr std::int32_t kTierArgsEntry = std::int32_t(offsetof(Tier1Code, argsEntry));
+constexpr std::int32_t kCbArgsEntry = std::int32_t(offsetof(CodeBlock, argsEntry));
 constexpr std::int32_t kTierCtor = std::int32_t(offsetof(Tier1Code, ctorEntry));  // of a frame `new` made
 constexpr std::int32_t kFrameArgc = std::int32_t(offsetof(Frame, argc));
 constexpr std::int32_t kFrameConstruct = std::int32_t(offsetof(Frame, construct));
@@ -3006,7 +3005,7 @@ struct KindStubs
 /// every register. The registers compiled code keeps fixed are kept; no other is.
 enum class Site : unsigned
 {
-    Call, New, GetElem, PutElem, GetProp, PutProp, GetGlobal, TypeOf, InstanceOf, Truth, Strict, Loose, Lt, Le, Gt, Ge, CallSpread,
+    Call, New, GetElem, PutElem, GetProp, PutProp, GetGlobal, TypeOf, InstanceOf, Truth, Strict, Loose, Lt, Le, Gt, Ge, CallSpread, CallApply,
     Arith,                    // Add to UShr, then the same with an immediate, Inc and Dec (`arithSites`)
     Helper = Arith + 24,      // the helpers of `siteHelpers`: rdx 0 or 1, or 2 for what the interpreter is to run
     Step = Helper + 72, Throw, Tier2, Tail, Ret, RetNew, BoxWritten,
@@ -3501,7 +3500,7 @@ public:
         vm.ctx.hastenCollection(w.span.bytes);
         t->rx = w.span.rx;
         t->bytes = w.span.bytes;
-        t->entry = t->ctorEntry = t->argsEntry = t->rx;
+        t->entry = t->ctorEntry = t->rx;
         t->validities.assign(w.validities.begin(), w.validities.end());
         t->labels.reserve(w.labels.size() + 1);
         t->labels.assign(w.labels.begin(), w.labels.end());
@@ -6198,7 +6197,7 @@ private:
     void emitLeft();
     void plainHoles(Reg tmp, Label& bad);
     void writeSites(void** table);
-    void writeCallSite(std::int32_t* at, Label& interpreter, bool spread);
+    void writeCallSite(std::int32_t* at, Label& interpreter, bool spread, bool apply = false);
     void writeElemSites(std::int32_t* at, Label& helper, Label& helperRead);
     friend void* const* siteTable(VM& vm, CodeBlock* code);
     void ssaGenOp(std::uint32_t i);
@@ -10317,7 +10316,7 @@ void Baseline::trapDirect(std::uint32_t i, const TrapSite& t, unsigned which, La
     a_.cmpI32(mem(R10, kFnRoot), std::int32_t(t.root));
     a_.jcc(CNE, other);
     a_.mov(RCX, mem(R10, kFnCode));
-    a_.mov(R8, mem(RCX, kCbTier1));
+    a_.mov(R8, mem(RCX, kCbArgsEntry));
     a_.test(R8, R8);
     a_.jcc(CE, other);
     a_.cmpI32(mem(RCX, kCbNregs), std::int32_t(graph::kAnyCalleeRegs));
@@ -10359,8 +10358,7 @@ void Baseline::trapDirect(std::uint32_t i, const TrapSite& t, unsigned which, La
     a_.mov(RAX, RSI);
     a_.mov(RSI, R11);
     a_.mov(RDI, R9);
-    a_.mov(R9, mem(R8, kTierArgsEntry));
-    a_.callReg(R9);
+    a_.callReg(R8);
     a_.test(RAX, RAX);
     a_.jcc(CE, exception(i));
     // What it answered, checked as `trapStub` does. (The registers of this frame are as they were.)
@@ -11797,6 +11795,14 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             if (callsThrough(vm_, f)) {
                 Label other;
                 a_.jcc(CNE, other);
+                if (graph_ && argc == 2 && nat == vm_.functionApplyNative && vm_.siteCode[unsigned(Site::CallApply)] &&
+                    i < code_->callTargetAt.size() && code_->callTargetAt[i] && code_->callTargets[code_->callTargetAt[i] - 1].viaApply) {
+                    // (`noteApplied` has seen it.)
+                    a_.movImm(RSI, i);
+                    siteCall(Site::CallApply);
+                    a_.aluI32(7, RDX, 1);
+                    a_.jcc(CBE, native);  // (0 where it threw)
+                }
                 tellFrame();
                 a_.mov(RDI, R12);
                 a_.movImm(RSI, i);
@@ -13202,9 +13208,9 @@ void releaseRetiredOf(VM& vm, CodeBlock* code) noexcept
         t->older = nullptr;
     }
     if (t->retired) {
-        if (code->tier1 && (code->tier1->entry == t->entry || code->tier1->argsEntry == t->argsEntry ||
+        if (code->tier1 && (code->tier1->entry == t->entry || code->argsEntry == t->argsEntry ||
                             code->tier1->ctorEntry == t->entry)) {
-            code->tier1->entry = code->tier1->ctorEntry = code->tier1->argsEntry = code->tier1->rx;
+            code->tier1->entry = code->tier1->ctorEntry = code->argsEntry = code->tier1->rx;
         }
         code->tier2 = nullptr;
         releaseTier2(t, &vm);
@@ -13340,6 +13346,7 @@ void VM::dropColdCode() noexcept
         dropped += code->tier1->bytes;
         releaseTier1(code->tier1, this);
         code->tier1 = nullptr;
+        code->argsEntry = nullptr;
         code->flags &= ~std::uint32_t(CodeBlock::kPlainAll);
         code->hotness = 0;
         code->tier1Failed = false;
@@ -13399,6 +13406,7 @@ bool VM::forgetShapeIds() noexcept
             codeDropped_ += code->tier1->bytes;
             releaseTier1(code->tier1, this);
             code->tier1 = nullptr;
+            code->argsEntry = nullptr;
             code->flags &= ~std::uint32_t(CodeBlock::kPlainAll);
             code->hotness = 0;
             code->tier1Failed = false;
@@ -13580,6 +13588,7 @@ void compileTier1(VM& vm, CodeBlock* code, When when)
 static void haveTier1(VM& vm, CodeBlock* code, Tier1Code* t)
 {
     code->tier1 = t;
+    code->argsEntry = t->entry;
     vm.plainCall(code);
     thisSlotsOf(code);
     code->tier1Failed = false;

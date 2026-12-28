@@ -58,9 +58,6 @@ struct Tier1Code
     std::uint8_t* rx = nullptr;               ///< where the code runs
     void* entry = nullptr;                    ///< the code for the first instruction
     void* ctorEntry = nullptr;                ///< the same for a frame `new` made: optimized code is not always made for those
-    /// As `entry`, for a caller that also has `this` and the first two arguments in registers (rax, rcx, rdx) beside their
-    /// frame slots: optimized code takes them from there (`ssaDirectCall`). Other code ignores the registers.
-    void* argsEntry = nullptr;
     std::size_t bytes = 0;
     Vec<std::uint32_t> labels;        ///< per instruction index: offset from `rx` of its code, or ~0u
     Vec<ValidityCell*> validities;    ///< cells the code reads, each held with a count of its own
@@ -111,6 +108,7 @@ FastNative objectKeysNative() noexcept;
 /// `Object`, and what `Object.getOwnPropertyNames` and `Object.getOwnPropertySymbols` (`nativeData` 1) are.
 FastNative objectNative() noexcept;
 FastNative ownNamesNative() noexcept;
+FastNative objectCreateNative() noexcept;
 /// `Object.hasOwn`: the same question with the object and the name as its arguments.
 FastNative objectHasOwnNative() noexcept;
 /// `Math.pow`, `Math.atan2`, `Math.hypot`: of two numbers, compiled code works them out itself (no leaves: they convert
@@ -303,6 +301,7 @@ struct TableLayout
 {
     std::int32_t entries = 0, dead = 0, last = 0;  ///< `last`: the position of the entry found last
     std::int32_t slots = 0, key = 0, value = 0, live = 0, seq = 0;
+    std::int32_t used = 0;  ///< in the state: the slots of the index that are not empty
     std::int32_t nextSeq = 0;  ///< in the state: the number of the next entry to come
     bool ok = false;
 };
@@ -385,7 +384,7 @@ struct Tier2Code
     std::uint8_t* rx = nullptr;
     std::size_t bytes = 0;
     void* entry = nullptr;                                        ///< the function's entry, as the baseline code's
-    void* argsEntry = nullptr;                                    ///< `Tier1Code::argsEntry` of this code (null: `entry`)
+    void* argsEntry = nullptr;                                    ///< `CodeBlock::argsEntry` of this code (null: `entry`)
     Vec<std::pair<std::uint32_t, std::uint32_t>> osr;     ///< (loop header, offset from `rx` of the way in)
     Vec<ValidityCell*> validities;
     internal::Vec<JSValue> held;                                    ///< values the code compares against, each counted

@@ -26,6 +26,17 @@ static std::uint64_t graphReadValue(VM* vm, std::uint64_t value, Key key) noexce
     JSObject* const proto = v.isNumber() ? vm->protos.number : isString(v) ? vm->protos.string : v.isBool() ? vm->protos.boolean : nullptr;
     return proto ? graphReadAny(vm, toJSValue(proto).bits, key) : graphReadAny(vm, value, key);
 }
+/// `Object.create(proto)`; 0 where `proto` is no object.
+static std::uint64_t graphCreate(VM* vm, std::uint64_t proto) noexcept
+{
+    if (!isObject(JSValue::raw(proto)))
+        return 0;
+    try {
+        return toJSValue(vm->newObject(asObject(JSValue::raw(proto)))).bits;
+    } catch (...) {
+        return 0;
+    }
+}
 /// The symbols that name properties of `value`, where there are none: a new array; else 0.
 static std::uint64_t graphNoSymbols(VM* vm, std::uint64_t value) noexcept
 {
@@ -3575,6 +3586,14 @@ struct GraphLower
                 newArray();
                 return true;
             }
+        if (in.c == 1 && within(think(in.b + 2u), ty::Null) && inPlace())
+            if (JSFunction* const f = nativeGuess(); f && f->rare() && f->rare()->native == objectCreateNative()) {
+                // `Object.create(null)`: a literal under no prototype.
+                callee(f);
+                ckBits(arg(1), JSValue::null().bits);
+                newObject(B.vm_.rootShapeFor(nullptr, 3)->id, 3 | 0xFFFFFFu << 8);
+                return true;
+            }
         if (JSFunction* const f = in.c == 1 && (think(in.b + 2u) & ty::Obj) ? nativeGuess() : nullptr; f && f->rare() && !otherRealm(B.vm_, f)) {
             if (f->rare()->native == objectNative()) {
                 // `Object(o)` of an object: that one.
@@ -3582,6 +3601,12 @@ struct GraphLower
                 const Id o = arg(1);
                 ckObj(o);
                 def(o);
+                return true;
+            }
+            if (f->rare()->native == objectCreateNative()) {
+                callee(f);
+                def(callC(ty::Obj, reinterpret_cast<std::uint64_t>(&graphCreate), {kVm, 0}, arg(1)));
+                G.callees.back().made = true;
                 return true;
             }
             if (f->rare()->native == ownNamesNative() && f->rare()->nativeData) {
@@ -3625,6 +3650,20 @@ struct GraphLower
             const Id v = make(NOp::ArrCall, in.c ? std::uint16_t(ty::Num) : std::uint16_t(ty::Any & ~(ty::Hole | ty::Uninit | ty::Box)), o, in.c ? arg(1) : kNo, tok);
             at(v).aux = in.c;
             at(v).flag |= rest;
+            at(v).state = here();
+            def(v);
+            return true;
+        }
+        if (JSFunction* const f = in.c == 2 && ((think(in.b + 2u) | think(in.b + 3u)) & ~ty::Num) ? nativeGuess() : nullptr;
+            f && f->rare() && f->rare()->native == arrayPushNative() && !otherRealm(B.vm_, f) && (restHoles() & graph::kFRest)) {
+            // `push(a, b)`: both into a plain array that has the room.
+            callee(f);
+            const Id o = arg(0);
+            const Id second = arg(2);
+            const Id v = make(NOp::ArrCall, ty::Num, o, arg(1), ckObj(o));
+            at(v).in[3] = second;
+            at(v).aux = 2;
+            at(v).flag |= graph::kFRest;
             at(v).state = here();
             def(v);
             return true;
@@ -3877,8 +3916,12 @@ struct GraphLower
             callee(f);
             B.ssaSmallStrings();
             const Id s = arg(0);
-            ckType(s, ty::Str);
-            def(pureC(ty::Str, reinterpret_cast<std::uint64_t>(&graphCharAt), {kVm, 0, 1}, s, arg(1)));
+            const Id tok = ckType(s, ty::Str);
+            if ((think(in.b + 2u) & ty::Int) && !noted(i_, note::Miss | note::NotInt | note::NotNum))
+                // (Past the end it is left once: the answer there is no character.)
+                def(make(NOp::CharStr, ty::Str, make(NOp::LdChar, ty::Int, s, index(in.b + 2u), tok)));
+            else
+                def(pureC(ty::Str, reinterpret_cast<std::uint64_t>(&graphCharAt), {kVm, 0, 1}, s, arg(1)));
             return true;
         }
         if (nat == stringFromCharCodeNative()) {
@@ -3914,9 +3957,11 @@ struct GraphLower
         if (nat == stringIndexOfNative() || nat == arrayIndexOfNative()) {
             callee(f);
             const bool array = nat == arrayIndexOfNative();
-            def(callC(ty::Int | ty::Bool, array ? reinterpret_cast<std::uint64_t>(&scriptVmArraySearch) : reinterpret_cast<std::uint64_t>(&scriptVmSsaSearch),
-                      {kVm, 0, 1, 2, kImm + std::int64_t(array ? !data : data)}, arg(0), arg(1),
-                      in.c > 1 ? arg(2) : konst(JSValue::undefined())));
+            const Id v = callC(ty::Int | ty::Bool, array ? reinterpret_cast<std::uint64_t>(&scriptVmArraySearch) : reinterpret_cast<std::uint64_t>(&scriptVmSsaSearch),
+                               {kVm, 0, 1, 2, kImm + std::int64_t(array ? !data : data)}, arg(0), arg(1),
+                               in.c > 1 ? arg(2) : konst(JSValue::undefined()));
+            G.callees[at(v).aux].reads = true;
+            def(v);
             return true;
         }
         if (nat == dateGetTimeNative() || nat == dateGetterNative()) {
@@ -4324,6 +4369,8 @@ struct GraphLower
         std::uint32_t end;
         std::uint32_t room;
         Id last = kNo;  ///< the store of the element before
+        std::uint32_t whole = 0;  ///< how many it will have, while all are constants
+        std::vector<JSValue> values{};  ///< those so far
     };
     std::map<unsigned, Literal> literals_;
     /// Whether nothing between two nodes of a block can ask what an object holds, or leave.
@@ -4557,7 +4604,7 @@ struct GraphLower
             const Id tok = ckShape(k, f->h.shape);
             ckBits(ldSlot(k, f->h.shape, 2, f->h.aux, tok), want.bits);
         }
-        const Id v = make1(NOp::InstOf, ty::Bool, asTag(reg(in.b)), reinterpret_cast<std::uint64_t>(asObject(want)));
+        const Id v = make1(NOp::InstOf, ty::Bool, asTag(reg(in.b)), reinterpret_cast<std::uint64_t>(asObject(want)) | std::uint64_t(vm.instanceNumber(asObject(want))) << 48);
         // A shape of its objects that the code meets, the next one if it can be: compared first.
         for (std::size_t k = 0, n = code.code.size(); k < n && !at(v).aux; ++k) {
             const Ins& c = code.code[(i_ + k) % n];
@@ -5100,7 +5147,7 @@ struct GraphLower
         case Op::Closure: {
             const CodeBlock* child = code.children[in.b];
             const std::uint32_t n = std::uint32_t(child->upvals.size());
-            if (!inPlace() || JSFunction::bytesFor(n) > 256 || JSFunction::outOfLine(n) || (child->flags & CodeBlock::kGenerator))
+            if (!inPlace() || JSFunction::bytesFor(n) > 512 || JSFunction::outOfLine(n) || (child->flags & CodeBlock::kGenerator))
                 return quiet(ty::Obj);
             graph::List<Id> boxes;
             for (const UpvalDesc& d : child->upvals)
@@ -5138,7 +5185,7 @@ struct GraphLower
                 for (const FBlock& f : F.blocks)
                     if (f.header && f.start > i_)
                         end = std::min(end, f.start);
-                literals_[in.a] = Literal{v, 0, true, end, std::uint32_t(at(v).imm)};
+                literals_[in.a] = Literal{v, 0, true, end, std::uint32_t(at(v).imm), kNo, in.c ? 0u : in.b};
             }
             return;
         }
@@ -5162,7 +5209,19 @@ struct GraphLower
             }
             Literal& l = it->second;
             const Id x = asTag(reg(in.b));
-            const Id v = make(NOp::StLit, 0, l.array, x);
+            const JSValue* const k = l.whole && !(at(x).type & ty::Hole) ? constant(x) : nullptr;
+            l.whole = k ? l.whole : 0;
+            if (k)
+                l.values.push_back(*k);
+            Id same = kNo;
+            if (k && l.n + 1 == l.whole) {
+                // (One array of them, for a literal that is only read: `Pass::literals`.)
+                JSArray* const one = B.vm_.newArray(B.vm_.protos.array, 0, l.whole);
+                one->appendAll(B.vm_, l.values.data(), l.whole);
+                B.holdValue(toJSValue(one));
+                same = konst(toJSValue(one));
+            }
+            const Id v = make(NOp::StLit, 0, l.array, x, same);
             at(v).aux = l.n++;
             at(v).cond = l.numbers;
             at(v).imm = 1;

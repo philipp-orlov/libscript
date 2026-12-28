@@ -92,12 +92,12 @@ bool replaceTier2(VM& vm, CodeBlock* code, const Frame* fr)
     bool later = false;
     const bool done = installTier2(&vm, code, {nullptr, heads.empty() ? ~0u : heads.back(), fr->argc, false}, &later);
     if (done && code->mergedCopy)
-        code->tier1->entry = code->tier1->ctorEntry = code->tier1->argsEntry = code->tier1->rx;  // (`scriptVmJitTier2`)
+        code->tier1->entry = code->tier1->ctorEntry = code->argsEntry = code->tier1->rx;  // (`scriptVmJitTier2`)
     return done || later;
 }
 
-/// The boxes of a closure that a cell of 256 bytes holds.
-constexpr std::uint32_t kMostBoxes = (256 - sizeof(JSFunction)) / 8;
+/// The boxes of a closure that a cell of 512 bytes holds.
+constexpr std::uint32_t kMostBoxes = (512 - sizeof(JSFunction)) / 8;
 
 /// An empty array for the literal at `bc`; null when there is no memory.
 JSArray* graphLiteral(VM* vm, CodeBlock* code, std::uint32_t bc) noexcept
@@ -348,6 +348,9 @@ struct GraphStubs
     /// The entry of the key x15 in the table x14, an object, of the class in x16 (`TabFind`): x17 as `scriptVmTableEntry` says.
     /// Uses x0-x3, x8 and x16.
     void* find = nullptr;
+    /// `scriptVmTablePut` of a value, x16, for a table of the class in x0, whatever x14 is: x17 is 1 when it is done, else 0 and
+    /// nothing is. Uses x0-x3, x8 and x16.
+    void* put = nullptr;
     /// The iteration of the object x14, with the same registers to use. `walk`: of a Map or a Set, its state in x17, below 0 when it
     /// is not so simple (`Baseline::tableWalkStart`). `step`: the end of the entry after the one of number w15 in x17, 0 without
     /// one, 1 when it has to be looked for. `gen`: x17 is 1 for a generator that iterates as made (`generatorPristine`), else 0.
@@ -775,6 +778,124 @@ const GraphStubs& graphStubs()
         a.ret();
         const std::int32_t found = a.here();
         a.align(16);
+        const std::int32_t put = a.here();
+        if (const TableLayout l = tableLayout(); l.ok) {
+            constexpr int EQ = 0, HS = 2, LO = 3, HI = 8, GE = 10, LT = 11, kTag = 23, kNotCell = 24;
+            Label slow, number, object, look, done, append;
+            const auto tst = [&](int n, int m) { rrr(0xEA000000u, 31, n, m); };
+            const auto strong = [&] {  // (a weak table takes objects, and symbols of some kinds)
+                a.rawMem(At::LdrB, 13, kObj, kHdrCls);
+                cmpWI(13, unsigned(ObjClass::WeakMap));
+                a.rawCond(HS, slow);
+            };
+            enter();
+            a.rawAdd(12, kVal, 0);
+            tst(kObj, kNotCell);
+            a.rawCond(NE, slow);
+            a.rawMem(At::LdrSB, kOut, kObj, 7);
+            cmpWI(kOut, 0);
+            a.rawCond(GE, slow);
+            a.rawMem(At::LdrB, kOut, kObj, kHdrCls);
+            cmpW(kOut, 0);
+            a.rawCond(NE, slow);
+            stateOf(slow);
+            a.rawMem(At::LdrX, 13, 0, l.slots);
+            a.rawZero(false, true, 13, slow);  // (the first entry)
+            a.rawMem(At::LdrW, 13, 0, l.dead);
+            cmpWI(13, 32);
+            a.rawCond(HI, slow);
+            {
+                Label next, none, have, other;
+                tst(kKey, kTag);
+                a.rawCond(EQ, number);
+                rrr(0xEB000000u, 31, kKey, kTag);
+                a.rawCond(LO, slow);
+                strong();
+                tableProbe(a, TabKey::Int, 0, 0, kKey, l, next, none, have, &other);
+                a.rawBranch(look);
+                a.bind(other);  // (a double may be the same number)
+                tst(kVal, kTag);
+                a.rawCond(EQ, next);
+                rrr(0xEB000000u, 31, kVal, kTag);
+                a.rawCond(HS, next);
+                a.rawBranch(slow);
+            }
+            a.bind(number);
+            tst(kKey, kNotCell);
+            a.rawCond(NE, slow);
+            a.rawMem(At::LdrSB, kOut, kKey, 7);
+            cmpWI(kOut, 0);
+            a.rawCond(LT, object);
+            {
+                // A short string that is an atom is another key than all with other bits (`storedKey`).
+                Label next, none, have;
+                a.rawMem(At::LdrB, kOut, kKey, kGcKind);
+                cmpWI(kOut, unsigned(detail::CellKind::String));
+                a.rawCond(NE, slow);
+                a.rawMem(At::LdrB, kOut, kKey, kStrInterned);
+                a.rawZero(false, false, kOut, slow);
+                a.rawMem(At::LdrW, kOut, kKey, kStrLength);
+                cmpWI(kOut, unsigned(ContextImpl::kInternedLength));
+                a.rawCond(HI, slow);
+                a.rawMem(At::LdrX, kOut, kKey, kStrHash);
+                a.rawZero(false, true, kOut, slow);
+                strong();
+                tableProbe(a, TabKey::Text, 0, 0, kKey, l, next, none, have, nullptr);
+                a.rawBranch(look);
+            }
+            a.bind(object);
+            {
+                Label next, none, have;
+                tableProbe(a, TabKey::Object, 0, 0, kKey, l, next, none, have, nullptr);
+            }
+            a.bind(look);
+            a.rawZero(false, true, kOut, append);
+            a.rawMem(At::StrX, 12, kOut, l.value - 32);
+            a.bind(done);
+            a.rawImm(kOut, 1);
+            leave();
+            // `TableState::set`: x8 has the entries, x3 the index, x1 the bytes to the slot the search ended at, x2 those to its last.
+            a.bind(append);
+            a.rawMem(At::LdrX, kVal, 0, l.entries + 8);
+            a.rawMem(At::LdrX, kOut, 0, l.entries + 16);
+            rrr(0xCB000000u, 13, kVal, 8);
+            a.raw(0xD345FC00u | 13u << 5 | 13u);  // lsr x13, x13, #5
+            rrr(0xEB000000u, 31, 13, kOut);
+            a.rawCond(HS, slow);
+            rrr(0x8B000000u, 1, 3, 1);
+            a.rawMem(At::LdrX, kOut, 0, l.used);
+            a.raw(0xD1002000u | unsigned(kOut) << 5 | 3u);  // sub x3, x17, #8
+            a.raw(0xF100E07Fu);  // cmp x3, #56
+            a.raw(0x9A9F27E3u);  // cset x3, lo
+            a.rawAdd(3, 3, 3);
+            a.rawAdd(kOut, kOut, 1);
+            rrr(0x9AC02000u, 3, kOut, 3);  // lsl x3, x17, x3
+            a.rawAdd(2, 2, 4);
+            rrr(0xEB000000u, 31, 3, 2);
+            a.rawCond(HI, slow);
+            a.rawMem(At::StrX, kOut, 0, l.used);
+            a.rawMem(At::StrX, kKey, kVal, l.key);
+            a.rawMem(At::StrX, 12, kVal, l.value);
+            a.rawMem(At::LdrX, 3, 0, l.nextSeq);
+            a.rawMem(At::StrX, 3, kVal, l.seq);
+            a.rawAdd(3, 3, 1);
+            a.rawMem(At::StrX, 3, 0, l.nextSeq);
+            a.rawImm(3, 1);
+            a.rawMem(At::StrX, 3, kVal, l.live);
+            a.rawAdd(kVal, kVal, 32);
+            a.rawMem(At::StrX, kVal, 0, l.entries + 8);
+            a.rawAdd(13, 13, 1);
+            a.rawMem(At::StrW, 13, 1, 0);
+            a.rawBranch(done);
+            a.bind(slow);
+            a.rawImm(kOut, 0);
+            leave();
+        } else {
+            a.rawImm(kOut, 0);
+            a.ret();
+        }
+        const std::int32_t putEnd = a.here();
+        a.align(16);
         const std::int32_t walk = a.here();
         const TableLayout t = tableLayout();
         const auto number = [&](int x, Label& bad) {  // (a state is an int32)
@@ -945,6 +1066,8 @@ const GraphStubs& graphStubs()
         perfMapStub(st.store, own, "megaStore");
         perfMapStub(span.rx + own, std::size_t(stored) - own, "hasOwn");
         perfMapStub(st.find, std::size_t(found - find), "tableFind");
+        st.put = span.rx + put;
+        perfMapStub(st.put, std::size_t(putEnd - put), "tablePut");
         st.walk = span.rx + walk;
         st.step = span.rx + step;
         st.gen = span.rx + gen;
@@ -1038,6 +1161,8 @@ struct GraphEmit
             w.regIn = 0;
             if (g.callees[n.aux].regexp)
                 w.early = bit(8);
+            else if (putsInTable(g.callees[n.aux]))
+                w.early = bit(8) | bit(3) | bit(2) | bit(1) | bit(0);
             break;
         case NOp::PureC: case NOp::LdC: case NOp::CallN: w.outEarly = true; w.regIn = 0; break;
         case NOp::PxPart: case NOp::IsArray: w.outEarly = true; break;
@@ -1287,7 +1412,7 @@ struct GraphEmit
                 if (l == made && l >= 0) {
                     e.undo = 1;
                     e.undoReg = std::uint8_t(l);
-                    e.undoBy = n.op == NOp::AddIO ? std::int32_t(std::uint32_t(n.imm)) : -std::int32_t(std::uint32_t(n.imm));
+                    e.undoBy = n.op == NOp::AddIO ? std::int32_t(std::uint32_t(n.imm)) : std::int32_t(0 - std::uint32_t(n.imm));
                 }
             } else {
                 l = A.at(x, 4 * place_ + (late ? 3 : 1));
@@ -4626,14 +4751,15 @@ struct GraphEmit
         a.rawImm(kT3, k + 1);
         ld(At::StrW, kT3, o, kArrayLength);
     }
-    /// Whether the prototype `imm` is on the chain of a value.
+    /// Whether the prototype in the low 48 bits of `imm` is on the chain of a value; its number (`VM::instanceNumber`) is above them.
     int instOf(Id v, int o, Label& no)
     {
         using namespace graph;
         const Node& n = nd(v);
         const std::uint16_t t = nd(n.in[0]).type;
         Label& bad = out(v);
-        Label walk, yes;
+        Label yes;
+        const std::uint32_t number = std::uint32_t(n.imm >> 48);
         if (t != ty::Obj)
             checkType(o, ty::Obj, t && !(t & ~ty::Cell), no);
         if (n.aux) {
@@ -4647,26 +4773,63 @@ struct GraphEmit
         cond(EQ, bad);
         cmpWI(kT3, int(ObjClass::Function));
         cond(EQ, bad);
-        std::uint32_t f = 0;
-        A64::rawLogical(kShapeIndexMask, false, &f);
-        movX(kT1, o);
-        a.rawImm(kT2, reinterpret_cast<std::uint64_t>(B.vm_.shapeTable()));
-        a.bind(walk);
-        ld(At::LdrW, kT3, kT1, 0);
-        a.raw(0x12000000u | f | unsigned(kT3) << 5 | kT3);
-        a.rawMemAt(At::LdrX, kT3, kT2, kT3);
-        ld(At::LdrX, kT1, kT3, kShapeProto);
-        a.rawImm(kT3, n.imm);
-        cmpX(kT1, kT3);
-        cond(EQ, yes);
-        if (seen.objectProto && seen.objectProto != n.imm) {  // (nothing is above it)
-            a.rawImm(kT3, seen.objectProto);
-            cmpX(kT1, kT3);
-            cond(EQ, no);
+        const auto walkUp = [this, proto = n.imm << 16 >> 16](int from, Label& none) {
+            std::uint32_t f = 0;
+            Label walk;
+            A64::rawLogical(kShapeIndexMask, false, &f);
+            movX(kT1, from);  // (it may be in `kT0`)
+            a.rawImm(kT2, reinterpret_cast<std::uint64_t>(B.vm_.shapeTable()));
+            a.rawImm(kT0, proto);
+            a.bind(walk);
+            ld(At::LdrW, kT3, kT1, 0);
+            a.raw(0x12000000u | f | unsigned(kT3) << 5 | kT3);
+            a.rawMemAt(At::LdrX, kT3, kT2, kT3);
+            ld(At::LdrX, kT1, kT3, kShapeProto);
+            a.rawZero(false, true, kT1, none);
+            cmpX(kT1, kT0);
+            cond(NE, walk);
+        };
+        if (!number) {
+            walkUp(o, no);
+            a.bind(yes);
+            return kAlways;
         }
-        a.rawZero(true, true, kT1, walk);
-        a.rawBranch(no);
+        // The answer for its shape, if it is known (`VM::instances`).
+        const auto place = [this, number](int shape) {
+            std::uint32_t f = 0;
+            A64::rawLogical((1u << VM::kInstanceBits) - 1, false, &f);
+            a.rawImm(kT2, reinterpret_cast<std::uint64_t>(B.vm_.instances));
+            a.raw(0x11000000u | (number * 37 & 0xFFF) << 10 | unsigned(shape) << 5 | unsigned(kT1));  // add w15, shape, #n
+            a.raw(0x12000000u | f | unsigned(kT1) << 5 | unsigned(kT1));
+        };
+        Label& ask = labels.emplace_back();
+        Label& known = labels.emplace_back();
+        ld(At::LdrW, kT3, o, 0);
+        place(kT3);
+        a.rawMemAt(At::LdrX, kT2, kT2, kT1);
+        a.raw(0xF2C00000u | number << 5 | unsigned(kT3));  // movk x17, #number, lsl #32
+        rrr(0xCA000000u, kT3, kT2, kT3);
+        a.rawZero(false, true, kT3, no);
+        rrr(0xAB000000u, kZ, kT3, kT3);  // (the top bit alone)
+        cond(NE, ask);
         a.bind(yes);
+        a.bind(known);
+        later.push_back([this, o, number, walkUp, place, &ask, &known, &no] {
+            constexpr int kT4 = 27;
+            Label none;
+            a.bind(ask);
+            ld(At::LdrW, kT4, o, 0);
+            a.raw(0xF2C00000u | number << 5 | unsigned(kT4));
+            walkUp(o, none);
+            place(kT4);
+            a.raw(0xB2410000u | unsigned(kT4) << 5 | unsigned(kT4));  // orr x27, x27, #1 << 63
+            a.rawMemAt(At::StrX, kT4, kT2, kT1);
+            a.rawBranch(known);
+            a.bind(none);
+            place(kT4);
+            a.rawMemAt(At::StrX, kT4, kT2, kT1);
+            a.rawBranch(no);
+        });
         return kAlways;
     }
     template <class F>
@@ -4807,9 +4970,10 @@ struct GraphEmit
         const Node& n = nd(v);
         const int inputs = n.op == graph::NOp::PutElem ? 3 : 2;  // (then the token)
         std::uint64_t live = keptFor(v);
-        for (int k = 0; k < inputs; ++k)
-            if (const Loc l = A.in(n.in[k], place_); l >= 0)  // (a constant's too)
-                live |= 1ull << l;
+        for (int k = 0; k < 4; ++k)
+            if (n.in[k] != kNo && (k < inputs || (n.op == graph::NOp::ArrCall && n.aux == 2 && k == 3)))
+                if (const Loc l = A.in(n.in[k], place_); l >= 0)  // (a constant's too)
+                    live |= 1ull << l;
         const int o = gpr(n.in[0], kT0);
         const graph::List<int> r = kept(live);
         const std::int32_t room = save(r);
@@ -5312,6 +5476,24 @@ struct GraphEmit
             sliceIs(v, c, end);
         if (c.fn == reinterpret_cast<std::uint64_t>(&GraphLower::graphOrder))
             orderInts(v, c, end);
+        if (putsInTable(c)) {
+            // (What the table has no room for, or is no plain key, is the runtime's.)
+            const std::uint64_t none = kUndefined;
+            const Id x = c.args[3] == 2 ? n.in[2] : kNo;
+            movX(kT0, value(n.in[0], kT0));
+            movX(kT1, value(n.in[1], kT1));
+            if (x == kNo)
+                a.rawImm(kT2, none);
+            else
+                movX(kT2, value(x, kT2));
+            a.rawImm(0, std::uint64_t(c.args[4] - CCallee::kImm) >> 1);
+            stub(graphStubs().put);
+            Label slow;
+            a.rawZero(false, true, kT3, slow);
+            movX(outG(v), kT0);
+            a.rawBranch(end);
+            a.bind(slow);
+        }
         const std::int32_t room = save(r);
         graph::List<Move> m;
         for (std::size_t k = 0; k < c.args.size(); ++k) {
@@ -5590,6 +5772,10 @@ struct GraphEmit
         a.raw(0xAA1E03FBu);  // mov x27, x30
         a.raw(0xD63F0000u | unsigned(kT3) << 5);  // blr
         a.raw(0xAA1B03FEu);  // mov x30, x27
+    }
+    static bool putsInTable(const graph::CCallee& c)
+    {
+        return c.fn == reinterpret_cast<std::uint64_t>(&scriptVmTablePut) && !((c.args[4] - graph::CCallee::kImm) & 1);
     }
     /// `TabFind`: where the entry of a key ends, 0 without one. An object and an int32 are looked for here, in a table in its cell.
     void tabFind(Id v)
@@ -6123,7 +6309,7 @@ struct GraphEmit
     {
         using namespace graph;
         const Node& n = nd(v);
-        const bool push = n.aux != 0;
+        const bool push = n.aux != 0, two = n.aux == 2;  // (`two`: `push(a, b)`)
         Label& again = labels.emplace_back();
         a.bind(again);
         const int o = gpr(n.in[0], kT0), x = push ? gpr(n.in[1], kT1) : 0, d = outG(v);
@@ -6139,7 +6325,7 @@ struct GraphEmit
         };
         if (n.flag & kFRest) {
             // A plain array with room; the others after the code.
-            Label& other = labels.emplace_back();
+            Label& other = two ? cold : labels.emplace_back();
             holes(o, n.bc, other, true);
             static_assert(kHdrCls == kHdrFlags + 1);
             ld(At::LdrH, kT3, o, kHdrFlags);
@@ -6149,19 +6335,28 @@ struct GraphEmit
             cond(NE, other);
             ld(At::LdrW, 1, o, kArrayLength);
             ld(At::LdrW, kT3, o, kArrayCapacity);
-            cmpW(1, kT3);
+            if (two)
+                a.raw(0x11000400u | 1u << 5 | 8u);  // add w8, w1, 1
+            cmpW(two ? 8 : 1, kT3);
             cond(HS, cold);
             packed(o, 1, x, nd(n.in[1]).type);
             ld(At::LdrX, 2, o, kArrayElems);
             a.rawMemAt(At::StrX, x, 2, 1);
+            if (two) {
+                movX(1, 8);
+                const int y = gpr(n.in[3], kT1);
+                packed(o, 1, y, nd(n.in[3]).type);
+                a.rawMemAt(At::StrX, y, 2, 1);
+            }
             a.raw(0x11000400u | 1u << 5 | 3u);  // add w3, w1, 1
             ld(At::StrW, 3, o, kArrayLength);
             rrr(0xAA000000u, d, 3, kTag);
-            later.push_back([this, any, &other, &back] {
-                a.bind(other);
-                any();
-                a.rawBranch(back);
-            });
+            if (!two)
+                later.push_back([this, any, &other, &back] {
+                    a.bind(other);
+                    any();
+                    a.rawBranch(back);
+                });
         } else {
             any();
         }
@@ -6185,7 +6380,7 @@ struct GraphEmit
                 ld(At::LdrW, kT3, full, kArrayLength);
                 ld(At::LdrW, kT2, full, kArrayCapacity);
                 cmpW(kT3, kT2);
-                cond(graph::NE, no);
+                cond(graph::NE, no);  // (as when `two` have room for one)
                 moreRoom(v, again, no);
                 a.bind(no);
             }
@@ -6363,7 +6558,7 @@ struct GraphEmit
             a.jcc(CBE, slow);
             a.mov32(mem(R12, kVmTicks), RDX);
         }
-        a.mov(RDX, mem(RCX, kCbTier1));
+        a.mov(RDX, mem(RCX, made ? kCbTier1 : kCbArgsEntry));
         a.test(RDX, RDX);
         a.jcc(CE, slow);
         a.movI8(mem(RCX, kCbAge), 0);
@@ -6402,9 +6597,7 @@ struct GraphEmit
         a.mov(mem(R12, kVmFrameTop), RAX);
         a.mov(mem(RSI, kFramePc), 0);
         a.mov(mem(RSI, kFrameR), RDI);
-        a.movImm(RAX, (std::uint64_t(argc) << 32) | in.a);
-        a.mov(mem(RSI, kFrameRetDst), RAX);
-        a.mov(mem(RSI, kFrameEntry - 1), std::int32_t(made ? 0x101 : 0x100));
+        calledFrom((std::uint64_t(argc) << 32) | in.a, made ? 0x101 : 0x100);
         if (c.newTarget) {
             if (made) {
                 a.movImm(RAX, f.imm);
@@ -6416,7 +6609,10 @@ struct GraphEmit
         }
         a.mov(RAX, R8);
         a.mov(RCX, R9);
-        a.mov(R9, mem(RDX, made ? kTierCtor : kTierArgsEntry));
+        if (made)
+            a.mov(R9, mem(RDX, kTierCtor));
+        else
+            a.mov(R9, RDX);
         a.mov(RDX, R11);
         a.callReg(R9);
         a.test(RAX, RAX);
@@ -6465,6 +6661,14 @@ struct GraphEmit
         last.push_back([this, i, &slow, &end, dst = in.a] { longWay(i, slow, end, dst); });
         movX(outG(v), 8);
     }
+    /// Two words of the new frame, in x1: where the answer goes with how many arguments there are, and how it was entered.
+    void calledFrom(std::uint64_t to, std::uint32_t how)
+    {
+        static_assert(kFrameRetDst % 8 == 0 && kFrameEntry - 1 == kFrameRetDst + 8);
+        a.rawImm(8, to);
+        a.rawImm(kT3, how);
+        a.raw(0xA9000000u | unsigned(kFrameRetDst / 8) << 15 | unsigned(kT3) << 10 | 1u << 5 | 8u);  // stp x8, x17, [x1, #retDst]
+    }
     /// On when the cell in x8 is a function.
     void isFunctionCell(Label& no)
     {
@@ -6507,7 +6711,7 @@ struct GraphEmit
             a.bind(all);
             B.testScriptHere(mem(RAX, kFnFlags), RSI);
             a.jcc(CNE, slow);
-            a.mov(RDX, mem(RCX, kCbTier1));
+            a.mov(RDX, mem(RCX, kCbArgsEntry));
             a.test(RDX, RDX);
             a.jcc(CE, slow);
             a.testI32(mem(RCX, kCbFlags), std::int32_t(CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs | CodeBlock::kArgCount |
@@ -6541,7 +6745,7 @@ struct GraphEmit
             a.jcc(CBE, slow);
             a.mov32(mem(R12, kVmTicks), RSI);
         }
-        a.mov(RDX, mem(RCX, kCbTier1));
+        a.mov(RDX, mem(RCX, kCbArgsEntry));
         a.movI8(mem(RCX, kCbAge), 0);
         a.lea(RDI, B.R(base + 1));
         a.movzx16(RSI, mem(RCX, kCbNparams));
@@ -6557,14 +6761,12 @@ struct GraphEmit
         a.mov(mem(R12, kVmFrameTop), RAX);
         a.mov(mem(RSI, kFramePc), 0);
         a.mov(mem(RSI, kFrameR), RDI);
-        a.movImm(RAX, (std::uint64_t(argc) << 32) | in.a);
-        a.mov(mem(RSI, kFrameRetDst), RAX);
-        a.mov(mem(RSI, kFrameEntry - 1), std::int32_t(0x100));
+        calledFrom((std::uint64_t(argc) << 32) | in.a, 0x100);
         a.mov(mem(RSI, kFrameNewTarget), std::int32_t(kUndefined));
         a.mov(mem(RSI, kFrameGen), std::int32_t(kUndefined));
         a.mov(RAX, R8);
         a.mov(RCX, R9);
-        a.mov(R9, mem(RDX, kTierArgsEntry));
+        a.mov(R9, RDX);
         a.mov(RDX, R11);
         a.callReg(R9);
         a.test(RAX, RAX);
@@ -7573,7 +7775,6 @@ void GraphEmit::look(VM& vm, GraphJob& job)
     s.functionShape = vm.rootShapeFor(vm.protos.function, 0)->id;
     s.realmBits = vm.realmBits;
     s.global = vm.global;
-    s.objectProto = reinterpret_cast<std::uint64_t>(vm.protos.object);
     s.generatorNext = vm.origGeneratorNext.bits;
     s.protos = {toJSValue(vm.protos.number).bits, toJSValue(vm.protos.boolean).bits, toJSValue(vm.protos.string).bits};
     s.holeCell = vm.holeStoreCell();
@@ -7590,6 +7791,7 @@ void GraphEmit::look(VM& vm, GraphJob& job)
             switch (n.op) {
             case NOp::TypeOf: names = true; break;
             case NOp::CharStr: texts = true; break;
+            case NOp::CallC: tables = tables || GraphEmit::putsInTable(p->lower->G.callees[n.aux]); break;
             case NOp::Join: case NOp::Append: case NOp::StrOrder: joins = true; break;
             case NOp::LdPoly: case NOp::StPoly: case NOp::TabFind: case NOp::TabWalk: case NOp::TabStep: case NOp::CkGenIter: tables = true; break;
             case NOp::LdElemAny: case NOp::PutElem: s.sites.push_back({n.bc, nullptr, 0, 0, 0, 0, typedAmong(*code, n.bc)}); break;
@@ -7683,21 +7885,21 @@ void GraphEmit::write(GraphJob& job)
         e.mark("entry");
 #endif
         if (p->root == 0) {
-            // The function's entry, and the one with `this` and two arguments in registers: all of them in x0, x1, x2 first.
+            // The function's entry, and the one with `this` and two arguments in registers: all of them in kT0 to kT2 first.
             graph::List<unsigned> wanted;
             for (graph::Id v : e.G.blocks[0].code)
                 if (e.G.nodes[v].op == graph::NOp::Param && e.G.nodes[v].aux < 3 && e.A.out(v) >= 0)
                     wanted.push_back(e.G.nodes[v].aux);
             Label common;
             if (B.limitNeed_)
-                B.ssaEntryLimits(RDI, RSI, 16 + 8 + B.spill_, p->toBase);
+                B.ssaEntryLimits(RDI, RSI, Asm::kEnterBytes + 8 + B.spill_, p->toBase);
             a.enter(RBX, R13, 8 + B.spill_);
             B.ssaKeptSave();
             e.markStack();
             a.mov(R13, RSI);
             a.mov(RBX, RDI);
             for (unsigned r : wanted)
-                a.rawMem(A64::At::LdrX, int(r), GraphEmit::kRegs, std::int32_t(8 * r));
+                a.rawMem(A64::At::LdrX, GraphEmit::kT0 + int(r), GraphEmit::kRegs, std::int32_t(8 * r));
             a.rawBranch(common);
             job.argsAt = std::uint32_t(a.here());
             a.enter(RBX, R13, 8 + B.spill_);
@@ -7706,13 +7908,15 @@ void GraphEmit::write(GraphJob& job)
             a.mov(R13, RSI);
             a.mov(RBX, RDI);
             static constexpr int from[3] = {8, 3, 2};
-            for (unsigned r : wanted)
-                e.movX(int(r), from[r]);
-            if (B.limitNeed_)
+            if (B.limitNeed_) {
+                // (Which has use for those registers.)
+                for (unsigned r : wanted)
+                    e.movX(int(r), from[r]);
                 B.ssaEntryLimits(RBX, R13, 0, p->late);
-            a.bind(common);
+            }
             for (unsigned r : wanted)
-                e.movX(GraphEmit::kT0 + int(r), int(r));
+                e.movX(GraphEmit::kT0 + int(r), B.limitNeed_ ? int(r) : from[r]);
+            a.bind(common);
             e.argsInRegs = true;
         } else {
             job.osr.emplace_back(p->root, std::uint32_t(a.here()));

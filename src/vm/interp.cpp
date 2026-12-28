@@ -7594,7 +7594,7 @@ int jitArrayPushPop(VM& vm, std::uint32_t index)
     vm.nativeCallee = f;
     // A `push` onto an array that is not a plain one, where nothing can intercept it: the site's guard learns its shape.
     const JSValue self = c.R[c.ins->b + 1];
-    if (c.ins->c == 1 && isObject(self) && asObject(self)->cls() == ObjClass::Array && vm.plainHoles(static_cast<JSArray*>(asObject(self))))
+    if (c.ins->c && isObject(self) && asObject(self)->cls() == ObjClass::Array && vm.plainHoles(static_cast<JSArray*>(asObject(self))))
         vm.noteHoleShape(c.code, index, static_cast<JSArray*>(asObject(self)));
     const JSValue res = r->native(vm, self, c.R + c.ins->b + 2, c.ins->c, r->nativeData);
     vm.newTarget = saved;
@@ -8466,8 +8466,21 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitKeyedPut(VM* vm, std::uint64_
             storeSlot(o, slot, JSValue::raw(v));
             return 1;
         }
-        if (!known)
+        if (!known) {
             askInts(*vm, o);
+        } else if (!(o->h.flags & cellflags::kNotExtensible) && (!o->proto(*vm) || vm->holeCellPlain())) {
+            // One more of a table of numbers, under nothing that has such a name.
+            try {
+                ContextImpl::NoCollectScope none(vm->ctx);
+                const Key key = toPropertyKey(*vm, k);
+                o->addInt(*vm, key, std::uint32_t(k.asInt32()), JSValue::raw(v));
+                retain(JSValue::raw(v));
+                detail::decRef(key);
+                return 1;
+            } catch (...) {
+                return 0;
+            }
+        }
     }
     const Key key = nameOf(*vm, JSValue::raw(keyBits));
     if (!key)

@@ -1736,7 +1736,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
     if (limitNeed_) {
         // (The baseline code checks at each call, and makes the stack overflow error.)
         Label toBase, in;
-        ssaEntryLimits(RDI, RSI, 16 + 8 + spill_, toBase);
+        ssaEntryLimits(RDI, RSI, Asm::kEnterBytes + 8 + spill_, toBase);
         a_.jmp(in);
         a_.bind(toBase);
         a_.movImm(RAX, reinterpret_cast<std::uint64_t>(base_->rx));
@@ -8600,7 +8600,7 @@ void Baseline::ssaDirectCall(std::uint32_t i, CodeBlock* C, Label& slow)
         a_.cmp(RDX, mem(RCX, kCbUid));
         a_.jcc(CNE, slow);
     }
-    a_.mov(RDX, mem(RCX, kCbTier1));
+    a_.mov(RDX, mem(RCX, def_ ? kCbArgsEntry : kCbTier1));
     a_.test(RDX, RDX);
     a_.jcc(CE, slow);
     a_.movI8(mem(RCX, kCbAge), 0);
@@ -8692,7 +8692,7 @@ void Baseline::ssaDirectCall(std::uint32_t i, CodeBlock* C, Label& slow)
         a_.mov(mem(RSI, kFrameGen), std::int32_t(kUndefined));
     }
     if (def_) {
-        // `this` and the first two arguments in registers too (`Tier1Code::argsEntry`): from where the values are, not
+        // `this` and the first two arguments in registers too (`CodeBlock::argsEntry`): from where the values are, not
         // from the slots just written (a read of those would wait for the stores). A value with no place of its own is
         // in its frame slot only. The way in goes through r9: the second argument is read after that.
         auto placed = [&](std::uint32_t v, bool last) {
@@ -8710,7 +8710,7 @@ void Baseline::ssaDirectCall(std::uint32_t i, CodeBlock* C, Label& slow)
             loadValue(name_[base + 2], RCX);
         else
             a_.mov(RCX, R(base + 2));
-        a_.mov(R9, mem(RDX, kTierArgsEntry));
+        a_.mov(R9, RDX);
         if (argc < 2)
             a_.movImm(RDX, kUndefined);
         else if (placed(name_[base + 3], true))

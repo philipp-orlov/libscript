@@ -227,6 +227,23 @@ DIRECT(scriptVmFromCharCode)
     return static_cast<JSArray*>(o);
 }
 
+/// `v` as a list that is only read: also an array with names of its own, none of them an index or `constructor`, and the
+/// arguments of a call as they were made. Else null.
+const JSArray* listToRead(VM& vm, JSValue v) noexcept
+{
+    if (const JSArray* const a = plainArray(vm, v)) [[likely]]
+        return a;
+    if (!isObject(v) || !hasElems(asObject(v)))
+        return nullptr;
+    try {
+        auto* const a = static_cast<JSArray*>(asObject(v));
+        const bool asMade = a->cls() == ObjClass::Arguments ? !a->shapeOf(vm)->count || a->h.shape == vm.argumentsCalleeShape : arraySpeciesPlain(vm, v);
+        return asMade && vm.plainHoles(a) ? a : nullptr;
+    } catch (...) {
+        return nullptr;  // (no memory)
+    }
+}
+
 /// An array that has all its elements, given to compiled code.
 [[gnu::always_inline]] inline std::uint64_t handArray(VM& vm, JSArray* a)
 {
@@ -247,7 +264,7 @@ inline JSValue stored(const JSArray* a, JSValue v) noexcept
 
 DIRECT(scriptVmArraySlice)
 {
-    JSArray* const a = plainArray(*vm, thisAndArgs[0]);
+    const JSArray* const a = listToRead(*vm, thisAndArgs[0]);
     if (!a || (argc > 0 && !thisAndArgs[1].isInt32() && !thisAndArgs[1].isUndefined()) ||
         (argc > 1 && !thisAndArgs[2].isInt32() && !thisAndArgs[2].isUndefined()))
         return 0;
@@ -261,7 +278,7 @@ DIRECT(scriptVmArraySlice)
             out->appendRange(*vm, a, std::uint32_t(from), count);
         } else {
             copyElements(out->store, a->store + from, count);
-            out->h.cls = a->h.cls;
+            out->h.cls = a->boxed() ? std::uint8_t(ObjClass::Array) : a->h.cls;
             out->packed = a->boxed() && a->packed > from ? std::min(a->packed - std::uint32_t(from), count) : 0;
         }
         return handArray(*vm, out);

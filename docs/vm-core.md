@@ -464,6 +464,10 @@ The box of a variable goes the same way (`Pass::boxes`) while only loads, stores
 value, with a phi where stores meet. A function that captures it and that only ways out name is a `Lit` too. The way out
 makes the boxes first and then the functions that hold them (`graphBox`). `literals` runs again after `objects`, for arrays
 that were in an object that is not made now.
+
+A literal of constants only (`['a', 'b'].includes(x)`, `[1, 2, 4][i]`) that is only read or searched
+(`CCallee::reads`) is one array for all rounds. The lowering makes that array when it meets the last element
+(`Literal::values`), and the last `StLit` holds it. A way out still names a `Lit`, so baseline code gets an array of its own.
 A loop along such an array (`for (const x of rest)`, `for (i = 0; i < rest.length; i++)`) has a known number of rounds: `endOf`
 finds it, and `unrollOne` makes up to 8 rounds one after the other. Each then reads at a place that is known, and there is no array.
 A handler reads registers from the frame. A `StFrame` before each call writes those (`Facts::held`), and it counts as a use
@@ -812,7 +816,7 @@ check `this` when the value is known to be an object. The tick (the interrupt ch
 no loop asks the host only there.
 
 A direct call also passes `this` and the first two arguments in registers (rax, rcx, rdx), beside
-their frame slots. The callee's SSA code has a second way in for that (`Tier1Code::argsEntry`): a read of the slot would
+their frame slots. The callee's SSA code has a second way in for that (`CodeBlock::argsEntry`): a read of the slot would
 wait for the caller's store. Baseline code has the same address for both ways in and ignores the registers. The result
 comes back in rax and in the caller's frame slot, and the caller goes on from rax. One call and return is about 90
 instructions; most of them write the frame record and check the callee.
@@ -867,6 +871,8 @@ prototype: the first of either makes all optimized code leave. A left operand th
 well (`Shape::kProtoAt2`). The template's cache (`VM::instanceCache`) takes them too, by the shape's flag where the
 function is no constructor of the program; before, each such test called the runtime (about 28 ns, now 4 to 8). A
 function made by `bind` (`JSFunction::kBound`) asks what it is bound to, in the runtime.
+The graph tier asks a table by the shape and the number of the prototype (`VM::instances`, `VM::instanceNumber`), so that the
+answer takes no walk. The table is emptied when a prototype gets another one (`JSObject::setProto`) and at each collection.
 
 **A loop entered with a value of another kind.** An entry stub in the middle of a loop (OSR) checks each value against
 what the code was made for. One that fails names the register it could not take (`VM::entryBlame`) and calls
@@ -935,7 +941,8 @@ step of the interpreter (`scriptVmJitStep`, counted by `SCRIPT_VM_STEPS`). A rel
 decided by `ssaStepJump`: two strings by `compareStrings`, any other value by `truth`, with the live registers saved.
 The baseline code orders two strings, and values that are numbers without a string being read, by `siteOrder`; the graph
 tier does so with `graphStringOrder` and `graphPlainNumber` where a comparison has met something that is no number.
-`charCodeAt` and `codePointAt` of a rope join it by a call (`scriptVmSsaFlatten`). `+` of two strings calls
+`charCodeAt` and `codePointAt` of a rope join it by a call (`scriptVmSsaFlatten`). In the graph tier `charAt` is `text[i]` until it
+has met an index that has no character: a comparison with a constant of one unit makes no string. `+` of two strings calls
 `scriptVmJitConcat` from the template directly.
 
 **Built-ins called straight** (`ssaLeafCall`, `ssaNewArray`): no call sequence, the live registers saved around one C call.
@@ -952,7 +959,7 @@ before the way through the code parts, is not made. An exit that finds it alive 
   prototype chain is as it was.
 
 The graph tier does so for objects (`Pass::objects`). A closure moves to the place where all its uses begin, when not every
-way goes there (`Pass::closures`); an exit before that place makes it.
+way goes there (`Pass::closures`); an exit before that place makes it. A closure of up to 59 variables is made in place.
 
 **Strings built piece by piece.** `Op::Append` writes into the cell that its register owns (`StringCell::kSole`), up to the
 end of the cell's size class. In the graph tier, a character that is appended by its code needs no string of its own
@@ -1011,6 +1018,9 @@ comparison of the first with 0, so `has(k)` and a `get(k)` after it search once,
 table (`mm::Glob` in `readsOf` and `writesOf`). An int32 or an object is looked for in place. So is a key that a check before
 has found to be an int32 (`kFIntKey`): the code tests its tag again, so a pass may move the node. Other keys go to a shared routine
 (`GraphStubs::find`), which also compares the texts of strings that are no atoms. What that leaves goes to `scriptVmTableEntry`.
+`set` and `add` go to `GraphStubs::put` first. It finds the entry of an int32, an object or a short atom and writes the value, or
+adds an entry where the entries and the index have room. The first entry of a table, one that needs more room, and any other key
+are `scriptVmTablePut`'s. A table takes room for 4 entries and an index of 8 slots at its first one (`TableState::kFirst`).
 `TableState::front` is the first entry that may be live. `remove` moves it on, so a table used as a queue does not look at its deleted
 entries again at each step.
 
@@ -1271,10 +1281,12 @@ A smaller one that is asked for whole numbers the long way 32 times does so too 
 A dictionary that is read or written by such numbers a few times gets `Dictionary::ints`: for each number, the slot that has
 the property, or 0. It has at most 64 places and 8 for each such name, and must reach at least half of the names. An
 object has it only while it inherits from `Object.prototype` or nothing, and all its properties so named are plain data.
-`Dictionary::add` and `erase` keep it, and a change of an attribute or of the prototype drops it. The runtime asks
+`Dictionary::add` and `erase` keep it, and a change of an attribute or of the prototype drops it. A store of a number that is not
+there adds the property to both at once (`Dictionary::addInt`), and `ints` grows from what it has (`gainInt`). The runtime asks
 `JSObject::intSlot` first. The graph tier reads and writes the slot in place (`LdDict`, `LdInt`, `StInt`). Where
 `Object.prototype` has no number for a name (`VM::holeStoreCell`), it takes a number that is not there for undefined.
 `n in o` is the same read with a hole for what is not there (`LdInt` with 2 in `aux`, `scriptVmJitHasIndex`).
+The names of larger numbers, which an object keyed by hashes has, are kept for the last 1,024 of them (`VM::numberNames`).
 
 A site that sees more shapes than that is marked megamorphic (`InlineCache::flags`) and reads through one table for the VM
 (4,096 entries, `VM::kMegaBits`), keyed by shape and name. An entry says where the value is: a slot of the object, a slot of
@@ -1299,6 +1311,8 @@ shape of the class (`superCall`). Classes with no constructor of their own can b
 that is not taken in makes `this` in place and calls the code directly (`GraphLower::construct`). A call of
 `Reflect.get` that a getter in script answers, or of `f.apply(that, list)`, becomes the call of that function: the runtime puts
 it into the window of the native (`scriptVmJitCallThrough`), and compiled code enters it with no C++ frame below it.
+In the graph tier, `f.apply(that, list)` with up to 14 elements goes to `Site::CallApply`, which does the same with no call of the
+runtime. It is made only for a call whose profile has seen an `apply` already (`noteApplied`).
 In optimized code, a read (`LdPoly`) or a store (`StPoly`) of more shapes than its cases goes on in the tables. A marked site
 goes to the table at once (`kFMega`). `o[k]` under names uses the same nodes, with the key from a register.
 Stores one after another that give an object new names are one step (`megaPutRun`).
@@ -1341,7 +1355,8 @@ give back another one than the `new` made.
 ## Strings
 
 - UTF-16 cells: flat, rope, slice or an appendable buffer. Strings of up to 32 units that `ContextImpl::str` makes are
-  interned. A string used as a property name is made an atom then (`toPropertyKey`).
+  interned. A string used as a property name is made an atom then (`toPropertyKey`). So is each string literal, of any
+  length: equal literals are one cell (`Compiler::loadString`).
 - A string kept as bytes (`StringCell::kLatin1`): a host makes one with `Context::strFill8` for a text of 1,024
   characters or more that are all below 256 (base64, hex, ASCII). It takes one byte a character. Its length, the
   host's `Value::latin1` and `Value::toString` read the bytes. The first read of its UTF-16 units

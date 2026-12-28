@@ -2458,6 +2458,17 @@ bool arraySearchQuick(VM& vm, JSValue self, JSValue needle, JSValue from, bool i
     const auto* a = static_cast<const JSArray*>(asObject(self));
     const std::int64_t n = a->length, given = from.isInt32() ? from.asInt32() : 0;
     std::int64_t at = given < 0 ? std::max<std::int64_t>(n + given, 0) : given;
+    if (n - at <= 16 && a->boxed() && (isObject(needle) || (isString(needle) && asString(needle)->interned))) {
+        // A few values, of which one is it or none, as long as none is a string that is no name.
+        const bool text = !isObject(needle);
+        for (; at < n && a->store[at] != needle; ++at)
+            if (const JSValue v = a->store[at]; v.isHole() || (text && isString(v) && !asString(v)->interned))
+                break;
+        if (at >= n || a->store[at] == needle) {
+            *out = includes ? JSValue::boolean(at < n) : JSValue::int32(at < n ? std::int32_t(at) : -1);
+            return true;
+        }
+    }
     if (at < n && isString(needle) && a->boxed()) {
         // (Two interned strings are equal as the same cell only, and those of a program's text all are: one with other
         // characters is seldom looked into.)

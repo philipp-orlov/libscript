@@ -155,6 +155,7 @@ struct Dictionary
     std::uint32_t* ints = nullptr;
     std::uint32_t intCount = 0;
     std::uint32_t intKeys = 0;    ///< with `ints`: all properties so named, past `intCount` too
+    std::uint32_t intFar = 0;     ///< with `ints`: how many of those are past `intCount`
     std::uint32_t intTried = 0;   ///< `live` when `ints` was last asked for
     std::uint8_t intAsks = 0;
     std::uint8_t intInside = 0;   ///< with `ints`: the object's slots in place
@@ -195,10 +196,14 @@ struct Dictionary
     }
     /// Append; the caller has checked `key` is absent.
     std::uint32_t add(Key key, std::uint8_t attrs);
+    /// The same with `ints`, where `key` is the name of the number `n`: a plain property.
+    std::uint32_t addInt(Key key, std::uint32_t n);
     void erase(std::uint32_t index) noexcept;
     void rebuild();
 
 private:
+    std::uint32_t append(Key key, std::uint8_t attrs);
+    void gainInt(std::uint32_t n, std::uint32_t index) noexcept;
     void intAt(std::uint32_t n, std::uint32_t index) noexcept { ints[n] = index < intInside ? ~index : index - intInside + 1; }
     std::uint32_t intsMost() const noexcept { return 8 * intKeys + 64; }  ///< of the length of `ints`
 };

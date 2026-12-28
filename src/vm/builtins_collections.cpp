@@ -289,7 +289,8 @@ private:
 struct TableState : NativeState
 {
     JSObject* const owner;
-    TableVec<Entry_, 2> entries;
+    static constexpr std::size_t kFirst = 4;  ///< as many as an index of 8 slots takes (`KeyIndex::add`)
+    TableVec<Entry_, kFirst> entries;
     KeyIndex index;
     std::uint64_t nextSeq = 1;
     std::uint32_t dead = 0;
@@ -369,12 +370,12 @@ struct TableState : NativeState
     }
     /// One block with room for the first entries and their index, for as long as the table lives: most tables stay that small. One
     /// that stays empty, as many do, has none.
-    static constexpr std::size_t kFirstBytes = 2 * sizeof(Entry_) + 8 * sizeof(std::uint32_t);
+    static constexpr std::size_t kFirstBytes = kFirst * sizeof(Entry_) + 8 * sizeof(std::uint32_t);
     void takeFirst()
     {
         if (!entries.own)
             entries.own = static_cast<Entry_*>(vmOf(owner).allocStorage(owner, kFirstBytes));
-        index.slots.own = reinterpret_cast<std::uint32_t*>(entries.own + 2);
+        index.slots.own = reinterpret_cast<std::uint32_t*>(entries.own + kFirst);
     }
     /// Take counts of its own on both.
     void set(JSValue key, JSValue value)
@@ -414,7 +415,7 @@ struct TableState : NativeState
     /// Room for `n` entries in an empty table.
     void reserve(std::size_t n)
     {
-        if (n > 2) {
+        if (n > kFirst) {
             entries.move(owner, n);
             index.rebuild(owner, entries, n);
         }
@@ -459,7 +460,7 @@ struct TableState : NativeState
         entries.cut(to);
         // A table that held many more once (a burst) gives the room back: a quarter or less in use.
         if (entries.capacity() > 16 && to * 4 <= entries.capacity())
-            entries.move(owner, std::max<std::size_t>(to, 2));
+            entries.move(owner, std::max(to, kFirst));
         dead = last = front = 0;
         index.rebuild(owner, entries);
     }
@@ -2051,6 +2052,7 @@ TableLayout tableLayout() noexcept
         l.dead = std::int32_t(reinterpret_cast<const char*>(&t.dead) - base);
         l.last = std::int32_t(reinterpret_cast<const char*>(&t.last) - base);
         l.slots = std::int32_t(reinterpret_cast<const char*>(&t.index.slots) - base);
+        l.used = std::int32_t(reinterpret_cast<const char*>(&t.index.used) - base);
         l.key = std::int32_t(offsetof(bi::Entry_, key));
         l.value = std::int32_t(offsetof(bi::Entry_, value));
         l.live = std::int32_t(offsetof(bi::Entry_, live));

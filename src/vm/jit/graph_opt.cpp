@@ -629,7 +629,7 @@ struct Pass
             if (y && x->op == NOp::CharStr && y->op == NOp::KTag && isString(JSValue::raw(y->imm))) {
                 const StringView one = asString(JSValue::raw(y->imm))->text();
                 if (one.size() != 1) {
-                    toBool(n, false);
+                    decided(n, false);
                     break;
                 }
                 n.op = NOp::CmpI, n.cond = EQ;
@@ -1489,7 +1489,7 @@ struct Pass
     /// that nothing but ways out want then is not made: they name a `Lit`, one for each number of elements it has by then.
     bool literals()
     {
-        struct Array { Id made; List<Id> puts; bool good = true, open = false; };
+        struct Array { Id made; List<Id> puts; bool good = true, open = false; Id same = kNo; };
         List<Array> all;
         List<std::uint32_t> of(g.nodes.size(), kNo);  // which array: of the array, and of `LdElems`
         for (const GBlock& b : g.blocks)
@@ -1504,9 +1504,16 @@ struct Pass
             for (Id v : b.code)
                 if (const Node& n = g.nodes[v]; n.op == NOp::LdElems && of[n.in[0]] != kNo)
                     of[v] = of[n.in[0]];
+        // The elements read from an array that are no holes: the block that reads one asks so before anything goes on.
+        List<Id> read(g.nodes.size(), kNo);  // the block so far, then `sure`
+        constexpr Id sure = kNo - 1;
         for (const GBlock& b : g.blocks)
             for (Id v : b.code) {
                 const Node& n = g.nodes[v];
+                if (n.op == NOp::LdElem)
+                    read[v] = Id(&b - g.blocks.data());
+                else if (n.op == NOp::CkNotBits && n.imm == JSValue::hole().bits && read[n.in[0]] == Id(&b - g.blocks.data()))
+                    read[n.in[0]] = sure;
                 if (onlyScanned(n))
                     continue;
                 if (caught(n))
@@ -1520,8 +1527,11 @@ struct Pass
                     Array& a = all[of[n.in[k]]];
                     const bool in = g.nodes[n.in[k]].op == NOp::LdElems;
                     if (k == 0 && !in && n.op == NOp::StLit) {
-                        a.good = a.good && n.aux == a.puts.size() && !(g.nodes[n.in[1]].type & (ty::Hole | ty::Uninit | ty::Box));
+                        a.good = a.good && n.aux == a.puts.size() && !(g.nodes[n.in[1]].type & (ty::Uninit | ty::Box | (read[n.in[1]] == sure ? 0 : ty::Hole)));
                         a.puts.push_back(v);
+                        a.same = n.in[2];
+                    } else if (n.op == NOp::CallC && k == 0 && !in && g.callees[n.aux].reads) {
+                        a.open = true;
                     } else {
                         a.good = a.good && k == 0 &&
                                  (in ? n.op == NOp::LdElem
@@ -1543,7 +1553,7 @@ struct Pass
                 if (n.in[0] == kNo || of[n.in[0]] == kNo || n.op == NOp::StLit || n.op == NOp::StFrame)
                     continue;
                 Array& a = all[of[n.in[0]]];
-                if (!a.good || n.op == NOp::LdElems)
+                if (!a.good || n.op == NOp::LdElems || n.op == NOp::CallC)
                     continue;
                 if (n.op == NOp::LdElem || n.op == NOp::LdElemAny) {
                     const Node& i = g.nodes[g.real(n.in[1])];
@@ -1575,6 +1585,18 @@ struct Pass
                 values();
                 return true;
             }
+        // One of constants, which is read where no place is known or searched: one array for all rounds. The ways out make their own.
+        for (const Array& a : all)
+            if (a.good && a.open && a.same != kNo && literals_ < kMostUnmade) {
+                const Id same = g.real(a.same);
+                for (GBlock& b : g.blocks)
+                    for (Id v : b.code)
+                        if (Node& n = g.nodes[v]; n.in[0] == a.made && n.op != NOp::StLit)
+                            n.in[0] = same;
+                unmake(a.made, a.puts);
+                any = true;
+            }
+        settle();
         return any;
     }
     /// Boxes of variables that only loads, stores and ways out name (a function that captures them is made on ways that never ran):
@@ -6970,6 +6992,9 @@ void optimize(Graph& g, const std::vector<std::uint8_t>& notes)
         if (!found && !more && !shorter && !late && !puts && !lits)
             break;
     }
+    for (Node& n : g.nodes)
+        if (n.op == NOp::StLit)
+            n.in[2] = kNo;  // (what `literals` has not used)
     if (on('w')) {
         p.wholeSums();
         checked("whole sums");

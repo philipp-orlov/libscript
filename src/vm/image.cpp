@@ -3,6 +3,7 @@
 
 #include "script/internal/vm/image.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <mutex>
 #include <cstring>
@@ -678,7 +679,6 @@ bool placeBody(VM& vm, Reader& r, CodeBlock* b, const std::shared_ptr<const Stri
     if (lazy && depth > 0 && !(b->flags & CodeBlock::kLazy)) {
         b->imageBody = r.p;
         b->imageBodyBytes = bodyBytes;
-        b->imageStrings = r.strings;
         b->flags |= CodeBlock::kLazy;
         r.p += bodyBytes;
         if (b->flags & CodeBlock::kClassConstructor)
@@ -780,6 +780,7 @@ CodeBlock* readImage(VM& vm, const std::uint8_t* data, std::size_t size, std::st
         return nullptr;
     // The strings live as long as the stubs that name them: with `lazy`, as long as `vm`.
     auto strings = std::make_unique<ImageStrings>();
+    strings->image = data;
     Reader tableReader{data + table, data + size};
     if (!readStrings(tableReader, *strings))
         return nullptr;
@@ -869,11 +870,19 @@ void releaseImageStrings(VM& vm) noexcept
     vm.imageStrings.clear();
 }
 
+/// The body of a stub, in the image that has it.
+static Reader bodyOf(const VM& vm, const CodeBlock* stub)
+{
+    const auto in = std::find_if(vm.imageStrings.begin(), vm.imageStrings.end(),
+                                 [&](const ImageStrings* s) { return s->image <= stub->imageBody && stub->imageBody < s->table; });
+    return Reader{stub->imageBody, stub->imageBody + stub->imageBodyBytes, in == vm.imageStrings.end() ? nullptr : *in, in != vm.imageStrings.end()};
+}
+
 void readImageName(VM& vm, CodeBlock* stub)
 {
     if (!stub->imageBody || stub->name)
         return;
-    Reader r{stub->imageBody, stub->imageBody + stub->imageBodyBytes, stub->imageStrings};
+    Reader r = bodyOf(vm, stub);
     if (!r.u8())
         return;
     if (Key name = keyAt(vm, r, r.var())) {
@@ -886,7 +895,7 @@ bool readImageBody(VM& vm, CodeBlock* stub)
 {
     const VM::NoCollect noCollect(vm.ctx);
     vm.listCode(stub);
-    Reader r{stub->imageBody, stub->imageBody + stub->imageBodyBytes, stub->imageStrings};
+    Reader r = bodyOf(vm, stub);
     stub->imageBody = nullptr;
     stub->imageBodyBytes = 0;
     stub->flags &= ~std::uint32_t(CodeBlock::kLazy);

@@ -754,7 +754,7 @@ struct RealmState
 struct VM : EngineRuntime, RealmState
 {
     /// The code that the baseline code of all functions shares (jit/site_stubs.inc), set with the first of it.
-    void* siteCode[120] = {};
+    void* siteCode[121] = {};
     void* siteHeap = nullptr;  ///< `ctx.traced`, for that code
     internal::ContextImpl* siteContext = nullptr;  ///< `&ctx`
     explicit VM(ContextImpl& context);
@@ -1591,6 +1591,20 @@ struct VM : EngineRuntime, RealmState
         std::uint32_t shape;
         bool own;
     };
+    /// Whether objects of a shape are instances of a class, as optimized code found it: by the shape and by the number of the class's
+    /// prototype (`instanceNumber`), the answer in the top bit. Forgotten when a prototype gets another prototype, and at each
+    /// collection. Made with the first number.
+    static constexpr unsigned kInstanceBits = 10;
+    std::uint64_t* instances = nullptr;
+    std::unordered_map<const JSObject*, std::uint32_t> instanceNumbers;  ///< a number is of one object for good; not counted
+    std::uint32_t instancesMade = 0;
+    /// The number of a prototype, 1 to 65535; 0 when there is none left, or no memory.
+    std::uint32_t instanceNumber(const JSObject* proto);
+    void forgetInstances() noexcept
+    {
+        if (instances)
+            std::fill_n(instances, std::size_t(1) << kInstanceBits, std::uint64_t(0));
+    }
     void forgetSupers() noexcept { std::fill(std::begin(emptySupers), std::end(emptySupers), nullptr); }
     void clearTrapSet(TrapSet& s) noexcept
     {
@@ -1924,6 +1938,11 @@ struct VM : EngineRuntime, RealmState
     };
     static constexpr std::size_t kNumberTexts = 32;
     std::vector<NumberText> numberTexts = std::vector<NumberText>(kNumberTexts);
+    /// The property names of the numbers from `kIndexKeys` on that named something last (an object used as a map by hashes), as
+    /// `numberTexts`: made at the first one.
+    static constexpr std::size_t kNumberNames = 1024;
+    std::vector<NumberText> numberNames;
+    NumberText& numberNameOf(JSValue v) noexcept { return numberNames[(v.bits * base::kGoldenRatio64) >> 54]; }
     std::uint32_t smallNumberTexts = 0;  ///< texts made of numbers below `kSmallIndexKeys`
     /// The last shape `JSObject::takeAllFrom` made in another tree: the ids of the source's shape, of the empty one and
     /// of the result. Looked at again before it is used.
@@ -1936,7 +1955,7 @@ struct VM : EngineRuntime, RealmState
     std::uint32_t evalFrames = 0;
     /// Room for the boxes a closure with many captures gathers; the interpreter cannot hold a vector across its jumps.
     Vec<Box*> boxScratch;
-    Box* closureBoxes[32] = {};  ///< for a call out of optimized code that makes a closure (they are held elsewhere)
+    Box* closureBoxes[64] = {};  ///< for a call out of optimized code that makes a closure (they are held elsewhere)
     // ---- promises (builtins_promise.cpp) ----
     JobQueue jobs;
     /// Counts the jobs: the target of a WeakRef made or read in the job that runs is held until the job ends.

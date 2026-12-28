@@ -437,6 +437,17 @@ void VM::forgetAccessors() noexcept
     }
 }
 
+std::uint32_t VM::instanceNumber(const JSObject* proto)
+{
+    if (!instances && !(instances = static_cast<std::uint64_t*>(std::calloc(std::size_t(1) << kInstanceBits, sizeof(std::uint64_t)))))
+        return 0;
+    if (const auto it = instanceNumbers.find(proto); it != instanceNumbers.end())
+        return it->second;
+    if (instancesMade == 0xFFFF)
+        return 0;
+    return instanceNumbers[proto] = ++instancesMade;
+}
+
 void VM::megaClear() noexcept
 {
     forgetSupers();
@@ -481,6 +492,7 @@ VM::~VM()
     if (megaRead)
         sys::vmUnmap(megaRead, sys::roundUpToPage(sizeof(MegaTable)));
     std::free(megaStores);
+    std::free(instances);
     for (void* block : {resolverShared[0], resolverShared[1], proxyShared})
         if (block) {
             auto* r = reinterpret_cast<Rare*>(static_cast<char*>(block) + sizeof(SlotsHeader));

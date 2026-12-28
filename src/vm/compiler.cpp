@@ -1410,7 +1410,6 @@ private:
     VM& vm_;
     ContextImpl& ctx_;
     ContextImpl::NoCollectScope noCollect_{ctx_};  ///< the names and constants of the blocks being made are in tables of this
-    std::unordered_map<std::u16string_view, JSValue> longTexts_;  ///< what `loadString` made of texts too long to be interned
     std::shared_ptr<const String> file_;
     std::shared_ptr<const std::string_view> source_;
     Fn* fn_ = nullptr;
@@ -1748,19 +1747,11 @@ private:
             emit(Op::GetElem, into, o, k);
         }
     }
+    /// Equal literals are one string, of whatever length: a table finds a key that is one by its address, and data in a program's
+    /// text repeats its long strings.
     void loadString(std::uint16_t dst, const String& text)
     {
-        if (text.size() <= ContextImpl::kInternedLength) {
-            emitLoadK(dst, (fromValue(vm_, ctx_.str(text))));
-            return;
-        }
-        // Equal literals are one string here too: data in a program's text repeats its long strings.
-        auto at = longTexts_.find(text);
-        if (at == longTexts_.end()) {
-            const JSValue v = fromValue(vm_, ctx_.str(text));
-            at = longTexts_.emplace(asString(v)->text(), v).first;
-        }
-        emitLoadK(dst, at->second);
+        emitLoadK(dst, fromValue(vm_, detail::Access::make(Type::String, ctx_.intern(text))));
     }
 
     // ---------------------------------------------------------------- scopes ---
@@ -2980,6 +2971,7 @@ std::uint16_t Compiler::templateLit(const Node& n, int dst)
     // around it here, so the run of constant text is one piece.
     std::uint32_t count = 1;
     bool first = true;  // (`t` not loaded yet)
+    bool value = false;  // (a substitution is in `t`: `ToString` leaves a number as it is, `StrCat` makes the string)
     String text = strs.empty() ? String() : strs[0];
     const auto room = [&] {
         if (count < 16)
@@ -2987,6 +2979,7 @@ std::uint16_t Compiler::templateLit(const Node& n, int dst)
         emit(Op::StrCat, t, t, std::uint16_t(count));
         fn_->top = std::uint16_t(t + 1);
         count = 1;
+        value = false;
     };
     const auto flush = [&] {
         if (first) {
@@ -3004,19 +2997,27 @@ std::uint16_t Compiler::templateLit(const Node& n, int dst)
         if (e.kind == NK::StringLit && !e.legacyOctal) {
             text += e.text;
         } else {
-            flush();
-            room();
-            const std::uint16_t s = temp();
-            const std::uint16_t v = exprAny(e);
-            emit(Op::ToString, s, v);
-            fn_->top = std::uint16_t(s + 1);
-            ++count;
+            if (first && text.empty()) {
+                const std::uint16_t v = exprAny(e);
+                emit(Op::ToString, t, v);
+                fn_->top = std::uint16_t(t + 1);
+                first = false;
+                value = true;
+            } else {
+                flush();
+                room();
+                const std::uint16_t s = temp();
+                const std::uint16_t v = exprAny(e);
+                emit(Op::ToString, s, v);
+                fn_->top = std::uint16_t(s + 1);
+                ++count;
+            }
         }
         if (i + 1 < strs.size())
             text += strs[i + 1];
     }
     flush();
-    if (count > 1)
+    if (count > 1 || value)
         emit(Op::StrCat, t, t, std::uint16_t(count));
     fn_->top = std::uint16_t(t + 1);
     if (dst >= 0) {

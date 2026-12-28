@@ -759,6 +759,7 @@ struct CCallee
     const std::uint32_t* starts = nullptr;  ///< with `site`: the units a match begins with, if it only looks at the start
     std::uint32_t units[8] = {};            ///< a copy of them, for a helper to read
     bool made = false;  ///< the answer is an array made in the call
+    bool reads = false;  ///< its first input is only read, and nothing else learns of it
     static constexpr std::int64_t kVm = 4, kImm = 16;
 };
 

@@ -368,10 +368,16 @@ JSValue sameBytes(VM&, const JSValue* a)
     const JSTypedArray *const x = bytesOf(a[0]), *const y = bytesOf(a[1]);
     if (!x || !y || x->length != y->length)
         return JSValue::undefined();
-    volatile std::uint8_t all = 0;
-    std::uint8_t differ = 0;
-    for (std::uint32_t i = 0; i < x->length; ++i)
-        differ = std::uint8_t(differ | (x->data[i] ^ y->data[i]));
+    volatile std::uint64_t all = 0;
+    std::uint64_t differ = 0;
+    std::uint32_t i = 0;
+    for (std::uint64_t p, q; i + 8 <= x->length; i += 8) {
+        std::memcpy(&p, x->data + i, 8);
+        std::memcpy(&q, y->data + i, 8);
+        differ |= p ^ q;
+    }
+    for (; i < x->length; ++i)
+        differ |= std::uint64_t(x->data[i] ^ y->data[i]);
     all = differ;
     return JSValue::boolean(all == 0);
 }

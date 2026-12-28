@@ -1271,6 +1271,15 @@ void setNumberEntry(const Value& fn, void* data, bool (*entry)(void*, Context::N
     static_cast<HostFunction*>(r->nativeData)->entry.reset(new HostState::Entry{entry, data, {}});
 }
 
+void setQuick(const Value& fn, DirectNative entry)
+{
+    const JSValue v = fn.isFunction() ? JSValue::cell(detail::Access::ptr(fn)) : JSValue::undefined();
+    Rare* r = v.isCell() ? asObject(v)->rare() : nullptr;
+    if (!r || r->native != hostCall)
+        throw Error(ErrorCode::TypeError, "quick needs a function the host made");
+    r->direct = entry;
+}
+
 Value makeException(ContextImpl& ctx, ErrorCode code, std::string_view message)
 {
     VM& vm = ctx.vm();
@@ -1555,8 +1564,11 @@ int takeBytes(const Value& v, void** data, std::size_t* size, void (**release)(v
 bool bytes(const Value& v, std::uint8_t** data, std::size_t* size) noexcept
 {
     JSObject* o = objectOf(v);
-    if (!o)
-        return false;
+    return o && bytes(o, data, size);
+}
+
+bool bytes(JSObject* o, std::uint8_t** data, std::size_t* size) noexcept
+{
     if (o->cls() == ObjClass::TypedArray) {
         auto* t = static_cast<JSTypedArray*>(o);
         *data = t->data;
@@ -2490,4 +2502,50 @@ void* nativeHandle(const Value& v, const void* typeKey) noexcept
 }  // namespace host
 }  // namespace vm
 }  // namespace internal
+
+namespace {
+inline internal::vm::JSValue quickArgument(const std::uint64_t* args, std::uint32_t count, std::uint32_t i) noexcept
+{
+    return i < count ? internal::vm::JSValue{args[i]} : internal::vm::JSValue::undefined();
+}
+}  // namespace
+
+bool Context::QuickCall::isUndefined(std::uint32_t i) const noexcept { return quickArgument(args_, count_, i).isUndefined(); }
+
+bool Context::QuickCall::isTrue(std::uint32_t i) const noexcept { return quickArgument(args_, count_, i).bits == internal::vm::JSValue::boolean(true).bits; }
+
+bool Context::QuickCall::number(std::uint32_t i, double& out) const noexcept
+{
+    const internal::vm::JSValue v = quickArgument(args_, count_, i);
+    if (!v.isNumber())
+        return false;
+    out = v.asNumber();
+    return true;
+}
+
+bool Context::QuickCall::bytes(std::uint32_t i, std::uint8_t*& data, std::size_t& size) const noexcept
+{
+    const internal::vm::JSValue v = quickArgument(args_, count_, i);
+    return internal::vm::isObject(v) && internal::vm::host::bytes(internal::vm::asObject(v), &data, &size);
+}
+
+bool Context::QuickCall::text(std::uint32_t i, const char16_t*& units, const char*& latin1, std::size_t& size) const noexcept
+{
+    const internal::vm::JSValue v = quickArgument(args_, count_, i);
+    if (!internal::vm::isString(v) || (internal::vm::asString(v)->bits & internal::StringCell::kRope))
+        return false;
+    const internal::StringCell* const s = internal::vm::asString(v);
+    size = s->length;
+    latin1 = reinterpret_cast<const char*>(s->latin1());
+    units = latin1 ? nullptr : s->text().data();
+    return true;
+}
+
+std::uint64_t Context::QuickCall::undefined() const noexcept { return internal::vm::JSValue::undefined().bits; }
+std::uint64_t Context::QuickCall::boolean(bool b) const noexcept { return internal::vm::JSValue::boolean(b).bits; }
+std::uint64_t Context::QuickCall::number(double d) const noexcept { return internal::vm::JSValue::boxNumber(d).bits; }
+std::uint64_t Context::QuickCall::bigUint64(std::uint64_t v) const noexcept
+{
+    return internal::vm::bigintFromInt64(*static_cast<internal::vm::VM*>(engine_), std::int64_t(v), true).bits;
+}
 }  // namespace script

@@ -102,6 +102,7 @@ Value makeNumberFunction(ContextImpl& ctx, std::string_view name, Context::Numbe
 /// The way in for compiled code of a function made so (`Context::NumberEntry`), or null when it has none.
 const Context::NumberEntry* numberEntry(JSFunction* f);
 void setNumberEntry(const Value& fn, void* data, bool (*entry)(void*, Context::NumberEntry&));
+void setQuick(const Value& fn, DirectNative entry);
 Value makeException(ContextImpl& ctx, ErrorCode code, std::string_view message);
 Value parseJson(ContextImpl& ctx, std::string_view text);
 /// Make the script-side classes and members for host classes bound since the last time.
@@ -119,6 +120,7 @@ bool isDataView(const Value& v) noexcept;
 bool isProxy(const Value& v) noexcept;
 /// The bytes of an ArrayBuffer or a view (its window): false for any other value.
 bool bytes(const Value& v, std::uint8_t** data, std::size_t* size) noexcept;
+bool bytes(JSObject* o, std::uint8_t** data, std::size_t* size) noexcept;
 /// `Value::takeBytes`: 1 taken, 0 not an ArrayBuffer, -1 an ArrayBuffer that cannot give its bytes away.
 int takeBytes(const Value& v, void** data, std::size_t* size, void (**release)(void*, void*), void** owner) noexcept;
 Value newArrayBuffer(ContextImpl& ctx, std::size_t size);

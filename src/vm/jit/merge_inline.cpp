@@ -1074,7 +1074,7 @@ CodeBlock* arrayLoopAt(VM& vm, const CodeBlock& c, std::uint32_t at, JSValue* na
     return loop->code;
 }
 
-/// The bound function the call at `at` makes, when the caller reads it from a global or a constant right before (the
+/// The bound function the call at `at` makes, when the caller reads it from a global, a variable or a constant right before (the
 /// common `var f = g.bind(o, x)` then `f(...)`): a script function as its target, at most four bound arguments, and a
 /// `this` the target takes as it is. Undefined otherwise. (A bound function's target, `this` and arguments never change,
 /// so a copy guarded by the function itself can hold them as constants.)
@@ -1093,6 +1093,8 @@ JSValue boundAt(VM& vm, const CodeBlock& c, std::uint32_t at, unsigned* nbound)
         v = *slot;
     } else if (made.opcode() == Op::LoadK && made.kIndex() < c.consts.size()) {
         v = c.consts[made.kIndex()];
+    } else if (made.opcode() == Op::GetUpval && c.made == 1 && c.only && made.b < c.only->nUpvals()) {
+        v = c.only->upvals()[made.b]->value;
     }
     if (!isFunction(v))
         return JSValue::undefined();

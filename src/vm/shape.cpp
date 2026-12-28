@@ -571,7 +571,8 @@ bool VM::ownTree(JSObject* o)
     if (!t)
         return false;
     // (`o` does not come back to the shapes it had without a mark on them: `setProto`, `leaveDictionary`.)
-    t->replaced = s->replaced;
+    if (s->count)
+        t->replaced = s->replaced;
     if (s->marks & Shape::kTaken)
         restsFollow(o, s, t);
     o->h.shape = t->id;

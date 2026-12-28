@@ -19,8 +19,8 @@ struct SlotsHeader
     std::uint32_t capacity;
     /// 1: a header the functions of one kind share, with their `Rare` (a promise's resolve and reject functions, see
     /// `VM::resolverShared`): never written or freed. The first change of such a function's properties or `Rare`
-    /// gives it a header and a `Rare` of its own (`JSObject::growSlots`, `rareOf`). 2: it is in the cell of its object, which
-    /// has no `Rare` (the array of a match); it too gets one of its own when it does not do any more. 0 otherwise.
+    /// gives it a header and a `Rare` of its own (`JSObject::growSlots`, `rareOf`). 2: it is in the cell of its object, with
+    /// its `Rare` if it has one (the array of a match, a bound function); it too gets one of its own when it does not do any more. 0 otherwise.
     std::uint32_t pad;
 };
 static_assert(sizeof(SlotsHeader) == 16, "slots stay 16-byte aligned behind their header");

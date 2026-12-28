@@ -768,6 +768,41 @@ JSFunction* VM::newNativeFunction(JSObject* proto, FastNative fn, void* data, Ke
     return f;
 }
 
+JSFunction* VM::newBoundFunction(JSFunction* target, const JSValue* args, std::uint32_t bound, Key name, std::uint32_t length)
+{
+    constexpr std::size_t kHeader = 48;  // (past the function, so that slots would stay aligned)
+    static_assert(kHeader >= sizeof(JSFunction) && kHeader % 16 == 0, "");
+    JSArray* const more = bound ? newArray(protos.array, 0, bound) : nullptr;
+    if (more) {
+        more->appendAll(*this, args + 1, bound);
+        more->vals();  // values, which compiled code copies as they are (the array is never seen by a program)
+    }
+    Shape* const root = rootShapeFor(protos.function, 0);
+    auto* f = static_cast<JSFunction*>(allocCell(kHeader + sizeof(SlotsHeader) + sizeof(Rare), Kind::Object, ObjClass::Function, 0));
+    auto* const header = reinterpret_cast<SlotsHeader*>(reinterpret_cast<char*>(f) + kHeader);
+    header->capacity = 0;
+    header->pad = 2;
+    Rare* const r = header->rare = ::new (static_cast<void*>(header + 1)) Rare();
+    f->h.shape = root->id;
+    f->slots = reinterpret_cast<JSValue*>(header + 1);
+    f->setCode(nullptr);
+    const bool constructible = (target->flags & JSFunction::kNative) ? (target->flags & JSFunction::kConstructor) != 0 : target->code->constructor;
+    f->flags = JSFunction::kLazyProps | JSFunction::kNative | JSFunction::kBound | (constructible ? std::uint32_t(JSFunction::kConstructor) : 0u) | realmBits;
+    f->h.own16 = std::uint16_t(0);
+    f->h.flags |= cellflags::kHasRare;
+    r->native = boundCallNative;
+    r->nativeData = f;
+    r->fnLength = length;
+    r->fnName = name;
+    detail::incRef(name);
+    r->boundTarget = toJSValue(target);
+    r->boundThis = args[0];
+    r->boundArgs = more;
+    retain(r->boundTarget);
+    retain(r->boundThis);
+    return f;
+}
+
 // ------------------------------------------------------------- slots and rare ---
 
 void JSObject::growSlots(VM& vm, std::uint32_t capacity)
@@ -784,7 +819,7 @@ void JSObject::growSlots(VM& vm, std::uint32_t capacity)
         fresh[i] = JSValue::undefined();
     if (slots && slotsHeader()->pad && header->rare) {
         // A shared header (a promise's resolver, a proxy): its `Rare` is shared too, and this object takes a copy of it. What a
-        // shared one holds: the native, its data, the length and the number of the kind, or an empty dictionary.
+        // shared one holds: the native, its data, the length and the number of the kind, what it is bound to, or an empty dictionary.
         const Rare* from = header->rare;
         Rare* own;
         try {
@@ -797,6 +832,12 @@ void JSObject::growSlots(VM& vm, std::uint32_t capacity)
         own->nativeData = from->nativeData;
         own->fnLength = from->fnLength;
         own->fnState = from->fnState;
+        own->fnName = from->fnName;
+        if (from->fnName)
+            detail::incRef(from->fnName);
+        own->boundTarget = from->boundTarget;
+        own->boundThis = from->boundThis;
+        own->boundArgs = from->boundArgs;
         header->rare = own;
         if (from->dict) {
             own->dict = ::new (PoolAlloc<Dictionary>().allocate(1)) Dictionary();

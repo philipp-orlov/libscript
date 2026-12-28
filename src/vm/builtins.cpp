@@ -1602,7 +1602,8 @@ NATIVE(functionBind)
         }
         release(len);
     }
-    JSFunction* f = vm.newNativeFunction(vm.protos.function, boundCall, nullptr, nameKey, length);
+    const JSValue none = JSValue::undefined();
+    JSFunction* f = vm.newBoundFunction(target, argc ? args : &none, bound, nameKey, length);
     detail::decRef(nameKey);
     Handle keep = Handle::adopt(toJSValue(f));
     if (longLength > 0) {
@@ -1611,21 +1612,6 @@ NATIVE(functionBind)
     }
     if (JSObject* p = isObject(proto.get()) ? asObject(proto.get()) : nullptr; p != vm.protos.function)
         f->setProto(vm, p);
-    Rare* r = f->rare();
-    r->nativeData = f;
-    retain(self);
-    r->boundTarget = self;
-    f->flags |= JSFunction::kBound;
-    r->boundThis = arg(args, argc, 0);
-    retain(r->boundThis);
-    if (bound) {
-        r->boundArgs = vm.newArray(vm.protos.array, 0, bound);
-        r->boundArgs->appendAll(vm, args + 1, bound);
-        r->boundArgs->vals();  // values, which compiled code copies as they are (the array is never seen by a program)
-    }
-    const bool constructible = (target->flags & JSFunction::kNative) ? (target->flags & JSFunction::kConstructor) != 0 : target->code->constructor;
-    if (constructible)
-        f->flags |= JSFunction::kConstructor;
     return keep.take();
 }
 
@@ -6032,6 +6018,7 @@ void VM::installBuiltins()
     method(*this, objectProto, "isPrototypeOf", isPrototypeOf, 1);
     method(*this, functionProto, "call", functionCall, 1);
     functionCallNative = functionCall;
+    boundCallNative = boundCall;
     functionApplyNative = functionApply;
     method(*this, functionProto, "apply", functionApply, 2);
     {

@@ -1097,6 +1097,8 @@ struct VM : EngineRuntime, RealmState
     /// The same of a copy that no function has had and nothing else counts: it goes at once.
     void dropCopy(CodeBlock* code) noexcept;
     JSFunction* newNativeFunction(JSObject* proto, FastNative fn, void* data, Key name, std::uint32_t length);
+    /// What `target.bind(...args)` makes, all of it in one cell: `args` is the `this` and the `bound` arguments after it.
+    JSFunction* newBoundFunction(JSFunction* target, const JSValue* args, std::uint32_t bound, Key name, std::uint32_t length);
 
     // ---- validity (validity.cpp) ----
     /// The cell that says whether the chain from `proto` upwards is as it was. No count is added for the caller.
@@ -1767,6 +1769,7 @@ struct VM : EngineRuntime, RealmState
     /// A direct `eval` of `source` from the function running now, which sees that function's variables.
     JSValue evalDirect(JSValue source);
     FastNative functionCallNative = nullptr;  ///< `Function.prototype.call`'s (`unwrapCall`)
+    FastNative boundCallNative = nullptr;     ///< what every bound function runs
     /// Names of properties that held a fraction where optimized code had only seen whole numbers: a bit for each, by a hash
     /// (two names may share one). Code made later takes no read of such a name for a whole number.
     std::uint64_t fractionNames[64] = {};

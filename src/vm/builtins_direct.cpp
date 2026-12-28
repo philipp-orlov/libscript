@@ -883,6 +883,28 @@ DIRECT(scriptVmDefineProperty)
 DIRECT(scriptVmReflectDefineProperty) { return defineNew(vm, thisAndArgs, argc) ? JSValue::boolean(true).bits : 0; }
 
 /// `f.toString()` of the native function whose text was asked for last.
+/// `f.bind(...)` of a function of the usual prototype whose properties nobody has touched, once its name has been bound.
+DIRECT(scriptVmFunctionBind)
+{
+    if (!isFunction(thisAndArgs[0]) || asObject(thisAndArgs[0])->cls() != ObjClass::Function)
+        return 0;
+    auto* const f = static_cast<JSFunction*>(asObject(thisAndArgs[0]));
+    if ((f->flags & (JSFunction::kLazyProps | JSFunction::kNative)) != JSFunction::kLazyProps || f->proto(*vm) != vm->protos.function)
+        return 0;
+    const Rare* const r = f->rare();
+    const Key given = r && r->fnName ? r->fnName : f->code->name;
+    const VM::BoundName& known = vm->boundNames[(reinterpret_cast<std::uintptr_t>(given) >> 4) % std::size(vm->boundNames)];
+    if (!given || known.of != given)
+        return 0;
+    const std::uint32_t bound = argc > 1 ? argc - 1 : 0, own = f->code->length;
+    const JSValue none = JSValue::undefined();
+    try {
+        return directResult(*vm, toJSValue(vm->newBoundFunction(f, argc ? thisAndArgs + 1 : &none, bound, known.name, own > bound ? own - bound : 0)));
+    } catch (...) {
+        return 0;
+    }
+}
+
 DIRECT(scriptVmFunctionToString)
 {
     return isObject(thisAndArgs[0]) && asObject(thisAndArgs[0]) == vm->textFunction ? sameValue(*vm, vm->functionText) : 0;
@@ -950,6 +972,7 @@ void installDirect(VM& vm)
     detail::decRef(reflect);
     give(asObject(vm.arrayConstructor), "from", scriptVmArrayFrom);
     give(vm.protos.function, "toString", scriptVmFunctionToString);
+    give(vm.protos.function, "bind", scriptVmFunctionBind);
 }
 
 }  // namespace bi

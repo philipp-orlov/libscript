@@ -339,7 +339,8 @@ struct GraphLower
             const std::uint16_t a = g(in.b);
             if (!a || within(a, ty::Num))
                 return a;
-            return typeOfArith(arith(i, op, a, ty::Int));
+            const Arith how = arith(i, op, a, ty::Int);
+            return op == Op::ToNumber && how == kGeneric ? std::uint16_t(ty::Num) : typeOfArith(how);
         }
         case Op::BitAnd: case Op::BitOr: case Op::BitXor: case Op::Shl: case Op::Shr: case Op::BitAndI: case Op::BitOrI: case Op::BitXorI:
         case Op::ShlI: case Op::ShrI: case Op::BitNot:
@@ -4144,6 +4145,19 @@ struct GraphLower
         }
     }
     /// `Number.isInteger` (0), `isNaN` (1), `isFinite` (2), `isSafeInteger` (3).
+    /// `+v` of what is no object. 0: it throws.
+    static std::uint64_t graphNumberOf(VM* vm, std::uint64_t x) noexcept
+    {
+        const JSValue v = JSValue::raw(x);
+        double d;
+        if (isSymbol(v) || isBigInt(v))
+            return 0;
+        try {
+            return toNumber(*vm, v, &d) ? JSValue::boxNumber(d).bits : 0;
+        } catch (...) {
+            return 0;
+        }
+    }
     static std::uint64_t graphNumberIs(std::uint64_t x, std::uint64_t mode) noexcept
     {
         const JSValue v = JSValue::raw(x);
@@ -5083,6 +5097,8 @@ struct GraphLower
                     ckType(asTag(reg(in.b)), ty::Big);
                     return def(reg(in.b));
                 }
+                if (op == Op::ToNumber && prim(in.b))
+                    return def(pureC(ty::Num, reinterpret_cast<std::uint64_t>(&graphNumberOf), {CCallee::kVm, 0}, asTag(reg(in.b))));
                 return operatorOf(Op::Sub, in.b, code.nregs);
             }
             def(how == kInt ? asI32(reg(in.b), false) : asF64(reg(in.b)));

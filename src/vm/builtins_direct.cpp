@@ -294,14 +294,14 @@ DIRECT(scriptVmArrayConcat)
     if (vm->concatSpreadEpoch != vm->globalEpoch)
         return 0;  // (the native looks at Symbol.isConcatSpreadable, and notes what it found)
     const JSArray* first = nullptr;
-    bool alike = true, numbers = true;  // (all as the first array holds them; all numbers)
+    bool alike = true, numbers = true;  // (all as the first array that is not empty holds them; all numbers)
     for (std::uint32_t i = 0; i <= argc; ++i) {
         const JSValue v = thisAndArgs[i];
         const JSArray* const a = !i || isObject(v) ? plainArray(*vm, v) : nullptr;
         if ((!i || isObject(v)) && (!a || a->h.shape != vm->concatSpreadShape))
             return 0;
-        first = first ? first : a;
-        alike = alike && (a ? a->h.cls == first->h.cls : fits(first, v));
+        first = a && !room ? a : first;
+        alike = alike && (a ? !a->length || a->h.cls == first->h.cls : fits(first, v));
         numbers = numbers && (a ? !a->boxed() || a->packed == a->length : v.isNumber());
         room += a ? a->length : 1;
     }

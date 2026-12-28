@@ -516,8 +516,8 @@ void collectCaptured(const Node& n, IdSet& out, CaptureCache& cache)
     Names names;
     capturedWalk(n, names, false, true, cache, false);
     cache.unique(names, {});
-    for (const Name* name : names)
-        out.insert(name->text);
+    for (Name* name : names)
+        out.insert(name);
 }
 
 /// The names `var` declares in a statement list, looking through blocks but not into functions.
@@ -3085,17 +3085,17 @@ std::uint16_t Compiler::objectLit(const Node& n, int dst)
                     emit(Op::SetFnName, v, k);
             }
         } else {
-            const String name = p->text;
+            const Id name = p->text;
             if (p->propKind == PropKind::Getter || p->propKind == PropKind::Setter) {
                 const std::uint16_t f = temp();
-                function(*p->b, (p->propKind == PropKind::Getter ? u"get " : u"set ") + name, f, true);
+                function(*p->b, (p->propKind == PropKind::Getter ? u"get " : u"set ") + name.str(), f, true);
                 homeFor(*p->b, f, t);
                 emit(p->propKind == PropKind::Getter ? Op::InitGetter : Op::InitSetter, t, atom(name), f);
-            } else if (!roomForName(name, 0x4000)) {
+            } else if (!roomForName(name.str(), 0x4000)) {
                 // The function's names are used up (an object literal of tens of thousands of keys): the key as a
                 // constant in a register.
                 const std::uint16_t k = temp();
-                loadString(k, name);
+                loadString(k, name.str());
                 const std::uint16_t v = temp();
                 exprNamed(*p->b, v, name);
                 homeFor(*p->b, v, t);
@@ -7336,9 +7336,10 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
     // Only `arguments.length`, in a function that a call starts (no generator) and no direct `eval` reaches: the frame's
     // count, and no array.
     // Whether the body or a parameter's default names `arguments`, and whether every such use is `arguments.length`.
-    bool argsUsed = !n.noArguments && usesArguments(*n.d);
+    const bool mayUse = !arrow && !n.noArguments;
+    bool argsUsed = mayUse && usesArguments(*n.d);
     for (const ecmascript::NodePtr& p : n.list)
-        argsUsed = argsUsed || (!n.noArguments && p && usesArguments(*p));
+        argsUsed = argsUsed || (mayUse && p && usesArguments(*p));
     // (Only asked when it is named: most functions do not.)
     std::uint32_t argsAt = 0;
     bool argsReadOnly = argsUsed && onlyArgumentsRead(*n.d, false, argsAt);

@@ -188,6 +188,8 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
                 o = graphLiteral(vm, code, u.aux);
             } else {
                 o = scriptVmSsaNewObject(vm, u.shape, u.aux);
+                if (o)
+                    std::fill_n(o->inl(), u.aux, JSValue::undefined());  // (the last ones that are undefined are not in the list)
             }
             if (!o) {
                 fr->pc = code->code.data() + x.bc;

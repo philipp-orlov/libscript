@@ -957,6 +957,13 @@ hold the table and, as a number, the sequence of the entry given last. The seque
 entries move up over deleted ones, so compiled code finds the next entry by a subtraction and checks its number; past a deleted
 entry the runtime searches. A table with gaps gets the iterator, which knows its place. `IterClose` of a walk makes the iterator
 only when something gave its prototypes a `return`.
+In the graph tier `for (const k of m.keys())` makes no iterator either, nor do `m.values()`, `m.entries()` and those of a Set, where
+nothing else reads what the call gives (`walkMade`, `walkCall`). The call then begins the walk. The state of a walk of keys or of values
+is negative: `walk::kKeys` or `walk::kValues` over the number of the entry. The runtime gives a pair, a key or a value by it, so a way
+out in such a loop needs nothing more. `JNotPairs` lets no such walk go the way of the pairs. Another use of an iterator of the
+runtime costs `IterInit` a check of its shape and of `VM::nativeIterEpoch`, and no search for `Symbol.iterator` and `next`
+(`bi::nativeIterates`, `elemprof::kNativeIter`). The end of a walk before its last entry closes nothing in the graph tier while the
+prototypes of these iterators have no `return` (`bi::nothingCloses`); otherwise the runtime does it.
 
 **A built-in iterator walked by `for...of`** (`a.values()`, `m.entries()`): one shared routine of the process does its step
 (`iterStubs`, baseline_x64.cpp), for `IterNext` and for `IterPair`. The templates of the baseline and of the tiers above call it.
@@ -1215,7 +1222,16 @@ A plain object becomes a dictionary at more than 512 properties (`kMaxFastProper
 (`kMaxPrototypeProperties`): a class may have many methods, and code reads those by the shapes. A dictionary that becomes a
 prototype gets a shape again if it never lost a property (`JSObject::leaveDictionary`).
 
-`Object.freeze`, `Object.seal` and a change of attributes keep a plain object out of dictionary mode too: it gets the shape that has
+`{ a, ...o }` and `Object.assign(t, o)` of plain objects of up to 32 plain properties find the place of each first, then copy the values
+(`takeAllFrom` onto an empty object, `mergeFrom` onto another).
+
+`text.split(separator)` of two cells that came before gives a copy of the pieces kept then (`VM::splitHits`, 64 places, 256 pieces at
+most). A collection takes out what was not asked for since the one before.
+
+A name made at run time makes at most 128 children of one shape, and 8 once the program has 65,536 shapes. The next one makes the
+object a dictionary (`Shape::after`). `VM::forInNames` keeps the names of 128 shapes for `for...in`.
+
+`Object.freeze`, `Object.seal` and a change of attributes keep a plain object and a function out of dictionary mode too: it gets the shape that has
 the same names in the same slots with the new attributes (`shapeWithAttrs`, under the same limit). `VM::hardened` keeps the last 16
 pairs of a shape and its frozen or sealed one (`JSObject::harden`).
 
@@ -1285,7 +1301,9 @@ Up to 4,096 blocks of shapes that are gone are kept for the next shapes (`VM::Sh
 cell, and whether the slot is an accessor. A getter entry calls the getter (`jitGetElem` through `VM::callHook`).
 
 A literal `InitProp` (`{a: 1, b: 2}`) in baseline code whose cache was empty at compile time reads the cache when it runs
-(shape before, slot index and shape after), for inline slots.
+(shape before, slot index and shape after), for inline slots. A field of a class, which is an `InitProp` too, goes by
+`VM::megaStores` in the graph tier where it meets many shapes. A field needs an object that is extensible: a base constructor may
+give back another one than the `new` made.
 
 ## Strings
 
@@ -1466,7 +1484,8 @@ Everything the JavaScript, TypeScript, Python and Lua suites ask of it: classes
 both), `for await`, destructuring, spread and rest, tagged templates, regular expressions (named groups, lookbehind, `d`, `v`),
 BigInt, Symbol, Map/Set/WeakMap/WeakSet/WeakRef/FinalizationRegistry, Promise (the host drains the queue with
 `Context::runJobs`), Proxy and Reflect, typed arrays (resizable buffers, `Float16Array`), DataView, Atomics, SharedArrayBuffer,
-Date, JSON, iterator helpers, `eval` and `new Function` when the host allows run-time code, Annex B (function-in-block
+Date, JSON, iterator helpers, `eval` and `new Function` when the host allows run-time code (the program of a text that `new Function`
+gets again is kept, with its compiled code: `VM::keptFunctions`), Annex B (function-in-block
 hoisting, `__proto__`, `__defineGetter__` and kin, the legacy RegExp statics).
 
 Direct `eval`: a sloppy function that has one gets a hidden object (`%evalenv#N`, made at entry, held in a box so closures

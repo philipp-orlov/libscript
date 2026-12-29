@@ -186,14 +186,21 @@ struct Carving
             }
         }
     }
-    ~Carving()
-    {
-        giveBack();
-        if (region)
-            retire();
-    }
 };
 thread_local Carving t_carving;
+
+/// The end of the thread's carving. (An object of its own, as `Flusher`: contexts in static objects end after it and still use
+/// `t_carving`, which must not go on in a region that is settled.)
+struct CarvingEnd
+{
+    ~CarvingEnd()
+    {
+        treeArena(false);
+        if (t_carving.region)
+            t_carving.retire();
+        t_carving.region = nullptr;
+    }
+};
 
 void* carve(std::size_t bytes) noexcept
 {
@@ -253,6 +260,8 @@ void treeArena(bool on) noexcept
     c.giveBack();
     if (!on)
         return;
+    static thread_local CarvingEnd end;
+    (void)end;
     // Nothing of the trees before is left in the thread's region (every buffer handed out is freed): this one starts
     // it again.
     if (c.region && c.region->live.load(std::memory_order_acquire) == Region::kCarving - c.carved) {

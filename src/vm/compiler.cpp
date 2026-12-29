@@ -3007,16 +3007,15 @@ std::uint16_t Compiler::expr(const Node& n, int dst)
 
 std::uint16_t Compiler::templateLit(const Node& n, int dst)
 {
-    const std::vector<String>& strs = n.extra().strs;
     const std::uint16_t mark = fn_->top;
     const std::uint16_t t = temp();
     // The pieces in the registers after `t`, each a string where it is evaluated, joined by one `StrCat` (sixteen at a
     // time, as many as `concatAll` joins at once). A substitution that is a string literal (`${'x'}`) joins the text
-    // around it here, so the run of constant text is one piece.
+    // around it here, so the run of constant text is one piece. The pieces of a template in a template are pieces of the outer one.
     std::uint32_t count = 1;
     bool first = true;  // (`t` not loaded yet)
     bool value = false;  // (a substitution is in `t`: `ToString` leaves a number as it is, `StrCat` makes the string)
-    String text = strs.empty() ? String() : strs[0];
+    String text;
     const auto room = [&] {
         if (count < 16)
             return;
@@ -3036,12 +3035,17 @@ std::uint16_t Compiler::templateLit(const Node& n, int dst)
         }
         text.clear();
     };
-    for (std::size_t i = 0; i < n.list.size(); ++i) {
-        const Node& e = *n.list[i];
-        if (e.kind == NK::StringLit && !e.legacyOctal) {
-            text += e.text;
-        } else {
-            if (first && text.empty()) {
+    const auto pieces = [&](const auto& self, const Node& from) -> void {
+        const std::vector<String>& strs = from.extra().strs;
+        if (!strs.empty())
+            text += strs[0];
+        for (std::size_t i = 0; i < from.list.size(); ++i) {
+            const Node& e = *from.list[i];
+            if (e.kind == NK::StringLit && !e.legacyOctal) {
+                text += e.text;
+            } else if (e.kind == NK::TemplateLit) {
+                self(self, e);
+            } else if (first && text.empty()) {
                 const std::uint16_t v = exprAny(e);
                 emit(Op::ToString, t, v);
                 fn_->top = std::uint16_t(t + 1);
@@ -3056,10 +3060,11 @@ std::uint16_t Compiler::templateLit(const Node& n, int dst)
                 fn_->top = std::uint16_t(s + 1);
                 ++count;
             }
+            if (i + 1 < strs.size())
+                text += strs[i + 1];
         }
-        if (i + 1 < strs.size())
-            text += strs[i + 1];
-    }
+    };
+    pieces(pieces, n);
     flush();
     if (count > 1 || value)
         emit(Op::StrCat, t, t, std::uint16_t(count));

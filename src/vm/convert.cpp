@@ -434,13 +434,14 @@ JSValue concatAll(VM& vm, const JSValue* v, std::uint32_t n, CodeBlock* code, st
     // (Names are perhaps one, `VM::joinsSeen`; the empty ones do not count. As compiled code has it: what that leaves for want of room
     // has to make a string here, which finds some.)
     std::size_t length = 0;
-    std::uint32_t names = 0, first = n;
+    std::uint32_t names = 0, first = n, texts = 0;
     for (; names < n && isString(v[names]) && asString(v[names])->interned; ++names)
         if (asString(v[names])->length) {
             length += asString(v[names])->length;
             first = std::min(first, names);
+            ++texts;
         }
-    if (names == n && first < n && length <= ContextImpl::kInternedLength) {
+    if (names == n && first < n && texts <= 5 && length <= ContextImpl::kInternedLength) {
         retain(v[first]);
         JSValue sum = v[first];
         for (std::uint32_t i = first + 1; i < n; ++i) {

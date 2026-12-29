@@ -597,6 +597,9 @@ Graph build(const CodeBlock& code, const std::vector<std::int8_t>* known, const 
                     return g;
                 }
                 bl.nameIn[r] = many ? newPhi(b, r) : one;
+                // (A name that the head makes is not from before the loop, for what is tested on the way in.)
+                if (many && bl.loopHeader)
+                    bitSet(g.loopWrites[b], r);
             }
         }
         bl.nameOut = bl.nameIn;

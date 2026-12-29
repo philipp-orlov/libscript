@@ -66,7 +66,8 @@ struct Graph
     std::vector<std::uint32_t> defBase;  ///< per instruction: the value of its first register written (kNone: none)
     std::vector<std::uint8_t> isIns;
     std::vector<opt::Effects> eff;       ///< per instruction: `effects`
-    /// Per loop header block: registers some instruction of the loop writes, or whose frame slot a call there covers.
+    /// Per loop header block: registers some instruction of the loop writes, or whose frame slot a call there covers,
+    /// or that come to the head with more than one name.
     std::vector<Bits> loopWrites;
     /// What a handler that covers an instruction finds live there (one that throws goes on in the baseline code, at the
     /// handler): for each instruction, where in `heldSets` its registers are (0: the empty first). Nothing here compiles the

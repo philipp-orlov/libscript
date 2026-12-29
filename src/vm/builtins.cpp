@@ -1575,7 +1575,7 @@ NATIVE(functionBind)
         }
     }
     // (Two places for a name, the one asked for last first.)
-    VM::BoundName* const known = given ? &vm.boundNames[(reinterpret_cast<std::uintptr_t>(given) >> 4) % (std::size(vm.boundNames) / 2) * 2] : nullptr;
+    VM::BoundName* const known = given ? vm.boundNamesAt(given) : nullptr;
     if (known && known->of != given)
         std::swap(known[0], known[1]);
     // The bound function has the prototype of its target, which a proxy is asked for first.

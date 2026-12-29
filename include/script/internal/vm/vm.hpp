@@ -1619,6 +1619,8 @@ struct VM : EngineRuntime, RealmState
         Key of = nullptr, name = nullptr;
     };
     BoundName boundNames[64];
+    /// The first of the two places for the name `of`.
+    BoundName* boundNamesAt(Key of) noexcept { return &boundNames[(reinterpret_cast<std::uintptr_t>(of) >> 4) % (std::size(boundNames) / 2) * 2]; }
     /// What `Object.keys` answers for objects of a shape (`names`, which no program sees), by the low bits of the shape's number.
     /// It is made for a shape that comes twice in a row there (`missed`).
     struct ShapeKeys

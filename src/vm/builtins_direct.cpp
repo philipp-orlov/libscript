@@ -924,13 +924,15 @@ DIRECT(scriptVmFunctionBind)
         return 0;
     const Rare* const r = f->rare();
     const Key given = r && r->fnName ? r->fnName : f->code->name;
-    const VM::BoundName& known = vm->boundNames[(reinterpret_cast<std::uintptr_t>(given) >> 4) % std::size(vm->boundNames)];
-    if (!given || known.of != given)
+    if (!given)
+        return 0;
+    const VM::BoundName* known = vm->boundNamesAt(given);
+    if (known->of != given && (++known)->of != given)
         return 0;
     const std::uint32_t bound = argc > 1 ? argc - 1 : 0, own = f->code->length;
     const JSValue none = JSValue::undefined();
     try {
-        return directResult(*vm, toJSValue(vm->newBoundFunction(f, argc ? thisAndArgs + 1 : &none, bound, known.name, own > bound ? own - bound : 0)));
+        return directResult(*vm, toJSValue(vm->newBoundFunction(f, argc ? thisAndArgs + 1 : &none, bound, known->name, own > bound ? own - bound : 0)));
     } catch (...) {
         return 0;
     }

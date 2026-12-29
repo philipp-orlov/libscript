@@ -772,9 +772,12 @@ JSFunction* VM::newBoundFunction(JSFunction* target, const JSValue* args, std::u
 {
     constexpr std::size_t kHeader = 48;  // (past the function, so that slots would stay aligned)
     static_assert(kHeader >= sizeof(JSFunction) && kHeader % 16 == 0, "");
-    JSArray* const more = bound ? newArray(protos.array, 0, bound) : nullptr;
+    JSArray* const more = !bound ? nullptr : bound < JSArray::kSmall ? smallArray(*this, bound) : newArray(protos.array, 0, bound);
     if (more) {
-        more->appendAll(*this, args + 1, bound);
+        if (bound < JSArray::kSmall)
+            std::copy_n(args + 1, bound, more->store);
+        else
+            more->appendAll(*this, args + 1, bound);
         more->vals();  // values, which compiled code copies as they are (the array is never seen by a program)
     }
     Shape* const root = rootShapeFor(protos.function, 0);

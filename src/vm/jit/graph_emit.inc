@@ -24,6 +24,7 @@ struct GraphExit
     std::uint8_t note = 0;
     std::uint8_t undo = 0;     ///< `undoReg` has `undoBy` added already
     std::uint8_t undoReg = 0;
+    bool index = false;        ///< `probe` is what `teach` works on, not what it reads, though `bc` is not `teach` (`Pass::holeTests`)
     std::int32_t undoBy = 0;
     std::uint32_t teach = 0;   ///< whose note
     std::uint32_t probe = ~0u; ///< the slot whose value says which note (an int32 was wanted, or without a note an array of a certain kind)
@@ -226,7 +227,7 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
                     note = graph::note::Overflow;  // (known, and taken to be gone)
             } else
                 note = graph::note::Shape;
-        } else if (x.bc != x.teach && x.teach < std::min(code->code.size(), code->prof.size()) && code->code[x.teach].opcode() == Op::GetElem && !v.isNumber()) {
+        } else if (x.bc != x.teach && !x.index && x.teach < std::min(code->code.size(), code->prof.size()) && code->code[x.teach].opcode() == Op::GetElem && !v.isNumber()) {
             // (Of a read of an element, the note would say that its index is no number.)
             code->prof[x.teach] |= profBit(v);
             kind = true;
@@ -1556,6 +1557,7 @@ struct GraphEmit
         if ((n.op == NOp::UnboxI32 || n.op == NOp::CkInt || (n.op == NOp::CkBound && what == graph::note::Miss)) && !(n.flag & graph::kFHoisted)) {
             e.probe = std::uint32_t(X.slots.size());
             slot(0, n.in[0], A.at(n.in[0], 4 * place_ + 1), true);
+            e.index = n.flag & graph::kFFirst;
         }
         if ((n.op == NOp::CkCls || n.op == NOp::CkTyped) && n.bc < code.elemProf.size() && isElem(code.code[n.bc].opcode())) {
             // (Of a check before a loop too: the kind says more than that it failed there.)

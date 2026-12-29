@@ -4075,6 +4075,8 @@ struct Pass
     /// `c ? x : y` of int32s that are at hand, or one operation away (`v > 255 ? 255 : v`): no branch, which nobody could foretell. With more
     /// to make, or two values that depend on it (as in a search by halves), it stays: what comes next would wait for that. But where
     /// one bit of a number says what is made of its others (the sign in `v & 1 ? -(v >>> 1) : v >>> 1`), nothing foretells it: a few.
+    /// (A search by halves of the groups of letters of a text, with one variable, gains by it in a real text, 1.92 ms and not 2.45,
+    /// and loses in a phrase that comes again and again, 0.19 and not 0.14.)
     void choices()
     {
         bool any = false;
@@ -6417,6 +6419,8 @@ struct Pass
                         break;
                     if (t.in[0] != c.in[0] || !refuses(t) || t.state == kNo)
                         continue;
+                    if (g.states[t.state].bc == t.bc)
+                        t.flag |= kFFirst;  // (of what its instruction works on)
                     t.state = c.state;
                     t.block = c.block;
                     in->code.erase(in->code.begin() + std::ptrdiff_t(j));

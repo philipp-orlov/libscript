@@ -699,7 +699,7 @@ inline constexpr std::uint8_t kFHoisted = 32; ///< a guard made before the loop 
 inline constexpr std::uint8_t kFOrdered = 128; ///< AddIO, SubIO: of a sum in an order of its own (`orderSums`)
 inline constexpr std::uint8_t kFExact = 128;  ///< AddI, SubI: found not to wrap
 inline constexpr std::uint8_t kFIndex = 16;   ///< AddI, after `lowSums`: does not wrap where it is an index inside
-inline constexpr std::uint8_t kFFirst = 128;  ///< CkHoleF: also the check of what its value is made from; `state` and `bc` are those of the first
+inline constexpr std::uint8_t kFFirst = 128;  ///< CkHoleF: also the check of what its value is made from; `state` and `bc` are those of the first. Of `Pass::holeTests`: made before its instruction
 inline constexpr std::uint8_t kFPin = 64;     ///< stays in its block
 
 struct State

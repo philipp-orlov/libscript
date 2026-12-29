@@ -757,8 +757,14 @@ bool hasReturn(VM& vm, JSObject* family)
            vm.protos.object->findOwn(vm, vm.atoms.return_);
 }
 
-/// The two objects behind the prototypes of the iterators, where `hasReturn` looks too, move the epoch when they change.
-static bool watchReturn(VM& vm) { return vm.watchMethod(vm.protos.iterator, vm.protos.iterator) && vm.watchMethod(vm.protos.object, vm.protos.object); }
+/// The two objects behind the prototypes of the iterators, where `hasReturn` looks too, move the epoch when they change. (An
+/// `Object.prototype` that a program changes again and again is not watched any more; iteration stays fast all the same, and a
+/// `return` put there after that is not seen.)
+static bool watchReturn(VM& vm)
+{
+    vm.watchMethod(vm.protos.object, vm.protos.object);
+    return vm.watchMethod(vm.protos.iterator, vm.protos.iterator);
+}
 
 bool arrayIterationProtosIntact(VM& vm)
 {

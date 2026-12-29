@@ -520,6 +520,13 @@ Graph build(const CodeBlock& code, const std::vector<std::int8_t>* known, const 
                 }
         for (const Handler& h : code.handlers)
             bitSet(w, h.reg);
+        // (And what a handler finds written before a throw: `try { a = 1; throw 0; } catch { }`.)
+        for (std::uint32_t i = 0; i < n; i = opt::nextOf(code, i)) {
+            const std::int32_t base = windowBase(code.code[i]);
+            for (std::uint16_t r : g.heldSets[g.heldAt[i]])
+                if (std::find(eff[i].wr.begin(), eff[i].wr.end(), r) != eff[i].wr.end() || (base >= 0 && std::int32_t(r) >= base))
+                    bitSet(w, r);
+        }
         for (std::uint32_t h = 0; h < nb; ++h)
             if (g.blocks[h].loopHeader)
                 for (std::size_t k = 0; k < words; ++k)
@@ -570,7 +577,7 @@ Graph build(const CodeBlock& code, const std::vector<std::int8_t>* known, const 
             for (std::uint32_t r = 0; r < nregs; ++r) {
                 if (!bitTest(bl.liveIn, r))
                     continue;
-                if (bl.loopHeader && bitTest(g.loopWrites[b], r)) {
+                if ((bl.loopHeader && bitTest(g.loopWrites[b], r)) || (bl.resume && bitTest(outside, r))) {
                     bl.nameIn[r] = newPhi(b, r);
                     continue;
                 }
@@ -634,7 +641,7 @@ Graph build(const CodeBlock& code, const std::vector<std::int8_t>* known, const 
         for (std::uint32_t b = 0; b < nb; ++b)
             for (std::uint32_t v : g.blocks[b].phis) {
                 // (One the code outside the graph may have changed stays.)
-                if (repl[v] != v || (g.blocks[b].loopHeader && bitTest(outside, g.values[v].reg)))
+                if (repl[v] != v || ((g.blocks[b].loopHeader || g.blocks[b].resume) && bitTest(outside, g.values[v].reg)))
                     continue;
                 std::uint32_t one = kNone;
                 bool many = false;

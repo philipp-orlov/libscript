@@ -2571,11 +2571,31 @@ struct GraphLower
         if (code.code[at].b != r || b == F.blocks.size() || stepTest(b, at, code.code[at].a, kind == 2 ? 2 : 1) == ~0u || !bi::familyIterates(B.vm_, bi::kArrayIterator) ||
             !bi::nothingCloses(B.vm_))
             return 0;
-        // A handler finds the registers as they are here, with no iterator in them: none may go back to the step (one that closes the
-        // iterator, which does nothing here, and leaves the loop may be there).
-        for (const Handler& h : code.handlers)
-            if (comesTo(h.target, at, i))
+        // Only the step and the end of the loop may read the two registers. A handler finds them as they are here, with no iterator in
+        // them; so none may go back to the step, but one may close the iterator, which does nothing here, and leave the loop. And where a
+        // generator or an async function stops, its cell keeps them for a step that other code may run. What this code does not have is
+        // behind a way out.
+        graph::List<std::uint8_t> had(code.code.size(), 0);
+        for (const graph::FBlock& f : F.blocks)
+            if (!f.cold)
+                std::fill(had.begin() + f.start, had.begin() + f.end, 1);
+        // (Of the two ways to step, only the one that `at` is on is here.)
+        const std::uint32_t test = kind == 2 ? at - 1 : opt::nextOf(code, i);
+        had[kind == 2 ? std::uint32_t(opt::jumpTarget(code, test)) : opt::nextOf(code, test)] = 0;
+        for (const unsigned x : {r, r + 1u}) {
+            const auto use = [&](std::uint32_t j) {
+                const auto in = [&](const auto& list) { return std::find(list.begin(), list.end(), x) != list.end(); };
+                const Op op = code.code[j].opcode();
+                if (in(F.eff[j].rd) && j != at && op != Op::JNotPairs && op != Op::JNotScriptFn && op != Op::IterClose)
+                    return Next::Fail;
+                return j == i || in(F.eff[j].wr) ? Next::Stop : Next::Go;
+            };
+            if (!follow(opt::nextOf(code, i), [&](std::uint32_t j) { return had[j] ? use(j) : Next::Stop; }))
                 return 0;
+            for (const Handler& h : code.handlers)
+                if (!follow(h.target, [&](std::uint32_t j) { return j == at ? Next::Fail : use(j); }))
+                    return 0;
+        }
         // No other iterator comes to its place on another way.
         for (const graph::FVal& v : F.vals)
             if (v.kind == graph::FVal::Phi && v.alias == kNo && v.reg == r)
@@ -2584,20 +2604,28 @@ struct GraphLower
                         return 0;
         return kArrayWalk + kind;
     }
-    /// Whether the code at `from` can come to the instruction `to`, but for ways past `but`.
-    bool comesTo(std::uint32_t from, std::uint32_t to, std::uint32_t but) const
+    /// `f` for each instruction that the code at `from` can come to: whether the way goes on there, ends, or all of it is given up (then
+    /// false).
+    enum class Next : std::uint8_t { Go, Stop, Fail };
+    template <class Fn>
+    bool follow(std::uint32_t from, Fn&& f) const
     {
-        graph::List<std::uint8_t> seen(code.code.size() + 1, 0);
+        graph::List<std::uint8_t> seen(code.code.size(), 0);
         graph::List<std::uint32_t> open;
         const auto go = [&](std::uint32_t j) {
-            if (j < code.code.size() && j != but && !seen[j]) {
+            if (j < code.code.size() && !seen[j]) {
                 seen[j] = 1;
                 open.push_back(j);
             }
         };
-        for (go(from); !open.empty() && !seen[to];) {
+        for (go(from); !open.empty();) {
             const std::uint32_t j = open.back();
             open.pop_back();
+            const Next next = f(j);
+            if (next == Next::Fail)
+                return false;
+            if (next == Next::Stop)
+                continue;
             const Op op = code.code[j].opcode();
             if (op != Op::Jmp && op != Op::Ret && op != Op::Throw && op != Op::ThrowError)
                 go(opt::nextOf(code, j));
@@ -2607,7 +2635,7 @@ struct GraphLower
                 if (j >= h.start && j < h.end)
                     go(h.target);
         }
-        return seen[to];
+        return true;
     }
     /// What such a walk in the register `r` gives, or -1.
     int walksArray(unsigned r) const

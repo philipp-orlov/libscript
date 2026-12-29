@@ -605,6 +605,11 @@ They run in this order. A letter in `GRAPH_OFF` turns a pass off in a build with
 - The table of ways out (`GraphExits`) lives longer than the job. It must not hold a `graph::List`, whose memory goes with the job.
 - All pieces of one function share one table. `Graph::walksAt` says where the walks of a piece begin in it.
 - The walk rests on the iterator prototypes. It needs no `return` on them (`bi::nothingCloses`).
+- A throw to a handler passes no way out, so no iterator is made there. `arrayWalk` refuses a loop when a handler can come back to
+  its step.
+- `arrayWalk` also refuses a loop when other compiled code than the step and the end of the loop reads one of the two registers.
+  Example: a generator or an async function that stops in the loop keeps the register in its cell (`GenPut`, `AsyncStop`), and
+  other code may take the next step.
 
 ### Script forms of array methods
 
@@ -678,7 +683,8 @@ compiles the functions that the SSA tier refuses (`with` scopes).
 instruction (exit kind 3), which makes the stop. The instruction after a stop starts a block of its own (`Block::resume`)
 that the baseline code enters: a stub for each stop reads the address from `Tier1Code::resumes`, and goes on in the baseline
 code when it is null. A way in reads every value from the frame, so no register, fact or loaded value is kept across a
-stop. A stop is a barrier for every loop analysis. A function whose way in would need a register that the stop does not
+stop. The frame may come from a handler, which this code does not have. So a register that a handler writes, or that a `try`
+writes and its handler finds, gets a phi of its own at each way in (`outside` in `ssa::build`). A stop is a barrier for every loop analysis. A function whose way in would need a register that the stop does not
 keep is refused. `Tier1Code::starts` holds the addresses a resumption jumps to. An exit goes to the plain address of its
 instruction, so a guard that fails right after a way in cannot come back to the same way in. A merged copy of a generator
 does not serve the generators that began before it: each goes on in the block it stopped in (`GenState::resumeCode`).

@@ -1164,7 +1164,10 @@ static StringCell* endFor(VM& vm, JSValue& slot, std::size_t count, bool* link)
     StringCell* const s = asString(slot);
     const bool sole = (s->bits & StringCell::kSole) && s->rc == 0 && !s->interned;
     if (!s->isRope()) {
-        *link = !sole && s->length >= kLinkedLength && !(s->bits & StringCell::kOutOfLine);
+        // (Nor is the start of a buffer in which another string has gone on copied: it would be at each append to it.)
+        StringCell* const base = s->whole();
+        const bool passed = base != s && (base->bits & StringCell::kAppendable) && s->text().data() == base->mutableChars() && s->length < base->length;
+        *link = !sole && s->length >= kLinkedLength && (passed || !(s->bits & StringCell::kOutOfLine));
         return sole && s->capacity() >= std::size_t(s->length) + count ? s : nullptr;
     }
     *link = true;

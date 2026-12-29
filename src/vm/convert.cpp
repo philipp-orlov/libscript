@@ -542,6 +542,8 @@ JSValue appendAll(VM& vm, JSValue& slot, const JSValue* v, std::uint32_t n)
 
 int compareStrings(JSValue a, JSValue b) noexcept
 {
+    if (a == b)
+        return 0;  // (with nothing joined)
     const StringView x = asString(a)->text();
     const StringView y = asString(b)->text();
     // One pass to the first unit that differs, four at a time: the lowest that does in the four decides, with no branch.

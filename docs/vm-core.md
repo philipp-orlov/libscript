@@ -1482,7 +1482,8 @@ give back another one than the `new` made.
   `s`, and makes no string of them first. A piece of `kLinkedLength` units or more is not copied, nor is an `s` as long that
   came from elsewhere: `s` becomes a rope that has `kSole`, and what comes next goes to the end of its last piece
   (`roomAtEnd`, `TextStubs::append` and `appendAll`, with cells of the same sizes). So text that is built in levels, as
-  markup is, is copied once. A chain of `+` keeps its numbers as numbers until the text is written
+  markup is, is copied once. The same is so for the start of a buffer in which another string has gone on: a copy would
+  be made at each append to it. A chain of `+` keeps its numbers as numbers until the text is written
   (`ToConcat`, `concatAll`), from the value before its first literal on. `s = s + '<' + x` is an `AppendAll` too
   (`Compiler::growsAt`).
 - An atom cannot be appended in place, so a change that interns more strings must leave out strings that will grow.

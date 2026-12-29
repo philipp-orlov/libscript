@@ -276,6 +276,13 @@ StringView StringCell::outOfLine() noexcept
             if (piece->bits & kRope) {
                 auto* const* parts = reinterpret_cast<StringCell* const*>(piece + 1);
                 std::uint32_t last = piece->parts() - 1;
+                if (last == 1 && parts[0] == parts[1] && (parts[0]->bits & kRope)) {
+                    // Twice the same rope (a text made by doubling): written once, then copied, for which a null waits.
+                    pending.push(piece);
+                    pending.push(nullptr);
+                    piece = parts[1];
+                    continue;
+                }
                 for (; last && !(parts[last]->bits & kRope); --last) {
                     const StringView right = parts[last]->text();
                     at -= right.size();
@@ -291,9 +298,16 @@ StringView StringCell::outOfLine() noexcept
             at -= text.size();
             if (!text.empty())
                 std::memcpy(chars + at, text.data(), text.size() * sizeof(Char));
-            if (pending.empty())
+            for (piece = nullptr; !piece && !pending.empty();) {
+                piece = pending.pop();
+                if (!piece) {
+                    const std::size_t half = pending.pop()->length / 2;
+                    at -= half;
+                    std::memcpy(chars + at, chars + at + half, half * sizeof(Char));
+                }
+            }
+            if (!piece)
                 break;
-            piece = pending.pop();
         }
         StringCell* head = halves()[0];
         StringCell* tail = halves()[1];

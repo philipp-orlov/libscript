@@ -13,6 +13,7 @@
 #include "parts.hpp"
 
 #include "script/internal/vm/convert.hpp"
+#include "script/internal/vm/image.hpp"
 #include "script/internal/vm/jit.hpp"
 #include "script/internal/vm/object.hpp"
 #include "script/internal/vm/vm.hpp"
@@ -296,7 +297,8 @@ inline JSValue stored(const JSArray* a, JSValue v) noexcept
         out->appendRange(vm, a, from, count);
         return out;
     }
-    JSArray* const out = smallArray(vm, count);
+    // (Room for one more: a copy often gets it next, as in a list whose changes make a new one.)
+    JSArray* const out = smallArray(vm, count, std::min((count + 2) & ~1u, JSArray::kMostSmall));
     copyElements(out->store, a->store + from, count);
     out->h.cls = a->boxed() ? std::uint8_t(ObjClass::Array) : a->h.cls;
     out->packed = a->boxed() && a->packed > from ? std::min(a->packed - from, count) : 0;
@@ -387,7 +389,14 @@ DIRECT(scriptVmArrayConcat)
             const JSValue v = thisAndArgs[i];
             if (isObject(v)) {
                 const auto* const a = static_cast<const JSArray*>(asObject(v));
-                out->appendRange(*vm, a, 0, a->length);
+                if (out->boxed() && a->boxed()) {  // (there is room)
+                    copyElements(out->store + out->length, a->store, a->length);
+                    if (out->packed == out->length)
+                        out->packed += a->packed;
+                    out->length += a->length;
+                } else {
+                    out->appendRange(*vm, a, 0, a->length);
+                }
             } else {
                 retain(v);
                 out->append(*vm, v);
@@ -806,9 +815,43 @@ DIRECT(scriptVmGetOwnDescriptor)
     }
 }
 
+/// `Object.defineProperty(f, "name", { value: text, configurable: true })` of a function whose properties are not made yet, as bundlers
+/// have it for each function whose name is to stay: the name that it gets once they are. Whether it was that.
+bool nameUnmade(VM* vm, const JSValue* thisAndArgs) noexcept
+{
+    if (!isFunction(thisAndArgs[1]) || thisAndArgs[2].bits != JSValue::cell(vm->atoms.name).bits || !isObject(thisAndArgs[3]))
+        return false;
+    auto* const f = static_cast<JSFunction*>(asObject(thisAndArgs[1]));
+    if (!(f->flags & JSFunction::kLazyProps) || (f->flags & JSFunction::kNative))
+        return false;
+    try {
+        JSObject* const d = asObject(thisAndArgs[3]);
+        const VM::DescriptorSlots* const at = vm->descriptorSlotsOf(d);
+        if (!at || at->at[4] >= 0 || at->at[5] >= 0)
+            return false;
+        // (What is not given stays as it is: it can be configured, and no more.)
+        const auto given = [&](unsigned k, JSValue other) { return at->at[k] >= 0 ? *d->slotAt(std::uint32_t(at->at[k])) : other; };
+        const JSValue text = given(2, JSValue::undefined());
+        if (!isString(text) || toBoolean(given(0, JSValue::boolean(false))) || !toBoolean(given(1, JSValue::boolean(true))) ||
+            toBoolean(given(3, JSValue::boolean(false))))
+            return false;
+        readImageName(*vm, f->code);
+        const Rare* const r = f->rare();
+        if (text.asCell() != (r && r->fnName ? r->fnName : f->code->name)) {
+            const Key name = vm->internKey(asString(text)->text());
+            f->leafRareOf(*vm).fnName = name;
+        }
+    } catch (...) {
+        return false;
+    }
+    return true;
+}
+
 /// `Object.defineProperty(o, name, { ... })` of a plain object that has no such property yet; whether it was done.
 bool defineNew(VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
 {
+    if (argc == 3 && nameUnmade(vm, thisAndArgs))
+        return true;
     if (argc != 3 || !plainAndName(thisAndArgs[1], thisAndArgs[2]) || !isObject(thisAndArgs[3]))
         return false;
     JSObject* const o = asObject(thisAndArgs[1]);
@@ -871,6 +914,28 @@ DIRECT(scriptVmDefineProperty)
 DIRECT(scriptVmReflectDefineProperty) { return defineNew(vm, thisAndArgs, argc) ? JSValue::boolean(true).bits : 0; }
 
 /// `f.toString()` of the native function whose text was asked for last.
+/// `f.bind(...)` of a function of the usual prototype whose properties nobody has touched, once its name has been bound.
+DIRECT(scriptVmFunctionBind)
+{
+    if (!isFunction(thisAndArgs[0]) || asObject(thisAndArgs[0])->cls() != ObjClass::Function)
+        return 0;
+    auto* const f = static_cast<JSFunction*>(asObject(thisAndArgs[0]));
+    if ((f->flags & (JSFunction::kLazyProps | JSFunction::kNative)) != JSFunction::kLazyProps || f->proto(*vm) != vm->protos.function)
+        return 0;
+    const Rare* const r = f->rare();
+    const Key given = r && r->fnName ? r->fnName : f->code->name;
+    const VM::BoundName& known = vm->boundNames[(reinterpret_cast<std::uintptr_t>(given) >> 4) % std::size(vm->boundNames)];
+    if (!given || known.of != given)
+        return 0;
+    const std::uint32_t bound = argc > 1 ? argc - 1 : 0, own = f->code->length;
+    const JSValue none = JSValue::undefined();
+    try {
+        return directResult(*vm, toJSValue(vm->newBoundFunction(f, argc ? thisAndArgs + 1 : &none, bound, known.name, own > bound ? own - bound : 0)));
+    } catch (...) {
+        return 0;
+    }
+}
+
 DIRECT(scriptVmFunctionToString)
 {
     return isObject(thisAndArgs[0]) && asObject(thisAndArgs[0]) == vm->textFunction ? sameValue(*vm, vm->functionText) : 0;
@@ -938,6 +1003,7 @@ void installDirect(VM& vm)
     detail::decRef(reflect);
     give(asObject(vm.arrayConstructor), "from", scriptVmArrayFrom);
     give(vm.protos.function, "toString", scriptVmFunctionToString);
+    give(vm.protos.function, "bind", scriptVmFunctionBind);
 }
 
 }  // namespace bi

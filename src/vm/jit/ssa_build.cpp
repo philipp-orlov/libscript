@@ -738,7 +738,7 @@ bool preferTier2(const CodeBlock& code, const VM& vm, const char** why)
                 // (The long way of a call run in place, `mergeInline`'s copy, runs only when its guard fails.)
                 bool longWay = false;
                 for (const InlineSite& s : code.inlineSites)
-                    longWay = longWay || s.end == i || (s.end + 1 == i && code.code[s.end].opcode() == Op::NewRegExp);
+                    longWay = longWay || code.leftBehind(s) == i;
                 if (op == Op::Call && !longWay && i < code.callProf.size() && code.callProf[i] &&
                     !(code.tier1 && code.tier1->inlineRefused(i)))
                     if (const CodeBlock* C = vm.codeByUid(code.callProf[i]);

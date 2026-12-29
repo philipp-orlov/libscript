@@ -1224,6 +1224,7 @@ struct GraphSeen
         CodeBlock* code;
         std::uint32_t params;
         bool plainThis, newTarget;  ///< a `this` that is no object is the global one there; reads `new.target`
+        std::uint32_t flags;
     };
     struct Holes
     {
@@ -2863,6 +2864,7 @@ constexpr std::int32_t kVmNativeNext = std::int32_t(offsetof(VM, origNativeNext)
 constexpr std::int32_t kVmStackFloor = std::int32_t(offsetof(VM, jitStackFloor));
 constexpr std::int32_t kCbMade = std::int32_t(offsetof(CodeBlock, made));
 constexpr std::int32_t kCbMergedCopy = std::int32_t(offsetof(CodeBlock, mergedCopy));
+constexpr std::int32_t kCbSelfInlined = std::int32_t(offsetof(CodeBlock, selfInlined));
 constexpr std::int32_t kFnCode = std::int32_t(offsetof(JSFunction, code));
 constexpr std::int32_t kFnRoot = std::int32_t(offsetof(JSFunction, root));
 constexpr std::int32_t kFnFlags = std::int32_t(offsetof(JSFunction, flags));
@@ -4000,7 +4002,7 @@ private:
     /// Whether `allocObject` can make an object with `aux` inline slots here.
     bool canAllocObject(std::uint8_t aux) const
     {
-        return JSObject::bytesFor(aux) <= 256;
+        return JSObject::bytesFor(aux) <= 512;
     }
     bool allocObject(std::uint32_t shape, std::uint8_t aux, Label& slow, bool shapeInR8 = false)
     {
@@ -4014,6 +4016,58 @@ private:
         allocCellHere(JSObject::bytesFor(aux), h, slow, shapeInR8);
         a_.mov(mem(RAX, kObjSlots), 0);
         return true;
+    }
+    /// What `new` of the code in rcx makes, in rax: an object with the slots in place that the first root in `root` has a hint of, else
+    /// with 3. To `slow` when the runtime has to see to it. Clobbers rcx, rdx, rsi and r8.
+    void allocForHint(Reg root, Label& slow)
+    {
+        Label hinted, have;
+        a_.movzx8(RDX, mem(root, kShapeSlotHint));
+        a_.test32(RDX, RDX);
+        a_.jcc(CNE, hinted);
+        a_.cmpI8(mem(RCX, kCbThisSlots), 3);
+        a_.jcc(CNE, slow);
+        a_.movImm(RDX, 3);
+        a_.mov32(R8, mem(root, kShapeAuxIds));
+        a_.jmp(have);
+        a_.bind(hinted);
+        a_.mov32(R8, mem(root, kShapeAuxIds + 4));
+        a_.bind(have);
+        a_.test32(R8, R8);
+        a_.jcc(CE, slow);
+        // The bytes of such a cell, and where the cells of that size go (`TraceHeap::roomAt`).
+        static_assert(JSObject::bytesFor(kMostInPlace) <= 512);  // (to there the sizes are `kGranule` apart)
+        constexpr std::int32_t kGranule = std::int32_t(TraceHeap::kGranule);
+        const std::ptrdiff_t first = TraceHeap::roomAt(TraceHeap::Space::Cells, kGranule);
+        const std::int32_t scale = std::int32_t(TraceHeap::roomAt(TraceHeap::Space::Cells, 2 * kGranule) - first) / kGranule;
+        a_.mov(RSI, RDX);
+        a_.shiftI(4, RSI, 3);
+        a_.aluI(0, RSI, std::int32_t(JSObject::bytesFor(0)) + kGranule - 1);
+        a_.aluI(4, RSI, -kGranule);
+        if (sitesWritten_) {
+            a_.mov(RCX, mem(R12, vmOffset(&vm_.siteHeap)));
+            a_.aluI(0, RCX, std::int32_t(first));
+        } else {
+            a_.movImm(RCX, reinterpret_cast<std::uint64_t>(vm_.ctx.traced) + std::uint64_t(first));
+        }
+        a_.lea(RCX, mem(RCX, RSI, std::uint8_t(scale), -scale * kGranule));
+        a_.mov(RAX, mem(RCX, std::int32_t(offsetof(TraceHeap::Room, bump))));
+        a_.cmp(RAX, mem(RCX, std::int32_t(offsetof(TraceHeap::Room, end))));
+        a_.jcc(CE, slow);
+        a_.alu(0, RSI, RAX);
+        a_.mov(mem(RCX, std::int32_t(offsetof(TraceHeap::Room, bump))), RSI);
+        CellHeader h{};
+        h.cls = std::uint8_t(ObjClass::Plain);
+        h.kind = std::uint8_t(0x80 | std::uint8_t(Kind::Object));
+        std::uint64_t word;
+        std::memcpy(&word, &h, sizeof word);
+        a_.shiftI(4, RDX, 8 * int(offsetof(CellHeader, aux)));
+        a_.movImm(RSI, word);
+        a_.or_(RSI, RDX);
+        a_.or_(RSI, R8);
+        a_.mov(mem(RAX, 0), RSI);
+        a_.mov(mem(RAX, 8), 0);
+        a_.mov(mem(RAX, kObjSlots), 0);
     }
     /// `IterInit` or `GetIteratorObj` of a generator that iterates as generators do, one of those found so (`generatorPristine`): to `done`.
     void generatorIterates(const Ins& in, Label& done)
@@ -4164,8 +4218,8 @@ private:
     /// An empty array of `Array.prototype`, its elements in place, made as `VM::newArray` does; else `slow`. The array,
     /// owned, in rax; clobbers rcx, rdx, rsi. False when it cannot be done here at all. `cls`: its kind, and `site`:
     /// the place that makes it (`JSArray::site`). `places`: for how many elements, up to `kMostSmall`. `shape`: of a class
-    /// of arrays.
-    bool allocArray(Label& slow, ObjClass cls = ObjClass::Array, std::uint32_t site = 0, std::uint32_t places = JSArray::kSmall, std::uint32_t shape = 0)
+    /// of arrays. `more`: bytes of the cell behind the elements, which the caller writes.
+    bool allocArray(Label& slow, ObjClass cls = ObjClass::Array, std::uint32_t site = 0, std::uint32_t places = JSArray::kSmall, std::uint32_t shape = 0, std::size_t more = 0)
     {
         CellHeader h{};
         if (shape)
@@ -4176,7 +4230,7 @@ private:
             h.shape = vm_.rootShapeFor(cls == ObjClass::Arguments ? vm_.protos.arguments : vm_.protos.array, 0)->id;
         h.cls = std::uint8_t(cls);
         h.kind = std::uint8_t(0x80 | std::uint8_t(Kind::Object));
-        allocCellHere(JSArray::bytesFor(places), h, slow, false);
+        allocCellHere(JSArray::bytesFor(places) + more, h, slow, false);
         static_assert(offsetof(JSArray, capacity) == offsetof(JSArray, length) + 4, "length and capacity in one store");
         a_.mov(mem(RAX, kObjSlots), 0);
         a_.lea(RDX, mem(RAX, std::int32_t(offsetof(JSArray, small))));
@@ -6842,8 +6896,8 @@ private:
     void ssaPutAdd(std::uint32_t i);
     void ssaPrivateRead(std::uint32_t i);
     /// The callee a `Call` has always called, by its code's uid (`callProf`), when its frame can be pushed from constants.
-    CodeBlock* ssaDirectCallee(std::uint32_t i) const;
-    static bool callsPlainly(const CodeBlock* C, std::uint32_t argc);
+    CodeBlock* ssaDirectCallee(std::uint32_t i, bool arrays = false) const;
+    static bool callsPlainly(const CodeBlock* C, std::uint32_t argc, bool arrays = false);
     void ssaDirectCall(std::uint32_t i, CodeBlock* C, Label& slow);
     JSObject* ssaInstanceProto(std::uint32_t i) const;
     void ssaInstanceOf(std::uint32_t i, JSObject* want);
@@ -7927,6 +7981,11 @@ void Baseline::emit(std::uint32_t i)
         write(in.a, RAX);
         return;
     }
+    case Op::GetSuperCtorOf: helperOp(i, &helperThunk<jitGetSuperCtor>); return;
+    case Op::SetNewTarget:
+        a_.mov(RCX, R(in.a));
+        a_.mov(mem(R13, kFrameNewTarget), RCX);
+        return;
     case Op::FreshThisIfBound: {
         // Nothing unless the flag is true: none at all when it was set to something else in this block before.
         if (notTrueBefore(i, in.b))
@@ -7993,7 +8052,12 @@ void Baseline::emit(std::uint32_t i)
             a_.bind(more);
             a_.mov(RDX, mem(RCX, kCbMergedCopy));
             a_.test(RDX, RDX);
+            Label copy;
+            a_.jcc(CNE, copy);
+            a_.mov(RDX, mem(RCX, kCbSelfInlined));
+            a_.test(RDX, RDX);
             a_.jcc(CE, last);
+            a_.bind(copy);
             a_.mov(RCX, RDX);
             a_.jmp(more);
             a_.bind(last);
@@ -12050,46 +12114,8 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             a_.mov(RSI, mem(RSI, kRareChildRoot));
             a_.test(RSI, RSI);
             a_.jcc(CE, viaRuntime);
-            // The tree's hint (8, 16 or 24) when objects of it have grown, else what the code stores (3 or 8).
-            Label big, hinted, h16, h24;
-            a_.cmpI8(mem(RSI, kShapeSlotHint), 0);
-            a_.jcc(CNE, hinted);
-            a_.cmpI8(mem(RCX, kCbThisSlots), 3);
-            a_.jcc(CNE, big);
-            a_.mov32(R8, mem(RSI, kShapeAuxIds + 0));
-            a_.test32(R8, R8);
-            a_.jcc(CE, viaRuntime);
-            if (allocObject(0, 3, viaRuntime, true))
-                a_.jmp(made);
-            else
-                a_.jmp(viaRuntime);
-            a_.bind(hinted);
-            a_.cmpI8(mem(RSI, kShapeSlotHint), 8);
-            a_.jcc(CNE, h16);
-            a_.bind(big);
-            a_.mov32(R8, mem(RSI, kShapeAuxIds + 4));
-            a_.test32(R8, R8);
-            a_.jcc(CE, viaRuntime);
-            if (allocObject(0, 8, viaRuntime, true))
-                a_.jmp(made);
-            else
-                a_.jmp(viaRuntime);
-            a_.bind(h16);
-            a_.cmpI8(mem(RSI, kShapeSlotHint), 16);
-            a_.jcc(CNE, h24);
-            a_.mov32(R8, mem(RSI, kShapeAuxIds + 8));
-            a_.test32(R8, R8);
-            a_.jcc(CE, viaRuntime);
-            if (allocObject(0, 16, viaRuntime, true))
-                a_.jmp(made);
-            else
-                a_.jmp(viaRuntime);
-            a_.bind(h24);
-            a_.mov32(R8, mem(RSI, kShapeAuxIds + 12));
-            a_.test32(R8, R8);
-            a_.jcc(CE, viaRuntime);
-            if (allocObject(0, 24, viaRuntime, true))
-                a_.jmp(made);
+            allocForHint(RSI, viaRuntime);
+            a_.jmp(made);
             a_.bind(viaRuntime);
             a_.mov(RAX, R(base));
             a_.mov(RDI, R12);

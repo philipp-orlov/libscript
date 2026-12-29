@@ -579,9 +579,9 @@ JSFunction* VM::newFunction(JSObject* proto, CodeBlock* code, Box* const* upvalu
         functionMade(code, nullptr);  // (one more that has its body)
         code = code->gen->start;
     }
-    // The copy of the block with its calls run in place, when a function of it has one.
-    while (code->mergedCopy) [[unlikely]]
-        code = code->mergedCopy;
+    // The copy of the block with its calls (`mergeInline`) or its calls of itself (`selfInline`) run in place, when a function of it has one.
+    while (code->mergedCopy || code->selfInlined) [[unlikely]]
+        code = code->mergedCopy ? code->mergedCopy : code->selfInlined;
     f->slots = nullptr;
     f->setCode(code);
     f->flags = JSFunction::kLazyProps | (code->constructor ? JSFunction::kConstructor : 0u) | realmBits;
@@ -620,9 +620,8 @@ std::uint8_t newSlotsOf(VM& vm, JSFunction* f, Shape* root) noexcept
             }
         }
         base->hintTried = all;
-        const std::uint8_t hint = n <= 3 ? 0 : n <= 8 ? 8 : n <= 16 ? 16 : 24;
-        if (base->slotHint < hint)
-            base->slotHint = hint;
+        if (n > 3 && base->slotHint < slotsFor(n))
+            base->hintSlots(slotsFor(n));
     }
     return newSlotsOf(f->code, root);
 }
@@ -633,12 +632,11 @@ static std::uint32_t mostOf(Vec<Shape*>& all)
     std::uint32_t most = 0;
     for (std::size_t k = 0; k < all.size(); ++k) {
         most = std::max(most, all[k]->count);
-        for (const Transition& t : all[k]->transitions)
-            all.push_back(t.next);
+        for (std::size_t i = 0, n = all[k]->transitions.size(); i < n; ++i)
+            all.push_back(all[k]->transitions.next(i));
     }
     return most;
 }
-static std::uint8_t slotsFor(std::uint32_t most) noexcept { return most <= 3 ? 3 : most <= 8 ? 8 : most <= 16 ? 16 : 24; }
 
 /// The slots in place for the objects of `f`, whose first root is `base`, as another function made from its code shows; 0 when
 /// none does, or when some objects of `f` are made already.
@@ -657,9 +655,9 @@ std::uint8_t VM::slotsOfKin(JSFunction* f, Shape* base)
     return c->kin.slots;
 }
 
-// The first objects of a class are made with 24 slots, in a tree of shapes of their own, as nothing tells yet how many it takes
-// (what a constructor calls may add most of them). When some are made, the tree is one of objects with the 3, 8, 16 or 24 slots
-// they had use for: a slot in place stays where it is, and none past those was used. So one class has one tree; with a guess
+// The first objects of a class are made with 25 slots, or as many as the text tells of, in a tree of shapes of their own, as nothing tells yet how many it takes
+// (what a constructor calls may add most of them). When some are made, the tree is one of objects with the slots they
+// had use for: a slot in place stays where it is, and none past those was used. So one class has one tree; with a guess
 // that grows, every cache would meet the objects made before under another shape.
 JSObject* VM::newThis(JSFunction* f, Shape* root)
 {
@@ -671,17 +669,29 @@ JSObject* VM::newThis(JSFunction* f, Shape* root)
         if (const std::uint8_t aux = slotsOfKin(f, base)) {
             base->settled = 1;
             base->hintTried = true;
-            base->slotHint = aux > 3 ? aux : 0;
+            base->hintSlots(aux > 3 ? aux : 0);
             return newObject(rootShapeFor(base->proto, aux), aux);
+        }
+    }
+    if (!settling_[base].root) {
+        // (The constructors and what makes the fields run now in any case, so they are compiled first: `newSlotsOf` reads their code.)
+        for (JSObject* g = f; g && g->cls() == ObjClass::Function && !(static_cast<JSFunction*>(g)->flags & JSFunction::kNative); g = g->proto(*this)) {
+            auto* const fn = static_cast<JSFunction*>(g);
+            const Rare* const r = fn->rare();
+            if (!fn->code || !ensureCompiled(fn) || (r && isFunction(r->fieldInit) && !ensureCompiled(static_cast<JSFunction*>(asObject(r->fieldInit))))) {
+                clearException();  // (it comes again when the code runs)
+                break;
+            }
         }
     }
     Shape::FirstMade& first = settling_[base];
     if (!first.root) {
+        const std::uint8_t aux = std::max<std::uint8_t>(25, newSlotsOf(*this, f, base));
         Shape* const t = newShape();
         first.root = t;
         t->root = t;
         t->flags = Shape::kRoot | Shape::kOwnRoot;
-        t->aux = 24;
+        t->aux = aux;
         if (base->proto) {
             t->proto = base->proto;
             detail::incRef(reinterpret_cast<CellPtr>(base->proto));
@@ -696,7 +706,7 @@ JSObject* VM::newThis(JSFunction* f, Shape* root)
         settleSlots(f, base);
         return newThis(f, rootShapeFor(base->proto, 3));
     }
-    JSObject* o = newObject(first.root, 24);
+    JSObject* o = newObject(first.root, first.root->aux);
     first.made[first.n++] = o;
     return o;
 }
@@ -715,22 +725,21 @@ void VM::settleSlots(JSFunction* f, Shape* base)
     base->settled = 1;
     // (An object that `Object.create` made may have grown before: it says nothing of those that `new` makes.)
     if (!all.empty() || base->slotHint == Shape::kUnsettled) {
-        base->slotHint = 0;
+        base->hintSlots(0);
         base->hintTried = false;
     }
     std::uint8_t aux = newSlotsOf(*this, f, base);
     if (all.empty())
         return;
-    aux = std::max(aux, slotsFor(most));
+    aux = std::min(std::max(aux, slotsFor(most)), first->root->aux);
+    base->hintSlots(aux > 3 ? aux : 0);
     for (Shape* s : all)
         s->aux = aux;
     for (JSObject* o : first->made)
         if (o && o->shapeOf(*this)->root == first->root)
             o->h.aux = aux;
     first->root->flags &= std::uint8_t(~Shape::kOwnRoot);
-    base->auxIds[Shape::auxIndex(aux)] = first->root->id;
-    if (aux > 3)
-        base->slotHint = aux;
+    *base->auxId(aux) = first->root->id;
     std::fill(std::begin(rootHits_), std::end(rootHits_), RootHit{});
     settling_.erase(at);
 }
@@ -759,6 +768,41 @@ JSFunction* VM::newNativeFunction(JSObject* proto, FastNative fn, void* data, Ke
     return f;
 }
 
+JSFunction* VM::newBoundFunction(JSFunction* target, const JSValue* args, std::uint32_t bound, Key name, std::uint32_t length)
+{
+    constexpr std::size_t kHeader = 48;  // (past the function, so that slots would stay aligned)
+    static_assert(kHeader >= sizeof(JSFunction) && kHeader % 16 == 0, "");
+    JSArray* const more = bound ? newArray(protos.array, 0, bound) : nullptr;
+    if (more) {
+        more->appendAll(*this, args + 1, bound);
+        more->vals();  // values, which compiled code copies as they are (the array is never seen by a program)
+    }
+    Shape* const root = rootShapeFor(protos.function, 0);
+    auto* f = static_cast<JSFunction*>(allocCell(kHeader + sizeof(SlotsHeader) + sizeof(Rare), Kind::Object, ObjClass::Function, 0));
+    auto* const header = reinterpret_cast<SlotsHeader*>(reinterpret_cast<char*>(f) + kHeader);
+    header->capacity = 0;
+    header->pad = 2;
+    Rare* const r = header->rare = ::new (static_cast<void*>(header + 1)) Rare();
+    f->h.shape = root->id;
+    f->slots = reinterpret_cast<JSValue*>(header + 1);
+    f->setCode(nullptr);
+    const bool constructible = (target->flags & JSFunction::kNative) ? (target->flags & JSFunction::kConstructor) != 0 : target->code->constructor;
+    f->flags = JSFunction::kLazyProps | JSFunction::kNative | JSFunction::kBound | (constructible ? std::uint32_t(JSFunction::kConstructor) : 0u) | realmBits;
+    f->h.own16 = std::uint16_t(0);
+    f->h.flags |= cellflags::kHasRare;
+    r->native = boundCallNative;
+    r->nativeData = f;
+    r->fnLength = length;
+    r->fnName = name;
+    detail::incRef(name);
+    r->boundTarget = toJSValue(target);
+    r->boundThis = args[0];
+    r->boundArgs = more;
+    retain(r->boundTarget);
+    retain(r->boundThis);
+    return f;
+}
+
 // ------------------------------------------------------------- slots and rare ---
 
 void JSObject::growSlots(VM& vm, std::uint32_t capacity)
@@ -775,7 +819,7 @@ void JSObject::growSlots(VM& vm, std::uint32_t capacity)
         fresh[i] = JSValue::undefined();
     if (slots && slotsHeader()->pad && header->rare) {
         // A shared header (a promise's resolver, a proxy): its `Rare` is shared too, and this object takes a copy of it. What a
-        // shared one holds: the native, its data, the length and the number of the kind, or an empty dictionary.
+        // shared one holds: the native, its data, the length and the number of the kind, what it is bound to, or an empty dictionary.
         const Rare* from = header->rare;
         Rare* own;
         try {
@@ -788,6 +832,12 @@ void JSObject::growSlots(VM& vm, std::uint32_t capacity)
         own->nativeData = from->nativeData;
         own->fnLength = from->fnLength;
         own->fnState = from->fnState;
+        own->fnName = from->fnName;
+        if (from->fnName)
+            detail::incRef(from->fnName);
+        own->boundTarget = from->boundTarget;
+        own->boundThis = from->boundThis;
+        own->boundArgs = from->boundArgs;
         header->rare = own;
         if (from->dict) {
             own->dict = ::new (PoolAlloc<Dictionary>().allocate(1)) Dictionary();
@@ -1154,10 +1204,13 @@ void JSObject::setProto(VM& vm, JSObject* next)
         h.shape = ds->id;
     } else {
         Shape* t = vm.rootShapeFor(next, h.aux);
-        for (std::uint32_t i = 0; t && i < s->count; ++i) {
-            const Entry e = s->entryAt(i);
-            t = t->after(vm, e.key, e.attrs);
-        }
+        if (Shape* const moved = t->moved(vm, s))
+            t = moved;
+        else
+            for (std::uint32_t i = 0; t && i < s->count; ++i) {
+                const Entry e = s->entryAt(i);
+                t = t->after(vm, e.key, e.attrs);
+            }
         if (!t) {
             toDictionary(vm);
             h.shape = vm.sharedDictShape(next, h.aux)->id;
@@ -1216,12 +1269,12 @@ void JSObject::wantsRoom(VM& vm, Shape* s) noexcept
 {
     if (s->count >= h.aux && !isProto() && cls() == ObjClass::Plain) {
         const std::uint32_t want = s->count + 1;
-        const std::uint8_t hint = want <= 8 ? 8 : want <= 16 ? 16 : 24;
+        const std::uint8_t hint = want <= 9 ? 9 : want <= 17 ? 17 : want <= 33 ? 33 : kMostInPlace;
         // (Of objects made before they are filled some always outgrow what was settled for them. When `new` gives the next ones more,
         // those and the first have different shapes from then on: only where many do.)
         constexpr unsigned kMany = 128;
         if (Shape* const first = s->root ? s->root->base : nullptr; first && first->slotHint < hint && (!first->settled || ++first->settled > kMany)) {
-            s->root->base->slotHint = hint;
+            first->hintSlots(hint);
             // (And the objects of classes made from the same source later: `slotsOfKin`.)
             std::uint8_t attrs = 0;
             const JSValue* const c = s->proto ? s->proto->findOwn(vm, vm.atoms.constructor, &attrs) : nullptr;
@@ -1336,9 +1389,8 @@ bool JSObject::takeAllFrom(VM& vm, JSObject* from, const JSArray* but)
                 return false;
             if (count > h.aux && !isProto()) {
                 // Past the slots in place: `new` gives the next objects of this tree more, as `addProperty` sees to.
-                const std::uint8_t hint = count <= 8 ? 8 : count <= 16 ? 16 : 24;
-                if (mine->base && mine->base->slotHint < hint)
-                    mine->base->slotHint = hint;
+                if (mine->base && mine->base->slotHint < slotsFor(count))
+                    mine->base->hintSlots(slotsFor(count));
             }
         }
         if (!but) {
@@ -1364,6 +1416,21 @@ bool JSObject::mergeFrom(VM& vm, JSObject* from)
         ((mine->flags | theirs->flags) & (Shape::kDictionary | Shape::kIndexNames)) ||
         (h.flags & (cellflags::kFrozen | cellflags::kNotExtensible)))
         return false;
+    VM::Merged& pair = vm.merged[(theirs->id + mine->id * 5) * 0x9E3779B1u >> 26];
+    if (pair.onto == mine->id && pair.from == theirs->id) {
+        Shape* const to = vm.shapeById(pair.to);
+        if (to != mine && to->count > h.aux) {
+            wantsRoom(vm, to->parent);
+            reserveSlot(vm, to->count - 1);
+        }
+        for (std::uint32_t k = 0; k < count; ++k) {
+            *slotAt(pair.places[k]) = *from->slotAt(k);
+            if (pair.places[k] < mine->count)
+                vm.slotReplaced(mine, pair.places[k]);
+        }
+        h.shape = to->id;
+        return true;
+    }
     // All the places first: nothing is written before it is known that all can be.
     const Shape* names[kMost];
     std::uint32_t places[kMost];
@@ -1393,6 +1460,11 @@ bool JSObject::mergeFrom(VM& vm, JSObject* from)
             vm.slotReplaced(mine, places[k]);
     }
     h.shape = last->id;
+    if (count <= std::size(pair.places) && last->count <= 0xFF) {
+        pair.onto = mine->id, pair.from = theirs->id, pair.to = last->id;
+        std::copy(places, places + count, pair.places);
+        vm.takenIds |= std::uint64_t(1) << (theirs->id & 63) | std::uint64_t(1) << (mine->id & 63) | std::uint64_t(1) << (last->id & 63);
+    }
     return true;
 }
 
@@ -1424,9 +1496,7 @@ static Shape* shapeWithAttrs(VM& vm, Shape* s, std::uint32_t i, bool counted, F&
     constexpr std::uint32_t kMost = 32, kNewShapes = 512;
     if (s->count > kMost)
         return nullptr;
-    Shape* t = s;
-    while (t->count > i)
-        t = t->parent;
+    Shape* t = s->first(vm, i);
     for (std::uint32_t k = i; t && k < s->count; ++k) {
         const Entry e = s->entryAt(k);
         const std::uint8_t attrs = attrsOf(e);
@@ -1504,6 +1574,20 @@ bool JSObject::setAttrs(VM& vm, Key key, std::uint8_t attrs)
     return true;
 }
 
+const Dictionary* JSObject::numbered(VM& vm)
+{
+    if (cls() != ObjClass::Plain || !shapeOf(vm)->isDictionary())
+        return nullptr;
+    Dictionary& d = *rare()->dict;
+    if (std::uint32_t n; !d.ints && d.live / 2 >= d.intTried && d.live > 4 && d.entries[0].key && d.entries[0].key->kind == detail::CellKind::String &&
+                         arrayIndexOf(d.entries[0].key, &n) && (!proto(vm) || proto(vm) == vm.protos.object)) {
+        d.intTried = d.live;
+        d.intInside = h.aux;
+        d.indexInts();
+    }
+    return d.allInts() ? &d : nullptr;
+}
+
 void JSObject::compactDictionary(VM& vm)
 {
     Dictionary& d = *rare()->dict;
@@ -1534,9 +1618,7 @@ static Shape* shapeWithout(VM& vm, Shape* s, std::uint32_t i)
     constexpr std::uint32_t kMost = 16, kNewShapes = 512;
     if (s->count > kMost)
         return nullptr;
-    Shape* t = s;
-    while (t->count > i)
-        t = t->parent;
+    Shape* t = s->first(vm, i);
     for (std::uint32_t k = i + 1; t && k < s->count; ++k) {
         const Entry e = s->entryAt(k);
         Shape* next = t->findTransition(e.key, e.attrs);
@@ -1594,11 +1676,11 @@ bool JSObject::deleteOwn(VM& vm, Key key)
             return true;
         if (!(attrs & attr::kConfigurable))
             return false;
-        if (std::uint32_t(i) == s->count - 1) {
+        if (Shape* const before = std::uint32_t(i) == s->count - 1 ? s->first(vm, std::uint32_t(i)) : nullptr) {
             removed = *slotAt(std::uint32_t(i));
             *slotAt(std::uint32_t(i)) = JSValue::undefined();
             vm.shapeLeft(s);
-            h.shape = s->parent->id;
+            h.shape = before->id;
         } else if (Shape* t = cls() == ObjClass::Plain && !vm.isGlobal(this) ? shapeWithout(vm, s, std::uint32_t(i)) : nullptr) {
             removed = *slotAt(std::uint32_t(i));
             for (std::uint32_t k = std::uint32_t(i) + 1; k < s->count; ++k)

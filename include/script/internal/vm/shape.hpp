@@ -129,6 +129,36 @@ struct Transition
     Shape* next;
 };
 
+/// The transitions of a shape, in the order they were made. Most shapes have one at most, which is the shape itself that comes next: it
+/// knows its key.
+class Transitions
+{
+public:
+    Transitions() noexcept = default;
+    Transitions(const Transitions&) = delete;
+    Transitions& operator=(const Transitions&) = delete;
+    ~Transitions()
+    {
+        if (!(one_ & kOne))
+            many_.~LeanVec();
+    }
+    std::size_t size() const noexcept { return one_ & kOne ? 1 : many_.size(); }
+    bool empty() const noexcept { return !one_; }
+    Transition operator[](std::size_t i) const noexcept;
+    /// The shape of transition `i`, which is not looked at.
+    Shape* next(std::size_t i) const noexcept { return one_ & kOne ? reinterpret_cast<Shape*>(one_ - kOne) : many_[i].next; }
+    void push_back(const Transition& t);
+
+private:
+    static constexpr std::uintptr_t kOne = 1;
+    union
+    {
+        std::uintptr_t one_ = 0;  ///< with `kOne` that shape, else it is `many_`
+        LeanVec<Transition> many_;
+    };
+    static_assert(sizeof(LeanVec<Transition>) == sizeof(std::uintptr_t), "one word");
+};
+
 struct Entry
 {
     Key key;
@@ -166,6 +196,16 @@ struct Dictionary
     /// Make `ints` as the entries are now. There is none after it when most of the numbers are far apart, or there is no memory.
     void indexInts() noexcept;
     void dropInts() noexcept;
+    /// Whether `ints` has every property there is: the names in their order are then the numbers in theirs, and all are plain data.
+    bool allInts() const noexcept { return ints && !intFar && intKeys == live; }
+    /// `f` with the slot of each, in that order.
+    template <class F>
+    void eachInt(F&& f) const
+    {
+        for (std::uint32_t n = 0; n < intCount; ++n)
+            if (const auto at = std::int32_t(ints[n]))
+                f(at < 0 ? std::uint32_t(~at) : std::uint32_t(at) - 1 + intInside);
+    }
 
     mutable std::uint32_t last = 0;  ///< the slot index found last
 
@@ -231,14 +271,14 @@ struct Shape
     std::uint32_t id = 0;
     std::uint32_t count = 0;  ///< properties
     JSObject* proto = nullptr;  ///< counted by the root only
-    Shape* parent = nullptr;
+    Shape* parent = nullptr;  ///< (of the tree of `Function.prototype` for one that `moved` made)
     Shape* root = nullptr;
     Key key = nullptr;  ///< the last property added
     std::uint8_t attrs = 0;
     std::uint8_t flags = 0;
     std::uint8_t runtimeTransitions = 0;
-    /// A root's: the inline slots `new` gives an object of its tree, once one has grown past those it was made with (8, 16
-    /// or 24; 0 before).
+    /// A root's: the inline slots `new` gives an object of its tree, once one has grown past those it was made with
+    /// (0 before).
     std::uint8_t slotHint = 0;
     /// The inline slots every object of the shape has: a shape says where each of its properties is. Objects with one
     /// prototype and different numbers of inline slots are in different trees.
@@ -283,20 +323,26 @@ struct Shape
     Shape* nextAux = nullptr;
     union
     {
-        /// A first root's: the ids of the roots for 3, 8, 16 and 24 inline slots (0: none yet), where `new` finds them.
-        std::uint32_t auxIds[4] = {};
+        /// A first root's: the ids of the roots for 3 inline slots and for `slotHint` (0: none yet), where `new` finds them.
+        std::uint32_t auxIds[2] = {};
         /// Of any with properties, of the first 64 slots: those in which an object of this shape got another value, or gets one
         /// by a cached store (`VM::slotReplaced`).
         std::uint64_t replaced;
     };
-    static constexpr int auxIndex(std::uint8_t aux) noexcept { return aux == 3 ? 0 : aux == 8 ? 1 : aux == 16 ? 2 : aux == 24 ? 3 : -1; }
+    /// Of a first root: where the id of its root for `n` inline slots goes, or null.
+    std::uint32_t* auxId(std::uint8_t n) noexcept { return n == 3 ? &auxIds[0] : n == slotHint && n > kUnsettled ? &auxIds[1] : nullptr; }
+    void hintSlots(std::uint8_t n) noexcept
+    {
+        slotHint = n;
+        auxIds[1] = 0;
+    }
     std::uint64_t keyBits = 0;  ///< a bit per key hash: a clear bit means absent
     union
     {
         Shape* dictShape = nullptr;  ///< a root's: its `kSharedDict` shape, once one of its objects became a dictionary
         void* jsonKeys;  ///< of any other: what JSON.stringify keeps of it (an entry of `VM::jsonShapes`), or null
     };
-    LeanVec<Transition> transitions;
+    Transitions transitions;
     std::unique_ptr<IndexTable> transitionIndex;  ///< past `kScanLimit` transitions (few shapes have that many)
     /// One entry per property, in order, and their index by key: made on the first lookup of a shape past `kScanLimit`. A
     /// shape that adds one property to a shape whose table ends at that shape takes the same table and appends its entry,
@@ -319,12 +365,41 @@ struct Shape
     Shape* after(VM& vm, Key key, std::uint8_t attrs);
     /// The shape with the last property's attributes changed.
     Shape* withLastAttrs(VM& vm, std::uint8_t newAttrs);
+    /// The shape with the first `n` properties of this one. Null as for `after`.
+    Shape* first(VM& vm, std::uint32_t n);
+    /// The shape with the properties of `s`, for a prototype just met, of which this is the root: one shape in place of one for each
+    /// property, with what is before the last property of `s` before its own (`parent` is then of another tree, and `first` finds
+    /// the one of this). Null where that is not to be, and `after` has to make them.
+    Shape* moved(VM& vm, const Shape* s);
     /// The shape `after` has made before for `key` with `attrs`, or null. One exists only when this shape lacks `key`.
     Shape* findTransition(Key key, std::uint8_t attrs) const noexcept;
 
 private:
     void buildTable();
 };
+
+inline Transition Transitions::operator[](std::size_t i) const noexcept
+{
+    if (!(one_ & kOne))
+        return many_[i];
+    Shape* const s = next(0);
+    return Transition{s->key, s->attrs, s};
+}
+
+inline void Transitions::push_back(const Transition& t)
+{
+    if (!one_) {
+        one_ = reinterpret_cast<std::uintptr_t>(t.next) | kOne;
+        return;
+    }
+    if (one_ & kOne) {
+        LeanVec<Transition> both;
+        both.reserve(2);
+        both.push_back((*this)[0]);
+        ::new (static_cast<void*>(&many_)) LeanVec<Transition>(std::move(both));
+    }
+    many_.push_back(t);
+}
 
 }  // namespace vm
 }  // namespace internal

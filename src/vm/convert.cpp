@@ -383,42 +383,43 @@ struct Pieces
     }
 };
 
-/// The usual few short pieces, whole numbers among them: their text, made in one go on the stack. Null for anything else.
+/// The usual few short pieces, whole numbers among them: their text, written where it stays. Null for anything else.
 [[gnu::always_inline]] inline StringCell* joinShort(VM& vm, const JSValue* v, std::uint32_t n)
 {
-    constexpr std::size_t kRoom = 96, kNumber = 8;
-    Char text[kRoom + kNumber];
-    Char* to = text;
+    constexpr std::uint32_t kRoom = Pieces::kFlat - 1;
+    std::uint32_t size[Pieces::kMost];
+    if (n > Pieces::kMost || !vm.ctx.traced)
+        return nullptr;
     bool number = false;
-    std::uint32_t texts = 0;  // (strings with something in them)
+    std::uint32_t texts = 0, length = 0;  // (strings with something in them; units in all)
     for (std::uint32_t i = 0; i < n; ++i) {
         if (v[i].isInt32() && std::uint32_t(v[i].asInt32()) < 100000000) {
-            const std::uint64_t k = std::uint32_t(v[i].asInt32());
-            const std::size_t digits = digitCount(k);
-            writeDigits(k, to, digits);
-            to += digits;
+            size[i] = std::uint32_t(digitCount(std::uint32_t(v[i].asInt32())));
             number = true;
             nameSmall(vm, v[i]);
         } else if (isString(v[i])) {
             const StringCell* const c = asString(v[i]);
-            if ((c->bits & (StringCell::kRope | StringCell::kLatin1)) || c->length > std::size_t(text + kRoom - to))
+            if ((c->bits & (StringCell::kRope | StringCell::kLatin1)) || c->length > kRoom)
                 return nullptr;
-            copyUnits(to, c->text().data(), c->length);
-            to += c->length;
+            size[i] = c->length;
             texts += c->length != 0;
         } else {
             return nullptr;
         }
-        if (to > text + kRoom)
-            return nullptr;
+        length += size[i];
     }
-    const std::size_t length = std::size_t(to - text);
     // (Of strings only it may be one of them, or a rope.)
-    if ((!number && (texts < 2 || (length > ContextImpl::kInternedLength && length >= 8 * n))) || !vm.ctx.traced)
+    if (length > kRoom || (!number && (texts < 2 || (length > ContextImpl::kInternedLength && length >= 8 * n))))
         return nullptr;
     StringCell* const made = vm.ctx.newTraced<StringCell>(TraceHeap::Space::Leaves, sizeof(StringCell) + length * sizeof(Char), StringView());
-    made->length = std::uint32_t(length);
-    copyUnits(made->mutableChars(), text, length);
+    made->length = length;
+    Char* to = made->mutableChars();
+    for (std::uint32_t i = 0; i < n; to += size[i++]) {
+        if (v[i].isInt32())
+            writeDigits(std::uint32_t(v[i].asInt32()), to, size[i]);
+        else
+            copyUnits(to, asString(v[i])->text().data(), size[i]);
+    }
     return made;
 }
 

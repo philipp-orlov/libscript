@@ -2185,11 +2185,11 @@ void Baseline::findPlainRegs()
 }
 
 /// `Mov a, b` of a boxed value with `LoadUndef b` later in the block and nothing between that touches `b`: the value moves
-/// with its count, and `b` is let go of at once (the `LoadUndef` then does nothing).
+/// with its count, and `b` is let go of at once (the `LoadUndef` then does nothing). Not where a handler may still read `b`.
 bool Baseline::emitMove(std::uint32_t i)
 {
     const Ins& in = code_->code[i];
-    if (in.opcode() != Op::Mov || in.a == in.b || plan_->defWeb[i] >= 0 || fnBorrowed(in.a) || fnBorrowed(in.b))
+    if (in.opcode() != Op::Mov || in.a == in.b || !code_->handlers.empty() || plan_->defWeb[i] >= 0 || fnBorrowed(in.a) || fnBorrowed(in.b))
         return false;
     const auto& uw = plan_->useWebs[i];
     if (!uw.empty() && uw[0] >= 0)

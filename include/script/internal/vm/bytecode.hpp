@@ -430,6 +430,7 @@ struct CodeHead
     /// The block a function of this one runs instead (`mergeInline`), or null. This one keeps the copy in use, with no count
     /// of it, so that the copy outlives the functions that run it (closures, each made for one call): `VM::dropCopies` cuts it off.
     CodeBlock* mergedCopy = nullptr;
+    CodeBlock* selfInlined = nullptr;  ///< the block `selfInline` made from this one, while it lives
     /// The block `mergeInline` made this one from, taking the place of it in the function that was running it; holds a count.
     CodeBlock* mergedFrom = nullptr;
     std::uint64_t rootUid = 0;  ///< the uid of the first block this one was made from by merging, its own when there is none
@@ -461,7 +462,7 @@ struct CodeHead
     } merges{0, 0};
     struct Kin
     {
-        /// Of a constructor: the slots in place its objects take (3 to 24), once a class or function made from the block has
+        /// Of a constructor: the slots in place its objects take (3 to `kMostInPlace`), once a class or function made from the block has
         /// shown it (0: not yet; `VM::slotsOfKin`).
         std::uint8_t slots : 5;
         std::uint8_t home : 2;  ///< whether the code looks at its home object: 1 no, 2 yes, 0 not asked (`usesHome`)
@@ -627,7 +628,6 @@ struct CodeBlock : CodeHead
     /// The block this one was made from by `selfInline`, which runs the function's calls of itself in place one level deep;
     /// holds a count. Null for a block the compiler made.
     CodeBlock* inlinedFrom = nullptr;
-    CodeBlock* selfInlined = nullptr;  ///< the block `selfInline` made from this one, while it lives
     LeanVec<InlineSite> inlineSites;
     /// The function run in place, the innermost, that instruction `index` is of; null for the block's own.
     const InlineSite* siteAt(std::size_t index) const noexcept
@@ -637,6 +637,15 @@ struct CodeBlock : CodeHead
             if (index >= s.start && index < s.end && (!in || s.start > in->start))
                 in = &s;
         return in;
+    }
+    /// Where the guard of `s` goes when it fails: the call left behind it, or the next guard of that call. What the call or the
+    /// guard needs first is before it: `this`, or a RegExp literal.
+    std::uint32_t leftBehind(const InlineSite& s) const noexcept
+    {
+        std::uint32_t at = s.end;
+        while (at + 1 < code.size() && (code[at].opcode() == Op::LoadUndef || code[at].opcode() == Op::LoadK || code[at].opcode() == Op::NewRegExp))
+            ++at;
+        return at;
     }
     /// Whether the code of instruction `index` is strict: that of the function run in place there, or the block's own.
     bool strictAt(std::size_t index) const noexcept
@@ -692,14 +701,19 @@ inline std::uint32_t capturedAt(const CodeHead* c) noexcept { return (c->flags &
 /// The instructions of a block, one per line, with its constants and children after them.
 std::string dump(const CodeBlock& block);
 
-/// How many properties the code gives `this`, as far as its text says (25: more than 24).
+/// The most slots an object of a class or a literal has in place, a cell of 512 bytes, and the slots in place for `n` properties: a cell
+/// is a multiple of 16 bytes, so their number is odd.
+inline constexpr unsigned kMostInPlace = 61;
+constexpr std::uint8_t slotsFor(std::size_t n) noexcept { return n <= 3 ? 3 : n < kMostInPlace ? std::uint8_t(n | 1) : kMostInPlace; }
+
+/// How many properties the code gives `this`, as far as its text says (at most `kMostInPlace`).
 inline unsigned thisStoresOf(const CodeBlock* c) noexcept
 {
     if (c->flags & CodeBlock::kSmall)
         return 0;  // a stub: no code yet, as any function left to compile
-    Key seen[25];
+    Key seen[kMostInPlace];
     unsigned n = 0, privates = 0;
-    for (std::size_t j = 0; j < c->code.size() && n + privates < 25; ++j) {
+    for (std::size_t j = 0; j < c->code.size() && n + privates < kMostInPlace; ++j) {
         const Ins& in = c->code[j];
         const Op op = in.opcode();
         if (in.a != 0)
@@ -722,8 +736,7 @@ inline std::uint8_t thisSlotsOf(CodeBlock* c) noexcept
 {
     if (c->thisSlots)
         return c->thisSlots;
-    const unsigned n = thisStoresOf(c);
-    c->thisSlots = n <= 3 ? 3 : 8;
+    c->thisSlots = slotsFor(thisStoresOf(c));
     return c->thisSlots;
 }
 

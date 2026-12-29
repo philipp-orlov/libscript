@@ -499,9 +499,9 @@ bool datePartQuick(JSValue self, std::uintptr_t part, JSValue* out)
         return true;
     }
     if (part & 1) {
-        VM::DateParts& p = vmOf(asObject(self)).dateParts;
         std::uint64_t time;
         std::memcpy(&time, &d->tv, sizeof time);
+        VM::DateParts& p = vmOf(asObject(self)).dateParts[VM::DateParts::indexOf(time)];
         if (p.asked == time) {
             bi::dc::localParts(d->tv, p.at);
             p.time = time;

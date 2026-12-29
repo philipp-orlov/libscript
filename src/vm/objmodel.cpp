@@ -127,11 +127,17 @@ inline JSValue trapOf(VM& vm, ProxyState* ps, const char* name, TrapSet::Which w
 
 JSObject* targetOf(ProxyState* ps) { return asObject(ps->target); }
 
+/// Whether `o` is a function whose own properties are all made.
+inline bool madeFunction(const JSObject* o) noexcept
+{
+    return o->cls() == ObjClass::Function && !(static_cast<const JSFunction*>(o)->flags & JSFunction::kLazyProps);
+}
+
 /// Whether the target `o` of a proxy has no `key` of its own (`*has` false) or a configurable one, found with no descriptor
 /// made: then it does not limit what a `get` or `set` trap answers. False when that is not so or has to be asked in full.
 bool openProperty(VM& vm, JSObject* o, Key key, bool* has)
 {
-    if ((o->cls() != ObjClass::Plain && o->cls() != ObjClass::Array) || (o->h.flags & cellflags::kFrozen) || o == vm.global)
+    if ((o->cls() != ObjClass::Plain && o->cls() != ObjClass::Array && !madeFunction(o)) || (o->h.flags & cellflags::kFrozen) || o == vm.global)
         return false;
     if (o->cls() == ObjClass::Array) {
         if (key == vm.atoms.length)
@@ -151,7 +157,8 @@ bool openProperty(VM& vm, JSObject* o, Key key, bool* has)
 [[gnu::always_inline]] inline bool unpinned(VM& vm, JSObject* o) noexcept
 {
     const ObjClass c = o->cls();
-    const bool plain = c == ObjClass::Plain || c == ObjClass::Array || c == ObjClass::Map || c == ObjClass::Set || c == ObjClass::WeakMap || c == ObjClass::WeakSet;
+    const bool plain = c == ObjClass::Plain || c == ObjClass::Array || c == ObjClass::Map || c == ObjClass::Set || c == ObjClass::WeakMap || c == ObjClass::WeakSet ||
+                       madeFunction(o);
     if (!plain || (o->h.flags & cellflags::kFrozen) || o == vm.global)
         return false;
     const Shape* s = o->shapeOf(vm);

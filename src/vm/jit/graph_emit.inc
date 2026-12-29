@@ -41,7 +41,7 @@ struct GraphExits
 {
     CodeBlock* code = nullptr;
     std::vector<graph::Unmade> unmade;  ///< (`first`: in `slots`)
-    graph::List<graph::List<graph::ArrayWalk>> walks;
+    std::vector<std::vector<graph::ArrayWalk>> walks;  ///< (no `graph::List`: those are gone with the job)
     std::vector<GraphExit> exits;
     std::vector<GraphSlot> slots;
     std::vector<std::uint8_t> notes;  ///< `Tier1Code::graphNotes` as the code was made
@@ -1482,6 +1482,7 @@ struct GraphEmit
         case NOp::AddIO: case NOp::SubIO: return n.flag & kFOrdered ? note::Other : note::Overflow;
         case NOp::MulIO: case NOp::DivIO: case NOp::ModIO: case NOp::NonNeg: case NOp::AbsIO: return note::Overflow;
         case NOp::CkHoleF: return n.flag & kFFirst ? note::Ran : note::Miss;
+        case NOp::CkShape: return n.flag & kFFirst ? note::Other : note::Shape;
         case NOp::CkTyped: return n.bc < g.code->code.size() && g.code->code[n.bc].opcode() == Op::Call ? note::NotInt : note::Shape;
         // (An array walked is not of values, has a hole, or in a pattern no element there: `GraphLower::walked`.)
         case NOp::CkCls: case NOp::CkBound: case NOp::CkNotBits: {
@@ -1490,7 +1491,7 @@ struct GraphEmit
                    : n.op == NOp::CkCls                                                                                           ? note::Shape
                                                                                                                                   : note::Miss;
         }
-        case NOp::CkOther: case NOp::CkFill: case NOp::StElemN: case NOp::LdChar: case NOp::CharStr: case NOp::HasText: return note::Miss;
+        case NOp::CkOther: case NOp::CkFill: case NOp::StElemN: case NOp::LdChar: case NOp::LdText: case NOp::CharStr: case NOp::HasText: return note::Miss;
         case NOp::StPoly: return n.flag & kFRun ? note::Other : note::Miss;
         case NOp::CallC: case NOp::Join: case NOp::Append: case NOp::StrOrder: return note::Shape | note::Miss;
         case NOp::CallN: return note::NotNum;
@@ -1503,7 +1504,7 @@ struct GraphEmit
         case NOp::CkListed: case NOp::NextChar: return note::Other;
         case NOp::CkI: {
             const Op op = n.bc < g.code->code.size() ? g.code->code[n.bc].opcode() : Op::Mov;
-            return op == Op::Neg ? note::Overflow : (op >= Op::Lt && op <= Op::Ge) || (op >= Op::JLt && op <= Op::JNotGeI) ? note::Other : note::Shape;
+            return op == Op::Neg ? note::Overflow : (n.flag & kFFirst) || (op >= Op::Lt && op <= Op::Ge) || (op >= Op::JLt && op <= Op::JNotGeI) ? note::Other : note::Shape;
         }
         case NOp::CkEpoch: case NOp::Jump: case NOp::CallJs: case NOp::NewObj: case NOp::NewBox: case NOp::NewClos: return 0;
         case NOp::LdLenAny: return n.cond ? note::Miss : note::Shape;
@@ -1567,7 +1568,6 @@ struct GraphEmit
         outs.push_back(Out{std::uint32_t(X.exits.size() - 1), {}});
         return outs.back().label;
     }
-    std::uint32_t walksAt_ = ~0u;  ///< where `G.walks` begins in `X.walks`
     /// `f` for each register of `s` and each slot of the objects the way out makes, in their order; those that hold such an
     /// object go in here.
     template <class F>
@@ -1575,14 +1575,7 @@ struct GraphEmit
     {
         e.made = std::uint32_t(X.unmade.size());
         e.makes = s.makes;
-        if (s.walks) {
-            // (Each piece of the code has a list of its own, which goes behind those before it.)
-            if (walksAt_ == ~0u) {
-                walksAt_ = std::uint32_t(X.walks.size());
-                X.walks.insert(X.walks.end(), G.walks.begin(), G.walks.end());
-            }
-            e.walks = walksAt_ + s.walks;
-        }
+        e.walks = s.walks ? G.walksAt + s.walks : 0;
         graph::List<std::uint32_t> at(s.count + 1);
         for (std::uint32_t k = 0; k < s.count; ++k) {
             at[k] = std::uint32_t(X.slots.size());
@@ -1915,7 +1908,7 @@ struct GraphEmit
     int compare(const Node& n)
     {
         const bool imm = n.flag & graph::kFImm;
-        if (n.op == NOp::CmpI || n.op == NOp::BrI || n.op == NOp::CkI) {
+        if (n.op == NOp::CmpI || n.op == NOp::BrI || n.op == NOp::CkI || n.op == NOp::PickI) {
             if (imm)
                 cmpWI(gpr(n.in[0], kT0), std::int32_t(std::uint32_t(n.imm)));
             else
@@ -2381,6 +2374,11 @@ struct GraphEmit
         case NOp::MinF: f3(0x1E605800u); break;
         case NOp::MaxF: f3(0x1E604800u); break;
         case NOp::NegF: f1(0x1E614000u); break;
+        case NOp::PickI: {
+            const int c = compare(n), x = gpr(n.in[2], kT2), y = gpr(n.in[3], kT3);
+            a.raw(0x1A800000u | unsigned(y) << 16 | unsigned(c) << 12 | unsigned(x) << 5 | unsigned(outG(v)));  // csel w, x, y, cond
+            break;
+        }
         case NOp::NegIfF: {
             const int x = fpr(n.in[0]), d = outF(v);
             a.raw(0x1E602008u | unsigned(x) << 5);  // fcmp x, 0.0
@@ -3010,6 +3008,8 @@ struct GraphEmit
             a.raw(0x4B000400u | unsigned(kT2) << 16 | unsigned(kT3) << 5 | unsigned(d));  // sub d, kT3, kT2, lsl #1
             break;
         }
+        case NOp::LdText: loadText(v); break;
+        case NOp::LdUnit: a.rawMemAt(At::LdrH, outG(v), gpr(n.in[0], kT0), gpr(n.in[1], kT1)); break;
         case NOp::LdChar: loadChar(v); break;
         case NOp::NextChar: nextChar(v); break;
         case NOp::HasText: hasText(v); break;
@@ -4015,6 +4015,48 @@ struct GraphEmit
             a.rawBranch(done);
         });
     }
+    static std::uint64_t graphText(VM*, std::uint64_t s) noexcept
+    {
+        try {
+            return reinterpret_cast<std::uint64_t>(asString(JSValue::raw(s))->text().data());
+        } catch (...) {
+            return 0;
+        }
+    }
+    void loadText(Id v)
+    {
+        using namespace graph;
+        const graph::List<int> r = kept(keptFor(v));
+        const int s = gpr(nd(v).in[0], kT0), d = outG(v);
+        Label& bad = out(v);
+        Label& outside = labels.emplace_back();
+        Label& done = labels.emplace_back();
+        ld(At::LdrB, kT3, s, kStrBits);
+        a.rawImm(kT2, StringCell::kOutOfLine);
+        rrr(0x6A000000u, kZ, kT3, kT2);
+        cond(NE, outside);
+        a.rawAdd(d, s, kStrChars);
+        a.bind(done);
+        later.push_back([this, r, s, d, &bad, &outside, &done] {
+            Label call;
+            a.bind(outside);
+            movX(kT0, s);
+            a.rawImm(kT2, StringCell::kRope | StringCell::kLatin1);
+            rrr(0x6A000000u, kZ, kT3, kT2);
+            cond(NE, call);
+            ld(At::LdrX, d, s, kStrChars);
+            a.rawBranch(done);
+            a.bind(call);
+            const std::int32_t room = save(r);
+            movX(0, kVm);
+            movX(1, kT0);
+            cCall(reinterpret_cast<std::uint64_t>(&graphText));
+            cAnswer(r, room);
+            a.rawZero(false, true, kT3, bad);
+            movX(d, kT3);
+            a.rawBranch(done);
+        });
+    }
     void loadChar(Id v)
     {
         using namespace graph;
@@ -4885,12 +4927,15 @@ struct GraphEmit
         Label& back = labels.emplace_back();
         // (Read from the block's list: a whole block, or its copy with its calls in place, takes its place there.)
         const auto block = [&](int r) {
-            Label last, more;
+            Label last, more, copy;
             a.rawImm(kT3, reinterpret_cast<std::uint64_t>(&code.children[in.b]));
             ld(At::LdrX, r, kT3, 0);
             a.bind(more);
             ld(At::LdrX, kT3, r, kCbMergedCopy);
+            a.rawZero(true, true, kT3, copy);
+            ld(At::LdrX, kT3, r, kCbSelfInlined);
             a.rawZero(false, true, kT3, last);
+            a.bind(copy);
             movX(r, kT3);
             a.jmp(more);
             a.bind(last);
@@ -5835,19 +5880,24 @@ struct GraphEmit
             boxF64(d, kVT, true);
         } else {
             ld(At::LdrX, kT1, o, at);
-            ld(At::LdrX, kT2, kVm, parts + std::int32_t(offsetof(VM::DateParts, time)));
+            a.rawImm(kT2, VM::DateParts::kMix);
+            rrr(0x9B007C00u, kT2, kT1, kT2);
+            a.raw(0xD340FC00u | 61u << 16 | unsigned(kT2) << 5 | unsigned(kT2));  // lsr x16, x16, #61
+            static_assert(sizeof(VM::DateParts) == 64, "");
+            a.raw(0x8B000000u | unsigned(kT2) << 16 | 6u << 10 | unsigned(kVm) << 5 | unsigned(kT0));  // add x14, x21, x16, lsl #6
+            ld(At::LdrX, kT2, kT0, parts + std::int32_t(offsetof(VM::DateParts, time)));
             cmpX(kT1, kT2);
             a.rawCond(NE, slow);
             a.rawImm(kT1, reinterpret_cast<std::uint64_t>(&ecmascript::datecalc::zoneEpoch()));
             ld(At::LdrW, kT1, kT1, 0);
-            ld(At::LdrW, kT2, kVm, parts + std::int32_t(offsetof(VM::DateParts, epoch)));
+            ld(At::LdrW, kT2, kT0, parts + std::int32_t(offsetof(VM::DateParts, epoch)));
             cmpW(kT1, kT2);
             a.rawCond(NE, slow);
-            ld(At::LdrW, kT1, kVm, parts + std::int32_t(offsetof(VM::DateParts, uses)));
+            ld(At::LdrW, kT1, kT0, parts + std::int32_t(offsetof(VM::DateParts, uses)));
             a.raw(0x71000400u | unsigned(kT1) << 5 | kT1);  // subs w15, w15, #1
             a.rawCond(LO, slow);
-            ld(At::StrW, kT1, kVm, parts + std::int32_t(offsetof(VM::DateParts, uses)));
-            ld(At::LdrW, kT1, kVm, parts + std::int32_t(offsetof(VM::DateParts, at) + 4 * std::size_t(part >> 1)));
+            ld(At::StrW, kT1, kT0, parts + std::int32_t(offsetof(VM::DateParts, uses)));
+            ld(At::LdrW, kT1, kT0, parts + std::int32_t(offsetof(VM::DateParts, at) + 4 * std::size_t(part >> 1)));
             a.raw(0x8B204000u | unsigned(kT1) << 16 | unsigned(kTag) << 5 | unsigned(d));  // add d, x23, w15, uxtw
         }
         a.rawBranch(end);
@@ -7022,6 +7072,16 @@ struct GraphEmit
         a.mov(RDX, mem(RCX, made ? kCbTier1 : kCbArgsEntry));
         a.test(RDX, RDX);
         a.jcc(CE, slow);
+        if (const bool regs = c.flags & CodeBlock::kRestRegs; (c.flags & CodeBlock::kNeedsArgs) || (regs && argc >= c.params)) {
+            argumentsFor(c.flags, base, argc, !(c.flags & CodeBlock::kRestOnly) ? 0u : regs ? c.params - CodeBlock::kRestRoom - 1u : c.params, slow);
+            const unsigned at = regs ? c.params : c.params + 1u;
+            a.mov(B.R(base + 1 + at), RAX);
+            if (at <= 2)
+                a.mov(at == 1 ? R9 : R11, RAX);  // (its first registers are taken from these)
+            a.mov(RAX, B.R(base));
+            a.mov(RCX, mem(RAX, kFnCode));
+            a.mov(RDX, mem(RCX, kCbArgsEntry));
+        }
         a.movI8(mem(RCX, kCbAge), 0);
         a.lea(RDI, B.R(base + 1));
         a.lea(RSI, mem(R13, std::int32_t(sizeof(Frame))));
@@ -7090,6 +7150,38 @@ struct GraphEmit
             });
         last.push_back([this, i, &slow, &end, dst = in.a] { longWay(i, slow, end, dst); });
         movX(outG(v), 8);
+    }
+    /// What `captureArgumentsFor` makes for a callee with `flags` of a call's arguments from `from` on, in x8; no room: `slow`.
+    /// Uses the registers of `allocArray`.
+    void argumentsFor(std::uint32_t flags, unsigned base, unsigned argc, unsigned from, Label& slow)
+    {
+        const bool rest = flags & CodeBlock::kRestOnly, callee = !rest && (flags & CodeBlock::kArgsCallee);
+        const unsigned n = argc > from ? argc - from : 0;
+        const std::uint32_t places = rest ? std::max(n, JSArray::kSmall) : std::max((n + 1) & ~1u, 2u);
+        if (callee) {
+            a.cmpI32(mem(R12, B.vmOffset(&B.vm_.argumentsCalleeShape)), 0);
+            a.jcc(CE, slow);
+        }
+        B.allocArray(slow, rest ? ObjClass::Array : ObjClass::Arguments, 0, places, 0, callee ? sizeof(SlotsHeader) + 8 : 0);
+        for (unsigned k = 0; k < n; ++k) {
+            a.mov(RDX, B.R(base + 2 + from + k));
+            a.mov(mem(RAX, std::int32_t(offsetof(JSArray, small) + 8 * k)), RDX);
+        }
+        if (n)
+            a.mov32(mem(RAX, kArrayLength), std::int32_t(n));
+        if (callee) {
+            // (Its one property has a place in the cell too, as in `captureArguments`.)
+            const auto header = std::int32_t(JSArray::bytesFor(places));
+            a.mov(mem(RAX, header + std::int32_t(offsetof(SlotsHeader, rare))), 0);
+            a.movImm(RDX, std::uint64_t(2) << 32 | 1);
+            a.mov(mem(RAX, header + std::int32_t(offsetof(SlotsHeader, capacity))), RDX);
+            a.mov(RDX, B.R(base));
+            a.mov(mem(RAX, header + std::int32_t(sizeof(SlotsHeader))), RDX);
+            a.lea(RDX, mem(RAX, header + std::int32_t(sizeof(SlotsHeader))));
+            a.mov(mem(RAX, kObjSlots), RDX);
+            a.mov32(RDX, mem(R12, B.vmOffset(&B.vm_.argumentsCalleeShape)));
+            a.mov32(mem(RAX, 0), RDX);
+        }
     }
     /// The call of a function in JavaScript that is not known: what its code asks for is looked up. One that asks for more than
     /// a frame, and a native one, go the long way.
@@ -7887,9 +7979,8 @@ struct GraphJob
 
     GraphJob(VM& vm, CodeBlock* c)
         : code(c), notes(c->tier1->graphNotes.begin(), c->tier1->graphNotes.end()),
-          B((Asm::longBranchDefault() = c->code.size() > 16000, vm), c)  // (some 10 bytes for an instruction: a conditional branch reaches a megabyte)
+          B(vm, c)
     {
-        Asm::longBranchDefault() = false;
     }
     const std::vector<JSValue>& held() const noexcept { return B.held_; }
     /// The graphs are made. Up to `ends`, what moves is noted, and what moved while they were made counts too (a watch gives an
@@ -8286,7 +8377,7 @@ void GraphEmit::look(VM& vm, GraphJob& job)
                 s.callees.push_back({n.imm, C, C->nparams, !(C->flags & (CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kNoThis)),
                                      std::any_of(C->code.begin(), C->code.end(), [](const Ins& in) {
                                          return in.opcode() == Op::NewTarget || in.opcode() == Op::SetNewTarget || in.opcode() == Op::SuperCall;
-                                     })});
+                                     }), C->flags});
                 break;
             }
             default: break;
@@ -8307,6 +8398,9 @@ void GraphEmit::look(VM& vm, GraphJob& job)
         textStubs(vm);
 }
 
+/// The most nodes of graphs whose code is taken to end within a megabyte.
+constexpr std::size_t kNearNodes = 10000;
+
 /// The machine code of a compile whose graphs are ready, but for the pieces in `last` and what is behind them.
 void GraphEmit::write(GraphJob& job)
 {
@@ -8319,9 +8413,14 @@ void GraphEmit::write(GraphJob& job)
         std::move(piece->lower->G.runs.begin(), piece->lower->G.runs.end(), std::back_inserter(job.table->runs));
     std::uint32_t slots = 0;
     std::uint64_t used = 0;
+    std::size_t nodes = 0;
     B.limitNeed_ = 0;
     for (auto& p : job.pieces) {
         graph::Graph& g = p->lower->G;
+        nodes += g.nodes.size();
+        g.walksAt = std::uint32_t(job.table->walks.size());
+        for (const auto& along : g.walks)
+            job.table->walks.emplace_back(along.begin(), along.end());
         p->emit.reset(new GraphEmit{B, B.a_, *job.code, p->front, g, *job.table, p->root, std::move(p->regs), {}, 0,
                                     nullptr, job.outs, job.later, job.last, job.seen, job.labels, job.exit, false, {}});
         p->emit->at_ = graph::List<Label>(g.blocks.size());
@@ -8330,8 +8429,11 @@ void GraphEmit::write(GraphJob& job)
         B.limitNeed_ = std::max(B.limitNeed_, p->lower->need);
     }
     A64& a = B.a_;
-    if (B.n_ <= Baseline::kPoolCode)
+    // A conditional branch and a read of the pool reach a megabyte, far more than the code of so many nodes has.
+    if (nodes <= kNearNodes)
         a.usePool();
+    else
+        a.longBranches = true;
     B.usesKept_ = (used & GraphEmit::kKept & ~(1u << 29)) != 0;
     B.usesX29_ = (used >> 29 & 1) != 0;
     B.keptSlot_ = std::int32_t(slots);

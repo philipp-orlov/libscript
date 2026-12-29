@@ -19,8 +19,8 @@ struct SlotsHeader
     std::uint32_t capacity;
     /// 1: a header the functions of one kind share, with their `Rare` (a promise's resolve and reject functions, see
     /// `VM::resolverShared`): never written or freed. The first change of such a function's properties or `Rare`
-    /// gives it a header and a `Rare` of its own (`JSObject::growSlots`, `rareOf`). 2: it is in the cell of its object, which
-    /// has no `Rare` (the array of a match); it too gets one of its own when it does not do any more. 0 otherwise.
+    /// gives it a header and a `Rare` of its own (`JSObject::growSlots`, `rareOf`). 2: it is in the cell of its object, with
+    /// its `Rare` if it has one (the array of a match, a bound function); it too gets one of its own when it does not do any more. 0 otherwise.
     std::uint32_t pad;
 };
 static_assert(sizeof(SlotsHeader) == 16, "slots stay 16-byte aligned behind their header");
@@ -95,7 +95,7 @@ struct JSObject
     JSValue* slots;  ///< out-of-line properties, behind a `SlotsHeader`; null when there are none
 
     static constexpr std::size_t kHeaderBytes = 24;
-    static std::size_t bytesFor(std::uint8_t inlineSlots) noexcept { return kHeaderBytes + 8u * inlineSlots; }
+    static constexpr std::size_t bytesFor(std::uint8_t inlineSlots) noexcept { return kHeaderBytes + 8u * inlineSlots; }
     static constexpr std::size_t kRegExpStateBytes = 24;
     /// The native state an object keeps in its own cell, after its slots in place (a RegExp's), or null.
     [[gnu::always_inline]] NativeState* embeddedState() noexcept
@@ -209,6 +209,8 @@ struct JSObject
     void addProperty(VM& vm, Key key, JSValue value, std::uint8_t attrs);
     /// The same for the number `n` of a table of them (`intSlot`), which `key` names and which it has not.
     void addInt(VM& vm, Key key, std::uint32_t n, JSValue value);
+    /// Its dictionary where all its properties are named by whole numbers and `Dictionary::ints` has them, else null.
+    const Dictionary* numbered(VM& vm);
 
 private:
     void growSlots(VM& vm, std::uint32_t capacity);

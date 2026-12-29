@@ -453,6 +453,8 @@ enum : std::uint16_t {
     X(MathFn, Ptr, nf::Pure | nf::Guard)                          \
     X(CallF1, F64, nf::Pure | nf::CCall)                          \
     X(CallF2, F64, nf::Pure | nf::CCall)                          \
+    /* `in[2]` when `in[0]` compares so (`cond`) with `in[1]` or `imm`, else `in[3]` (`Pass::choices`). */ \
+    X(PickI, I32, nf::Pure)                                       \
     X(CmpI, I32, nf::Pure)                                        \
     X(CmpF, I32, nf::Pure)                                        \
     X(CmpT, I32, nf::Pure)                                        \
@@ -515,6 +517,10 @@ enum : std::uint16_t {
     X(IsTest, I32, nf::Load)                                      \
     X(LdStrLen, I32, nf::Pure)                                    \
     X(BigSign, I32, nf::Pure)                                     \
+    /* Where the units of a string are, which stays so (a rope is joined for it, bytes are made units), and one of them: */ \
+    /* `in[2]` says that it is inside; `in[3]` is the string, which must live as long as its text is read. */ \
+    X(LdText, Ptr, nf::Pure | nf::Guard | nf::Cold)               \
+    X(LdUnit, I32, nf::Pure)                                      \
     X(LdChar, I32, nf::Pure | nf::Guard | nf::Cold)               \
     /* Whether a string begins (`aux` & 1: ends) with the `aux` >> 1 units below 256 that are the bytes of `imm`. */ \
     X(HasText, I32, nf::Pure | nf::Guard)                         \
@@ -819,6 +825,7 @@ struct Graph
     List<std::pair<std::uint16_t, Id>> regs;  ///< register and value, of all states
     List<Unmade> unmade;
     List<List<ArrayWalk>> walks;
+    std::uint32_t walksAt = 0;  ///< where they are among those of all pieces of the code
     const char* why = nullptr;
 
     Id real(Id v) const

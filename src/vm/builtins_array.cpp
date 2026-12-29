@@ -761,6 +761,24 @@ NATIVE(arrayToSplicedGeneric)
     const double newLen = len + inserts - skip;
     if (newLen > 9007199254740991.0)
         return typeError(vm, "Invalid array length");
+    if (hasElems(o.get()) && newLen < 1e8 && static_cast<const JSArray*>(asObject(o.get()))->length == len) {
+        const auto* const from = static_cast<const JSArray*>(asObject(o.get()));
+        std::uint32_t i = from->boxed() ? from->packed : 0;
+        while (i < from->length && !from->at(i).isHole())
+            ++i;
+        if (i == from->length) {
+            JSArray* const to = vm.newArray(vm.protos.array, 0, std::uint32_t(newLen));
+            const Handle keep = Handle::adopt(toJSValue(to));
+            to->appendRange(vm, from, 0, std::uint32_t(start));
+            for (std::uint32_t n = 0; n < inserts; ++n) {
+                retain(args[2 + n]);
+                to->append(vm, args[2 + n]);
+            }
+            const auto rest = std::uint32_t(start + skip);
+            to->appendRange(vm, from, rest, from->length - rest);
+            return toJSValue(to);
+        }
+    }
     Handle out = Handle::adopt(arrayCreate(vm, newLen));
     if (out.get().isException())
         return out.get();

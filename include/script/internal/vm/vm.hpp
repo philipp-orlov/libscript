@@ -79,7 +79,8 @@ struct MegaEntry
     ValidityCell* validity;
     ValidityCell* absent;  ///< a dictionary receiver's (`Dictionary::absent`): it has not gained a key since
     JSValue value;         ///< what a read finds where `index` is no slot (`VM::kMegaValue`, `kMegaAbsent`)
-    std::uint64_t missed;  ///< the last read that did not find itself here (`VM::megaMiss`): one that comes again is learned
+    std::uint64_t missed;  ///< the last read that did not find itself here (`VM::megaMiss`): one that comes again is learned.
+                           ///< In a second place: how often it was found there
     std::uint16_t before[2], after[2];  ///< of the same `validity` (0) or `absent` (1): its other entries (`VM::megaLink`)
 };
 
@@ -139,7 +140,8 @@ struct MegaStore
     std::uint32_t index;
     Key key;
     std::uint32_t next;
-    std::uint32_t missed;  ///< the shape of the last store that did not find itself here: one that comes again is learned
+    std::uint32_t missed;  ///< the shape of the last store that did not find itself here: one that comes again is learned. In a
+                           ///< second place (`VM::megaSecond`): how often it was found there
     ValidityCell* validity;
 };
 
@@ -1101,6 +1103,8 @@ struct VM : EngineRuntime, RealmState
     /// The same of a copy that no function has had and nothing else counts: it goes at once.
     void dropCopy(CodeBlock* code) noexcept;
     JSFunction* newNativeFunction(JSObject* proto, FastNative fn, void* data, Key name, std::uint32_t length);
+    /// What `target.bind(...args)` makes, all of it in one cell: `args` is the `this` and the `bound` arguments after it.
+    JSFunction* newBoundFunction(JSFunction* target, const JSValue* args, std::uint32_t bound, Key name, std::uint32_t length);
 
     // ---- validity (validity.cpp) ----
     /// The cell that says whether the chain from `proto` upwards is as it was. No count is added for the caller.
@@ -1128,11 +1132,13 @@ struct VM : EngineRuntime, RealmState
     void retainValidity(ValidityCell* cell) noexcept { ++cell->refs; }
     /// The megamorphic read cache: one table for every read site, by shape and key, that compiled code probes when the
     /// shapes it was made for do not match (`megaReadSlot` places an entry). Filled by the runtime after a read it could cache.
-    static constexpr unsigned kMegaBits = 12;
+    static constexpr unsigned kMegaBits = 12, kMegaOften = 4;
+    /// Of two reads with one place in the table, the other has a second place behind it, where only the runtime looks.
+    static constexpr std::uint32_t kMegaSecond = 512, kMegaPlaces = (1u << kMegaBits) + kMegaSecond;
     struct MegaTable
     {
-        MegaPlace place[1u << kMegaBits];
-        MegaEntry entry[1u << kMegaBits];
+        MegaPlace place[kMegaPlaces];
+        MegaEntry entry[kMegaPlaces];
     };
     MegaTable* megaRead = nullptr;
     /// The same, made if there is none yet. Null when there is no memory for it.
@@ -1164,8 +1170,16 @@ struct VM : EngineRuntime, RealmState
         if (!megaRead)
             return nullptr;
         const std::uint32_t i = megaReadSlot(shape, key);
-        return megaRead->place[i].tag == megaTag(shape, key) ? &megaRead->entry[i] : nullptr;
+        const std::uint64_t tag = megaTag(shape, key);
+        if (megaRead->place[i].tag == tag)
+            return &megaRead->entry[i];
+        return megaRead->place[megaSecond(i)].tag == tag ? megaFoundSecond(i) : nullptr;
     }
+    static std::uint32_t megaSecond(std::uint32_t i) noexcept { return (1u << kMegaBits) + i % kMegaSecond; }
+    /// The entry in the second place of `i`: it changes places with the first once it was found there often.
+    MegaEntry* megaFoundSecond(std::uint32_t i) const noexcept;
+    /// Entry `i` is empty, and holds no count.
+    void megaDrop(std::uint32_t i) noexcept;
     /// Entry `i` holds while its cells are valid: puts it into their lists, or takes it out of them.
     void megaLink(std::uint32_t i) noexcept;
     void megaUnlink(std::uint32_t i) noexcept;
@@ -1177,9 +1191,13 @@ struct VM : EngineRuntime, RealmState
     MegaStore* storeTable() noexcept
     {
         if (!megaStores)
-            megaStores = static_cast<MegaStore*>(std::calloc(std::size_t(1) << kMegaBits, sizeof(MegaStore)));
+            megaStores = static_cast<MegaStore*>(std::calloc(kMegaPlaces, sizeof(MegaStore)));
         return megaStores;
     }
+    /// The entry that says what a store of `key` does on objects of shape `shape`, or null. (`next` may need its `validity`.)
+    MegaStore* storeOf(std::uint32_t shape, const void* key) noexcept;
+    /// Where such an entry goes.
+    MegaStore& storePlace(std::uint32_t shape, const void* key) noexcept;
     /// `MegaEntry::index` of a key that no object of the shape has, nor its prototypes (`holder` is the first of them, or
     /// `Object.prototype` when there are none).
     static constexpr std::uint32_t kMegaAbsent = 0xFFFFFFFFu;
@@ -1771,6 +1789,7 @@ struct VM : EngineRuntime, RealmState
     /// A direct `eval` of `source` from the function running now, which sees that function's variables.
     JSValue evalDirect(JSValue source);
     FastNative functionCallNative = nullptr;  ///< `Function.prototype.call`'s (`unwrapCall`)
+    FastNative boundCallNative = nullptr;     ///< what every bound function runs
     /// Names of properties that held a fraction where optimized code had only seen whole numbers: a bit for each, by a hash
     /// (two names may share one). Code made later takes no read of such a name for a whole number.
     std::uint64_t fractionNames[64] = {};
@@ -1959,7 +1978,7 @@ struct VM : EngineRuntime, RealmState
     JsonShapeKeys jsonNoKeys[2];  ///< of every root (`{}`), which has no names: the second when it is `clean`
     std::uint32_t jsonShapeTurn = 0;  ///< whose place the next one takes, modulo `kJsonShapes`
     /// JSON.parse's steps from the shape of a plain object to the next: the name added (counted) and the shape after
-    /// it, kept from call to call (shape ids are not used twice), two for a shape and the start of a name. An object like one read before
+    /// it, kept from call to call (shape ids are not used twice), four for a shape and the start of a name. An object like one read before
     /// is built with no lookup of a name.
     struct JsonStep
     {
@@ -1973,8 +1992,8 @@ struct VM : EngineRuntime, RealmState
         Key key = nullptr;
         std::uint64_t text[2] = {}, mask[2] = {};  ///< the bytes of a short name, a quote and a colon, and which ones count
     };
-    static constexpr std::size_t kJsonStepBits = 8;  ///< two steps in each of 2^bits buckets
-    static constexpr std::size_t kJsonSteps = std::size_t{2} << kJsonStepBits;
+    static constexpr std::size_t kJsonStepBits = 7, kJsonStepWays = 4;  ///< so many steps in each of 2^bits buckets
+    static constexpr std::size_t kJsonSteps = kJsonStepWays << kJsonStepBits;
     /// A text made by JSON.parse, by what the source has at its place: one met again in the same parse (`turn`) is the same
     /// string. Not held: what is being read holds each of them, until a property is given a value a second time (then all are
     /// forgotten).
@@ -2020,10 +2039,18 @@ struct VM : EngineRuntime, RealmState
         std::uint32_t from = 0, root = 0, to = 0;
     };
     Taken taken[64];
+    /// And those `JSObject::mergeFrom` found last (`merged`): the ids of the shape it began with, of the source's and of the result,
+    /// and the place of each value of the source.
+    struct Merged
+    {
+        std::uint32_t onto = 0, from = 0, to = 0;
+        std::uint8_t places[12];
+    };
     std::uint64_t takenIds = 0;
     void forgetTaken() noexcept
     {
         std::fill(std::begin(taken), std::end(taken), Taken{});
+        std::fill(std::begin(merged), std::end(merged), Merged{});
         std::fill(std::begin(groupsShapes), std::end(groupsShapes), GroupsShape{});
         takenIds = 0;
     }
@@ -2099,11 +2126,12 @@ private:
     /// The memory of shapes that are gone, for the next ones: a collection frees those of many classes at once.
     struct ShapeBlocks
     {
-        static constexpr std::uint32_t kMost = 4096;
-        void* head = nullptr;
-        std::uint32_t count = 0;
+        static constexpr std::size_t kMost = std::size_t(1) << 17;
+        internal::Vec<void*> free;
+        std::size_t least = 0;  ///< the fewest there were since the last collection: as many go at the next
         void* take();
         void give(void* block) noexcept;
+        void trim() noexcept;
         ~ShapeBlocks();
     } shapeBlocks_;
     /// Indexes worn out since the last `recycleShapeIds`, and whether enough of them are to recycle at the next `atHost`.
@@ -2251,7 +2279,10 @@ public:
         std::uint64_t time = ~std::uint64_t{0}, asked = ~std::uint64_t{0};
         std::uint32_t epoch = 0, uses = 0;
         std::int32_t at[8] = {};
-    } dateParts;
+        std::uint64_t unused = 0;  ///< (64 bytes)
+        static std::size_t indexOf(std::uint64_t time) noexcept { return std::size_t(time * kMix >> 61); }
+        static constexpr std::uint64_t kMix = 0x9E3779B97F4A7C15u;
+    } dateParts[8];  ///< by `indexOf`
     std::shared_ptr<void> comparison;  ///< what the comparison of code `comparisonUid` does (`sortByParts`)
     std::uint64_t comparisonUid = 0;
     std::uint64_t withoutLength = 0;  ///< the shapes of two objects, one the prototype of the other, that have no `length` (`scriptVmJitLength`)
@@ -2265,6 +2296,7 @@ public:
     JoinSeen joinsSeen[kJoinsSeen];
     JsonStep jsonSteps[kJsonSteps];
     JsonText jsonTexts[kJsonTexts];
+    Merged merged[64];
 };
 
 /// A frame register written by the runtime.

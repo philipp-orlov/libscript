@@ -452,7 +452,7 @@ void VM::megaClear() noexcept
 {
     forgetSupers();
     forgetAccessors();
-    for (std::uint32_t i = 0; megaStores && i < (1u << kMegaBits); ++i) {
+    for (std::uint32_t i = 0; megaStores && i < kMegaPlaces; ++i) {
         MegaStore& e = megaStores[i];
         if (e.validity)
             releaseValidity(e.validity);
@@ -462,18 +462,8 @@ void VM::megaClear() noexcept
     }
     if (!megaRead)
         return;
-    for (std::uint32_t i = 0; i < (1u << kMegaBits); ++i) {
-        MegaEntry& e = megaRead->entry[i];
-        megaUnlink(i);
-        megaRead->place[i].tag = 0;
-        if (e.validity)
-            releaseValidity(e.validity);
-        if (e.absent)
-            releaseValidity(e.absent);
-        if (e.key)
-            detail::decRef(e.key);
-        e = MegaEntry{};
-    }
+    for (std::uint32_t i = 0; i < kMegaPlaces; ++i)
+        megaDrop(i);
 }
 
 VM::~VM()

@@ -145,6 +145,8 @@ bool globalIsFinite(JSFunction* f) noexcept;
 FastNative stringIndexOfNative() noexcept;
 /// Its answer for two strings and a position that is an int32 or undefined.
 JSValue stringSearchQuick(JSValue self, JSValue needle, JSValue from, int how);
+/// `indexOf` of one unit in the string `self`, from an int32 or undefined; 0 for any other `from`.
+std::uint64_t findUnitFrom(std::uint64_t self, std::uint64_t unit, std::uint64_t from) noexcept;
 /// `String.prototype.slice`, `substring` (data 1) and `substr` (2): compiled code compares a short range with a constant
 /// itself (`s.slice(a, b) === 'k'`).
 FastNative stringSliceNative() noexcept;

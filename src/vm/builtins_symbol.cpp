@@ -367,6 +367,28 @@ NATIVE(arrayIterator)
 
 }  // namespace
 
+std::uint64_t iteratorStepTame(VM* vm, std::uint64_t o, std::int64_t family) noexcept
+{
+    const JSValue it = JSValue::raw(o);
+    IteratorState* const state = isObject(it) && asObject(it)->cls() == ObjClass::Iterator ? iteratorStateOf(asObject(it)) : nullptr;
+    if (!state || state->family != family || family < kArrayIterator || family > kSetIterator)
+        return 0;
+    if (family == kArrayIterator) {
+        const auto& along = *static_cast<const ArrayIter*>(state);
+        if (!along.finished) {
+            if (!isArray(along.target))
+                return 0;
+            if (auto* const a = static_cast<JSArray*>(asObject(along.target)); along.index < a->length && a->at(along.index).isHole())
+                return 0;
+        }
+    }
+    try {
+        JSValue out = JSValue::hole();
+        return state->step(*vm, &out) == 1 ? out.bits : JSValue::hole().bits;
+    } catch (...) {
+        return 0;
+    }
+}
 FastNative arrayIteratorNative() noexcept { return arrayIterator; }
 std::uint64_t newArrayIterator(VM* vm, std::uint64_t self, std::int64_t kind) noexcept
 {

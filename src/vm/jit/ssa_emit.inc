@@ -8419,21 +8419,21 @@ void Baseline::ssaSubEq(std::uint32_t i, JSFunction* f)
     ssaDef(i, std::uint8_t(kVBool | kVNotCell));
 }
 
-CodeBlock* Baseline::ssaDirectCallee(std::uint32_t i) const
+CodeBlock* Baseline::ssaDirectCallee(std::uint32_t i, bool arrays) const
 {
     const Ins& in = code_->code[i];
     if (ssaOn_ < 2 || in.opcode() != Op::Call || i >= code_->callProf.size() || !code_->callProf[i] ||
         (code_->flags & CodeBlock::kBuiltin))
         return nullptr;
     CodeBlock* C = vm_.codeByUid(code_->callProf[i]);
-    return C && (def_ || in.c <= C->nparams) && callsPlainly(C, in.c) ? C : nullptr;
+    return C && (def_ || in.c <= C->nparams) && callsPlainly(C, in.c, arrays) ? C : nullptr;
 }
 
-/// Whether a call of `C` with `argc` arguments asks for a frame only.
-bool Baseline::callsPlainly(const CodeBlock* C, std::uint32_t argc)
+/// Whether a call of `C` with `argc` arguments asks for a frame only (`arrays`: or for an array of few of them too).
+bool Baseline::callsPlainly(const CodeBlock* C, std::uint32_t argc, bool arrays)
 {
-    return !(C->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kNeedsArgs |
-                         CodeBlock::kClassConstructor | CodeBlock::kProgram)) && !capturesArgs(C, argc);
+    return !(C->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kClassConstructor | CodeBlock::kProgram)) &&
+           (!capturesArgs(C, argc) || (arrays && argc <= 16));
 }
 
 /// An element of an array literal: stored behind the last while the array of values has room (it was made with room for

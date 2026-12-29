@@ -299,8 +299,9 @@ that instruction (an "exit"), and the next compile does not guess there. What it
   table while that iterates as made. The array that such a walk of a Map gives for an entry is not made where only its elements are read
   (`Pass::literals`). `indexOf`, `lastIndexOf` and `includes` of a number compare the elements as they lie in the buffer (`placeOf`).
 - A Date is a number at once (`+date`, `a - b`, `a < b`) while its prototype turns it into one as made (`dateNumber`). The parts of the local
-  time asked for last stay in `VM::dateParts`, made by one split of the time (`localParts`). A getter in the graph tier reads them there while the time value, the zone and the count of
+  times asked for last stay in `VM::dateParts` (eight places), each made by one split of the time (`localParts`). A getter in the graph tier reads them there while the time value, the zone and the count of
   uses are the same (`GraphEmit::dateQuick`). `new Date` of up to 3 numbers is one C call (`scriptVmGraphNewDate`), by any name of the function.
+- `includes` and `indexOf` of an array of 32 elements at most go to a shared routine (`GraphStubs::among`), which compares without a call.
 - The natives these loops call (is it an array, an array for the results, cut to length) run no script (`arrayHelperOf`).
   Optimized code tests the class in place and calls the others as C functions. `Array.isArray` is a test in place too (`IsArray`).
   The rounds of such a loop count for its caller too (`countRounds`): the caller's optimized code runs the loop in place.
@@ -521,6 +522,7 @@ They run in this order. A letter in `GRAPH_OFF` turns a pass off in a build with
 | k | `kinds` | shapes known by the way taken; one test in place of many |
 | m | `memory` | loads and checks that are known already; a store takes away only the places it can change |
 | j | `shortcuts` | a way that decides the next branch itself, by what it stored in an object or chose for a phi, goes on behind that branch |
+| O | `joinedObjects` | an object made on each way to a join is made behind the join, from the slots of those: one made anew in each round of a loop is not made |
 | z | `lateObjects` | an object that is filled and then wanted on some ways only is made on those |
 | g | `storesOver` | a store over an element of a plain array writes the element only, where the loop reads that array too: its length, class and room stay known |
 | w | `wholeSums` | sums of doubles of which only 32 bits are wanted become sums of int32s |
@@ -538,6 +540,7 @@ They run in this order. A letter in `GRAPH_OFF` turns a pass off in a build with
 | a | `holes` | one check for the holes among the doubles that a value is made from; what leaves the code between goes back to the first read |
 | d | `doublesAround` | whole numbers that a loop only uses as doubles stay doubles |
 | d | `wordsAround` | a double that goes round a loop, of which something wants only the low 32 bits, has those beside it as an int32 |
+| C | `choices` | `c ? x : y` of int32s, at most one operation away, is no branch: both are made and one is taken. The place of the least element so far stays a branch |
 | x | `addresses` | elements a known number apart, two sums or more, share the address of one |
 | q | `orderSums` | in a loop, the part of a sum that waits for the round before is added last |
 | t | `lateSums` | in a loop, a sum that only a way out wants is made there |
@@ -591,6 +594,17 @@ They run in this order. A letter in `GRAPH_OFF` turns a pass off in a build with
 - **The address of a callee comes last.** A constant argument goes to its register through `kT3`, so `CallF1` loads the address
   into `kT3` after the argument.
 - **`Math.pow`, `Math.atan2` and `Math.hypot`** of two numbers are C functions of two doubles. They run no script.
+
+### Walks of arrays without an iterator
+
+`for...of` over `a.keys()`, `a.values()` or `a.entries()` of a plain array makes no iterator in the graph tier (`GraphLower::walkMade`,
+`arrayWalk`). The register of the iterator holds the array, and the next register holds the index.
+
+- `State::walks` names these registers for a way out. `scriptVmGraphExit` makes the real iterator there
+  (`bi::arrayIteratorAt`), because all other tiers expect one.
+- The table of ways out (`GraphExits`) lives longer than the job. It must not hold a `graph::List`, whose memory goes with the job.
+- All pieces of one function share one table. `Graph::walksAt` says where the walks of a piece begin in it.
+- The walk rests on the iterator prototypes. It needs no `return` on them (`bi::nothingCloses`).
 
 ### Script forms of array methods
 
@@ -1152,10 +1166,13 @@ uses `VM::allocCell`. Compiled code does this:
    as long as the context lives.
 2. If `bump` is equal to `end`, go to `slow`: the runtime makes the cell there, and it may collect.
 3. Store `bump + usableSize(bytes)` in `bump`. A run is a whole number of slots, so there is no other limit to compare.
-4. Write the 16 bytes of the header. The count and the `gc` word are 0.
+4. Write the 16 bytes of the header, each of its two words with one store. The count and the `gc` word are 0. Code that reads the
+   whole word soon after three smaller stores waits for them (`VM::allocCell`).
 
 The rules:
 
+- The runtime's way must allocate the same size class as the short way. If not, the room for this size stays full, and each
+  allocation goes the long way.
 - The memory is not cleared. Write each field that the collector reads, and each slot below the inline slot count, before
   the next instruction that can collect.
 - The short way never collects and changes no counter of the heap. The heap charged the whole run when it took it.
@@ -1364,6 +1381,8 @@ there adds the property to both at once (`Dictionary::addInt`), and `ints` grows
 `Object.prototype` has no number for a name (`VM::holeStoreCell`), it takes a number that is not there for undefined.
 `n in o` is the same read with a hole for what is not there (`LdInt` with 2 in `aux`, `scriptVmJitHasIndex`).
 The names of larger numbers, which an object keyed by hashes has, are kept for the last 1,024 of them (`VM::numberNames`).
+`Object.keys`, `Object.values`, `Object.entries` and `ownKeys` read `ints` where it has every property of the object (`JSObject::numbered`): it is in the
+order of the numbers already.
 
 A site that sees more shapes than that is marked megamorphic (`InlineCache::flags`) and reads through one table for the VM
 (4,096 entries, `VM::kMegaBits`), keyed by shape and name. An entry says where the value is: a slot of the object, a slot of
@@ -1382,7 +1401,7 @@ property of the object itself needs no cell, and is learned at once. A read that
 until another read has missed in its place. Stores are learned at the second miss too (`MegaStore::missed`).
 Where other accessors are is kept apart (`VM::accessors`, `accessorOf`): for `Reflect.get`, `Reflect.has`, and the getters that
 a marked site calls. When all objects at a site have the same getter, optimized code runs it in place, also for several shapes
-(`getterAt`, `JNotGetter`). `super()` that reaches a constructor with nothing to do gives `this` with no call
+(`getterAt`, `JNotGetter`), also in a function that itself runs in place. `super()` that reaches a constructor with nothing to do gives `this` with no call
 (`doesNothing`, `VM::emptySupers`). In the graph tier, `super(n)` of a class of arrays makes the array in place, with the
 shape of the class (`superCall`). Classes with no constructor of their own can be between the two. `new` of a function in script
 that is not taken in makes `this` in place and calls the code directly (`GraphLower::construct`). A call of
@@ -1409,8 +1428,11 @@ A store site is marked in the same way and stores through a table of its own (`V
 an add with the shape after it and the validity cell of the chain. Compiled code calls one routine for it (`storeStub`),
 which leaves the last count of an old value to the runtime. A constructor that many classes extend is such a site.
 
-The first eight objects of a class are made with 24 inline slots, in a tree of shapes of their own, which shows how many slots
-the class takes (`VM::newThis`, `settleSlots`). When 128 objects have outgrown that number, the next objects get more, in a new
+An object has room in its cell for an odd number of slots, from 3 to 61 (`slotsFor`, `kMostInPlace`): a cell is a multiple of 16 bytes,
+and 61 slots take 512. The first eight objects of a class are made with 25 slots, or as many as the code of its constructors and
+fields names, in a tree of shapes of their own, which shows how many slots
+the class takes (`VM::newThis`, `settleSlots`). The first shape of the prototype knows the root for that number (`Shape::auxIds`), and the
+baseline code of `new` makes an object of any of these sizes (`allocForHint`). When 128 objects have outgrown that number, the next objects get more, in a new
 tree (`JSObject::wantsRoom`). One object is not enough for that: a program may make a pool of objects before it fills them, and
 two trees for one class cost each site that reads them. A class or function made again from the same code takes the slots of the one
 made first (`VM::slotsOfKin`, `CodeHead::kin`) and has no such tree. A class made again also gives its constructor the shape
@@ -1421,7 +1443,7 @@ Up to 4,096 blocks of shapes that are gone are kept for the next shapes (`VM::Sh
 `o[k]` with a key that is no index has an element cache of four ways (`ElemCache`): key, shape, slot, holder, validity
 cell, and whether the slot is an accessor. A getter entry calls the getter (`jitGetElem` through `VM::callHook`).
 
-An object literal has room in its cell for the names that the code after it gives it too (`const o = {}; o.a = 1;`), up to 15,
+An object literal has room in its cell for the names that the code after it gives it too (`const o = {}; o.a = 1;`), up to 61,
 or 7 behind a branch (`roomForLater`, when the bytecode is complete).
 
 A literal `InitProp` (`{a: 1, b: 2}`) in baseline code whose cache was empty at compile time reads the cache when it runs

@@ -496,6 +496,26 @@ NATIVE(objectKeys)
             return keep.take();
         }
     }
+    if (const Dictionary* const table = ordinary ? o->numbered(vm) : nullptr) {
+        // An object used as a table by number: from its slots, in the order of the numbers.
+        const Dictionary& d = *table;
+        JSArray* const out = vm.newArray(vm.protos.array, 0, d.live);
+        const Handle keep = Handle::adopt(toJSValue(out));
+        d.eachInt([&](std::uint32_t slot) {
+            const JSValue key = JSValue::cell(d.entries[slot].key), value = *o->slotAt(slot);
+            retain(key);
+            retain(value);
+            if (mode == 2) {
+                JSArray* const pair = smallArray(vm, 2);
+                pair->store[0] = key;
+                pair->store[1] = value;
+                out->append(vm, toJSValue(pair));
+            } else {
+                out->append(vm, mode ? value : key);
+            }
+        });
+        return toJSValue(out);
+    }
     Vec<Handle> names;
     if (mode == 0 || !ordinary ? !objOwnKeysFiltered(vm, o, true, false, mode == 0, names) : !ownKeys(vm, o, true, false, false, names))
         return JSValue::exception();
@@ -1602,7 +1622,8 @@ NATIVE(functionBind)
         }
         release(len);
     }
-    JSFunction* f = vm.newNativeFunction(vm.protos.function, boundCall, nullptr, nameKey, length);
+    const JSValue none = JSValue::undefined();
+    JSFunction* f = vm.newBoundFunction(target, argc ? args : &none, bound, nameKey, length);
     detail::decRef(nameKey);
     Handle keep = Handle::adopt(toJSValue(f));
     if (longLength > 0) {
@@ -1611,21 +1632,6 @@ NATIVE(functionBind)
     }
     if (JSObject* p = isObject(proto.get()) ? asObject(proto.get()) : nullptr; p != vm.protos.function)
         f->setProto(vm, p);
-    Rare* r = f->rare();
-    r->nativeData = f;
-    retain(self);
-    r->boundTarget = self;
-    f->flags |= JSFunction::kBound;
-    r->boundThis = arg(args, argc, 0);
-    retain(r->boundThis);
-    if (bound) {
-        r->boundArgs = vm.newArray(vm.protos.array, 0, bound);
-        r->boundArgs->appendAll(vm, args + 1, bound);
-        r->boundArgs->vals();  // values, which compiled code copies as they are (the array is never seen by a program)
-    }
-    const bool constructible = (target->flags & JSFunction::kNative) ? (target->flags & JSFunction::kConstructor) != 0 : target->code->constructor;
-    if (constructible)
-        f->flags |= JSFunction::kConstructor;
     return keep.take();
 }
 
@@ -2769,6 +2775,11 @@ NATIVE(stringFromCharCode)
         const Char c = Char(std::uint32_t(args[0].asInt32()) & 0xFFFF);
         return makeString(vm, StringView(&c, 1));
     }
+    if (Char few[8]; argc <= 8 && std::all_of(args, args + argc, [](JSValue v) { return v.isInt32(); })) {
+        for (std::uint32_t i = 0; i < argc; ++i)
+            few[i] = Char(std::uint32_t(args[i].asInt32()) & 0xFFFF);
+        return makeString(vm, StringView(few, argc));
+    }
     String out;
     out.reserve(argc);
     for (std::uint32_t i = 0; i < argc; ++i) {
@@ -3039,6 +3050,28 @@ static inline JSValue searchString(JSValue self, JSValue needle, bool at, std::i
         default: return JSValue::boolean(sub.size() <= start && sameUnits(text.substr(start - sub.size(), sub.size()), sub));
     }
 }
+
+}  // namespace
+
+std::uint64_t findUnitFrom(std::uint64_t self, std::uint64_t unit, std::uint64_t from) noexcept
+{
+    const StringView text = asString(JSValue::raw(self))->text();
+    const JSValue at = JSValue::raw(from);
+    if (!at.isInt32() && !at.isUndefined())
+        return 0;
+    const std::size_t start = at.isInt32() ? std::min<std::size_t>(std::size_t(std::max(at.asInt32(), 0)), text.size()) : 0;
+    const Char sought = Char(unit);
+#if defined(__aarch64__)
+    // (Most often it is near.)
+    if (text.size() - start >= 8)
+        if (const std::uint64_t m = vget_lane_u64(vreinterpret_u64_u8(vmovn_u16(vceqq_u16(vld1q_u16(reinterpret_cast<const std::uint16_t*>(text.data() + start)), vdupq_n_u16(sought)))), 0))
+            return JSValue::int32(std::int32_t(start + (unsigned(__builtin_ctzll(m)) >> 3))).bits;
+#endif
+    const std::size_t found = bi::findUnits(text, StringView(&sought, 1), start);
+    return JSValue::int32(found == StringView::npos ? -1 : std::int32_t(found)).bits;
+}
+
+namespace {
 
 NATIVE(stringIndexOf)
 {
@@ -3445,8 +3478,17 @@ NATIVE(stringSplit)
             out->append(vm, makeSubstring(vm, s.get(), at, count));
     };
     if (sep.empty()) {
-        for (std::size_t i = 0; i < text.size(); ++i)
-            push(i, 1);
+        const auto count = std::uint32_t(std::min(limit, double(text.size())));
+        out = vm.newArray(vm.protos.array, 0, count);
+        keep = Handle::adopt(toJSValue(out));
+        for (std::uint32_t i = 0; i < count; ++i) {
+            const Char c = text[i];
+            const JSValue one = c < 256 ? vm.smallStrings[c] : JSValue::undefined();
+            out->store[i] = one.isUndefined() ? makeSubstring(vm, s.get(), i, 1) : one;
+            retain(one);
+            out->length = i + 1;
+        }
+        out->repack(0);
         return kept();
     }
     std::size_t from = 0;
@@ -6067,6 +6109,7 @@ void VM::installBuiltins()
     method(*this, objectProto, "isPrototypeOf", isPrototypeOf, 1);
     method(*this, functionProto, "call", functionCall, 1);
     functionCallNative = functionCall;
+    boundCallNative = boundCall;
     functionApplyNative = functionApply;
     method(*this, functionProto, "apply", functionApply, 2);
     {

@@ -1609,9 +1609,10 @@ inline JSValue* roomForAdd(VM& vm, JSObject* o, std::uint32_t index)
 /// `o.key = v` as the megamorphic store cache says: true when it did.
 bool megaStore(VM& vm, JSObject* o, Key key, JSValue v)
 {
-    const MegaStore& e = vm.megaStores[VM::megaSlot(o->h.shape, key)];
-    if (e.shape != o->h.shape || e.key != key)
+    const MegaStore* const known = vm.storeOf(o->h.shape, key);
+    if (!known)
         return false;
+    const MegaStore& e = *known;
     if (e.next == 0) {
         storeSlot(o, o->slotAt(e.index), v);
         return true;
@@ -1794,7 +1795,7 @@ void learnAdd(VM& vm, InlineCache& ic, JSObject* o, std::uint32_t before, Key ke
         return;
     Shape* now = o->shapeOf(vm);
     Shape* was = vm.shapeById(before);
-    if (!was || now->parent != was || now->key != key || now->attrs != attr::kDefault)
+    if (!was || now->parent != was || now->root != was->root || now->key != key || now->attrs != attr::kDefault)
         return;
     ValidityCell* cell = nullptr;
     if (throughChain) {
@@ -1849,7 +1850,7 @@ void learnStore(VM& vm, CodeBlock* code, InlineCache& ic, JSObject* o, std::uint
     ic.flags |= InlineCache::kMegaSite;
     if (!found.shape)
         return;
-    MegaStore& e = vm.megaStores[VM::megaSlot(before, key)];
+    MegaStore& e = vm.storePlace(before, key);
     if (e.validity)
         vm.releaseValidity(e.validity);
     detail::incRef(key);
@@ -2137,34 +2138,53 @@ JSArray* newArgumentsRoom(VM& vm, std::uint32_t room)
     return all;
 }
 
-JSArray* captureArguments(VM& vm, const JSValue* args, std::uint32_t argc)
+/// (Compiled code makes the same cells: `GraphEmit::argumentsFor`.) `callee`: with that as its one property, whose slot is in the
+/// cell too, behind the elements.
+JSArray* captureArguments(VM& vm, const JSValue* args, std::uint32_t argc, JSValue callee = JSValue::hole())
 {
-    JSArray* all = vm.newArray(vm.protos.arguments, 0, argc);
-    all->h.cls = std::uint8_t(ObjClass::Arguments);
+    if (argc > JSArray::kMostSmall - 4) {
+        JSArray* all = newArgumentsRoom(vm, argc);
+        all->fillFresh(args, argc);
+        if (!callee.isHole())
+            all->putOwn(vm, vm.atoms.callee, callee, attr::kWritable | attr::kConfigurable);
+        return all;
+    }
+    const std::uint32_t places = std::max((argc + 1) & ~1u, 2u);
+    const std::size_t bytes = JSArray::bytesFor(places);
+    const std::uint32_t root = vm.rootShapeFor(vm.protos.arguments, 0)->id;
+    auto* const all = static_cast<JSArray*>(vm.allocCell(bytes + (callee.isHole() ? 0 : sizeof(SlotsHeader) + 8), Kind::Object, ObjClass::Arguments, 0));
+    all->h.shape = root;
+    all->slots = nullptr;
+    all->store = all->small;
+    all->site = 0;
+    all->capacity = places;
     all->fillFresh(args, argc);
+    if (callee.isHole())
+        return all;
+    auto* const header = reinterpret_cast<SlotsHeader*>(reinterpret_cast<char*>(all) + bytes);
+    header->rare = nullptr;
+    header->capacity = 1;
+    header->pad = 2;
+    all->slots = reinterpret_cast<JSValue*>(header + 1);
+    if (vm.argumentsCalleeShape) {
+        // (The shape the first one got, as a store through a cache does.)
+        all->slots[0] = callee;
+        all->h.shape = vm.argumentsCalleeShape;
+    } else {
+        all->slots[0] = JSValue::undefined();
+        all->putOwn(vm, vm.atoms.callee, callee, attr::kWritable | attr::kConfigurable);
+        if (!all->isDictionary(vm))
+            vm.argumentsCalleeShape = all->h.shape;
+    }
     return all;
 }
 
 JSArray* captureArgumentsFor(VM& vm, const CodeBlock* c, const JSValue* args, std::uint32_t argc, JSValue callee)
 {
-    if (!(c->flags & CodeBlock::kRestOnly)) {
-        JSArray* all = captureArguments(vm, args, argc);
-        if ((c->flags & CodeBlock::kArgsCallee) && isFunction(callee)) {
-            // (A function that is not sloppy, or has other than plain parameters, finds the accessor that throws on
-            // the prototype the engine gives every arguments object.)
-            if (vm.argumentsCalleeShape) {
-                // (The shape the first one got: a slot and the shape, as a store through a cache does.)
-                storeNewSlot(all, roomForAdd(vm, all, 0), callee);
-                all->h.shape = vm.argumentsCalleeShape;
-            } else {
-                retain(callee);
-                all->putOwn(vm, vm.atoms.callee, callee, attr::kWritable | attr::kConfigurable);
-                if (!all->isDictionary(vm))
-                    vm.argumentsCalleeShape = all->h.shape;
-            }
-        }
-        return all;
-    }
+    // (A function that is not sloppy, or has other than plain parameters, finds the accessor that throws on the prototype the
+    // engine gives every arguments object.)
+    if (!(c->flags & CodeBlock::kRestOnly))
+        return captureArguments(vm, args, argc, (c->flags & CodeBlock::kArgsCallee) && isFunction(callee) ? callee : JSValue::hole());
     const std::uint32_t fixed = (c->flags & CodeBlock::kRestRegs) ? restFrom(c) : c->nparams;
     const std::uint32_t n = argc > fixed ? argc - fixed : 0;
     JSArray* const rest = n <= JSArray::kMostSmall ? smallArray(vm, 0, std::max(n, JSArray::kSmall)) : vm.newArray(vm.protos.array, 0, n);
@@ -6436,20 +6456,17 @@ const TextPlan* textPlanOf(VM& vm, JSObject* o) noexcept
 
 static void megaKeepRead(VM& vm, JSObject* o, const MegaEntry& now) noexcept
 {
-    const std::uint32_t i = VM::megaReadSlot(o->h.shape, now.key);
-    MegaEntry& e = vm.megaRead->entry[i];
-    vm.megaUnlink(i);
+    const std::uint64_t tag = VM::megaTag(o->h.shape, now.key);
+    std::uint32_t i = VM::megaReadSlot(o->h.shape, now.key);
+    if (const std::uint64_t had = vm.megaRead->place[i].tag; had && had != tag)
+        i = VM::megaSecond(i);
     if (now.validity)
         vm.retainValidity(now.validity);
     if (now.absent)
         vm.retainValidity(now.absent);
-    if (e.validity)
-        vm.releaseValidity(e.validity);
-    if (e.absent)
-        vm.releaseValidity(e.absent);
     detail::incRef(now.key);
-    if (e.key)
-        detail::decRef(e.key);
+    vm.megaDrop(i);
+    MegaEntry& e = vm.megaRead->entry[i];
     e = now;
     vm.megaLink(i);
     // (Objects of a shape have as many slots in place: each number has its tree. What moves a prototype's others ends the
@@ -6463,7 +6480,7 @@ static void megaKeepRead(VM& vm, JSObject* o, const MegaEntry& now) noexcept
         where = std::int64_t(JSObject::kHeaderBytes + 8 * e.index);
     else
         where = -8 - 8 * std::int64_t(e.index - o->h.aux);
-    vm.megaRead->place[i] = MegaPlace{VM::megaTag(o->h.shape, e.key), where};
+    vm.megaRead->place[i] = MegaPlace{tag, where};
 }
 
 /// After a read of `key` on `o` found a data property where a cache may say so: remember it in the megamorphic table.
@@ -6678,6 +6695,12 @@ bool megaPutRun(VM& vm, JSObject* o, Key key, const Key* names, std::uint32_t n,
         Shape* s = o->cls() == ObjClass::Plain && !o->isProto() && cacheable(vm, o) ? o->shapeOf(vm) : nullptr;
         if (!vm.storeTable() || !s || s->count != first || first + n > o->h.aux)
             return false;
+        // (The code looks at the first place only: an entry in the second one is found here.)
+        if (const MegaStore* const known = vm.storeOf(o->h.shape, key); known && (!known->validity || known->validity->valid) && !(o->h.flags & cellflags::kNotExtensible)) {
+            o->inl()[first] = v;
+            o->h.shape = known->next;
+            return true;
+        }
         for (std::uint32_t k = 0; k < n; ++k)
             if (s->indexOf(names[k]) >= 0 || !plainAdd(vm, o, names[k]))
                 return false;
@@ -6689,7 +6712,7 @@ bool megaPutRun(VM& vm, JSObject* o, Key key, const Key* names, std::uint32_t n,
             s = s->after(vm, names[k], attr::kDefault);
         if (!s)
             return false;
-        megaKeepPut(vm, vm.megaStores[VM::megaSlot(o->h.shape, key)], MegaStore{o->h.shape, first, key, s->id, 0, cell});
+        megaKeepPut(vm, vm.storePlace(o->h.shape, key), MegaStore{o->h.shape, first, key, s->id, 0, cell});
         o->inl()[first] = v;
         o->h.shape = s->id;
         return true;
@@ -6703,15 +6726,16 @@ bool megaPut(VM& vm, JSObject* o, Key key, JSValue v) noexcept
     try {
         if (!vm.storeTable())
             return false;
-        MegaStore& known = vm.megaStores[VM::megaSlot(o->h.shape, key)];
-        MegaStore e = known;
-        if (e.shape != o->h.shape || e.key != key || (e.validity && !e.validity->valid)) {
+        MegaStore e;
+        if (const MegaStore* const known = vm.storeOf(o->h.shape, key); known && (!known->validity || known->validity->valid)) {
+            e = *known;
+        } else {
             // (Learned when it comes again: `megaMissedAgain`.)
-            const bool again = std::exchange(known.missed, o->h.shape) == o->h.shape;
+            const bool again = std::exchange(vm.megaStores[VM::megaSlot(o->h.shape, key)].missed, o->h.shape) == o->h.shape;
             if (!megaFindPut(vm, o, key, again, &e))
                 return false;
             if (again)
-                megaKeepPut(vm, known, e);
+                megaKeepPut(vm, vm.storePlace(o->h.shape, key), e);
         }
         if (!e.next) {
             if (o->isProto())
@@ -7720,7 +7744,7 @@ int jitArrayPushPop(VM& vm, std::uint32_t index)
 int jitGetSuperCtor(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
-    JSObject* p = c.fr->fn->proto(vm);
+    JSObject* p = (c.ins->opcode() == Op::GetSuperCtorOf ? asObject(c.R[c.ins->b]) : c.fr->fn)->proto(vm);
     if (!p || !isFunction(toJSValue(p)) || !isConstructorFn(static_cast<JSFunction*>(p))) {
         setReg(vm, c.R[c.ins->a], noSuperConstructor(vm));
         return 1;
@@ -8543,7 +8567,7 @@ static void keepIndexPut(VM& vm, JSObject* o, std::uint32_t before, std::int32_t
             return;
         if (s->id == before)
             vm.slotReplaced(s, std::uint32_t(at));
-        else if (!s->parent || s->parent->id != before || !vm.plainHoleStores())
+        else if (!s->parent || s->parent->id != before || s->parent->root != s->root || !vm.plainHoleStores())
             return;
         vm.plainIndexPutOf(before, n) = {before, std::uint32_t(at), s->id == before ? 0 : s->id, n};
     } catch (...) {  // (no memory: it is found again)

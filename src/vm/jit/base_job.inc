@@ -277,7 +277,7 @@ bool Baseline::lookAt(VM& vm, CodeBlock* code, std::uint32_t i, CodeLook& look)
     case Op::AsyncLeave: case Op::AsyncStop: case Op::AsyncRet: case Op::AsyncFail: case Op::AsyncIterInit: case Op::AsyncGenNext:
     case Op::GenStart: case Op::Yield: case Op::YieldDelegate: case Op::Await: case Op::GenStep: case Op::GenRaw: case Op::GenFn:
     case Op::GetIteratorObj: case Op::DelegateCall: case Op::DelegateDone: case Op::JNotPairs: case Op::IterPair:
-    case Op::JNotArrayIter: case Op::JNotRest: case Op::RestList: case Op::DefPrivate:
+    case Op::JNotArrayIter: case Op::JNotRest: case Op::RestList: case Op::DefPrivate: case Op::GetSuperCtorOf: case Op::SetNewTarget:
         return true;
     default:
         return false;

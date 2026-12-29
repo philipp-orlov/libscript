@@ -8010,6 +8010,9 @@ std::int32_t Baseline::ssaStringProtoIndex(std::uint32_t i) const
         (i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed)) || code_->atoms[in.c] == vm_.atoms.length)
         return -1;
     JSObject* sp = ssaPrimitiveProto(i);
+    // (The shape that dictionaries share stays when a name goes, and the slots behind it move.)
+    if (const Shape* const s = sp->shapeOf(vm_); s->isDictionary() && !(s->flags & Shape::kCachedDict))
+        return -1;
     std::uint8_t attrs = 0;
     JSValue* slot = sp->findOwn(vm_, code_->atoms[in.c], &attrs);
     if (!slot || (attrs & attr::kAccessor) || !isFunction(*slot))

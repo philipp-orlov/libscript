@@ -932,3 +932,20 @@ TEST(functionsRunInPlaceInAGeneratorKeepTheirFramesTheirVariablesAndTheirStrictn
                  std::string("Error: m\n    at inner (<test>:3:31)\n    at one (<test>:4:29)\n    at outer (<test>:5:37)\n    at <program> (<test>:14:14)140000,4,0"));
     }
 }
+
+// A name that goes from String.prototype moves the slots behind it, which the object's shape does not say once it is a dictionary:
+// a method read on a string is still the one of its name. (In the code of the SSA tier, which x86-64 runs.)
+TEST(aMethodOfAStringIsFoundAfterOthersWentFromItsPrototype)
+{
+    const char* program =
+        "const P = String.prototype; for (let i = 0; i < 6; i++) P['b' + i] = () => i; P.m = () => 'M'; P.n = () => 'N';\n"
+        "const move = i => { const k = 'b' + i % 6, v = P[k]; delete P[k]; P[k] = v; };\n"
+        "const f = () => 'str'.m();\n"
+        "for (let i = 0; i < 20; i++) move(i);\n"
+        "for (let i = 0; i < 3000; i++) f();\n"
+        "let bad = 0; for (let i = 0; i < 400; i++) { move(i); if (f() !== 'M') bad++; }\n"
+        "bad;\n";
+    vmtest::Fixture f;
+    f.vm.tier2Threshold = 60;
+    CHECK_EQ(f.ctx.eval(program, "<test>").toString(), std::string("0"));
+}

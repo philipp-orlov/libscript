@@ -2965,7 +2965,7 @@ bool pairIterator(VM& vm, JSValue iterator, JSValue next) noexcept
     if (!isFunction(next) || !isObject(iterator) || asObject(iterator)->cls() != ObjClass::Iterator)
         return false;
     bi::IteratorState* st = bi::iteratorStateOf(asObject(iterator));
-    if (!st || st->how < bi::IteratorState::kTablePairs || next.bits != vm.origNativeNext[st->family].bits)
+    if (!st || (st->how != bi::IteratorState::kTablePairs && st->how != bi::IteratorState::kArrayPairs) || next.bits != vm.origNativeNext[st->family].bits)
         return false;
     return arrayIterationProtosIntact(vm);
 }

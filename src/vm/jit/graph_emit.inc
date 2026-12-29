@@ -3983,10 +3983,10 @@ struct GraphEmit
         a.raw(0xF1000000u | unsigned(kUndefined) << 10 | unsigned(d) << 5 | kZ);
         cond(EQ, slow);
         a.bind(done);
-        later.push_back([this, r, s, i, d, &bad, &ended, &outside, &have, &slow, &done] {
+        later.push_back([this, r, s, i, d, past = n.cond ? kUndefined : kHole, &bad, &ended, &outside, &have, &slow, &done] {
             Label narrow;
             a.bind(ended);
-            a.rawImm(d, kHole);
+            a.rawImm(d, past);
             a.rawBranch(done);
             a.bind(outside);
             a.rawImm(kT2, StringCell::kRope);

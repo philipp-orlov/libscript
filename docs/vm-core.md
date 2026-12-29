@@ -1046,7 +1046,7 @@ may read the box. While the flag is 1, the slice in the box grows in place; else
   an error there does not close the iterator. A built-in iterator goes the general way (`IterNext`).
 - Along an array, a string or a typed array that iterates as made there is no iterator: the two registers hold the sequence and
   the next index (`arrayIterationIntact`, `stringIterationIntact`, `typedIterationIntact`). The graph tier steps along a string
-  with `NextChar`. Along a typed array of one kind (`GraphLower::alongTyped`) it compares the index with the length, and reads
+  with `NextChar` (past the end a pattern gets undefined, a loop the hole). Along a typed array of one kind (`GraphLower::alongTyped`) it compares the index with the length, and reads
   the element on the way into the body only (`stepTest`, `stepValue`): it needs no value for the end.
 - The start and the early end of an iteration are the same: `iterBegin` calls the `Symbol.iterator` method of an ordinary object
   or a proxy (`JNotPlainIter`), and `iterEnd` calls `return`. An error in the body closes the iterator by `IterClose`.

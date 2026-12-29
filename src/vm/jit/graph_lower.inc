@@ -2802,7 +2802,7 @@ struct GraphLower
         }
         const Id o = asTag(reg(in.b));
         if (op != Op::GetIteratorObj && alongString(i_, within(typeReg(in.b), ty::Str)) && stringIterationIntact(B.vm_, JSValue::cell(B.vm_.atoms.length)) &&
-            (op == Op::IterInit || (!in.c && within(think(in.b + 1u), ty::Int)))) {
+            (op == Op::IterInit || within(think(in.b + 1u), ty::Int))) {
             ckEpoch();
             ckType(o, ty::Str);
             if (op == Op::IterInit) {
@@ -2810,7 +2810,9 @@ struct GraphLower
                 def(kint(0), 1);
             } else {
                 const Id at0 = asI32(reg(in.b + 1u));
-                def(make(NOp::NextChar, ty::Str | ty::Hole, o, at0), 0);
+                const Id v = make(NOp::NextChar, ty::Str | (in.c ? ty::Undef : ty::Hole), o, at0);
+                at(v).cond = in.c ? 1 : 0;  // (past the end: undefined for a pattern, or the mark of the end)
+                def(v, 0);
                 def(make(NOp::AddI, ty::Int, at0, kint(1)), 1);
             }
             return true;

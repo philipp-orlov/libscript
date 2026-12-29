@@ -589,6 +589,16 @@ bool setProperty(VM& vm, JSValue base, Key key, JSValue value, bool strict)
         if (!slot)
             continue;
         if (attrs & attr::kAccessor) {
+            if (vm.stackIsLazy(slot)) {
+                // As a write of the plain value that it is to the program.
+                if (p == receiver) {
+                    retain(value);
+                    p->putOwn(vm, key, value, attr::kWritable | attr::kConfigurable);
+                    return true;
+                }
+                vm.finishStack(p);
+                break;
+            }
             const auto* gs = reinterpret_cast<const GetterSetter*>(slot->asCell());
             if (gs->setter.isUndefined())
                 return refuse(vm, strict, "Cannot set property which has only a getter");

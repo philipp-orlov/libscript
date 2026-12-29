@@ -6040,36 +6040,18 @@ bool VM::finishStack(JSObject* o, bool passes)
     return true;
 }
 
-/// `stack` of an error that nobody has read, by a cache or by code: `this` is the error or an object that inherits from it.
+/// `stack` of an error that nobody has read, by a cache or by code that has found the accessor: what `getPropertyFrom` and
+/// `setProperty` do with it.
 NATIVE(lazyStackGet)
 {
     UNUSED();
-    for (JSObject* o = isObject(self) ? asObject(self) : nullptr; o; o = o->proto(vm))
-        if (vm.stackIsLazy(o)) {
-            return vm.finishStack(o, true) ? getProperty(vm, toJSValue(o), vm.atoms.stack) : JSValue::exception();
-        }
-    return JSValue::undefined();
+    return getProperty(vm, self, vm.atoms.stack);
 }
 
-/// A write before the first read: what a write of a plain value does.
 NATIVE(lazyStackSet)
 {
     UNUSED();
-    if (!isObject(self))
-        return JSValue::undefined();
-    JSObject* const o = asObject(self);
-    if (vm.stackIsLazy(o)) {
-        const JSValue v = arg(args, argc, 0);
-        retain(v);
-        o->putOwn(vm, vm.atoms.stack, v, attr::kWritable | attr::kConfigurable);
-        return JSValue::undefined();
-    }
-    PropDesc d;  // (it inherits from the error)
-    d.hasValue = d.hasWritable = d.hasEnumerable = d.hasConfigurable = true;
-    d.writable = d.enumerable = d.configurable = true;
-    d.value = Handle::retained(arg(args, argc, 0));
-    const int r = objDefineOwnProperty(vm, o, vm.atoms.stack, d);
-    return r < 0 ? JSValue::exception() : r ? JSValue::undefined() : typeError(vm, "Cannot add property stack, object is not extensible");
+    return setProperty(vm, self, vm.atoms.stack, arg(args, argc, 0), true) ? JSValue::undefined() : JSValue::exception();
 }
 
 void VM::attachStack(JSObject* o)

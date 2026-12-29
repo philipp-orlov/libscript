@@ -1693,6 +1693,9 @@ TEST(theFirstLineOfAStackIsMadeAtItsFirstRead)
              "X: m true true true,7,number false false true");
     CHECK_EQ(with("const e = late('X'), o = Object.create(e), p = new Proxy(late('Y'), {}); o.name = 'O'; [head(o.stack), Object.hasOwn(o, 'stack'), desc(e), head(p.stack), head(Reflect.get(late('Z'), 'stack', 1))].join()"),
              "X: m,false,X: m true false true,Y: m,Z: m");
+    CHECK_EQ(with("const o = [1, 2, 3].map(() => Object.freeze(Object.create(late('X')))), w = e => { e.stack = 1; }, s = e => { 'use strict'; e.stack = 1; };"
+                  "let r = ''; w(o[0]); try { s(o[1]); } catch (x) { r = x.name; } [r, Reflect.set(o[2], 'stack', 1), desc(o[0]), head(o[0].stack)].join()"),
+             "TypeError,false,none,X: m");
     // `captureStackTrace` and `stackTraceLimit`: the frames are those of the call.
     CHECK_EQ(with("class C extends Error { constructor(m) { super(m); Error.captureStackTrace(this, C); this.name = 'Cap'; } } function maker() { return new C('m'); }"
                   "const e = maker(); [desc(e), / at (new )?C /.test(e.stack), / at maker /.test(e.stack)].join()"),

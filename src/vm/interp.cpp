@@ -1699,8 +1699,9 @@ bool learnSetter(VM& vm, CodeBlock* code, InlineCache& ic, JSObject* o, Key key)
     }
     if (index < 0 || !(attrs & attr::kAccessor))
         return false;
-    const auto* gs = reinterpret_cast<const GetterSetter*>((holder ? holder : o)->slotAt(std::uint32_t(index))->asCell());
-    if (gs->setter.isUndefined())
+    const JSValue* const slot = (holder ? holder : o)->slotAt(std::uint32_t(index));
+    const auto* gs = reinterpret_cast<const GetterSetter*>(slot->asCell());
+    if (gs->setter.isUndefined() || (holder && vm.stackIsLazy(slot)))  // (a `stack` that is inherited: `o` gets one of its own)
         return true;
     PolyEntry entry;
     entry.shape = o->h.shape;

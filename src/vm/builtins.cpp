@@ -1859,6 +1859,11 @@ JSValue wholeStack(VM& vm, JSObject* o, JSValue frames)
         vm.clearException();
         head = makeString(vm, std::string_view("Error"));
     }
+    // (A message that leaves no room for the frames.)
+    if (std::size_t(asString(head)->length) + asString(frames)->length > ContextImpl::kMaxStringLength) {
+        release(head);
+        head = makeString(vm, std::string_view("Error"));
+    }
     const JSValue whole = fromValue(vm, vm.ctx.concat(asString(head), asString(frames)));
     release(head);
     return whole;

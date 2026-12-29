@@ -6748,7 +6748,7 @@ struct Pass
             }
         std::sort(given.begin(), given.end());
         findOwn(true);
-        // (An object that only ways out want takes the double.)
+        // (An object that only ways out want: they take the double out of its box. It may have to be made after all, or meet another value there.)
         const auto forOwn = [&](const Node& n) { return n.op == NOp::StSlot && isOwn(n.in[0]); };
         bool any = false;
         List<Id> all;  // the phi of the loop and those inside through which it comes round
@@ -6809,8 +6809,6 @@ struct Pass
                 };
                 eachUse([&](Id m, Id v) {
                     const std::uint32_t b = g.nodes[v].block;
-                    if (forOwn(g.nodes[v]))
-                        return;
                     if (g.nodes[v].op == NOp::CkNotBits) {
                         toConst(g.nodes[v], NOp::Proof, 0, 0);
                         return;

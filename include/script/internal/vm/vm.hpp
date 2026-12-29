@@ -178,6 +178,7 @@ struct Atoms
     Key join = nullptr;
     Key callee = nullptr;
     Key message = nullptr;
+    Key stack = nullptr;
     Key stackTraceLimit = nullptr;
     Key flags = nullptr;
     Key exec = nullptr;
@@ -209,7 +210,7 @@ struct Atoms
     Key symDispose = nullptr;
     Key symAsyncDispose = nullptr;
     Key symMetadata = nullptr;
-    Key errorStack = nullptr;  ///< a private name: the stack trace an error was made with (`Error.prototype.stack` reads it)
+    Key errorStack = nullptr;  ///< a private name: the text of the frames an error was made with (`VM::finishStack`)
 };
 
 /// The prototypes of what a primitive is read through. Null until something installs them; a property read on a
@@ -1227,8 +1228,17 @@ struct VM : EngineRuntime, RealmState
     ErrorCode exceptionCode = ErrorCode::Ok;
     /// An error object of the class `code` names, with `message`; owned.
     JSValue makeError(ErrorCode code, std::string_view message);
-    /// Give an error object its `stack`: its name and message, then the calls that lead here.
+    /// Give an error object its `stack`: its name and message, then the calls that lead here. The calls are written down now, as
+    /// text; the name and the message are those that it has when `stack` is first read (`finishStack`).
     void attachStack(JSObject* error);
+    /// The first read of the `stack` of `o`: makes it the plain value that it is to the program. Does nothing to any other object.
+    /// False: the host's handler (`setPrepareStackHandler`) threw, and its exception is pending. Only when it `passes`.
+    bool finishStack(JSObject* o, bool passes = false);
+    /// Whether `o` is an error whose own `stack` nobody has read, or `*slot` is the one of such an error.
+    bool stackIsLazy(JSObject* o);
+    bool stackIsLazy(const JSValue* slot) const noexcept { return *slot == lazyStack && slot->isCell(); }
+    JSValue lazyStack = JSValue::undefined();  ///< the accessor that stands for a `stack` till then
+    bool preparingStack = false;               ///< in the host's handler for a stack
     /// Make an error and leave it pending; returns the exception sentinel, so `return vm.throwError(...)` reads well.
     JSValue throwError(ErrorCode code, std::string_view message);
     void clearException() noexcept;

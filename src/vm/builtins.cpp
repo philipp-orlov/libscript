@@ -732,6 +732,8 @@ bool sameValueOf(JSValue a, JSValue b)
 JSValue defineOrdinaryImpl(VM& vm, JSObject* o, Key key, const PropDesc& desc, bool* rejected)
 {
     o->materialize(vm);
+    if (key == vm.atoms.stack)
+        vm.finishStack(o);
     const JSValue vv = desc.hasValue ? desc.value.get() : JSValue::undefined();
     auto reject = [&]() {
         *rejected = true;
@@ -1073,6 +1075,7 @@ NATIVE(objectFreeze)
         return v;
     }
     o->materialize(vm);
+    vm.finishStack(o);
     ownArgumentsProps(vm, o);
     if (hasElems(o))
         static_cast<JSArray*>(o)->vals();
@@ -1638,6 +1641,17 @@ NATIVE(functionBind)
 // -------------------------------------------------------------------- Error ---
 
 NATIVE(errorToString);
+JSValue wholeStack(VM& vm, JSObject* o, JSValue frames);
+
+/// Whether `Error` has a property `prepareStackTrace` of its own.
+bool preparesStacks(VM& vm)
+{
+    const JSValue* ctor = vm.errorProtos[std::size_t(ErrorCode::Exception)]->findOwn(vm, vm.atoms.constructor);
+    Key k = vm.internKey(std::string_view("prepareStackTrace"));
+    const bool prepares = ctor && isObject(*ctor) && asObject(*ctor)->findOwn(vm, k);
+    detail::decRef(k);
+    return prepares;
+}
 
 JSValue fillError(VM& vm, JSObject* o, JSValue message, JSValue options = JSValue::undefined())
 {
@@ -1666,14 +1680,9 @@ JSValue fillError(VM& vm, JSObject* o, JSValue message, JSValue options = JSValu
         detail::decRef(causeKey);
     }
     vm.attachStack(o);
-    if (vm.ctx.prepareStack) {
-        const JSValue* ctor = vm.errorProtos[std::size_t(ErrorCode::Exception)]->findOwn(vm, vm.atoms.constructor);
-        Key k = vm.internKey(std::string_view("prepareStackTrace"));
-        const bool prepares = ctor && isObject(*ctor) && asObject(*ctor)->findOwn(vm, k);
-        detail::decRef(k);
-        if (prepares && !host::stackPrepared(vm, toJSValue(o)))
-            return JSValue::exception();
-    }
+    // (An error with a `stack` of its own: at its first read, `VM::finishStack`.)
+    if (!vm.ctx.options.ownErrorStack && vm.ctx.prepareStack && preparesStacks(vm) && !host::stackPrepared(vm, toJSValue(o)))
+        return JSValue::exception();
     return JSValue::undefined();
 }
 
@@ -1685,18 +1694,25 @@ NATIVE(errorCaptureStackTrace)
     const JSValue target = arg(args, argc, 0);
     if (!isObject(target) || proxyOf(asObject(target)))
         return typeError(vm, "Invalid argument");
+    const JSValue skip = arg(args, argc, 1);
+    const JSFunction* skipTo = isFunction(skip) ? static_cast<const JSFunction*>(asObject(skip)) : nullptr;
+    if (asObject(target)->cls() == ObjClass::Error && vm.ctx.options.ownErrorStack) {
+        // An error, most often in its constructor, which has yet to set its name.
+        std::string& frames = stackText();
+        vm.appendStack(frames, vm.stackTraceLimit(), skipTo);
+        asObject(target)->putOwn(vm, vm.atoms.errorStack, makeString(vm, std::string_view(frames)), attr::kConfigurable);
+        retain(vm.lazyStack);
+        asObject(target)->putOwn(vm, vm.atoms.stack, vm.lazyStack, attr::kAccessor | attr::kConfigurable);
+        return JSValue::undefined();
+    }
     JSValue header = errorToString(vm, target, nullptr, 0, nullptr);
     if (header.isException())
         return header;
     std::string& text = stackText();
     base::appendUtf8FromUtf16(asString(header)->text(), text);
     release(header);
-    const JSValue skip = arg(args, argc, 1);
-    const JSFunction* skipTo = isFunction(skip) ? static_cast<const JSFunction*>(asObject(skip)) : nullptr;
     vm.appendStack(text, vm.stackTraceLimit(), skipTo);
-    Key k = vm.internKey(std::string_view("stack"));
-    asObject(target)->putOwn(vm, k, makeString(vm, std::string_view(text)), attr::kWritable | attr::kConfigurable);
-    detail::decRef(k);
+    asObject(target)->putOwn(vm, vm.atoms.stack, makeString(vm, std::string_view(text)), attr::kWritable | attr::kConfigurable);
     return JSValue::undefined();
 }
 
@@ -1707,11 +1723,20 @@ NATIVE(errorStackGet)
     if (!isObject(self))
         return typeError(vm, "Error.prototype.stack: this is not an object");
     JSObject* o = asObject(self);
-    const JSValue* text = o->cls() == ObjClass::Error && !proxyOf(o) ? o->findOwn(vm, vm.atoms.errorStack) : nullptr;
+    std::uint8_t attrs = 0;
+    const JSValue* text = o->cls() == ObjClass::Error && !proxyOf(o) ? o->findOwn(vm, vm.atoms.errorStack, &attrs) : nullptr;
     if (!text)
         return JSValue::undefined();
-    retain(*text);
-    return *text;
+    const Handle kept = Handle::retained(*text);
+    if (attrs & attr::kWritable) {
+        retain(kept.get());
+        return kept.get();
+    }
+    // The first read: until now there are the frames alone.
+    const JSValue whole = wholeStack(vm, o, kept.get());
+    retain(whole);
+    o->putOwn(vm, vm.atoms.errorStack, whole, attr::kWritable | attr::kConfigurable);
+    return whole;
 }
 
 /// `set Error.prototype.stack`: a `stack` property of the object's own, never one of Error.prototype.
@@ -1823,6 +1848,20 @@ NATIVE(errorToString)
     *at++ = u' ';
     at = std::copy(rest.begin(), rest.end(), at);
     return makeString(vm, StringView(few, std::size_t(at - few)));
+}
+
+/// The first line of the stack of the error `o`, then `frames`.
+JSValue wholeStack(VM& vm, JSObject* o, JSValue frames)
+{
+    // (`toString` of the language itself, whatever the error has. A getter that throws: as for an error with nothing in it.)
+    JSValue head = errorToString(vm, toJSValue(o), nullptr, 0, nullptr);
+    if (head.isException()) {
+        vm.clearException();
+        head = makeString(vm, std::string_view("Error"));
+    }
+    const JSValue whole = fromValue(vm, vm.ctx.concat(asString(head), asString(frames)));
+    release(head);
+    return whole;
 }
 
 // -------------------------------------------------------------------- Array ---
@@ -5967,28 +6006,69 @@ JSObject* VM::errorProto(ErrorCode code) const noexcept
     return errorProtos[std::size_t(ErrorCode::Exception)];
 }
 
+bool VM::stackIsLazy(JSObject* o)
+{
+    const JSValue* const slot = o->cls() == ObjClass::Error ? o->findOwn(*this, atoms.stack) : nullptr;
+    return slot && stackIsLazy(slot);
+}
+
+bool VM::finishStack(JSObject* o, bool passes)
+{
+    if (!stackIsLazy(o))
+        return true;
+    const Handle frames = Handle::retained(*o->findOwn(*this, atoms.errorStack));
+    Handle whole = Handle::adopt(wholeStack(*this, o, frames.get()));
+    if (!stackIsLazy(o))  // (a getter of the name has read it)
+        return true;
+    o->putOwn(*this, atoms.stack, whole.take(), attr::kWritable | attr::kConfigurable);
+    if (preparingStack || !ctx.prepareStack || !preparesStacks(*this))
+        return true;
+    // (An error that the handler makes, or throws, keeps its text: it would be prepared by the same handler, without end.)
+    preparingStack = true;
+    const bool prepared = host::stackPrepared(*this, toJSValue(o));
+    preparingStack = false;
+    if (prepared)
+        return true;
+    if (passes)
+        return false;
+    clearException();
+    return true;
+}
+
+/// `stack` of an error that nobody has read, by a cache or by code: `this` is the error or an object that inherits from it.
+NATIVE(lazyStackGet)
+{
+    UNUSED();
+    for (JSObject* o = isObject(self) ? asObject(self) : nullptr; o; o = o->proto(vm))
+        if (vm.stackIsLazy(o)) {
+            return vm.finishStack(o, true) ? getProperty(vm, toJSValue(o), vm.atoms.stack) : JSValue::exception();
+        }
+    return JSValue::undefined();
+}
+
+/// A write before the first read: what a write of a plain value does.
+NATIVE(lazyStackSet)
+{
+    UNUSED();
+    if (!isObject(self))
+        return JSValue::undefined();
+    JSObject* const o = asObject(self);
+    if (vm.stackIsLazy(o)) {
+        const JSValue v = arg(args, argc, 0);
+        retain(v);
+        o->putOwn(vm, vm.atoms.stack, v, attr::kWritable | attr::kConfigurable);
+        return JSValue::undefined();
+    }
+    PropDesc d;  // (it inherits from the error)
+    d.hasValue = d.hasWritable = d.hasEnumerable = d.hasConfigurable = true;
+    d.writable = d.enumerable = d.configurable = true;
+    d.value = Handle::retained(arg(args, argc, 0));
+    const int r = objDefineOwnProperty(vm, o, vm.atoms.stack, d);
+    return r < 0 ? JSValue::exception() : r ? JSValue::undefined() : typeError(vm, "Cannot add property stack, object is not extensible");
+}
+
 void VM::attachStack(JSObject* o)
 {
-    // (`toString` of the language itself, unless the error has its own way to a string. An error made on that way gets the usual text,
-    // and one made for that no more than "Error": a way that always throws would make errors without end.)
-    static thread_local int depth = 0;
-    const struct Deeper
-    {
-        int was = depth++;
-        ~Deeper() { depth = was; }
-    } deeper;
-    const Handle own = Handle::adopt(deeper.was ? JSValue::undefined() : getProperty(*this, toJSValue(o), atoms.toString_));
-    const Handle prim = Handle::adopt(deeper.was ? JSValue::undefined() : getProperty(*this, toJSValue(o), atoms.symToPrimitive));
-    const JSValue f = own.get();
-    const bool usual = deeper.was || (prim.get().isUndefined() && isFunction(f) && (static_cast<JSFunction*>(asObject(f))->flags & JSFunction::kNative) &&
-                                      static_cast<JSFunction*>(asObject(f))->rare()->native == errorToString);
-    if (own.get().isException() || prim.get().isException())
-        clearException();
-    JSValue head = JSValue::undefined();
-    if (deeper.was < 2 && (head = usual ? errorToString(*this, toJSValue(o), nullptr, 0, nullptr) : toStringValue(*this, toJSValue(o))).isException())
-        clearException();
-    if (!isString(head))
-        head = makeString(*this, std::string_view("Error"));
     // The frames `captureStack` shows from here: when an error was made with them before, their text is there already.
     const std::size_t limit = stackTraceLimit();
     std::size_t top = frameCount();
@@ -6039,21 +6119,12 @@ void VM::attachStack(JSObject* o)
             now.frames[2 + 2 * k] = place(k);
         }
     }
-    // (A message that leaves no room for the frames: its error is still made.)
-    if (std::size_t(asString(head)->length) + asString(frames.get())->length > ContextImpl::kMaxStringLength) {
-        release(head);
-        head = makeString(*this, std::string_view("Error"));
-    }
-    const JSValue text = fromValue(*this, ctx.concat(asString(head), asString(frames.get())));
-    release(head);
+    // (A private name, which nothing lists. Not writable: the frames alone, `errorStackGet`.)
+    o->putOwn(*this, atoms.errorStack, frames.take(), attr::kConfigurable);
     if (ctx.options.ownErrorStack) {
-        Key k = internKey(std::string_view("stack"));
-        o->putOwn(*this, k, text, attr::kWritable | attr::kConfigurable);
-        detail::decRef(k);
-        return;
+        retain(lazyStack);
+        o->putOwn(*this, atoms.stack, lazyStack, attr::kAccessor | attr::kConfigurable);
     }
-    // (Under a private name: `Error.prototype.stack` is how it is read.)
-    o->putOwn(*this, atoms.errorStack, text, attr::kWritable | attr::kConfigurable);
 }
 
 std::size_t VM::stackTraceLimit()
@@ -6220,7 +6291,13 @@ void VM::installBuiltins()
     value(*this, errorProtoObject, "name", str(*this, "Error"));
     value(*this, errorProtoObject, "message", str(*this, ""));
     method(*this, errorProtoObject, "toString", errorToString, 0);
-    if (!ctx.options.ownErrorStack) {
+    if (ctx.options.ownErrorStack) {
+        if (!lazyStack.isCell()) {  // (one for all realms)
+            JSFunction* const get = newNativeFunction(functionProto, lazyStackGet, nullptr, nullptr, 0);
+            JSFunction* const set = newNativeFunction(functionProto, lazyStackSet, nullptr, nullptr, 1);
+            lazyStack = JSValue::cell(reinterpret_cast<CellPtr>(newGetterSetter(toJSValue(get), toJSValue(set))));
+        }
+    } else {
         Key key = internKey(std::string_view("stack"));
         Key getName = internKey(std::string_view("get stack"));
         Key setName = internKey(std::string_view("set stack"));

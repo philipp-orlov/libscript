@@ -130,6 +130,7 @@ VM::VM(ContextImpl& context) : ctx(context)
     atoms.join = internKey("join");
     atoms.callee = internKey("callee");
     atoms.message = internKey("message");
+    atoms.stack = internKey("stack");
     atoms.stackTraceLimit = internKey("stackTraceLimit");
     atoms.flags = internKey("flags");
     atoms.exec = internKey("exec");

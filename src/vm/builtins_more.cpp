@@ -124,6 +124,8 @@ struct OwnDesc
 bool ownDescriptor(VM& vm, JSObject* o, Key key, OwnDesc& out)
 {
     o->materialize(vm);
+    if (key == vm.atoms.stack)
+        vm.finishStack(o);
     if (argumentsKeyIsInherited(vm, o, key))
         ownArgumentsProps(vm, o);
     const bool frozen = (o->h.flags & cellflags::kFrozen) != 0;
@@ -482,6 +484,7 @@ NATIVE(objectExtensibility)
         const int r = testIntegrity(vm, o, false);
         return r < 0 ? JSValue::exception() : JSValue::boolean(r == 1);
     }
+    vm.finishStack(o);
     if (proxyOf(o) || o->cls() == ObjClass::TypedArray || hasElems(o)) {
         // (An array's elements become properties with attributes of their own.)
         const int r = setIntegrity(vm, o, false);

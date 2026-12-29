@@ -836,9 +836,10 @@ public:
     /// Receives what a queued plain job (`queueMicrotask`, `enqueueMicrotask`) threw. Without a handler the exception is
     /// dropped. What the handler throws is dropped too, as is what an unhandled-rejection handler throws.
     void setJobErrorHandler(std::function<void(const Value&)> handler);
-    /// JavaScript: called with each error that a program makes with `new Error` or one of its kind while `Error` has a
-    /// property `prepareStackTrace` of its own, after the error has its `stack`: the host can put another in its place.
-    /// What the handler throws, the constructor throws.
+    /// JavaScript: called with an error at the first read of its `stack` while `Error` has a property `prepareStackTrace` of
+    /// its own, after the error has its text: the host can put another in its place. What the handler throws, the read
+    /// throws. (Without `Options::ownErrorStack`: when a program makes an error with `new Error` or one of its kind, and
+    /// the constructor throws.)
     void setPrepareStackHandler(std::function<void(const Value& error)> handler);
     /// JavaScript: called for each realm that `new ShadowRealm` makes, while that realm runs: `global`, `eval` and
     /// `function` are that realm's. A shadow realm has the built-in objects of the language and nothing of the host. The

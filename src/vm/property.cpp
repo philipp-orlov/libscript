@@ -267,6 +267,10 @@ JSValue getPropertyFrom(VM& vm, JSObject* start, JSValue receiver, Key key)
             const auto* gs = reinterpret_cast<const GetterSetter*>(slot->asCell());
             if (gs->getter.isUndefined())
                 return JSValue::undefined();
+            if (vm.stackIsLazy(slot)) {
+                // (Here, where the error is known: the receiver may be a proxy, or anything.)
+                return vm.finishStack(o, true) ? getPropertyFrom(vm, o, receiver, key) : JSValue::exception();
+            }
             return callAccessor(vm, gs->getter, receiver, nullptr, 0);
         }
         retain(*slot);

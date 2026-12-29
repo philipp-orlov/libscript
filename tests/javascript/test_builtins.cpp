@@ -1633,11 +1633,84 @@ TEST(aHostCanPrepareTheStacksOfErrors)
     CHECK_EQ(js("Error.prepareStackTrace = () => {}; [new Error('x').stack, RangeError('y').stack, new AggregateError([]).stack,"
                 " new (class E extends Error {})('z').stack].join()"),
              "prepared,prepared,prepared,prepared");
-    CHECK_EQ(js("let r; try { new Error('bad'); } catch (e) { r = e.name + ' ' + e.message; } r"), "TypeError from the handler");
+    CHECK_EQ(js("let r; try { new Error('bad').stack; } catch (e) { r = e.name + ' ' + e.message; } r"), "TypeError from the handler");
     CHECK_EQ(js("delete Error.prepareStackTrace; new Error('x').stack === 'prepared'"), "false");
     CHECK_EQ(calls, 5);
     // A handler that holds a value of the context goes with it.
     context.setPrepareStackHandler([kept = context.eval("({})", "<test>.js", script::Language::JavaScript)](const script::Value&) {});
+}
+
+TEST(theFirstLineOfAStackIsMadeAtItsFirstRead)
+{
+    script::Context::Options options;
+    options.ownErrorStack = true;
+    script::Context own(options), other;
+    int calls = 0;
+    own.setPrepareStackHandler([&](const script::Value& error) {
+        ++calls;
+        if (error.get("message").toString() == "bad")
+            throw script::Error(script::ErrorCode::TypeError, "from the handler");
+        script::Value(error).set("stack", own.str("P " + error.get("name").toString()));
+    });
+    const auto in = [](script::Context& context, const char* source) {
+        return context.eval(std::string("{ const head = s => typeof s === 'string' ? s.split('\\n')[0] : typeof s;"
+                                        "const late = (n, m = 'm') => { const e = new Error(m); e.name = n; return e; };"
+                                        "class H extends Error { constructor(m) { super(m); this.name = 'HttpError'; } }") +
+                                source + "}",
+                            "<test>.js", script::Language::JavaScript)
+            .toString();
+    };
+    const auto js = [&](const char* source) { return in(own, source); };
+    // Both forms of `stack`.
+    for (script::Context* context : {&own, &other}) {
+        CHECK_EQ(in(*context, "class F extends Error { name = 'Field'; } class P extends Error {} P.prototype.name = 'Proto';"
+                              "class T extends Error { toString() { throw 1; } } let engine; try { null.x; } catch (e) { engine = e; e.name = 'E'; e.message = 'w'; }"
+                              "[new H('m'), new F('m'), new P('m'), new T('m'), late('X'), engine].map(e => head(e.stack)).join()"),
+                 "HttpError: m,Field: m,Proto: m,Error: m,X: m,E: w");
+        CHECK_EQ(in(*context, "const e = late('X'); const s = e.stack; e.name = 'Y'; e.message = 'n'; [head(e.stack), s === e.stack, / at late /.test(s)].join()"),
+                 "X: m,true,true");
+        CHECK_EQ(in(*context, "const e = late(''); e.message = '\\n'; const s = e.stack; e.name = 'Y'; e.stack === s"), "true");
+        CHECK_EQ(in(*context, "const e = new Error('m'); Object.defineProperty(e, 'name', { get() { throw 1; } }); head(e.stack)"), "Error");
+        // (Hot, with errors that were read, were written, and were not.)
+        CHECK_EQ(in(*context, "const all = []; for (let i = 0; i < 60; i++) { const e = new H(i); if (i % 3) e.stack; if (i % 5 === 0) e.stack = 'w'; all.push(e); }"
+                              "const read = e => e.stack; let bad = 0;"
+                              "for (let k = 0; k < 200; k++) for (let i = 0; i < 60; i++) if (head(read(all[i])) !== (i % 5 ? 'HttpError: ' + i : 'w')) bad++; bad"),
+                 "0");
+    }
+    // To the program it is a value all the time.
+    const std::string d = "const desc = o => { const d = Object.getOwnPropertyDescriptor(o, 'stack'); return d ? [head(d.value), d.writable, d.enumerable, d.configurable].join(' ') : 'none'; };";
+    const auto with = [&](const char* source) { return js((d + source).c_str()); };
+    CHECK_EQ(with("[desc(late('X')), Reflect.ownKeys(late('X')), Object.keys(late('X')), Object.keys({ ...late('X') })].join('; ')"), "X: m true false true; message,stack,name; name; name");
+    CHECK_EQ(with("const e = late('X'); [delete e.stack, typeof e.stack, desc(e), 'stack' in e].join()"), "true,undefined,none,false");
+    CHECK_EQ(with("const e = late('X'); e.stack = 5; const o = Object.create(late('Y')); o.stack = 6; [desc(e), e.stack, desc(o), o.stack].join()"),
+             "number true false true,5,number true true true,6");
+    CHECK_EQ(with("const e = Object.freeze(late('X')); let w; try { (() => { 'use strict'; e.stack = 1; })(); } catch (x) { w = x.name; } [desc(e), Object.isFrozen(e), w, e.stack === e.stack].join()"),
+             "X: m false false false,true,TypeError,true");
+    CHECK_EQ(with("const s = Object.seal(late('X')), n = Object.preventExtensions(late('Y')); [desc(s), Object.isSealed(s), desc(n), head(n.stack)].join()"),
+             "X: m true false false,true,Y: m true false true,Y: m");
+    CHECK_EQ(with("const a = late('X'), b = late('Y'), c = late('Z'); Object.defineProperty(a, 'stack', { enumerable: true }); Object.defineProperty(b, 'stack', { get: () => 7 });"
+                  "Object.defineProperty(c, 'stack', { value: 1, writable: false }); [desc(a), b.stack, desc(c)].join()"),
+             "X: m true true true,7,number false false true");
+    CHECK_EQ(with("const e = late('X'), o = Object.create(e), p = new Proxy(late('Y'), {}); o.name = 'O'; [head(o.stack), Object.hasOwn(o, 'stack'), desc(e), head(p.stack), head(Reflect.get(late('Z'), 'stack', 1))].join()"),
+             "X: m,false,X: m true false true,Y: m,Z: m");
+    // `captureStackTrace` and `stackTraceLimit`: the frames are those of the call.
+    CHECK_EQ(with("class C extends Error { constructor(m) { super(m); Error.captureStackTrace(this, C); this.name = 'Cap'; } } function maker() { return new C('m'); }"
+                  "const e = maker(); [desc(e), / at (new )?C /.test(e.stack), / at maker /.test(e.stack)].join()"),
+             "Cap: m true false true,false,true");
+    CHECK_EQ(with("const l = Error.stackTraceLimit; Error.stackTraceLimit = 1; const e = late('X'); Error.stackTraceLimit = 0; const n = e.stack.split('\\n').length; Error.stackTraceLimit = l; n"), "2");
+    // `prepareStackTrace`: the one that is there at the first read, once.
+    CHECK_EQ(calls, 0);
+    CHECK_EQ(js("const e = new H('m'); Error.prepareStackTrace = 1; e.name = 'N'; let engine; try { null.x; } catch (x) { engine = x; } [e.stack, e.stack, engine.stack].join()"), "P N,P N,P TypeError");
+    CHECK_EQ(calls, 2);
+    CHECK_EQ(js("const e = new Error('bad'); let r; try { e.stack; } catch (x) { r = x.message; } const f = Object.freeze(new Error('bad')); [r, head(e.stack), head(f.stack)].join()"),
+             "from the handler,Error: bad,Error: bad");
+    CHECK_EQ(js("const e = new Error('m'); delete Error.prepareStackTrace; head(e.stack)"), "Error: m");
+    own.setPrepareStackHandler([thrower = own.eval("(e => { throw new RangeError('thrown ' + e.message); })", "<test>.js", script::Language::JavaScript)](const script::Value& error) {
+        thrower.call({error});
+    });
+    CHECK_EQ(js("Error.prepareStackTrace = 1; const e = new Error('m'); let r; try { e.stack; } catch (x) { r = head(x.stack); } delete Error.prepareStackTrace; r"),
+             "RangeError: thrown m");
+    CHECK_EQ(calls, 4);
 }
 
 TEST(aContextCanGiveEachErrorAStackOfItsOwn)

@@ -2571,6 +2571,11 @@ struct GraphLower
         if (code.code[at].b != r || b == F.blocks.size() || stepTest(b, at, code.code[at].a, kind == 2 ? 2 : 1) == ~0u || !bi::familyIterates(B.vm_, bi::kArrayIterator) ||
             !bi::nothingCloses(B.vm_))
             return 0;
+        // A handler finds the registers as they are here, with no iterator in them: none may go back to the step (one that closes the
+        // iterator, which does nothing here, and leaves the loop may be there).
+        for (const Handler& h : code.handlers)
+            if (comesTo(h.target, at, i))
+                return 0;
         // No other iterator comes to its place on another way.
         for (const graph::FVal& v : F.vals)
             if (v.kind == graph::FVal::Phi && v.alias == kNo && v.reg == r)
@@ -2578,6 +2583,31 @@ struct GraphLower
                     if (const graph::FVal& from = F.vals[F.real(x)]; from.kind == graph::FVal::Def && from.at == i)
                         return 0;
         return kArrayWalk + kind;
+    }
+    /// Whether the code at `from` can come to the instruction `to`, but for ways past `but`.
+    bool comesTo(std::uint32_t from, std::uint32_t to, std::uint32_t but) const
+    {
+        graph::List<std::uint8_t> seen(code.code.size() + 1, 0);
+        graph::List<std::uint32_t> open;
+        const auto go = [&](std::uint32_t j) {
+            if (j < code.code.size() && j != but && !seen[j]) {
+                seen[j] = 1;
+                open.push_back(j);
+            }
+        };
+        for (go(from); !open.empty() && !seen[to];) {
+            const std::uint32_t j = open.back();
+            open.pop_back();
+            const Op op = code.code[j].opcode();
+            if (op != Op::Jmp && op != Op::Ret && op != Op::Throw && op != Op::ThrowError)
+                go(opt::nextOf(code, j));
+            if (const std::int64_t t = opt::jumpTarget(code, j); t >= 0)
+                go(std::uint32_t(t));
+            for (const Handler& h : code.handlers)
+                if (j >= h.start && j < h.end)
+                    go(h.target);
+        }
+        return seen[to];
     }
     /// What such a walk in the register `r` gives, or -1.
     int walksArray(unsigned r) const

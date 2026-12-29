@@ -2951,7 +2951,7 @@ struct GraphLower
         ValidityCell* const ofArray = vm.validityOf(vm.protos.array);
         ValidityCell* const ofNext = vm.validityOf(family);
         if (!iter || !next || *iter != vm.origArrayValues || *next != vm.origIteratorNext || !ofArray->valid || !ofNext->valid ||
-            family->findOwn(vm, vm.atoms.return_))
+            hasReturn(vm, family))
             return false;
         const Id shape = ckShape(o, i_ < code.prof.size() && (code.prof[i_] & 4) && vm.matchShape ? vm.matchShape : vm.arrayRootShape);
         if (i_ < code.prof.size() && !(code.prof[i_] & 3) && !noted(i_, note::Ran))

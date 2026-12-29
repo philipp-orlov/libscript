@@ -751,8 +751,7 @@ bool argsListIs(VM& vm, JSValue v, std::uint32_t want)
     return !(want & 0x8000u) || arrayIterationProtosIntact(vm);
 }
 
-/// Whether the iterators of a family have a `return`: their prototype as made has none, nor has the one of all iterators.
-static bool hasReturn(VM& vm, JSObject* family)
+bool hasReturn(VM& vm, JSObject* family)
 {
     return family->proto(vm) != vm.protos.iterator || family->findOwn(vm, vm.atoms.return_) || vm.protos.iterator->findOwn(vm, vm.atoms.return_);
 }
@@ -830,9 +829,9 @@ bool stringIterationIntact(VM& vm, JSValue v)
     const JSValue* it = vm.protos.string->findOwn(vm, vm.atoms.symIterator);
     JSObject* const family = vm.protos.iteratorFamilies[bi::kStringIterator];
     const JSValue* next = family->findOwn(vm, vm.atoms.next);
-    if (!it || *it != vm.origStringIterator || !next || *next != vm.origNativeNext[bi::kStringIterator])
+    if (!it || *it != vm.origStringIterator || !next || *next != vm.origNativeNext[bi::kStringIterator] || hasReturn(vm, family))
         return false;
-    if (vm.watchMethod(vm.protos.string, vm.protos.string) && vm.watchMethod(family, family))
+    if (vm.watchMethod(vm.protos.string, vm.protos.string) && vm.watchMethod(family, family) && vm.watchMethod(vm.protos.iterator, vm.protos.iterator))
         vm.stringIterationEpoch = vm.globalEpoch;
     return true;
 }

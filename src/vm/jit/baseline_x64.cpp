@@ -2799,6 +2799,29 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaDatePart(std::uint64_t self, 
     return datePartQuick(JSValue::raw(self), std::uintptr_t(part), &out) ? out.bits : 0;
 }
 
+/// Whether a value that comes into a loop from the baseline code is what the code there takes it for (`Baseline::ssaMadeAs`).
+extern "C" SCRIPT_JIT_ABI int scriptVmSsaMadeAs(VM* vm, std::uint64_t bits, std::uint64_t what)
+{
+    const JSValue v = JSValue::raw(bits);
+    if (what == 1) {
+        bool one = false;
+        for (unsigned w = 0; w < 8 && !one; ++w) {
+            const JSValue n = vm->typeofName(w);
+            one = n.bits == bits;
+            vm::release(n);
+        }
+        return one;
+    }
+    if (what == 2) {
+        if (!isString(v) || asString(v)->length != 1)
+            return 1;
+        const char16_t unit = asString(v)->text()[0];
+        return unit >= 256 || vm->smallStrings[unit].bits == bits;
+    }
+    return isFunction(v) && static_cast<JSFunction*>(asObject(v))->code &&
+           static_cast<JSFunction*>(asObject(v))->code->uid == reinterpret_cast<const CodeBlock*>(what)->uid;
+}
+
 extern "C" SCRIPT_JIT_ABI JSObject* scriptVmSsaNewObject(VM* vm, std::uint32_t shape, std::uint32_t aux)
 {
     try {
@@ -6614,6 +6637,7 @@ private:
     std::vector<std::uint8_t> ssaGuessed_;
     bool ssaDecide(const ssa::Graph& g);
     bool ssaMadeObject(const ssa::Graph& g, std::uint32_t v) const;
+    std::uint64_t ssaMadeAs(std::uint32_t v) const;
     bool ssaAbsentConst(const ssa::Graph& g, std::uint32_t i, std::uint64_t* bits);
     void ssaTypeofGuard(std::uint32_t i);
     bool ssaConstStrings(std::uint32_t va, std::uint32_t vb, bool* same) const;

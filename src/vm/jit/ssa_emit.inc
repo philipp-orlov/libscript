@@ -2303,10 +2303,29 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
         // A value that is not taken says which register it was (`VM::entryBlame`), so that the next compile knows what
         // the register held: one label per value checked, bound below.
         std::vector<std::pair<unsigned, std::unique_ptr<Label>>> blames;
+        // What the frame brings must be what the graph says of it, and the graph knows only the ways it has. The baseline code
+        // may have run another one: `if (o === null) x = 2;`, where `o` is a constant by now and the graph's `x` is 1. So all
+        // that the code takes from how a value is made is tested here. First what needs a call, before anything is loaded.
+        for (unsigned r = 0; r < nregs; ++r)
+            if (const std::uint64_t what = ssaMadeAs(bl.nameIn[r])) {
+                a_.mov(RDI, R12);
+                a_.mov(RSI, R(r));
+                a_.movImm(RDX, what);
+                a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmSsaMadeAs));
+                a_.callC(RAX);
+                a_.test32(RAX, RAX);
+                a_.jcc(CE, bad);
+            }
         for (unsigned r = 0; r < nregs; ++r) {
             const std::uint32_t v = bl.nameIn[r];
-            if (v == ssa::kNone || done[v])
+            if (v == ssa::kNone)
                 continue;
+            if (done[v]) {  // (a second register of the value)
+                a_.mov(RAX, R(r));
+                a_.cmp(RAX, R(unsigned(std::find(bl.nameIn.begin(), bl.nameIn.end(), v) - bl.nameIn.begin())));
+                a_.jcc(CNE, bad);
+                continue;
+            }
             done[v] = 1;
             Label& miss = *blames.emplace_back(r, std::make_unique<Label>()).second;
             a_.mov(RAX, R(r));
@@ -2316,10 +2335,11 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
             // value too.
             const ssa::Value& sv = g.values[v];
             const Op op = sv.kind == ssa::Value::Def ? code_->code[sv.at].opcode() : Op::Nop;
-            if (sval_[v].isConst && (op == Op::TypeOf || op == Op::GetUpval || op == Op::GetBox || op == Op::GetGlobal || op == Op::GetProp)) {
+            if (sval_[v].isConst) {
+                const bool taken = op == Op::TypeOf || op == Op::GetUpval || op == Op::GetBox || op == Op::GetGlobal || op == Op::GetProp;
                 a_.movImm(RDX, sval_[v].bits);
                 a_.cmp(RAX, RDX);
-                a_.jcc(CNE, miss);
+                a_.jcc(CNE, taken ? miss : bad);
             }
             if (v < virt_.size() && virt_[v]) {
                 // A phi of objects never made (`ssaPlanLoopVirtual`): the object the baseline code has, of the shape,
@@ -2399,46 +2419,48 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                 a_.test32(RAX, RAX);
                 a_.jcc(CS, bad);
             }
-            // What the loop's code takes as known of it.
-            for (const Fact& f : headerFacts_[b]) {
-                if (f.v != v)
-                    continue;
-                const std::uint8_t bits = std::uint8_t(f.bits & ~vDef_[v]);
+            // What the loop's code takes as known of it, and what is known of it by how it is made.
+            const auto test = [&](std::uint8_t bits, std::uint32_t shape, Label& no) {
                 if (bits & kVInt) {
-                    needInt(RAX, miss);
+                    needInt(RAX, no);
                 } else if (bits & kVBool) {
                     a_.mov(RDX, RAX);
                     a_.aluI(4, RDX, -2);
                     a_.cmpI(RDX, std::int32_t(kFalse));
-                    a_.jcc(CNE, miss);
+                    a_.jcc(CNE, no);
                 } else if (bits & (kVObj | kVArray | kVTyped | kVKinds)) {
-                    needObject(RAX, miss);
+                    needObject(RAX, no);
                     if (bits & (kVArray | kVTyped | kVKinds)) {
                         a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(bits & kVArray ? ObjClass::Array : bits & kVTyped ? ObjClass::TypedArray
                                                                   : bits & kVNumArr ? ObjClass::NumArray : ObjClass::IntArray));
-                        a_.jcc(CNE, miss);
+                        a_.jcc(CNE, no);
                     }
                     if (bits & kVTyped) {
                         a_.cmpI8(mem(RAX, kTypedKind), typedKind_[v]);
-                        a_.jcc(CNE, miss);
+                        a_.jcc(CNE, no);
                     }
                 } else if (bits & kVNotCell) {
                     Label ok;
                     a_.test(RAX, R15);
                     a_.jcc(CNE, ok);
                     a_.test(RAX, RAX);
-                    a_.jcc(CNE, miss);
+                    a_.jcc(CNE, no);
                     a_.bind(ok);
                 }
-                if (f.shape) {
+                if (shape) {
                     // (A shape the head takes as known: of a value from before a loop that changes none, or of a phi of
                     // objects made in it.)
                     a_.test(RAX, R15);
-                    a_.jcc(CNE, miss);
-                    a_.cmpI32(mem(RAX, 0), std::int32_t(f.shape));
-                    a_.jcc(CNE, miss);
+                    a_.jcc(CNE, no);
+                    a_.cmpI32(mem(RAX, 0), std::int32_t(shape));
+                    a_.jcc(CNE, no);
                 }
-            }
+            };
+            if (!sval_[v].isConst && sval_[v].rep == kRepTagged)
+                test(std::uint8_t(vDef_[v] | (ssaMadeObject(g, v) ? kVObj : 0)), 0, bad);
+            for (const Fact& f : headerFacts_[b])
+                if (f.v == v)
+                    test(std::uint8_t(f.bits & ~vDef_[v]), f.shape, miss);
         }
         // The globals read before the loops this head is in, and what is checked of them. (A value that is dead at this head,
         // in code that leaves the loop around it, is not loaded, and nothing from here on reads what a test of it lets pass.)
@@ -2790,6 +2812,22 @@ bool Baseline::ssaMadeObject(const ssa::Graph& g, std::uint32_t v) const
         return false;
     const Op op = code_->code[g.values[v].at].opcode();
     return op == Op::NewObject || op == Op::NewArray || op == Op::Closure;
+}
+
+/// What `scriptVmSsaMadeAs` is to test of a value that comes in from the baseline code: 0 nothing, 1 one of the names that
+/// `typeof` gives, 2 a character as a read of one gives it, else the code (`CodeBlock`) of the function that it is.
+std::uint64_t Baseline::ssaMadeAs(std::uint32_t v) const
+{
+    if (v == ssa::kNone || sval_[v].isConst || ssa_->values[v].kind != ssa::Value::Def)
+        return 0;
+    const std::uint32_t at = ssa_->values[v].at;
+    const Ins& in = code_->code[at];
+    if (in.opcode() == Op::TypeOf)
+        return 1;
+    if (native_[at] && ssaStringSite(at) && !ssaPrivateSite(at))
+        return 2;
+    return in.opcode() == Op::Closure && in.a == ssa_->values[v].reg && in.b < code_->children.size()
+               ? reinterpret_cast<std::uint64_t>(code_->children[in.b]) : 0;
 }
 
 /// The read at `i` of a property that a literal made here does not have, nor anything it inherits from (its cache says so):

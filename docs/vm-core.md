@@ -956,6 +956,12 @@ an int32 sum through a call that turned into a double stayed with the template f
 Baseline code notes the kind of a call's result in the profile as the interpreter does. A tier-2 block that was retired
 says so (`Tier2Code::retired`), so a block with a merged copy is made again too.
 
+**A loop entered from a way that the code does not have.** The graph of the SSA tier leaves out the ways that a constant or the
+profile rules out. The baseline code may have run such a way before: `if (o === null) x = 2;`, where `o` is a constant by the time
+the code is made. So the way in also tests what the code takes from how a value is made: a constant, two registers of one
+value, a boolean, an object, the code of a closure, a name that `typeof` gives, a character (`ssaMadeAs`). A value that fails
+teaches the profile nothing. It counts as an exit, and the frame goes on in the baseline code.
+
 **Calls run in place that keep leaving.** A call whose inlined body has left three times at its first instruction gets
 a strike (`Tier1Code::inlineLeft`); with two, the call is not run in place any more and `ssa::preferTier2` does not
 count it.

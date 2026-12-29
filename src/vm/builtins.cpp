@@ -2041,14 +2041,14 @@ NATIVE(arrayJoin)
             else
                 plain = e.isNullish() || (e.isHole() && vm.plainHoles(a));
         }
+        if (plain && n == 1 && isString(a->get(0))) {  // (also a text of the host's that is longer than a program can make one)
+            const JSValue only = a->get(0);
+            retain(only);
+            return only;
+        }
         if (plain && total > ContextImpl::kMaxStringLength)
             return vm.throwError(ErrorCode::RangeError, "Invalid string length");
         if (plain) {
-            if (n == 1 && isString(a->get(0))) {
-                const JSValue only = a->get(0);
-                retain(only);
-                return only;
-            }
             for (std::uint32_t i = 0; i < n; ++i)
                 if (isString(a->get(i)))
                     (void)asString(a->get(i))->text();  // (a rope made flat first: that asks for memory, the cell below too)

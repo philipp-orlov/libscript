@@ -6039,6 +6039,11 @@ void VM::attachStack(JSObject* o)
             now.frames[2 + 2 * k] = place(k);
         }
     }
+    // (A message that leaves no room for the frames: its error is still made.)
+    if (std::size_t(asString(head)->length) + asString(frames.get())->length > ContextImpl::kMaxStringLength) {
+        release(head);
+        head = makeString(*this, std::string_view("Error"));
+    }
     const JSValue text = fromValue(*this, ctx.concat(asString(head), asString(frames.get())));
     release(head);
     if (ctx.options.ownErrorStack) {

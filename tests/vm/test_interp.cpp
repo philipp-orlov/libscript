@@ -949,3 +949,22 @@ TEST(aMethodOfAStringIsFoundAfterOthersWentFromItsPrototype)
     f.vm.tier2Threshold = 60;
     CHECK_EQ(f.ctx.eval(program, "<test>").toString(), std::string("0"));
 }
+
+// Compiled code writes the text of a small number over it where the pieces of a text are: an argument that the same number is, in
+// the same register, is a number still.
+TEST(aNumberInATextIsStillANumberInTheArgumentAfterIt)
+{
+    const char* program =
+        "let seen = '', texts = 0, h = 0; const none = [];\n"
+        "const mix = (h, x) => { const t = typeof x === 'string' ? x : String; return h * 31 + t.length | 0; };\n"
+        "function run(s, t, u, n, m, on) {\n"
+        "  if (typeof n === 'number') seen = 'x';\n"
+        "  for (let i = 0; i < 9; i++) if (i === n) seen = 'x';\n"
+        "  for (const x of [seen, ...none]) h = mix(h, x);\n"
+        "}\n"
+        "const once = (n, on) => { seen = 'global'; h = 0; run(1, 't' + n + 'uvw', 'u', n, 0, on); };\n"
+        "for (let n = 0; n < 40000; n++) { once(1); if (seen !== 'x') texts++; }\n"
+        "texts;\n";
+    vmtest::Fixture f;
+    CHECK_EQ(f.ctx.eval(program, "<test>").toString(), std::string("0"));
+}

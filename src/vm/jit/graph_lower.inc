@@ -1045,6 +1045,10 @@ struct GraphLower
         }
         for (std::uint16_t r : e.wr)
             f.writes.push_back(r);
+        // (A small number among the pieces of a text becomes its text in the frame: `ropeStubs`, `TextStubs::appendAll`.)
+        if (const Ins& in = code.code[i_]; in.opcode() == Op::StrCat || in.opcode() == Op::AppendAll)
+            for (unsigned r = in.b; r < unsigned(in.b) + in.c; ++r)
+                f.writes.push_back(std::uint16_t(r));
         f.wipes = wipes;
         G.calls.push_back(std::move(f));
         return std::uint32_t(G.calls.size() - 1);

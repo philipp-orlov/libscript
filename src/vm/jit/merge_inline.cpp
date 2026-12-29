@@ -145,8 +145,7 @@ bool startsOther(const CodeBlock* C) { return C->gen && C->gen->starts; }
 /// what a step has and with its handlers, which the copy keeps.
 bool stepMergeable(const CodeBlock* C)
 {
-    if (!C->gen || !C->gen->of || C->code.size() > kMergeMaxStep || C->lines.size() != C->code.size() || C->nregs > 250 ||
-        (C->flags & CodeBlock::kLazy))
+    if ((C->flags & CodeBlock::kLazy) || !C->gen || !C->gen->of || C->code.size() > kMergeMaxStep || C->lines.size() != C->code.size() || C->nregs > 250)
         return false;
     for (std::uint32_t j = 0; j < C->code.size(); j = opt::nextOf(*C, j)) {
         const Op op = C->code[j].opcode();
@@ -463,6 +462,8 @@ bool plainConstructor(const CodeBlock& C)
 bool mergeable(VM& vm, const CodeBlock* C, unsigned argc, bool extraArgs = false, bool forNew = false, int upvals = 0,
                std::uint32_t most = kMergeMaxCallee, JSFunction* self = nullptr, bool fnThere = false)
 {
+    if (C->flags & CodeBlock::kLazy)  // (a stub: it has its header only)
+        return false;
     const std::uint32_t n = std::uint32_t(C->code.size());
     if (forNew && !C->constructor)
         return false;
@@ -483,7 +484,7 @@ bool mergeable(VM& vm, const CodeBlock* C, unsigned argc, bool extraArgs = false
         return false;
     if (C->flags & (CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | (rest ? 0u : std::uint32_t(CodeBlock::kNeedsArgs)) |
                     (forNew ? 0u : std::uint32_t(CodeBlock::kClassConstructor)) | CodeBlock::kProgram |
-                    (forNew ? 0u : std::uint32_t(CodeBlock::kDerived)) | CodeBlock::kLazy))
+                    (forNew ? 0u : std::uint32_t(CodeBlock::kDerived))))
         return false;
     if (restRegs(C)) {
         if (argc > restFrom(C) + 16)

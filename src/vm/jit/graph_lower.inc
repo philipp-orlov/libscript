@@ -1415,7 +1415,7 @@ struct GraphLower
     {
         const CodeBlock* const c = (f->flags & JSFunction::kNative) ? nullptr : f->code;
         JSValue regs[8] = {};
-        if (!c || c->code.empty() || c->code.size() > 24 || c->nregs > std::size(regs) || !c->handlers.empty() || (c->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync)))
+        if (!c || (c->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync)) || c->code.empty() || c->code.size() > 24 || c->nregs > std::size(regs) || !c->handlers.empty())
             return false;
         for (std::uint32_t i = 0; i < c->code.size();) {
             const Ins& in = c->code[i];
@@ -1508,8 +1508,8 @@ struct GraphLower
         JSFunction* const f = getterOf(e);
         const CodeBlock* const c = f ? f->code : nullptr;
         Reg regs[24];
-        if (!c || c->code.empty() || c->code.size() > 64 || c->nregs > std::size(regs) || !c->handlers.empty() ||
-            (c->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync)) || (!out && !vm.watchMethod(B.liveShape(e.shape)->proto, e.holder)))
+        if (!c || (c->flags & (CodeBlock::kLazy | CodeBlock::kGenerator | CodeBlock::kAsync)) || c->code.empty() || c->code.size() > 64 ||
+            c->nregs > std::size(regs) || !c->handlers.empty() || (!out && !vm.watchMethod(B.liveShape(e.shape)->proto, e.holder)))
             return false;
         if (out) {
             ckEpoch();

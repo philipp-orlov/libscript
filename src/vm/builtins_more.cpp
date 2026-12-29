@@ -525,7 +525,8 @@ NATIVE(objectHasOwn)
     if (!k)
         return JSValue::exception();
     PropDesc d;
-    const int has = objGetOwnProperty(vm, asObject(obj.get()), k, &d);
+    // (A `stack` that nobody has read is there; to ask for that does not read it, as in compiled code.)
+    const int has = k == vm.atoms.stack && vm.stackIsLazy(asObject(obj.get())) ? 1 : objGetOwnProperty(vm, asObject(obj.get()), k, &d);
     detail::decRef(k);
     return has < 0 ? JSValue::exception() : JSValue::boolean(has == 1);
 }

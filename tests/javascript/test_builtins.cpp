@@ -1696,6 +1696,10 @@ TEST(theFirstLineOfAStackIsMadeAtItsFirstRead)
     CHECK_EQ(with("const o = [1, 2, 3].map(() => Object.freeze(Object.create(late('X')))), w = e => { e.stack = 1; }, s = e => { 'use strict'; e.stack = 1; };"
                   "let r = ''; w(o[0]); try { s(o[1]); } catch (x) { r = x.name; } [r, Reflect.set(o[2], 'stack', 1), desc(o[0]), head(o[0].stack)].join()"),
              "TypeError,false,none,X: m");
+    // (To ask whether it is there reads nothing, in new code and in hot code.)
+    CHECK_EQ(with("const has = e => Object.hasOwn(e, 'stack') && e.hasOwnProperty('stack') && 'stack' in e, seen = new Set();"
+                  "for (let i = 0; i < 4000; i++) { const e = new Error('m'); const h = has(e); e.name = 'X'; seen.add(h + head(e.stack)); } [...seen].join()"),
+             "trueX: m");
     // `captureStackTrace` and `stackTraceLimit`: the frames are those of the call.
     CHECK_EQ(with("class C extends Error { constructor(m) { super(m); Error.captureStackTrace(this, C); this.name = 'Cap'; } } function maker() { return new C('m'); }"
                   "const e = maker(); [desc(e), / at (new )?C /.test(e.stack), / at maker /.test(e.stack)].join()"),

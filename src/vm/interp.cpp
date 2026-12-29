@@ -5967,20 +5967,18 @@ L_CheckObject:
     NEXT();
 L_IterClose: {
     const std::uint32_t it = ins->a;
-    if (bi::walksTable(R[it], R[it + 1])) [[unlikely]] {
-        const JSValue iterator = bi::tableWalkIterator(vm, R[it], R[it + 1]);
-        R[it + 1] = JSValue::undefined();
-        if (iterator.isUndefined())
+    JSValue iterator = R[it];
+    if (bi::walksTable(iterator, R[it + 1])) [[unlikely]] {
+        // (Its register keeps the table: compiled code may have written that once, before a loop with this in it.)
+        iterator = bi::tableWalkIterator(vm, iterator, R[it + 1]);
+        if (iterator.isUndefined()) {
+            R[it + 1] = iterator;
             NEXT();
-        setReg<Def>(vm, R[it], iterator);
-        R[it + 1] = vm.noNext;  // (it is still to be closed)
-        if constexpr (!Def)
-            retain(vm.noNext);
-    }
-    if (!isFunction(R[it + 1]) && R[it + 1] != vm.noNext)
+        }
+    } else if (!isFunction(R[it + 1]) && R[it + 1] != vm.noNext) {
         NEXT();
+    }
     const bool quiet = ins->b != 0;
-    const JSValue iterator = R[it];
     {
         clearReg<Def>(R[it + 1]);
     }

@@ -753,8 +753,12 @@ bool argsListIs(VM& vm, JSValue v, std::uint32_t want)
 
 bool hasReturn(VM& vm, JSObject* family)
 {
-    return family->proto(vm) != vm.protos.iterator || family->findOwn(vm, vm.atoms.return_) || vm.protos.iterator->findOwn(vm, vm.atoms.return_);
+    return family->proto(vm) != vm.protos.iterator || family->findOwn(vm, vm.atoms.return_) || vm.protos.iterator->findOwn(vm, vm.atoms.return_) ||
+           vm.protos.object->findOwn(vm, vm.atoms.return_);
 }
+
+/// The two objects behind the prototypes of the iterators, where `hasReturn` looks too, move the epoch when they change.
+static bool watchReturn(VM& vm) { return vm.watchMethod(vm.protos.iterator, vm.protos.iterator) && vm.watchMethod(vm.protos.object, vm.protos.object); }
 
 bool arrayIterationProtosIntact(VM& vm)
 {
@@ -768,7 +772,7 @@ bool arrayIterationProtosIntact(VM& vm)
     if (!next || *next != vm.origIteratorNext || hasReturn(vm, family))  // (a `return` is called at an early end)
         return false;
     // Both as made: so they stay while nothing changes either object (a change moves the epoch).
-    if (vm.watchMethod(vm.protos.array, vm.protos.array) && vm.watchMethod(family, family) && vm.watchMethod(vm.protos.iterator, vm.protos.iterator))
+    if (vm.watchMethod(vm.protos.array, vm.protos.array) && vm.watchMethod(family, family) && watchReturn(vm))
         vm.arrayIterationEpoch = vm.globalEpoch;
     return true;
 }
@@ -789,7 +793,7 @@ bool typedIterationProtosIntact(VM& vm, ElemKind kind)
     const JSValue* const next = family->findOwn(vm, vm.atoms.next);
     if (!it || *it != vm.origTypedValues || !next || *next != vm.origIteratorNext || hasReturn(vm, family))
         return false;
-    if (vm.watchMethod(proto, base) && vm.watchMethod(family, family) && vm.watchMethod(vm.protos.iterator, vm.protos.iterator)) {
+    if (vm.watchMethod(proto, base) && vm.watchMethod(family, family) && watchReturn(vm)) {
         vm.typedIterationEpoch = vm.globalEpoch;
         vm.typedIterationKinds |= bit;
     }
@@ -831,7 +835,7 @@ bool stringIterationIntact(VM& vm, JSValue v)
     const JSValue* next = family->findOwn(vm, vm.atoms.next);
     if (!it || *it != vm.origStringIterator || !next || *next != vm.origNativeNext[bi::kStringIterator] || hasReturn(vm, family))
         return false;
-    if (vm.watchMethod(vm.protos.string, vm.protos.string) && vm.watchMethod(family, family) && vm.watchMethod(vm.protos.iterator, vm.protos.iterator))
+    if (vm.watchMethod(vm.protos.string, vm.protos.string) && vm.watchMethod(family, family) && watchReturn(vm))
         vm.stringIterationEpoch = vm.globalEpoch;
     return true;
 }

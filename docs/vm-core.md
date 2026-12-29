@@ -1068,7 +1068,7 @@ of its own, but no `Symbol.iterator`.) The two registers
 hold the table and, as a number, the sequence of the entry given last. The sequences of a table's entries have no gaps until
 entries move up over deleted ones, so compiled code finds the next entry by a subtraction and checks its number; past a deleted
 entry the runtime searches. A table with gaps gets the iterator, which knows its place. `IterClose` of a walk makes the iterator
-only when something gave its prototypes a `return`.
+only when something gave its prototypes a `return`, and leaves the table in its register: compiled code may write that once, before a loop.
 In the graph tier `for (const k of m.keys())` makes no iterator either, nor do `m.values()`, `m.entries()` and those of a Set, where
 nothing else reads what the call gives (`walkMade`, `walkCall`). The call then begins the walk. The state of a walk of keys or of values
 is negative: `walk::kKeys` or `walk::kValues` over the number of the entry. The runtime gives a pair, a key or a value by it, so a way

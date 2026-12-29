@@ -173,7 +173,7 @@ std::string describe(VM& vm, JSValue v);
 bool arrayIterationIntact(VM& vm, JSValue v);
 /// Whether a plain array iterates as made: `Array.prototype[Symbol.iterator]` and the array iterator's `next` as they were.
 bool arrayIterationProtosIntact(VM& vm);
-/// Whether the iterators of a family have a `return`: their prototype as made has none, nor has the one of all iterators.
+/// Whether the iterators of a family have a `return`: their prototype as made has none, nor has the one of all iterators, nor `Object.prototype`.
 bool hasReturn(VM& vm, JSObject* family);
 /// Whether `v` is a string and strings iterate as made, so that its characters can be taken by index.
 bool stringIterationIntact(VM& vm, JSValue v);

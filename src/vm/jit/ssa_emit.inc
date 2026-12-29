@@ -5807,6 +5807,16 @@ bool Baseline::ssaPlanLoopVirtual(ssa::Graph& g)
     for (ssa::Value& sv : g.values)
         for (std::uint32_t& v : sv.in)
             v = real(v);
+    // (A second read of a field, `o.x + o.x`, has the name of the first by now, `ssaLoadElim`.)
+    for (std::uint32_t& v : g.defBase)
+        v = real(v);
+    // (And what such an object holds: a field that a round only passes on was read from the object before, `new K(o.x)`.)
+    for (VirtObject& o : virtObjs_)
+        for (VirtField& f : o.fields)
+            f.value = real(f.value);
+    for (std::vector<std::uint32_t>& feeds : virtFeeds_)
+        for (std::uint32_t& v : feeds)
+            v = real(v);
     return true;
 }
 

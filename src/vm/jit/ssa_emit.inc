@@ -739,7 +739,8 @@ void Baseline::ssaLoopGuards(std::uint32_t from, std::uint32_t to)
         needString(RAX, bad);
     }
     ssaProtoGuards(lg, bad);
-    ssaGetterGuards(lg, bad);
+    for (const auto& [v, i] : lg.getters)
+        ssaGetterGuard(v, i, bad);
     for (std::uint32_t v : lg.intParams)
         if (!known(v, kVInt)) {
             loadValue(v, RAX);
@@ -1121,16 +1122,14 @@ void Baseline::ssaProtoGuards(const LoopGuards& lg, Label& bad)
     }
 }
 
-/// `LoopGuards::getters`: each value passes its `JNotGetter`'s test (`getterTest`).
-void Baseline::ssaGetterGuards(const LoopGuards& lg, Label& bad)
+/// One of `LoopGuards::getters`: the value passes its `JNotGetter`'s test (`getterTest`).
+void Baseline::ssaGetterGuard(std::uint32_t v, std::uint32_t i, Label& bad)
 {
-    for (const auto& [v, i] : lg.getters) {
-        loadValue(v, RAX);
-        if (code_->code[i].opcode() == Op::JNotArgs)
-            argsListTest(RAX, code_->code[i].b, bad);
-        else
-            getterTest(RAX, i, bad);
-    }
+    loadValue(v, RAX);
+    if (code_->code[i].opcode() == Op::JNotArgs)
+        argsListTest(RAX, code_->code[i].b, bad);
+    else
+        getterTest(RAX, i, bad);
 }
 
 /// The instructions only the miss path of the `JNotGetter` at `i` runs, as [from, to): from the end of the getter's body run
@@ -2441,7 +2440,9 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                 }
             }
         }
-        // The globals read before the loops this head is in, and what is checked of them.
+        // The globals read before the loops this head is in, and what is checked of them. (A value that is dead at this head,
+        // in code that leaves the loop around it, is not loaded, and nothing from here on reads what a test of it lets pass.)
+        const auto loaded = [&](std::uint32_t v) { return v != ssa::kNone && (sval_[v].isConst || done[v]); };
         for (std::uint32_t h = 1; h <= b; ++h) {
             if (loopGuards_[h].globals.empty() && !loopGuards_[h].epoch && loopGuards_[h].strs.empty() && loopGuards_[h].protoSlots.empty() &&
                 loopGuards_[h].getters.empty() && loopGuards_[h].props.empty() && loopGuards_[h].news.empty() && loopGuards_[h].shapes.empty() &&
@@ -2459,18 +2460,22 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                 const std::uint32_t v = ssa_->defBase[gi];
                 ssaGlobalRead(gi, bad);
                 storeTagged(v, RAX);
+                done[v] = 1;
                 if (std::find(loopGuards_[h].arrays.begin(), loopGuards_[h].arrays.end(), v) != loopGuards_[h].arrays.end()) {
                     needObject(RAX, bad);
                     a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Array));
                     a_.jcc(CNE, bad);
                 }
             }
-            for (std::uint32_t v : loopGuards_[h].strs) {
-                loadValue(v, RAX);
-                needString(RAX, bad);
-            }
+            for (std::uint32_t v : loopGuards_[h].strs)
+                if (loaded(v)) {
+                    loadValue(v, RAX);
+                    needString(RAX, bad);
+                }
             ssaProtoGuards(loopGuards_[h], bad);
-            ssaGetterGuards(loopGuards_[h], bad);
+            for (const auto& [v, i] : loopGuards_[h].getters)
+                if (loaded(v))
+                    ssaGetterGuard(v, i, bad);
             // (The shape of a constant object the loop takes as checked: it is in no register here.)
             for (const auto& [cv, shape] : loopGuards_[h].shapes)
                 if (sval_[cv].isConst) {
@@ -2486,10 +2491,16 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                     a_.jcc(CNE, bad);
                 }
             for (const LoopGuards::Prop& p : loopGuards_[h].props)
-                ssaHoistedProp(p, bad, true);
+                if (loaded(p.obj)) {
+                    ssaHoistedProp(p, bad, true);
+                    done[ssa_->defBase[p.at]] = 1;
+                }
             for (std::uint32_t j : loopGuards_[h].codes)
-                ssaCodeTest(j, bad);
+                if (loaded(ssaValueBefore(j, code_->code[j].a)))
+                    ssaCodeTest(j, bad);
             for (std::uint32_t j : loopGuards_[h].news) {
+                if (!loaded(ssaValueBefore(j, code_->code[j].b)))
+                    continue;
                 SsaNew np;
                 if (ssaNewPlan(j, &np))
                     ssaNewGuards(ssaValueBefore(j, code_->code[j].b), np, bad);

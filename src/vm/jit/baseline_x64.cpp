@@ -6554,7 +6554,7 @@ private:
     void ssaCodeTest(std::uint32_t j, Label& no);
     std::vector<std::uint8_t> protoKnown_;  ///< per instruction: a String.prototype method read of `LoopGuards::protoSlots`
     std::vector<std::uint8_t> getterKnown_;  ///< per instruction: a `JNotGetter` of `LoopGuards::getters`
-    void ssaGetterGuards(const LoopGuards& lg, Label& bad);
+    void ssaGetterGuard(std::uint32_t v, std::uint32_t i, Label& bad);
     bool ssaSureCodeTest(std::uint32_t p) const;
     bool ssaGetterMiss(std::uint32_t i, std::uint32_t& from, std::uint32_t& to) const;
     /// The instruction after `i` in a scan of loop `h`, past the miss paths its tests on the way in rule out.

@@ -1643,6 +1643,19 @@ NATIVE(functionBind)
 NATIVE(errorToString);
 JSValue wholeStack(VM& vm, JSObject* o, JSValue frames);
 
+/// The first line `head`, which is taken, and `frames`.
+JSValue headed(VM& vm, JSValue head, JSValue frames)
+{
+    // (A message that leaves no room for the frames.)
+    if (std::size_t(asString(head)->length) + asString(frames)->length > ContextImpl::kMaxStringLength) {
+        release(head);
+        head = makeString(vm, std::string_view("Error"));
+    }
+    const JSValue whole = fromValue(vm, vm.ctx.concat(asString(head), asString(frames)));
+    release(head);
+    return whole;
+}
+
 /// Whether `Error` has a property `prepareStackTrace` of its own.
 bool preparesStacks(VM& vm)
 {
@@ -1655,6 +1668,7 @@ bool preparesStacks(VM& vm)
 
 JSValue fillError(VM& vm, JSObject* o, JSValue message, JSValue options = JSValue::undefined())
 {
+    const JSValue made = vm.newTarget;  // (now: reading the message may run code)
     o->h.cls = std::uint8_t(ObjClass::Error);
     if (!message.isUndefined()) {
         JSValue text = toStringValue(vm, message);
@@ -1679,11 +1693,18 @@ JSValue fillError(VM& vm, JSObject* o, JSValue message, JSValue options = JSValu
         }
         detail::decRef(causeKey);
     }
-    vm.attachStack(o);
+    vm.attachStack(o, made);
     // (An error with a `stack` of its own: at its first read, `VM::finishStack`.)
     if (!vm.ctx.options.ownErrorStack && vm.ctx.prepareStack && preparesStacks(vm) && !host::stackPrepared(vm, toJSValue(o)))
         return JSValue::exception();
     return JSValue::undefined();
+}
+
+JSValue framesFrom(VM& vm, const JSFunction* skipTo)
+{
+    std::string& text = stackText();
+    vm.appendStack(text, vm.stackTraceLimit(), skipTo);
+    return makeString(vm, std::string_view(text));
 }
 
 /// `Error.captureStackTrace(target, constructorOpt)`: a `stack` on `target`, as an error made here would have, without the
@@ -1698,21 +1719,16 @@ NATIVE(errorCaptureStackTrace)
     const JSFunction* skipTo = isFunction(skip) ? static_cast<const JSFunction*>(asObject(skip)) : nullptr;
     if (asObject(target)->cls() == ObjClass::Error && vm.ctx.options.ownErrorStack) {
         // An error, most often in its constructor, which has yet to set its name.
-        std::string& frames = stackText();
-        vm.appendStack(frames, vm.stackTraceLimit(), skipTo);
-        asObject(target)->putOwn(vm, vm.atoms.errorStack, makeString(vm, std::string_view(frames)), attr::kConfigurable);
+        asObject(target)->putOwn(vm, vm.atoms.errorStack, framesFrom(vm, skipTo), attr::kConfigurable);
         retain(vm.lazyStack);
         asObject(target)->putOwn(vm, vm.atoms.stack, vm.lazyStack, attr::kAccessor | attr::kConfigurable);
         return JSValue::undefined();
     }
-    JSValue header = errorToString(vm, target, nullptr, 0, nullptr);
+    const JSValue header = errorToString(vm, target, nullptr, 0, nullptr);
     if (header.isException())
         return header;
-    std::string& text = stackText();
-    base::appendUtf8FromUtf16(asString(header)->text(), text);
-    release(header);
-    vm.appendStack(text, vm.stackTraceLimit(), skipTo);
-    asObject(target)->putOwn(vm, vm.atoms.stack, makeString(vm, std::string_view(text)), attr::kWritable | attr::kConfigurable);
+    const Handle frames = Handle::adopt(framesFrom(vm, skipTo));
+    asObject(target)->putOwn(vm, vm.atoms.stack, headed(vm, header, frames.get()), attr::kWritable | attr::kConfigurable);
     return JSValue::undefined();
 }
 
@@ -1859,14 +1875,7 @@ JSValue wholeStack(VM& vm, JSObject* o, JSValue frames)
         vm.clearException();
         head = makeString(vm, std::string_view("Error"));
     }
-    // (A message that leaves no room for the frames.)
-    if (std::size_t(asString(head)->length) + asString(frames)->length > ContextImpl::kMaxStringLength) {
-        release(head);
-        head = makeString(vm, std::string_view("Error"));
-    }
-    const JSValue whole = fromValue(vm, vm.ctx.concat(asString(head), asString(frames)));
-    release(head);
-    return whole;
+    return headed(vm, head, frames);
 }
 
 // -------------------------------------------------------------------- Array ---
@@ -6054,13 +6063,23 @@ NATIVE(lazyStackSet)
     return setProperty(vm, self, vm.atoms.stack, arg(args, argc, 0), true) ? JSValue::undefined() : JSValue::exception();
 }
 
-void VM::attachStack(JSObject* o)
+void VM::attachStack(JSObject* o, JSValue made)
 {
     // The frames `captureStack` shows from here: when an error was made with them before, their text is there already.
     const std::size_t limit = stackTraceLimit();
     std::size_t top = frameCount();
-    while (top > 1 && (frameBase[top - 1].code->flags & CodeBlock::kClassConstructor))
+    // The constructors of the error are not where it was made. (`rest`: those that ran in place of their caller's code, `appendStack`.)
+    const JSFunction* const target = isFunction(made) && static_cast<JSFunction*>(asObject(made))->code ? static_cast<JSFunction*>(asObject(made)) : nullptr;
+    const JSFunction* rest = target;
+    while (rest && top > 0) {
+        const JSFunction* const f = constructorAmong(rest, frameBase[top - 1].code);
+        if (!f)
+            break;
         --top;
+        if (f == rest)
+            rest = nullptr;
+    }
+    const std::uint64_t left = rest ? rest->code->rootUid : 0;
     std::size_t n = 0;  // the frames looked at for `limit` shown ones (`captureStack` shows none for `kBuiltin`)
     for (std::size_t shown = 0; n < top && shown < limit; ++n)
         shown += !(frameBase[top - 1 - n].code->flags & CodeBlock::kBuiltin);
@@ -6068,7 +6087,7 @@ void VM::attachStack(JSObject* o)
         const Frame& f = frameBase[top - 1 - k];
         return f.pc ? std::uint64_t(f.pc - f.code->code.data()) + 1 : 0;
     };
-    std::uint64_t hash = limit;
+    std::uint64_t hash = limit ^ left << 24;
     for (std::size_t k = 0; k < n; ++k) {
         hash = (hash ^ (std::uint64_t(frameBase[top - 1 - k].code->uid) << 32 ^ place(k))) * 0x9E3779B97F4A7C15ull;
         hash ^= hash >> 32;
@@ -6080,9 +6099,9 @@ void VM::attachStack(JSObject* o)
     bool same = false;
     for (const std::size_t to : {(hash >> 8) % kStacksSeen, at}) {
         const StackSeen& seen = stacksSeen[to];
-        same = !seen.text.isUndefined() && seen.frames.size() == 1 + 2 * n && seen.frames[0] == limit;
+        same = !seen.text.isUndefined() && seen.frames.size() == 2 + 2 * n && seen.frames[0] == limit && seen.frames[1] == left;
         for (std::size_t k = 0; same && k < n; ++k)
-            same = seen.frames[1 + 2 * k] == frameBase[top - 1 - k].code->uid && seen.frames[2 + 2 * k] == place(k);
+            same = seen.frames[2 + 2 * k] == frameBase[top - 1 - k].code->uid && seen.frames[3 + 2 * k] == place(k);
         if (same || seen.text.isUndefined())
             at = to;
         if (same)
@@ -6092,7 +6111,7 @@ void VM::attachStack(JSObject* o)
     Handle frames = Handle::retained(same ? stacksSeen[at].text : JSValue::undefined());
     if (!same) {
         std::string& lines = stackText();
-        appendStack(lines, limit, nullptr);
+        appendStack(lines, limit, nullptr, target);
         frames = Handle::adopt(makeString(*this, std::string_view(lines)));
         if (stacksSeen.empty())
             stacksSeen.resize(kStacksSeen);
@@ -6100,10 +6119,11 @@ void VM::attachStack(JSObject* o)
         release(now.text);
         now.text = frames.get();
         retain(now.text);
-        now.frames.assign(1 + 2 * n, limit);
+        now.frames.assign(2 + 2 * n, limit);
+        now.frames[1] = left;
         for (std::size_t k = 0; k < n; ++k) {
-            now.frames[1 + 2 * k] = frameBase[top - 1 - k].code->uid;
-            now.frames[2 + 2 * k] = place(k);
+            now.frames[2 + 2 * k] = frameBase[top - 1 - k].code->uid;
+            now.frames[3 + 2 * k] = place(k);
         }
     }
     // (A private name, which nothing lists. Not writable: the frames alone, `errorStackGet`.)

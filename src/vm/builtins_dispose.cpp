@@ -291,6 +291,7 @@ NATIVE(stackDispose)
 
 NATIVE(suppressedErrorCtor)
 {
+    const JSValue target = vm.newTarget;  // (now: reading the message may run code)
     JSObject* made;
     if (!vm.newTarget.isUndefined() && isObject(self)) {
         made = asObject(self);
@@ -311,7 +312,7 @@ NATIVE(suppressedErrorCtor)
     bi::value(vm, made, "error", arg(args, argc, 0));
     retain(arg(args, argc, 1));
     bi::value(vm, made, "suppressed", arg(args, argc, 1));
-    vm.attachStack(made);
+    vm.attachStack(made, target);
     return keep.take();
 }
 

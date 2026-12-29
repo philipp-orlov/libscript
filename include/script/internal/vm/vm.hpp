@@ -795,7 +795,11 @@ struct VM : EngineRuntime, RealmState
     /// the call itself are left out (none are shown when it is not on the stack).
     std::string captureStack(std::size_t limit, const JSFunction* skipTo) const;
     /// The same, added to `out` (whose room is kept from one error to the next).
-    void appendStack(std::string& out, std::size_t limit, const JSFunction* skipTo) const;
+    /// With `made`, the constructor of the error (`new.target`), the calls on top that build the error are left out: those of
+    /// `made` and of the classes it extends.
+    void appendStack(std::string& out, std::size_t limit, const JSFunction* skipTo, const JSFunction* made = nullptr) const;
+    /// `made` or the class it extends (at any distance) that has the code `code`, or null.
+    const JSFunction* constructorAmong(const JSFunction* made, const CodeBlock* code) const noexcept;
     /// `Error.stackTraceLimit` as the program set it: frames an error's stack shows (0 when it is not a number).
     std::size_t stackTraceLimit();
 
@@ -1230,7 +1234,8 @@ struct VM : EngineRuntime, RealmState
     JSValue makeError(ErrorCode code, std::string_view message);
     /// Give an error object its `stack`: its name and message, then the calls that lead here. The calls are written down now, as
     /// text; the name and the message are those that it has when `stack` is first read (`finishStack`).
-    void attachStack(JSObject* error);
+    /// `made`: the constructor that builds the error, when a program calls it.
+    void attachStack(JSObject* error, JSValue made = JSValue::undefined());
     /// The first read of the `stack` of `o`: makes it the plain value that it is to the program. Does nothing to any other object.
     /// False: the host's handler (`setPrepareStackHandler`) threw, and its exception is pending. Only when it `passes`.
     bool finishStack(JSObject* o, bool passes = false);
@@ -1827,7 +1832,7 @@ struct VM : EngineRuntime, RealmState
     std::string ambient;                         ///< TypeScript declarations the embedder added with `Context::declare`
     std::uint32_t callbackElements = 0;
     std::uint64_t mergedCompare = 0;  ///< the block (`rootUid`) of the comparison that `mergeInScript` sorts by, once there is one
-    /// The frames `attachStack` described (the limit, then the uid of the code and the place in it for each) and the text
+    /// The frames `attachStack` described (the limit, the constructor to leave out, then the uid of the code and the place in it for each) and the text
     /// for them: an error made again in the same place takes that text, joined to its own first line.
     struct StackSeen
     {

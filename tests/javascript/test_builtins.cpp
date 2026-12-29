@@ -1716,6 +1716,41 @@ TEST(theFirstLineOfAStackIsMadeAtItsFirstRead)
     CHECK_EQ(calls, 4);
 }
 
+TEST(aStackLeavesOutTheConstructorsOfTheErrorAndNoOtherCall)
+{
+    // The first calls of the stack, in code that is new and in code that is hot: there the calls run in place of their callers' code.
+    script::Context context;
+    CHECK_EQ(context.eval(R"JS(
+        class E extends Error { constructor(m) { super(m); this.x = 1; } }
+        class I extends E {}
+        class C extends E { constructor(m) { super(m); Error.captureStackTrace(this, C); this.y = 1; } }
+        class K { constructor(m) { const e = new I(m); this.e = e; } }
+        class Bad { constructor() { null.x; } }
+        class U extends SuppressedError { constructor(m) { super(1, 2, m); this.x = 1; } }
+        function check(ok) { if (!ok) { const e = {}; Error.captureStackTrace(e, check); return e; } }
+        function bare() { const e = {}; Error.captureStackTrace(e); return e; }
+        function other() { const e = {}; Error.captureStackTrace(e, C); return e; }
+        const all = {
+            made() { const e = new E('m'); return e; }, implicit() { const e = new I('m'); return e; }, captured() { const e = new C('m'); return e; },
+            inside() { const k = new K('m'); return k.e; }, thrown() { try { new Bad; } catch (e) { return e; } }, suppressed() { const e = new U('m'); return e; },
+            checked() { const e = check(false); return e; }, plain() { const e = bare(); return e; }, absent() { const e = other(); return e; },
+        };
+        const out = [];
+        for (const k in all) {
+            const seen = new Set();
+            const call = () => { const e = all[k](); return e; };
+            for (let i = 0; i < 4000; i++) seen.add((call().stack.match(/ at \S+/g) ?? []).slice(0, 3).join('').replaceAll(' at ', ' '));
+            out.push(k + ':' + [...seen].join(' /'));
+        }
+        out.join('\n');
+    )JS", "<test>.js", script::Language::JavaScript).toString(),
+             "made: made call <program>\nimplicit: implicit call <program>\ncaptured: captured call <program>\ninside: K inside call\nthrown: Bad thrown call\n"
+             "suppressed: suppressed call <program>\nchecked: checked call <program>\nplain: bare plain call\nabsent:");
+    // (And no more than `stackTraceLimit`, the innermost first.)
+    CHECK_EQ(context.eval("Error.stackTraceLimit = 1; const one = new Set(); for (let i = 0; i < 4000; i++) one.add(all.plain().stack.split('\\n').length + ' ' + /at bare/.test(all.plain().stack)); [...one].join()",
+                          "<test>.js", script::Language::JavaScript).toString(), "2 true");
+}
+
 TEST(aContextCanGiveEachErrorAStackOfItsOwn)
 {
     // `Context::Options::ownErrorStack`: the form of JavaScriptCore and V8. The property is the error's own, is not

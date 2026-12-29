@@ -643,22 +643,33 @@ void appendFrame(std::string& out, const CodeBlock* owner, const char* unnamed, 
 
 }  // namespace
 
-void VM::appendStack(std::string& out, std::size_t limit, const JSFunction* skipTo) const
+const JSFunction* VM::constructorAmong(const JSFunction* made, const CodeBlock* code) const noexcept
 {
-    const std::size_t shownMax = limit;
-    std::size_t shown = 0;
-    std::size_t top = frameCount();
-    if (skipTo) {
-        std::size_t at = top;
-        while (at > 0 && frameBase[at - 1].fn != skipTo)
-            --at;
-        top = at ? at - 1 : 0;
-    } else {
-        // The constructors of the error classes being built are not where the error was made.
-        while (top > 1 && (frameBase[top - 1].code->flags & CodeBlock::kClassConstructor))
-            --top;
+    for (const JSFunction* f = made; f && f->code;) {
+        if (f->code->rootUid == code->rootUid)
+            return f;
+        const JSObject* const base = f->proto(const_cast<VM&>(*this));
+        f = base && base->cls() == ObjClass::Function ? static_cast<const JSFunction*>(base) : nullptr;
     }
-    for (std::size_t i = top; i-- > 0 && shown < shownMax;) {
+    return nullptr;
+}
+
+void VM::appendStack(std::string& out, std::size_t limit, const JSFunction* skipTo, const JSFunction* made) const
+{
+    std::size_t shown = 0;
+    // Whether a call that runs `code` is left out. (By the code, which a call that runs in place of its caller's has too.)
+    const auto hidden = [&](const CodeBlock* code) {
+        if (skipTo) {
+            if (skipTo->code && code->rootUid == skipTo->code->rootUid)
+                skipTo = nullptr;
+            return true;
+        }
+        const JSFunction* const f = made ? constructorAmong(made, code) : nullptr;
+        if (!f || f == made)
+            made = nullptr;
+        return f != nullptr;
+    };
+    for (std::size_t i = frameCount(); i-- > 0 && shown < limit;) {
         const Frame& f = frameBase[i];
         const CodeBlock* c = f.code;
         std::uint32_t line = 0;
@@ -688,21 +699,20 @@ void VM::appendStack(std::string& out, std::size_t limit, const JSFunction* skip
             std::sort(in, in + n, [](const InlineSite* x, const InlineSite* y) { return x->start > y->start; });
             for (std::size_t j = 0; j < n; ++j) {
                 const InlineSite* s = in[j];
-                if (shown + 1 >= shownMax)
-                    break;
                 // A function of another block run in place has its own name and file.
                 const CodeBlock* owner = s->callee ? s->callee : c;
                 // (A method of the engine written in JavaScript, `kBuiltin`, has no line here, as a native has none.)
                 // (Nor has the constructor a class did not write, unless it sets fields: a call never runs it, `constructorToRun`.)
-                if (!(owner->flags & CodeBlock::kBuiltin) &&
+                if (!hidden(owner) && !(owner->flags & CodeBlock::kBuiltin) &&
                     !((owner->flags & CodeBlock::kImplicit) && owner->only && !(owner->only->rare() && isFunction(owner->only->rare()->fieldInit)))) {
                     appendFrame(out, owner, "<anonymous>", line);
-                    ++shown;
+                    if (++shown >= limit)
+                        return;
                 }
                 line = s->site < c->lines.size() ? c->lines[s->site] : 0;
             }
         }
-        if (c->flags & CodeBlock::kBuiltin)
+        if (hidden(c) || (c->flags & CodeBlock::kBuiltin))
             continue;
         appendFrame(out, c, (c->flags & CodeBlock::kProgram) ? "<program>" : "<anonymous>", line);
         ++shown;

@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "fixture.hpp"
 #include "script/script.hpp"
 #include "tests/test_util.hpp"
 
@@ -897,5 +898,37 @@ out.concat(round.seen[0], round.seen[104]).join())js";
         const Outcome got = runOn(source, false, false, tiered);
         CHECK(!got.threw);
         CHECK_EQ(got.text, std::string("ABBuCCuDDEEFFF1GtrueHH0uuuuuuuuARet0LatetruetrueuDEBBA,ABBuCCuDDEEFFF1GtrueHH-104uuuuuuuuHRet6LatetruetrueuDEBBA"));
+    }
+}
+
+// A step of a generator and the start of an async function are copies of code that has calls run in place by then: the frames of
+// a stack, whose variable a closure reads, and whether a store may fail in silence are still those of the function in place.
+TEST(functionsRunInPlaceInAGeneratorKeepTheirFramesTheirVariablesAndTheirStrictness)
+{
+    const char* program =
+        "var stacks = new Set(), sum = 0, failed = 0, silent = 0, frozen = Object.freeze({ a: 1 });\n"
+        "var held = 7, other = 2;\n"
+        "function inner() { return new Error(\"m\").stack; }\n"
+        "function* one() { const q = inner(); yield q; }\n"
+        "function outer() { var q; for (q of one()); return q; }\n"
+        "function mapped(i) { if (i & 1) other; var e = [1].map(v => { sum += held; return held; }); return e; }\n"
+        "function* two() { var q = mapped(); yield q; }\n"
+        "function outer2() { return [...two()][0][0]; }\n"
+        "function put(o) { 'use strict'; o.a = 5; if (o === frozen) silent++; }\n"
+        "function* three(o) { yield put(o); }\n"
+        "function outer3(o) { for (var q of three(o)); }\n"
+        "async function four(o) { return put(o); }\n"
+        "for (var i = 0; i < 20000; i++) {\n"
+        "  stacks.add(outer());\n"
+        "  sum += outer2();\n"
+        "  try { outer3(i % 5000 == 4999 ? frozen : { a: 1 }); } catch (e) { failed++; }\n"
+        "  four(i % 5000 == 4999 ? frozen : { a: 1 }).catch(() => {});\n"
+        "}\n"
+        "[...stacks].join() + sum + ',' + failed + ',' + silent;\n";
+    for (std::int32_t threshold : {0, 60, 2000}) {
+        vmtest::Fixture f;
+        f.vm.tier2Threshold = threshold;  // (at 60 the generator's own code is hot, and has the calls in place, before its first step)
+        CHECK_EQ(f.ctx.eval(program, "<test>").toString(),
+                 std::string("Error: m\n    at inner (<test>:3:31)\n    at one (<test>:4:29)\n    at outer (<test>:5:37)\n    at <program> (<test>:14:14)140000,4,0"));
     }
 }

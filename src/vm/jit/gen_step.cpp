@@ -77,6 +77,20 @@ CodeBlock* functionOf(VM& vm, CodeBlock* c)
     return d;
 }
 
+/// The functions run in place in the first `end` instructions of `c` are run in place in `d` too, whose code `moved` tells where
+/// each instruction is: the frames of a stack, and what is strict, come from there.
+void copySites(const CodeBlock& c, std::uint32_t end, const std::vector<std::uint32_t>& moved, CodeBlock& d)
+{
+    for (const InlineSite& s : c.inlineSites) {
+        if (s.end > end || moved[s.start] >= moved[s.end])
+            continue;
+        d.inlineSites.push_back(InlineSite{moved[s.start], moved[s.end], moved[s.site], s.callee});
+        if (s.callee)
+            ++s.callee->refs;
+    }
+    d.tries.mixedStrict = c.tries.mixedStrict;
+}
+
 /// Sets the jump at `from` to `to`; false when that is too far.
 bool setTarget(CodeBlock& d, std::uint32_t from, std::uint32_t to)
 {
@@ -432,6 +446,7 @@ private:
             for (; pc <= n_; ++pc)
                 where[pc] = here();
             vm_.copyKeyPairs(c_, where, keyPairs);
+            copySites(*c_, n_, where, *d);
             for (const Handler& h : c_->handlers)
                 if (where[h.start] < where[h.end])
                     handlers_.push_back({Handler{where[h.start], where[h.end], 0, std::uint16_t(h.reg + kOwn), h.isCatch}, h.target});
@@ -613,6 +628,7 @@ public:
                 d_->handlers.push_back(Handler{moved_[h.start], moved_[std::min(h.end, end_)], moved_[h.target], h.reg, h.isCatch});
         if (async_)
             d_->handlers.push_back(Handler{0, moved_[n_], fail_, window_, false});
+        copySites(*c_, end_, moved_, *d_);
         d_->prof.assign(d_->code.size() + d_->nparams + 2, 0);
         if (failed_ || d_->consts.size() > 0xFFFF) {
             vm_.releaseCode(d_);

@@ -734,10 +734,9 @@ std::int64_t closureOf(const CodeBlock& c, const Writers& w, std::uint32_t at, s
         }
         if (in.opcode() != Op::Closure || in.a != reg || in.b >= c.children.size() || c.children[in.b] != C)
             return -1;
-        const bool within = std::any_of(c.inlineSites.begin(), c.inlineSites.end(), [&](const InlineSite& s) { return k >= s.start && k < s.end; });
         for (const UpvalDesc& d : C->upvals) {
             if (!d.fromParentLocal) {
-                if (within)
+                if (closureFn(in) >= 0)
                     return -1;  // (a variable around the function that runs in place, not around this one)
                 continue;
             }
@@ -1351,7 +1350,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
     if (n && c->callProf.empty() && ssaTierMode() >= 2)
         c->callProf.assign(n, 0);
     if (!n || c->callProf.size() != n || c->prof.empty() || c->lines.size() != n || !c->evalScopes.empty() ||
-        c->inlinedFrom || (!hot && !more && (c->mergedFrom || c->inlineSites.empty() == deeper)))
+        c->inlinedFrom || (!hot && !more && (c->mergedFrom || (deeper && c->inlineSites.empty()))))
         return nullptr;
     // (A method of the engine written in JavaScript calls what every program gives it: no one callee to take in, unless each
     // call has met one only.)
@@ -3007,8 +3006,8 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
     for (const InlineSite& s : d->inlineSites)
         d->tries.mixedStrict = d->tries.mixedStrict || (s.callee && ((s.callee->flags ^ d->flags) & CodeBlock::kStrict));
     // The loop heads of the first block, where they are now (`CodeBlock::loopHeads` of a copy): through `c`'s own pairs
-    // when `c` is a copy already.
-    if (!c->inlineSites.empty()) {
+    // when `c` is a copy already. (A step's code has functions run in place too, and is the first block.)
+    if (deeper || c->mergedFrom) {
         for (std::size_t k = 0; k + 1 < c->loopHeads.size(); k += 2) {
             d->loopHeads.push_back(c->loopHeads[k]);
             d->loopHeads.push_back(moved[c->loopHeads[k + 1]]);

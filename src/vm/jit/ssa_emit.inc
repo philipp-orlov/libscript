@@ -9886,6 +9886,8 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
         // such sums: a candidate for a wrapped int32 add, when every use truncates (`(a + b + c) | 0`).
         std::vector<std::uint8_t> cand(nv, 0);
         std::vector<std::pair<std::uint32_t, std::uint32_t>> candOps(nv, {ssa::kNone, ssa::kNone});
+        // A value that is a whole number (or NaN) also where the baseline code makes it, after an exit.
+        std::vector<std::uint8_t> whole(nv, 0);
         {
             auto rangeOf = [&](std::uint32_t v) -> std::pair<double, double> {
                 if (v == ssa::kNone)
@@ -9924,6 +9926,18 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
                             cand[d] = 1;
                             candOps[d] = {names[in.b], two ? names[in.c] : ssa::kNone};
                         }
+                    }
+                    if (d != ssa::kNone && e.wr.size() == 1) {
+                        const auto isWhole = [&](std::uint32_t v) { return v != ssa::kNone && (whole[v] || (sval_[v].isConst && isInt(v))); };
+                        ElemKind kind;
+                        if (truncates(op) || op == Op::LoadInt)
+                            whole[d] = 1;
+                        else if (isWrapOp(op))
+                            whole[d] = isWhole(names[in.b]) && ((op != Op::Add && op != Op::Sub && op != Op::Mul) || isWhole(names[in.c]));
+                        else if (op == Op::GetElem)
+                            whole[d] = ssaElemPlan(i, false, &kind) == 2 && kind != ElemKind::Float32 && kind != ElemKind::Float64;
+                        else
+                            whole[d] = ssaCharCodeCallee(i) != nullptr;
                     }
                     if (d != ssa::kNone && e.wr.size() == 1 && !sval_[d].isConst && (sval_[d].rep == kRepI32 || cand[d])) {
                         const std::int32_t imm = op == Op::LoadInt ? std::int32_t(in.imm()) : std::int32_t(std::int16_t(in.c));
@@ -10022,6 +10036,22 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
                     if (in != ssa::kNone)
                         badUse[in] = zeroBad[in] = 1;
         }
+        // Whether `v` may wrap although a sum takes it with `o`: an exit between the two hands on the wrapped `v`, and the baseline
+        // code makes the sum. That is right modulo 2^32 for a whole number only: `o` is one always, or is made and tested before `v`.
+        auto goesWith = [&](std::uint32_t o, std::uint32_t v) {
+            if (o == ssa::kNone)
+                return false;
+            if (o == v || whole[o] || (sval_[o].isConst && isInt(o)))
+                return true;
+            const ssa::Value &a = g.values[o], &z = g.values[v];
+            if (!isInt(o) || z.kind != ssa::Value::Def)
+                return false;
+            const std::uint32_t b = g.blockOf[z.at];
+            if (a.kind == ssa::Value::Def && g.blockOf[a.at] == b)
+                return a.at < z.at;
+            const std::vector<std::uint32_t>& in = g.blocks[b].nameIn;  // (the block's own phis too)
+            return std::find(in.begin(), in.end(), o) != in.end();
+        };
         auto isProduct = [&](std::uint32_t v) {
             return v == ssa::kNone || (g.values[v].kind == ssa::Value::Def && (code_->code[g.values[v].at].opcode() == Op::Mul ||
                                                                               code_->code[g.values[v].at].opcode() == Op::MulI));
@@ -10058,7 +10088,8 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
                                           op == Op::Ge;
                     if (!sum && !relation)
                         zeroBad[v] = 1;
-                    if (isWrapOp(op) && g.defBase[i] != ssa::kNone && wrapOk_[g.defBase[i]])
+                    if (isWrapOp(op) && g.defBase[i] != ssa::kNone && wrapOk_[g.defBase[i]] &&
+                        ((op != Op::Add && op != Op::Sub && op != Op::Mul) || goesWith(names[r == in.b ? in.c : in.b], v)))
                         wrapUsers[v].push_back(g.defBase[i]);
                     else
                         badUse[v] = 1;

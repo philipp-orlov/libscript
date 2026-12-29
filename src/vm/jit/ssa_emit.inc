@@ -2395,6 +2395,11 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
                     a_.jcc(CE, miss);
                 }
             }
+            // One never below zero in this code: a remainder below zero is the baseline code's, and may come from there.
+            if (nonNeg_[v] && !sval_[v].isConst && sval_[v].rep == kRepI32) {
+                a_.test32(RAX, RAX);
+                a_.jcc(CS, bad);
+            }
             // What the loop's code takes as known of it.
             for (const Fact& f : headerFacts_[b]) {
                 if (f.v != v)

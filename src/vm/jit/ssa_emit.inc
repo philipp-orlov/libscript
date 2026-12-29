@@ -9782,7 +9782,8 @@ bool Baseline::ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter)
                         check = check && checkable(in);
                 }
                 // A loop's int32 that comes in boxed: an int32 phi, the input checked on its way in.
-                if (check && back == 1)
+                // (Not one that was a double before: what comes in may have been one then, and be anything by now.)
+                if (check && back == 1 && c != 2)
                     c = std::max(c, back);
                 else
                     for (std::uint32_t in : pv.in)

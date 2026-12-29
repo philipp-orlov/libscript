@@ -288,6 +288,21 @@ inline JSValue stored(const JSArray* a, JSValue v) noexcept
     return v;
 }
 
+/// The `count` elements of `a` from `from` on, holes as holes, in an array of their own.
+[[gnu::always_inline]] inline JSArray* partOf(VM& vm, const JSArray* a, std::uint32_t from, std::uint32_t count)
+{
+    if (count > JSArray::kMostSmall) {
+        JSArray* const out = vm.newArray(vm.protos.array, 0, count);
+        out->appendRange(vm, a, from, count);
+        return out;
+    }
+    JSArray* const out = smallArray(vm, count);
+    copyElements(out->store, a->store + from, count);
+    out->h.cls = a->boxed() ? std::uint8_t(ObjClass::Array) : a->h.cls;
+    out->packed = a->boxed() && a->packed > from ? std::min(a->packed - from, count) : 0;
+    return out;
+}
+
 DIRECT(scriptVmArraySlice)
 {
     const JSArray* const a = listToRead(*vm, thisAndArgs[0]);
@@ -299,15 +314,25 @@ DIRECT(scriptVmArraySlice)
     const std::int64_t to = argc > 1 && thisAndArgs[2].isInt32() ? fromEnd(thisAndArgs[2].asInt32(), n) : n;
     const std::uint32_t count = to > from ? std::uint32_t(to - from) : 0;
     try {
-        JSArray* const out = count > JSArray::kMostSmall ? vm->newArray(vm->protos.array, 0, count) : smallArray(*vm, count);
-        if (count > JSArray::kMostSmall) {
-            out->appendRange(*vm, a, std::uint32_t(from), count);
-        } else {
-            copyElements(out->store, a->store + from, count);
-            out->h.cls = a->boxed() ? std::uint8_t(ObjClass::Array) : a->h.cls;
-            out->packed = a->boxed() && a->packed > from ? std::min(a->packed - std::uint32_t(from), count) : 0;
-        }
-        return handArray(*vm, out);
+        return handArray(*vm, partOf(*vm, a, std::uint32_t(from), count));
+    } catch (...) {
+        return 0;
+    }
+}
+
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmArrayRest(VM* vm, std::uint64_t list, std::uint32_t from) noexcept
+{
+    if (!isArray(JSValue::raw(list)))
+        return 0;
+    const auto* const a = static_cast<const JSArray*>(asObject(JSValue::raw(list)));
+    const std::uint32_t n = a->length, at = std::min(from, n);
+    // (A hole is what the prototypes have there.)
+    if (!a->boxed() || a->packed < n)
+        for (std::uint32_t i = at; i < n; ++i)
+            if (a->holeAt(i))
+                return 0;
+    try {
+        return toJSValue(partOf(*vm, a, at, n - at)).bits;
     } catch (...) {
         return 0;
     }

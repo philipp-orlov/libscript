@@ -702,7 +702,11 @@ struct State
     std::uint8_t kind = 0;    ///< 0: runs `bc` again; 1: goes on there as it is (nothing failed at `bc` itself)
     std::uint32_t first = 0, count = 0;  ///< in `Graph::regs`
     std::uint32_t made = 0, makes = 0;   ///< in `Graph::unmade`: the objects to make on the way out
+    std::uint32_t walks = 0;             ///< in `Graph::walks`: the array iterators to make on the way out
 };
+/// The registers `reg` and `reg + 1` of a state are an array and the index a walk of it is at, in place of an iterator that is not made
+/// (`GraphLower::arrayWalk`), and its `next`. `kind`: as its `nativeData`, 0 for the indices, 1 for the values, 2 for both.
+struct ArrayWalk { std::uint16_t reg; std::uint8_t kind; };
 /// A register, or a slot of an object, holds the object `v - kUnmade` of the state's.
 inline constexpr Id kUnmade = 0x80000000u;
 inline bool unmade(Id v) noexcept { return v >= kUnmade && v != kNo; }
@@ -814,6 +818,7 @@ struct Graph
     List<CallFrame> calls;  ///< of the nodes that run something (`runsCode`), by their `aux`
     List<std::pair<std::uint16_t, Id>> regs;  ///< register and value, of all states
     List<Unmade> unmade;
+    List<List<ArrayWalk>> walks;
     const char* why = nullptr;
 
     Id real(Id v) const

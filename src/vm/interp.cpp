@@ -7595,16 +7595,11 @@ int jitIterRest(VM& vm, std::uint32_t index)
     JitCtx c = jitCtx(vm, index, false);
     JSValue* const R = c.R;
     const std::uint32_t it = c.ins->b;
-    if (!R[it + 1].isInt32() || !isArray(R[it]))
+    const std::uint64_t rest = R[it + 1].isInt32() ? scriptVmArrayRest(&vm, R[it].bits, std::uint32_t(R[it + 1].asInt32())) : 0;
+    if (!rest)
         return 2;
-    auto* const a = static_cast<JSArray*>(asObject(R[it]));
-    if (spreadHoles(a, a->length))
-        return 2;
-    const std::uint32_t n = a->length, at = std::min(std::uint32_t(R[it + 1].asInt32()), n);
-    JSArray* const out = vm.newArray(vm.protos.array, 0, n - at);
-    out->appendRange(vm, a, at, n - at);
-    R[it + 1] = JSValue::int32(std::int32_t(std::max(n, std::uint32_t(R[it + 1].asInt32()))));
-    setReg(vm, R[c.ins->a], toJSValue(out));
+    R[it + 1] = JSValue::int32(kIterEnded);
+    setReg(vm, R[c.ins->a], JSValue::raw(rest));
     return 1;
 }
 

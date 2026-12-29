@@ -376,6 +376,13 @@ std::uint64_t newArrayIterator(VM* vm, std::uint64_t self, std::int64_t kind) no
         return 0;
     }
 }
+std::uint64_t arrayIteratorAt(VM* vm, std::uint64_t self, std::int64_t kind, std::uint32_t at) noexcept
+{
+    const std::uint64_t it = newArrayIterator(vm, self, kind);
+    if (it)
+        static_cast<ArrayIter*>(iteratorStateOf(asObject(JSValue::raw(it))))->index = at;
+    return it;
+}
 
 namespace {
 

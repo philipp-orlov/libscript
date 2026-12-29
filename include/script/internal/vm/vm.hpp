@@ -807,7 +807,11 @@ struct VM : EngineRuntime, RealmState
         void* memory = ctx.traced->tryAllocate(TraceHeap::Space::Cells, bytes);
         if (!memory) [[unlikely]]
             memory = allocCellSlow(bytes);
-        *static_cast<CellHeader*>(memory) = CellHeader{kNoShape, aux, 0, std::uint8_t(cls), std::uint8_t(0x80 | std::uint8_t(kind)), 0, 0};
+        // (The second word at once: compiled code that looks at a new object reads all of it, and would wait for bytes stored one by one.)
+        const std::uint8_t second[4] = {aux, 0, std::uint8_t(cls), std::uint8_t(0x80 | std::uint8_t(kind))};
+        std::uint32_t words[4] = {kNoShape, 0, 0, 0};
+        std::memcpy(&words[1], second, 4);
+        std::memcpy(memory, words, sizeof(CellHeader));
         SCRIPT_VM_CENSUS(OldCells);
         return memory;
     }

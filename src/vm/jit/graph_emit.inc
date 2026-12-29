@@ -29,6 +29,7 @@ struct GraphExit
     std::uint32_t probe = ~0u; ///< the slot whose value says which note (an int32 was wanted, or without a note an array of a certain kind)
     std::uint32_t first = 0, count = 0;
     std::uint32_t made = 0, makes = 0;  ///< in `GraphExits::unmade`
+    std::uint32_t walks = 0;   ///< in `GraphExits::walks`
     std::uint32_t taken = 0;
 };
 /// What `GraphSlot::rep` says of one that holds an object the exit makes: `bits` is its number there.
@@ -40,6 +41,7 @@ struct GraphExits
 {
     CodeBlock* code = nullptr;
     std::vector<graph::Unmade> unmade;  ///< (`first`: in `slots`)
+    graph::List<graph::List<graph::ArrayWalk>> walks;
     std::vector<GraphExit> exits;
     std::vector<GraphSlot> slots;
     std::vector<std::uint8_t> notes;  ///< `Tier1Code::graphNotes` as the code was made
@@ -253,6 +255,15 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
             if (const GraphSlot& s = table->slots[k]; s.reg != graph::kSlotReg && (s.loc <= kGraphFrame) == (round == 0))
                 fr->R[s.reg] = s.rep == kGraphMade ? made[s.bits] : s.rep == kGraphSum ? sums[sum++] : valueOf(s);
     fr->pc = code->code.data() + x.bc;
+    if (x.walks)
+        for (const graph::ArrayWalk& w : table->walks[x.walks]) {
+            JSValue* const r = fr->R + w.reg;
+            const std::uint64_t it = bi::arrayIteratorAt(vm, r[0].bits, w.kind, std::uint32_t(r[1].asInt32()));
+            if (!it)
+                return CallResult{0, 0};
+            r[0] = JSValue::raw(it);
+            r[1] = vm->origNativeNext[bi::kArrayIterator];
+        }
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     static const bool trace = std::getenv("GRAPH_EXITS") != nullptr;
     if (trace)
@@ -374,6 +385,9 @@ struct GraphStubs
     /// Whether the strings x14 and x15, of one length, have one text: x17 is 1 or 0, or 2 when the characters of one are not in
     /// its cell. Uses x14 to x16.
     void* texts = nullptr;
+    /// The first element of the array x14, a value of any kind, that is x15: its index and 2 in x17, 1 when there is none, 0 when that is
+    /// not known here (a long array, doubles, holes, strings that are no names). Uses x0-x3 and x16.
+    void* among = nullptr;
 };
 
 /// What a key of a Map or a Set is, for the probe of its index (`KeyIndex::find`).
@@ -659,6 +673,112 @@ const GraphStubs& graphStubs()
             a.rawImm(kVal, kHole);
             cmpX(kOut, kVal);
             a.rawCond(EQ, no);
+            a.ret();
+            a.bind(no);
+            a.rawImm(kOut, 0);
+            a.ret();
+        }
+        const std::size_t among = a.buf.size();
+        {
+            constexpr int kTag = 23, kNotCell = 24, kFrom = 0, kAt = 1, kEnd = 2, kGot = 3;
+            constexpr int LO = 3, HI = 8, LT = 11;
+            const auto tstCell = [&](int r) { rrr(0xEA000000u, 31, r, kNotCell); };
+            const auto isName = [&](int r, Label& no) {
+                a.rawMem(At::LdrB, kVal, r, kGcKind);
+                cmpWI(kVal, unsigned(detail::CellKind::String));
+                a.rawCond(NE, no);
+                a.rawMem(At::LdrB, kVal, r, kStrInterned);
+                a.rawZero(false, false, kVal, no);
+            };
+            Label no, none, found, number, object, one;
+            tstCell(kObj);
+            a.rawCond(NE, no);
+            a.rawMem(At::LdrB, kVal, kObj, kHdrCls);
+            a.rawMem(At::LdrW, kEnd, kObj, kArrayLength);
+            cmpWI(kEnd, 32);
+            a.rawCond(HI, no);
+            // (Only an object has a class but `Plain`.)
+            cmpWI(kVal, unsigned(ObjClass::Array));
+            Label values;
+            a.rawCond(EQ, values);
+            cmpWI(kVal, unsigned(ObjClass::IntArray));
+            a.rawCond(NE, no);
+            cmpX(kKey, kTag);
+            a.rawCond(LO, no);
+            a.bind(values);
+            a.rawMem(At::LdrX, kFrom, kObj, kArrayElems);
+            rrr(0x8B000000u | 3u << 10, kEnd, kFrom, kEnd);  // add x2, x0, x2, lsl #3
+            a.rawAdd(kAt, kFrom, 0);
+            cmpX(kKey, kTag);
+            a.rawCond(HS, number);
+            tstCell(kKey);
+            a.rawCond(NE, no);
+            a.rawMem(At::LdrSB, kVal, kKey, kHdrKind);
+            cmpWI(kVal, 0);
+            a.rawCond(LT, object);  // (a cell of the VM)
+            isName(kKey, no);
+            {
+                Label loop;
+                a.bind(loop);
+                cmpX(kAt, kEnd);
+                a.rawCond(EQ, none);
+                a.rawMem(At::LdrX, kGot, kAt, 0);
+                a.rawAdd(kAt, kAt, 8);
+                cmpX(kGot, kKey);
+                a.rawCond(EQ, found);
+                tstCell(kGot);
+                a.rawCond(NE, one);
+                a.rawMem(At::LdrSB, kVal, kGot, kHdrKind);
+                cmpWI(kVal, 0);
+                a.rawCond(LT, loop);
+                isName(kGot, no);
+                a.rawBranch(loop);
+                a.bind(one);
+                a.raw(0xF100001Fu | unsigned(kHole) << 10 | unsigned(kGot) << 5);  // cmp x3, #kHole
+                a.rawCond(NE, loop);
+                a.rawBranch(no);
+            }
+            a.bind(object);
+            {
+                Label loop;
+                a.bind(loop);
+                cmpX(kAt, kEnd);
+                a.rawCond(EQ, none);
+                a.rawMem(At::LdrX, kGot, kAt, 0);
+                a.rawAdd(kAt, kAt, 8);
+                cmpX(kGot, kKey);
+                a.rawCond(EQ, found);
+                a.raw(0xF100001Fu | unsigned(kHole) << 10 | unsigned(kGot) << 5);
+                a.rawCond(NE, loop);
+                a.rawBranch(no);
+            }
+            a.bind(number);
+            {
+                Label loop;
+                a.bind(loop);
+                cmpX(kAt, kEnd);
+                a.rawCond(EQ, none);
+                a.rawMem(At::LdrX, kGot, kAt, 0);
+                a.rawAdd(kAt, kAt, 8);
+                cmpX(kGot, kKey);
+                a.rawCond(EQ, found);
+                cmpX(kGot, kTag);
+                a.rawCond(HS, loop);
+                tstCell(kGot);
+                a.rawCond(EQ, loop);
+                a.raw(0xF100001Fu | 0x3Fu << 10 | unsigned(kGot) << 5);  // cmp x3, #63: a double, or undefined, null, false or true, or a hole
+                a.rawCond(HI, no);
+                a.raw(0xF100001Fu | unsigned(kHole) << 10 | unsigned(kGot) << 5);
+                a.rawCond(NE, loop);
+                a.rawBranch(no);
+            }
+            a.bind(found);
+            rrr(0xCB000000u, kOut, kAt, kFrom);
+            a.raw(0xD343FC00u | unsigned(kOut) << 5 | unsigned(kOut));  // lsr x17, x17, #3: one more than the index
+            a.rawAdd(kOut, kOut, 1);
+            a.ret();
+            a.bind(none);
+            a.rawImm(kOut, 1);
             a.ret();
             a.bind(no);
             a.rawImm(kOut, 0);
@@ -1085,6 +1205,7 @@ const GraphStubs& graphStubs()
         st.has = span.rx + has;
         st.named = span.rx + named;
         st.texts = span.rx + texts;
+        st.among = span.rx + among;
         perfMapStub(st.walk, a.buf.size() - std::size_t(walk), "iterate");
         return st;
     }();
@@ -1171,7 +1292,7 @@ struct GraphEmit
             w.regIn = 0;
             if (g.callees[n.aux].regexp)
                 w.early = bit(8);
-            else if (putsInTable(g.callees[n.aux]))
+            else if (putsInTable(g.callees[n.aux]) || looksAmong(g, n))
                 w.early = bit(8) | bit(3) | bit(2) | bit(1) | bit(0);
             break;
         case NOp::PureC: case NOp::LdC: case NOp::CallN: w.outEarly = true; w.regIn = 0; break;
@@ -1446,6 +1567,7 @@ struct GraphEmit
         outs.push_back(Out{std::uint32_t(X.exits.size() - 1), {}});
         return outs.back().label;
     }
+    std::uint32_t walksAt_ = ~0u;  ///< where `G.walks` begins in `X.walks`
     /// `f` for each register of `s` and each slot of the objects the way out makes, in their order; those that hold such an
     /// object go in here.
     template <class F>
@@ -1453,6 +1575,14 @@ struct GraphEmit
     {
         e.made = std::uint32_t(X.unmade.size());
         e.makes = s.makes;
+        if (s.walks) {
+            // (Each piece of the code has a list of its own, which goes behind those before it.)
+            if (walksAt_ == ~0u) {
+                walksAt_ = std::uint32_t(X.walks.size());
+                X.walks.insert(X.walks.end(), G.walks.begin(), G.walks.end());
+            }
+            e.walks = walksAt_ + s.walks;
+        }
         graph::List<std::uint32_t> at(s.count + 1);
         for (std::uint32_t k = 0; k < s.count; ++k) {
             at[k] = std::uint32_t(X.slots.size());
@@ -4733,7 +4863,7 @@ struct GraphEmit
     static JSArray* graphPair(VM* vm) noexcept
     {
         try {
-            return vm->newArray(vm->protos.array, 0, 2);
+            return smallArray(*vm, 0, 2);  // (of the size that `newArr` takes: it fills that room)
         } catch (...) {
             return nullptr;
         }
@@ -5757,6 +5887,24 @@ struct GraphEmit
             a.rawBranch(end);
             a.bind(slow);
         }
+        if (looksAmong(G, n)) {
+            movX(kT0, value(n.in[0], kT0));
+            movX(kT1, value(n.in[1], kT1));
+            stub(graphStubs().among);
+            Label slow;
+            a.rawZero(false, true, kT3, slow);
+            const int d = outG(v);
+            if (c.args[4] != CCallee::kImm) {  // (`includes`)
+                a.raw(0xF100041Fu | unsigned(kT3) << 5);  // cmp x17, #1
+                cset(d, NE);
+                a.rawAdd(d, d, 6);
+            } else {
+                a.raw(0x51000800u | unsigned(kT3) << 5 | unsigned(d));  // sub d, x17, #2
+                rrr(0xAA000000u, d, d, kTag);
+            }
+            a.rawBranch(end);
+            a.bind(slow);
+        }
         const std::int32_t room = save(r);
         graph::List<Move> m;
         for (std::size_t k = 0; k < c.args.size(); ++k) {
@@ -6035,6 +6183,11 @@ struct GraphEmit
         a.raw(0xAA1E03FBu);  // mov x27, x30
         a.raw(0xD63F0000u | unsigned(kT3) << 5);  // blr
         a.raw(0xAA1B03FEu);  // mov x30, x27
+    }
+    /// `includes` and `indexOf` of an array, from its start.
+    static bool looksAmong(const graph::Graph& g, const Node& n)
+    {
+        return g.callees[n.aux].fn == reinterpret_cast<std::uint64_t>(&scriptVmArraySearch) && g.nodes[n.in[2]].op == NOp::KTag && g.nodes[n.in[2]].imm == kUndefined;
     }
     static bool putsInTable(const graph::CCallee& c)
     {
@@ -8106,7 +8259,7 @@ void GraphEmit::look(VM& vm, GraphJob& job)
             switch (n.op) {
             case NOp::TypeOf: names = true; break;
             case NOp::CharStr: texts = true; break;
-            case NOp::CallC: tables = tables || GraphEmit::putsInTable(p->lower->G.callees[n.aux]); break;
+            case NOp::CallC: tables = tables || GraphEmit::putsInTable(p->lower->G.callees[n.aux]) || GraphEmit::looksAmong(p->lower->G, n); break;
             case NOp::Join: case NOp::Append: case NOp::StrOrder: joins = true; break;
             case NOp::LdPoly: case NOp::StPoly: case NOp::TabFind: case NOp::TabWalk: case NOp::TabStep: case NOp::CkGenIter: tables = true; break;
             case NOp::LdElemAny: case NOp::PutElem: s.sites.push_back({n.bc, nullptr, 0, 0, 0, 0, typedAmong(*code, n.bc)}); break;

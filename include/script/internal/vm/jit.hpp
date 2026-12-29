@@ -269,6 +269,9 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmTableStep(std::uint64_t self, st
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaTablePut(std::uint64_t self, std::uint64_t key, std::uint64_t value,
                                                             std::uint64_t clsAndDelete);
 /// The same with any key, for code that may make cells here: self, the boolean, or 0 (nothing has happened).
+/// The elements of the array `list` from `from` on, as `[a, ...rest] = list` has them, in an array; 0 for what is no array, and where there
+/// is a hole.
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmArrayRest(VM* vm, std::uint64_t list, std::uint32_t from) noexcept;
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmTablePut(VM* vm, std::uint64_t self, std::uint64_t key, std::uint64_t value,
                                                          std::uint64_t clsAndDelete) noexcept;
 /// `Reflect.get(target, key)` (`how` 0), `Reflect.has(target, key)` (2), `Reflect.getPrototypeOf(target)` (16) and
@@ -343,6 +346,8 @@ ArrayIterLayout arrayIterLayout() noexcept;
 /// `nativeData`.
 FastNative arrayIteratorNative() noexcept;
 std::uint64_t newArrayIterator(VM* vm, std::uint64_t self, std::int64_t kind) noexcept;
+/// The same, already at the index `at`.
+std::uint64_t arrayIteratorAt(VM* vm, std::uint64_t self, std::int64_t kind, std::uint32_t at) noexcept;
 /// Whether `next` and `Symbol.iterator` of the iterators of Maps (`map`) or Sets are as made.
 bool tableItersIterate(VM& vm, bool map);
 /// Whether no iterator of an array, a Map or a Set has a `return`; when that changes, `globalEpoch` does.

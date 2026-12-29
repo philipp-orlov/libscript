@@ -1586,7 +1586,13 @@ NATIVE(scriptHole)
 JSArray* arrayOfZeros(VM* vm, std::uint32_t n) noexcept
 {
     try {
-        return static_cast<JSArray*>(asObject(bi::zeros(*vm, n)));
+        // (A few have a cell of the size that compiled code takes: this fills the room from which the next ones come.)
+        if (n > JSArray::kSmall)
+            return static_cast<JSArray*>(asObject(bi::zeros(*vm, n)));
+        JSArray* const out = smallArray(*vm, n, JSArray::kSmall);
+        std::fill_n(out->store, n, JSValue::int32(0));
+        out->packed = n;
+        return out;
     } catch (...) {
         return nullptr;
     }

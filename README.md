@@ -212,13 +212,14 @@ middle third of the run, 68.8 MiB in the last, with a fitted trend that points s
 ## 🔬 Under the hood
 
 <p align="center">
-  <img src="docs/assets/architecture.svg" alt="Your C++ application drives two engines: a typed bytecode VM with an arm64 and x86-64 JIT that runs C#, C and C++, and a dynamic bytecode VM that runs TypeScript, JavaScript, Python and Lua. Both share one heap with reference counts and a cycle collector." width="100%">
+  <img src="docs/assets/architecture.svg" alt="Your C++ application drives two engines. A typed bytecode VM with an interpreter and an arm64 and x86-64 JIT runs C#, C and C++ on a heap with reference counts and a cycle collector. A dynamic bytecode VM with an interpreter, a baseline JIT and an optimizing JIT runs TypeScript, JavaScript, Python and Lua on a traced heap that helper threads mark. Both get their memory from libcore." width="100%">
 </p>
 
-Two engines share one heap. C#, C and C++ compile to typed bytecode with arm64 and x86-64 back ends. TypeScript,
-JavaScript, Python and Lua run on the vm core: NaN-boxed values, shapes and inline caches, a register interpreter and two
-compilers. The optimizing tier is tuned on arm64 Linux and runs on arm64 macOS too; x86-64 runs the same tiers, on
-Linux and on Windows, with fewer registers for values, and other platforms interpret. The one dependency is [libcore](https://github.com/philipp-orlov/libcore).
+Two engines share one `Value`, and each has its heap. C#, C and C++ compile to typed bytecode with arm64 and x86-64
+back ends; C# objects are counted. TypeScript, JavaScript, Python and Lua run on the vm core: NaN-boxed values, shapes and
+inline caches, a register interpreter, a baseline compiler and optimizing compilers; its heap is traced. The top compiler
+tier makes code for arm64 (Linux and macOS). On x86-64 (Linux and Windows) the tier below it is the highest one, and other
+platforms interpret. The one dependency is [libcore](https://github.com/philipp-orlov/libcore).
 
 ## 🔧 Build it
 

@@ -275,7 +275,7 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
                      int(note), x.teach, x.teach < code->code.size() ? opName(code->code[x.teach].opcode()) : "entry", unsigned(code->tier2Tries));
 #endif
     if (ssa::stops(code->code[x.bc].opcode())) {  // (`Leave`: a generator stops)
-        code->tier2Counter = std::min(code->tier2Counter, kBackAfter);
+        code->tier2Counter = std::min<std::int32_t>(code->tier2Counter, kBackAfter);
         return CallResult{kStepFall, reinterpret_cast<std::uint64_t>(code->tier1->addressFor(x.bc))};
     }
     try {
@@ -319,7 +319,7 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
         if (current && x.kind != 2 && code->tier1->graphJob) {
             // What replaces it is being made, or ready.
             if (!graphJobDone(code->tier1->graphJob))
-                code->tier2Counter = std::min(code->tier2Counter, kBackAfter);
+                code->tier2Counter = std::min<std::int32_t>(code->tier2Counter, kBackAfter);
             else if (!replaceTier2(*vm, code, fr))
                 retireTier2(*vm, code);
         } else if (current && (x.kind == 2 || enough || table->total > 40 + 4 * pay)) {
@@ -333,7 +333,7 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
                 retireTier2(*vm, code);
             if ((news || x.kind == 2) && code->tier2Tries)
                 --code->tier2Tries;
-            code->tier2Counter = std::min(code->tier2Counter, kBackAfter);
+            code->tier2Counter = std::min<std::int32_t>(code->tier2Counter, kBackAfter);
         } else if (code->tier2Counter > kBackAfter) {
             code->tier2Counter = kBackAfter;  // a loop goes back in soon
         }
@@ -8077,9 +8077,9 @@ struct GraphJob
         // (A frame of the block this one was copied from waits as well: `enterCopiedLoop`.)
         for (CodeBlock* const c : {code, code->mergedFrom})
             for (int k = 0; c && k < 4; ++k) {
-                __atomic_store_n(&c->tier2Counter, 1, __ATOMIC_SEQ_CST);
+                __atomic_store_n(&c->tier2Counter.bits, 1, __ATOMIC_SEQ_CST);
                 std::this_thread::yield();
-                if (__atomic_load_n(&c->tier2Counter, __ATOMIC_RELAXED) <= 1)
+                if (__atomic_load_n(&c->tier2Counter.bits, __ATOMIC_RELAXED) <= 1)
                     break;
             }
     }

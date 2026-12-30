@@ -27,8 +27,9 @@
 #include "builtins_util.hpp"
 #include "sys/proc.hpp"
 
-#if defined(__SANITIZE_ADDRESS__) || defined(__clang__)
-#define SCRIPT_NO_ASAN __attribute__((no_sanitize("address")))
+// (The words the collector looks at may be anything: a sanitizer's gap, or what another thread is writing.)
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__) || defined(__clang__)
+#define SCRIPT_NO_ASAN __attribute__((no_sanitize("address"), no_sanitize("thread")))
 #elif defined(__GNUC__)
 #define SCRIPT_NO_ASAN __attribute__((no_sanitize_address))
 #else

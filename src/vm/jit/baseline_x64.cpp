@@ -349,7 +349,7 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitStep(VM* vm, std::uint32_t in
             if (taken >= 0) {
                 if (back && taken) {
                     --vm->ticks;
-                    --code->tier2Counter;
+                    code->tier2Counter -= 1;
                 }
                 fr->pc = &in + 1 + (taken ? in.jump16() : 0);  // where the baseline code goes on, as the interpreter leaves it
                 return taken ? kStepJump : kStepFall;
@@ -1703,14 +1703,14 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
         {
             CodeBlock* code;
             std::uint32_t before;
-            ~Entered() { code->hotness = before + std::uint32_t(std::max(0, code->tier2Counter)); }
+            ~Entered() { code->hotness = before + std::uint32_t(std::max<std::int32_t>(0, code->tier2Counter)); }
         } const entered{code, header == 0xFFFFFFFFu ? 0 : std::min(code->hotness, 0x10000000u)};
 #if defined(__aarch64__)
         if (!copied && code->tier1->graphJob && !madeReady) {
             code->tier2Counter = lookAgain(*vm, *code);
             // (What is being made takes the place of code that is good for all but a few ways out: a loop goes on in that.)
             if (header != 0xFFFFFFFFu && tier2Current(code) && code->tier2->graph && !(fr->construct && !code->tier2->ctor)) {
-                code->tier2Counter = std::min(code->tier2Counter, kBackAfter);
+                code->tier2Counter = std::min<std::int32_t>(code->tier2Counter, kBackAfter);
                 return code->tier2->osrAddress(header);
             }
             return nullptr;
@@ -13645,7 +13645,7 @@ bool makeAgain(VM& vm, CodeBlock* code) noexcept
     retireTier2(vm, code);
     code->tier2->frameless = false;  // (the frame on top may be in it)
     --code->tier2Tries;
-    code->tier2Counter = std::min(code->tier2Counter, kBackAfter);
+    code->tier2Counter = std::min<std::int32_t>(code->tier2Counter, kBackAfter);
     return true;
 }
 

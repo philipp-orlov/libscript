@@ -214,7 +214,7 @@ void* TraceHeap::slotAt(std::uintptr_t word) const noexcept
     if (word >> 47)
         return nullptr;
     const std::uint64_t segment = word / kSegmentBytes;
-    if (!((segmentBits[segment >> 3] >> (segment & 7)) & 1))
+    if (!((__atomic_load_n(&segmentBits[segment >> 3], __ATOMIC_RELAXED) >> (segment & 7)) & 1))
         return nullptr;
     const Block* const b = blockOf(reinterpret_cast<const void*>(word));
     if (b->heap != this || !b->used)

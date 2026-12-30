@@ -333,6 +333,22 @@ struct CodeBlock;
 /// function before `VM::ensureCompiled` is here.
 struct CodeHead
 {
+    /// A word that the program's thread and a helper that makes code of the block both use: of `flags`, a helper reads bits that stay
+    /// as they are; `tier2Counter` it sets when the code is ready.
+    template <class T>
+    struct Word
+    {
+        T bits = 0;
+        operator T() const noexcept { return __atomic_load_n(&bits, __ATOMIC_RELAXED); }
+        Word& operator=(T b) noexcept
+        {
+            __atomic_store_n(&bits, b, __ATOMIC_RELAXED);
+            return *this;
+        }
+        Word& operator|=(T b) noexcept { return *this = T(*this) | b; }
+        Word& operator&=(T b) noexcept { return *this = T(*this) & b; }
+        Word& operator-=(T b) noexcept { return *this = T(*this) - b; }
+    };
     enum Flags : std::uint32_t
     {
         kStrict = 1,
@@ -392,7 +408,7 @@ struct CodeHead
     std::uint16_t markedAt = 0;  ///< the collection (`VM::markEpoch_`) that found it in use
     // (What a call from compiled code reads is next to each other, from here to `uid`: a call of many functions finds each
     // in one line of the cache, mostly. The one-byte members are in the gaps of the wider ones: a block is 48 bytes smaller.)
-    std::uint32_t flags = 0;
+    Word<std::uint32_t> flags;
     std::uint32_t nregs = 1;
     std::uint16_t nparams = 0;
     std::uint8_t made = 0;       ///< see `only`
@@ -605,7 +621,7 @@ struct CodeBlock : CodeHead
     LeanVec<std::pair<std::uint32_t, std::uint32_t>> arraySites;
     /// The optimizing compiler's code for this function (jit.hpp), once the baseline code has run hot; owned.
     struct Tier2Code* tier2 = nullptr;
-    std::int32_t tier2Counter = 0;  ///< entries and back edges of the baseline code left before the optimizing compiler is asked
+    Word<std::int32_t> tier2Counter;  ///< entries and back edges of the baseline code left before the optimizing compiler is asked
     std::uint32_t optExits = 0;     ///< guards of the optimizing code that failed
     /// Runs left of optimized-code sites that had learned nothing when it was made, before it makes way for a new compile.
     std::int32_t tier2Budget = 0;

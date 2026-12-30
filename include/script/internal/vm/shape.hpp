@@ -134,7 +134,7 @@ struct Transition
 class Transitions
 {
 public:
-    Transitions() noexcept = default;
+    Transitions() noexcept : one_(0) {}  // (GCC 9 has no default one for a union with a `LeanVec`)
     Transitions(const Transitions&) = delete;
     Transitions& operator=(const Transitions&) = delete;
     ~Transitions()
@@ -153,7 +153,7 @@ private:
     static constexpr std::uintptr_t kOne = 1;
     union
     {
-        std::uintptr_t one_ = 0;  ///< with `kOne` that shape, else it is `many_`
+        std::uintptr_t one_;  ///< with `kOne` that shape, else it is `many_`
         LeanVec<Transition> many_;
     };
     static_assert(sizeof(LeanVec<Transition>) == sizeof(std::uintptr_t), "one word");

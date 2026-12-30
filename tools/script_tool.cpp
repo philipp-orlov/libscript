@@ -321,7 +321,7 @@ void installShell(script::Context& ctx, script::Language language)
         }
         const script::Context::Stats s = ci.context().stats();
         unsigned long long mallocUsed = 0, mallocFree = 0;
-#if defined(__GLIBC__)
+#if defined(__GLIBC__) && __GLIBC_PREREQ(2, 33)
         const struct mallinfo2 mi = mallinfo2();
         mallocUsed = mi.uordblks + mi.hblkhd;  // in use: from the arenas, and mapped blocks
         mallocFree = mi.fordblks;              // free inside the arenas, not given back

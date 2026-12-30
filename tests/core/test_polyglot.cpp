@@ -6,6 +6,8 @@
 // through the host, and one heap accounting for all of it.
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -268,8 +270,16 @@ TEST(javascriptRefusesTypeScriptSyntax)
 
 namespace {
 
+/// What the process has made for itself, on Linux: without the pages of its program file, which come in as they are needed and
+/// as the system's cache has them.
 std::size_t residentKb()
 {
+#if defined(__linux__)
+    std::ifstream status("/proc/self/status");
+    for (std::string line; std::getline(status, line);)
+        if (line.rfind("RssAnon:", 0) == 0)
+            return std::strtoull(line.c_str() + 8, nullptr, 10);
+#endif
     return sys::residentBytes() / 1024;
 }
 
@@ -340,7 +350,10 @@ TEST(mixedWorkloadStaysFlatOverManyRounds)
     (void)rssBefore;  // the sanitizer's quarantine grows the process on purpose
     (void)rssAfter;
 #else
+    const std::size_t most = rssBefore + rssBefore / 4 + 2048;
+    if (rssAfter > most)
+        std::fprintf(stderr, "resident: %zu KB, then %zu KB (with the program file: %zu KB)\n", rssBefore, rssAfter, sys::residentBytes() / 1024);
     if (rssBefore)
-        CHECK(rssAfter <= rssBefore + rssBefore / 4 + 2048);
+        CHECK(rssAfter <= most);
 #endif
 }

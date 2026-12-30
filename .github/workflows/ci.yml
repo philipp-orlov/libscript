@@ -36,7 +36,8 @@ jobs:
           path: libscript
           submodules: true
       - name: Configure
-        run: cmake -S libscript -B build -DCMAKE_BUILD_TYPE=Debug -DSCRIPT_ENABLE_ASAN=ON -DSCRIPT_BUILD_EXAMPLES=OFF
+        # (-O1: with no optimization the largest suites take longer than their 15 minutes.)
+        run: cmake -S libscript -B build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS_DEBUG="-g -O1" -DSCRIPT_ENABLE_ASAN=ON -DSCRIPT_BUILD_EXAMPLES=OFF
       - name: Build
         run: cmake --build build -j4
       - name: Test

@@ -2862,8 +2862,8 @@ bool arraySearchQuick(VM& vm, JSValue self, JSValue needle, JSValue from, bool i
     return true;
 }
 
-extern "C" SCRIPT_JIT_ABI [[gnu::flatten]] std::uint64_t scriptVmArraySearch(VM* vm, std::uint64_t self, std::uint64_t needle, std::uint64_t from,
-                                                                             std::uint64_t includes) noexcept
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmArraySearch(VM* vm, std::uint64_t self, std::uint64_t needle, std::uint64_t from,
+                                                            std::uint64_t includes) noexcept
 {
     try {
         JSValue out;

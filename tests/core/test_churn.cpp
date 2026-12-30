@@ -26,7 +26,7 @@ using script::Value;
 
 std::uint64_t mallocInUse()
 {
-#if defined(__GLIBC__)
+#if defined(__GLIBC__) && __GLIBC_PREREQ(2, 33)
     const struct mallinfo2 mi = mallinfo2();
     return mi.uordblks + mi.hblkhd;
 #else
@@ -199,8 +199,9 @@ TEST(churnJson)
 
 TEST(churnSymbols)
 {
+    // (`r + 5000`: the names of small numbers are atoms, and the table of their joins, 1,024 at most, would fill during the test.)
     churn("symbols", "var s = 0; for (var i = 0; i < 5000; i++) { var o = {}; var y = Symbol('s' + i); o[y] = 1; s += o[y];"
-                     " s += Symbol.for('g' + r + '_' + i) === Symbol.for('g' + r + '_' + i) ? 1 : 0; } return s;");
+                     " s += Symbol.for('g' + (r + 5000) + '_' + i) === Symbol.for('g' + (r + 5000) + '_' + i) ? 1 : 0; } return s;");
 }
 
 TEST(churnSymbolsWithLongNames)

@@ -280,7 +280,10 @@ TEST(mixedWorkloadStaysFlatOverManyRounds)
     // The contract for a process that stays up: alternate the languages for
     // thousands of rounds and end where you started -- objects, bytes,
     // strings, pooled memory and the process's own resident size.
-    script::Context ctx;
+    // (No helper threads: what their first late compile takes, 5 MB at most, would come after the first look now and then.)
+    script::Context::Options options;
+    options.helperThreads = 0;
+    script::Context ctx(options);
     struct Counter
     {
         int n = 0;

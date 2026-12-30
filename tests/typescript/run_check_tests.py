@@ -34,6 +34,8 @@ OPTION = re.compile(r"^//\s*@(\w+)\s*:\s*(.*?)\s*$")
 LIB_ERROR = re.compile(r"^lib\.[\w.]+\.d\.ts\(.*\n(?:[ \t].*\n)*", re.MULTILINE)
 LIB_PATH = re.compile(r"[^\s'\"]*/(lib\.[\w.]+\.d\.ts)")
 TIMEOUT = 60
+# On GitHub's runners the compiler prints each error a second time, as an annotation.
+ENVIRONMENT = {name: value for name, value in os.environ.items() if name != "GITHUB_ACTIONS"}
 
 
 def out_path(test):
@@ -96,7 +98,7 @@ def run(command, test):
                 f.write(text)
         try:
             done = subprocess.run(
-                command + args, cwd=tmp, stdin=subprocess.DEVNULL,
+                command + args, cwd=tmp, env=ENVIRONMENT, stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=TIMEOUT)
         except subprocess.TimeoutExpired:
             return "timeout\nexit -1\n"

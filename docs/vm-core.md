@@ -1714,7 +1714,7 @@ else (`Context::setShadowRealmHandler`).
 
 ## Speed against JavaScriptCore
 
-State on 2026-12-28 (`adeec7bb`), Linux arm64 (Cortex-X925, three free cores of a quiet machine), against the JavaScriptCore in Bun 1.5.0. The programs are
+State on 2026-12-29 (`2c4cbc4c`), Linux arm64 (Cortex-X925, three free cores, two programs at a time), against the JavaScriptCore in Bun 1.5.0. The programs are
 the 48 JavaScript programs of JetStream 3 that run in a plain shell, with the number of iterations that JetStream gives them.
 Each program ran five times in each engine, in turn, and the medians count. A figure is libscript's time over JSC's time: below 1.00
 libscript is faster.
@@ -1727,62 +1727,62 @@ libscript is faster.
 
 | | Score | First | Mean | Worst four | Late | Peak memory |
 |---|--:|--:|--:|--:|--:|--:|
-| Geometric mean of 48 | 0.79 | 0.88 | 0.79 | 0.69 | 0.82 | 1.07 |
-| Programs behind JSC | 3 | 15 | 2 | 5 | 7 | 27 |
+| Geometric mean of 48 | 0.80 | 0.88 | 0.81 | 0.70 | 0.85 | 1.08 |
+| Programs behind JSC | 3 | 15 | 2 | 3 | 6 | 27 |
 
 JetStream's WSL is not in the table: its first iteration takes 0.86 times that of JSC, a later one 0.88 times. The figures of one program move by about 5% between runs of the same binary, and by up
 to 10% in the first iteration.
 
 | Program | Score | First | Mean | Worst four | Late | Late, ms | Peak, MiB |
 |---|--:|--:|--:|--:|--:|--:|--:|
-| FlightPlanner | 1.07 | 1.51 | 0.96 | 0.84 | 0.93 | 1.21 | 361 |
-| proxy-mobx | 1.06 | 0.89 | 1.04 | 1.27 | 1.00 | 1.00 | 64 |
-| octane-code-load | 1.03 | 1.14 | 0.93 | 1.03 | 0.93 | 1.85 | 140 |
-| Box2D | 0.98 | 1.12 | 0.93 | 0.91 | 0.97 | 2.23 | 55 |
-| proxy-vue | 0.98 | 0.92 | 0.92 | 1.10 | 0.93 | 1.39 | 67 |
-| mandreel | 0.96 | 1.01 | 1.02 | 0.87 | 1.05 | 13.17 | 135 |
-| validatorjs | 0.96 | 0.91 | 0.92 | 1.07 | 0.84 | 2.81 | 90 |
-| gbemu | 0.94 | 1.06 | 0.89 | 0.89 | 0.93 | 5.97 | 88 |
-| cdjs | 0.94 | 0.87 | 0.95 | 1.01 | 0.96 | 7.65 | 62 |
-| bigint-noble-ed25519 | 0.93 | 1.03 | 0.90 | 0.87 | 0.89 | 13.39 | 105 |
-| Sunspider | 0.93 | 1.10 | 0.85 | 0.85 | 0.82 | 5.41 | 58 |
-| ai-astar | 0.93 | 1.04 | 0.92 | 0.83 | 0.93 | 2.40 | 143 |
-| threejs | 0.91 | 0.93 | 0.84 | 0.97 | 0.86 | 13.36 | 296 |
-| Air | 0.91 | 1.04 | 0.84 | 0.85 | 0.99 | 1.36 | 78 |
-| pdfjs | 0.90 | 1.19 | 0.83 | 0.74 | 0.88 | 6.51 | 212 |
-| UniPoker | 0.88 | 1.12 | 0.88 | 0.70 | 0.90 | 2.44 | 38 |
-| json-stringify-inspector | 0.88 | 1.00 | 0.97 | 0.70 | 1.16 | 1.57 | 185 |
-| crypto | 0.87 | 0.93 | 0.97 | 0.73 | 1.01 | 1.13 | 35 |
-| richards | 0.86 | 0.84 | 0.86 | 0.89 | 0.85 | 1.84 | 34 |
-| doxbee-promise | 0.86 | 0.89 | 0.83 | 0.85 | 0.71 | 3.88 | 113 |
-| OfflineAssembler | 0.85 | 1.01 | 0.69 | 0.87 | 0.68 | 4.95 | 118 |
-| ML | 0.83 | 0.78 | 0.92 | 0.81 | 0.90 | 16.48 | 61 |
-| bigint-noble-secp256k1 | 0.83 | 0.94 | 0.78 | 0.78 | 0.76 | 10.47 | 105 |
-| bigint-bigdenary | 0.83 | 0.84 | 0.83 | 0.82 | 0.83 | 5.67 | 52 |
-| navier-stokes | 0.82 | 0.84 | 0.99 | 0.67 | 1.02 | 2.56 | 24 |
-| bigint-paillier | 0.82 | 0.83 | 0.79 | 0.84 | 0.77 | 101.15 | 57 |
-| delta-blue | 0.82 | 1.08 | 0.71 | 0.71 | 0.72 | 1.00 | 40 |
-| gaussian-blur | 0.81 | 0.62 | 0.99 | 0.85 | 1.00 | 3.51 | 39 |
-| hash-map | 0.80 | 0.86 | 0.84 | 0.70 | 0.87 | 2.20 | 100 |
-| json-parse-inspector | 0.79 | 0.69 | 0.98 | 0.72 | 1.02 | 2.71 | 186 |
-| typescript-octane | 0.78 | 0.92 | 0.74 | 0.71 | 0.75 | 65.29 | 702 |
-| regexp-octane | 0.78 | 0.93 | 0.77 | 0.67 | 0.76 | 3.18 | 76 |
-| earley-boyer | 0.77 | 0.80 | 0.74 | 0.77 | 0.69 | 2.03 | 95 |
-| doxbee-async | 0.76 | 0.78 | 0.80 | 0.71 | 0.81 | 1.88 | 61 |
-| Basic | 0.76 | 0.82 | 0.78 | 0.69 | 0.71 | 1.16 | 59 |
-| splay | 0.74 | 1.08 | 0.88 | 0.42 | 1.35 | 6.45 | 258 |
-| bigint-noble-bls12-381 | 0.73 | 0.85 | 0.69 | 0.65 | 0.68 | 126.05 | 122 |
-| sync-fs | 0.71 | 0.69 | 0.78 | 0.67 | 0.81 | 3.51 | 96 |
-| raytrace-public-class-fields | 0.66 | 0.80 | 0.82 | 0.43 | 0.91 | 2.66 | 53 |
-| raytrace-private-class-fields | 0.64 | 0.83 | 0.86 | 0.37 | 1.01 | 2.96 | 40 |
-| raytrace | 0.63 | 0.78 | 0.82 | 0.40 | 0.88 | 2.51 | 53 |
-| js-tokens | 0.62 | 0.66 | 0.59 | 0.61 | 0.59 | 4.05 | 53 |
-| stanford-crypto-sha256 | 0.58 | 0.85 | 0.73 | 0.32 | 0.81 | 1.62 | 39 |
-| async-fs | 0.57 | 0.60 | 0.50 | 0.63 | 0.49 | 2.47 | 63 |
-| lazy-collections | 0.53 | 0.47 | 0.71 | 0.45 | 0.73 | 3.58 | 37 |
-| intl | 0.48 | 1.02 | 0.32 | 0.34 | 0.30 | 3.26 | 49 |
-| stanford-crypto-pbkdf2 | 0.48 | 0.81 | 0.48 | 0.28 | 0.84 | 1.75 | 37 |
-| stanford-crypto-aes | 0.38 | 0.57 | 0.31 | 0.32 | 0.31 | 4.23 | 65 |
+| proxy-mobx | 1.05 | 0.88 | 1.06 | 1.24 | 1.00 | 1.00 | 64 |
+| octane-code-load | 1.04 | 1.15 | 0.90 | 1.09 | 0.94 | 1.86 | 139 |
+| FlightPlanner | 1.03 | 1.48 | 0.94 | 0.78 | 0.93 | 1.20 | 362 |
+| Box2D | 0.98 | 1.07 | 0.93 | 0.94 | 0.99 | 2.23 | 55 |
+| mandreel | 0.97 | 1.01 | 1.02 | 0.88 | 1.05 | 13.14 | 135 |
+| proxy-vue | 0.97 | 0.90 | 0.88 | 1.14 | 0.86 | 1.39 | 67 |
+| Air | 0.94 | 1.03 | 0.87 | 0.92 | 0.98 | 1.33 | 78 |
+| ai-astar | 0.93 | 1.02 | 0.93 | 0.86 | 0.95 | 2.41 | 143 |
+| Sunspider | 0.93 | 1.10 | 0.85 | 0.87 | 0.80 | 5.41 | 58 |
+| cdjs | 0.93 | 0.94 | 0.89 | 0.97 | 0.94 | 7.70 | 62 |
+| pdfjs | 0.93 | 1.23 | 0.84 | 0.78 | 0.91 | 6.51 | 186 |
+| gbemu | 0.92 | 1.03 | 0.89 | 0.86 | 0.93 | 6.01 | 89 |
+| bigint-noble-ed25519 | 0.92 | 1.01 | 0.90 | 0.86 | 0.89 | 13.49 | 107 |
+| threejs | 0.90 | 0.93 | 0.82 | 0.96 | 0.82 | 13.29 | 298 |
+| validatorjs | 0.90 | 0.84 | 0.90 | 0.95 | 0.84 | 2.54 | 90 |
+| doxbee-promise | 0.89 | 0.95 | 0.86 | 0.86 | 0.73 | 4.00 | 112 |
+| crypto | 0.89 | 0.93 | 0.97 | 0.77 | 1.01 | 1.13 | 36 |
+| json-stringify-inspector | 0.88 | 1.01 | 0.99 | 0.69 | 1.17 | 1.58 | 185 |
+| UniPoker | 0.87 | 1.08 | 0.88 | 0.70 | 0.90 | 2.44 | 39 |
+| ML | 0.86 | 0.77 | 0.93 | 0.90 | 0.89 | 16.39 | 63 |
+| bigint-noble-secp256k1 | 0.85 | 0.94 | 0.81 | 0.82 | 0.80 | 10.16 | 107 |
+| OfflineAssembler | 0.85 | 0.98 | 0.70 | 0.90 | 0.69 | 4.72 | 123 |
+| hash-map | 0.84 | 0.92 | 0.86 | 0.75 | 0.85 | 2.12 | 100 |
+| richards | 0.84 | 0.80 | 0.86 | 0.85 | 0.85 | 1.84 | 34 |
+| bigint-bigdenary | 0.83 | 0.88 | 0.83 | 0.77 | 0.83 | 5.67 | 52 |
+| navier-stokes | 0.82 | 0.81 | 0.99 | 0.68 | 1.01 | 2.56 | 24 |
+| bigint-paillier | 0.81 | 0.82 | 0.78 | 0.83 | 0.77 | 101.72 | 62 |
+| gaussian-blur | 0.81 | 0.63 | 0.99 | 0.85 | 1.00 | 3.50 | 39 |
+| delta-blue | 0.81 | 1.05 | 0.70 | 0.72 | 0.73 | 1.00 | 40 |
+| json-parse-inspector | 0.80 | 0.68 | 0.99 | 0.75 | 1.00 | 2.68 | 186 |
+| regexp-octane | 0.79 | 0.95 | 0.77 | 0.68 | 0.75 | 3.19 | 76 |
+| doxbee-async | 0.79 | 0.83 | 0.83 | 0.71 | 0.86 | 1.88 | 63 |
+| typescript-octane | 0.78 | 0.93 | 0.72 | 0.70 | 0.74 | 59.69 | 739 |
+| earley-boyer | 0.77 | 0.79 | 0.75 | 0.78 | 0.71 | 2.01 | 98 |
+| Basic | 0.76 | 0.87 | 0.72 | 0.70 | 0.69 | 1.20 | 60 |
+| splay | 0.75 | 1.12 | 0.88 | 0.43 | 1.38 | 6.44 | 258 |
+| bigint-noble-bls12-381 | 0.74 | 0.86 | 0.71 | 0.67 | 0.70 | 125.20 | 115 |
+| stanford-crypto-aes | 0.74 | 0.59 | 0.91 | 0.74 | 0.81 | 4.20 | 66 |
+| sync-fs | 0.72 | 0.70 | 0.80 | 0.68 | 0.85 | 3.30 | 99 |
+| js-tokens | 0.71 | 0.65 | 0.92 | 0.60 | 0.96 | 4.00 | 53 |
+| raytrace-public-class-fields | 0.65 | 0.79 | 0.84 | 0.42 | 0.91 | 2.63 | 53 |
+| raytrace | 0.65 | 0.79 | 0.83 | 0.42 | 0.91 | 2.54 | 55 |
+| raytrace-private-class-fields | 0.65 | 0.85 | 0.87 | 0.37 | 1.01 | 2.96 | 56 |
+| async-fs | 0.55 | 0.57 | 0.49 | 0.59 | 0.48 | 2.46 | 66 |
+| lazy-collections | 0.54 | 0.47 | 0.71 | 0.46 | 0.73 | 3.58 | 37 |
+| intl | 0.48 | 1.01 | 0.32 | 0.35 | 0.30 | 3.25 | 50 |
+| stanford-crypto-pbkdf2 | 0.45 | 0.82 | 0.63 | 0.18 | 0.89 | 1.77 | 46 |
+| stanford-crypto-sha256 | 0.41 | 0.86 | 0.28 | 0.29 | 0.74 | 1.61 | 37 |
 
 ### Where the time goes
 

@@ -173,8 +173,8 @@ TEST(hostPackedDataIsReadInAnotherContext)
     CHECK_EQ(to.eval("[copy.self === copy, copy.a === copy.b[0], copy.b[1] === copy.a, copy.n.s === copy.a, copy.b[2] === copy.b, copy.a.v].join()", "<test>").toString(),
              std::string("true,true,true,true,true,1"));
     // Many objects, with collections on both sides; the copy is an object as any other.
-    CHECK(pass("var many = []; for (let i = 0; i < 100000; i++) many.push({ i, name: 'n' + i, in: { half: i / 2 } }); many") ==
-          from.eval("JSON.stringify(many)", "<test>").toString());
+    const std::string many = pass("var many = []; for (let i = 0; i < 100000; i++) many.push({ i, name: 'n' + i, in: { half: i / 2 } }); many");
+    CHECK(many == from.eval("JSON.stringify(many)", "<test>").toString());
     CHECK_EQ(to.eval("copy[7].more = 1; copy[8].i = 'x'; delete copy[9].name; [copy.length, Object.keys(copy[7]).join('+'), copy[8].i, copy[9].name, copy[99999].in.half].join()", "<test>").toString(),
              std::string("100000,i+name+in+more,x,,49999.5"));
     for (const char* refused :

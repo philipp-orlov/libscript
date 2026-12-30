@@ -119,6 +119,47 @@ all new cells live on, so there is nothing to win. In the other programs it coul
 win about 2%. The place for a barrier is prepared
 ([vm-core.md](vm-core.md), "Storing a reference").
 
+### The way back to counts
+
+Decision of the owner, 2026-12-29: tracing stays for now. The two options below stay open, and a later release may take one.
+
+The reason: the vm core now has much the same design as JavaScriptCore. It has a traced heap, helper threads and an optimizing
+compiler on top. That was not the aim. The aim was an engine that frees an object when it dies and stays small for months.
+
+Until `16efbe20` (2026-12-25) the vm core counted its cells. `a4445e33` is the last measured engine with counts.
+
+The mean peak memory of 48 programs of JetStream 3 (2026-12-29, Linux arm64), against the JavaScriptCore in Bun 1.5.0:
+
+| | Peak | Against JSC | CPU time |
+|---|--:|--:|--:|
+| Counts (`a4445e33`) | 48 MiB | 0.63 | 1.65 s |
+| Tracing, at most 64 MiB between collections (now) | 80 MiB | 1.07 | 0.59 s |
+| Tracing, at most 4 MiB | 53 MiB | 0.71 | 0.67 s |
+| Tracing, at most 2 MiB | 49 MiB | 0.65 | 0.72 s |
+
+The CPU time of the first row is not the price of counts alone: that engine did not have the graph tier.
+
+**Option 2: count young cells, trace old ones.** A cell has a count until it has lived through a collection. After that, only the
+collector frees it.
+
+- Gain: most garbage goes when it dies. The peak is probably near that of the first row. This was not measured.
+- Cost: each store of a reference into a cell changes counts, in the interpreter and in the code of each tier.
+- Work: the graph tier and the SSA tier are written for cells without counts. Each store, copy, call and way out needs its counts
+  again. So does each built-in function in C++. An error there frees a cell in use.
+- First step: count the cells that die young in real programs, and measure one tier with counts on a branch.
+
+**Option 3: counts everywhere, as before `16efbe20`.**
+
+- Gain: each cell is freed when it dies. A collection is necessary only for cycles.
+- Cost: with counts, `splay`, `earley-boyer` and `cdjs` took 2.49, 2.13 and 2.07 times the time of JSC. With the first traced heap
+  they took 1.14, 1.24 and 1.52 times.
+- Work: a return to the old commit loses the graph tier and almost all that came after it. To put counts into the engine of today is
+  the work of option 2, and more.
+
+What speaks for a return: a host that needs each object freed at its last use, a server that does not stay flat for weeks, or a
+memory limit that no budget between collections can meet. Before that, measure limits of 8, 16 and 32 MiB (`kMostBudget` in
+`src/core/heap.cpp`).
+
 ## The counted heap of C#
 
 Every cell -- a C# instance or array, a string, a box that a closure captured --

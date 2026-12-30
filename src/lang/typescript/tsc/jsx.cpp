@@ -592,7 +592,8 @@ Type* Checker::createJsxAttributesTypeFromAttributesProperty(Node* openingLikeEl
                 continue;
             }
             if (!attributesTable->empty()) {
-                spread = getSpreadType(spread, createJsxAttributesType(), attributesSymbol, objectFlags, false);
+                Type* const before = createJsxAttributesType();  // (it changes `objectFlags`)
+                spread = getSpreadType(spread, before, attributesSymbol, objectFlags, false);
                 attributesTable = createSymbolTable();
             }
             Type* exprType =
@@ -608,8 +609,10 @@ Type* Checker::createJsxAttributesTypeFromAttributesProperty(Node* openingLikeEl
                 typeToIntersect = intersectTypes(*this, typeToIntersect, exprType);
             }
         }
-        if (!hasSpreadAnyType && !attributesTable->empty())
-            spread = getSpreadType(spread, createJsxAttributesType(), attributesSymbol, objectFlags, false);
+        if (!hasSpreadAnyType && !attributesTable->empty()) {
+            Type* const last = createJsxAttributesType();  // (it changes `objectFlags`)
+            spread = getSpreadType(spread, last, attributesSymbol, objectFlags, false);
+        }
     }
 
     // What stands between the tags is one more attribute.

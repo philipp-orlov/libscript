@@ -1012,7 +1012,7 @@ inline std::size_t utf8CountRun(const Char* p, std::size_t i, std::size_t n, std
 #if defined(__aarch64__)
     const auto* q = reinterpret_cast<const std::uint16_t*>(p);
     // Of each unit: one byte, one more from 0x80 on, one more from 0x800 on: the top bits of the unit, and of its sixteenth,
-    // as bytes that stop at 255. A surrogate is below 0x800 once 0xD800 is taken out of it.
+    // as bytes that stop at 255. A surrogate is below 0x800 once `kFirstSurrogate` is taken out of it.
     const uint16x8_t half = vdupq_n_u16(base::kFirstSurrogate);
     const auto sixteen = [&](uint8x16_t more, uint16x8_t a, uint16x8_t b) {
         more = vsraq_n_u8(more, vqmovn_high_u16(vqmovn_u16(a), b), 7);
@@ -1252,7 +1252,7 @@ constexpr auto kPack123 = [] {
     auto* out = reinterpret_cast<std::uint8_t*>(o);
     for (bool more = true; more && i + 32 <= n; i += 8) {
         const uint16x8_t v = vld1q_u16(reinterpret_cast<const std::uint16_t*>(p + i));
-        if (vmaxvq_u16(vceqq_u16(vandq_u16(v, vdupq_n_u16(0xF800)), vdupq_n_u16(0xD800))))
+        if (vmaxvq_u16(vceqq_u16(vandq_u16(v, vdupq_n_u16(0xF800)), vdupq_n_u16(base::kFirstSurrogate))))
             break;
         const uint8x8_t low = vmovn_u16(v), is1 = vmovn_u16(vcltq_u16(v, vdupq_n_u16(0x80))), is12 = vmovn_u16(vcltq_u16(v, vdupq_n_u16(0x800)));
         const uint8x8_t last = vorr_u8(vand_u8(low, vdup_n_u8(0x3F)), vdup_n_u8(0x80)), six = vand_u8(vshrn_n_u16(v, 6), vdup_n_u8(0x3F));

@@ -766,7 +766,7 @@ struct Pass
     {
         std::size_t operator()(const Key& k) const
         {
-            std::uint64_t h = k.a * 0x9E3779B97F4A7C15ull ^ k.b;
+            std::uint64_t h = k.a * base::kGoldenRatio64 ^ k.b;
             h = (h ^ (h >> 29)) * 0xBF58476D1CE4E5B9ull ^ k.c;
             return std::size_t(h ^ (h >> 32));
         }
@@ -2352,7 +2352,7 @@ struct Pass
             cap *= 2;
         List<std::uint32_t> table(cap, kNo);
         auto cell = [&](const Place& p) {
-            std::uint64_t h = (std::uint64_t(p.base) << 32 | p.index) * 0x9E3779B97F4A7C15ull ^ (p.more + p.kind + (std::uint64_t(p.cond) << 8)) * 0xC2B2AE3D27D4EB4Full;
+            std::uint64_t h = (std::uint64_t(p.base) << 32 | p.index) * base::kGoldenRatio64 ^ (p.more + p.kind + (std::uint64_t(p.cond) << 8)) * 0xC2B2AE3D27D4EB4Full;
             for (std::size_t k = (h ^ h >> 32) & (cap - 1);; k = (k + 1) & (cap - 1)) {
                 if (table[k] == kNo)
                     return k;

@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
+#include "base/hash.hpp"
 #include "script/internal/ecmascript/bigint.hpp"
 #include "script/internal/ecmascript/limbs.hpp"
 
@@ -250,7 +251,7 @@ struct Divisor
             Limb by, inverse;
         };
         thread_local Known known[8] = {};
-        Known& k = known[(by * 0x9E3779B97F4A7C15u) >> 61];
+        Known& k = known[(by * base::kGoldenRatio64) >> 61];
         if (by != k.by)
             k = {by, Limb(~Wide(0) / by - (Wide(1) << kLimbBits))};
         inverse = k.inverse;

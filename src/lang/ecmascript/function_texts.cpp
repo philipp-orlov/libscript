@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
+#include "base/hash.hpp"
 #include "script/internal/ecmascript/function_texts.hpp"
 
 #include <algorithm>
@@ -18,7 +19,7 @@ std::uint64_t FunctionTexts::hashOf(std::string_view text) noexcept
     for (std::size_t i = 0; i < kHashed; i += 8) {
         std::uint64_t w;
         std::memcpy(&w, text.data() + i, 8);
-        h = (h ^ w) * 0x9E3779B97F4A7C15ull;
+        h = (h ^ w) * base::kGoldenRatio64;
         h ^= h >> 32;
     }
     return h;

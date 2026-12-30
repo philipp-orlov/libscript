@@ -728,7 +728,7 @@ struct RealmState
     /// pattern goes by that: `RegExpText::id`.) All bits of the addresses count: large texts lie at multiples of their size.
     RegExpLiteral& regexpLiteral(JSValue pattern, JSValue flags) noexcept
     {
-        const std::size_t own = ((pattern.bits ^ (flags.bits << 9)) * 0x9E3779B97F4A7C15u) >> 55;
+        const std::size_t own = ((pattern.bits ^ (flags.bits << 9)) * base::kGoldenRatio64) >> 55;
         RegExpLiteral* free = nullptr;
         for (std::size_t k = 0; k < 8; ++k) {
             RegExpLiteral& l = regexpLiterals[(own & ~std::size_t(7)) | ((own + k) & 7)];
@@ -1812,7 +1812,7 @@ struct VM : EngineRuntime, RealmState
     std::uint64_t fractionNames[64] = {};
     static std::uint32_t nameBit(const void* key) noexcept
     {
-        return std::uint32_t((reinterpret_cast<std::uintptr_t>(key) >> 4) * 0x9E3779B97F4A7C15ull >> 52);
+        return std::uint32_t((reinterpret_cast<std::uintptr_t>(key) >> 4) * base::kGoldenRatio64 >> 52);
     }
     bool holdsFractions(const void* key) const noexcept { return fractionNames[nameBit(key) >> 6] >> (nameBit(key) & 63) & 1; }
     FastNative functionApplyNative = nullptr;  ///< `Function.prototype.apply`'s (`CodeBlock::CallTargets::viaApply`)
@@ -2298,7 +2298,7 @@ public:
         std::int32_t at[8] = {};
         std::uint64_t unused = 0;  ///< (64 bytes)
         static std::size_t indexOf(std::uint64_t time) noexcept { return std::size_t(time * kMix >> 61); }
-        static constexpr std::uint64_t kMix = 0x9E3779B97F4A7C15u;
+        static constexpr std::uint64_t kMix = base::kGoldenRatio64;
     } dateParts[8];  ///< by `indexOf`
     std::shared_ptr<void> comparison;  ///< what the comparison of code `comparisonUid` does (`sortByParts`)
     std::uint64_t comparisonUid = 0;

@@ -18,6 +18,8 @@
 #include <utility>
 #include <vector>
 
+#include "base/hash.hpp"
+
 #if defined(__SANITIZE_ADDRESS__)
 #define SCRIPT_TSC_NO_POOL 1
 #elif defined(__has_feature)
@@ -316,7 +318,7 @@ struct IdKeyHash
     {
         std::uint64_t h = key.size();
         for (const char32_t c : key)
-            h = (h ^ c) * 0x9E3779B97F4A7C15u, h ^= h >> 32;
+            h = (h ^ c) * base::kGoldenRatio64, h ^= h >> 32;
         return std::size_t(h);
     }
 };

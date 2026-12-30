@@ -313,7 +313,7 @@ NodeList Parser::createMissingList()
 /// "intern", asked once for each name of the file.
 Atom Parser::atom(std::string_view text)
 {
-    std::uint64_t hash = text.size() * 0x9E3779B97F4A7C15ull;
+    std::uint64_t hash = text.size() * base::kGoldenRatio64;
     const char* p = text.data();
     std::size_t n = text.size();
     for (; n >= 8; p += 8, n -= 8) {

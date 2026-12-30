@@ -2303,7 +2303,7 @@ function val(d,w){const k=ri(d>0?9:5);switch(k){case 0:case 1:return num();case 
 function ws(){return ri(6)?"":[" ","\n","\t","\r\n  ","   "][ri(5)]}
 // an independent writer with blanks, repeated names and odd escapes
 function text(v,blanks){const W=blanks?ws:()=>"";if(v===null||typeof v==="boolean")return String(v);if(typeof v==="number"){return Object.is(v,-0)?"-0":isFinite(v)?String(v):"null"}
- if(typeof v==="string"){let s='"';for(let i=0;i<v.length;i++){const c=v.charCodeAt(i);if(c<32||c===34||c===92||(blanks&&ri(20)===0)||(c>=0xd800&&c<0xe000))s+="\\u"+c.toString(16).padStart(4,"0");else s+=v[i]}return s+'"'}
+ if(typeof v==="string"){let s='"';for(let i=0;i<v.length;i++){const c=v.charCodeAt(i);if(c<32||c===34||c===92||(blanks&&ri(20)===0)||(c>=55296&&c<57344))s+="\\u"+c.toString(16).padStart(4,"0");else s+=v[i]}return s+'"'}
  if(Array.isArray(v))return "["+W()+v.map(x=>text(x,blanks)+W()).join(","+W())+"]";
  let e=Object.entries(v).map(([k,x])=>text(k,false)+W()+":"+W()+text(x,blanks)+W());if(blanks&&e.length&&ri(5)===0){e.push(e[ri(e.length)])}return "{"+W()+e.join(","+W())+"}"}
 function same(a,b,p){if(Object.is(a,b)||p[0]==='z'&&a===0&&b===0)return;if(typeof a!==typeof b||a===null||b===null||typeof a!=="object")throw new Error("differ at "+p+": "+String(a)+" / "+String(b));

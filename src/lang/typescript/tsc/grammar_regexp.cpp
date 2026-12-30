@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <set>
 
+#include "base/utf16.hpp"
 #include "script/internal/ecmascript/unicode.hpp"
 #include "script/internal/tsc/checker.hpp"
 
@@ -755,15 +756,15 @@ Scanned RegularExpressionScanner::scanEscapeSequence(bool atomEscape)
             };
             const char32_t lead = hexAt(start + 2);
             // With either flag two escaped halves of a surrogate pair are one character.
-            if (anyUnicodeMode_ && lead >= 0xD800 && lead <= 0xDBFF && pos_ + 6 <= end_ && text_[pos_] == '\\' &&
+            if (anyUnicodeMode_ && base::isHighSurrogate(lead) && pos_ + 6 <= end_ && text_[pos_] == '\\' &&
                 text_[pos_ + 1] == 'u') {
                 for (std::uint32_t p = pos_ + 2; p < pos_ + 6; ++p)
                     if (!isHexDigit(charCodeChecked(p)))
                         return Scanned::one(lead);  // the next call reports it
                 const char32_t trail = hexAt(pos_ + 2);
-                if (trail >= 0xDC00 && trail <= 0xDFFF) {
+                if (base::isLowSurrogate(trail)) {
                     pos_ += 6;
-                    return Scanned::one(0x10000 + ((lead - 0xD800) << 10) + (trail - 0xDC00));
+                    return Scanned::one(base::joinSurrogates(lead, trail));
                 }
             }
             return Scanned::one(lead);
@@ -848,10 +849,10 @@ void RegularExpressionScanner::scanGroupName(bool isReference)
             // Two halves of a surrogate pair are one character, but not when one is written with braces.
             const std::uint32_t second = pos_;
             char32_t trail = 0;
-            if (ch >= 0xD800 && ch <= 0xDBFF && charCodeChecked(before + 2) != '{' && charCodeChecked(second + 2) != '{' &&
+            if (base::isHighSurrogate(ch) && charCodeChecked(before + 2) != '{' && charCodeChecked(second + 2) != '{' &&
                 scanUnicodeEscapeOfName(trail)) {
-                if (trail >= 0xDC00 && trail <= 0xDFFF)
-                    ch = 0x10000 + ((ch - 0xD800) << 10) + (trail - 0xDC00);
+                if (base::isLowSurrogate(trail))
+                    ch = base::joinSurrogates(ch, trail);
                 else
                     pos_ = second;
             }
@@ -1316,9 +1317,9 @@ Scanned RegularExpressionScanner::scanSourceCharacter()
     if (c > 0xFFFF && size && !anyUnicodeMode_) {
         halfway_ = !halfway_;
         if (halfway_)
-            return Scanned::one(0xD800 + ((c - 0x10000) >> 10));
+            return Scanned::one(base::kFirstSurrogate + ((c - 0x10000) >> 10));
         pos_ += size;
-        return Scanned::one(0xDC00 + ((c - 0x10000) & 0x3FF));
+        return Scanned::one(base::kFirstLowSurrogate + ((c - 0x10000) & 0x3FF));
     }
     pos_ += size;
     return size ? Scanned::one(c) : Scanned();

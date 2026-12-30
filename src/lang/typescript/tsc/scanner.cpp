@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdio>
 
+#include "base/utf16.hpp"
 #include "script/internal/common.hpp"
 #include "script/internal/ecmascript/numconv.hpp"
 #include "script/internal/ecmascript/unicode.hpp"
@@ -51,12 +52,12 @@ char32_t decodeCharacter(std::string_view text, std::uint32_t pos, std::uint32_t
 void appendCharacter(std::string& out, char32_t c)
 {
     const auto put = [&](std::uint32_t b) { out += char(static_cast<unsigned char>(b)); };
-    if (c >= 0xDC00 && c <= 0xDFFF && out.size() >= 3) {  // the second half of a pair, when the first is just before it
+    if (base::isLowSurrogate(c) && out.size() >= 3) {  // the second half of a pair, when the first is just before it
         const auto b = [&](std::size_t back) { return std::uint32_t(static_cast<unsigned char>(out[out.size() - back])); };
         if (b(3) == 0xED && (b(2) & 0xF0) == 0xA0 && (b(1) & 0xC0) == 0x80) {
             const char32_t high = 0xD000 | (b(2) & 0x3F) << 6 | (b(1) & 0x3F);
             out.resize(out.size() - 3);
-            c = 0x10000 + ((high - 0xD800) << 10) + (c - 0xDC00);
+            c = base::joinSurrogates(high, c);
         }
     }
     if (c < 0x80) {

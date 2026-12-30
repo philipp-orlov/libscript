@@ -130,7 +130,7 @@ struct Inferrer
     struct VisitedHash {
         std::size_t operator()(const std::pair<std::uint64_t, std::uint64_t>& k) const noexcept
         {
-            return std::hash<std::uint64_t>()(k.first ^ (k.second * 0x9E3779B97F4A7C15u));
+            return std::hash<std::uint64_t>()(k.first ^ (k.second * base::kGoldenRatio64));
         }
     };
     std::unordered_map<std::pair<std::uint64_t, std::uint64_t>, std::int32_t, VisitedHash> visited;

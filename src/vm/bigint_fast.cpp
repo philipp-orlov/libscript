@@ -442,7 +442,7 @@ SCRIPT_JIT_ABI std::uint64_t bigPow(VM* vm, std::uint64_t aBits, std::uint64_t b
     if (a->count != 1 || to >= 256 || !moduliThere(*vm))
         return 0;
     const Limb by = limbsOf(a)[0];
-    BigModuli::Power& k = vm->bigModuli->powers[(by * 0x9E3779B97F4A7C15u + to) & 15];
+    BigModuli::Power& k = vm->bigModuli->powers[(by * base::kGoldenRatio64 + to) & 15];
     if (k.by != by || k.to != to) [[unlikely]] {
         Limb p[5] = {1};
         std::uint32_t n = 1;
@@ -487,7 +487,7 @@ const BigModuli::One* oneOf(VM& vm, Limb d) noexcept
 {
     if (!moduliThere(vm))
         return nullptr;
-    BigModuli::One& k = vm.bigModuli->ones[(d * 0x9E3779B97F4A7C15u) >> 60];
+    BigModuli::One& k = vm.bigModuli->ones[(d * base::kGoldenRatio64) >> 60];
     if (k.by != d) [[unlikely]] {
         k.by = d;
         k.shift = __builtin_clzll(d);
@@ -519,7 +519,7 @@ Modulus* modulusOf(VM& vm, const Limb* m, std::uint32_t n) noexcept
 {
     if (!moduliThere(vm))
         return nullptr;
-    Modulus& k = vm.bigModuli->known[((m[0] ^ n) * 0x9E3779B97F4A7C15u) >> 60];
+    Modulus& k = vm.bigModuli->known[((m[0] ^ n) * base::kGoldenRatio64) >> 60];
     static_assert(BigModuli::kCount == 16);
     if (k.n == n && limbs::compare(k.m, m, n) == 0) [[likely]] {
         if (k.way != Modulus::Unknown) [[likely]]

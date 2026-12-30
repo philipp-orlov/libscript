@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdlib>
 
+#include "base/utf16.hpp"
 #include "script/internal/tsc/utilities.hpp"
 #include "sys/fs.hpp"
 
@@ -458,10 +459,10 @@ static std::string fromUtf16(const std::string& bytes, bool bigEndian)
     };
     for (std::size_t i = 2; i + 1 < bytes.size(); i += 2) {
         unsigned c = unit(i);
-        if (c >= 0xD800 && c < 0xDC00 && i + 3 < bytes.size()) {
+        if (base::isHighSurrogate(c) && i + 3 < bytes.size()) {
             const unsigned low = unit(i + 2);
-            if (low >= 0xDC00 && low < 0xE000) {
-                c = 0x10000 + ((c - 0xD800) << 10) + (low - 0xDC00);
+            if (base::isLowSurrogate(low)) {
+                c = base::joinSurrogates(c, low);
                 i += 2;
             }
         }
@@ -619,12 +620,12 @@ private:
                 if (u < 0)
                     return false;
                 unsigned code = unsigned(u);
-                if (code >= 0xD800 && code < 0xDC00 && text_.compare(at_, 2, "\\u") == 0) {
+                if (base::isHighSurrogate(code) && text_.compare(at_, 2, "\\u") == 0) {
                     const std::size_t back = at_;
                     at_ += 2;
                     const int low = hex4();
-                    if (low >= 0xDC00 && low < 0xE000)
-                        code = 0x10000 + ((code - 0xD800) << 10) + unsigned(low - 0xDC00);
+                    if (base::isLowSurrogate(std::uint32_t(low)))
+                        code = base::joinSurrogates(code, std::uint32_t(low));
                     else
                         at_ = back;
                 }

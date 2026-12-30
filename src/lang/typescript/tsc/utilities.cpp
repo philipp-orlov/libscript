@@ -12,6 +12,7 @@
 #include <cmath>
 #include <unordered_map>
 
+#include "base/utf16.hpp"
 #include "script/internal/common.hpp"
 #include "script/internal/ecmascript/numconv.hpp"
 #include "script/internal/ecmascript/unicode.hpp"
@@ -2402,8 +2403,8 @@ std::string escapeString(std::string_view text, char quote, bool asciiOnly)
             std::uint32_t size = 1;
             const char32_t ch = decodeCharacter(text, std::uint32_t(i), size);
             if (ch > 0xFFFF) {
-                unit(0xD800 + ((ch - 0x10000) >> 10));
-                unit(0xDC00 + ((ch - 0x10000) & 0x3FF));
+                unit(base::kFirstSurrogate + ((ch - 0x10000) >> 10));
+                unit(base::kFirstLowSurrogate + ((ch - 0x10000) & 0x3FF));
             } else {
                 unit(ch);
             }

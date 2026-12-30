@@ -6089,7 +6089,7 @@ void VM::attachStack(JSObject* o, JSValue made)
     };
     std::uint64_t hash = limit ^ left << 24;
     for (std::size_t k = 0; k < n; ++k) {
-        hash = (hash ^ (std::uint64_t(frameBase[top - 1 - k].code->uid) << 32 ^ place(k))) * 0x9E3779B97F4A7C15ull;
+        hash = (hash ^ (std::uint64_t(frameBase[top - 1 - k].code->uid) << 32 ^ place(k))) * base::kGoldenRatio64;
         hash ^= hash >> 32;
     }
     if (stacksSeen.empty())

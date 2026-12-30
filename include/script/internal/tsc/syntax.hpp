@@ -23,6 +23,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/hash.hpp"
 #include "script/internal/tsc/pool.hpp"
 
 namespace script {
@@ -667,7 +668,7 @@ private:
     /// Where the name is in the index, or the empty place where it belongs.
     std::size_t slot(Atom name) const noexcept
     {
-        std::size_t i = std::size_t((reinterpret_cast<std::uintptr_t>(name) * std::uint64_t(0x9E3779B97F4A7C15u)) >> 32);
+        std::size_t i = std::size_t((reinterpret_cast<std::uintptr_t>(name) * base::kGoldenRatio64) >> 32);
         for (;; ++i) {
             i &= index_.size() - 1;
             if (!index_[i] || entries_[index_[i] - 1].first == name)

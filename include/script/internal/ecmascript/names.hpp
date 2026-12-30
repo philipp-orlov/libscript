@@ -4,6 +4,7 @@
 // The names of a program: one object for each text, so that the parser and the compiler compare names by address.
 #pragma once
 
+#include "base/hash.hpp"
 #include "script/internal/common.hpp"
 
 #include <cstdint>
@@ -88,11 +89,11 @@ private:
     }
     static std::uint32_t hashOf(const char* text, std::size_t size, std::uint64_t head) noexcept
     {
-        std::uint64_t h = (head ^ size) * 0x9E3779B97F4A7C15ull;
+        std::uint64_t h = (head ^ size) * base::kGoldenRatio64;
         for (std::size_t i = 8; i < size; i += 8) {
             std::uint64_t w;
             std::memcpy(&w, text + (i + 8 <= size ? i : size - 8), 8);
-            h = (h ^ (h >> 32) ^ w) * 0x9E3779B97F4A7C15ull;
+            h = (h ^ (h >> 32) ^ w) * base::kGoldenRatio64;
         }
         return std::uint32_t(h >> 32);
     }

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstring>
 
+#include "base/utf16.hpp"
 #include "builtins_util.hpp"
 #include "parts.hpp"
 
@@ -209,7 +210,7 @@ JSValue sizeOfText(VM&, const JSValue* a)
             for (; at < end; ++at) {
                 const Char c = in.units[at];
                 two = std::uint16_t(two + (c >= 0x80) + (c >= 0x800));
-                bad = std::uint16_t(bad | (std::uint16_t(c - 0xD800) < 0x800));
+                bad = std::uint16_t(bad | (std::uint16_t(c - base::kFirstSurrogate) < 0x800));
             }
         }
         more += two;

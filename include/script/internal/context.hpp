@@ -38,6 +38,23 @@ struct VM;
 
 struct ContextImpl;
 
+/// The context's lock, when the context asks for one. Whatever has an `EngineStack` too has this one before it: what that one
+/// writes is of the call that has the lock.
+struct EngineLock
+{
+    BASE_ALWAYS_INLINE explicit EngineLock(ContextImpl* ctx);
+    ~EngineLock()
+    {
+        if (mtx_)
+            mtx_->unlock();
+    }
+    EngineLock(const EngineLock&) = delete;
+    EngineLock& operator=(const EngineLock&) = delete;
+
+private:
+    std::recursive_mutex* mtx_;
+};
+
 /// In the frame of each function of the public API that enters the engine: the collector looks at the machine stack from
 /// there on, when the host has put the thread on a stack of its own making (a fiber).
 struct EngineStack
@@ -605,6 +622,11 @@ private:
     std::size_t runtimeCount_ = 0;
 };
 
+BASE_ALWAYS_INLINE EngineLock::EngineLock(ContextImpl* ctx) : mtx_(ctx && ctx->options.threadSafe ? &ctx->mtx : nullptr)
+{
+    if (mtx_)
+        mtx_->lock();
+}
 BASE_ALWAYS_INLINE EngineStack::EngineStack(ContextImpl* ctx) noexcept : ctx_(ctx)
 {
     if (!ctx || ctx->apiDepth++)

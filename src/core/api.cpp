@@ -202,25 +202,17 @@ namespace {
 class Guard
 {
 public:
-    BASE_ALWAYS_INLINE explicit Guard(ContextImpl* impl)
-        : stack_(impl), mtx_(impl && impl->options.threadSafe ? &impl->mtx : nullptr)
+    BASE_ALWAYS_INLINE explicit Guard(ContextImpl* impl) : lock_(impl), stack_(impl)
     {
-        if (mtx_)
-            mtx_->lock();
         if (impl)
             ++impl->hostEntries;
-    }
-    ~Guard()
-    {
-        if (mtx_)
-            mtx_->unlock();
     }
     Guard(const Guard&) = delete;
     Guard& operator=(const Guard&) = delete;
 
 private:
+    internal::EngineLock lock_;
     internal::EngineStack stack_;
-    std::recursive_mutex* mtx_;
 };
 
 GCObject* cellOf(const Value& v) noexcept

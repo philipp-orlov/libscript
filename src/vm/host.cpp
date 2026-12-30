@@ -30,22 +30,13 @@ namespace {
 class Locked
 {
 public:
-    BASE_ALWAYS_INLINE explicit Locked(ContextImpl& rt) : stack_(&rt), mtx_(rt.options.threadSafe ? &rt.mtx : nullptr)
-    {
-        if (mtx_)
-            mtx_->lock();
-    }
-    ~Locked()
-    {
-        if (mtx_)
-            mtx_->unlock();
-    }
+    BASE_ALWAYS_INLINE explicit Locked(ContextImpl& rt) : lock_(&rt), stack_(&rt) {}
     Locked(const Locked&) = delete;
     Locked& operator=(const Locked&) = delete;
 
 private:
+    EngineLock lock_;
     EngineStack stack_;
-    std::recursive_mutex* mtx_;
 };
 
 VM& vmFor(const Value& v) noexcept

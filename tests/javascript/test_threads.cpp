@@ -4,6 +4,7 @@
 // Contexts share nothing, and one Context serializes concurrent callers.
 
 #include <atomic>
+#include <chrono>
 #include <thread>
 #include <vector>
 
@@ -45,6 +46,31 @@ TEST(oneContextSurvivesConcurrentUse)
     for (std::thread& w : workers)
         w.join();
     CHECK_EQ(ctx.eval("hits").toDouble(), 1000.0);
+}
+
+// A thread that looks at a context while another one runs in it leaves that one's stack alone.
+TEST(oneThreadLooksWhileOthersRun)
+{
+    js::Context contexts[3];
+    std::atomic<int> running{3};
+    std::atomic<int> failures{0};
+    std::vector<std::thread> workers;
+    for (js::Context& ctx : contexts) {
+        workers.emplace_back([&] {
+            const js::Value work = ctx.eval("(function (n) { let list = []; for (let i = 0; i < n; i++) list.push({ i, text: 'number ' + i }); return list.length; })");
+            for (int i = 0; i < 400; ++i)
+                failures += work.call({js::Value(10000)}).toDouble() != 10000;
+            --running;
+        });
+    }
+    while (running) {
+        for (js::Context& ctx : contexts)
+            ctx.stats();
+        std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
+    for (std::thread& w : workers)
+        w.join();
+    CHECK_EQ(failures.load(), 0);
 }
 
 TEST(lockGroupsSeveralOperations)

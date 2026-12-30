@@ -1091,7 +1091,11 @@ private:
 
 int typeCheckCommand(const std::vector<std::string>& args, const TypeCheckHost& host)
 {
-    if (!host.processEnds) {
+    bool leaves = host.processEnds;
+#if defined(SCRIPT_TSC_NO_POOL)
+    leaves = false;  // the sanitizer looks for what is left
+#endif
+    if (!leaves) {
         internal::tsc::PoolMemory memory;
         return Command(host).command(args);
     }

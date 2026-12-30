@@ -13,6 +13,10 @@
 
 #include "script/internal/tsc/parser.hpp"
 
+#if defined(SCRIPT_TSC_NO_POOL)
+#include <sanitizer/lsan_interface.h>
+#endif
+
 namespace script {
 namespace internal {
 namespace tsc {
@@ -136,9 +140,14 @@ void* PoolMemory::more(std::size_t bytes, std::size_t c)
 {
     PoolMemory* const memory = thread_.memory;
     if (c >= kClasses || !memory) {
-        if (void* p = std::malloc(bytes ? bytes : 1))
-            return p;
-        throw std::bad_alloc();
+        void* const p = std::malloc(bytes ? bytes : 1);
+        if (!p)
+            throw std::bad_alloc();
+#if defined(SCRIPT_TSC_NO_POOL)
+        if (memory)
+            __lsan_ignore_object(p);  // the memory frees all it gave at its end, which it does not do in this build
+#endif
+        return p;
     }
     const std::size_t size =
         c < kSmall ? (c + 1) * 16 : ((c - kSmall) % 4 + 5) * (std::size_t(128) << (c - kSmall) / 4);

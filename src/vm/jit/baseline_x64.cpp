@@ -406,7 +406,7 @@ std::string mapName(const CodeBlock* code)
 }
 
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
-static int tier2Compiles = 0;
+static std::atomic<int> tier2Compiles{0};
 
 /// SCRIPT_VM_COMPILETIME=1: what each compile took, as it ends, and when that was.
 struct CompileTime
@@ -490,7 +490,7 @@ bool installTier2(VM* vm, CodeBlock* code, const WaitingFrame& frame, bool* late
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     ++tier2Compiles;
     if (std::getenv("T2MAX") && std::getenv("T2DBG"))
-        std::fprintf(stderr, "tier2 compiled #%d\n", tier2Compiles);
+        std::fprintf(stderr, "tier2 compiled #%d\n", tier2Compiles.load());
     if (const char* dir = std::getenv("SCRIPT_VM_CODEDUMP")) {
         static int serial2 = 0;
         const std::string nm = code->name ? toUtf8(asStringCell(code->name)->text()) : std::string("anon");

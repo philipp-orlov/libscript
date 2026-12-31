@@ -264,8 +264,8 @@ bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out, JSFunction* of)
         const void* key = nullptr;         ///< Key: a private name
         JSFunction* fn = nullptr;          ///< Super: the parent constructor
     };
-    auto constOf = [](const CodeBlock* of, const Ins& x) {
-        return x.opcode() == Op::LoadK     ? of->consts[x.kIndex()]
+    auto constOf = [](const CodeBlock* B, const Ins& x) {
+        return x.opcode() == Op::LoadK     ? B->consts[x.kIndex()]
              : x.opcode() == Op::LoadUndef ? JSValue::undefined() : x.opcode() == Op::LoadNull ? JSValue::null()
              : x.opcode() == Op::LoadInt   ? JSValue::int32(x.imm()) : JSValue::boolean(x.opcode() == Op::LoadTrue);
     };

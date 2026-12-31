@@ -5,6 +5,7 @@
 // exit as `vmcensus <name> <count>` when SCRIPT_CENSUS is set. Elsewhere SCRIPT_VM_CENSUS(id) is nothing.
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -50,14 +51,14 @@ enum class Census : std::uint8_t
 };
 
 /// One count per `Census`; always present in such a build, printed at exit only when SCRIPT_CENSUS is set.
-std::uint64_t* censusCounts() noexcept;
+std::atomic<std::uint64_t>* censusCounts() noexcept;
 /// The name of a counter, as printed.
 const char* censusName(Census id) noexcept;
 
 #define SCRIPT_VM_CENSUS(id) \
-    (void)(++script::internal::vm::censusCounts()[std::size_t(script::internal::vm::Census::id)])
+    (void)(script::internal::vm::censusCounts()[std::size_t(script::internal::vm::Census::id)].fetch_add(1, std::memory_order_relaxed))
 #define SCRIPT_VM_CENSUS_ADD(id, n) \
-    (void)(script::internal::vm::censusCounts()[std::size_t(script::internal::vm::Census::id)] += (n))
+    (void)(script::internal::vm::censusCounts()[std::size_t(script::internal::vm::Census::id)].fetch_add(std::uint64_t(n), std::memory_order_relaxed))
 
 /// Adds the nanoseconds its scope takes to a counter.
 struct CensusTimer
@@ -66,8 +67,9 @@ struct CensusTimer
     std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
     ~CensusTimer()
     {
-        censusCounts()[std::size_t(id)] +=
-            std::uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count());
+        censusCounts()[std::size_t(id)].fetch_add(
+            std::uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count()),
+            std::memory_order_relaxed);
     }
 };
 #define SCRIPT_VM_CENSUS_TIME(id) script::internal::vm::CensusTimer censusTimer_{script::internal::vm::Census::id}

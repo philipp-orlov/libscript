@@ -867,7 +867,7 @@ void VM::clearException() noexcept
 
 namespace {
 
-std::uint64_t censusTable[std::size_t(Census::Count)] = {};
+std::atomic<std::uint64_t> censusTable[std::size_t(Census::Count)] = {};
 
 const char* const kCensusNames[] = {
     "SlowGetProp", "SlowPutProp", "SlowCall", "SlowElem", "IcMiss", "IcMonoToPoly", "IcToMega", "ChainInvalidated",
@@ -882,16 +882,16 @@ const bool censusEnabled = [] {
         return false;
     std::atexit([] {
         for (std::size_t i = 0; i < std::size_t(Census::Count); ++i)
-            if (censusTable[i])
+            if (const std::uint64_t n = censusTable[i].load(std::memory_order_relaxed))
                 std::fprintf(stderr, "vmcensus %-24s %14llu\n", kCensusNames[i],
-                             static_cast<unsigned long long>(censusTable[i]));
+                             static_cast<unsigned long long>(n));
     });
     return true;
 }();
 
 }  // namespace
 
-std::uint64_t* censusCounts() noexcept
+std::atomic<std::uint64_t>* censusCounts() noexcept
 {
     (void)censusEnabled;
     return censusTable;

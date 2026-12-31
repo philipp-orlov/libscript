@@ -59,11 +59,11 @@ struct ModuleSyntax
         std::uint32_t request = 0;
         String imported;  ///< `*` for `export * as exported from`
     };
-    std::vector<Request> requests;
-    std::vector<Import> imports;
-    std::vector<LocalExport> locals;
-    std::vector<IndirectExport> indirect;
-    std::vector<std::uint32_t> stars;  ///< `export * from`: requests
+    Vec<Request> requests;
+    Vec<Import> imports;
+    Vec<LocalExport> locals;
+    Vec<IndirectExport> indirect;
+    Vec<std::uint32_t> stars;  ///< `export * from`: requests
     bool hasModuleSyntax = false;      ///< an `import` or `export` declaration, or `await` at the top level
     bool topLevelAwait = false;
 };
@@ -91,7 +91,7 @@ public:
     /// of `scriptParams` (as Bun allows `require` in an ES module) reads it from `%module`: its function binds each such
     /// name to `%module.<name>` and runs the module's own code in an inner function, where the module may declare the
     /// same name itself.
-    NodePtr parseModule(ModuleSyntax& out, const std::vector<String>& scriptParams);
+    NodePtr parseModule(ModuleSyntax& out, const Vec<String>& scriptParams);
     std::size_t sourceBytes() const noexcept { return source_.size(); }
     /// The function whose text starts at byte `start`, on line `line`, parsed again on its own: a plain function needs
     /// nothing of what is around it. `lineStart`, when known, is where the line starts (`Lexer::seek`).
@@ -336,7 +336,7 @@ private:
     std::size_t lookaheadLimit_ = 0;
     /// What scanning ahead found out about the `(`s it went past, by the offset just after each: whether an arrow
     /// follows its `)`. The tokens from there on are the same whoever reads them, so each is scanned once.
-    std::unordered_map<std::size_t, bool> arrowAfter_;
+    PoolMap<std::size_t, bool> arrowAfter_;
     bool ambient_ = false;   ///< inside `declare`: bodies are not required
     bool noIn_ = false;      ///< parsing a for-in head: `in` ends the expression
     bool numberRuns_ = false;
@@ -371,7 +371,7 @@ private:
     ModuleSyntax* module_ = nullptr;
     /// A module's script parameter names (`require`, `__dirname`, ...), and which of them its code names (bit i for
     /// name i): an ES module that names one reads it from `%module` (see `parseModule`).
-    const std::vector<String>* scriptNames_ = nullptr;
+    const Vec<String>* scriptNames_ = nullptr;
     std::uint32_t scriptNamesUsed_ = 0;
     void noteName(const String& name)
     {
@@ -402,7 +402,7 @@ private:
         bool generator, async;
         bool parameters, staticBlock;
         bool arrow = false;
-        std::vector<String> labels;
+        Vec<String> labels;
         FunctionKind(Parser& p, bool isGenerator, bool isAsync, bool isArrow = false)
             : parser(p), generator(p.inGenerator_), async(p.inAsync_), parameters(p.inParameters_), staticBlock(p.inStaticBlock_)
         {
@@ -443,9 +443,9 @@ private:
     void checkTarget(const Node& n);
     /// Object literals that are valid as assignment patterns only (`{ a = 1 }`, `__proto__` twice), with their lines:
     /// `toPattern` takes one out, and one left at the end of the source is an error.
-    std::vector<std::pair<const Node*, std::uint32_t>> patternOnly_;
+    Vec<std::pair<const Node*, std::uint32_t>> patternOnly_;
     void checkPatternOnly();
-    std::vector<String> labels_;  ///< the labels around the statement, of the function being parsed
+    Vec<String> labels_;  ///< the labels around the statement, of the function being parsed
     bool part_ = false;  ///< parsing one function of a source that was parsed before (`parseFunctionAt`): what is around it is not known
     bool noLabelledFunction_ = false;  ///< the statement is the body of a loop, an `if` or a `with`
     void privateMember(Node& member);

@@ -1382,7 +1382,7 @@ void Printer::exprInner(const Node& n)
         case NK::SuperExpr: put("super"); return;
         case NK::NewTarget: put("new.target"); return;
         case NK::BigIntLit: put(toUtf8(n.text) + "n"); return;
-        case NK::RegExpLit: put("/" + toUtf8(n.text) + "/" + toUtf8(n.extra().strs.empty() ? String() : n.extra().strs[0])); return;
+        case NK::RegExpLit: put("/" + toUtf8(n.text) + "/" + toUtf8(n.extra().strs.empty() ? StringView() : n.extra().strs[0])); return;
         case NK::TemplateLit: {
             const auto& strs = n.extra().strs;
             put("`");
@@ -2227,7 +2227,7 @@ TranspileResult transpileSource(std::string_view source, std::string* owned, std
             parser.skipFixedExports();
         if (options.dropUnreadImports)
             parser.dropUnreadImports(*options.dropUnreadImports);
-        std::vector<String> params;
+        internal::Vec<String> params;
         if (options.form == TranspileOptions::Form::Function)
             for (const std::string& p : options.scriptParams)
                 params.push_back(internal::fromUtf8(p));
@@ -2270,7 +2270,7 @@ TranspileResult transpileSource(std::string_view source, std::string* owned, std
         info.exports.push_back(ModuleInfo::Export{toUtf8(e.exported), ModuleInfo::kLocal, std::string(), e.fixed});
     for (const ModuleSyntax::IndirectExport& e : syntax.indirect)
         info.exports.push_back(ModuleInfo::Export{toUtf8(e.exported), e.request, toUtf8(e.imported), false});
-    info.starExports = syntax.stars;
+    info.starExports.assign(syntax.stars.begin(), syntax.stars.end());
     info.isModule = syntax.hasModuleSyntax;
     info.isAsync = syntax.topLevelAwait;
 

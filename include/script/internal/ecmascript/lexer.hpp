@@ -158,15 +158,16 @@ const char* tokenName(Tok t) noexcept;
 /// `${...}`, re-parsed by the parser.
 struct TemplateText
 {
-    std::vector<String> parts;
-    std::vector<std::string_view> exprs;  ///< in the source
+    TreeSpan<StringView> parts;
+    TreeSpan<std::string_view> exprs;  ///< in the source
     /// Each chunk as written, for a tag to see.
-    std::vector<String> raws;
+    TreeSpan<StringView> raws;
     /// A template with an escape that is none (`\xg`, `\1`): 1 for each such chunk of `parts`, and what is wrong with the
     /// first. Only a tagged template may have one (the chunk is undefined to the tag); empty when there is none.
-    std::vector<std::uint8_t> badParts;
-    std::string badEscape;
+    TreeSpan<std::uint8_t> badParts;
+    std::string_view badEscape;
 };
+static_assert(std::is_trivially_destructible_v<TemplateText>, "nobody destroys what a tree has");
 
 struct Token
 {
@@ -263,7 +264,7 @@ public:
     /// Inside an array literal, right after a number (or, with `minus`, after the `-` before one): steps over the numbers in
     /// decimal digits that follow, each a whole element, and stops before the comma or the bracket after the last. How many, with
     /// that first one if `minus`; their values to `out` when somebody wants them. 0, with nothing read, when the first is no whole element.
-    std::size_t numberRun(bool minus, std::vector<double>* out);
+    std::size_t numberRun(bool minus, Vec<double>* out);
 
 private:
     bool plainNumber(std::size_t& at, double& value) const noexcept;

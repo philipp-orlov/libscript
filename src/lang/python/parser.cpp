@@ -1815,13 +1815,15 @@ Parser::NodePtr Parser::stringAtom()
         // Merge into one template.
         if (result->kind == NK::StringLit) {
             NodePtr tpl = make(NK::TemplateLit, at);
-            tpl->writeExtra().strs.push_back(result->text);
+            tpl->writeExtra().strs.push_back(result->text.str());
             result = std::move(tpl);
         }
         if (piece->kind == NK::StringLit) {
-            result->writeExtra().strs.back() += piece->text;
+            StringView& last = result->writeExtra().strs.back();
+            last = ecmascript::treeText(last, StringView(piece->text));
         } else {
-            result->writeExtra().strs.back() += piece->extra().strs.front();
+            StringView& last = result->writeExtra().strs.back();
+            last = ecmascript::treeText(last, piece->extra().strs.front());
             for (std::size_t i = 1; i < piece->extra().strs.size(); ++i)
                 result->writeExtra().strs.push_back(piece->extra().strs[i]);
             for (NodePtr& e : piece->list)
@@ -1834,7 +1836,8 @@ Parser::NodePtr Parser::stringAtom()
 Parser::NodePtr Parser::fstring(const Token& token)
 {
     NodePtr tpl = make(NK::TemplateLit, token.line);
-    tpl->writeExtra().strs = token.parts;
+    for (const String& part : token.parts)
+        tpl->writeExtra().strs.push_back(ecmascript::treeText(StringView(part)));
     for (std::size_t i = 0; i < token.exprs.size(); ++i) {
         Parser sub(token.exprs[i], name_);
         for (Token& t : sub.toks_)

@@ -144,11 +144,11 @@ bool writeHead(Writer& w, const CodeBlock& b)
     if (lazy) {
         const LazyInfo& info = *b.lazy;
         w.var(std::uint32_t(info.upvalNames.size()));
-        for (const std::u16string& name : info.upvalNames)
+        for (const String& name : info.upvalNames)
             w.text(name);
         w.raw(info.upvalBits.data(), info.upvalBits.size());
         w.var(std::uint32_t(info.upvalImports.size()));
-        for (const std::u16string& name : info.upvalImports)
+        for (const String& name : info.upvalImports)
             w.text(name);
         w.var(std::uint32_t(info.upvalMapIndex.size()));
         for (const std::int16_t index : info.upvalMapIndex)
@@ -642,7 +642,7 @@ CodeBlock* readHead(VM& vm, Reader& r, const std::shared_ptr<const String>& file
         if (names != b->upvals.size())
             return fail();
         info->upvalNames.resize(names);
-        for (std::u16string& n : info->upvalNames) {
+        for (String& n : info->upvalNames) {
             if (!r.text(scratch))
                 return fail();
             n.assign(scratch.data(), scratch.size());
@@ -654,7 +654,7 @@ CodeBlock* readHead(VM& vm, Reader& r, const std::shared_ptr<const String>& file
         if (imports != 0 && imports != names)
             return fail();
         info->upvalImports.resize(imports);
-        for (std::u16string& n : info->upvalImports) {
+        for (String& n : info->upvalImports) {
             if (!r.text(scratch))
                 return fail();
             n.assign(scratch.data(), scratch.size());

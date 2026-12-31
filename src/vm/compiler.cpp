@@ -105,7 +105,7 @@ private:
     static ecmascript::NameTable& tree() { return ecmascript::TreeMemory::current().names(); }
     Name* name_ = nullptr;
 };
-using Ids = std::vector<Id>;
+using Ids = Vec<Id>;
 
 /// What is known of some names, in the order they came in.
 template <class T>
@@ -142,7 +142,7 @@ public:
         }
         return true;
     }
-    const std::vector<std::pair<Id, T>>& items() const noexcept { return items_; }
+    const Vec<std::pair<Id, T>>& items() const noexcept { return items_; }
 
 private:
     static constexpr std::size_t kScan = 8;
@@ -157,8 +157,8 @@ private:
         }
     }
 
-    std::vector<std::pair<Id, T>> items_;
-    std::vector<std::uint32_t> slots_;  ///< with more than a few names: a table of their places in `items_`, from 1 on
+    Vec<std::pair<Id, T>> items_;
+    Vec<std::uint32_t> slots_;  ///< with more than a few names: a table of their places in `items_`, from 1 on
 };
 
 class IdSet
@@ -236,7 +236,7 @@ struct Binding
 
 struct Scope
 {
-    std::vector<Binding> bindings;
+    Vec<Binding> bindings;
     std::uint16_t baseTop = 0;
     /// The scope of a `with` statement's body: the hidden variable that holds its object.
     Id withName;
@@ -271,8 +271,8 @@ struct FusionOverflow
 
 struct Label
 {
-    std::vector<std::uint32_t> patches;
-    std::vector<std::uint32_t> patches16;  ///< fused compare-and-jumps
+    Vec<std::uint32_t> patches;
+    Vec<std::uint32_t> patches16;  ///< fused compare-and-jumps
     std::int64_t target = -1;
 };
 
@@ -287,7 +287,7 @@ struct TryCtx
     bool disposesAsync = false;   ///< ... one of them an `await using`
     std::uint16_t iterReg = 0;  ///< null for the catch part: nothing to run on the way out
     std::uint32_t start = 0;
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> holes;
+    Vec<std::pair<std::uint32_t, std::uint32_t>> holes;
 };
 
 struct JumpCtx
@@ -309,7 +309,7 @@ struct Fn
     IdSet appended;  ///< the variables that build a string piece by piece (`appendedNames`)
     std::uint32_t serial = 0;   ///< its number in `Name::atomOf`, once it has an atom
     std::uint32_t bound = ~0u;  ///< the last place a label was bound at
-    std::vector<Scope> scopes;
+    Vec<Scope> scopes;
     std::uint16_t top = 1;
     bool isArrow = false;
     IdSet annexB;   ///< the functions of blocks that are `var`s of this function too (`annexBNames`)
@@ -327,15 +327,15 @@ struct Fn
     bool strict = false;
     std::size_t varScope = 0;  ///< the scope `var` and the function's own names live in
     std::uint16_t resultReg = 0;
-    std::vector<JumpCtx> jumps;
-    std::vector<TryCtx> tries;
+    Vec<JumpCtx> jumps;
+    Vec<TryCtx> tries;
     /// The executors of `new Promise` being compiled in place in this function, innermost last: where a `return` of
     /// one goes, and how many `tries` it leaves alone (`Compiler::promiseInPlace`).
-    std::vector<std::pair<Label*, std::size_t>> executorReturns;
+    Vec<std::pair<Label*, std::size_t>> executorReturns;
     std::uint32_t caches = 0;  ///< the caches its code names: made when it is complete (`Compiler::endCode`)
     IdMap<std::uint16_t> upvalIndex;
-    std::unordered_map<Key, std::uint16_t> atomIndex;
-    std::unordered_map<std::uint64_t, std::uint32_t> constIndex;
+    PoolMap<Key, std::uint16_t> atomIndex;
+    PoolMap<std::uint64_t, std::uint32_t> constIndex;
 };
 
 /// A node that stands at no column.
@@ -370,7 +370,7 @@ struct CaptureCache
         names.unique(list, out, from);
     }
 
-    std::unordered_map<const Node*, Names> below[2];  ///< by the arrow chain the node is reached with
+    PoolMap<const Node*, Names> below[2];  ///< by the arrow chain the node is reached with
     ecmascript::NameTable& names;
 };
 
@@ -1408,8 +1408,8 @@ public:
 
     CodeBlock* program(const Node& program);
     CodeBlock* evalProgram(const Node& program, const Ids& names, bool strict, std::uint8_t home,
-                           const std::vector<std::uint16_t>& depths, const Ids& params,
-                           const std::vector<std::uint8_t>& flags, const std::vector<EvalMapped>& mapped)
+                           const Vec<std::uint16_t>& depths, const Ids& params,
+                           const Vec<std::uint8_t>& flags, const Vec<EvalMapped>& mapped)
     {
         evalMapped_ = &mapped;
         evalHome_ = (home & 1) != 0;
@@ -1440,7 +1440,7 @@ private:
     bool lazy_ = false;                ///< functions that qualify are left as stubs (`lazyStub`)
     bool typescript_ = false;          ///< the source is TypeScript: what a stub records for its second parse
     bool hostScope_ = false;           ///< `CodeBlock::kHostScope`
-    std::unordered_set<const Node*> calledAtOnce_;  ///< function expressions called where they stand: compiled at once
+    PoolSet<const Node*> calledAtOnce_;  ///< function expressions called where they stand: compiled at once
     bool discard_ = false;  ///< the expression about to be compiled has its value thrown away
     std::shared_ptr<ecmascript::ProgramFunctions> functions_;  ///< `LazyInfo::functions`
     CaptureCache captures_{ecmascript::TreeMemory::current().names()};  ///< what each nested function captures, by node, for the whole tree being compiled
@@ -1790,7 +1790,7 @@ private:
         }
         emitLoadK(dst, fromValue(vm_, detail::Access::make(Type::String, cell)));
     }
-    std::vector<StringCell*> longTexts_;  ///< (constants of the blocks being made)
+    Vec<StringCell*> longTexts_;  ///< (constants of the blocks being made)
 
     // ---------------------------------------------------------------- scopes ---
     Binding* findInScopes(Fn& fn, Id name)
@@ -1932,9 +1932,9 @@ private:
     /// this code that has a direct `eval` in it, and the ones of the code a direct `eval` runs in.
     /// With `declared`, a name that a function around this code declares: only the eval objects of the functions inside
     /// that one, where a `var` of eval code can hide the name.
-    std::vector<Ref> evalEnvRefs(Id declared = {})
+    Vec<Ref> evalEnvRefs(Id declared = {})
     {
-        std::vector<Ref> refs;
+        Vec<Ref> refs;
         if (heldLookup_ || (!declared.empty() && (declared[0] == u'%' || declared == u"this")))
             return refs;
         for (Fn* f = fn_; f; f = f->parent) {
@@ -1954,7 +1954,7 @@ private:
         return refs;
     }
     /// The read of `name` from the first of the eval objects `envs` that has it, into `d`; then a jump to `done`.
-    void envLoads(const std::vector<Ref>& envs, Id name, std::uint16_t d, Label& done)
+    void envLoads(const Vec<Ref>& envs, Id name, std::uint16_t d, Label& done)
     {
         const std::uint16_t mark = fn_->top;
         for (const Ref& e : envs) {
@@ -1973,8 +1973,8 @@ private:
     bool heldLookup_ = false;       ///< the objects that could bind the name were looked in already (`withHolder`)
     IdSet evalOuters_;  ///< eval code: the names of the functions around the one that called `eval`
     IdSet evalCatch_;   ///< eval code: the parameters of the catch clauses around the call
-    const std::vector<EvalMapped>* evalMapped_ = nullptr;  ///< and which of them are mapped parameters
-    const std::vector<std::uint8_t>* evalFlags_ = nullptr;  ///< eval code: EvalVar::flags of each of the caller's names
+    const Vec<EvalMapped>* evalMapped_ = nullptr;  ///< and which of them are mapped parameters
+    const Vec<std::uint8_t>* evalFlags_ = nullptr;  ///< eval code: EvalVar::flags of each of the caller's names
     /// The eval object of `e` in a register of its own.
     std::uint16_t loadEnv(const Ref& e)
     {
@@ -1987,7 +1987,7 @@ private:
     /// For the object of each `with` statement around a use of `name`, innermost first: the test whether it binds the
     /// name, `found(register of the object)` when it does, and a jump to `done`. What follows runs when none binds it.
     template <class Found>
-    void withLookup(const std::vector<Ref>& withs, Id name, Label& done, Found&& found)
+    void withLookup(const Vec<Ref>& withs, Id name, Label& done, Found&& found)
     {
         const std::uint16_t mark = fn_->top;
         for (const Ref& w : withs) {
@@ -2036,7 +2036,7 @@ private:
             }
         }
         if (openWiths_ && !inWithLookup_) {
-            std::vector<Ref> withs = withRefs(name);
+            Vec<Ref> withs = withRefs(name);
             if (!withs.empty()) {
                 // In each object first (`name in object`), then the binding the name has without them.
                 const std::uint16_t d = dst >= 0 ? std::uint16_t(dst) : temp();
@@ -2097,7 +2097,7 @@ private:
                 argLoad(r, d);
         } else if (r.kind == Ref::Upval) {
             // A `var` of eval code in a function between here and the variable hides it.
-            const std::vector<Ref> envs = evalEnvRefs(name);
+            const Vec<Ref> envs = evalEnvRefs(name);
             Label done;
             envLoads(envs, name, d, done);
             emit(Op::GetUpval, d, r.upval);
@@ -2110,7 +2110,7 @@ private:
             if (name == u"undefined") {
                 emit(Op::LoadUndef, d);
             } else {
-                const std::vector<Ref> envs = evalEnvRefs();
+                const Vec<Ref> envs = evalEnvRefs();
                 Label done;
                 const std::uint16_t mark = fn_->top;
                 for (const Ref& e : envs) {
@@ -2139,7 +2139,7 @@ private:
         if (fn_->strict && isStrictReserved(name))
             syntaxError(at, "Unexpected strict mode reserved word");
         if (openWiths_ && !inWithLookup_) {
-            std::vector<Ref> withs = withRefs(name);
+            Vec<Ref> withs = withRefs(name);
             if (!withs.empty()) {
                 Label done;
                 withLookup(withs, name, done, [&](std::uint16_t obj) {
@@ -2217,7 +2217,7 @@ private:
                 argStore(r, src);
             bind(done);
         } else {
-            const std::vector<Ref> envs = evalEnvRefs();
+            const Vec<Ref> envs = evalEnvRefs();
             const std::uint16_t mark = fn_->top;
             if (init && fn_->dynamicVars && !envs.empty()) {
                 // A function or `var` of sloppy eval code goes to the eval object of the function that called it.
@@ -2299,7 +2299,7 @@ private:
         std::uint16_t promise = 0;
         bool reject = false;
     };
-    std::vector<Settler> settlers_;
+    Vec<Settler> settlers_;
     const Settler* settlerFor(const Node& call);
     /// Whether the body of an executor compiled in place can throw: not when all it does is call its resolve or reject
     /// function (as `settlerFor` finds them) with literals and initialized variables of this function.
@@ -2374,7 +2374,7 @@ private:
     void withStatement(const Node& n);
     /// The `with` objects a name is looked up on before its own binding, innermost first: those of the `with`
     /// statements around this code that are nearer than any scope binding the name.
-    std::vector<Ref> withRefs(Id name);
+    Vec<Ref> withRefs(Id name);
     /// Whether a `with` object may take this name: then the fast paths that write a local's register directly do not
     /// apply.
     bool viaWith(Id name) { return openWiths_ && !inWithLookup_ && !withRefs(name).empty(); }
@@ -2383,10 +2383,10 @@ private:
     /// Negative when no `with` is around the name.
     int withHolder(Id name)
     {
-        const std::vector<Ref> withs = openWiths_ && !inWithLookup_ ? withRefs(name) : std::vector<Ref>();
+        const Vec<Ref> withs = openWiths_ && !inWithLookup_ ? withRefs(name) : Vec<Ref>();
         // (The same for the eval objects: a `var` that eval code of the right side declares does not move the target.)
         const Ref r = resolve(name);
-        const std::vector<Ref> envs = r.kind == Ref::Local ? std::vector<Ref>() : evalEnvRefs(r.kind == Ref::Upval ? name : Id());
+        const Vec<Ref> envs = r.kind == Ref::Local ? Vec<Ref>() : evalEnvRefs(r.kind == Ref::Upval ? name : Id());
         if (withs.empty() && envs.empty())
             return -1;
         const std::uint16_t holder = temp();
@@ -2502,10 +2502,10 @@ private:
     struct ManyPrivates
     {
         String holder;
-        std::unordered_map<String, std::uint32_t> index;
+        PoolMap<String, std::uint32_t> index;
     };
     static constexpr std::size_t kManyPrivates = 256;
-    std::vector<ManyPrivates> manyPrivates_;
+    Vec<ManyPrivates> manyPrivates_;
     const ManyPrivates* manyPrivate(Id name) const
     {
         for (std::size_t i = manyPrivates_.size(); i-- > 0;)
@@ -2513,12 +2513,12 @@ private:
                 return &manyPrivates_[i];
         return nullptr;
     }
-    static bool has(const std::shared_ptr<const std::unordered_set<String>>& names, Id name) { return names && names->count(name); }
-    std::shared_ptr<const std::unordered_set<String>> globalConsts_;  ///< shared with lazy stubs; null when there are none
-    std::unordered_set<String> globalLexicals_;  ///< the `let`, `const` and `class` names of the program's top level
+    static bool has(const std::shared_ptr<const PoolSet<String>>& names, Id name) { return names && names->count(name); }
+    std::shared_ptr<const PoolSet<String>> globalConsts_;  ///< shared with lazy stubs; null when there are none
+    PoolSet<String> globalLexicals_;  ///< the `let`, `const` and `class` names of the program's top level
     /// Every name the program's top level declares (`var`, function, `let`, `const`, `class`): a binding of the global
     /// scope that cannot go away. Shared with lazy stubs; null when there are none.
-    std::shared_ptr<const std::unordered_set<String>> globalDeclared_;
+    std::shared_ptr<const PoolSet<String>> globalDeclared_;
     int classDepth_ = 0;  ///< inside a class body, all of which is strict
     /// While a parameter's default is worked out: the parameters not yet initialised, which may not be read.
     struct ParamTdz
@@ -2549,8 +2549,8 @@ private:
     CodeBlock* lazyStub(const Node& n, const String& name);
     std::uint32_t pendingFlags_ = 0;  ///< flags for the next function compiled: a class constructor's
     std::uint16_t classExpr(const Node& cls, int dst, const String& inferredName, bool innerBinding = true);
-    CodeBlock* compileInitFunction(const std::vector<const Node*>& items, bool isStatic);
-    CodeBlock* compileInitOnce(const std::vector<const Node*>& items, bool isStatic);
+    CodeBlock* compileInitFunction(const Vec<const Node*>& items, bool isStatic);
+    CodeBlock* compileInitOnce(const Vec<const Node*>& items, bool isStatic);
     /// What `classExpr` keeps of a class with decorators or with `accessor` fields.
     struct Decorated
     {
@@ -2571,8 +2571,8 @@ private:
         std::map<const Node*, String> storage;          ///< the private name of the slot of an accessor
         std::map<const Node*, std::pair<const Node*, const Node*>> accessors;  ///< its getter and its setter, in `made`
         ecmascript::NodeList made;
-        std::vector<const Node*> elements;  ///< the methods and accessors: defined after all keys, static ones first
-        std::vector<const Node*> fields;    ///< the fields with decorators
+        Vec<const Node*> elements;  ///< the methods and accessors: defined after all keys, static ones first
+        Vec<const Node*> fields;    ///< the fields with decorators
         explicit Decorated(Decorated*& s) : slot(s), outer(s) { slot = this; }
         ~Decorated() { slot = outer; }
     };
@@ -2593,12 +2593,12 @@ private:
     void decoratedClass(const Node& cls, Decorated& dec);
     void decoratedStart(Decorated& dec, int parent);
     std::uint16_t decoratorList(const Node* list);
-    bool decoratedMember(const Node& m, Decorated& dec, std::uint16_t f, std::uint16_t proto, std::vector<const Node*>& instanceFields,
-                         std::vector<const Node*>& staticItems);
+    bool decoratedMember(const Node& m, Decorated& dec, std::uint16_t f, std::uint16_t proto, Vec<const Node*>& instanceFields,
+                         Vec<const Node*>& staticItems);
     void makeAccessor(const Node& m, Decorated& dec);
     void decoratedElement(const Node& m, Decorated& dec, std::uint16_t f, std::uint16_t proto);
     std::uint16_t decorate(const char16_t* kind, const Node& m, Decorated& dec, int value, int target);
-    void decoratedApply(Decorated& dec, Id name, std::uint16_t f, std::uint16_t proto, std::vector<const Node*>& staticItems);
+    void decoratedApply(Decorated& dec, Id name, std::uint16_t f, std::uint16_t proto, Vec<const Node*>& staticItems);
     void runInitializers(std::uint16_t receiver, int initializers, int value, int extra);
     bool decoratedInit(const Node& item, bool isStatic);
     void storeThis(std::uint16_t src);
@@ -2663,7 +2663,7 @@ private:
     }
     // ---------------------------------------------------------- early errors ---
     void checkDeclarations(const ecmascript::NodeList& statements, bool functionTop, const Ids* params = nullptr);
-    void checkDeclarations(const std::vector<const Node*>& statements, bool functionTop, const Ids* params = nullptr);
+    void checkDeclarations(const Vec<const Node*>& statements, bool functionTop, const Ids* params = nullptr);
     void checkBindingName(Id name, const Node& at);
     void checkPatternNames(const Node& target);  ///< checkBindingName for every name a declaration's target binds
     /// The early errors of the names `let`, `const`, `using` or a catch parameter declare: none is `let`, none is
@@ -2672,7 +2672,7 @@ private:
     void checkParams(const Node& fn, Ids& names);
     void checkClassMembers(const Node& cls);
     CodeBlock* programOnce(const Node& program);
-    CodeBlock* evalOnce(const Node& program, const Ids& names, bool strict, const std::vector<std::uint16_t>& depths,
+    CodeBlock* evalOnce(const Node& program, const Ids& names, bool strict, const Vec<std::uint16_t>& depths,
                         const Ids& params);
     void emitEvalScope();
     void functionBody(const Node& n, CodeBlock* block);
@@ -2981,7 +2981,7 @@ std::uint16_t Compiler::expr(const Node& n, int dst)
         }
         case NK::TemplateObject: {
             // One frozen array for the place in the source, with its `raw` twin.
-            auto frozenArray = [&](const std::vector<String>& items, const std::vector<std::uint8_t>* none = nullptr) {
+            auto frozenArray = [&](const auto& items, const ecmascript::TreeSpan<std::uint8_t>* none = nullptr) {
                 JSArray* a = vm_.newArray(vm_.protos.array, 0, std::uint32_t(items.size()));
                 JSValue handle = toJSValue(a);
                 for (std::size_t i = 0; i < items.size(); ++i)
@@ -3036,7 +3036,7 @@ std::uint16_t Compiler::templateLit(const Node& n, int dst)
         text.clear();
     };
     const auto pieces = [&](const auto& self, const Node& from) -> void {
-        const std::vector<String>& strs = from.extra().strs;
+        const auto& strs = from.extra().strs;
         if (!strs.empty())
             text += strs[0];
         for (std::size_t i = 0; i < from.list.size(); ++i) {
@@ -3096,7 +3096,7 @@ std::uint16_t Compiler::arrayLit(const Node& n, int dst)
             emit(Op::ArrayPush, t, h);
         } else if (e->kind == NK::NumberRun) {
             // An array of them that nobody else sees, copied at once as a spread one is; one by one where that says no.
-            const std::vector<double>& numbers = *e->numbers;
+            const Vec<double>& numbers = *e->numbers;
             JSArray* const all = vm_.newArray(vm_.protos.array, 0, std::uint32_t(numbers.size()));
             const JSValue held = toJSValue(all);
             for (const double d : numbers)
@@ -3376,7 +3376,7 @@ std::uint16_t Compiler::classExpr(const Node& cls, int dst, const String& inferr
     // variable for each name it could use, and a function object has room for about a thousand.
     struct PopManyPrivates
     {
-        std::vector<ManyPrivates>* list = nullptr;
+        Vec<ManyPrivates>* list = nullptr;
         ~PopManyPrivates()
         {
             if (list)
@@ -3466,7 +3466,7 @@ std::uint16_t Compiler::classExpr(const Node& cls, int dst, const String& inferr
     const std::uint16_t proto = temp();
     emitCached(Op::GetProp, proto, f, atom(String(u"prototype")));
 
-    std::vector<const Node*> instanceFields, staticItems;
+    Vec<const Node*> instanceFields, staticItems;
     for (const ecmascript::NodePtr& m : cls.list) {
         if (m->declared)
             continue;
@@ -3570,7 +3570,7 @@ std::uint16_t Compiler::classExpr(const Node& cls, int dst, const String& inferr
     return d;
 }
 
-CodeBlock* Compiler::compileInitFunction(const std::vector<const Node*>& items, bool isStatic)
+CodeBlock* Compiler::compileInitFunction(const Vec<const Node*>& items, bool isStatic)
 {
     const bool saved = noFuse_;
     for (;;) {
@@ -3593,7 +3593,7 @@ CodeBlock* Compiler::compileInitFunction(const std::vector<const Node*>& items, 
 
 /// What runs a class's fields (and, for a static one, its static blocks): a method-like function whose `this` is the
 /// instance, or the class.
-CodeBlock* Compiler::compileInitOnce(const std::vector<const Node*>& items, bool isStatic)
+CodeBlock* Compiler::compileInitOnce(const Vec<const Node*>& items, bool isStatic)
 {
     CodeBlock* block = vm_.newCodeBlock(nullptr, 0, false);
     block->flags |= CodeBlock::kStrict;
@@ -3642,7 +3642,7 @@ CodeBlock* Compiler::compileInitOnce(const std::vector<const Node*>& items, bool
                 emit(Op::NewBox, b.reg);
         }
         // Private methods go on first, then fields and blocks in the order they were written.
-        std::vector<const Node*> ordered;
+        Vec<const Node*> ordered;
         for (const Node* item : items)
             if (item->kind == NK::MethodDef)
                 ordered.push_back(item);
@@ -3817,7 +3817,7 @@ void Compiler::decoratedStart(Decorated& dec, int parent)
 /// A member of a class with decorators or of a class with an accessor, where the class is written: its decorators and
 /// its key are evaluated. True when the member needs nothing more from `classExpr`.
 bool Compiler::decoratedMember(const Node& m, Decorated& dec, std::uint16_t f, std::uint16_t proto,
-                               std::vector<const Node*>& instanceFields, std::vector<const Node*>& staticItems)
+                               Vec<const Node*>& instanceFields, Vec<const Node*>& staticItems)
 {
     if (dec.instanceExtra && !dec.markerPushed) {
         instanceFields.push_back(&dec.marker);
@@ -3865,7 +3865,7 @@ bool Compiler::decoratedMember(const Node& m, Decorated& dec, std::uint16_t f, s
         fn_->top = at;
     }
     makeAccessor(m, dec);
-    std::vector<const Node*>& items = m.isStatic ? staticItems : instanceFields;
+    Vec<const Node*>& items = m.isStatic ? staticItems : instanceFields;
     if (m.isPrivate) {
         const auto& [getter, setter] = dec.accessors.at(&m);
         for (const char16_t* half : {u" get", u" set"}) {
@@ -4062,14 +4062,14 @@ std::uint16_t Compiler::decorate(const char16_t* kind, const Node& m, Decorated&
 }
 
 /// After the body of the class: the decorators are applied. The class in `f` is then the one its decorators gave.
-void Compiler::decoratedApply(Decorated& dec, Id name, std::uint16_t f, std::uint16_t proto, std::vector<const Node*>& staticItems)
+void Compiler::decoratedApply(Decorated& dec, Id name, std::uint16_t f, std::uint16_t proto, Vec<const Node*>& staticItems)
 {
     const std::uint16_t mark = fn_->top;
     for (const Node* m : dec.elements)
         if (m->isStatic)
             decoratedElement(*m, dec, f, proto);
     // The private methods of the class itself go on the class as it is before its decorators.
-    std::vector<const Node*> methods;
+    Vec<const Node*> methods;
     for (const Node* item : staticItems)
         if (item->kind == NK::MethodDef)
             methods.push_back(item);
@@ -4274,12 +4274,12 @@ std::uint16_t Compiler::unary(const Node& n, int dst)
                 return d;
             }
             // A name that the object of a `with` around it has is deleted from that object.
-            const std::vector<Ref> withs = target.kind == NK::Identifier && openWiths_ ? withRefs(target.text) : std::vector<Ref>();
-            const std::vector<Ref> hiders = target.kind == NK::Identifier && resolve(target.text).kind == Ref::Upval ? evalEnvRefs(target.text) : std::vector<Ref>();
+            const Vec<Ref> withs = target.kind == NK::Identifier && openWiths_ ? withRefs(target.text) : Vec<Ref>();
+            const Vec<Ref> hiders = target.kind == NK::Identifier && resolve(target.text).kind == Ref::Upval ? evalEnvRefs(target.text) : Vec<Ref>();
             if (target.kind == NK::Identifier && (!withs.empty() || !hiders.empty() || resolve(target.text).kind == Ref::Global)) {
                 // An eval-declared variable can be deleted; so can a configurable property of the global object.
                 const bool global = resolve(target.text).kind == Ref::Global;
-                const std::vector<Ref> envs = global ? evalEnvRefs() : hiders;
+                const Vec<Ref> envs = global ? evalEnvRefs() : hiders;
                 const std::uint16_t d = dst >= 0 ? std::uint16_t(dst) : temp();
                 const std::uint16_t inner = fn_->top;
                 Label done;
@@ -4420,7 +4420,7 @@ std::uint16_t Compiler::binary(const Node& n, int dst)
     if (n.a->kind != NK::Binary)
         return binaryStep(n, dst, -1);
     // `a + b + c + ...` leans to the left: a loop over the spine keeps a long chain off the native stack.
-    std::vector<const Node*> spine;
+    Vec<const Node*> spine;
     for (const Node* cur = &n; cur->kind == NK::Binary; cur = cur->a.get())
         spine.push_back(cur);
     const std::uint32_t savedLine = line_;
@@ -5257,7 +5257,7 @@ std::uint16_t Compiler::promiseInPlace(const Node& n, int dst)
     }
     // The body, as a block whose `return` ends it; labels and loops of the function around are not its own. What it
     // throws rejects the promise, unless it was settled before.
-    std::vector<JumpCtx> savedJumps;
+    Vec<JumpCtx> savedJumps;
     savedJumps.swap(fn_->jumps);
     Ids savedLabels;
     savedLabels.swap(pendingLabels_);
@@ -5500,7 +5500,7 @@ std::uint16_t Compiler::call(const Node& n, int dst, bool isNew)
         // `a?.b()` is one chain with the call inside it; the callee of a plain call or `new` is its own.
         if (callee.kind != NK::Member && callee.kind != NK::Call)
             chain_ = nullptr;
-        std::vector<Ref> withs;
+        Vec<Ref> withs;
         if (!isNew && callee.kind == NK::Identifier && openWiths_ && !inWithLookup_)
             withs = withRefs(callee.text);
         if (!withs.empty()) {
@@ -5743,14 +5743,14 @@ void Compiler::hoistFunctions(const ecmascript::NodeList& list)
 /// is not strict.
 void Compiler::checkDeclarations(const ecmascript::NodeList& statements, bool functionTop, const Ids* params)
 {
-    std::vector<const Node*> plain;
+    Vec<const Node*> plain;
     plain.reserve(statements.size());
     for (const ecmascript::NodePtr& s : statements)
         plain.push_back(s.get());
     checkDeclarations(plain, functionTop, params);
 }
 
-void Compiler::checkDeclarations(const std::vector<const Node*>& statements, bool functionTop, const Ids* params)
+void Compiler::checkDeclarations(const Vec<const Node*>& statements, bool functionTop, const Ids* params)
 {
     if (statements.empty())
         return;
@@ -5875,7 +5875,7 @@ void Compiler::annexBCopy(const Node& n)
     const std::uint16_t mark = fn_->top;
     const std::uint16_t t = temp();
     loadVar(name, t, n);
-    std::vector<Scope> hidden(std::make_move_iterator(fn_->scopes.begin() + std::ptrdiff_t(fn_->varScope) + 1),
+    Vec<Scope> hidden(std::make_move_iterator(fn_->scopes.begin() + std::ptrdiff_t(fn_->varScope) + 1),
                               std::make_move_iterator(fn_->scopes.end()));
     fn_->scopes.erase(fn_->scopes.begin() + std::ptrdiff_t(fn_->varScope) + 1, fn_->scopes.end());
     // (The store is to the variable of the function: no object of a `with` takes it.)
@@ -6366,7 +6366,7 @@ void Compiler::forStatement(const Node& n)
     Ids labels;
     labels.swap(pendingLabels_);
     pushScope();
-    std::vector<Binding*> perIteration;
+    Vec<Binding*> perIteration;
     const bool lexical = n.a && n.a->kind == NK::VarDecl && n.a->varKind != VarKind::Var;
     // `for (using x = ...;;)`: the resources live as long as the loop does.
     const bool usings = lexical && ecmascript::isUsing(n.a->varKind);
@@ -6730,7 +6730,7 @@ void Compiler::emitFinallyFor(std::size_t fromDepth)
 {
     // Leaving `tries` from the innermost one out to `fromDepth`: each finally block runs where the jump is, outside the
     // range its own try protects, and inside the ranges of the tries around it.
-    std::vector<TryCtx> saved = std::move(fn_->tries);
+    Vec<TryCtx> saved = std::move(fn_->tries);
     fn_->tries.clear();
     for (std::size_t i = saved.size(); i-- > fromDepth;) {
         // While a finally copy runs, only the tries outside it are active.
@@ -6743,11 +6743,11 @@ void Compiler::emitFinallyFor(std::size_t fromDepth)
                 // try block can hide an outer one of the same name). Only the names go: the registers above stay as
                 // they are, as the jump may carry a value in them.
                 const std::size_t depth = std::min(saved[i].scopeDepth, fn_->scopes.size());
-                std::vector<Scope> inner(std::make_move_iterator(fn_->scopes.begin() + std::ptrdiff_t(depth)),
+                Vec<Scope> inner(std::make_move_iterator(fn_->scopes.begin() + std::ptrdiff_t(depth)),
                                          std::make_move_iterator(fn_->scopes.end()));
                 fn_->scopes.erase(fn_->scopes.begin() + std::ptrdiff_t(depth), fn_->scopes.end());
                 // (Nor does a `break` of the copy leave a loop within the try block.)
-                std::vector<JumpCtx> within(std::make_move_iterator(fn_->jumps.begin() + std::ptrdiff_t(saved[i].jumpDepth)), std::make_move_iterator(fn_->jumps.end()));
+                Vec<JumpCtx> within(std::make_move_iterator(fn_->jumps.begin() + std::ptrdiff_t(saved[i].jumpDepth)), std::make_move_iterator(fn_->jumps.end()));
                 fn_->jumps.resize(saved[i].jumpDepth);
                 finallyCopy(*body);
                 fn_->jumps.insert(fn_->jumps.end(), std::make_move_iterator(within.begin()), std::make_move_iterator(within.end()));
@@ -6925,9 +6925,9 @@ void Compiler::withStatement(const Node& n)
     fn_->top = mark;
 }
 
-std::vector<Compiler::Ref> Compiler::withRefs(Id name)
+Vec<Compiler::Ref> Compiler::withRefs(Id name)
 {
-    std::vector<Ref> out;
+    Vec<Ref> out;
     // `this` (a variable only in eval code and arrows) and the engine's hidden names are never an object's property.
     if (name == u"this" || (!name.empty() && name[0] == u'%'))
         return out;
@@ -6982,7 +6982,7 @@ void Compiler::switchStatement(const Node& n)
     pushScope();
     ecmascript::NodeList all;
     // The cases share one block scope: gather their declarations the way a block's are.
-    std::vector<const Node*> bodies;
+    Vec<const Node*> bodies;
     for (const ecmascript::NodePtr& c : n.list)
         for (const ecmascript::NodePtr& s : c->list)
             bodies.push_back(s.get());
@@ -7020,7 +7020,7 @@ void Compiler::switchStatement(const Node& n)
             fn_->top = m2;
         }
     }
-    std::vector<Label> caseLabels(n.list.size());
+    Vec<Label> caseLabels(n.list.size());
     Label end;
     int defaultIndex = -1;
     for (std::size_t i = 0; i < n.list.size(); ++i) {
@@ -7072,7 +7072,7 @@ void Compiler::switchStatement(const Node& n)
 void Compiler::closeTry(TryCtx& ctx, std::uint32_t end, std::uint32_t target, std::uint16_t reg, bool isCatch)
 {
     // The protected range with the finally copies cut out of it.
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> holes = ctx.holes;
+    Vec<std::pair<std::uint32_t, std::uint32_t>> holes = ctx.holes;
     std::sort(holes.begin(), holes.end());
     std::uint32_t from = ctx.start;
     for (const auto& h : holes) {
@@ -7345,7 +7345,7 @@ CodeBlock* Compiler::lazyStub(const Node& n, const String& name)
     const Names& names = capturedBelow(n, n.kind == NK::ArrowExpr, captures_);
     if (!lazyEligible(n, names))
         return nullptr;
-    std::vector<UpvalDesc> descs;
+    Vec<UpvalDesc> descs;
     auto info = std::make_unique<LazyInfo>();
     Id margs;  // the arguments object of the mapped parameters it captures, if any
     Names all = names;
@@ -7379,7 +7379,7 @@ CodeBlock* Compiler::lazyStub(const Node& n, const String& name)
         info->upvalBits.push_back(std::uint8_t((r.isConst ? 1 : 0) | (r.isFnName ? 2 : 0) | (r.checked ? 4 : 0)));
         if (!r.importName.empty()) {
             info->upvalImports.resize(info->upvalNames.size());
-            info->upvalImports.back() = std::u16string(r.importName.str().data(), r.importName.str().size());
+            info->upvalImports.back() = String(r.importName.str().data(), r.importName.str().size());
         }
     }
     if (!info->upvalImports.empty())
@@ -7693,7 +7693,7 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
     if ((block->flags & CodeBlock::kClassConstructor) && !(block->flags & CodeBlock::kDerived))
         fieldInit(0);
     // Parameters: the first registers after `this`.
-    std::vector<Binding*> simple;
+    Vec<Binding*> simple;
     for (std::size_t i = 0; i < fixed; ++i) {
         const Node& p = *n.list[i];
         const Node* target = p.kind == NK::AssignPattern ? p.a.get() : &p;
@@ -7705,7 +7705,7 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
             if (target->importBinding) {
                 b.kind = BKind::Const;
                 if (!target->extra().strs.empty())
-                    b.importName = target->extra().strs.front();
+                    b.importName = Id(String(target->extra().strs.front()));
             }
             b.reg = std::uint16_t(i + 1);
             b.boxed = isCaptured(b.name) || mapped;  // (a mapped one is read and stored only through its box: `argLoad`)
@@ -7741,8 +7741,8 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
     // With a default or a pattern among the parameters, a closure or an `eval` in one of them can reach a parameter that
     // comes after it, so every captured parameter has its box from the start. One that they can read before its turn, or in
     // it, has no value until then: the argument waits elsewhere.
-    std::vector<bool> earlyBox(fixed, false);
-    std::vector<std::uint16_t> waits(fixed, 0);
+    Vec<bool> earlyBox(fixed, false);
+    Vec<std::uint16_t> waits(fixed, 0);
     if (nonSimple) {
         const auto readEarly = [&](std::size_t turn, Id name) {
             return std::any_of(n.list.begin(), n.list.begin() + std::ptrdiff_t(turn) + 1, [&](const ecmascript::NodePtr& q) {
@@ -7785,7 +7785,7 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
         Ids names;
         collectPatternNames(target, names);
         for (const Id name : names) {
-            const std::vector<Binding>& there = fn_->scopes.back().bindings;
+            const Vec<Binding>& there = fn_->scopes.back().bindings;
             if (std::any_of(there.begin(), there.end(), [&](const Binding& b) { return b.name == name && b.kind == BKind::Let; }))
                 continue;
             Binding& b = declare(name, BKind::Let);
@@ -7946,12 +7946,12 @@ void Compiler::emitEvalScope()
                 if (std::find(names.begin(), names.end(), b.name) == names.end())
                     names.push_back(b.name);
     // Each scope's place, outermost first; a name's depth is that of the scope its lookup finds it in.
-    std::vector<Fn*> chain;
+    Vec<Fn*> chain;
     for (Fn* f = fn_; f; f = f->parent)
         chain.insert(chain.begin(), f);
     auto depthOf = [&](Id name) -> std::uint16_t {
         std::size_t base = 0;
-        std::vector<std::size_t> bases;
+        Vec<std::size_t> bases;
         for (Fn* f : chain) {
             bases.push_back(base);
             base += f->scopes.size();
@@ -8003,7 +8003,7 @@ void Compiler::emitEvalScope()
     emit(Op::SetEvalScope, std::uint16_t(fn_->block->evalScopes.size() - 1));
 }
 
-CodeBlock* Compiler::evalOnce(const Node& program, const Ids& names, bool strict, const std::vector<std::uint16_t>& depths,
+CodeBlock* Compiler::evalOnce(const Node& program, const Ids& names, bool strict, const Vec<std::uint16_t>& depths,
                               const Ids& params)
 {
     CodeBlock* block = vm_.newCodeBlock(nullptr, 0, false);
@@ -8082,7 +8082,7 @@ CodeBlock* Compiler::evalOnce(const Node& program, const Ids& names, bool strict
             for (const Id v : vars)
                 if (std::find(params.begin(), params.end(), v) != params.end())
                     throw Error(ErrorCode::SyntaxError, "eval cannot declare '" + toUtf8(v) + "', which the calling function's parameters or lexical declarations have");
-        const std::vector<Ref> callerEnvs = top.dynamicVars ? evalEnvRefs() : std::vector<Ref>();
+        const Vec<Ref> callerEnvs = top.dynamicVars ? evalEnvRefs() : Vec<Ref>();
         if (top.dynamicVars && callerEnvs.empty()) {
             // Sloppy eval code of the global scope: every name is checked before one is declared, as for a script.
             for (const Id v : vars)
@@ -8171,7 +8171,7 @@ CodeBlock* Compiler::programOnce(const Node& program)
                 emit(Op::NewBox, b.reg);
         }
         checkDeclarations(program.list, true);
-        std::unordered_set<String> consts;
+        PoolSet<String> consts;
         for (const ecmascript::NodePtr& s : program.list)
             if (s->kind == NK::VarDecl && s->varKind == VarKind::Const) {
                 Ids names;
@@ -8180,7 +8180,7 @@ CodeBlock* Compiler::programOnce(const Node& program)
                 consts.insert(names.begin(), names.end());
             }
         if (!consts.empty())
-            globalConsts_ = std::make_shared<const std::unordered_set<String>>(std::move(consts));
+            globalConsts_ = std::make_shared<const PoolSet<String>>(std::move(consts));
         // Declarations of the top level are properties of the global object.
         Ids vars;
         collectVars(program, vars);
@@ -8202,13 +8202,13 @@ CodeBlock* Compiler::programOnce(const Node& program)
                     collectPatternNames(*d->a, lexical);
         }
         globalLexicals_.insert(lexical.begin(), lexical.end());
-        std::unordered_set<String> declared(lexical.begin(), lexical.end());
+        PoolSet<String> declared(lexical.begin(), lexical.end());
         declared.insert(vars.begin(), vars.end());
         for (const ecmascript::NodePtr& s : program.list)
             if (s->kind == NK::FunctionDecl)
                 declared.insert(s->text);
         if (!declared.empty())
-            globalDeclared_ = std::make_shared<const std::unordered_set<String>>(std::move(declared));
+            globalDeclared_ = std::make_shared<const PoolSet<String>>(std::move(declared));
         // Every name is checked before one is declared: a script that cannot declare all of its names declares none.
         for (const Id v : lexical)
             emit(Op::CheckGlobal, atom(v), 0);
@@ -8243,9 +8243,9 @@ CodeBlock* Compiler::programOnce(const Node& program)
 }  // namespace
 
 CodeBlock* compileEval(VM& vm, const ecmascript::Node& program, std::string_view file, std::shared_ptr<const std::string_view> source,
-                       const std::vector<String>& names, bool strict, std::uint8_t home, const std::vector<std::uint16_t>& depths,
-                       const std::vector<String>& params, const std::vector<std::uint8_t>& flags, bool lazy,
-                       const std::vector<EvalMapped>& mapped, std::shared_ptr<ecmascript::ProgramFunctions> functions)
+                       const Vec<String>& names, bool strict, std::uint8_t home, const Vec<std::uint16_t>& depths,
+                       const Vec<String>& params, const Vec<std::uint8_t>& flags, bool lazy,
+                       const Vec<EvalMapped>& mapped, std::shared_ptr<ecmascript::ProgramFunctions> functions)
 {
     Compiler compiler(vm, file, std::move(source), lazy, false, false, std::move(functions));
     return compiler.evalProgram(program, Ids(names.begin(), names.end()), strict, home, depths, Ids(params.begin(), params.end()), flags, mapped);
@@ -8366,7 +8366,7 @@ void compileLazy(VM& vm, CodeBlock* stub, bool lazy)
 }
 
 CodeBlock* lazyBuiltin(VM& vm, std::string_view text, std::shared_ptr<const String> file, std::string_view name,
-                       std::uint32_t length, std::uint16_t nparams, const std::vector<std::u16string>& upvalNames)
+                       std::uint32_t length, std::uint16_t nparams, const Vec<String>& upvalNames)
 {
     Key nameKey = vm.internKey(name);
     CodeBlock* block = vm.newCodeBlock(nameKey, length, false);

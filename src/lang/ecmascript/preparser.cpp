@@ -353,7 +353,7 @@ void PreParser::classLiteral(bool isDeclaration)
         Name* name;
         unsigned kind;  ///< 1 a getter, 2 a setter, 4 anything else; and 8 when it is static
     };
-    std::vector<Private> privates;
+    Vec<Private> privates;
     bool hasConstructor = false;
     while (!at(Tok::RBrace) && !failed_) {
         if (eat(Tok::Semicolon))

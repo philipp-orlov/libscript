@@ -46,7 +46,7 @@ class SkimAhead;
 struct ProgramFunctions
 {
     NameTable names;
-    std::unordered_map<std::uint32_t, FunctionSummary> functions;
+    PoolMap<std::uint32_t, FunctionSummary> functions;
     std::size_t least = 0;  ///< the bytes of a function that is left to compile
     std::shared_ptr<SkimAhead> ahead;  ///< has functions besides (skim_ahead.hpp), when the source is large
 };
@@ -115,7 +115,7 @@ private:
     void list(Program& program);
     std::list<Program>::iterator drop(std::list<Program>::iterator program) noexcept;
 
-    std::unordered_map<std::uint64_t, std::vector<Known>> functions_;
+    PoolMap<std::uint64_t, Vec<Known>> functions_;
     std::size_t count_ = 0;
     std::list<Program> programs_;
     std::uint32_t program_ = 0;

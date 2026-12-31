@@ -583,7 +583,7 @@ void Lexer::skipTemplateText()
 void Lexer::readTemplate(Token& t)
 {
     t.type = Tok::Template;
-    TemplateText& parts = *tree_->own<TemplateText>();
+    TemplateText& parts = *::new (tree_->take(sizeof(TemplateText))) TemplateText();
     t.parts = &parts;
     ++pos_;  // opening backtick
     String chunk;
@@ -591,7 +591,9 @@ void Lexer::readTemplate(Token& t)
     const auto keepRaw = [&](std::size_t end) {
         if (skim_)
             return;
-        std::string raw(src_.substr(rawStart, end - rawStart));
+        const std::string_view raw = src_.substr(rawStart, end - rawStart);
+        if (raw.find('\r') == std::string_view::npos)
+            return parts.raws.push_back(treeText(StringView(fromUtf8(raw))));
         // Line endings come out as one, whatever they were in the file.
         std::string plain;
         for (std::size_t i = 0; i < raw.size(); ++i) {
@@ -603,12 +605,15 @@ void Lexer::readTemplate(Token& t)
                 plain.push_back(raw[i]);
             }
         }
-        parts.raws.push_back(fromUtf8(plain));
+        parts.raws.push_back(treeText(StringView(fromUtf8(plain))));
     };
     bool bad = false;  // the chunk being read has an escape that is none
     const auto closeChunk = [&] {
-        if (bad)
-            parts.badParts.resize(parts.parts.size(), 0), parts.badParts.back() = 1;
+        if (bad) {
+            while (parts.badParts.size() + 1 < parts.parts.size())
+                parts.badParts.push_back(0);
+            parts.badParts.push_back(1);
+        }
         bad = false;
     };
     for (;;) {
@@ -618,7 +623,7 @@ void Lexer::readTemplate(Token& t)
         if (c == '`') {
             keepRaw(pos_);
             ++pos_;
-            parts.parts.push_back(chunk);
+            parts.parts.push_back(treeText(StringView(chunk)));
             closeChunk();
             break;
         }
@@ -634,12 +639,12 @@ void Lexer::readTemplate(Token& t)
                 // Not an error yet: a tag may take the chunk as written.
                 bad = true;
                 if (parts.badEscape.empty())
-                    parts.badEscape = e.what();
+                    parts.badEscape = treeText(std::string_view(e.what()));
             }
             continue;
         }
         if (c == '$' && peek(1) == '{') {
-            parts.parts.push_back(chunk);
+            parts.parts.push_back(treeText(StringView(chunk)));
             closeChunk();
             keepRaw(pos_);
             chunk.clear();
@@ -648,7 +653,7 @@ void Lexer::readTemplate(Token& t)
             skipSubstitution();
             if (pos_ >= src_.size())
                 fail("unterminated template substitution");
-            parts.exprs.emplace_back(src_.substr(start, pos_ - start));
+            parts.exprs.push_back(src_.substr(start, pos_ - start));
             ++pos_;  // closing brace
             rawStart = pos_;
             continue;
@@ -705,7 +710,7 @@ bool Lexer::plainNumber(std::size_t& at, double& value) const noexcept
     return true;
 }
 
-std::size_t Lexer::numberRun(bool minus, std::vector<double>* out)
+std::size_t Lexer::numberRun(bool minus, Vec<double>* out)
 {
     std::uint32_t line = line_;
     auto space = [&](std::size_t at) {

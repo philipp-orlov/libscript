@@ -122,7 +122,7 @@ struct ModuleTree
         ecmascript::Parser parser(source, std::string(name), typescript);
         if (!typescript)
             parser.useNumberRuns();
-        std::vector<String> params;
+        internal::Vec<String> params;
         for (const std::string& p : scriptParams)
             params.push_back(fromUtf8(p));
         if (info.twoStep)
@@ -163,7 +163,7 @@ std::shared_ptr<CompiledUnit> compileModuleTree(ContextImpl& ctx, ModuleTree& mo
         info.exports.push_back(ModuleInfo::Export{toUtf8(e.exported), ModuleInfo::kLocal, std::string(), e.fixed});
     for (const ecmascript::ModuleSyntax::IndirectExport& e : syntax.indirect)
         info.exports.push_back(ModuleInfo::Export{toUtf8(e.exported), e.request, toUtf8(e.imported), false});
-    info.starExports = syntax.stars;
+    info.starExports.assign(syntax.stars.begin(), syntax.stars.end());
     info.isModule = syntax.hasModuleSyntax;
     info.isAsync = syntax.topLevelAwait;
     auto unit = std::make_shared<Program>();
@@ -518,11 +518,11 @@ JSValue VM::evalDirect(JSValue sourceValue)
     if (code)
         ++code->refs;
     else try {
-        std::vector<String> names;
-        std::vector<std::uint16_t> depths;
-        std::vector<String> params;
-        std::vector<std::uint8_t> flags;
-        std::vector<EvalMapped> mapped;
+        Vec<String> names;
+        Vec<std::uint16_t> depths;
+        Vec<String> params;
+        Vec<std::uint8_t> flags;
+        Vec<EvalMapped> mapped;
         for (const EvalVar& v : vars) {
             names.push_back(String(asStringCell(caller->atoms[v.atom])->text()));
             depths.push_back(v.depth);

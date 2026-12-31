@@ -15,6 +15,8 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -170,6 +172,10 @@ public:
 /// A vector whose buffer comes from `payloadPool`. The kind every cell uses.
 template <class T>
 using Vec = std::vector<T, PoolAlloc<T>>;
+template <class K, class V, class H = std::hash<K>, class E = std::equal_to<K>>
+using PoolMap = std::unordered_map<K, V, H, E, PoolAlloc<std::pair<const K, V>>>;
+template <class K, class H = std::hash<K>, class E = std::equal_to<K>>
+using PoolSet = std::unordered_set<K, H, E, PoolAlloc<K>>;
 
 /// A vector that is one pointer: its size and its capacity are in front of its elements, and an empty one has no buffer.
 /// For objects with many vectors that mostly stay empty (`vm::CodeBlock`). The buffer comes from `payloadPool`.

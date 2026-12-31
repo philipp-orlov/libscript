@@ -498,7 +498,7 @@ JSValue scriptFunction(VM& vm, std::size_t index)
         {u"symAsyncIterator", nullptr, vm.atoms.symAsyncIterator},
     };
     const ScriptBuiltin& b = kScriptBuiltins[index];
-    std::vector<std::u16string> names;
+    Vec<String> names;
     std::vector<Box*> boxes;
     for (const auto& h : helpers) {
         const std::string name = toUtf8(StringView(h.name));

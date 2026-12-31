@@ -264,13 +264,14 @@ private:
 /// nodes without them do not carry three empty vectors each.
 struct NodeExtra
 {
-    std::vector<String> strs;  ///< cooked chunks of a template literal
-    std::vector<String> raws;  ///< the same as written, for a tag
-    std::vector<std::uint8_t> noCooked;  ///< 1 for a chunk of a tagged template that has no cooked form (`Token::badParts`)
+    TreeSpan<StringView> strs;  ///< cooked chunks of a template literal
+    TreeSpan<StringView> raws;  ///< the same as written, for a tag
+    TreeSpan<std::uint8_t> noCooked;  ///< 1 for a chunk of a tagged template that has no cooked form (`TemplateText::badParts`)
     NodeList typeParams;
     /// FunctionExpr, ArrowExpr: the parser stepped over it, for it is known: the node has no parameters and no body.
     const FunctionSummary* known = nullptr;
 };
+static_assert(std::is_trivially_destructible_v<NodeExtra>, "nobody destroys the nodes of a tree");
 
 struct Node final
 {
@@ -328,7 +329,7 @@ struct Node final
     union
     {
         double number = 0;
-        const std::vector<double>* numbers;  ///< of a NumberRun
+        const Vec<double>* numbers;  ///< of a NumberRun
     };
 
     NodePtr a, b, c, d;
@@ -343,7 +344,7 @@ struct Node final
     NodeExtra& writeExtra()
     {
         if (!extra_)
-            extra_ = TreeMemory::current().own<NodeExtra>();
+            extra_ = ::new (TreeMemory::current().take(sizeof(NodeExtra))) NodeExtra();
         return *extra_;
     }
     bool hasExtra() const noexcept { return extra_ != nullptr; }

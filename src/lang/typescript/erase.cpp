@@ -265,7 +265,7 @@ Constant Eraser::evaluate(const Node& n, const std::map<String, Constant>& membe
             return owner == enums_.end() ? Constant() : valueOf(owner->second, n.computed ? n.b->text : n.text);
         }
         case NK::TemplateLit: {
-            String text = n.extra().strs[0];
+            String text(n.extra().strs[0]);
             for (std::size_t i = 0; i < n.list.size(); ++i) {
                 const Constant part = evaluate(*n.list[i], members);
                 if (part.kind == Constant::None)

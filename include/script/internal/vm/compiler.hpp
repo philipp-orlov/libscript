@@ -53,7 +53,7 @@ void compileLazy(VM& vm, CodeBlock* stub, bool lazy = true);
 /// outlive the VM, is one strict function expression, compiled at the first call. A function made of the stub is given
 /// one box for each name in `upvalNames`, in that order. The caller owns the one count.
 CodeBlock* lazyBuiltin(VM& vm, std::string_view text, std::shared_ptr<const String> file, std::string_view name,
-                       std::uint32_t length, std::uint16_t nparams, const std::vector<std::u16string>& upvalNames);
+                       std::uint32_t length, std::uint16_t nparams, const Vec<String>& upvalNames);
 
 /// A caller's variable that is a parameter its arguments object maps (EvalVar::mapIndex, -1: none), and the name of the
 /// variable with that object.
@@ -70,9 +70,9 @@ struct EvalMapped
 /// constructor (`super()` is allowed). `lazy`: the code of an indirect `eval`, which has no caller's variables; its
 /// functions that qualify are left as stubs, as a program's are. `mapped[i]` is of `names[i]`; it may end before them.
 CodeBlock* compileEval(VM& vm, const ecmascript::Node& program, std::string_view file, std::shared_ptr<const std::string_view> source,
-                       const std::vector<String>& names, bool strict, std::uint8_t home = 0,
-                       const std::vector<std::uint16_t>& depths = {}, const std::vector<String>& params = {},
-                       const std::vector<std::uint8_t>& flags = {}, bool lazy = false, const std::vector<EvalMapped>& mapped = {},
+                       const Vec<String>& names, bool strict, std::uint8_t home = 0,
+                       const Vec<std::uint16_t>& depths = {}, const Vec<String>& params = {},
+                       const Vec<std::uint8_t>& flags = {}, bool lazy = false, const Vec<EvalMapped>& mapped = {},
                        std::shared_ptr<ecmascript::ProgramFunctions> functions = nullptr);
 
 }  // namespace vm

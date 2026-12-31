@@ -363,7 +363,7 @@ NodePtr stringLiteral(const String& text, std::uint32_t line)
 }
 
 /// The names a declaration binds: of a variable statement's patterns, a function's, a class's, an enum's or a namespace's.
-void boundNames(const Node& n, std::vector<String>& out)
+void boundNames(const Node& n, Vec<String>& out)
 {
     switch (n.kind) {
         case NK::Identifier: out.push_back(n.text); break;
@@ -399,7 +399,7 @@ void boundNames(const Node& n, std::vector<String>& out)
 }
 
 /// The names some code assigns to, wherever it is: a binding that is not among them never changes once it is set.
-void assignedNames(const Node& n, std::vector<String>& out)
+void assignedNames(const Node& n, Vec<String>& out)
 {
     if ((n.kind == NK::Assign || n.kind == NK::Update || n.kind == NK::ForIn || n.kind == NK::ForOf) && n.a) {
         if (n.kind != NK::ForIn && n.kind != NK::ForOf)
@@ -429,7 +429,7 @@ void Parser::checkModuleName(const String& name)
 }
 
 /// The names that `var` declares in `n` and in the statements inside it, not in a function.
-static void varNames(const Node& n, std::vector<String>& out)
+static void varNames(const Node& n, Vec<String>& out)
 {
     switch (n.kind) {
         case NK::FunctionDecl: case NK::FunctionExpr: case NK::ArrowExpr: case NK::ClassDecl: case NK::ClassExpr:
@@ -451,7 +451,7 @@ static void varNames(const Node& n, std::vector<String>& out)
 void Parser::checkModuleNames(const ModuleSyntax& out, const NodeList& body)
 {
     // A function at the top level of a module is declared as `let` declares: once, and no `var` has its name.
-    std::vector<String> functions, lexical, vars;
+    Vec<String> functions, lexical, vars;
     for (const NodePtr& st : body) {
         if (!st)
             continue;
@@ -468,7 +468,7 @@ void Parser::checkModuleNames(const ModuleSyntax& out, const NodeList& body)
             fail("Identifier '" + toUtf8(functions[i]) + "' has already been declared");
     // A name that is exported is declared in the module.
     for (const ModuleSyntax::LocalExport& e : out.locals) {
-        const auto in = [&](const std::vector<String>& names) { return std::find(names.begin(), names.end(), e.local) != names.end(); };
+        const auto in = [&](const Vec<String>& names) { return std::find(names.begin(), names.end(), e.local) != names.end(); };
         bool imported = false;
         for (const ModuleSyntax::Import& i : out.imports)
             imported = imported || i.local == e.local;
@@ -479,10 +479,10 @@ void Parser::checkModuleNames(const ModuleSyntax& out, const NodeList& body)
 
 void Parser::dropImports(ModuleSyntax& out, const NodeList& body) const
 {
-    std::vector<String> read;
+    Vec<String> read;
     for (const ModuleSyntax::LocalExport& e : out.locals)
         read.push_back(e.local);
-    std::vector<const Node*> todo;
+    Vec<const Node*> todo;
     if (dropUnread_)
         for (const NodePtr& st : body)
             todo.push_back(st.get());
@@ -507,8 +507,8 @@ void Parser::dropImports(ModuleSyntax& out, const NodeList& body) const
                           out.imports.end());
     for (const ModuleSyntax::Import& i : out.imports)
         out.requests[i.request].needed = true;
-    std::vector<std::uint32_t> place(out.requests.size());
-    std::vector<ModuleSyntax::Request> requests;
+    Vec<std::uint32_t> place(out.requests.size());
+    Vec<ModuleSyntax::Request> requests;
     for (std::size_t i = 0; i < out.requests.size(); ++i) {
         place[i] = std::uint32_t(requests.size());
         if (out.requests[i].needed)
@@ -525,7 +525,7 @@ void Parser::dropImports(ModuleSyntax& out, const NodeList& body) const
 
 std::uint32_t Parser::moduleRequest(String specifier, String type, String phase, bool needed)
 {
-    std::vector<ModuleSyntax::Request>& requests = module_->requests;
+    Vec<ModuleSyntax::Request>& requests = module_->requests;
     for (std::size_t i = 0; i < requests.size(); ++i)
         if (requests[i].specifier == specifier && requests[i].type == type && requests[i].phase == phase) {
             requests[i].needed = requests[i].needed || needed;
@@ -542,7 +542,7 @@ String Parser::importAttributes()
         return type;
     advance();
     expect(Tok::LBrace, "'{'");
-    std::vector<String> keys;
+    Vec<String> keys;
     while (!at(Tok::RBrace)) {
         String key = at(Tok::StringLit) ? cur_.text : propertyName();
         if (at(Tok::StringLit))
@@ -591,7 +591,7 @@ NodePtr Parser::importDeclaration()
     {
         String local, imported;
     };
-    std::vector<Pending> bindings;
+    Vec<Pending> bindings;
     bool typeOnly = false;
     bool hasType = false;  // `import { type X } from`
     if (typescript_ && at(Tok::Type)) {
@@ -758,7 +758,7 @@ NodePtr Parser::exportDeclaration()
         {
             String local, exported;
         };
-        std::vector<Pair> pairs;
+        Vec<Pair> pairs;
         bool stringLocal = false;
         while (!at(Tok::RBrace)) {
             bool skip = typeOnly;
@@ -866,7 +866,7 @@ NodePtr Parser::exportDeclaration()
         return makeNode(NK::Empty, line);
     }
     NodePtr decl = statement();
-    std::vector<String> names;
+    Vec<String> names;
     boundNames(*decl, names);
     const bool isConst = decl->kind == NK::VarDecl && decl->varKind == VarKind::Const;
     const bool fixedKind = isConst || decl->kind == NK::FunctionDecl ||
@@ -881,7 +881,7 @@ NodePtr Parser::exportDeclaration()
     return decl;
 }
 
-NodePtr Parser::parseModule(ModuleSyntax& out, const std::vector<String>& scriptParams)
+NodePtr Parser::parseModule(ModuleSyntax& out, const Vec<String>& scriptParams)
 {
     module_ = &out;
     moduleError_.clear();
@@ -916,7 +916,7 @@ NodePtr Parser::parseModule(ModuleSyntax& out, const std::vector<String>& script
     }
     if (!typescript_) {
         // A name is exported once.
-        std::vector<String> exported;
+        Vec<String> exported;
         for (const ModuleSyntax::LocalExport& e : out.locals)
             exported.push_back(e.exported);
         for (const ModuleSyntax::IndirectExport& e : out.indirect)
@@ -956,7 +956,7 @@ NodePtr Parser::parseModule(ModuleSyntax& out, const std::vector<String>& script
         fn->isAsync = out.topLevelAwait;
         fn->list.push_back(identifier(ascii("%module"), 1));
         // A local export of a name that was imported passes the import on.
-        std::vector<ModuleSyntax::LocalExport> locals;
+        Vec<ModuleSyntax::LocalExport> locals;
         for (ModuleSyntax::LocalExport& e : out.locals) {
             const ModuleSyntax::Import* imported = nullptr;
             for (const ModuleSyntax::Import& i : out.imports)
@@ -973,10 +973,10 @@ NodePtr Parser::parseModule(ModuleSyntax& out, const std::vector<String>& script
             // (A namespace is a binding no code assigns, with no name to read of it.)
             param->importBinding = true;
             if (i.imported != u"*")
-                param->writeExtra().strs.push_back(i.imported);
+                param->writeExtra().strs.push_back(treeText(StringView(i.imported)));
             fn->list.push_back(std::move(param));
         }
-        std::vector<String> assigned;
+        Vec<String> assigned;
         for (const NodePtr& st : body)
             if (st && findFixed_)
                 assignedNames(*st, assigned);
@@ -2845,7 +2845,7 @@ bool Parser::looksLikeArrow()
     Lexer probe = lexer_;
     int depth = 1;
     Token t;
-    std::vector<std::size_t> open;
+    Vec<std::size_t> open;
     // The scan guesses at `/` after `}` without knowing whether a block or an object literal ended there; when it guesses
     // a division and the rest is a regular expression that does not lex as tokens, what it scanned was no parameter list.
     try {
@@ -3503,7 +3503,7 @@ NodePtr Parser::numberRun()
     if (pos <= triedRun_)
         return nullptr;
     const Lexer before = lexer_;
-    std::vector<double> values;
+    Vec<double> values;
     if (at(Tok::Number))
         values.push_back(cur_.number);
     if (!lexer_.numberRun(at(Tok::Minus), &values) || values.size() < kMany) {
@@ -3512,7 +3512,7 @@ NodePtr Parser::numberRun()
         return nullptr;
     }
     NodePtr n = makeNode(NK::NumberRun, cur_.line);
-    n->numbers = TreeMemory::current().own<std::vector<double>>(std::move(values));
+    n->numbers = TreeMemory::current().own<Vec<double>>(std::move(values));
     advance();
     return n;
 }
@@ -3667,7 +3667,7 @@ NodePtr Parser::templateLiteral(bool tagged)
 {
     const TemplateText& text = *cur_.parts;
     if (!tagged && !text.badParts.empty())
-        throw Error(ErrorCode::SyntaxError, text.badEscape);
+        throw Error(ErrorCode::SyntaxError, std::string(text.badEscape));
     NodePtr n = makeNode(NK::TemplateLit, cur_.line);
     n->writeExtra().strs = text.parts;
     for (const std::string_view raw : text.exprs) {
@@ -3760,7 +3760,7 @@ NodePtr Parser::primary()
             const std::size_t close = cur_.text.str().rfind(u'/');
             NodePtr n = makeNode(NK::RegExpLit, line);
             n->text = TreeMemory::current().literal(cur_.text.str().substr(1, close - 1));
-            n->writeExtra().strs.push_back(cur_.text.str().substr(close + 1));
+            n->writeExtra().strs.push_back(treeText(StringView(cur_.text).substr(close + 1)));
             std::string error;
             if (checkRegExps_ && regex::literalError(n->text, n->extra().strs[0], error))
                 fail("invalid regular expression: " + error);
@@ -3980,7 +3980,7 @@ std::string decodeEntities(std::string_view in)
 /// last line's end), empty lines dropped, the rest joined by one space. Empty: no child.
 std::string cleanJsxText(const std::string& text)
 {
-    std::vector<std::string> lines;
+    Vec<std::string> lines;
     std::size_t start = 0;
     for (std::size_t i = 0; i <= text.size(); ++i) {
         if (i == text.size() || text[i] == '\n' || text[i] == '\r') {
@@ -4186,7 +4186,7 @@ NodePtr Parser::jsxElementAt()
         String name;   ///< empty for a spread
         NodePtr value;
     };
-    std::vector<Attr> attrs;
+    Vec<Attr> attrs;
     bool selfClosing = false;
     if (fragment) {
         ++jsxPos_;

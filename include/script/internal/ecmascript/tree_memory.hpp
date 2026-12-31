@@ -8,10 +8,13 @@
 #include "script/internal/common.hpp"
 #include "script/internal/ecmascript/names.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <new>
+#include <string_view>
+#include <type_traits>
 #include <utility>
 #if defined(__SANITIZE_ADDRESS__)
 #include <sanitizer/asan_interface.h>
@@ -148,6 +151,42 @@ private:
     bool large_ = false;
     bool away_ = false;  ///< `leave`
 };
+
+/// A list in the memory of a tree, of values that need no destructor. A copy shares the values.
+template <class T>
+struct TreeSpan
+{
+    static_assert(std::is_trivially_copyable_v<T> && std::is_trivially_destructible_v<T>, "nobody destroys them");
+    T* data = nullptr;
+    std::uint32_t count = 0, room = 0;
+
+    bool empty() const noexcept { return !count; }
+    std::size_t size() const noexcept { return count; }
+    T* begin() const noexcept { return data; }
+    T* end() const noexcept { return data + count; }
+    T& operator[](std::size_t i) const noexcept { return data[i]; }
+    T& front() const noexcept { return data[0]; }
+    T& back() const noexcept { return data[count - 1]; }
+    void push_back(const T& value)
+    {
+        if (count == room) {
+            const std::uint32_t more = room ? room * 2 : 4;
+            T* const to = static_cast<T*>(TreeMemory::current().take(more * sizeof(T)));
+            std::copy(begin(), end(), to);
+            data = to, room = more;
+        }
+        ::new (static_cast<void*>(data + count++)) T(value);
+    }
+};
+
+/// A text in the memory of the thread's newest tree, `a` and then `b`.
+template <class C>
+std::basic_string_view<C> treeText(std::basic_string_view<C> a, std::basic_string_view<C> b = {})
+{
+    auto* const to = static_cast<C*>(TreeMemory::current().take((a.size() + b.size()) * sizeof(C)));
+    std::copy(b.begin(), b.end(), std::copy(a.begin(), a.end(), to));
+    return {to, a.size() + b.size()};
+}
 
 /// The text of a node: a name of the tree's table or a literal, read as the `String` it holds.
 class NameRef

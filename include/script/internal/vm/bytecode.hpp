@@ -273,18 +273,18 @@ inline constexpr std::uint16_t kNoCache = 0xFFFF;
 /// starts.
 struct LazyInfo
 {
-    std::vector<std::u16string> upvalNames;  ///< parallel to `CodeBlock::upvals`
-    std::vector<std::uint8_t> upvalBits;     ///< 1 const, 2 the name of a function expression, 4 a read needs the hole check
+    internal::Vec<String> upvalNames;  ///< parallel to `CodeBlock::upvals`
+    internal::Vec<std::uint8_t> upvalBits;     ///< 1 const, 2 the name of a function expression, 4 a read needs the hole check
     /// Parallel to `upvalNames` when one of them is an imported binding (`Binding::importName`; empty for the rest).
-    std::vector<std::u16string> upvalImports;
+    internal::Vec<String> upvalImports;
     /// Parallel to `upvalNames` when one of them is a mapped parameter (`Binding::mapIndex`; -1 for the rest); `margsName`
     /// is then the hidden variable with its arguments object, one of `upvalNames` too.
-    std::vector<std::int16_t> upvalMapIndex;
-    std::u16string margsName;
+    internal::Vec<std::int16_t> upvalMapIndex;
+    String margsName;
     /// The `const` names of the program's top level (`Compiler::globalConsts_`), one set for every stub of the program.
-    std::shared_ptr<const std::unordered_set<String>> globalConsts;
+    std::shared_ptr<const PoolSet<String>> globalConsts;
     /// The names the program's top level declares (`Compiler::globalDeclared_`), in the same way.
-    std::shared_ptr<const std::unordered_set<String>> globalDeclared;
+    std::shared_ptr<const PoolSet<String>> globalDeclared;
     /// The functions of the program that are left to compile, one table for all of them: the parser steps over them when it
     /// reads the text of this one again. Null: not known.
     std::shared_ptr<ecmascript::ProgramFunctions> functions;

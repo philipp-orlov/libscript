@@ -199,12 +199,12 @@ private:
     /// The literals read so far that only a pattern may hold (`{a = 1}`, `__proto__` twice).
     std::size_t covers_ = 0;
     Function* fn_ = nullptr;
-    std::vector<Decl> decls_;
+    Vec<Decl> decls_;
     std::size_t scope_ = 0;  ///< where the innermost scope starts in `decls_`
     Names mentions_, stored_;
     Names labels_;
-    std::vector<char> loopLabels_;  ///< of each label, whether it is of a loop
-    std::unordered_set<std::uint32_t> arrows_;  ///< the `(` that were found to start an arrow function
+    Vec<char> loopLabels_;  ///< of each label, whether it is of a loop
+    PoolSet<std::uint32_t> arrows_;  ///< the `(` that were found to start an arrow function
 };
 
 }  // namespace ecmascript

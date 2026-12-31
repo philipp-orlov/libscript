@@ -2553,7 +2553,7 @@ JSValue scriptCallback(VM& vm, std::size_t index)
                                               scriptTypedSize,   scriptTypedAlike, scriptTypedShorter, scriptTypedSlow,  scriptTypedReduceSlow,
                                               kTableHelpers[0],  kTableHelpers[1]};
         static_assert(kHelpers == int(std::extent_v<decltype(VM::scriptHelpers)>));
-        std::vector<std::u16string> names;
+        Vec<String> names;
         Box* given[kHelpers];
         std::uint32_t n = 0;
         for (int i = 0; i < kHelpers; ++i) {

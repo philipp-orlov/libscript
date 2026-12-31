@@ -19,7 +19,7 @@ namespace ecmascript {
 Name* NameTable::add(String text, std::uint32_t hash, std::uint64_t head, bool ascii)
 {
     if ((names_.size() + 1) * 2 > slots_.size()) {
-        std::vector<Slot> old(slots_.size() * 4);
+        Vec<Slot> old(slots_.size() * 4);
         old.swap(slots_);
         for (const Slot& s : old)
             if (s.name) {

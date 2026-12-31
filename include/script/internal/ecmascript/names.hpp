@@ -39,7 +39,7 @@ struct Name
     bool ascii = false;
     bool only = false;           ///< in a `NameTable`: no other name there has this text
 };
-using Names = std::vector<Name*>;
+using Names = Vec<Name*>;
 
 class NameTable
 {
@@ -107,8 +107,8 @@ private:
     }
     Name* add(String text, std::uint32_t hash, std::uint64_t head, bool ascii);
 
-    std::deque<Name> names_;
-    std::vector<Slot> slots_{64};  ///< a power of two of them
+    std::deque<Name, PoolAlloc<Name>> names_;
+    Vec<Slot> slots_{64};  ///< a power of two of them
     std::uint32_t mark_ = 0;
 
 public:

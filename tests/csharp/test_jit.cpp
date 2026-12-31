@@ -8,6 +8,7 @@
 // interpreter: it is the oracle a back end is measured against. On a host with
 // no code generator the two contexts are both interpreting and the tests still
 // pass, which is what makes this safe to run everywhere.
+#include <cmath>
 #include <chrono>
 #include <memory>
 #include <string>
@@ -273,6 +274,29 @@ TEST(conversionsMatch)
         pair.same("K.DoubleToLong", {script::Value(a)});
         pair.same("K.ToFloat", {script::Value(a)});
         pair.same("K.FloatToDouble", {script::Value(float(a))});
+    }
+}
+
+// Casts of the values at the edges: folded at compile time, interpreted and compiled give one answer.
+TEST(floatToIntegerCastsAgreeInEveryTier)
+{
+    const char* const texts[] = {"0.0 / 0.0", "1.0 / 0.0", "-1.0 / 0.0", "-0.0", "3e9", "1e20", "-1e20"};
+    const double values[] = {std::nan(""), HUGE_VAL, -HUGE_VAL, -0.0, 3e9, 1e20, -1e20};
+    const auto casts = [](const std::string& of) {
+        std::string out = "\"\"";
+        for (const char* type : {"byte", "sbyte", "short", "ushort", "char", "int", "uint", "long", "ulong"})
+            out += std::string(" + \",\" + ") + (std::string(type) == "char" ? "(int)" : "") + "(" + type + ")(" + of + ")";
+        return out;
+    };
+    std::string source = "static class K { public static string Run(double a) => " + casts("a") + ";";
+    for (std::size_t i = 0; i < 7; ++i)
+        source += " public static string Folded" + std::to_string(i) + "() => " + casts(texts[i]) + ";";
+    source += " }";
+    Pair pair(source.c_str());
+    for (std::size_t i = 0; i < 7; ++i) {
+        pair.same("K.Run", {script::Value(values[i])});
+        CHECK_EQ(pair.interpreted.call(pair.interpretedAssembly, "K.Folded" + std::to_string(i)).toString(),
+                 pair.interpreted.call(pair.interpretedAssembly, "K.Run", {script::Value(values[i])}).toString());
     }
 }
 

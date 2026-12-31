@@ -1238,19 +1238,19 @@ Value runFrame(Runtime& rt, Frame& frame)
 
                     // ---- conversions ----
                     case Op::ConvI1:
-                        stack.back() = Value(std::int32_t(std::int8_t(stack.back().toInt())));
+                        stack.back() = Value(std::int32_t(std::int8_t(stack.back().toLong())));
                         break;
                     case Op::ConvU1:
-                        stack.back() = Value(std::int32_t(std::uint8_t(stack.back().toInt())));
+                        stack.back() = Value(std::int32_t(std::uint8_t(stack.back().toLong())));
                         break;
                     case Op::ConvI2:
-                        stack.back() = Value(std::int32_t(std::int16_t(stack.back().toInt())));
+                        stack.back() = Value(std::int32_t(std::int16_t(stack.back().toLong())));
                         break;
                     case Op::ConvU2:
-                        stack.back() = Value(std::int32_t(std::uint16_t(stack.back().toInt())));
+                        stack.back() = Value(std::int32_t(std::uint16_t(stack.back().toLong())));
                         break;
                     case Op::ConvChar:
-                        stack.back() = Value(char16_t(stack.back().toInt()));
+                        stack.back() = Value(char16_t(stack.back().toLong()));
                         break;
                     case Op::ConvI4:
                     case Op::ConvU4:

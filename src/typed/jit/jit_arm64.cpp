@@ -1797,10 +1797,7 @@ private:
                 const std::uint32_t a = useFp(in.a, kFpScratchA);
                 const Reg d = def(in.d, X15);
                 if (in.srcWidth == 64) {
-                    if (in.isUnsigned)
-                        a_.fcvtzuXD(d, a);
-                    else
-                        a_.fcvtzsXD(d, a);
+                    a_.fcvtzsXD(d, a);
                     a_.fmovXD(X16, a);
                     a_.lsl1X(X16, X16);
                     moveImm(X17, 0xFFE0000000000000ull);

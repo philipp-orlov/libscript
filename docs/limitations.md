@@ -113,10 +113,8 @@ libscript implements a subset of C#.
 * **Converting a `double` to an integer follows ECMAScript's rule, not .NET's.**
   NaN and both infinities give 0. A finite value is converted to a 64-bit
   `long` first, saturating at its range, and a narrower type keeps the low
-  bits of that: `(int)1e10` is 1410065408. The interpreter and
-  the arm64 back end agree on this (checked by differential fuzzing); the
-  x86-64 back end has not been brought in line and may give a different
-  result for an infinity or a value beyond 2^63.
+  bits of that: `(int)1e10` is 1410065408. The constant folder, the
+  interpreter and both native back ends agree on this.
 * **A `uint` or `ulong` prints as unsigned only while its static type is known.**
   `u.ToString()`, `"a" + u`, `s += u` and `$"{u}"` are right. A value boxed to
   `object` (an `object` variable, a `string.Format` argument) carries no

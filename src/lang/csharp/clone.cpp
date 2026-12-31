@@ -645,7 +645,6 @@ private:
             copy.typeRef = type(target.typeRef);
             copy.discard = target.discard;
             copy.nested = deconstruction(target.nested);
-            copy.typeRef = type(target.typeRef);
             copy.line = target.line;
             to->targets.push_back(std::move(copy));
         }

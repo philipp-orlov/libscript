@@ -1721,11 +1721,11 @@ Value Checker::foldConversion(const Value& value, const TypeInfo* target)
 {
     switch (target->kind) {
         case TypeKind::Bool: return Value(value.toBool());
-        case TypeKind::Char: return Value(char16_t(value.toInt()));
-        case TypeKind::SByte: return Value(std::int32_t(std::int8_t(value.toInt())));
-        case TypeKind::Byte: return Value(std::int32_t(std::uint8_t(value.toInt())));
-        case TypeKind::Short: return Value(std::int32_t(std::int16_t(value.toInt())));
-        case TypeKind::UShort: return Value(std::int32_t(std::uint16_t(value.toInt())));
+        case TypeKind::Char: return Value(char16_t(value.toLong()));
+        case TypeKind::SByte: return Value(std::int32_t(std::int8_t(value.toLong())));
+        case TypeKind::Byte: return Value(std::int32_t(std::uint8_t(value.toLong())));
+        case TypeKind::Short: return Value(std::int32_t(std::int16_t(value.toLong())));
+        case TypeKind::UShort: return Value(std::int32_t(std::uint16_t(value.toLong())));
         case TypeKind::Int:
         case TypeKind::UInt:
         case TypeKind::Enum: return Value(std::int32_t(value.toLong()));

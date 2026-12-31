@@ -4,7 +4,7 @@
 // The graph tier: the optimizing compiler for code that stays hot. Four steps, each in a file of its own:
 //
 //   graph_front.cpp  `Front`: SSA over the bytecode from one root (the function's entry, or one loop's head)
-//   graph_emit_a64.cpp   `Graph` made from it: typed low-level nodes, with what the profile says as guards; and at the end
+//   graph_emit.cpp   `Graph` made from it: typed low-level nodes, with what the profile says as guards; and at the end
 //                    the machine code
 //   graph_opt.cpp    value numbering, loads and checks that are known already, hoisting, stores to the frame
 //   graph_sums.cpp   sums of int32s: without a check, and in the order their parts are ready
@@ -927,7 +927,7 @@ inline constexpr Loc kNowhere = INT32_MIN;
 inline constexpr Loc kFrameLoc = -100000;
 inline constexpr bool isReg(Loc l) { return l >= 0; }
 
-/// What a node wants of registers, asked of the emitter (graph_emit_a64.cpp).
+/// What a node wants of registers, asked of the emitter (graph_emit.cpp).
 struct Wants
 {
     std::uint64_t early = 0;  ///< written while the inputs are still wanted: no input is there, nothing lives across there

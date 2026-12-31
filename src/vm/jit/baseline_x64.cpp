@@ -1271,7 +1271,7 @@ static std::int32_t lookAgain(const VM& vm, const CodeBlock& code) noexcept
     return std::min(std::max(1, vm.tier2Threshold), std::max(3, 256000 / std::int32_t(code.code.size() + 1)));
 }
 
-#if defined(__aarch64__)
+#if SCRIPT_VM_GRAPH_TIER
 /// What the optimizing tier may take of the program's own thread. A large program that starts turns hundreds of functions hot at
 /// once, and most of them have no more than a few thousand calls to go: a function's first optimized code is put off by as many calls again while
 /// the compiles of late have taken more than `kShare` of the time, and `kAtOnce` microseconds.
@@ -1372,7 +1372,7 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
         }
         // (Code of the graph tier has a way in at the loops asked for: one more is made for a loop that turns out hot.)
         const bool wanted = code->tier2 && code->tier2->graph && header != 0xFFFFFFFFu && !code->tier2->osrAddress(header);
-#if defined(__aarch64__)
+#if SCRIPT_VM_GRAPH_TIER
         const bool madeReady = !copied && code->tier1->graphJob && (graphJobDone(code->tier1->graphJob) || graphJobHere(code->tier1->graphJob));
 #else
         constexpr bool madeReady = false;
@@ -1400,7 +1400,7 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
         }
         // A call that has gone round its loops a few times only soon ends: optimized code is made for the calls after it, with
         // no way in at this loop (a graph of its own each).
-#if defined(__aarch64__)
+#if SCRIPT_VM_GRAPH_TIER
         constexpr std::int32_t kBriefRounds = 200;
         const bool brief = graphTierOn() && header != 0xFFFFFFFFu && !(code->flags & CodeBlock::kGenerator) && std::int32_t(code->hotness) < kBriefRounds && vm->tier2Threshold > kBriefRounds;
 #else
@@ -1412,7 +1412,7 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
             std::uint32_t before;
             ~Entered() { code->hotness = before + std::uint32_t(std::max<std::int32_t>(0, code->tier2Counter)); }
         } const entered{code, header == 0xFFFFFFFFu ? 0 : std::min(code->hotness, 0x10000000u)};
-#if defined(__aarch64__)
+#if SCRIPT_VM_GRAPH_TIER
         if (!copied && code->tier1->graphJob && !madeReady) {
             code->tier2Counter = lookAgain(*vm, *code);
             // (What is being made takes the place of code that is good for all but a few ways out: a loop goes on in that.)
@@ -1438,7 +1438,7 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
             }
         }
 #endif
-#if defined(__aarch64__)
+#if SCRIPT_VM_GRAPH_TIER
         const CompileBudget budget(*vm);
         if (!active && budget.putsOff(*code)) {
             code->tier2Counter = vm->tier2Threshold;
@@ -3008,7 +3008,7 @@ void Baseline::emit(std::uint32_t i)
         return;
     }
     case Op::AppendAll: {
-#if defined(__aarch64__)
+#if SCRIPT_VM_GRAPH_TIER
         if (void* const stub = appendAllStub(vm_)) {
             Label& other = slow(i, &helperThunk<jitAppendAll>);
             if (!look_) {
@@ -5420,7 +5420,7 @@ const IterStubs& iterStubs()
     return result;
 }
 
-#if defined(__aarch64__)
+#if SCRIPT_VM_GRAPH_TIER
   // (`TextStubs::flat`)
 #endif
 
@@ -5490,7 +5490,7 @@ void* const* ropeStubs(VM& vm)
             a.mov32(mem(RAX, kStrChars + std::int32_t(8 * n)), R8);
             a.ret();
             a.bind(small);
-#if defined(__aarch64__)
+#if SCRIPT_VM_GRAPH_TIER
             if (void* const flat = flatStub(vm, n)) {
                 a.aluI(7, R9, std::int32_t(ContextImpl::kRopeLength));
                 a.jcc(CAE, no);
@@ -8533,7 +8533,7 @@ Tier2Code* compileOptimizedCode(VM& vm, CodeBlock* code, const WaitingFrame& fra
 #endif
     if ((code->flags & CodeBlock::kGenerator) && !code->suspendMax)
         opt::planSuspends(*code);  // (an async function that has not waited yet)
-#if defined(__aarch64__)
+#if SCRIPT_VM_GRAPH_TIER
     if (graphTierOn()) {
         const char* why = nullptr;
         if (Tier2Code* t = compileGraph(vm, code, frame, &why))
@@ -8698,7 +8698,7 @@ void VM::ageCode() noexcept
         if (const Tier2Code* t = code->tier2; t && !t->retired && t->outdated() &&
                                               std::none_of(frameBase, frameTop, [&](const Frame& f) { return f.code == code; }))
             retireTier2(*this, code);
-#if defined(__aarch64__)
+#if SCRIPT_VM_GRAPH_TIER
         // (Code that nothing came back for: the block is compiled again when it is hot again. That counts as a drop: a block that
         // each round of a program runs once, with more collections between than this, would get no optimized code ever.)
         if (code->tier1 && code->codeAge > 2 && code->tier1->graphJob && graphJobDone(code->tier1->graphJob)) {
@@ -8707,7 +8707,7 @@ void VM::ageCode() noexcept
         }
 #endif
     });
-#if defined(__aarch64__)
+#if SCRIPT_VM_GRAPH_TIER
     sweepGraphJobs();
 #endif
     ageBaseJobs(*this);
@@ -8963,7 +8963,7 @@ void releaseTier2(Tier2Code* code, VM* vm) noexcept
         span.bytes = code->bytes;
         releaseCode(span);
         Tier2Code* older = code->older;
-#if defined(__aarch64__)
+#if SCRIPT_VM_GRAPH_TIER
         dropGraphExits(code->graph);
 #endif
         delete code;
@@ -9061,7 +9061,7 @@ static void haveTier1(VM& vm, CodeBlock* code, Tier1Code* t)
 
 void dropGraphJobOf([[maybe_unused]] Tier1Code* code, [[maybe_unused]] VM* vm) noexcept
 {
-#if defined(__aarch64__)
+#if SCRIPT_VM_GRAPH_TIER
     if (code && code->graphJob)
         dropGraphJob(std::exchange(code->graphJob, nullptr), vm);
 #endif
@@ -9177,7 +9177,7 @@ int ssaTierMode() noexcept
 
 bool hasGraphTier() noexcept
 {
-#if defined(SCRIPT_VM_BASELINE) && defined(__aarch64__)
+#if SCRIPT_VM_GRAPH_TIER
     return graphTierOn();
 #else
     return false;

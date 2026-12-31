@@ -38,6 +38,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "a64_imm.hpp"
+
 namespace script {
 namespace internal {
 namespace vm {
@@ -362,38 +364,6 @@ private:
         }
         if (first)  // all ones
             ins(0x92800000u | std::uint32_t(rd));
-    }
-    /// The N:immr:imms field (already in place, bits 22..10) of `v` as a logical immediate, if it is one.
-    static bool logicalImm(std::uint64_t v, bool wide, std::uint32_t* field) noexcept
-    {
-        if (!wide) {
-            v &= 0xFFFFFFFFull;
-            v |= v << 32;
-        }
-        if (v == 0 || v == ~std::uint64_t(0))
-            return false;
-        unsigned size = 64;
-        while (size > 2) {
-            const unsigned half = size / 2;
-            const std::uint64_t mask = (std::uint64_t(1) << half) - 1;
-            if ((v & mask) != ((v >> half) & mask))
-                break;
-            size = half;
-        }
-        const std::uint64_t emask = size == 64 ? ~std::uint64_t(0) : (std::uint64_t(1) << size) - 1;
-        const std::uint64_t elem = v & emask;
-        const unsigned ones = unsigned(__builtin_popcountll(elem));
-        const std::uint64_t run = ones == 64 ? ~std::uint64_t(0) : (std::uint64_t(1) << ones) - 1;
-        for (unsigned r = 0; r < size; ++r) {
-            const std::uint64_t rot = r == 0 ? elem : ((elem >> r) | (elem << (size - r))) & emask;
-            if (rot != run)
-                continue;
-            const std::uint32_t immr = (size - r) % size;
-            const std::uint32_t imms = ((~(size * 2 - 1)) & 0x3F) | (ones - 1);
-            *field = (std::uint32_t(size == 64) << 22) | (immr << 16) | (imms << 10);
-            return true;
-        }
-        return false;
     }
 
     // ---- addresses ----
@@ -816,7 +786,7 @@ public:
     }
     /// The next instruction, an `adr`, waits for `l`.
     void waitHere(Label& l) { wait(l, here()); }
-    // ---- for code that names arm64's registers itself (graph_emit_a64.cpp): no flags are remembered, nothing is folded ----
+    // ---- for code that names arm64's registers itself (graph_emit.cpp): no flags are remembered, nothing is folded ----
     void raw(std::uint32_t v)
     {
         ins(v);
@@ -879,6 +849,26 @@ public:
             ins(op | (nz ? 0x01000000u : 0u));
         }
     }
+    /// A call of a routine through `r`; the return address waits in x27, as around a call into the runtime.
+    void rawCall(int r)
+    {
+        raw(0xAA1E03FBu);  // mov x27, x30
+        raw(0xD63F0000u | std::uint32_t(r) << 5);
+        raw(0xAA1B03FEu);  // mov x30, x27
+    }
+    /// The same of a C function, whose result stays in x0.
+    void rawCallC(int r) { rawCall(r); }
+    void rawToInt32(int rd, int x) { raw(0x1E7E0000u | std::uint32_t(x) << 5 | std::uint32_t(rd)); }  ///< fjcvtzs
+    /// The same with flags: equal when the double is that int32.
+    void rawExactInt32(int rd, int x) { rawToInt32(rd, x); }
+    void rawDrop(std::int32_t bytes) { moveStack(false, bytes); }  ///< gives stack back; the flags stay
+    void rawCompared() {}  ///< (x86-64 wants to know that the flags at a label are those of a comparison)
+    void rawAddress(int rd, Label& l)
+    {
+        waitHere(l);
+        raw(0x10000000u | std::uint32_t(rd));  // adr
+    }
+    static constexpr int kJumpBytes = 4;  ///< of a jump in a table of them
     static int number(Reg r) noexcept { return X(r); }
     /// To `l` if the 32 bits of `r` are zero (`nz`: if they are not). No flags after it.
     void jz32(Reg r, Label& l, bool nz = false)

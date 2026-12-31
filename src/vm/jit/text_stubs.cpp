@@ -1,12 +1,12 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-// Strings joined in the graph tier's code (arm64 only): routines that all its code shares, and the
+// Strings joined in the graph tier's code: routines that all its code shares, and the
 // runtime's functions for what they leave.
 
 #include "baseline_internal.hpp"
 
-#if defined(SCRIPT_VM_BASELINE) && defined(__aarch64__)
+#if SCRIPT_VM_GRAPH_TIER
 
 namespace script {
 namespace internal {
@@ -77,6 +77,14 @@ std::uint64_t graphAppendUnit(VM* vm, std::uint64_t x, std::uint64_t unit) noexc
 /// A large string that grew in its register, and is held by more now (`Op::Unshare`).
 void graphTrim(VM* vm, std::uint64_t s) noexcept { vm->ctx.trimString(asString(JSValue::raw(s))); }
 
+#if defined(__x86_64__)
+/// (There are too few registers: whoever asks goes the way of the runtime's functions.)
+const TextStubs& textStubs(VM&)
+{
+    static const TextStubs none;
+    return none;
+}
+#else
 const TextStubs& textStubs(VM& vm)
 {
     static const TextStubs result = [&vm] {
@@ -819,6 +827,7 @@ const TextStubs& textStubs(VM& vm)
     }();
     return result;
 }
+#endif
 
 void* flatStub(VM& vm, std::uint32_t n) { return textStubs(vm).flat[n]; }
 void* appendAllStub(VM& vm) { return textStubs(vm).appendAll; }

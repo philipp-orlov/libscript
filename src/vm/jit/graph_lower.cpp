@@ -10,7 +10,7 @@
 
 #include "baseline_internal.hpp"
 
-#if defined(SCRIPT_VM_BASELINE) && defined(__aarch64__)
+#if SCRIPT_VM_GRAPH_TIER
 
 namespace script {
 namespace internal {

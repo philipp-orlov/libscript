@@ -110,6 +110,7 @@ public:
         stored_ = ~std::size_t(0);
         zeroed_ = ~std::size_t(0);
         storedX_ = ~std::size_t(0);
+        rawAt_ = ~std::size_t(0);
         l.pos = here();
         for (std::int32_t at : l.uses)
             patch32(at, l.pos - (at + 4));
@@ -737,8 +738,8 @@ public:
     }
     void abiEnter() {}
     void abiLeave() {}
-    /// Whether the code cannot be used; never, here.
-    bool failed() const noexcept { return false; }
+    /// Whether the code cannot be used: an instruction of arm64 has no translation (raw_x64.cpp).
+    bool failed() const noexcept { return rawFailed_; }
     /// (A rel32 reaches all of any buffer this makes.)
     bool outOfReach() const noexcept { return false; }
     static bool& longBranchDefault() noexcept
@@ -837,9 +838,71 @@ public:
     void movssStore(const Mem& m, int x) { opMem(false, 0x0F, x, m, 0x11, 0xF3); }
     void movsx8(Reg d, const Mem& m) { opMem(false, 0x0F, d, m, 0xBE); }
     void movsx16(Reg d, const Mem& m) { opMem(false, 0x0F, d, m, 0xBF); }
+
+    // ---- arm64's instructions, for the graph tier's emitter (raw_x64.cpp) ----
+    enum class At : std::uint8_t { StrB, LdrB, LdrSB, StrH, LdrH, LdrSH, StrW, LdrW, StrX, LdrX, StrS, LdrS, StrD, LdrD };
+    void raw(std::uint32_t v);
+    void rawImm(int rd, std::uint64_t v);
+    void rawAdd(int rd, int rn, std::int64_t v);
+    static bool rawLogical(std::uint64_t v, bool wide, std::uint32_t* field) noexcept;
+    void rawMem(At w, int rt, int base, std::int32_t disp);
+    void rawMemAt(At w, int rt, int base, int index);
+    void rawBranch(Label& l) { jmp(l); }
+    static int sizeOf(At w) noexcept
+    {
+        static constexpr std::uint8_t size[] = {0, 0, 0, 1, 1, 1, 2, 2, 3, 3, 2, 2, 3, 3};
+        return size[int(w)];
+    }
+    void rawCond(int cond, Label& l);
+    void rawZero(bool nz, bool wide, int r, Label& l);
+    void rawToInt32(int rd, int x);
+    void rawExactInt32(int rd, int x);
+    /// A call of a routine of the compilers, and of a C function, whose result goes to x0 too.
+    void rawCall(int r);
+    void rawCallC(int r) { callRuntimeAt(r); }
+    void callRuntimeAt(int r);
+    void rawAddress(int rd, Label& l);
+    void rawDrop(std::int32_t bytes);  ///< gives stack back; the flags stay
+    /// Who comes to the label just bound has compared (`cmp`), and only jumped since: the flags are still those.
+    void rawCompared() { flagsNow(RawFlags::Sub); }
+    static constexpr int kJumpBytes = 8;
+    bool longBranches = false;  ///< (arm64's)
+
+private:
+    enum class RawFlags : std::uint8_t { None, Sub, Add, Logic, Zero, Fcmp };  ///< what set the flags; Zero: only that one counts
+    RawFlags rawFlags_ = RawFlags::None;
+    std::size_t rawAt_ = ~std::size_t(0);  ///< where they are known: after other instructions they are not
+    bool rawFailed_ = false;
+    int turned_ = -1, turnedTo_ = -1;
+    Reg gp(int r) noexcept;
+    int fp(int v) noexcept;
+    static Reg other(int a, int b = -1, int c = -1) noexcept;
+    void flagsNow(RawFlags f) noexcept;
+    template <class F>
+    void keepFlags(F&& emit);
+    void bindHere(Label& l);
+    void copy(bool wide, Reg d, Reg s);
+    void addTo(bool wide, Reg d, Reg n, std::int64_t v);
+    Cond condOf(int c) noexcept;
+    Cond floatCond(int c) noexcept;
+    void access(At w, int rt, const Mem& m);
+    void accessAt(At w, int rt, Reg base, int index, int shift, bool low);
+    void shifted(bool wide, int kind, Reg r, unsigned by);
+    void three(bool wide, int op, bool sets, int rd, int rn, Reg m);
+    void threeShifted(bool wide, int op, bool sets, int rd, int rn, int rm, int kind, unsigned by, int ext = 0);
+    void threeImm(bool wide, int op, bool sets, int rd, int rn, std::uint64_t v);
+    void bits(std::uint32_t v);
+    void pick(std::uint32_t v);
+    void shiftBy(bool wide, int kind, Reg d, Reg n, Reg m);
+    void divide(Reg d, Reg n, Reg m);
+    void multiply(std::uint32_t v);
+    void twoDoubles(std::uint8_t op, int d, int n, int m);
+    void doubles(std::uint32_t v);
+    void memory(std::uint32_t v);
 };
 
 using Asm = X64;
+using A64 = X64;  ///< (by the name the graph tier's emitter has for it)
 
 }  // namespace jit
 }  // namespace vm

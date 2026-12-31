@@ -292,7 +292,7 @@ if(SCRIPT_VM)
     if(SCRIPT_VM_TIERS GREATER 0)
         list(APPEND SCRIPT_CORE_SOURCES src/vm/jit/ssa_build.cpp src/vm/jit/graph_front.cpp src/vm/jit/graph_opt.cpp src/vm/jit/graph_sums.cpp src/vm/jit/graph_address.cpp src/vm/jit/graph_alloc.cpp src/vm/jit/lir.cpp src/vm/jit/lir_opt.cpp
             src/vm/jit/merge_inline.cpp src/vm/jit/self_inline.cpp src/vm/jit/gen_step.cpp src/vm/jit/site_stubs.cpp src/vm/jit/text_stubs.cpp src/vm/jit/ssa_emit.cpp
-            src/vm/jit/graph_lower.cpp src/vm/jit/graph_emit_a64.cpp)
+            src/vm/jit/graph_lower.cpp src/vm/jit/graph_emit.cpp src/vm/jit/raw_x64.cpp)
     endif()
 else()
     set(SCRIPT_VM_TIER_MAX 0)

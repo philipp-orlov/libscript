@@ -3,7 +3,7 @@
 
 // What the files of the compilers share: the offsets of fields that compiled code reads, the routines it calls, and `Baseline`, which
 // writes the code of tier 1 (baseline_x64.cpp, site_stubs.cpp) and of the SSA tier (ssa_emit.cpp), and helps the graph tier
-// (graph_lower.cpp, graph_emit_a64.cpp, text_stubs.cpp).
+// (graph_lower.cpp, graph_emit.cpp, text_stubs.cpp).
 #pragma once
 
 #include "script/internal/ecmascript/datecalc.hpp"
@@ -76,6 +76,12 @@
 #include "asm_a64.hpp"
 #include "script/internal/code_region.hpp"
 #define SCRIPT_VM_BASELINE 1
+#endif
+/// Whether there is a graph tier (graph_emit.cpp).
+#if defined(SCRIPT_VM_BASELINE)
+#define SCRIPT_VM_GRAPH_TIER 1
+#else
+#define SCRIPT_VM_GRAPH_TIER 0
 #endif
 
 namespace script {
@@ -175,7 +181,7 @@ struct WaitingFrame
     bool brief = false;  ///< the frame will not be in the loop long enough for a way in there to pay
 };
 
-/// What code written by a helper needs of the VM, looked up before by the VM's own thread (graph_emit_a64.cpp).
+/// What code written by a helper needs of the VM, looked up before by the VM's own thread (graph_emit.cpp).
 struct GraphSeen
 {
     struct Site
@@ -224,7 +230,7 @@ Tier2Code* const kCompileLater = reinterpret_cast<Tier2Code*>(std::uintptr_t(1))
 
 void dropGraphJob(void* job, VM* vm) noexcept;
 
-#if defined(__aarch64__)
+#if SCRIPT_VM_GRAPH_TIER
 void sweepGraphJobs() noexcept;
 bool graphJobDone(const void* job) noexcept;
 bool graphJobHere(void* job) noexcept;
@@ -512,7 +518,7 @@ const IterStubs& iterStubs();
 /// that is not what it makes. In rdi where the profile of the place is, in r8 its `VM::arraySiteOf`. Null where there is none.
 constexpr std::uint32_t kMostRope = 8;
 void* const* ropeStubs(VM& vm);
-#if defined(__aarch64__)
+#if SCRIPT_VM_GRAPH_TIER
 void* appendAllStub(VM& vm);  // (`TextStubs::appendAll`)
 #endif
 
@@ -2473,7 +2479,7 @@ public:
 
 private:
     const ssa::Graph* ssa_ = nullptr;
-    /// The graph tier (graph_emit_a64.cpp): a template that runs in its code, and where its long way comes back (an instruction
+    /// The graph tier (graph_emit.cpp): a template that runs in its code, and where its long way comes back (an instruction
     /// may be there more than once).
     friend struct GraphLower;
     friend struct GraphEmit;
@@ -3130,7 +3136,7 @@ struct Relation
 
 Relation relationOf(Op op);
 
-#if defined(__aarch64__)
+#if SCRIPT_VM_GRAPH_TIER
 void* flatStub(VM& vm, std::uint32_t n);
 #endif
 void megaLoad(Asm& a);
@@ -3154,7 +3160,7 @@ void noteAhead(CodeBlock& code, std::size_t i, std::uint8_t note) noexcept;
 extern "C" SCRIPT_JIT_ABI void scriptVmSsaMoveBytes(std::uint8_t* to, const std::uint8_t* from, std::size_t count);
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaStrictEquals(std::uint64_t a, std::uint64_t b);
 
-#if defined(__aarch64__)
+#if SCRIPT_VM_GRAPH_TIER
 /// The joins of short strings, called with two strings in x14 and x15, whose cells they keep. x17: the string, or 0 when the
 /// routine has not done it. They use x0-x3, x8 and x16.
 struct TextStubs

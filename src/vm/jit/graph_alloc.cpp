@@ -840,7 +840,8 @@ struct Scan
             toMemory(cur);
             return;
         }
-        if (best < 0 || use[best] <= from + 1) {
+        // (What a call gives is there as the call ends: it may go to memory before the next node.)
+        if (best < 0 || use[best] <= from + ((from & 3) != 3)) {
             out.why = "a node wants more registers than there are";
             return;
         }

@@ -6864,6 +6864,14 @@ struct Pass
                 if (Node& n = g.nodes[v]; n.op == NOp::UnboxNum && n.in[0] < now.size() && now[n.in[0]])
                     n.alias = n.in[0];
         settle();
+        for (GBlock& b : g.blocks)
+            b.code.erase(std::remove_if(b.code.begin(), b.code.end(), [&](Id v) {
+                Node& n = g.nodes[v];
+                const bool none = n.op == NOp::UnboxNum && n.alias != kNo;  // (nothing wants it: `dead` leaves a check where it is)
+                if (none)
+                    n.op = NOp::Dead;
+                return none;
+            }), b.code.end());
         dead();
     }
 
@@ -7322,6 +7330,8 @@ const char* verify(const Graph& g)
             };
             if (n.block != b)
                 bad = "is in another block";
+            if (n.op == NOp::UnboxNum && g.nodes[n.in[0]].rep == Rep::F64)
+                bad = "unboxes a double", which = n.in[0];
             if (n.state != kNo) {
                 const State& st = g.states[n.state];
                 for (std::uint32_t j = st.made; j < st.made + st.makes; ++j)
@@ -7350,9 +7360,17 @@ const char* verify(const Graph& g)
     return nullptr;
 }
 
-/// Which doubles may be a NaN of another kind than the canonical one: those a typed array gave, and what is made of them.
+/// Which doubles may be a NaN of another kind than the canonical one: those a typed array gave, and what is made of them. The NaN
+/// x86-64 makes of numbers is another: there it is what is computed, all but those that are a number for sure or come boxed.
 static void oddNaNs(Graph& g)
 {
+#if defined(__x86_64__)
+    const auto made = [&g](Id v, const Node& n) {
+        return n.op != NOp::KF64 && n.op != NOp::I2F && n.op != NOp::U2F && n.op != NOp::UnboxNum && n.op != NOp::Phi && !(g.flags(v) & nf::Load);
+    };
+#else
+    const auto made = [](Id, const Node&) { return false; };
+#endif
     List<char> odd(g.nodes.size(), 0);
     auto each = [&](auto f) {
         for (const GBlock& b : g.blocks)
@@ -7362,7 +7380,7 @@ static void oddNaNs(Graph& g)
     };
     bool any = false;
     each([&](Id v, const Node& n) {
-        if (n.rep == Rep::F64 && (n.flag & kFDirty))
+        if (n.rep == Rep::F64 && ((n.flag & kFDirty) || made(v, n)))
             any = true, odd[v] = 1;
     });
     for (bool more = any; more;) {

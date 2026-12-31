@@ -166,14 +166,21 @@ void Dictionary::rebuild()
 
 void Shape::buildTable()
 {
+    std::shared_ptr<Table> made = makeTable();
+    More* const more = ::new (static_cast<void*>(PoolAlloc<More>().allocate(1))) More{std::move(made), jsonKeys_};
+    more_ = more;
     flags |= kHasTable;
+}
+
+std::shared_ptr<Shape::Table> Shape::makeTable()
+{
     // The table of the nearest shape before this one that has a table, when it ends there: the entries since go after it. (The
     // shapes between were not asked for a name that `keyBits` could not tell to be absent.)
     Shape* from = parent;
     while (from && from->count > kScanLimit && !(from->flags & kHasTable))
         from = from->parent;
-    if (from && from->count > kScanLimit && from->table && from->table->entries.size() == from->count) {
-        table = from->table;
+    if (from && from->count > kScanLimit && from->more_->table->entries.size() == from->count) {
+        std::shared_ptr<Table> table = from->more_->table;
         const std::uint32_t had = from->count;
         table->entries.resize(count);
         for (Shape* s = this; s != from; s = s->parent)
@@ -182,20 +189,21 @@ void Shape::buildTable()
         for (std::uint32_t i = had; fits && i < count; ++i)
             fits = table->lookup.insert(base::hashPointer(table->entries[i].key), i);
         if (fits)
-            return;
+            return table;
         // Full: larger, with every entry again (amortized, as a vector grows).
         table->lookup.reset(count * 2);
         for (std::uint32_t i = 0; i < count; ++i)
             table->lookup.insert(base::hashPointer(table->entries[i].key), i);
-        return;
+        return table;
     }
-    table = std::allocate_shared<Table>(PoolAlloc<Table>());
+    std::shared_ptr<Table> table = std::allocate_shared<Table>(PoolAlloc<Table>());
     table->entries.resize(count);
     for (Shape* s = this; s->count; s = s->parent)
         table->entries[s->count - 1] = Entry{s->key, s->attrs};
     table->lookup.reset(count);
     for (std::uint32_t i = 0; i < count; ++i)
         table->lookup.insert(base::hashPointer(table->entries[i].key), i);
+    return table;
 }
 
 std::int32_t Shape::indexOf(Key k, std::uint8_t* outAttrs)
@@ -214,7 +222,7 @@ std::int32_t Shape::indexOf(Key k, std::uint8_t* outAttrs)
     }
     if (!(flags & kHasTable))
         buildTable();
-    const Table& t = *table;
+    const Table& t = *more_->table;
     const std::uint32_t n = count;
     const std::uint32_t slot = t.lookup.find(base::hashPointer(k), [&](std::uint32_t i) { return i < n && t.entries[i].key == k; });
     if (!slot)
@@ -229,7 +237,7 @@ Entry Shape::entryAt(std::uint32_t index)
     if (count > kScanLimit) {
         if (!(flags & kHasTable))
             buildTable();
-        return table->entries[index];
+        return more_->table->entries[index];
     }
     Shape* s = this;
     while (s->count - 1 != index)
@@ -239,13 +247,14 @@ Entry Shape::entryAt(std::uint32_t index)
 
 Shape* Shape::findTransition(Key k, std::uint8_t a) const noexcept
 {
-    if (transitions.size() <= kScanLimit || !transitionIndex) {
+    const std::unique_ptr<IndexTable>* const index = transitions.index();
+    if (transitions.size() <= kScanLimit || !*index) {
         for (std::size_t i = 0, n = transitions.size(); i < n; ++i)
             if (const Transition t = transitions[i]; t.key == k && t.attrs == a && (count || t.next->count == 1))  // (`moved`)
                 return t.next;
         return nullptr;
     }
-    const std::uint32_t slot = transitionIndex->find(base::hashPointer(k) ^ a, [&](std::uint32_t i) {
+    const std::uint32_t slot = (*index)->find(base::hashPointer(k) ^ a, [&](std::uint32_t i) {
         return transitions[i].key == k && transitions[i].attrs == a && (count || transitions[i].next->count == 1);
     });
     return slot ? transitions[slot - 1].next : nullptr;
@@ -301,6 +310,7 @@ Shape* Shape::after(VM& vm, Key k, std::uint8_t a)
     }
     if (transitions.size() > kScanLimit) {
         const std::uint32_t last = std::uint32_t(transitions.size() - 1);
+        std::unique_ptr<IndexTable>& transitionIndex = *transitions.index();
         if (!transitionIndex)
             transitionIndex = std::make_unique<IndexTable>();
         if (transitionIndex->empty() || !transitionIndex->insert(base::hashPointer(k) ^ a, last)) {
@@ -521,7 +531,7 @@ void VM::recycleShapeIds() noexcept
 
 void VM::destroyShape(Shape* shape) noexcept
 {
-    if (shape->key)
+    if (!(shape->flags & Shape::kRoot) && shape->key)
         detail::decRef(shape->key);
     if ((shape->flags & Shape::kRoot) && shape->proto)
         detail::decRef(reinterpret_cast<CellPtr>(shape->proto));
@@ -713,7 +723,7 @@ void VM::shapeLeft(Shape* s) noexcept
 {
     static_assert(sizeof(Shape) > 64, "each key is an address in the shape");
     // (The object had those before it too, and may come to them again. What is before one that has the mark has it.)
-    for (; s && !(s->marks & Shape::kLeft); s = s->parent) {
+    for (; s && !(s->marks & Shape::kLeft); s = s->flags & Shape::kRoot ? nullptr : s->parent) {
         s->marks |= Shape::kLeft;
         for (std::uint32_t i = 0; i < 64 && i < s->count; ++i)
             slotReplaced(s, i);

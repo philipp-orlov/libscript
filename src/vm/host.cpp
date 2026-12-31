@@ -1987,9 +1987,9 @@ JSValue cloneDataOf(VM& vm, JSValue v, Cloned& seen)
         return JSValue::hole();
     if (!(shape->marks & (Shape::kOrdinary | Shape::kNotOrdinary))) [[unlikely]] {
         Shape* s = shape;
-        while (s->parent && s->attrs == attr::kDefault && s->key->kind == detail::CellKind::String)
+        while (s->count && s->attrs == attr::kDefault && s->key->kind == detail::CellKind::String)
             s = s->parent;
-        shape->marks |= s->parent || (s->flags & Shape::kOwnRoot) ? Shape::kNotOrdinary : Shape::kOrdinary;
+        shape->marks |= s->count || (s->flags & Shape::kOwnRoot) ? Shape::kNotOrdinary : Shape::kOrdinary;
     }
     if (shape->marks & Shape::kNotOrdinary)
         return JSValue::hole();

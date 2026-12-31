@@ -13633,8 +13633,8 @@ bool VM::forgetShapeIds() noexcept
     for (const auto& entry : jsonShapes) {
         for (Key k : entry->names)
             release(JSValue::cell(k));
-        if (Shape* shape = shapeById(entry->shape); shape && shape->jsonKeys == entry.get())
-            shape->jsonKeys = nullptr;
+        if (Shape* shape = shapeById(entry->shape); shape && shape->jsonKeys() == entry.get())
+            shape->setJsonKeys(nullptr);
     }
     jsonShapes.clear();
     jsonShapeTurn = 0;

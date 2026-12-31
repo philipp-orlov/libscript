@@ -4301,7 +4301,7 @@ inline VM::JsonShapeKeys* jsonKeysOf(VM& vm, std::uint32_t shape) noexcept
     const Shape* const s = vm.shapeById(shape);
     if (s->flags & Shape::kRoot) [[unlikely]]
         return &vm.jsonNoKeys[s->proto == vm.protos.object];
-    return static_cast<VM::JsonShapeKeys*>(s->jsonKeys);
+    return static_cast<VM::JsonShapeKeys*>(s->jsonKeys());
 }
 
 /// The names of `o`, a plain object that is no dictionary, into `keys`. False, and `keys` empty, when one of them is an
@@ -4365,12 +4365,12 @@ VM::JsonShapeKeys* jsonLearnKeys(VM& vm, JSObject* o, Key toJson)
         ++vm.jsonShapeTurn;
         return nullptr;
     }
-    if (Shape* before = vm.shapeById(into->shape); before && before->jsonKeys == into)
-        before->jsonKeys = nullptr;
+    if (Shape* before = vm.shapeById(into->shape); before && before->jsonKeys() == into)
+        before->setJsonKeys(nullptr);
     if (!jsonReadKeys(vm, o, toJson, *into))
         return nullptr;
     ++vm.jsonShapeTurn;
-    o->shapeOf(vm)->jsonKeys = into;
+    o->shapeOf(vm)->setJsonKeys(into);
     return into;
 }
 

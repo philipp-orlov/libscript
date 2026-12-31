@@ -66,7 +66,7 @@ inline constexpr std::uint32_t kMaxSourceTransitions = 4096;
 class IndexTable
 {
 public:
-    // (A shape's `transitionIndex`: from the payload pool.)
+    // (A shape's index of its transitions: from the payload pool.)
     static void* operator new(std::size_t bytes) { return PoolAlloc<char>().allocate(bytes); }
     static void operator delete(void* p, std::size_t bytes) noexcept { PoolAlloc<char>().deallocate(static_cast<char*>(p), bytes); }
     bool empty() const noexcept { return slots_.empty(); }
@@ -134,29 +134,34 @@ struct Transition
 class Transitions
 {
 public:
-    Transitions() noexcept : one_(0) {}  // (GCC 9 has no default one for a union with a `LeanVec`)
+    Transitions() noexcept = default;
     Transitions(const Transitions&) = delete;
     Transitions& operator=(const Transitions&) = delete;
     ~Transitions()
     {
-        if (!(one_ & kOne))
-            many_.~LeanVec();
+        if (one_ && !(one_ & kOne)) {
+            many()->~Many();
+            PoolAlloc<Many>().deallocate(many(), 1);
+        }
     }
-    std::size_t size() const noexcept { return one_ & kOne ? 1 : many_.size(); }
+    std::size_t size() const noexcept { return one_ & kOne ? 1 : one_ ? many()->list.size() : 0; }
     bool empty() const noexcept { return !one_; }
     Transition operator[](std::size_t i) const noexcept;
     /// The shape of transition `i`, which is not looked at.
-    Shape* next(std::size_t i) const noexcept { return one_ & kOne ? reinterpret_cast<Shape*>(one_ - kOne) : many_[i].next; }
+    Shape* next(std::size_t i) const noexcept { return one_ & kOne ? reinterpret_cast<Shape*>(one_ - kOne) : many()->list[i].next; }
     void push_back(const Transition& t);
+    /// The index of the transitions by name, kept past `kScanLimit` of them (few shapes have that many): null with one or none.
+    std::unique_ptr<IndexTable>* index() const noexcept { return one_ && !(one_ & kOne) ? &many()->index : nullptr; }
 
 private:
     static constexpr std::uintptr_t kOne = 1;
-    union
+    struct Many
     {
-        std::uintptr_t one_;  ///< with `kOne` that shape, else it is `many_`
-        LeanVec<Transition> many_;
+        LeanVec<Transition> list;
+        std::unique_ptr<IndexTable> index;
     };
-    static_assert(sizeof(LeanVec<Transition>) == sizeof(std::uintptr_t), "one word");
+    Many* many() const noexcept { return reinterpret_cast<Many*>(one_); }
+    std::uintptr_t one_ = 0;  ///< with `kOne` that shape, else a `Many*` or 0
 };
 
 struct Entry
@@ -271,9 +276,17 @@ struct Shape
     std::uint32_t id = 0;
     std::uint32_t count = 0;  ///< properties
     JSObject* proto = nullptr;  ///< counted by the root only
-    Shape* parent = nullptr;  ///< (of the tree of `Function.prototype` for one that `moved` made)
+    union
+    {
+        Shape* parent = nullptr;  ///< not of a root: the shape before `key` (of the tree of `Function.prototype` for one that `moved` made)
+        Shape* base;              ///< a root's (`kRoot`): the first root made for `proto`
+    };
     Shape* root = nullptr;
-    Key key = nullptr;  ///< the last property added
+    union
+    {
+        Key key = nullptr;  ///< not of a root: the last property added
+        Shape* nextAux;     ///< a root's: the next one of `proto` with another `aux`
+    };
     std::uint8_t attrs = 0;
     std::uint8_t flags = 0;
     std::uint8_t runtimeTransitions = 0;
@@ -283,8 +296,6 @@ struct Shape
     /// The inline slots every object of the shape has: a shape says where each of its properties is. Objects with one
     /// prototype and different numbers of inline slots are in different trees.
     std::uint8_t aux = 0;
-    /// A root's: the first root made for its prototype (`Rare::childRoot`, which has the hint and the ids for all), and the
-    /// next one of that prototype.
     bool hintTried = false;  ///< a first root's: `newSlotsOf` has looked at the text
     /// A first root's: how many slots objects `new` makes need has been seen (`VM::settleSlots`). Before, the first of them get
     /// the most there are, in a tree of their own (`VM::settling_`), and `slotHint` is `kUnsettled`.
@@ -319,8 +330,6 @@ struct Shape
         kLeft = 64,
     };
     std::uint8_t marks = 0;
-    Shape* base = nullptr;
-    Shape* nextAux = nullptr;
     union
     {
         /// A first root's: the ids of the roots for 3 inline slots and for `slotHint` (0: none yet), where `new` finds them.
@@ -337,13 +346,6 @@ struct Shape
         auxIds[1] = 0;
     }
     std::uint64_t keyBits = 0;  ///< a bit per key hash: a clear bit means absent
-    union
-    {
-        Shape* dictShape = nullptr;  ///< a root's: its `kSharedDict` shape, once one of its objects became a dictionary
-        void* jsonKeys;  ///< of any other: what JSON.stringify keeps of it (an entry of `VM::jsonShapes`), or null
-    };
-    Transitions transitions;
-    std::unique_ptr<IndexTable> transitionIndex;  ///< past `kScanLimit` transitions (few shapes have that many)
     /// One entry per property, in order, and their index by key: made on the first lookup of a shape past `kScanLimit`. A
     /// shape that adds one property to a shape whose table ends at that shape takes the same table and appends its entry,
     /// so an object that grows by many properties builds one table, not one per shape (the n-squared time and memory of
@@ -353,7 +355,34 @@ struct Shape
         Vec<Entry> entries;
         IndexTable lookup;
     };
-    std::shared_ptr<Table> table;
+    /// What few shapes have: those with a table (`kHasTable`).
+    struct More
+    {
+        std::shared_ptr<Table> table;
+        void* jsonKeys = nullptr;
+    };
+    union
+    {
+        Shape* dictShape = nullptr;  ///< a root's: its `kSharedDict` shape, once one of its objects became a dictionary
+        void* jsonKeys_;             ///< of any other with no `kHasTable` (`jsonKeys`)
+        More* more_;                 ///< with `kHasTable`
+    };
+    Transitions transitions;
+
+    Shape() = default;
+    Shape(const Shape&) = delete;
+    Shape& operator=(const Shape&) = delete;
+    ~Shape()
+    {
+        if (flags & kHasTable) {
+            more_->~More();
+            PoolAlloc<More>().deallocate(more_, 1);
+        }
+    }
+    /// What JSON.stringify keeps of the shape (an entry of `VM::jsonShapes`), or null; null for a root.
+    void* jsonKeys() const noexcept { return flags & kRoot ? nullptr : flags & kHasTable ? more_->jsonKeys : jsonKeys_; }
+    /// Not for a root.
+    void setJsonKeys(void* keys) noexcept { (flags & kHasTable ? more_->jsonKeys : jsonKeys_) = keys; }
 
     bool isDictionary() const noexcept { return (flags & kDictionary) != 0; }
     /// The property index of `key`, or -1; `attrs` receives its attributes. Not for dictionaries (see `Dictionary`).
@@ -376,12 +405,14 @@ struct Shape
 
 private:
     void buildTable();
+    std::shared_ptr<Table> makeTable();
 };
+static_assert(sizeof(void*) != 8 || sizeof(Shape) == 80, "a shape stays small: programs have them by the hundred thousand");
 
 inline Transition Transitions::operator[](std::size_t i) const noexcept
 {
     if (!(one_ & kOne))
-        return many_[i];
+        return many()->list[i];
     Shape* const s = next(0);
     return Transition{s->key, s->attrs, s};
 }
@@ -396,9 +427,11 @@ inline void Transitions::push_back(const Transition& t)
         LeanVec<Transition> both;
         both.reserve(2);
         both.push_back((*this)[0]);
-        ::new (static_cast<void*>(&many_)) LeanVec<Transition>(std::move(both));
+        both.push_back(t);
+        one_ = reinterpret_cast<std::uintptr_t>(::new (static_cast<void*>(PoolAlloc<Many>().allocate(1))) Many{std::move(both), nullptr});
+        return;
     }
-    many_.push_back(t);
+    many()->list.push_back(t);
 }
 
 }  // namespace vm

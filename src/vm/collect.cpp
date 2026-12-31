@@ -804,7 +804,7 @@ struct VM::Tracer
         for (std::uint32_t id = 1; id < vm.shapeCount_; ++id) {
             if (id + 64 < vm.shapeCount_)
                 __builtin_prefetch(vm.shapeTable_[id + 64]);
-            if (const Shape* s = vm.shapeTable_[id])
+            if (const Shape* s = vm.shapeTable_[id]; s && !(s->flags & Shape::kRoot))
                 m.pointer(s->key);
         }
         if (codeStays)

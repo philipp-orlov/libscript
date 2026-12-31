@@ -10,6 +10,8 @@
 #include <unordered_map>
 
 #include "base/hash.hpp"
+#include "script/internal/ecmascript/function_texts.hpp"
+#include "script/internal/ecmascript/parser.hpp"
 #include "script/internal/vm/compiler.hpp"
 #include "script/internal/vm/convert.hpp"
 #include "script/internal/vm/operators.hpp"
@@ -865,12 +867,69 @@ void setBuiltinImage(BuiltinText which, const std::uint8_t* data, std::size_t si
     g_builtinImages[std::size_t(which)].store(record, std::memory_order_release);
 }
 
+namespace {
+
+/// The image of `which` the process has: the host's, or one `make` wrote at the first use. Null when none can be made
+/// (`make` says no, or there is no memory for it under the limits of this context).
+template <class Make>
+const HostImage* imageOf(BuiltinText which, Make&& make)
+{
+    const std::size_t at = std::size_t(which);
+    if (const HostImage* image = g_builtinImages[at].load(std::memory_order_acquire))
+        return image;
+    // Each is written once and kept for good, as the host's: a VM may read one while the process ends.
+    static std::vector<std::uint8_t>* const own = new std::vector<std::uint8_t>[std::size_t(BuiltinText::Count)];
+    std::vector<std::uint8_t> made;
+    bool had;
+    {
+        std::lock_guard<std::mutex> lock(g_imageWriters);
+        had = !own[at].empty();
+    }
+    if (!had) {
+        // Not under the lock: compiling collects, and a collection runs the host's code.
+        try {
+            if (!make(made))
+                return nullptr;
+        } catch (const Error&) {
+            return nullptr;
+        } catch (const std::bad_alloc&) {
+            return nullptr;
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_imageWriters);
+        if (own[at].empty())
+            own[at] = std::move(made);
+    }
+    setBuiltinImage(which, own[at].data(), own[at].size());
+    return g_builtinImages[at].load(std::memory_order_acquire);
+}
+
+CodeBlock* readBuiltin(VM& vm, const HostImage* image, std::string_view text, std::string_view file)
+{
+    return image ? readImage(vm, image->data, image->size, file, std::make_shared<const std::string_view>(text), /*lazy=*/true)
+                 : nullptr;
+}
+
+/// A program's text compiled, its functions left for their first calls when `lazy`.
+CodeBlock* compileText(VM& vm, std::string_view text, std::string_view file, bool lazy)
+{
+    FunctionNotes notes(text, ecmascript::FunctionTexts::kProgramBytes);
+    ecmascript::TreeMemory memory(notes.names());
+    ecmascript::Parser parser(text, std::string(file), /*typescript=*/false);
+    parser.useNumberRuns();
+    notes.watch(parser);
+    const ecmascript::NodePtr tree = parser.parseProgram();
+    return compileProgram(vm, *tree, file, std::make_shared<const std::string_view>(text), lazy, false, false, notes.functions());
+}
+
+}  // namespace
+
 CodeBlock* builtinModule(VM& vm, BuiltinText which, std::string_view text, std::string_view file, std::string_view name)
 {
-    if (const HostImage* image = g_builtinImages[std::size_t(which)].load(std::memory_order_acquire)) {
-        if (CodeBlock* code = readImage(vm, image->data, image->size, file, std::make_shared<const std::string_view>(text), /*lazy=*/true))
-            return code;
-    }
+    const HostImage* const image = imageOf(which, [&](std::vector<std::uint8_t>& out) { return builtinModuleImage(vm, text, file, name, out); });
+    if (CodeBlock* code = readBuiltin(vm, image, text, file))
+        return code;
     return moduleStub(vm, text, file, name);
 }
 
@@ -879,6 +938,22 @@ bool builtinModuleImage(VM& vm, std::string_view text, std::string_view file, st
 {
     CodeBlock* code = moduleStub(vm, text, file, name);
     compileLazy(vm, code, /*lazy=*/false);
+    const bool written = writeImage(vm, *code, out);
+    vm.releaseCode(code);
+    return written;
+}
+
+CodeBlock* builtinProgram(VM& vm, BuiltinText which, std::string_view text, std::string_view file)
+{
+    const HostImage* const image = imageOf(which, [&](std::vector<std::uint8_t>& out) { return builtinProgramImage(vm, text, file, out); });
+    if (CodeBlock* code = readBuiltin(vm, image, text, file))
+        return code;
+    return compileText(vm, text, file, /*lazy=*/true);
+}
+
+bool builtinProgramImage(VM& vm, std::string_view text, std::string_view file, std::vector<std::uint8_t>& out)
+{
+    CodeBlock* code = compileText(vm, text, file, /*lazy=*/false);
     const bool written = writeImage(vm, *code, out);
     vm.releaseCode(code);
     return written;

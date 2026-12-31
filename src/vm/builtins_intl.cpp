@@ -29,17 +29,10 @@ namespace {
 
 #include "intl_js.inc"
 
-/// The text of intl.js as one function expression. (Its pieces are joined once for the process.)
+/// The text of intl.js as one function expression, where the program has it.
 std::string_view moduleText()
 {
-    static const std::string text = [] {
-        std::string s = "function (N, module) {\n";
-        for (const char* piece : kIntlJs)
-            s += piece;
-        s += "\n}";
-        return s;
-    }();
-    return text;
+    return std::string_view(reinterpret_cast<const char*>(kIntlJs), sizeof kIntlJs);
 }
 
 /// temporal(): the function `describe` of temporal.js, or undefined when the program has not used Temporal yet. (No

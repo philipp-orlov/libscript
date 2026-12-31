@@ -106,9 +106,10 @@ if (!loaded)
 
 ### Images of the engine's own text
 
-`Intl` and `Temporal` are JavaScript text in the engine. The engine parses and
-compiles the text at the first use of `Intl` or `Temporal`. A host can give
-the engine an image of the text.
+`Intl`, `Temporal`, and the start code of Python and Lua are JavaScript text in
+the engine. The engine needs an image of each text to run it. A host can give
+the engine an image. If it does not, the engine makes one at the first use and
+keeps it for the process. That first use is slower than the next ones.
 
 ```cpp
 // At build time, in a tool that links the library:
@@ -125,11 +126,12 @@ script::setBuiltinImage("temporal", kTemporalImage, sizeof kTemporalImage);
 2. The bytes must stay as they are for the rest of the process.
 3. An image is for the build that wrote it. The engine does not use an image
    of another build: it compiles its text.
-4. `builtinImage` gives no bytes in a build without the text (`SCRIPT_INTL=OFF`,
-   `SCRIPT_TEMPORAL=OFF`).
+4. The names of the texts are `intl`, `temporal`, `python`, and `lua`.
+   `builtinImage` gives no bytes in a build without the text (for example
+   `SCRIPT_INTL=OFF` or `SCRIPT_LANG_LUA=OFF`).
 5. pechka (Linux arm64): a process that makes one `Intl.NumberFormat` takes
    4.2 ms with the image and 12.1 ms without it.
-6. The `libscript` tool has both images in it. The build makes them with
+6. The `libscript` tool has these images in it. The build makes them with
    `tools/make_images.cpp`, but not when it compiles for another machine.
 
 ## What a C# assembly is

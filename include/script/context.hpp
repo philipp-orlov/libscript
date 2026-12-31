@@ -401,7 +401,8 @@ public:
     Assembly loadImage(const void* data, std::size_t bytes, std::string_view source, std::string_view name,
                        bool bytesStay = false);
     /// The image of one of the engine's own JavaScript texts, compiled now: `"intl"` (the text behind `Intl` and the
-    /// locale methods) or `"temporal"` (`Temporal`). A host makes it when it is built and gives it to
+    /// locale methods), `"temporal"` (`Temporal`), `"python"` or `"lua"` (what runs before a program in that language). A
+    /// host makes it when it is built and gives it to
     /// `script::setBuiltinImage` when it starts: the first use of `Intl` then does not parse and compile the text.
     /// Empty when this build has no such text. An image is for the build of the library that wrote it.
     std::vector<std::uint8_t> builtinImage(std::string_view name);

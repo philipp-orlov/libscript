@@ -32,15 +32,19 @@ CodeBlock* readImage(VM& vm, const std::uint8_t* data, std::size_t size, std::st
                      std::shared_ptr<const std::string_view> source, bool lazy = false);
 
 /// The engine's own JavaScript texts that a host can give an image of (`script::setBuiltinImage`).
-enum class BuiltinText : std::uint8_t { Intl, Temporal, Count };
+enum class BuiltinText : std::uint8_t { Intl, Temporal, Python, Lua, Count };
 /// The image of `which` for every VM of the process from now on. The bytes stay for the rest of the process.
 void setBuiltinImage(BuiltinText which, const std::uint8_t* data, std::size_t size);
-/// The function block of the text `which`, with one count the caller owns: read from the host's image when it gave
-/// one of this build and of `text`, else a stub that is compiled at its first call.
+/// The function block of the text `which`, with one count the caller owns. It is read from an image: the host's when it
+/// gave one of this build and of `text`, else one the process makes at the first use and keeps. `text` must last as long
+/// as the process.
 CodeBlock* builtinModule(VM& vm, BuiltinText which, std::string_view text, std::string_view file, std::string_view name);
 /// Append the image of that block, compiled now, to `out` (`Context::builtinImage`).
 bool builtinModuleImage(VM& vm, std::string_view text, std::string_view file, std::string_view name,
                         std::vector<std::uint8_t>& out);
+/// The same two for a text that is a program (the preludes of Python and Lua).
+CodeBlock* builtinProgram(VM& vm, BuiltinText which, std::string_view text, std::string_view file);
+bool builtinProgramImage(VM& vm, std::string_view text, std::string_view file, std::vector<std::uint8_t>& out);
 
 /// The names and string constants of an image read with `lazy`: a block names one by its number, and each is made a key
 /// at its first use. The VM keeps it (`VM::imageStrings`) for the stubs.

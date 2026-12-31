@@ -18,6 +18,12 @@
 #include "builtins_util.hpp"
 #include "parts.hpp"
 #include "script/internal/vm/image.hpp"
+#if SCRIPT_LANG_PYTHON
+#include "script/internal/python/prelude.hpp"
+#endif
+#if SCRIPT_LANG_LUA
+#include "script/internal/lua/prelude.hpp"
+#endif
 
 namespace script {
 namespace internal {
@@ -1740,6 +1746,14 @@ std::vector<std::uint8_t> builtinImage(ContextImpl& ctx, std::string_view name)
     if (name == "temporal" && !bi::temporalImage(vm, out))
         out.clear();
 #endif
+#if SCRIPT_LANG_PYTHON
+    if (name == "python" && !builtinProgramImage(vm, python::prelude(), "<python>", out))
+        out.clear();
+#endif
+#if SCRIPT_LANG_LUA
+    if (name == "lua" && !builtinProgramImage(vm, lua::prelude(), "<lua>", out))
+        out.clear();
+#endif
     return out;
 }
 
@@ -1749,6 +1763,10 @@ void setBuiltinImage(std::string_view name, const void* data, std::size_t bytes)
         vm::setBuiltinImage(BuiltinText::Intl, static_cast<const std::uint8_t*>(data), bytes);
     else if (name == "temporal")
         vm::setBuiltinImage(BuiltinText::Temporal, static_cast<const std::uint8_t*>(data), bytes);
+    else if (name == "python")
+        vm::setBuiltinImage(BuiltinText::Python, static_cast<const std::uint8_t*>(data), bytes);
+    else if (name == "lua")
+        vm::setBuiltinImage(BuiltinText::Lua, static_cast<const std::uint8_t*>(data), bytes);
 }
 
 double settleAsyncWaits(ContextImpl& ctx, double waitMs)

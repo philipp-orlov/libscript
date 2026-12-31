@@ -9,6 +9,7 @@
 #include "script/internal/ecmascript/numconv.hpp"
 #include "script/internal/python/parser.hpp"
 #include "script/internal/python/prelude.hpp"
+#include "script/internal/vm/image.hpp"
 #include "script/internal/vm/compiler.hpp"
 #include "script/internal/vm/convert.hpp"
 #include "script/internal/vm/host.hpp"
@@ -318,7 +319,11 @@ void installPrelude(VM& vm)
     retain(keep.get());
     vm.global->putOwn(vm, marker, keep.get(), 0);
     detail::decRef(marker);
-    JSValue r = vm.evalSource(python::prelude(), "<python>");
+    CodeBlock* code = builtinProgram(vm, BuiltinText::Python, python::prelude(), "<python>");
+    JSFunction* main = vm.newFunction(vm.protos.function, code, nullptr, 0);
+    vm.releaseCode(code);
+    const Handle mainKeep = Handle::adopt(toJSValue(main));
+    JSValue r = vm.call(mainKeep.get(), toJSValue(vm.global), nullptr, 0);
     if (r.isException())
         host::raisePending(vm);
     release(r);

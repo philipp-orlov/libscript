@@ -22,21 +22,10 @@ namespace {
 
 #include "temporal_js.inc"
 
-/// The text of the files as one function expression. (Its pieces are joined once for the process.)
+/// The text of the files as one function expression, where the program has it.
 std::string_view moduleText()
 {
-    static const std::string text = [] {
-        std::string s = "function (N, module) {\n";
-        for (const char* piece : kTemporalJs)
-            s += piece;
-        for (const char* piece : kTemporalCalendarJs)
-            s += piece;
-        for (const char* piece : kTemporalTypesJs)
-            s += piece;
-        s += "\n}";
-        return s;
-    }();
-    return text;
+    return std::string_view(reinterpret_cast<const char*>(kTemporalJs), sizeof kTemporalJs);
 }
 
 /// intl(): what intl.js exports as `temporal`, or null with no ICU on the system.

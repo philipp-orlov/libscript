@@ -15,7 +15,7 @@ int main(int argc, char** argv)
         return 1;
     script::Context ctx;
     std::string text, table = "constexpr struct { const char* name; const unsigned char* data; std::size_t size; } kImages[] = {\n";
-    for (const std::string name : {"intl", "temporal"}) {
+    for (const std::string name : {"intl", "temporal", "python", "lua"}) {
         const std::vector<std::uint8_t> image = ctx.builtinImage(name);
         if (image.empty())  // (a build without the text)
             continue;

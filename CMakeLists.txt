@@ -276,7 +276,7 @@ if(SCRIPT_VM)
         set(SCRIPT_INTL_JS ${CMAKE_CURRENT_BINARY_DIR}/generated/intl_js.inc)
         add_custom_command(OUTPUT ${SCRIPT_INTL_JS}
             COMMAND ${CMAKE_COMMAND} -DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/src/vm/intl/intl.js -DINPUT_NAME=src/vm/intl/intl.js
-                    -DOUTPUT=${SCRIPT_INTL_JS} -DNAME=kIntlJs -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedText.cmake
+                    -DOUTPUT=${SCRIPT_INTL_JS} -DNAME=kIntlJs -DMODULE=1 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedText.cmake
             DEPENDS src/vm/intl/intl.js cmake/EmbedText.cmake VERBATIM)
         list(APPEND SCRIPT_CORE_SOURCES src/vm/builtins_intl.cpp src/vm/intl/natives.cpp
             src/vm/intl/relative.cpp ${SCRIPT_INTL_JS})
@@ -285,12 +285,10 @@ if(SCRIPT_VM)
     if(SCRIPT_TEMPORAL)
         set(SCRIPT_TEMPORAL_JS ${CMAKE_CURRENT_BINARY_DIR}/generated/temporal_js.inc)
         add_custom_command(OUTPUT ${SCRIPT_TEMPORAL_JS}
-            COMMAND ${CMAKE_COMMAND} -DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/src/vm/temporal/temporal.js -DINPUT_NAME=src/vm/temporal/temporal.js
-                    -DOUTPUT=${SCRIPT_TEMPORAL_JS} -DNAME=kTemporalJs -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedText.cmake
-            COMMAND ${CMAKE_COMMAND} -DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/src/vm/temporal/temporal_calendar.js -DINPUT_NAME=src/vm/temporal/temporal_calendar.js
-                    -DOUTPUT=${SCRIPT_TEMPORAL_JS} -DNAME=kTemporalCalendarJs -DAPPEND=1 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedText.cmake
-            COMMAND ${CMAKE_COMMAND} -DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/src/vm/temporal/temporal_types.js -DINPUT_NAME=src/vm/temporal/temporal_types.js
-                    -DOUTPUT=${SCRIPT_TEMPORAL_JS} -DNAME=kTemporalTypesJs -DAPPEND=1 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedText.cmake
+            COMMAND ${CMAKE_COMMAND} -DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/src/vm/temporal/temporal.js
+                    -DINPUT2=${CMAKE_CURRENT_SOURCE_DIR}/src/vm/temporal/temporal_calendar.js
+                    -DINPUT3=${CMAKE_CURRENT_SOURCE_DIR}/src/vm/temporal/temporal_types.js -DINPUT_NAME=src/vm/temporal
+                    -DOUTPUT=${SCRIPT_TEMPORAL_JS} -DNAME=kTemporalJs -DMODULE=1 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedText.cmake
             DEPENDS src/vm/temporal/temporal.js src/vm/temporal/temporal_calendar.js src/vm/temporal/temporal_types.js cmake/EmbedText.cmake VERBATIM)
         list(APPEND SCRIPT_CORE_SOURCES src/vm/builtins_temporal.cpp ${SCRIPT_TEMPORAL_JS})
     endif()

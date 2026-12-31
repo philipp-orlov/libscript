@@ -56,7 +56,7 @@ private:
 };
 
 /// In the frame of each function of the public API that enters the engine: the collector looks at the machine stack from
-/// there on, when the host has put the thread on a stack of its own making (a fiber).
+/// there on.
 struct EngineStack
 {
     BASE_ALWAYS_INLINE explicit EngineStack(ContextImpl* ctx) noexcept;
@@ -191,7 +191,7 @@ struct ContextImpl
     std::uint32_t apiDepth = 0;  ///< how many calls of the public API are under way (`EngineStack`)
     std::uint32_t gcStress = 0;  ///< testing (`SCRIPT_GC_STRESS`): a collection each time this many runs of cells are used up
     std::uint32_t stressed = 0;
-    /// The end of the part of the machine stack that the engine uses, on a stack that is not the thread's own (`EngineStack`).
+    /// Where the host entered the engine: the end of the part of the machine stack that the engine uses (`EngineStack`).
     void* stackTop = nullptr;
     /// The deepest place on the machine stack where this call of the API took room in the traced heap, and `totalAllocated` at its
     /// start. A call that made much clears the stack from there on when it ends (`clearDeadStack`): a frame of the next one that

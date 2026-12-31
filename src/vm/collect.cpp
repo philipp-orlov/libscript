@@ -681,10 +681,11 @@ struct VM::Tracer
     SCRIPT_NO_ASAN void machineStack(M& m, const void* from)
     {
         const std::uintptr_t low = reinterpret_cast<std::uintptr_t>(from) & ~std::uintptr_t(7);
-        std::uintptr_t high = nativeStackCeiling();
-        // (A host that runs the engine on a stack of its own making: what the engine was entered with.)
-        if (high <= low || high - low > (std::uintptr_t(1) << 30) || (ctx.stackTop && !(nativeStackFloorCache < low)))
-            high = reinterpret_cast<std::uintptr_t>(ctx.stackTop);
+        // Up to where the host entered the engine. The host's own frames hold values, which have counts, and words that nothing has
+        // written for long: one of those that names a cell by chance would keep all that hangs on it.
+        std::uintptr_t high = reinterpret_cast<std::uintptr_t>(ctx.stackTop);
+        if (!high)
+            high = nativeStackCeiling();
         if (high > low)
             m.words(reinterpret_cast<const void*>(low), high - low);
         for (const LocalStorage* s = localStorage; s; s = s->next)

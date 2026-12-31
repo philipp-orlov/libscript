@@ -2437,7 +2437,7 @@ std::string readSource(const std::string& path)
 std::vector<Diagnostic> Context::diagnose(std::string_view source, std::string_view name,
                                           Assembly* out, Language language)
 {
-    Lock lock(*this);
+    Guard guard(impl_.get());
     const LanguageInfo& front = frontEndFor(*impl_, name, language);
     impl_->lastEngine = front.engine;
     std::vector<Diagnostic> diagnostics;
@@ -2463,7 +2463,7 @@ Assembly Context::compile(std::string_view source, std::string_view name, Langua
 Assembly Context::compileModule(std::string_view source, std::string_view name, ModuleInfo& info,
                                 const std::vector<std::string>& scriptParams, Language language, bool lazy)
 {
-    Lock lock(*this);
+    Guard guard(impl_.get());
     const LanguageInfo& front = frontEndFor(*impl_, name, language);
     if (!front.compileModule)
         throw Error(ErrorCode::NotSupported, std::string(front.name) + " has no modules on this core");
@@ -2483,7 +2483,7 @@ Assembly Context::compileModule(std::string_view source, std::string_view name, 
 
 Assembly Context::compileModule(ParsedModule&& module, ModuleInfo& info)
 {
-    Lock lock(*this);
+    Guard guard(impl_.get());
     const LanguageInfo& front = frontEndFor(*impl_, "", Language::JavaScript);
     impl_->lastEngine = front.engine;
     info = ModuleInfo{};
@@ -2496,7 +2496,7 @@ Assembly Context::compileModule(ParsedModule&& module, ModuleInfo& info)
 Assembly Context::loadImage(const void* data, std::size_t bytes, std::string_view source, std::string_view name,
                             bool bytesStay)
 {
-    Lock lock(*this);
+    Guard guard(impl_.get());
     const LanguageInfo& front = frontEndFor(*impl_, name, Language::JavaScript);
     if (!front.loadImage)
         return Assembly();
@@ -2516,7 +2516,7 @@ Assembly Context::compileFile(const std::string& path, Language language)
 
 Assembly Context::load(const void* data, std::size_t bytes)
 {
-    Lock lock(*this);
+    Guard guard(impl_.get());
 #if SCRIPT_ENGINE_TYPED
     typed::Runtime& rt = impl_->typed();
     rt.syncHostClasses();
@@ -2547,7 +2547,7 @@ Assembly Context::load(const void* data, std::size_t bytes)
 
 std::size_t Context::compileNative(const Assembly& assembly)
 {
-    Lock lock(*this);
+    Guard guard(impl_.get());
 #if SCRIPT_ENGINE_TYPED
     auto* image = dynamic_cast<typed::AssemblyImpl*>(assembly.impl());
     typed::Runtime* rt = impl_->typedIfAny();
@@ -2562,7 +2562,7 @@ std::size_t Context::compileNative(const Assembly& assembly)
 
 Value Context::run(const Assembly& assembly, const std::vector<Value>& args)
 {
-    Lock lock(*this);
+    Guard guard(impl_.get());
     const LanguageInfo& front = frontEndOf(assembly);
     impl_->lastEngine = front.engine;
     return front.run(*impl_, *assembly.impl(), args);
@@ -2570,7 +2570,7 @@ Value Context::run(const Assembly& assembly, const std::vector<Value>& args)
 
 Value Context::run(const Assembly& assembly, const Value* args, std::size_t count)
 {
-    Lock lock(*this);
+    Guard guard(impl_.get());
     ContextImpl::ArgBuffer buffer(*impl_);
     buffer.args.assign(args, args + count);
     return run(assembly, buffer.args);
@@ -2584,7 +2584,7 @@ Value Context::call(const Assembly& assembly, std::string_view qualifiedMethod,
 
 Value Context::call(const Assembly& assembly, std::string_view qualifiedMethod, const Value* args, std::size_t count)
 {
-    Lock lock(*this);
+    Guard guard(impl_.get());
 #if SCRIPT_ENGINE_TYPED
     auto* image = dynamic_cast<typed::AssemblyImpl*>(assembly.impl());
     if (!image)
@@ -2612,21 +2612,21 @@ Value Context::eval(std::string_view source, std::string_view name, Language lan
 {
     // One lock across compile, run and the assembly's release, so another
     // thread never sees the heap between them.
-    Lock lock(*this);
+    Guard guard(impl_.get());
     Assembly assembly = compile(source, name, language);
     return run(assembly);
 }
 
 Value Context::evalFile(const std::string& path, Language language)
 {
-    Lock lock(*this);
+    Guard guard(impl_.get());
     Assembly assembly = compileFile(path, language);
     return run(assembly);
 }
 
 void Context::declare(std::string_view declarations)
 {
-    Lock lock(*this);
+    Guard guard(impl_.get());
     bool accepted = false;
     for (const LanguageInfo* info : languageTable()) {
         if (info->declare) {
@@ -2670,7 +2670,7 @@ void Context::setHostGlobal([[maybe_unused]] std::string_view name, [[maybe_unus
 #if SCRIPT_VM
 Context::Realm Context::createRealm()
 {
-    Lock lock(*this);
+    Guard guard(impl_.get());
     return vm::host::createRealm(*impl_);
 }
 
@@ -2681,7 +2681,7 @@ Context::Realm Context::realm() const
 
 void Context::releaseRealm(Realm realm)
 {
-    Lock lock(*this);
+    Guard guard(impl_.get());
     vm::host::releaseRealm(*impl_, realm);
 }
 
@@ -2730,7 +2730,7 @@ Context::RealmScope::~RealmScope() = default;
 
 Value Context::str(std::string_view utf8)
 {
-    Lock lock(*this);
+    Guard guard(impl_.get());
     // Long ASCII text (JSON, base64, hex, most file contents) widens straight into the string's cell: no UTF-16 copy on
     // the way, which for a large text is as large as the string.
     if (utf8.size() > ContextImpl::kInternedLength) {
@@ -2760,19 +2760,19 @@ Value Context::str(std::string_view utf8)
 
 Value Context::newExternalLatin1(const void* data, std::size_t length, ReleaseBytes release, void* owner)
 {
-    Lock lock(*this);
+    Guard guard(impl_.get());
     return impl_->externalString(data, length, true, release, owner);
 }
 
 Value Context::newExternalString(const char16_t* data, std::size_t length, ReleaseBytes release, void* owner)
 {
-    Lock lock(*this);
+    Guard guard(impl_.get());
     return impl_->externalString(data, length, false, release, owner);
 }
 
 Value Context::text(std::string_view utf8)
 {
-    Lock lock(*this);
+    Guard guard(impl_.get());
     if (utf8.empty())
         return impl_->str(internal::StringView());
     return detail::Access::adopt(Type::String, impl_->newText(utf8));
@@ -2790,7 +2790,7 @@ static Value shortText(internal::ContextImpl& ctx, internal::StringView text)
 
 Value Context::strFill(std::size_t length, void (*fill)(char16_t* units, void* state), void* state)
 {
-    Lock lock(*this);
+    Guard guard(impl_.get());
     if (length <= ContextImpl::kInternedLength) {
         char16_t buffer[ContextImpl::kInternedLength];
         fill(buffer, state);
@@ -2803,7 +2803,7 @@ Value Context::strFill(std::size_t length, void (*fill)(char16_t* units, void* s
 
 Value Context::strFill8(std::size_t length, void (*fill)(std::uint8_t* bytes, void* state), void* state)
 {
-    Lock lock(*this);
+    Guard guard(impl_.get());
     if (length < ContextImpl::kLatin1Length) {
         // Short: widened from the bytes.
         std::uint8_t bytes[ContextImpl::kLatin1Length];
@@ -2908,7 +2908,7 @@ Value Context::array(std::size_t reserve)
 
 Value Context::array(const std::vector<Value>& items)
 {
-    Lock lock(*this);
+    Guard guard(impl_.get());
 #if SCRIPT_ENGINE_TYPED
     // While the typed engine is running -- a host method it called is
     // returning a std::vector -- it wants a T[] (object[] for a mix), not a
@@ -2993,7 +2993,7 @@ Value Context::numberFunction(std::string_view name, NumberFunction fn, void* da
 Value Context::newObject(const Assembly& assembly, std::string_view typeName,
                          const std::vector<Value>& args)
 {
-    Lock lock(*this);
+    Guard guard(impl_.get());
 #if SCRIPT_ENGINE_TYPED
     typed::Runtime& rt = impl_->typed();
     auto* image = dynamic_cast<typed::AssemblyImpl*>(assembly.impl());
@@ -3023,7 +3023,7 @@ Value Context::newObject(const Assembly& assembly, std::string_view typeName,
 
 Value Context::newArray(Type elementType, std::int32_t length)
 {
-    Lock lock(*this);
+    Guard guard(impl_.get());
 #if SCRIPT_ENGINE_TYPED
     typed::Runtime& rt = impl_->typed();
     const typed::CoreTypes& core = rt.types->core();
@@ -3048,7 +3048,7 @@ Value Context::newArray(Type elementType, std::int32_t length)
 
 Value Context::newArray(std::string_view elementType, std::int32_t length)
 {
-    Lock lock(*this);
+    Guard guard(impl_.get());
 #if SCRIPT_ENGINE_TYPED
     typed::Runtime& rt = impl_->typed();
     rt.syncHostClasses();
@@ -3065,13 +3065,13 @@ Value Context::newArray(std::string_view elementType, std::int32_t length)
 
 Value Context::makeException(ErrorCode kind, std::string_view message)
 {
-    Lock lock(*this);
+    Guard guard(impl_.get());
     return makeExceptionFor(*impl_, impl_->engineFor(Language::Auto), kind, message);
 }
 
 void Context::fail(ErrorCode kind, std::string_view message)
 {
-    Lock lock(*this);
+    Guard guard(impl_.get());
     raise(*impl_, impl_->engineFor(Language::Auto), kind, std::string(message));
 }
 
@@ -3235,7 +3235,7 @@ double Context::settleAsyncWaits(double waitMs)
 
 Context::HostClass Context::hostClass(std::string_view name)
 {
-    Lock lock(*this);
+    Guard guard(impl_.get());
     HostClassInfo* info = impl_->findHostClass(name);
     if (!info) {
         impl_->hostClasses.push_back(std::make_unique<HostClassInfo>());
@@ -3248,14 +3248,14 @@ Context::HostClass Context::hostClass(std::string_view name)
 void Context::declareHostMember(void* hostType, const HostMember& member, NativeFunction fn,
                                 NativeFunction setter)
 {
-    Lock lock(*this);
+    Guard guard(impl_.get());
     auto* info = static_cast<HostClassInfo*>(hostType);
     info->members.push_back(HostClassInfo::Member{member, std::move(fn), std::move(setter)});
 }
 
 void Context::bindClassKey(void* hostType, const void* typeKey)
 {
-    Lock lock(*this);
+    Guard guard(impl_.get());
     static_cast<HostClassInfo*>(hostType)->typeKey = typeKey;
 }
 
@@ -3267,7 +3267,7 @@ bool Context::isClassRegistered(const void* typeKey) const
 
 Value Context::native(const void* typeKey, void* instance, Finalizer finalizer, void* owner)
 {
-    Lock lock(*this);
+    Guard guard(impl_.get());
 #if SCRIPT_VM
     return vm::host::hostWrapper(*impl_, typeKey, instance, finalizer, owner);
 #else
@@ -3335,7 +3335,7 @@ void Context::attachNative(const Value& object, const void* typeKey, void* insta
                            Finalizer finalizer, void* owner)
 {
 #if SCRIPT_VM
-    Lock lock(*this);
+    Guard guard(impl_.get());
     vm::host::attachNative(*impl_, object, typeKey, instance, finalizer, owner);
 #else
     (void)object;
@@ -3371,7 +3371,7 @@ Value Context::classConstructor(const void* typeKey)
 
 std::size_t Context::runJobs()
 {
-    Lock lock(*this);
+    Guard guard(impl_.get());
     std::size_t ran = 0;
 #if SCRIPT_VM
     if (vm::VM* vm = impl_->vmIfAny()) {
@@ -3384,8 +3384,8 @@ std::size_t Context::runJobs()
 
 void Context::collectGarbage()
 {
-    Lock lock(*this);
-    impl_->askedByHost = !impl_->apiDepth;
+    Guard guard(impl_.get());
+    impl_->askedByHost = impl_->apiDepth == 1;  // (this call)
     impl_->collectCycles();
     impl_->askedByHost = false;
     // Asked for by the host: hand back what this thread keeps for the next small buffers too.
@@ -3459,7 +3459,7 @@ const char* Context::jitBackend() const noexcept
 
 void Context::setRuntimeCode(bool on)
 {
-    Lock lock(*this);
+    Guard guard(impl_.get());
     impl_->options.runtimeCode = on;
 }
 
@@ -3472,7 +3472,7 @@ bool Context::runtimeCode() const noexcept
 
 void Context::setInterruptHandler(std::function<bool()> handler)
 {
-    Lock lock(*this);
+    Guard guard(impl_.get());
     impl_->interrupt = std::move(handler);
     impl_->interruptSet = impl_->interrupt ? 1u : 0u;
     if (impl_->interruptSet)
@@ -3481,13 +3481,13 @@ void Context::setInterruptHandler(std::function<bool()> handler)
 
 void Context::setPrintHandler(std::function<void(std::string_view, bool)> handler)
 {
-    Lock lock(*this);
+    Guard guard(impl_.get());
     impl_->print = std::move(handler);
 }
 
 void Context::setReadLineHandler(std::function<bool(std::string&)> handler)
 {
-    Lock lock(*this);
+    Guard guard(impl_.get());
     impl_->readLine = std::move(handler);
 }
 
@@ -3501,25 +3501,25 @@ void Context::setUnhandledRejectionHandler(std::function<void(const Value&)> han
 
 void Context::setUnhandledRejectionHandler(std::function<void(const Value&, const Value&)> handler)
 {
-    Lock lock(*this);
+    Guard guard(impl_.get());
     impl_->unhandledRejection = std::move(handler);
 }
 
 void Context::setJobErrorHandler(std::function<void(const Value&)> handler)
 {
-    Lock lock(*this);
+    Guard guard(impl_.get());
     impl_->jobError = std::move(handler);
 }
 
 void Context::setPrepareStackHandler(std::function<void(const Value&)> handler)
 {
-    Lock lock(*this);
+    Guard guard(impl_.get());
     impl_->prepareStack = std::move(handler);
 }
 
 void Context::setShadowRealmHandler(std::function<void(Realm)> handler)
 {
-    Lock lock(*this);
+    Guard guard(impl_.get());
     impl_->shadowRealm = std::move(handler);
 }
 

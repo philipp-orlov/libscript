@@ -50,7 +50,7 @@ public:
     };
 
     /// `small`: `Options::smallSegments`.
-    explicit TraceHeap(std::size_t small = 1);
+    explicit TraceHeap(std::size_t small = 2);
     ~TraceHeap();
     TraceHeap(const TraceHeap&) = delete;
     TraceHeap& operator=(const TraceHeap&) = delete;

@@ -318,8 +318,8 @@ public:
         /// engine starts no thread. (The vm core's values.)
         unsigned helperThreads = 4;
         /// Of the heap of the vm core's values, how many parts of 2 MiB get their pages as they are used. Those after them are
-        /// made ready whole, which takes less time and more memory: 2 keep a program small that needs a little more than one.
-        unsigned smallSegments = 1;
+        /// made ready whole, which takes less time and more memory. 2 keep a program small that needs a little more than one.
+        unsigned smallSegments = 2;
     };
 
     struct Stats

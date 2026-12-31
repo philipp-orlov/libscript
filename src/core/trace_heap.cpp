@@ -312,9 +312,10 @@ void TraceHeap::endMark(bool trim, bool again) noexcept
     if (!trim)
         return;
     // Whole segments that nobody uses go back to the system, but for a part of what is in use, and for what the program
-    // filled since the last collection: it is about to fill as much again.
+    // filled since the last collection: it is about to fill as much again. (No more of that than what is in use: the
+    // volume of a burst that died does not stay.)
     const std::size_t idle = backed_ - kept;
-    const std::size_t keep = std::max({kIdleLeast, kept / kIdleShare, filled});
+    const std::size_t keep = std::max({kIdleLeast, kept / kIdleShare, std::min(filled, std::max(kIdleLeast, kept))});
     std::size_t spare = idle > keep ? idle - keep : 0;
     empty_ = nullptr;
     std::size_t left = 0;

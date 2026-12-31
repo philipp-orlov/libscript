@@ -10,6 +10,7 @@
 #include "sys/proc.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <ctime>
 
 #if SCRIPT_ENGINE_TYPED
@@ -518,8 +519,11 @@ constexpr std::uint64_t kDearShare = 20;
 constexpr unsigned kPaceRest = 32;
 /// A budget that is large enough while collections do not take twice the share that is dear.
 constexpr std::uint64_t kLargeBudget = 32u << 20;
-/// At most this far, or by twice `Options::gcThreshold`.
+/// At most this far for all the contexts of the process together, but `kLeastMostBudget` for each.
 constexpr std::uint64_t kMostBudget = 64u << 20;
+constexpr std::uint64_t kLeastMostBudget = 16u << 20;
+/// The contexts with a traced heap.
+std::atomic<std::uint32_t> g_tracedContexts{0};
 /// With this budget and more the heap may double, whatever is in it (`armBudgets`).
 constexpr std::uint64_t kWholeBudget = 16u << 20;
 constexpr std::uint64_t kTimeCheckBytes = 1u << 20;  ///< made between two looks at the time
@@ -545,6 +549,8 @@ ContextImpl::~ContextImpl()
 {
     prepareStack = nullptr;  // (it can hold values of the program)
     tearingDown = true;
+    if (tracedHeap)
+        g_tracedContexts.fetch_sub(1, std::memory_order_relaxed);
     for (std::size_t i = 0; i < runtimeCount_; ++i)
         runtimes_[i]->releaseRoots();
     sweepTraced();
@@ -806,7 +812,9 @@ void ContextImpl::paceBudget(std::uint64_t took, std::uint64_t ran) noexcept
         paceRest_ = kPaceRest;
         return;
     }
-    const bool room = budgetShare_ == 1 || options.gcThreshold * budgetShare_ * 2 <= kMostBudget;
+    const std::uint64_t most = std::max<std::uint64_t>(
+        kLeastMostBudget, kMostBudget / std::max<std::uint32_t>(1, g_tracedContexts.load(std::memory_order_relaxed)));
+    const bool room = options.gcThreshold * budgetShare_ * 2 <= most;
     if (took * (largeBudget() ? kDearShare / 2 : kDearShare) > ran && room && !paceTrial_ && !paceRest_) {
         // (What is made between two collections with 16 MiB and more, or in a heap of that size, fits in no cache: more of it
         // costs nothing there.)
@@ -817,7 +825,7 @@ void ContextImpl::paceBudget(std::uint64_t took, std::uint64_t ran) noexcept
         budgetShare_ /= 2;
 }
 
-/// Whether the budget has grown far: then a large heap may grow by twice its size too, not by once.
+/// Whether the budget has grown far: then collections may take a smaller part of the time before it grows more.
 bool ContextImpl::largeBudget() const noexcept
 {
     return budgetShare_ > 1 && options.gcThreshold * budgetShare_ * 2 > kLargeBudget;
@@ -837,8 +845,8 @@ void ContextImpl::armBudgets() noexcept
         // that makes and drops large ones then keeps few of them, and one whose collections are dear has a large budget.
         const std::uint64_t buffers = heapBytes - std::min(heapBytes, tracedBytes_);
         growth -= buffers - buffers / kWholeBudget * std::min(baseBytes, kWholeBudget);
-        if (largeBudget())
-            growth *= 2;
+        if (largeBudget() && options.gcThreshold * budgetShare_ > kLargeBudget)
+            growth += growth / 2;  // (a heap whose budget has grown very far may grow by one and a half times its size)
     }
     nextGcBytes = heapBytes + std::max(baseBytes, growth);
     const std::uint64_t alive = liveObjects + liveStrings;
@@ -861,6 +869,7 @@ void ContextImpl::useTracedHeap()
     tracedHeap = std::make_unique<TraceHeap>(options.smallSegments);
     tracedHeap->context = this;
     traced = tracedHeap.get();
+    g_tracedContexts.fetch_add(1, std::memory_order_relaxed);
 }
 
 #if defined(__GNUC__)

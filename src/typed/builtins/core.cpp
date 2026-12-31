@@ -6,6 +6,9 @@
 #include "script/internal/typed/builtins.hpp"
 #include "script/internal/typed/numconv.hpp"
 
+#include <algorithm>
+#include <cstring>
+
 namespace script {
 namespace internal {
 namespace typed {
@@ -132,18 +135,23 @@ void installCore(TypeTable& table)
                         if (!source)
                             fail(call, ErrorCode::NullReference, "the array is null");
                         const std::int32_t length = std::int32_t(source->length);
-                        std::int32_t from = call.arg(1).toInt();
-                        std::int32_t to = call.arg(2).toInt();
-                        if (from < 0)
-                            from = 0;
-                        if (to > length)
-                            to = length;
-                        if (to < from)
-                            to = from;
+                        const std::int32_t from = call.arg(1).toInt();
+                        const std::int32_t to = call.arg(2).toInt();
+                        if (from < 0 || to < from || to > length)
+                            fail(call, ErrorCode::ArgumentOutOfRange, "the slice is outside the bounds of the array");
+                        const std::uint32_t count = std::uint32_t(to - from);
                         Value result = newArrayOf(rt, source->elemType, to - from);
+                        if (count == 0)
+                            return result;
                         auto* target = asArray(result);
-                        for (std::int32_t i = from; i < to; ++i)
-                            target->set(std::uint32_t(i - from), source->get(std::uint32_t(i)));
+                        if (source->store != ElemStore::Ref) {
+                            const std::size_t width = elemStoreWidth(source->store);
+                            std::memcpy(target->data(),
+                                        static_cast<const std::uint8_t*>(source->data()) + std::size_t(from) * width,
+                                        std::size_t(count) * width);
+                        } else {
+                            std::copy_n(source->refs() + from, count, target->refs());
+                        }
                         return result;
                     });
 

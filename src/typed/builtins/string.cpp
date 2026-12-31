@@ -38,6 +38,17 @@ bool isSpace(Char c) noexcept
     return c == u' ' || c == u'\t' || c == u'\n' || c == u'\r' || c == u'\f' || c == u'\v';
 }
 
+/// `count` characters of the string from `start`: a long part of a long string shares its characters.
+Value partOf(CallInfo& call, StringCell* cell, std::size_t start, std::size_t count)
+{
+    Runtime& rt = runtimeOf(call);
+    if (count == 0)
+        return rt.str(StringView());
+    if (count <= ContextImpl::kInternedLength && !(cell->bits & StringCell::kLatin1))
+        return rt.str(cell->text().substr(start, count));
+    return rt.ctx.substring(cell, start, count);
+}
+
 }  // namespace
 
 void installString(TypeTable& table)
@@ -55,7 +66,9 @@ void installString(TypeTable& table)
 
     table.addProperty(stringType, "Length", intType,
                       [](CallInfo& call) {
-                          return Value(std::int32_t(textOf(call.thisValue()).size()));
+                          // (Not `text()`: that would join a rope and widen a Latin-1 string.)
+                          const auto* cell = static_cast<const StringCell*>(detail::Access::ptr(call.thisValue()));
+                          return Value(cell ? std::int32_t(cell->length) : 0);
                       },
                       nullptr);
     table.addMethod(stringType, "get_Chars", charType, {table.param("index", intType)}, 0,
@@ -69,24 +82,23 @@ void installString(TypeTable& table)
                     });
     table.addMethod(stringType, "Substring", self, {table.param("startIndex", intType)}, 0,
                     [](CallInfo& call) {
-                        const StringView text = textOf(call.thisValue());
+                        auto* cell = static_cast<StringCell*>(detail::Access::ptr(call.thisValue()));
+                        const std::size_t size = cell ? cell->length : 0;
                         const std::int32_t start = call.arg(0).toInt();
-                        if (start < 0 || std::size_t(start) > text.size())
+                        if (start < 0 || std::size_t(start) > size)
                             fail(call, ErrorCode::ArgumentOutOfRange, "startIndex is out of range");
-                        return runtimeOf(call).str(text.substr(std::size_t(start)));
+                        return partOf(call, cell, std::size_t(start), size - std::size_t(start));
                     });
     table.addMethod(stringType, "Substring", self,
                     {table.param("startIndex", intType), table.param("length", intType)}, 0,
                     [](CallInfo& call) {
-                        const StringView text = textOf(call.thisValue());
+                        auto* cell = static_cast<StringCell*>(detail::Access::ptr(call.thisValue()));
+                        const std::size_t size = cell ? cell->length : 0;
                         const std::int32_t start = call.arg(0).toInt();
                         const std::int32_t length = call.arg(1).toInt();
-                        if (start < 0 || length < 0 ||
-                            std::size_t(start) + std::size_t(length) > text.size())
-                            fail(call, ErrorCode::ArgumentOutOfRange,
-                                 "the substring is outside the string");
-                        return runtimeOf(call).str(
-                            text.substr(std::size_t(start), std::size_t(length)));
+                        if (start < 0 || length < 0 || std::size_t(start) + std::size_t(length) > size)
+                            fail(call, ErrorCode::ArgumentOutOfRange, "the substring is outside the string");
+                        return partOf(call, cell, std::size_t(start), std::size_t(length));
                     });
     table.addMethod(stringType, "IndexOf", intType, {table.param("value", self)}, 0,
                     [](CallInfo& call) {

@@ -95,6 +95,15 @@ public:
         std::memcpy(out, p_, size);
         p_ += size;
     }
+    /// The next `size` bytes, in the image itself.
+    const std::uint8_t* skip(std::size_t size)
+    {
+        check(size);
+        const std::uint8_t* const at = p_;
+        p_ += size;
+        return at;
+    }
+    std::string_view view(std::size_t size) { return std::string_view(reinterpret_cast<const char*>(skip(size)), size); }
     std::size_t remaining() const noexcept { return std::size_t(end_ - p_); }
 
 private:
@@ -419,7 +428,7 @@ namespace {
 class ImageReader
 {
 public:
-    ImageReader(Runtime& rt, Reader& reader, const std::vector<String>& strings,
+    ImageReader(Runtime& rt, Reader& reader, const Vec<String>& strings,
                 AssemblyImpl& assembly)
         : rt_(rt), r_(reader), strings_(strings), assembly_(assembly)
     {}
@@ -516,7 +525,7 @@ public:
 private:
     Runtime& rt_;
     Reader& r_;
-    const std::vector<String>& strings_;
+    const Vec<String>& strings_;
     AssemblyImpl& assembly_;
 };
 
@@ -562,25 +571,16 @@ std::shared_ptr<AssemblyImpl> readImageChecked(Runtime& rt, const void* data, st
     // would be an allocation sized by whoever wrote the file.
     if (stringCount > outer.remaining() / 4)
         throw Error(ErrorCode::BadImage, "the assembly image is truncated");
-    std::vector<String> strings;
+    Vec<String> strings;
     strings.reserve(stringCount);
-    for (std::uint32_t i = 0; i < stringCount; ++i) {
-        const std::uint32_t length = outer.u32();
-        if (length > outer.remaining())
-            throw Error(ErrorCode::BadImage, "the assembly image is truncated");
-        std::string utf8(length, '\0');
-        outer.raw(&utf8[0], length);
-        strings.push_back(fromUtf8(utf8));
-    }
+    for (std::uint32_t i = 0; i < stringCount; ++i)
+        strings.push_back(fromUtf8(outer.view(outer.u32())));
     const std::uint32_t bodySize = outer.u32();
-    if (bodySize > outer.remaining())
-        throw Error(ErrorCode::BadImage, "the assembly image is truncated");
-    std::vector<std::uint8_t> bodyBytes(bodySize);
-    outer.raw(bodyBytes.data(), bodySize);
+    const std::uint8_t* const bodyData = outer.skip(bodySize);
 
     auto assembly = std::make_shared<AssemblyImpl>();
     assembly->rt = &rt;
-    Reader body(bodyBytes.data(), bodyBytes.size());
+    Reader body(bodyData, bodySize);
     ImageReader r(rt, body, strings, *assembly);
 
     const std::uint32_t typeCount = body.u32();

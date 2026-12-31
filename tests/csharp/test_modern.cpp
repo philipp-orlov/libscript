@@ -491,6 +491,18 @@ TEST(rangesSlice)
              "3:234 world he");
 }
 
+TEST(slicesCopyTheirPartAndKeepToTheBounds)
+{
+    CHECK_EQ(run(R"CS(
+        var long_ = "aaaaaaaaaa"; while (long_.Length < 10000) long_ += long_; var s = long_.Substring(0, 10000)[100..9900];
+        int[] i = [1, 2, 3, 4]; double[] d = [1.5, 2.5, 3.5]; byte[] b = [7, 8, 9];
+        return s.Length + ":" + s.Substring(9798) + " " + i[1..3][1] + " " + d[1..][0] + " " + b[..2][1] + " " + i[4..].Length;
+    )CS"),
+             "9800:aa 3 2.5 8 0");
+    script::Context ctx;
+    CHECK_THROWS(ctx.eval("int[] a = [1, 2, 3]; var m = a[1..100];", "<slice>"), script::ErrorCode::ArgumentOutOfRange);
+}
+
 TEST(targetTypedNewTakesItsTypeFromContext)
 {
     CHECK_EQ(run(R"CS(

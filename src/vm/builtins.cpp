@@ -3186,10 +3186,9 @@ NATIVE(stringIndexOf)
     Handle s;
     if (!thisString(vm, self, &s))
         return JSValue::exception();
-    StringView text = asString(s.get())->text();
     const int mode = int(reinterpret_cast<std::intptr_t>(data));  // 0 slice, 1 substring, 2 substr
     std::int64_t from, to;
-    const std::int64_t n = std::int64_t(text.size());
+    const std::int64_t n = std::int64_t(asString(s.get())->length);
     if (mode == 1) {
         double a = 0, b = double(n);
         if (!toNumber(vm, arg(args, argc, 0), &a))

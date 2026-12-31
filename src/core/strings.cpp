@@ -95,6 +95,34 @@ std::size_t hashString(StringView s) noexcept
     return std::size_t(fold(h ^ k3, seed ^ k0));
 }
 
+std::size_t hashLatin1(const std::uint8_t* p, std::size_t len) noexcept
+{
+    constexpr std::size_t kShort = 32;  // (up to here `hashString` has a way of its own)
+    if (len <= kShort) {
+        Char units[kShort];
+        for (std::size_t i = 0; i < len; ++i)
+            units[i] = p[i];
+        return hashString(StringView(units, len));
+    }
+    // `base::hashBytes64` over the widened units, four at a time, with nothing widened in memory.
+    constexpr std::uint64_t k1 = base::kGoldenRatio64, k2 = 0xC2B2AE3D27D4EB4Full;
+    const auto units = [p](std::size_t i) {
+        return std::uint64_t(p[i]) | std::uint64_t(p[i + 1]) << 16 | std::uint64_t(p[i + 2]) << 32 | std::uint64_t(p[i + 3]) << 48;
+    };
+    std::uint64_t h = k2 ^ (len * sizeof(Char) * k1);
+    for (std::size_t i = 0; i < len - 4; i += 4) {
+        h = (h ^ (units(i) * k1)) * k2;
+        h ^= h >> 29;
+    }
+    h = (h ^ (units(len - 4) * k1)) * k2;
+    h ^= h >> 33;
+    h *= 0xFF51AFD7ED558CCDull;
+    h ^= h >> 33;
+    h *= 0xC4CEB9FE1A85EC53ull;
+    h ^= h >> 33;
+    return std::size_t(h);
+}
+
 AsciiText::AsciiText(StringView s)
 {
     char* out = small_;

@@ -392,6 +392,8 @@ String ascii(std::string_view s);
 
 /// A table hash over the code units. Not stable across versions: never stored.
 std::size_t hashString(StringView s) noexcept;
+/// `hashString` of the units that `length` bytes widen to.
+std::size_t hashLatin1(const std::uint8_t* bytes, std::size_t length) noexcept;
 
 /// `s` as bytes, when every unit is ASCII: what the number parsers read. Short
 /// text stays on the stack, so reading a number makes no heap traffic.

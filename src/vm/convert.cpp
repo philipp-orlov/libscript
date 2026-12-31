@@ -540,10 +540,31 @@ JSValue appendAll(VM& vm, JSValue& slot, const JSValue* v, std::uint32_t n)
     return sum;
 }
 
+/// `f` of the characters of `s` as they are kept: bytes, or units.
+template <class F>
+static auto withChars(StringCell* s, F&& f) noexcept
+{
+    if (const std::uint8_t* narrow = s->latin1())
+        return f(narrow);
+    return f(s->text().data());
+}
+
 int compareStrings(JSValue a, JSValue b) noexcept
 {
     if (a == b)
         return 0;  // (with nothing joined)
+    if (asString(a)->latin1() || asString(b)->latin1()) {
+        const std::size_t na = asString(a)->length, nb = asString(b)->length;
+        return withChars(asString(a), [&](const auto* x) {
+            return withChars(asString(b), [&](const auto* y) {
+                const std::size_t n = na < nb ? na : nb;
+                for (std::size_t i = 0; i < n; ++i)
+                    if (x[i] != y[i])
+                        return x[i] < y[i] ? -1 : 1;
+                return na < nb ? -1 : na > nb ? 1 : 0;
+            });
+        });
+    }
     const StringView x = asString(a)->text();
     const StringView y = asString(b)->text();
     // One pass to the first unit that differs, four at a time: the lowest that does in the four decides, with no branch.
@@ -577,34 +598,41 @@ int compareStrings(JSValue a, JSValue b) noexcept
 
 bool compareLetters(JSValue a, JSValue b, int* order) noexcept
 {
-    const StringView x = asString(a)->text();
-    const StringView y = asString(b)->text();
-    const std::size_t n = std::min(x.size(), y.size());
-    std::size_t i = 0;
-    while (i < n && x[i] == y[i])
-        ++i;
-    if (i == n) {
-        *order = x.size() < y.size() ? -1 : x.size() > y.size();
-        return x.size() == y.size() || std::uint32_t((x.size() > n ? x : y)[n]) - 0x20u < 0x5F;
-    }
-    const std::uint32_t p = x[i] | 0x20u, q = y[i] | 0x20u;
-    *order = p < q ? -1 : 1;
-    const auto letter = [](std::uint32_t u, std::uint32_t low) { return u - u'0' < 10 || low - u'a' < 26; };
-    return p != q && letter(x[i], p) && letter(y[i], q);
+    const std::size_t na = asString(a)->length, nb = asString(b)->length;
+    return withChars(asString(a), [&](const auto* x) {
+        return withChars(asString(b), [&](const auto* y) {
+            const std::size_t n = std::min(na, nb);
+            std::size_t i = 0;
+            while (i < n && x[i] == y[i])
+                ++i;
+            if (i == n) {
+                *order = na < nb ? -1 : na > nb;
+                return na == nb || std::uint32_t(na > n ? x[n] : y[n]) - 0x20u < 0x5F;
+            }
+            const std::uint32_t p = x[i] | 0x20u, q = y[i] | 0x20u;
+            *order = p < q ? -1 : 1;
+            const auto letter = [](std::uint32_t u, std::uint32_t low) { return u - u'0' < 10 || low - u'a' < 26; };
+            return p != q && letter(x[i], p) && letter(y[i], q);
+        });
+    });
 }
 
 bool stringsEqual(JSValue a, JSValue b) noexcept
 {
     if (a == b)
         return true;
-    const StringCell* x = asString(a);
-    const StringCell* y = asString(b);
+    StringCell* x = asString(a);
+    StringCell* y = asString(b);
     if (x->length != y->length)
         return false;
     if (x->interned && y->interned)
         return false;  // two atoms of one text are one cell
     if (x->hash_ && y->hash_ && x->hash_ != y->hash_)
         return false;
+    if (x->latin1() || y->latin1()) {
+        const std::size_t n = x->length;
+        return withChars(x, [&](const auto* p) { return withChars(y, [&](const auto* q) { return std::equal(p, p + n, q); }); });
+    }
     return sameChars(x->text().data(), y->text().data(), x->length);
 }
 

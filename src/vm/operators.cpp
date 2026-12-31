@@ -421,7 +421,18 @@ JSValue makeSubstring(VM& vm, JSValue whole, std::size_t start, std::size_t coun
         if (StringCell* const part = cutRope(vm, cell, start, count))
             return JSValue::cell(part);
     const std::size_t length = cell->length;
-    if (count <= ContextImpl::kInternedLength || count < ContextImpl::kSliceLength || count * ContextImpl::kSliceShare < length) {
+    if (const std::uint8_t* const narrow = cell->latin1()) {
+        // (Not `text()`: a part of a string kept as bytes leaves it so.)
+        const std::size_t at = start < length ? start : length;
+        const std::size_t n = count < length - at ? count : length - at;
+        if (n > ContextImpl::kInternedLength)
+            return makeSlice(vm, cell, at, n);
+        Char units[ContextImpl::kInternedLength];
+        for (std::size_t i = 0; i < n; ++i)
+            units[i] = narrow[at + i];
+        return bi::textOnce(vm, StringView(units, n));
+    }
+    if (count <= ContextImpl::kInternedLength || !ContextImpl::sharesSlice(count, cell->whole()->length, sizeof(Char))) {
         // (A view made here, not by `substr`: its throwing path cost every call a stack guard.)
         const StringView text = cell->text();
         const std::size_t at = start < text.size() ? start : text.size();
@@ -1102,7 +1113,7 @@ bool appendShared(VM& vm, JSValue& slot, StringCell* s, StringView tail, std::si
         return false;
     StringCell* base = s->whole();
     StringCell* slice;
-    if (base != s && (base->bits & StringCell::kAppendable) && s->text().data() == base->mutableChars() &&
+    if (base != s && (base->bits & StringCell::kAppendable) && !s->latin1() && s->text().data() == base->mutableChars() &&
         s->length == base->length && base->capacity() >= length) {
         std::memmove(base->mutableChars() + base->length, tail.data(), tail.size() * sizeof(Char));
         base->length = std::uint32_t(length);
@@ -1124,7 +1135,8 @@ bool appendShared(VM& vm, JSValue& slot, StringCell* s, StringView tail, std::si
 bool endsBuffer(StringCell* s) noexcept
 {
     StringCell* const base = s->whole();
-    return base != s && (base->bits & StringCell::kAppendable) && s->text().data() == base->mutableChars() && s->length == base->length;
+    return base != s && (base->bits & StringCell::kAppendable) && !s->latin1() && s->text().data() == base->mutableChars() &&
+           s->length == base->length;
 }
 
 JSValue appendShort(VM& vm, StringCell* s, StringView tail)
@@ -1176,7 +1188,8 @@ static StringCell* endFor(VM& vm, JSValue& slot, std::size_t count, bool* link)
     if (!s->isRope()) {
         // (Nor is the start of a buffer in which another string has gone on copied: it would be at each append to it.)
         StringCell* const base = s->whole();
-        const bool passed = base != s && (base->bits & StringCell::kAppendable) && s->text().data() == base->mutableChars() && s->length < base->length;
+        const bool passed = base != s && (base->bits & StringCell::kAppendable) && !s->latin1() &&
+                            s->text().data() == base->mutableChars() && s->length < base->length;
         *link = !sole && s->length >= kLinkedLength && (passed || !(s->bits & StringCell::kOutOfLine));
         return sole && s->capacity() >= std::size_t(s->length) + count ? s : nullptr;
     }

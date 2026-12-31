@@ -884,10 +884,11 @@ TEST(stringKeptAsBytesReadsAsAnyString)
     const std::string utf8 = s.toString();
     CHECK_EQ(utf8, ctx.eval("twin").toString());
     CHECK(s.latin1().data() != nullptr);
-    // A script reads its characters: it is a string as any other, and no longer kept as bytes.
+    // A script compares it as it is kept; once its units are looked at, it is a string as any other, no longer bytes.
     CHECK(ctx.eval("s === twin").toBool());
-    CHECK(s.latin1().data() == nullptr);
+    CHECK(s.latin1().data() != nullptr);
     CHECK_EQ(s.units().size(), n);
+    CHECK(s.latin1().data() == nullptr);
     CHECK_EQ(s.stringLength(), n);
     CHECK_EQ(s.toString(), utf8);
 

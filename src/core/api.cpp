@@ -513,7 +513,7 @@ bool Value::toBool() const noexcept
         case Type::Float: return detail::Access::r4(*this) != 0 && !std::isnan(detail::Access::r4(*this));
         case Type::Double:
             return detail::Access::r8(*this) != 0 && !std::isnan(detail::Access::r8(*this));
-        case Type::String: return !static_cast<StringCell*>(cellOf(*this))->text().empty();
+        case Type::String: return static_cast<StringCell*>(cellOf(*this))->length != 0;
         default: return true;
     }
 }
@@ -1748,8 +1748,10 @@ Value Value::get(std::uint32_t index) const
 #endif
         case CellKind::String: {
             auto* text = static_cast<StringCell*>(cell);
-            if (index >= text->text().size())
+            if (index >= text->length)
                 throw Error(ErrorCode::IndexOutOfRange, "the index is outside the string");
+            if (const std::uint8_t* narrow = text->latin1())
+                return Value(char16_t(narrow[index]));
             return Value(char16_t(text->text()[index]));
         }
         default: notSupported("get by index");
@@ -1957,7 +1959,7 @@ std::uint32_t Value::length() const
     if (!cell)
         return 0;
     switch (cell->kind) {
-        case CellKind::String: return std::uint32_t(static_cast<StringCell*>(cell)->text().size());
+        case CellKind::String: return static_cast<StringCell*>(cell)->length;
 #if SCRIPT_ENGINE_TYPED
         case CellKind::Array: return static_cast<typed::CSArray*>(cell)->length;
         case CellKind::List: return std::uint32_t(static_cast<typed::CSList*>(cell)->items.size());
@@ -2738,6 +2740,11 @@ Value Context::str(std::string_view utf8)
                 ascii = false;
                 break;
             }
+        if (ascii && utf8.size() >= ContextImpl::kLatin1Length) {
+            internal::StringCell* cell = impl_->newStringLatin1(utf8.size());
+            std::memcpy(const_cast<std::uint8_t*>(cell->latin1()), utf8.data(), utf8.size());
+            return detail::Access::adopt(Type::String, cell);
+        }
         if (ascii) {
             internal::StringCell* cell = impl_->newStringUnset(utf8.size());
             char16_t* units = reinterpret_cast<char16_t*>(cell + 1);

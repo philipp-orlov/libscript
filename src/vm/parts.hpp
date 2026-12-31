@@ -110,6 +110,8 @@ template <int How>
         if (asString(self)->isRope()) [[unlikely]]
             if (StringCell* const part = cutRope(vm, asString(self), std::size_t(from), std::size_t(to - from)))
                 return JSValue::cell(part).bits;
+        if (asString(self)->latin1()) [[unlikely]]
+            return makeSubstring(vm, self, std::size_t(from), std::size_t(to - from)).bits;
         return partOf(vm, self, asString(self)->text(), std::size_t(from), std::size_t(to - from)).bits;
     } catch (...) {
         return 0;

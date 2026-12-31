@@ -507,3 +507,39 @@ TEST(cachesDoNotKeepLargeTexts)
     ctx.collectGarbage();
     CHECK(ctx.stats().heapBytes < before + (256u << 10));
 }
+
+// A long ASCII text is kept as bytes, and neither cutting it, comparing it nor looking it up widens it; a small slice of
+// a large text does not keep the whole.
+TEST(longAsciiTextsStayBytes)
+{
+    js::Context ctx;
+    std::string json = "{\"text\":\"";
+    for (int i = 0; i < 12800; ++i)
+        json += "abcdefgh";
+    json += "\"}";
+    ctx.global().set("json", ctx.str(json));  // (bytes from the start: what a script builds is units)
+    ctx.eval("var doc = JSON.parse(json);");
+    const script::Value text = ctx.eval("doc.text");
+    CHECK(text.latin1().data() != nullptr);
+    CHECK_EQ(ctx.eval(R"(var t = doc.text, big = t.slice(10, 50000), small = t.substring(10, 40), m = new Map([[t, 1]]);
+                         var again = JSON.parse(json).text;
+                         [big.length, small, big === t.slice(10, 50000), m.get(again), t < again + 'a'].join())")
+                 .toString(),
+             std::string("49990,cdefghabcdefghabcdefghabcdefgh,true,1,true"));
+    CHECK(text.latin1().data() != nullptr);
+    CHECK(ctx.eval("big").latin1().data() != nullptr);
+    // (The whole widens while a slice reads its bytes: they stay.)
+    CHECK_EQ(ctx.eval("t.charCodeAt(3) + big.slice(0, 2) + t.slice(100, 300).length").toString(), std::string("100cd200"));
+    ctx.collectGarbage();
+    CHECK_EQ(ctx.eval("big.slice(-8) + big.length").toString(), std::string("abcdefgh49990"));
+}
+
+TEST(aSmallSliceDoesNotKeepALargeText)
+{
+    js::Context ctx;
+    ctx.eval("0");
+    ctx.collectGarbage();
+    ctx.eval("var whole = 'x'.repeat(10 * 1024 * 1024), part = whole.slice(100, 100 + 100 * 1024); part.charCodeAt(0); whole = undefined;");
+    ctx.collectGarbage();
+    CHECK(ctx.stats().heapBytes < (1u << 20));
+}

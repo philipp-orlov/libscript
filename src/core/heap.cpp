@@ -241,6 +241,24 @@ void* StringCell::allocateText(std::size_t bytes)
 
 StringView StringCell::outOfLine() noexcept
 {
+    if ((bits & (kLatin1 | kSlice)) == (kLatin1 | kSlice)) {
+        // A part of a string kept as bytes: its own units now, and the whole is let go.
+        const std::uint8_t* const narrow = latin1();
+        auto* chars = static_cast<Char*>(allocateText(std::size_t(length) * sizeof(Char)));
+        for (std::size_t i = 0; i < length; ++i)
+            chars[i] = narrow[i];
+        StringCell* const of = halves()[1];
+        halves()[1] = nullptr;
+        buffer() = chars;
+        bits = std::uint8_t((bits & ~(kLatin1 | kSlice)) | kFlattened);
+        if (!traced) {
+            const std::uint32_t was = gcBytes;
+            gcBytes = std::uint32_t(heapSize());
+            rt->heapBytes += gcBytes - was;
+            detail::decRef(of);
+        }
+        return StringView(chars, length);
+    }
     if (bits & kLatin1) {
         // Widened once into a buffer of units, as a rope is joined once; the bytes go back to the pool.
         auto* narrow = reinterpret_cast<std::uint8_t*>(buffer());
@@ -248,7 +266,9 @@ StringView StringCell::outOfLine() noexcept
         auto* chars = static_cast<Char*>(allocateText(bytes));
         for (std::size_t i = 0; i < length; ++i)
             chars[i] = narrow[i];
-        if (traced)
+        if (bits & kAppendable)
+            halves()[1] = reinterpret_cast<StringCell*>(narrow);  // (`parkedBytes`: slices may read them)
+        else if (traced)
             rt->freeText(narrow, length);
         else if (length <= payload_cache::kMaxBytes)
             payload_cache::give(narrow, length);
@@ -267,6 +287,15 @@ StringView StringCell::outOfLine() noexcept
         // From the payload pool, not the cell heap, whose slots are all taken for cells.
         const std::size_t bytes = std::size_t(length) * sizeof(Char);
         auto* chars = static_cast<Char*>(allocateText(bytes));
+        // A piece's units go to `to`; one kept as bytes stays so.
+        const auto put = [](Char* to, const StringCell* from) {
+            if (const std::uint8_t* narrow = from->latin1()) {
+                for (std::size_t i = 0; i < from->length; ++i)
+                    to[i] = narrow[i];
+            } else if (from->length) {
+                std::memcpy(to, from->text().data(), from->length * sizeof(Char));
+            }
+        };
         // From the end, right to left: a rope built by appending (as deep as it is long, on its left) needs no stack; only
         // a left half whose right half is a rope waits on one.
         RopeStack pending;
@@ -284,20 +313,16 @@ StringView StringCell::outOfLine() noexcept
                     continue;
                 }
                 for (; last && !(parts[last]->bits & kRope); --last) {
-                    const StringView right = parts[last]->text();
-                    at -= right.size();
-                    if (!right.empty())
-                        std::memcpy(chars + at, right.data(), right.size() * sizeof(Char));
+                    at -= parts[last]->length;
+                    put(chars + at, parts[last]);
                 }
                 for (std::uint32_t i = 0; i < last; ++i)
                     pending.push(parts[i]);
                 piece = parts[last];
                 continue;
             }
-            const StringView text = piece->text();
-            at -= text.size();
-            if (!text.empty())
-                std::memcpy(chars + at, text.data(), text.size() * sizeof(Char));
+            at -= piece->length;
+            put(chars + at, piece);
             for (piece = nullptr; !piece && !pending.empty();) {
                 piece = pending.pop();
                 if (!piece) {
@@ -577,6 +602,12 @@ void ContextImpl::destroyCell(GCObject* cell) noexcept
 #endif
         case CellKind::String: {
             auto* text = static_cast<StringCell*>(cell);
+            if (std::uint8_t* parked = text->takeParked()) {
+                if (text->length <= payload_cache::kMaxBytes)
+                    payload_cache::give(parked, text->length);
+                else
+                    payload_cache::giveLarge(parked, text->length);
+            }
             if (Char* chars = text->takeBuffer()) {
                 const std::size_t bufferBytes = std::size_t(text->length) * sizeof(Char);
                 if (bufferBytes <= payload_cache::kMaxBytes)
@@ -935,8 +966,11 @@ void ContextImpl::sweepTraced() noexcept
             continue;
         }
         auto* text = static_cast<StringCell*>(cell);
-        if (const std::size_t bytes = text->textBytes(); bytes > TraceHeap::kMaxSmall)
-            text->trace([](StringCell*) {}, [&](void* buffer, std::size_t n) { freeText(buffer, n); });
+        if (text->textBytes() > TraceHeap::kMaxSmall)  // (its small buffers go with the marks)
+            text->trace([](StringCell*) {}, [&](void* buffer, std::size_t n) {
+                if (n > TraceHeap::kMaxSmall)
+                    freeText(buffer, n);
+            });
     }
     owners.resize(kept);
     // (A large cell may be in `owners` as well, so after them.)
@@ -1221,6 +1255,11 @@ StringCell* ContextImpl::newText(std::string_view utf8)
     for (const char c : utf8)
         if (static_cast<unsigned char>(c) >= 0x80)
             return newString(fromUtf8(utf8));
+    if (utf8.size() >= kLatin1Length) {
+        StringCell* kept = newStringLatin1(utf8.size());
+        std::memcpy(const_cast<std::uint8_t*>(kept->latin1()), utf8.data(), utf8.size());
+        return kept;
+    }
     StringCell* cell = newStringUnset(utf8.size());
     char16_t* units = reinterpret_cast<char16_t*>(cell + 1);
     for (std::size_t i = 0; i < utf8.size(); ++i)
@@ -1364,15 +1403,36 @@ Value ContextImpl::fresh(StringView head, StringView tail)
 
 Value ContextImpl::substring(StringCell* s, std::size_t start, std::size_t count)
 {
-    const StringView text = s->text();
-    if (start == 0 && count == text.size()) {
+    if (start == 0 && count == s->length) {
         detail::incRef(s);
         return detail::Access::adopt(Type::String, s);
     }
+    if (const std::uint8_t* const narrow = s->latin1()) {
+        // Kept as bytes: a part of it is too, or is widened alone. The whole is never widened for a part.
+        StringCell* const whole = s->whole();
+        if (sharesSlice(count, whole->length, 1)) {
+            whole->bits |= StringCell::kAppendable;  // (its bytes stay while it lives, however it is read)
+            StringCell* part = newCellSized<StringCell>(StringCell::kRopeBytes, StringCell::Latin1{}, whole, narrow + start,
+                                                        std::uint32_t(count));
+            if (!traced)
+                detail::incRef(whole);
+            return detail::Access::adopt(Type::String, part);
+        }
+        if (count >= kLatin1Length) {
+            StringCell* copy = newStringLatin1(count);
+            std::memcpy(const_cast<std::uint8_t*>(copy->latin1()), narrow + start, count);
+            return detail::Access::adopt(Type::String, copy);
+        }
+        StringCell* wide = newStringUnset(count);
+        for (std::size_t i = 0; i < count; ++i)
+            wide->mutableChars()[i] = narrow[start + i];
+        return detail::Access::adopt(Type::String, wide);
+    }
+    const StringView text = s->text();
     // Shared only when it is long and a good part of the string it would keep alive (the root of a slice, not the slice:
     // `t = t.slice(k)` over and over would otherwise keep a huge text for a short tail), so that a short piece never keeps
     // a long string alive.
-    if (count < kSliceLength || count * kSliceShare < std::size_t(s->whole()->length))
+    if (!sharesSlice(count, s->whole()->length, sizeof(Char)))
         return detail::Access::adopt(Type::String, newString(text.substr(start, count)));
     StringCell* part = newCellSized<StringCell>(StringCell::kRopeBytes, s->whole(), text.data() + start, std::uint32_t(count));
     if (!traced)

@@ -230,6 +230,14 @@ struct StringCell : GCObject
         halves()[1] = nullptr;
         buffer() = reinterpret_cast<Char*>(bytes);
     }
+    /// `count` bytes of `whole`, a string kept as bytes, from `bytes` within them. The count of `whole` is the caller's
+    /// work, and so is `whole->markAppendable()`: it says that its bytes are read past its own widening.
+    StringCell(Latin1, StringCell* whole, const std::uint8_t* bytes, std::uint32_t count) : bits(kLatin1 | kSlice), length(count)
+    {
+        kind = CellKind::String;
+        buffer() = reinterpret_cast<Char*>(const_cast<std::uint8_t*>(bytes));
+        halves()[1] = whole;
+    }
     ~StringCell() override;
 
     /// The characters as bytes while the string is kept so (`kLatin1`), null for any other string.
@@ -249,7 +257,7 @@ struct StringCell : GCObject
     std::size_t hash() noexcept
     {
         if (!hash_)
-            hash_ = hashString(text());
+            hash_ = bits & kLatin1 ? hashLatin1(latin1(), length) : hashString(text());
         return hash_;
     }
     std::size_t heapSize() const override
@@ -257,7 +265,7 @@ struct StringCell : GCObject
         if (bits & (kRope | kSlice))
             return cellBytes;
         if (bits & kFlattened)
-            return cellBytes + length * sizeof(Char);
+            return cellBytes + length * sizeof(Char) + (parkedBytes() ? length : 0);
         if (bits & kLatin1)
             return cellBytes + length;
         return std::max<std::size_t>(cellBytes, sizeof(*this) + length * sizeof(Char));
@@ -289,12 +297,31 @@ struct StringCell : GCObject
             visit(halves()[1]);
         } else if (bits & (kFlattened | kLatin1)) {
             text(static_cast<void*>(buffer()), textBytes());
+            if (std::uint8_t* const parked = parkedBytes())
+                text(static_cast<void*>(parked), std::size_t(length));
         }
     }
     /// The bytes of a buffer of its own, and 0 for a string without one.
     std::size_t textBytes() const noexcept
     {
+        if (bits & kSlice)
+            return 0;
         return bits & kFlattened ? std::size_t(length) * sizeof(Char) : bits & kLatin1 ? length : 0;
+    }
+    /// The bytes of a string that was widened while slices of it may read them (`kAppendable`): they stay until it dies.
+    std::uint8_t* parkedBytes() const noexcept
+    {
+        if ((bits & (kFlattened | kAppendable)) != (kFlattened | kAppendable))
+            return nullptr;
+        return *reinterpret_cast<std::uint8_t* const*>(reinterpret_cast<StringCell* const*>(this + 1) + 1);
+    }
+    /// The same, which its context frees: the cell no longer names them.
+    std::uint8_t* takeParked() noexcept
+    {
+        std::uint8_t* const bytes = parkedBytes();
+        if (bytes)
+            halves()[1] = nullptr;
+        return bytes;
     }
     /// The string a slice is part of; any other string is its own.
     StringCell* whole() noexcept { return bits & kSlice ? halves()[1] : this; }
@@ -314,7 +341,9 @@ struct StringCell : GCObject
     /// The same for the bytes of a string kept as bytes.
     std::uint8_t* takeLatin1() noexcept
     {
-        std::uint8_t* bytes = bits & kLatin1 ? reinterpret_cast<std::uint8_t*>(buffer()) : nullptr;
+        if ((bits & (kLatin1 | kSlice)) != kLatin1)
+            return nullptr;
+        auto* bytes = reinterpret_cast<std::uint8_t*>(buffer());
         bits &= std::uint8_t(~kLatin1);
         return bytes;
     }

@@ -2032,7 +2032,7 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmTableEntry(std::uint64_t self, s
     if (asObject(o)->cls() != ObjClass(cls))
         return 1;
     bi::TableState* t = bi::tableOf(asObject(o));
-    if (!t || (isString(k) && !asString(k)->hash_ && (asString(k)->bits & (StringCell::kRope | StringCell::kLatin1))) ||
+    if (!t || (isString(k) && !asString(k)->hash_ && (asString(k)->bits & StringCell::kRope)) ||
         (k.isDouble() && k.asDouble() == 0))
         return 1;
     const bi::Entry_* e = t->find(k);
@@ -2080,7 +2080,7 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaTableFind(std::uint64_t self,
     bi::TableState* t = bi::tableOf(asObject(o));
     // A string key is hashed here: one whose characters are still to be joined or widened would make something, which this
     // call may not; and -0, which is 0 here, is left to the native.
-    if (!t || (isString(k) && !asString(k)->hash_ && (asString(k)->bits & (StringCell::kRope | StringCell::kLatin1))) ||
+    if (!t || (isString(k) && !asString(k)->hash_ && (asString(k)->bits & StringCell::kRope)) ||
         (k.isDouble() && k.asDouble() == 0))
         return JSValue::exception().bits;
     const bi::Entry_* e = t->find(k);

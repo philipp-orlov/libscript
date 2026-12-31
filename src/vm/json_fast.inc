@@ -284,8 +284,17 @@ struct JsonFastReader
             const char16_t one = n ? char16_t(*from) : 0;
             return {from + n + 1, makeString(vm, StringView(&one, n))};
         }
-        StringCell* cell = vm.ctx.newStringUnset(n);
-        widen(cell->mutableChars(), from, n);
+        StringCell* cell = nullptr;
+        if constexpr (sizeof(Ch) == 1) {
+            if (n >= ContextImpl::kLatin1Length) {
+                cell = vm.ctx.newStringLatin1(n);  // (a long one stays bytes, half the memory of its units)
+                std::memcpy(const_cast<std::uint8_t*>(cell->latin1()), from, n);
+            }
+        }
+        if (!cell) {
+            cell = vm.ctx.newStringUnset(n);
+            widen(cell->mutableChars(), from, n);
+        }
         const JSValue v = made(cell);
         bucket[1] = bucket[0];
         bucket[0] = VM::JsonText{first, last, from, std::uint32_t(n), vm.jsonTurn, v};
@@ -839,7 +848,12 @@ struct JsonFastWriter
     /// The eight units at `at`, of which only the first `n` are in the string.
     [[gnu::always_inline]] static uint16x8_t eightAt(const std::uint16_t* at, std::size_t n) noexcept
     {
-#if !defined(__SANITIZE_ADDRESS__)
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define SCRIPT_JSON_CHECKED_READS 1
+#endif
+#endif
+#if !defined(__SANITIZE_ADDRESS__) && !defined(SCRIPT_JSON_CHECKED_READS)
         // (In one page with the unit before them: an empty string can end at the end of the memory there is.)
         if (((reinterpret_cast<std::uintptr_t>(at) - 2) & 4095) <= 4096 - 18) [[likely]]
             return vld1q_u16(at);

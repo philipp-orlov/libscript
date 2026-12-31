@@ -459,7 +459,16 @@ struct ContextImpl
     /// The shortest part of a string that `substring` shares instead of copying.
     static constexpr std::size_t kSliceLength = 64;
     /// A slice keeps the whole string: a smaller share of it than one in so many is copied.
-    static constexpr std::size_t kSliceShare = 32;
+    static constexpr std::size_t kSliceShare = 8;
+    /// The most bytes of the whole that a slice of less than half of it may keep for nothing.
+    static constexpr std::size_t kMaxSliceSlack = std::size_t(256) << 10;
+    /// Whether `count` units of a string of `whole` are worth sharing; `unit`: the bytes of one.
+    static bool sharesSlice(std::size_t count, std::size_t whole, std::size_t unit) noexcept
+    {
+        if (count < kSliceLength || count * kSliceShare < whole)
+            return false;
+        return count * 2 >= whole || (whole - count) * unit <= kMaxSliceSlack;
+    }
     /// The interned cell for `text`. Its initial reference is the table's own,
     /// so a string nothing else names has a count of exactly one and
     /// `sweepStrings` can recognise it.

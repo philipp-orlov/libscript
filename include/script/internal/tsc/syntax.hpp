@@ -95,8 +95,21 @@ private:
     void* more(std::size_t size, std::size_t align);
     std::uintptr_t at_ = 0, end_ = 0;
     std::size_t total_ = 0;
-    std::vector<void*> blocks_, poolBlocks_;
-    std::vector<std::pair<void*, void (*)(void*)>> ends_;
+    /// At the start of each block, of which the pool gave `capacity` bytes. `pooled`: one of `PoolMemory::takeBlock`.
+    struct Block
+    {
+        Block* before;
+        std::size_t capacity;
+        bool pooled;
+    };
+    struct End
+    {
+        End* before;
+        void* object;
+        void (*destroy)(void*);
+    };
+    Block* block_ = nullptr;
+    End* ends_ = nullptr;
 };
 
 // ------------------------------------------------------------------ kinds ---

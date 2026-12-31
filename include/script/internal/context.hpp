@@ -151,7 +151,14 @@ struct ContextImpl
     std::uint64_t nextGcCells = 0;
     bool tearingDown = false;
 
-    mem::LocalHeap heap{payloadHeapOptions(this)};
+    /// The counted cells, made with the first of them: a context of the vm core alone has few or none.
+    std::unique_ptr<mem::LocalHeap> heap_;
+    mem::LocalHeap& heap()
+    {
+        if (!heap_) [[unlikely]]
+            heap_ = std::make_unique<mem::LocalHeap>(payloadHeapOptions(this));
+        return *heap_;
+    }
     /// Cells whose refcount hit zero while another cell was being destroyed.
     /// Threaded through `pendingNext`, so unwinding a deep object graph is a loop
     /// rather than a recursion deep enough to overflow the C++ stack.
@@ -307,9 +314,9 @@ struct ContextImpl
         constexpr bool string = std::is_same_v<T, StringCell>;
         void* memory;
         if (string && bytes > mem::LocalHeap::kMaxSmall)
-            memory = stringHead(heap.allocate(sizeof(LargeStringHead) + bytes));
+            memory = stringHead(heap().allocate(sizeof(LargeStringHead) + bytes));
         else
-            memory = heap.allocate(bytes);
+            memory = heap().allocate(bytes);
         T* cell;
         try {
             cell = new (memory) T(std::forward<Args>(args)...);
@@ -333,9 +340,17 @@ struct ContextImpl
     void freeCellMemory(void* cell, std::size_t bytes, bool string) noexcept
     {
         if (string && bytes > mem::LocalHeap::kMaxSmall)
-            heap.deallocate(static_cast<LargeStringHead*>(cell) - 1, sizeof(LargeStringHead) + bytes);
+            heap().deallocate(static_cast<LargeStringHead*>(cell) - 1, sizeof(LargeStringHead) + bytes);
         else
-            heap.deallocate(cell, bytes);
+            heap().deallocate(cell, bytes);
+    }
+    /// The memory of a cell of `allocateTracedLarge`, back to the pool of the payloads.
+    static void freeTracedLarge(GCObject* cell) noexcept
+    {
+        if (isStringCell(cell))
+            payload_cache::giveLarge(largeHead(asStringCell(cell)), sizeof(LargeStringHead) + cellBytesOf(cell));
+        else
+            payload_cache::giveLarge(cell, cellBytesOf(cell));
     }
     static std::uint32_t cellBytesOf(const GCObject* cell) noexcept { return isStringCell(cell) ? asStringCell(cell)->cellBytes : cell->cellBytes; }
     static bool isTracedCell(const GCObject* cell) noexcept { return isStringCell(cell) ? asStringCell(cell)->traced() : cell->traced; }
@@ -365,7 +380,7 @@ struct ContextImpl
     /// Memory for a counted string of `bytes`, with its head when it is large.
     void* stringMemory(std::size_t bytes)
     {
-        return bytes > mem::LocalHeap::kMaxSmall ? stringHead(heap.allocate(sizeof(LargeStringHead) + bytes)) : heap.allocate(bytes);
+        return bytes > mem::LocalHeap::kMaxSmall ? stringHead(heap().allocate(sizeof(LargeStringHead) + bytes)) : heap().allocate(bytes);
     }
     /// A large cell's place in `largeCells`.
     static std::int32_t& largeIndex(GCObject* cell) noexcept

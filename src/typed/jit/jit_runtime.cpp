@@ -138,7 +138,7 @@ GCObject* scriptJitNewInstance(Runtime* rt, const TypeInfo* type) noexcept
         const std::size_t bytes = type->instanceImage.size() * 8;
         void* memory = nullptr;
         try {
-            memory = ctx.heap.allocate(bytes);
+            memory = ctx.heap().allocate(bytes);
         } catch (...) {
             memory = nullptr;  // the long way below reports it
         }

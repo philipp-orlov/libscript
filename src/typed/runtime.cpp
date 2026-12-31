@@ -257,7 +257,7 @@ CSInstance* Runtime::newInstance(const TypeInfo* type)
     const std::size_t bytes = CSInstance::bytesFor(slots);
     ctx.maybeCollect();
     ctx.reserve(bytes);
-    void* memory = ctx.heap.allocate(bytes);
+    void* memory = ctx.heap().allocate(bytes);
     if (!type || type->instanceImage.empty()) {
         auto* cell = new (memory) CSInstance();
         cell->cellBytes = std::uint32_t(bytes);
@@ -292,7 +292,7 @@ CSArray* Runtime::newArray(const TypeInfo* elementType, std::uint32_t length)
     const std::size_t bytes = CSArray::bytesFor(store, length);
     ctx.maybeCollect();
     ctx.reserve(bytes);
-    auto* cell = new (ctx.heap.allocate(bytes)) CSArray();
+    auto* cell = new (ctx.heap().allocate(bytes)) CSArray();
     cell->cellBytes = std::uint32_t(bytes);
     cell->elemType = elementType;
     cell->length = length;

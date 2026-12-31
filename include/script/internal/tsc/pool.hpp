@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "base/hash.hpp"
+#include "mem/size_class_pool.hpp"
 
 #if defined(__SANITIZE_ADDRESS__)
 #define SCRIPT_TSC_NO_POOL 1
@@ -46,8 +47,9 @@ public:
     /// A block of "kBlock" bytes for its caller to keep. One that a memory inside this one had before is used again: its
     /// pages are there, and a new one costs the system a fault for each.
     static constexpr std::size_t kBlock = 256 * 1024;
-    static void* takeBlock();
-    static void giveBlock(void* p) noexcept;
+    using Block = mem::SizeClassPool::Block;
+    static Block takeBlock();
+    static void giveBlock(Block block) noexcept;
     static void* take(std::size_t bytes)
     {
         const std::size_t c = sizeClass(bytes);
@@ -62,7 +64,7 @@ public:
     {
         const std::size_t c = sizeClass(bytes);
         if (c >= kClasses || !thread_.memory)
-            return drop(p);
+            return drop(p, bytes);
         *static_cast<void**>(p) = thread_.free[c];
         thread_.free[c] = p;
     }
@@ -90,7 +92,7 @@ private:
     };
     static thread_local Thread thread_;
     static void* more(std::size_t bytes, std::size_t c);
-    static void drop(void* p) noexcept;
+    static void drop(void* p, std::size_t bytes) noexcept;
 
 public:
     /// Makes a memory the one of this thread as long as it lives.
@@ -108,8 +110,8 @@ public:
 
 private:
     std::mutex mutex_;
-    std::vector<void*> blocks_, large_;  ///< large: not of "kBlock" bytes
-    std::vector<void*> spare_;           ///< blocks that nobody uses
+    std::vector<Block> blocks_, large_;  ///< large: not of "kBlock" bytes
+    std::vector<Block> spare_;           ///< blocks that nobody uses
     PoolMemory* const outer_;            ///< the one of the thread that made this one: it gets the blocks at the end
     Use use_;
 };

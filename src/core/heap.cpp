@@ -95,7 +95,7 @@ void destroyUnreferenced(GCObject* cell) noexcept
         // A BigInt holds its limbs in its cell, and nothing else.
         if (cell->kind == CellKind::BigInt) {
             rt->unlink(cell);
-            rt->heap.deallocate(cell, cell->cellBytes);
+            rt->heap().deallocate(cell, cell->cellBytes);
             return;
         }
     }
@@ -585,7 +585,7 @@ ContextImpl::~ContextImpl()
         destroyCell(cell);
     stringTable.clear();
     for (GCObject* cell : largeTraced_)
-        freeCellMemory(cell, cellBytesOf(cell), isStringCell(cell));
+        freeTracedLarge(cell);
 
     typed_.reset();
     vm_.reset();
@@ -731,12 +731,13 @@ void ContextImpl::forgetLarge(GCObject* cell) noexcept
 void ContextImpl::allCells(GcList& out) const
 {
     out.reserve(liveObjects + liveStrings);
-    heap.forEachSlot(
-        [](void* list, void* slot) {
-            auto* cell = static_cast<GCObject*>(slot);
-            static_cast<GcList*>(list)->push_back(cell);
-        },
-        &out);
+    if (heap_)
+        heap_->forEachSlot(
+            [](void* list, void* slot) {
+                auto* cell = static_cast<GCObject*>(slot);
+                static_cast<GcList*>(list)->push_back(cell);
+            },
+            &out);
     out.insert(out.end(), largeCells.begin(), largeCells.end());
 }
 
@@ -951,8 +952,7 @@ void* ContextImpl::allocateTracedLarge(std::size_t bytes)
     refuseHugeCell(bytes);
     reserve(bytes);
     collectTracedIfDue();
-    payload_cache::unmapIdleFor(bytes);
-    void* p = heap.allocate(bytes);
+    void* p = payload_cache::takeLarge(bytes);
     charge(bytes);
     return p;
 }
@@ -1032,15 +1032,13 @@ void ContextImpl::sweepTraced() noexcept
     // (A large cell may be in `owners` as well, so after them.)
     kept = 0;
     for (GCObject* cell : largeTraced_) {
-        const bool string = isStringCell(cell);
         if (!all && cellMarked(cell)) {
             setCellMarked(cell, false);
             largeTraced_[kept++] = cell;
             continue;
         }
-        const std::uint32_t bytes = cellBytesOf(cell);
-        heapBytes -= bytes + (string ? sizeof(LargeStringHead) : 0);
-        freeCellMemory(cell, bytes, string);
+        heapBytes -= cellBytesOf(cell) + (isStringCell(cell) ? sizeof(LargeStringHead) : 0);
+        freeTracedLarge(cell);
     }
     largeTraced_.resize(kept);
 }
@@ -1068,7 +1066,8 @@ void ContextImpl::collectCycles(bool minor, bool paced)
         if (!typedIfAny()) {
             if (trimsNow) {
                 trimBuffers();
-                heap.trim();
+                if (heap_)
+                    heap_->trim();
                 payloadPool().trim();
                 compilePool().trim();
             }
@@ -1139,7 +1138,8 @@ void ContextImpl::collectCycles(bool minor, bool paced)
     // Without the typed engine there is no other cell than those: they are weighed again once a second at most.
     const bool walk = trimsNow || typedIfAny();
     if (walk) {
-        heap.forEachSlot([](void* w, void* slot) { static_cast<World*>(w)->add(static_cast<GCObject*>(slot)); }, &world);
+        if (heap_)
+            heap_->forEachSlot([](void* w, void* slot) { static_cast<World*>(w)->add(static_cast<GCObject*>(slot)); }, &world);
         for (GCObject* cell : largeCells)
             world.add(cell);
     }
@@ -1226,8 +1226,8 @@ void ContextImpl::collectCycles(bool minor, bool paced)
         runtimes_[i]->afterCollect();
     sweepStrings();
     trimBuffers();
-    if (trimsNow)
-        heap.trim();
+    if (trimsNow && heap_)
+        heap_->trim();
     payloadPool().trim();
     compilePool().trim();
     armBudgets();
@@ -1413,7 +1413,12 @@ void ContextImpl::trimString(StringCell* s) noexcept
     const std::size_t wanted = sizeof(StringCell) + length * sizeof(Char);
     if (wanted <= mem::LocalHeap::kMaxSmall)
         return;  // (by its size it would have no head)
-    const std::size_t taken = heap.shrinkLarge(largeHead(s), head + s->cellBytes, head + wanted);
+    std::size_t taken = 0;
+    if (!s->traced())
+        taken = heap().shrinkLarge(largeHead(s), head + s->cellBytes, head + wanted);
+    else if (payload_cache::blockBytes(head + wanted) < payload_cache::blockBytes(head + s->cellBytes) &&
+             payload_cache::regrow(largeHead(s), head + s->cellBytes, head + wanted))
+        taken = head + wanted;  // (made smaller where it is, or not at all)
     if (!taken)
         return;
     // (A string with room weighs what its cell does: `heapSize`.)
@@ -1639,7 +1644,8 @@ void ContextImpl::shrinkAfterBurst() noexcept
     for (std::size_t i = 0; i < runtimeCount_; ++i)
         runtimes_[i]->trimAfterBurst();
     trimBuffers();
-    heap.trim();
+    if (heap_)
+        heap_->trim();
     payloadPool().trim();
     compilePool().trim();
 }

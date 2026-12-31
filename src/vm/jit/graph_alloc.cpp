@@ -28,47 +28,48 @@ namespace graph {
 struct Arena::Pool
 {
     static constexpr std::size_t kBlock = std::size_t(2) << 20;
-    static constexpr std::size_t kKept = 4;  ///< blocks that stay when nothing is compiled
-    std::mutex lock;
-    Piece* free = nullptr;
-    std::size_t idle = 0;
-    std::vector<char*> blocks;
-
-    void add(char* block) noexcept
+    static constexpr std::size_t kKept = 1;  ///< blocks that stay when nothing is compiled
+    static constexpr std::size_t kPieces = kBlock / kPiece;
+    struct Block
     {
-        for (std::size_t at = kBlock; at; at -= kPiece)
-            free = ::new (block + at - kPiece) Piece{free};
-        idle += kBlock / kPiece;
-    }
+        char* base;
+        Piece* free;
+        std::size_t idle;  ///< pieces on `free`
+    };
+    std::mutex lock;
+    std::vector<Block> blocks;
+
     Piece* take()
     {
         std::lock_guard<std::mutex> guard(lock);
-        if (!free) {
+        // The first block that has a piece, so that the last ones come to be idle.
+        auto b = std::find_if(blocks.begin(), blocks.end(), [](const Block& x) { return x.free; });
+        if (b == blocks.end()) {
             blocks.reserve(blocks.size() + 1);
-            char* const block = static_cast<char*>(sys::vmMapAligned(kBlock, kBlock).base);
-            sys::vmAdviseHuge(block, kBlock);
-            blocks.push_back(block);
-            add(block);
+            char* const base = static_cast<char*>(sys::vmMapAligned(kBlock, kBlock).base);
+            sys::vmAdviseHuge(base, kBlock);
+            Block made{base, nullptr, kPieces};
+            for (std::size_t at = kBlock; at; at -= kPiece)
+                made.free = ::new (base + at - kPiece) Piece{made.free};
+            blocks.push_back(made);
+            b = blocks.end() - 1;
         }
-        --idle;
-        return std::exchange(free, free->next);
+        --b->idle;
+        return std::exchange(b->free, b->free->next);
     }
     void give(Piece* list) noexcept
     {
         std::lock_guard<std::mutex> guard(lock);
         while (list) {
             Piece* const p = std::exchange(list, list->next);
-            p->next = std::exchange(free, p);
-            ++idle;
+            char* const base = reinterpret_cast<char*>(reinterpret_cast<std::uintptr_t>(p) & ~std::uintptr_t(kBlock - 1));
+            const auto b = std::find_if(blocks.begin(), blocks.end(), [base](const Block& x) { return x.base == base; });
+            p->next = std::exchange(b->free, p);
+            if (++b->idle == kPieces && blocks.size() > kKept) {
+                sys::vmUnmap(base, kBlock);
+                blocks.erase(b);
+            }
         }
-        if (blocks.size() <= kKept || idle != blocks.size() * (kBlock / kPiece))
-            return;
-        for (; blocks.size() > kKept; blocks.pop_back())
-            sys::vmUnmap(blocks.back(), kBlock);
-        free = nullptr;
-        idle = 0;
-        for (char* const block : blocks)
-            add(block);
     }
 };
 

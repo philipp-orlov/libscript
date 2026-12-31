@@ -29,8 +29,19 @@ namespace typed {
 
 // ---------------------------------------------------------------- arena ---
 
-/// A syntax tree goes away together, with the compilation.
-using Arena = mem::ObjectArena;
+/// A syntax tree goes away together, with the compilation. Its chunks are of the compilers' pool, which collections trim.
+struct Arena : mem::ObjectArena
+{
+    Arena() : ObjectArena(options()) {}
+
+private:
+    static mem::Arena::Options options()
+    {
+        mem::Arena::Options o;
+        o.source = &compilePool();
+        return o;
+    }
+};
 
 // ----------------------------------------------------------------- kinds ---
 

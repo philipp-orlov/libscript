@@ -53,6 +53,7 @@ mem::SizeClassPool& compilePool()
         // Idle mappings kept for the next compile: few, since nothing may touch this pool again after start-up, and what
         // it holds then stays resident until a collection trims it (`ContextImpl::collectCycles`).
         options.retainLargeBytes = std::size_t{16} << 20;
+        options.maxLargeBlocks = std::size_t{1} << 16;  // (a type check takes blocks of 256 KiB, of a large program thousands)
         options.threadCacheBlocks = 0;
         options.hugeLargeBytes = std::size_t{2} << 20;  // the blocks of a large tree (`Node::largeTree`)
         options.name = "script-compile";

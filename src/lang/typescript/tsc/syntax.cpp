@@ -11,6 +11,8 @@
 #include <functional>
 #include <mutex>
 
+#include "mem/pool_allocator.hpp"
+#include "script/internal/common.hpp"
 #include "script/internal/tsc/parser.hpp"
 
 #if defined(SCRIPT_TSC_NO_POOL)
@@ -89,13 +91,16 @@ bool isReservedMemberName(Atom name)
 
 // ------------------------------------------------------------------ memory ---
 
+/// A list with no memory of a check, or one too large for its classes.
+using Lone = mem::PoolAllocator<char, &compilePool>;
+
 thread_local PoolMemory::Thread PoolMemory::thread_ = {};
 thread_local std::vector<Node*> SourceFile::spareNodes;
 
 PoolMemory::~PoolMemory()
 {
-    for (void* block : large_)
-        std::free(block);
+    for (const Block& block : large_)
+        compilePool().release(block);
     if (outer_) {
         const std::lock_guard<std::mutex> lock(outer_->mutex_);
         for (const auto* all : {&blocks_, &spare_})
@@ -103,65 +108,63 @@ PoolMemory::~PoolMemory()
         return;
     }
     for (const auto* all : {&blocks_, &spare_})
-        for (void* block : *all)
-            std::free(block);
+        for (const Block& block : *all)
+            compilePool().release(block);
 }
 
-void* PoolMemory::takeBlock()
+PoolMemory::Block PoolMemory::takeBlock()
 {
 #if !defined(SCRIPT_TSC_NO_POOL)
     for (PoolMemory* m = thread_.memory; m; m = m->outer_) {
         const std::lock_guard<std::mutex> lock(m->mutex_);
         if (!m->spare_.empty()) {
-            void* const p = m->spare_.back();
+            const Block block = m->spare_.back();
             m->spare_.pop_back();
-            return p;
+            return block;
         }
     }
 #endif
-    if (void* p = std::malloc(kBlock))
-        return p;
-    throw std::bad_alloc();
+    return compilePool().acquire(kBlock);
 }
 
-void PoolMemory::giveBlock(void* p) noexcept
+void PoolMemory::giveBlock(Block block) noexcept
 {
 #if !defined(SCRIPT_TSC_NO_POOL)
     if (PoolMemory* const m = thread_.memory) {
         const std::lock_guard<std::mutex> lock(m->mutex_);
-        m->spare_.push_back(p);
+        m->spare_.push_back(block);
         return;
     }
 #endif
-    std::free(p);
+    compilePool().release(block);
 }
 
 void* PoolMemory::more(std::size_t bytes, std::size_t c)
 {
     PoolMemory* const memory = thread_.memory;
     if (c >= kClasses || !memory) {
+#if defined(SCRIPT_TSC_NO_POOL)
         void* const p = std::malloc(bytes ? bytes : 1);
         if (!p)
             throw std::bad_alloc();
-#if defined(SCRIPT_TSC_NO_POOL)
         if (memory)
             __lsan_ignore_object(p);  // the memory frees all it gave at its end, which it does not do in this build
-#endif
         return p;
+#else
+        return Lone().allocate(bytes ? bytes : 1);
+#endif
     }
     const std::size_t size =
         c < kSmall ? (c + 1) * 16 : ((c - kSmall) % 4 + 5) * (std::size_t(128) << (c - kSmall) / 4);
     if (thread_.end - thread_.at < size) {
-        void* const p = size > kBlock ? std::malloc(size) : takeBlock();
-        if (!p)
-            throw std::bad_alloc();
+        const Block block = size > kBlock ? compilePool().acquire(size) : takeBlock();
         {
             const std::lock_guard<std::mutex> lock(memory->mutex_);
-            (size > kBlock ? memory->large_ : memory->blocks_).push_back(p);
+            (size > kBlock ? memory->large_ : memory->blocks_).push_back(block);
         }
         if (size > 32 * 1024)
-            return p;
-        thread_.at = reinterpret_cast<std::uintptr_t>(p);
+            return block.data;
+        thread_.at = reinterpret_cast<std::uintptr_t>(block.data);
         thread_.end = thread_.at + kBlock;
     }
     void* const p = reinterpret_cast<void*>(thread_.at);
@@ -169,38 +172,44 @@ void* PoolMemory::more(std::size_t bytes, std::size_t c)
     return p;
 }
 
-void PoolMemory::drop(void* p) noexcept
+void PoolMemory::drop(void* p, [[maybe_unused]] std::size_t bytes) noexcept
 {
+#if defined(SCRIPT_TSC_NO_POOL)
     std::free(p);
+#else
+    Lone().deallocate(static_cast<char*>(p), bytes ? bytes : 1);
+#endif
 }
 
 Arena::~Arena()
 {
-    for (std::size_t i = ends_.size(); i-- > 0;)
-        ends_[i].second(ends_[i].first);
-    for (void* block : blocks_)
-        std::free(block);
-    for (void* block : poolBlocks_)
-        PoolMemory::giveBlock(block);
+    for (End* e = ends_; e; e = e->before)
+        e->destroy(e->object);
+    while (Block* const b = block_) {
+        block_ = b->before;
+        const PoolMemory::Block raw{b, b->capacity};
+        if (b->pooled)
+            PoolMemory::giveBlock(raw);
+        else
+            compilePool().release(raw);
+    }
 }
 
 void Arena::onEnd(void* p, void (*destroy)(void*))
 {
-    ends_.emplace_back(p, destroy);
+    ends_ = ::new (take(sizeof(End), alignof(End))) End{ends_, p, destroy};
 }
 
 void* Arena::more(std::size_t size, std::size_t align)
 {
     // Small for a small file.
-    const bool pooled = total_ && size + align <= PoolMemory::kBlock;
-    const std::size_t block = pooled ? PoolMemory::kBlock : std::max<std::size_t>(size + align, 64 * 1024);
-    void* p = pooled ? PoolMemory::takeBlock() : std::malloc(block);
-    if (!p)
-        throw std::bad_alloc();
-    (pooled ? poolBlocks_ : blocks_).push_back(p);
-    total_ += block;
-    const std::uintptr_t start = (reinterpret_cast<std::uintptr_t>(p) + align - 1) & ~std::uintptr_t(align - 1);
-    const std::uintptr_t blockEnd = reinterpret_cast<std::uintptr_t>(p) + block;
+    const std::size_t least = sizeof(Block) + size + align;
+    const bool pooled = total_ && least <= PoolMemory::kBlock;
+    const PoolMemory::Block raw = pooled ? PoolMemory::takeBlock() : compilePool().acquire(std::max<std::size_t>(least, 64 * 1024));
+    block_ = ::new (raw.data) Block{block_, raw.capacity, pooled};
+    total_ += raw.capacity;
+    const std::uintptr_t start = (reinterpret_cast<std::uintptr_t>(block_ + 1) + align - 1) & ~std::uintptr_t(align - 1);
+    const std::uintptr_t blockEnd = reinterpret_cast<std::uintptr_t>(raw.data) + raw.capacity;
     // What is left of the block in use may be more than this one leaves.
     if (blockEnd - (start + size) > end_ - at_) {
         at_ = start + size;

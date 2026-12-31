@@ -1620,7 +1620,7 @@ private:
         const std::int32_t cellBudget = word(heap, offsetof(ContextImpl, nextGcCells));
         slowIfNotBelow(cells, cellBudget);
         // What `LocalHeap::allocate` does while the current block has a free slot, or one not yet carved.
-        const std::int32_t block = word(ptrReg(ctx.heap.currentBlockOf(bytes)), 0);
+        const std::int32_t block = word(ptrReg(ctx.heap().currentBlockOf(bytes)), 0);
         const std::int32_t slot = fn_.newVreg(false);
         {
             const std::int32_t carve = newLabel();

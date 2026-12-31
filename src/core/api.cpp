@@ -3400,11 +3400,13 @@ Context::Stats Context::stats(bool cells) const
     out.liveObjects = impl_->liveObjects;
     out.liveStrings = impl_->liveStrings;
     out.heapBytes = impl_->usedBytes();
-    out.reservedBytes = impl_->heap.stats().committedBytes;
+    out.reservedBytes = impl_->heap_ ? impl_->heap_->stats().committedBytes : 0;
 #if SCRIPT_VM
     if (vm::VM* vm = impl_->vmIfAny()) {
         const TraceHeap& traced = *impl_->traced;
         out.reservedBytes += traced.reservedBytes();
+        for (const GCObject* cell : impl_->largeTraced_)
+            out.reservedBytes += ContextImpl::cellBytesOf(cell);
         out.pendingJobs = vm->jobs.size();
         if (cells) {
             out.liveObjects += traced.countCells(TraceHeap::Space::Cells);

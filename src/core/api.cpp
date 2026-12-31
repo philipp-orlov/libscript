@@ -26,7 +26,7 @@
 #include "script/internal/helpers.hpp"
 #if SCRIPT_VM
 #include "script/internal/vm/host.hpp"
-#include "../vm/jit/code_region.hpp"
+#include "script/internal/code_region.hpp"
 #endif
 
 #if SCRIPT_ENGINE_TYPED

@@ -1998,7 +1998,7 @@ public:
             MethodInfo* method;
             IrFunction fn;
             std::unique_ptr<Emitter> emitter;
-            std::size_t at = 0;
+            jit::CodeSpan span;
             std::size_t bytes = 0;
         };
         std::vector<std::unique_ptr<Unit>> units;
@@ -2045,7 +2045,6 @@ public:
         config.raise = reinterpret_cast<const void*>(&scriptJitRaise);
         config.poll = reinterpret_cast<const void*>(&scriptJitPoll);
 
-        std::size_t total = 0;
         for (auto& unit : units) {
             optimizeLoops(unit->fn);
             allocateRegisters(unit->fn, regs_);
@@ -2055,15 +2054,21 @@ public:
                 unit->method->hotness.store(MethodInfo::kNeverCompile, std::memory_order_relaxed);
                 return nullptr;
             }
-            unit->at = total;
             unit->bytes = unit->emitter->code().size();
-            total += (unit->bytes + 15u) & ~std::size_t(15u);
         }
 
-        void* block = cache_.reserve(total);
-        if (!block)
-            return nullptr;
-        auto* base = static_cast<std::uint8_t*>(block);
+        // A piece of the code region each, all before the calls between them are linked.
+        const auto releaseSpans = [&] {
+            for (auto& unit : units)
+                cache_.release(unit->span);
+        };
+        for (auto& unit : units) {
+            unit->span = cache_.reserve(unit->bytes);
+            if (!unit->span) {
+                releaseSpans();
+                return nullptr;
+            }
+        }
 
         for (auto& unit : units) {
             std::vector<std::uint8_t>& code = unit->emitter->code();
@@ -2071,38 +2076,35 @@ public:
                 const std::uint8_t* target = nullptr;
                 const auto it = session.find(fixup.target);
                 if (it != session.end()) {
-                    target = base + units[it->second]->at;
+                    target = units[it->second]->span.rx;
                 } else if (NativeCode* compiled = fixup.target->code.load(std::memory_order_acquire)) {
                     target = static_cast<const std::uint8_t*>(compiled->fastEntry);
                 }
-                const std::uint8_t* next = base + unit->at + fixup.at + 4;
+                const std::uint8_t* next = unit->span.rx + fixup.at + 4;
                 const std::int64_t delta = target ? target - next : (std::int64_t(1) << 40);
                 if (delta < -2147483648ll || delta > 2147483647ll) {
-                    cache_.release(block, total);
+                    releaseSpans();
                     return nullptr;
                 }
                 const std::uint32_t rel = std::uint32_t(std::int32_t(delta));
                 std::memcpy(&code[fixup.at], &rel, sizeof rel);
             }
-            std::memcpy(base + unit->at, code.data(), unit->bytes);
-        }
-        if (!cache_.commit(block, total)) {
-            cache_.release(block, total);
-            return nullptr;
+            jit::commitCode(unit->span, code.data(), unit->bytes);
         }
 
         NativeCode* rootCode = nullptr;
         for (auto& unit : units) {
             auto* code = new NativeCode();
             code->method = unit->method;
-            code->codeStart = base + unit->at;
+            code->span = unit->span;
+            code->codeStart = unit->span.rx;
             code->codeBytes = unit->bytes;
             code->backend = "x86-64";
             code->fastEntry = code->codeStart;
             for (const Emitter::OsrOut& osr : unit->emitter->osr()) {
                 NativeCode::Osr out;
                 out.pc = osr.pc;
-                out.entry = base + unit->at + osr.at;
+                out.entry = unit->span.rx + osr.at;
                 out.ownedSlots = osr.owned;
                 code->osr.push_back(std::move(out));
             }
@@ -2126,7 +2128,7 @@ public:
     {
         if (!code)
             return;
-        cache_.release(code->codeStart, code->codeBytes);
+        cache_.release(code->span);
         delete code;
     }
 

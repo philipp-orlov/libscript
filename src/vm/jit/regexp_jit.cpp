@@ -50,11 +50,11 @@
 #if SCRIPT_VM_TIERS < 1
 #elif defined(__aarch64__) && (defined(__linux__) || defined(__APPLE__))
 #include "asm_a64.hpp"
-#include "code_region.hpp"
+#include "script/internal/code_region.hpp"
 #define SCRIPT_VM_REGEXP_JIT 1
 #elif defined(__x86_64__) && (defined(__linux__) || defined(_WIN32))
 #include "asm_x64.hpp"
-#include "code_region.hpp"
+#include "script/internal/code_region.hpp"
 #define SCRIPT_VM_REGEXP_JIT 1
 #endif
 

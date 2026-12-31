@@ -8,7 +8,7 @@
 //
 //   * `JitEngine` -- the tiering policy: counts calls, hands a method over
 //     exactly once, and never retries one the back end refused;
-//   * `CodeCache` -- page-granular, write-then-protect executable memory;
+//   * `CodeCache` -- what one context holds of the process's code region;
 //   * `JitBackend` -- what a code generator implements, one per architecture;
 //   * `planBody` -- the shared analysis both back ends run first: it decides
 //     whether a method is in the supported subset and computes the evaluation
@@ -48,6 +48,7 @@
 #include <string>
 #include <vector>
 
+#include "script/internal/code_region.hpp"
 #include "script/internal/common.hpp"
 #include "script/internal/typed/metadata.hpp"
 
@@ -66,6 +67,8 @@ struct NativeCode
 
     Entry entry = nullptr;
     const MethodInfo* method = nullptr;
+    /// Where the code is in the code region; `codeStart` is where it runs.
+    jit::CodeSpan span;
     void* codeStart = nullptr;
     std::size_t codeBytes = 0;
     /// Which back end produced this, for `Stats` and for the dump.
@@ -108,54 +111,26 @@ ValueLayout valueLayout() noexcept;
 /// information the back ends do not emit.
 extern "C" SCRIPT_JIT_ABI int scriptJitPoll(Runtime* rt) noexcept;
 
-/// Pages that can hold machine code.
-///
-/// Mapping is page-granular but allocation is not: methods are packed into a
-/// block until it fills, because a small method is a few hundred bytes and a
-/// page each would waste most of the cache. A block is flipped back to
-/// writable while it is being added to and to read+execute afterwards, which
-/// is what hardened kernels (and Apple silicon's W^X) require; a context is
-/// single-threaded, so nothing is executing out of the block at that moment.
-/// Released code leaves a hole the next method of that size or smaller takes;
-/// a block is unmapped once the last method in it is released.
+/// What one back end holds of the process's code region (`code_region.hpp`), which keeps every page written through one
+/// view and run through another: nothing changes the protection of code. Methods are packed there, and released code
+/// leaves a hole the next method of that size or smaller takes. The count is this context's, against its own limit.
 class CodeCache
 {
 public:
     CodeCache() = default;
-    ~CodeCache();
     CodeCache(const CodeCache&) = delete;
     CodeCache& operator=(const CodeCache&) = delete;
 
-    /// Reserve `bytes` of writable memory. Returns null when the cache is at
-    /// its limit, which the caller must treat as "stay interpreted".
-    void* reserve(std::size_t bytes);
-    /// Flip the block holding `block` to executable and flush the instruction
-    /// cache.
-    bool commit(void* block, std::size_t bytes);
-    void release(void* block, std::size_t bytes) noexcept;
+    /// Space for `bytes` of code. Empty when the cache is at its limit or the region has no room, which the caller must
+    /// treat as "stay interpreted".
+    jit::CodeSpan reserve(std::size_t bytes) noexcept;
+    void release(const jit::CodeSpan& span) noexcept;
 
     void setLimit(std::size_t bytes) noexcept { limit_ = bytes; }
-    /// Bytes mapped, which is what the process pays for.
+    /// Bytes of code space held, which is what the process pays for.
     std::size_t used() const noexcept { return used_; }
 
 private:
-    struct Hole
-    {
-        std::size_t offset;
-        std::size_t bytes;
-    };
-    struct Block
-    {
-        void* base;
-        std::size_t bytes;
-        std::size_t filled;
-        std::size_t live;
-        /// What released code left below `filled`, by offset, with no two touching: taken again before the tail is.
-        std::vector<Hole> holes;
-    };
-    Block* blockFor(void* address) noexcept;
-
-    std::vector<Block> blocks_;
     std::size_t used_ = 0;
     std::size_t limit_ = 0;
 };

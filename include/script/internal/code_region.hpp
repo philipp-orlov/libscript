@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-// Executable memory for the vm core's compiled code: one reservation with two views of the same pages, one read-write
+// Executable memory for compiled code, of the vm core and of the typed engine: one reservation with two views of the same pages, one read-write
 // for the compiler and one read-execute for running, so no page is ever writable and executable through the same mapping
 // and a compile never changes the protection of code that is running. Process-wide; thread-safe.
 #pragma once
@@ -11,7 +11,6 @@
 
 namespace script {
 namespace internal {
-namespace vm {
 namespace jit {
 
 struct CodeSpan
@@ -58,11 +57,16 @@ struct CodeRegionStats
 {
     std::size_t used = 0;       ///< bytes of code in use
     std::size_t holes = 0;      ///< free bytes between pieces in use (their whole pages given back to the system)
-    std::size_t lost = 0;       ///< freed bytes not remembered (the table of free ranges was full)
+    std::size_t lost = 0;       ///< freed bytes not remembered: none, the free ranges keep themselves
     std::size_t highWater = 0;  ///< the end of the last piece in use
 };
 CodeRegionStats codeRegionStats() noexcept;
 
+}  // namespace jit
+/// (The vm core's code names them as its own.)
+namespace vm {
+namespace jit {
+using namespace ::script::internal::jit;
 }  // namespace jit
 }  // namespace vm
 }  // namespace internal

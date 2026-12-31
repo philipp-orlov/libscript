@@ -7,8 +7,11 @@
 #include <algorithm>
 #include <cstdio>
 
+#include "script/internal/code_region.hpp"
 #include "script/script.hpp"
 #include "tests/test_util.hpp"
+
+#include <vector>
 
 #if SCRIPT_LANG_JAVASCRIPT && SCRIPT_VM
 
@@ -24,6 +27,30 @@ script::Context::Options limited(std::size_t bytes)
 }
 
 }  // namespace
+
+// However many free ranges there are between pieces of code in use, each is kept and joined to its neighbors. (First:
+// the region has no code of a context yet.)
+TEST(freeRangesAreNeverForgotten)
+{
+    namespace jit = script::internal::jit;
+    std::vector<jit::CodeSpan> spans(10000);
+    for (jit::CodeSpan& span : spans)
+        span = jit::allocateCode(64);
+    if (!spans[0])
+        return;  // (a host with no code region)
+    for (std::size_t i = 1; i < spans.size(); i += 2)
+        jit::releaseCode(spans[i]);
+    jit::CodeRegionStats stats = jit::codeRegionStats();
+    CHECK_EQ(stats.lost, std::size_t(0));
+    CHECK_EQ(stats.used, std::size_t(5000 * 64));
+    for (std::size_t i = 0; i < spans.size(); i += 2)
+        jit::releaseCode(spans[i]);
+    stats = jit::codeRegionStats();
+    CHECK_EQ(stats.used, std::size_t(0));
+    CHECK_EQ(stats.lost, std::size_t(0));
+    // All one range again: given back at the end, or kept whole while the region takes new addresses first.
+    CHECK(stats.highWater == 0 || (stats.holes == stats.highWater && stats.holes == 10000 * 64));
+}
 
 TEST(manyHotFunctionsStayUnderTheLimit)
 {

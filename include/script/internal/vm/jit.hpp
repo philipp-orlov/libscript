@@ -20,6 +20,9 @@
 
 namespace script {
 namespace internal {
+namespace jit {
+struct CodeSpan;
+}
 namespace vm {
 
 enum class Op : std::uint16_t;
@@ -27,7 +30,7 @@ struct CodeBlock;
 struct Ins;
 
 namespace jit {
-struct CodeSpan;
+using ::script::internal::jit::CodeSpan;
 }
 
 /// The values that the code of a `Tier1Code::graphJob` will compare against: they live until it is dropped or its code is.

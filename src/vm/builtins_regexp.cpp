@@ -21,7 +21,7 @@
 #include "base/utf16.hpp"
 
 #include "builtins_util.hpp"
-#include "jit/code_region.hpp"
+#include "script/internal/code_region.hpp"
 #include "jit/regexp_jit.hpp"
 #include "parts.hpp"
 

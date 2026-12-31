@@ -1,13 +1,18 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-#include "code_region.hpp"
+#include "script/internal/code_region.hpp"
 
 #include "script/internal/helpers.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <cerrno>
 #include <cstring>
 #include <mutex>
+#if defined(__APPLE__) || defined(__linux__)
+#include <unistd.h>
+#endif
 
 #if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))
 #include <sys/mman.h>
@@ -27,7 +32,6 @@
 
 namespace script {
 namespace internal {
-namespace vm {
 namespace jit {
 
 #if defined(SCRIPT_VM_CODE_REGION)
@@ -36,23 +40,32 @@ namespace {
 
 constexpr std::size_t kGranule = 64;
 constexpr std::size_t kReservation = std::size_t(128) << 20;
-/// Free ranges kept between pieces of code in use. A fixed table, made once with the region: freeing code never asks the
-/// general allocator for memory. Past it, a freed range is counted as lost (`lost`) rather than remembered.
-constexpr std::size_t kMaxHoles = 4096;
 /// Code goes to addresses that have held none until the free ranges add up to this much, and into the free ranges after.
 /// The branch predictor of a Cortex-X925 keeps what it learned of an address: code written over other code there had tens
-/// of its branches mispredicted at every run, for as long as it ran (twice the time). Only where the pages of freed code
-/// go back to the system (`releaseCode`).
-#if !defined(_WIN32) && !defined(__APPLE__)
+/// of its branches mispredicted at every run, for as long as it ran (twice the time). (An Arm core, and only where the
+/// pages of freed code go back to the system: `releaseCode`.)
+#if defined(__aarch64__) && !defined(_WIN32)
 constexpr std::size_t kFresh = std::size_t(1) << 20;
 #else
 constexpr std::size_t kFresh = 0;
 #endif
 
-struct Hole
+/// A free range, written into its own first bytes: a node of a treap by offset, which knows the largest range below
+/// it. So the free ranges take no memory of their own, and however many there are, none is forgotten.
+struct FreeNode
 {
-    std::size_t offset, bytes;
+    std::uint32_t offset, bytes, left, right, maxBytes;
 };
+static_assert(sizeof(FreeNode) == 20 && sizeof(FreeNode) <= kGranule, "a free range holds its node");
+constexpr std::uint32_t kNil = ~std::uint32_t(0);
+
+/// The priority of a node in the treap, from its offset: no state, and no two neighbors alike.
+std::uint32_t priorityOf(std::uint32_t offset) noexcept
+{
+    std::uint32_t x = offset ^ (offset >> 16);
+    x *= 0x7feb352du;
+    return x ^ (x >> 15);
+}
 
 struct Region
 {
@@ -62,19 +75,104 @@ struct Region
     bool failed = false;
     std::size_t filled = 0;
     std::size_t used = 0;
-    std::size_t holeBytes = 0;  ///< bytes in `holes`
-    std::size_t lost = 0;       ///< bytes freed when `holes` was full: not used again
-    std::size_t nholes = 0;
+    std::size_t holeBytes = 0;  ///< bytes in the free ranges
+    std::uint32_t root = kNil;  ///< of the free ranges, never touching
     std::size_t prepared = 0;  ///< pages before this have been touched, or a helper is at them (`prepareCode`)
     std::size_t wanted = 0;    ///< ... and are to be, before this
-    Hole holes[kMaxHoles];  // by offset, never touching
 
-    bool fresh() const noexcept { return holeBytes < kFresh && nholes < kMaxHoles / 2; }
+    bool fresh() const noexcept { return holeBytes < kFresh; }
 
-    void eraseHole(std::size_t i) noexcept
+    // ---- the treap of free ranges (what writes to it holds a `JitWriteScope`) ----
+    FreeNode& node(std::uint32_t offset) const noexcept { return *reinterpret_cast<FreeNode*>(rw + offset); }
+    std::uint32_t largest(std::uint32_t t) const noexcept { return t == kNil ? 0 : node(t).maxBytes; }
+    void update(std::uint32_t t) noexcept
     {
-        std::memmove(holes + i, holes + i + 1, (nholes - i - 1) * sizeof(Hole));
-        --nholes;
+        FreeNode& n = node(t);
+        n.maxBytes = std::max({n.bytes, largest(n.left), largest(n.right)});
+    }
+    /// Of the tree `t`, the ranges before `key` into `low`, the others into `high`.
+    void split(std::uint32_t t, std::uint32_t key, std::uint32_t& low, std::uint32_t& high) noexcept
+    {
+        if (t == kNil) {
+            low = high = kNil;
+            return;
+        }
+        if (t < key) {
+            low = t;
+            split(node(t).right, key, node(t).right, high);
+        } else {
+            high = t;
+            split(node(t).left, key, low, node(t).left);
+        }
+        update(t);
+    }
+    /// The tree of both, all of `low` before all of `high`.
+    std::uint32_t merge(std::uint32_t low, std::uint32_t high) noexcept
+    {
+        if (low == kNil)
+            return high;
+        if (high == kNil)
+            return low;
+        if (priorityOf(low) > priorityOf(high)) {
+            node(low).right = merge(node(low).right, high);
+            update(low);
+            return low;
+        }
+        node(high).left = merge(low, node(high).left);
+        update(high);
+        return high;
+    }
+    void insert(std::uint32_t offset, std::uint32_t bytes) noexcept
+    {
+        node(offset) = FreeNode{offset, bytes, kNil, kNil, bytes};
+        std::uint32_t low, high;
+        split(root, offset, low, high);
+        root = merge(merge(low, offset), high);
+        holeBytes += bytes;
+    }
+    void erase(std::uint32_t offset) noexcept
+    {
+        holeBytes -= node(offset).bytes;
+        std::uint32_t low, at, high;
+        split(root, offset, low, high);
+        split(high, offset + 1, at, high);
+        root = merge(low, high);
+    }
+    /// The first range of `need` bytes or more, or `kNil`.
+    std::uint32_t firstFit(std::uint32_t need) const noexcept
+    {
+        if (largest(root) < need)
+            return kNil;
+        for (std::uint32_t t = root;;) {
+            const FreeNode& n = node(t);
+            if (largest(n.left) >= need)
+                t = n.left;
+            else if (n.bytes >= need)
+                return t;
+            else
+                t = n.right;
+        }
+    }
+    /// The range that starts last before `offset`, and the one that starts at it, or `kNil`.
+    std::uint32_t before(std::uint32_t offset) const noexcept
+    {
+        std::uint32_t found = kNil;
+        for (std::uint32_t t = root; t != kNil;) {
+            if (t < offset) {
+                found = t;
+                t = node(t).right;
+            } else {
+                t = node(t).left;
+            }
+        }
+        return found;
+    }
+    bool has(std::uint32_t offset) const noexcept
+    {
+        std::uint32_t t = root;
+        while (t != kNil && t != offset)
+            t = offset < t ? node(t).left : node(t).right;
+        return t != kNil;
     }
 #if defined(_WIN32)
     std::size_t committed = 0;  ///< bytes from the start that have memory behind them
@@ -187,11 +285,29 @@ Region& region()
     return *r;
 }
 
-}  // namespace
+/// While this lives, the thread may write the region. (Apple silicon with `MAP_JIT`: one view, written or run.)
+struct JitWriteScope
+{
+#if defined(__APPLE__) && defined(__aarch64__)
+    bool active;
+    explicit JitWriteScope(const Region& r) noexcept : active(r.rw == r.rx)
+    {
+        if (active)
+            pthread_jit_write_protect_np(0);
+    }
+    ~JitWriteScope()
+    {
+        if (active)
+            pthread_jit_write_protect_np(1);
+    }
+#else
+    explicit JitWriteScope(const Region&) noexcept {}
+#endif
+};
 
-namespace {
 thread_local bool refused = false;
-}
+
+}  // namespace
 
 bool codeRoomRefused() noexcept
 {
@@ -213,16 +329,12 @@ CodeSpan allocateCode(std::size_t bytes) noexcept
         refused = true;
         return {};
     }
-    for (std::size_t i = r.fresh() ? r.nholes : 0; i < r.nholes; ++i) {
-        Hole& h = r.holes[i];
-        if (h.bytes < need)
-            continue;
-        const std::size_t at = h.offset;
-        h.offset += need;
-        h.bytes -= need;
-        r.holeBytes -= need;
-        if (h.bytes == 0)
-            r.eraseHole(i);
+    if (const std::uint32_t at = r.fresh() || need > kReservation ? kNil : r.firstFit(std::uint32_t(need)); at != kNil) {
+        const JitWriteScope writing(r);
+        const std::uint32_t bytes = r.node(at).bytes;
+        r.erase(at);
+        if (bytes > need)
+            r.insert(at + std::uint32_t(need), bytes - std::uint32_t(need));
         r.used += need;
         return {r.rw + at, r.rx + at, need};
     }
@@ -244,46 +356,40 @@ void releaseCode(const CodeSpan& span) noexcept
     std::lock_guard<std::mutex> guard(r.lock);
     const std::size_t offset = std::size_t(span.rx - r.rx);
     r.used -= span.bytes;
-    Hole* const begin = r.holes;
-    Hole* const end = r.holes + r.nholes;
-    Hole* at = std::lower_bound(begin, end, offset, [](const Hole& h, std::size_t where) { return h.offset < where; });
-    Hole joined{offset, span.bytes};
-    std::size_t i = std::size_t(at - begin);
-    if (i < r.nholes && r.holes[i].offset == offset + span.bytes) {
-        joined.bytes += r.holes[i].bytes;
-        r.holeBytes -= r.holes[i].bytes;
-        r.eraseHole(i);
+    const JitWriteScope writing(r);
+    std::size_t start = offset, length = span.bytes;  // of the free range this one joins
+    if (const std::uint32_t next = std::uint32_t(offset + span.bytes); r.has(next)) {
+        length += r.node(next).bytes;
+        r.erase(next);
     }
-    if (i > 0 && r.holes[i - 1].offset + r.holes[i - 1].bytes == offset) {
-        --i;
-        joined.offset = r.holes[i].offset;
-        joined.bytes += r.holes[i].bytes;
-        r.holeBytes -= r.holes[i].bytes;
-        r.eraseHole(i);
+    if (const std::uint32_t prior = r.before(std::uint32_t(offset)); prior != kNil && prior + r.node(prior).bytes == offset) {
+        start = prior;
+        length += r.node(prior).bytes;
+        r.erase(prior);
     }
-#if !defined(_WIN32) && !defined(__APPLE__)  // (Windows keeps the pages of a section's views committed: they are taken again from here; macOS has no MADV_REMOVE)
-    // Give back to the system the pages the freed code touched that are now wholly free, inside the region as at its end:
-    // they read as zero when taken again. (A page wholly free before was given back by the free that made it so.)
+    const std::size_t end = start + length;
+    const bool atEnd = end == r.filled && !r.fresh();
+#if !defined(_WIN32)  // (Windows keeps the pages of a section's views committed: they are taken again from here)
+    // Give back to the system the pages the freed code touched that are now wholly free, inside the region as at its end
+    // (but not the one with the range's node). A page wholly free before was given back by the free that made it so.
     const std::size_t page = std::size_t(sysconf(_SC_PAGESIZE));
-    const std::size_t joinedEnd = joined.offset + joined.bytes;
-    const std::size_t lo = std::max((joined.offset + page - 1) & ~(page - 1), offset & ~(page - 1));
-    const std::size_t hi = joinedEnd == r.filled ? joinedEnd
-                                                 : std::min(joinedEnd & ~(page - 1), (offset + span.bytes + page - 1) & ~(page - 1));
-    if (hi > lo)
+    const std::size_t keptHead = atEnd ? start : start + sizeof(FreeNode);
+    const std::size_t lo = std::max((keptHead + page - 1) & ~(page - 1), offset & ~(page - 1));
+    // (The node of a range that was joined after this one is free now too.)
+    const std::size_t hi = end == r.filled ? end : std::min(end & ~(page - 1), (offset + span.bytes + sizeof(FreeNode) + page - 1) & ~(page - 1));
+    if (hi > lo) {
+#if defined(__APPLE__)
+        madvise(r.rw + lo, hi - lo, MADV_FREE);
+#else
         madvise(r.rw + lo, hi - lo, MADV_REMOVE);
 #endif
-    if (joined.offset + joined.bytes == r.filled && !r.fresh()) {
-        r.filled = joined.offset;
+    }
+#endif
+    if (atEnd) {
+        r.filled = start;
         return;
     }
-    if (r.nholes == kMaxHoles) {
-        r.lost += joined.bytes;  // the table of free ranges is full: this one is not used again
-        return;
-    }
-    std::memmove(r.holes + i + 1, r.holes + i, (r.nholes - i) * sizeof(Hole));
-    r.holes[i] = joined;
-    ++r.nholes;
-    r.holeBytes += joined.bytes;
+    r.insert(std::uint32_t(start), std::uint32_t(length));
 }
 
 #if defined(__linux__)
@@ -298,8 +404,13 @@ void touchCodePages()
     const std::size_t from = r.prepared, to = r.wanted;
     r.prepared = to;
     guard.unlock();
-    if (from < to && madvise(r.rw + from, to - from, kPopulateWrite) == 0)
-        madvise(r.rx + from, to - from, kPopulateRead);
+    static std::atomic<bool> populates{true};
+    if (from < to && populates.load(std::memory_order_relaxed)) {
+        if (madvise(r.rw + from, to - from, kPopulateWrite) == 0)
+            madvise(r.rx + from, to - from, kPopulateRead);
+        else if (errno == EINVAL)
+            populates.store(false, std::memory_order_relaxed);
+    }
 }
 
 }  // namespace
@@ -401,7 +512,7 @@ CodeRegionStats codeRegionStats() noexcept
 {
     Region& r = region();
     std::lock_guard<std::mutex> guard(r.lock);
-    return CodeRegionStats{r.used, r.holeBytes, r.lost, r.filled};
+    return CodeRegionStats{r.used, r.holeBytes, 0, r.filled};
 }
 
 #else
@@ -419,6 +530,5 @@ CodeRegionStats codeRegionStats() noexcept { return {}; }
 #endif
 
 }  // namespace jit
-}  // namespace vm
 }  // namespace internal
 }  // namespace script

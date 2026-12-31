@@ -2059,7 +2059,7 @@ public:
             MethodInfo* method;
             IrFunction fn;
             std::unique_ptr<Emitter> emitter;
-            std::size_t at = 0;
+            jit::CodeSpan span;
             std::size_t bytes = 0;
         };
         std::vector<std::unique_ptr<Unit>> units;
@@ -2117,7 +2117,6 @@ public:
         if (config.nativeError > 16380 || config.pollFlag > 16380 || config.stackLimit > 32000 || config.topFrame > 32000)
             return nullptr;
 
-        std::size_t total = 0;
         for (auto& unit : units) {
             optimizeLoops(unit->fn);
             allocateRegisters(unit->fn, regs_);
@@ -2127,16 +2126,21 @@ public:
                 unit->method->hotness.store(MethodInfo::kNeverCompile, std::memory_order_relaxed);
                 return nullptr;
             }
-            unit->at = total;
             unit->bytes = unit->emitter->code().size() * sizeof(std::uint32_t);
-            // The thunk a delegate comes in by, for a lambda that has a receiver.
-            total += (unit->bytes + 15u) & ~std::size_t(15u);
         }
 
-        void* block = cache_.reserve(total);
-        if (!block)
-            return nullptr;
-        auto* base = static_cast<std::uint8_t*>(block);
+        // A piece of the code region each, all before the calls between them are linked.
+        const auto releaseSpans = [&] {
+            for (auto& unit : units)
+                cache_.release(unit->span);
+        };
+        for (auto& unit : units) {
+            unit->span = cache_.reserve(unit->bytes);
+            if (!unit->span) {
+                releaseSpans();
+                return nullptr;
+            }
+        }
 
         // Link: every call between compiled methods is a direct branch.
         for (auto& unit : units) {
@@ -2145,37 +2149,34 @@ public:
                 const std::uint8_t* target = nullptr;
                 const auto it = session.find(fixup.target);
                 if (it != session.end()) {
-                    target = base + units[it->second]->at;
+                    target = units[it->second]->span.rx;
                 } else if (NativeCode* compiled = fixup.target->code.load(std::memory_order_acquire)) {
                     target = static_cast<const std::uint8_t*>(compiled->fastEntry);
                 }
-                const std::uint8_t* from = base + unit->at + fixup.at * 4;
+                const std::uint8_t* from = unit->span.rx + fixup.at * 4;
                 const std::int64_t delta = target ? (target - from) / 4 : (std::int64_t(1) << 40);
                 if (delta < -(std::int64_t(1) << 25) || delta >= (std::int64_t(1) << 25)) {
-                    cache_.release(block, total);
+                    releaseSpans();
                     return nullptr;
                 }
                 code[fixup.at] = 0x94000000u | (std::uint32_t(delta) & 0x03FFFFFFu);
             }
-            std::memcpy(base + unit->at, code.data(), unit->bytes);
-        }
-        if (!cache_.commit(block, total)) {
-            cache_.release(block, total);
-            return nullptr;
+            jit::commitCode(unit->span, code.data(), unit->bytes);
         }
 
         NativeCode* rootCode = nullptr;
         for (auto& unit : units) {
             auto* code = new NativeCode();
             code->method = unit->method;
-            code->codeStart = base + unit->at;
+            code->span = unit->span;
+            code->codeStart = unit->span.rx;
             code->codeBytes = unit->bytes;
             code->backend = "arm64";
             code->fastEntry = code->codeStart;
             for (const Emitter::OsrOut& osr : unit->emitter->osr()) {
                 NativeCode::Osr out;
                 out.pc = osr.pc;
-                out.entry = base + unit->at + osr.at * 4;
+                out.entry = unit->span.rx + osr.at * 4;
                 out.ownedSlots = osr.owned;
                 code->osr.push_back(std::move(out));
             }
@@ -2199,7 +2200,7 @@ public:
     {
         if (!code)
             return;
-        cache_.release(code->codeStart, code->codeBytes);
+        cache_.release(code->span);
         delete code;
     }
 

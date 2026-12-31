@@ -9,7 +9,7 @@
 
 #include <cstring>
 
-#include "jit/code_region.hpp"
+#include "script/internal/code_region.hpp"
 #include "jit/opt_analysis.hpp"
 
 #include "script/internal/heap.hpp"

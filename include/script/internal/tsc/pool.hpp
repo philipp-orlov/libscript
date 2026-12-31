@@ -5,6 +5,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
@@ -33,17 +34,36 @@ namespace script {
 namespace internal {
 namespace tsc {
 
+struct AtomText;
+
 /// While one lives, the lists of its thread (and of the threads that parallelFor starts there) take their memory from it.
 /// It must outlive them, but what still uses it at the end needs no destructor.
 class PoolMemory
 {
 public:
-    PoolMemory() : outer_(thread_.memory), use_(this) {}
+    PoolMemory();
     ~PoolMemory();
     PoolMemory(const PoolMemory&) = delete;
     PoolMemory& operator=(const PoolMemory&) = delete;
 
     static PoolMemory* current() noexcept { return thread_.memory; }
+    /// The names of the outermost memory: they go with it. Null without a memory.
+    static std::atomic<const AtomText*>* names() noexcept { return thread_.memory ? thread_.memory->root_->names_ : nullptr; }
+    static constexpr std::size_t kNameLists = std::size_t(1) << 15;
+    /// Memory of the outermost memory for a name. `untakeName`: the last one that this thread took, which nobody uses.
+    static void* takeName(std::size_t bytes)
+    {
+        bytes = (bytes + 7) & ~std::size_t(7);
+        if (thread_.nameEnd - thread_.nameAt < bytes)
+            return moreNames(bytes);
+        thread_.nameAt += bytes;
+        return reinterpret_cast<void*>(thread_.nameAt - bytes);
+    }
+    static void untakeName(void* p, std::size_t bytes) noexcept
+    {
+        if (reinterpret_cast<std::uintptr_t>(p) + ((bytes + 7) & ~std::size_t(7)) == thread_.nameAt)
+            thread_.nameAt = reinterpret_cast<std::uintptr_t>(p);
+    }
     /// A block of "kBlock" bytes for its caller to keep. One that a memory inside this one had before is used again: its
     /// pages are there, and a new one costs the system a fault for each.
     static constexpr std::size_t kBlock = 256 * 1024;
@@ -88,10 +108,12 @@ private:
     {
         PoolMemory* memory;
         std::uintptr_t at, end;
+        std::uintptr_t nameAt, nameEnd;
         void* free[kClasses];
     };
     static thread_local Thread thread_;
     static void* more(std::size_t bytes, std::size_t c);
+    static void* moreNames(std::size_t bytes);
     static void drop(void* p, std::size_t bytes) noexcept;
 
 public:
@@ -99,7 +121,7 @@ public:
     class Use
     {
     public:
-        explicit Use(PoolMemory* memory) noexcept : before_(thread_) { thread_ = Thread{memory, 0, 0, {}}; }
+        explicit Use(PoolMemory* memory) noexcept : before_(thread_) { thread_ = Thread{memory, 0, 0, 0, 0, {}}; }
         ~Use() { thread_ = before_; }
         Use(const Use&) = delete;
         Use& operator=(const Use&) = delete;
@@ -113,6 +135,9 @@ private:
     std::vector<Block> blocks_, large_;  ///< large: not of "kBlock" bytes
     std::vector<Block> spare_;           ///< blocks that nobody uses
     PoolMemory* const outer_;            ///< the one of the thread that made this one: it gets the blocks at the end
+    PoolMemory* const root_;             ///< the outermost one, this one if it has no outer
+    std::vector<Block> nameBlocks_;      ///< of the outermost: the lists of the names, and then the names
+    std::atomic<const AtomText*>* names_ = nullptr;  ///< of the outermost: `kNameLists` lists by hash
     Use use_;
 };
 

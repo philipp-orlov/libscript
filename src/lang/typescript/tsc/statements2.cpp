@@ -2187,7 +2187,7 @@ IterationTypes* Checker::getIterationTypesOfIteratorResult(Type* type)
         return finish(createIterationTypes(getTypeArguments(type)[0], nullptr, nullptr));
     if (isReferenceToType(*this, type, getGlobalIteratorReturnResultType(false)))
         return finish(createIterationTypes(nullptr, getTypeArguments(type)[0], nullptr));
-    static const Atom kDone = intern("done"), kValue = intern("value");
+    const Atom kDone = KnownName::Done, kValue = KnownName::Value;
     // Without "done" it is as if it were false.
     const auto valueOf = [&](Type* doneType) -> Type* {
         Type* const results = filterType(type, [&](Type* t) {
@@ -2349,7 +2349,7 @@ Type* Checker::getPromisedTypeOfPromise(Type* type, Node* errorNode, Type** this
     if (allTypesAssignableToKind(getBaseConstraintOrType(type),
                                  TypeFlags::Primitive | TypeFlags::Never))
         return nullptr;
-    static const Atom kThen = intern("then");
+    const Atom kThen = KnownName::Then;
     Type* const thenFunction = getTypeOfPropertyOfType(type, kThen);
     if (isTypeAny(thenFunction))
         return nullptr;

@@ -147,11 +147,11 @@ enum class NameHint { None, Dom, JQuery, TestRunner, Node, Bun, Library, Await }
 
 NameHint hintForName(Atom name)
 {
-    static const std::unordered_map<Atom, NameHint> hints = [] {
-        std::unordered_map<Atom, NameHint> map;
+    static const std::unordered_map<std::string_view, NameHint> hints = [] {
+        std::unordered_map<std::string_view, NameHint> map;
         const auto add = [&map](NameHint hint, std::initializer_list<const char*> names) {
             for (const char* text : names)
-                map.emplace(intern(text), hint);
+                map.emplace(text, hint);
         };
         add(NameHint::Dom, {"document", "console"});
         add(NameHint::JQuery, {"$"});
@@ -165,7 +165,7 @@ NameHint hintForName(Atom name)
         add(NameHint::Await, {"await"});
         return map;
     }();
-    const auto it = hints.find(name);
+    const auto it = hints.find(str(name));
     return it == hints.end() ? NameHint::None : it->second;
 }
 
@@ -1093,7 +1093,7 @@ bool Checker::symbolReferenced(Symbol* symbol, std::uint32_t meaning)
 Symbol* Checker::resolveNameHelper(const Node* startLocation, Atom name, std::uint32_t meaning, const Message* nameNotFoundMessage, bool isUse,
                                    bool excludeGlobals, SymbolLookup lookup)
 {
-    static const Atom kConst = intern("const"), kArguments = intern("arguments");
+    const Atom kConst = KnownName::Const, kArguments = KnownName::Arguments;
 
     Node* location = const_cast<Node*>(startLocation);
     Node* lastLocation = nullptr;

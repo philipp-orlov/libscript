@@ -460,7 +460,7 @@ bool Checker::canHaveSyntheticDefault(SourceFile* file, Symbol* moduleSymbol, bo
     }
     if (!allowSyntheticDefaultImports)
         return false;
-    static const Atom kEsModule = intern("__esModule");
+    const Atom kEsModule = KnownName::EsModule;
     // Of a declaration file nobody knows whether "__esModule" is set at run time. It is not one of the modules that do when it has
     // no default export, or when that is a mere property.
     if (!file || file->isDeclarationFile) {

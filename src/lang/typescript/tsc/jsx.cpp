@@ -1031,7 +1031,7 @@ bool Checker::elaborateJsxComponents(Node* node, Type* source, Type* target, Rel
                             _0_components_don_t_accept_text_as_child_elements_Text_in_JSX_has_the_type_string_but_the_expected_type_of_1_is_2,
                         {std::string(getTextOfNode(tagName)), std::string(str(childPropName)),
                          typeToString(childrenTargetType)}))
-                    ->text.c_str();
+                    ->text.data();
             elaboration.errorMessage = &invalidText;
         } else {
             elaboration.innerExpression = child->kind == Kind::JsxExpression ? child->expression : child;

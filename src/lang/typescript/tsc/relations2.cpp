@@ -129,7 +129,7 @@ bool isFunctionObjectType(Checker& c, Type* type)
     if (objectFlagsOf(type) & ObjectFlags::ReverseMapped)
         return false;
     const ResolvedMembers* resolved = c.resolveStructuredTypeMembers(type);
-    static const Atom bind = intern("bind");
+    const Atom bind = KnownName::Bind;
     return !resolved->callSignatures.empty() || !resolved->constructSignatures.empty() ||
            (resolved->members && resolved->members->get(bind) &&
             c.isTypeSubtypeOf(type, c.globalFunctionType));

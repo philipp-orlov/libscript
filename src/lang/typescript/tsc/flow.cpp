@@ -68,7 +68,7 @@ bool isFunctionObjectType(Checker& c, Type* type)
         return false;
     // Look before the more expensive question whether the type has a "bind" and is a function by structure.
     const ResolvedMembers* const resolved = c.resolveStructuredTypeMembers(type);
-    static const Atom kBind = intern("bind");
+    const Atom kBind = KnownName::Bind;
     return !resolved->callSignatures.empty() || !resolved->constructSignatures.empty() ||
            (resolved->members && resolved->members->get(kBind) && c.isTypeSubtypeOf(type, c.globalFunctionType));
 }
@@ -264,7 +264,7 @@ Type* getLiteralTypeFromPropertyName(Checker& c, Node* name)
 
 bool isTupleLikeType(Checker& c, Type* type)
 {
-    static const Atom kZero = intern("0"), kLength = intern("length");
+    const Atom kZero = KnownName::Zero, kLength = KnownName::Length;
     if (c.isTupleType(type) || c.getPropertyOfType(type, kZero))
         return true;
     const bool isArrayLike = c.isArrayType(type) ||
@@ -322,7 +322,7 @@ Type* replacePrimitivesWithLiterals(Checker& c, Type* typeWithPrimitives, Type* 
 
 Type* getInstanceType(Checker& c, Type* constructorType)
 {
-    static const Atom kPrototype = intern("prototype");
+    const Atom kPrototype = KnownName::Prototype;
     Type* const prototypePropertyType = c.getTypeOfPropertyOfType(constructorType, kPrototype);
     if (prototypePropertyType && !c.isTypeAny(prototypePropertyType))
         return prototypePropertyType;
@@ -341,7 +341,7 @@ Type* getSymbolHasInstanceMethodOfObjectType(Checker& c, Type* type)
     if (!c.allTypesAssignableToKind(type, TypeFlags::NonPrimitive))
         return nullptr;
     // getPropertyNameForKnownSymbolName
-    static const Atom kHasInstance = intern("hasInstance"), kFallback = intern("__@hasInstance");
+    const Atom kHasInstance = KnownName::HasInstance, kFallback = KnownName::HasInstanceFallback;
     Symbol* const constructorSymbol = c.getGlobalESSymbolConstructorSymbol(false);
     Type* const uniqueType = constructorSymbol ? c.getTypeOfPropertyOfType(c.getTypeOfSymbol(constructorSymbol), kHasInstance) : nullptr;
     const Atom name = uniqueType ? tryGetNameFromType(c, uniqueType) : nullptr;

@@ -2491,7 +2491,7 @@ Ternary Relater::propertiesRelatedTo(Type* source, Type* target, bool reportErro
     }
     // Of two tuples, only the elements and "length" matter: the methods follow from them.
     const bool numericNamesOnly = c.isTupleType(source) && c.isTupleType(target);
-    static const Atom lengthName = intern("length");
+    const Atom lengthName = KnownName::Length;
     Ternary result = Ternary::True;
     for (Symbol* targetProp : c.getPropertiesOfType(target)) {
         const Atom name = targetProp->escapedName;

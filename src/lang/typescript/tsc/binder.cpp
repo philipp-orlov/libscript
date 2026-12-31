@@ -291,7 +291,7 @@ private:
         container_ = blockScopeContainer_ = nullptr;
         if (!isCommonJsModule())
             return;
-        static const Atom kModule = intern("module"), kExports = intern("exports");
+        const Atom kModule = KnownName::Module, kExports = KnownName::Exports;
         const auto declareVariable = [this, fileNode](SymbolTable& table, Atom name, std::uint32_t flags) {
             Symbol* const symbol = createSymbol(flags | SymbolFlags::ModuleExports, name);
             symbol->declarations.push_back(fileNode);
@@ -782,7 +782,7 @@ private:
         // Every class has a static "prototype" whose type is an instance of the class. It is no declaration, so that a class
         // cannot declare one of its own.
         Symbol* symbol = node->symbol;
-        static const Atom prototype = intern("prototype");
+        const Atom prototype = KnownName::Prototype;
         Symbol* prototypeSymbol = createSymbol(SymbolFlags::Property | SymbolFlags::Prototype, prototype);
         const Symbol* old = exportsOf(symbol).get(prototype);
         if (old && !old->declarations.empty())

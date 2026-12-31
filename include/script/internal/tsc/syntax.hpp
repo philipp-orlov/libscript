@@ -35,21 +35,28 @@ namespace tsc {
 /// A name, once in the process: two names are equal when their pointers are. The text is UTF-8 (a lone surrogate as WTF-8).
 struct AtomText
 {
-    std::string text;
-    std::size_t hash = 0;
-    const AtomText* next = nullptr;  ///< in the table of names
+    std::string_view text;  ///< its bytes are behind this, and a zero after them
+    std::size_t hash;
+    const AtomText* next;  ///< in the table of names
 };
 using Atom = const AtomText*;
-/// Thread safe, without a lock.
+/// Thread safe, without a lock. The name lives as long as the outermost `PoolMemory` of the thread. So a variable that lives
+/// longer holds only a name made before `main`, which stays: one of `InternalSymbolName` or `KnownName`.
 Atom intern(std::string_view text);
 /// The empty string for null.
-inline std::string_view str(Atom a) noexcept { return a ? std::string_view(a->text) : std::string_view(); }
+inline std::string_view str(Atom a) noexcept { return a ? a->text : std::string_view(); }
 
 /// Names no program can write, for the symbols of what has no name of its own ("__call" in TypeScript).
 namespace InternalSymbolName {
 extern const Atom Call, Constructor, New, Index, ExportStar, Global, Missing, Type, Object, JSXAttributes, Class, Function,
     Computed, Assignment, InstantiationExpression, ImportAttributes, ExportEquals, Default, This, ModuleExports;
 }
+
+/// Names of programs that the checker asks for.
+namespace KnownName {
+extern const Atom Module, Exports, Prototype, EsModule, Bind, Zero, Length, HasInstance, HasInstanceFallback, Done, Value, Then,
+    Const, Arguments;
+}  // namespace KnownName
 /// True for one of these, and for a name made by "getPropertyNameForUniqueESSymbol" or for a private name.
 bool isReservedMemberName(Atom name);
 

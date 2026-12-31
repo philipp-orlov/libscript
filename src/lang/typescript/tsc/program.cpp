@@ -8,6 +8,7 @@
 #include <deque>
 #include <thread>
 
+#include "script/internal/common.hpp"
 #include "script/internal/tsc/loader.hpp"
 #include "script/internal/tsc/utilities.hpp"
 #include "script/typecheck.hpp"
@@ -30,19 +31,101 @@ namespace {
 constexpr std::size_t kStackSize = 64u << 20;
 constexpr std::size_t kLargeLibrary = 256u << 10;  // bytes: from there on the threads share the parsing of a library file
 
+/// The threads of `parallelFor`. They have the stack that a deep check needs, and wait for the next work.
+class WorkerPool
+{
+public:
+    struct Task
+    {
+        std::function<void()> run;
+        std::size_t* left;  ///< the tasks of the same call that are not done
+    };
+    /// Never destroyed: its threads wait in it until the process ends.
+    static WorkerPool& shared()
+    {
+        static WorkerPool* const pool = new WorkerPool;
+        return *pool;
+    }
+
+    /// Runs all of `tasks` at the same time and waits for them. False: no thread can be made for any of them.
+    bool run(std::vector<Task>& tasks)
+    {
+        std::size_t left = tasks.size();
+        std::unique_lock<std::mutex> lock(mutex_);
+        for (Task& task : tasks) {
+            task.left = &left;
+            pending_.push_back(&task);
+            if (idle_ >= pending_.size()) {
+                work_.notify_one();
+            } else if (!start()) {
+                pending_.pop_back();  // (the others take its share)
+                --left;
+            }
+        }
+        const bool any = left > 0;
+        done_.wait(lock, [&] { return left == 0; });
+        return any;
+    }
+
+private:
+    void serve()
+    {
+        std::unique_lock<std::mutex> lock(mutex_);
+        for (;;) {
+            if (pending_.empty()) {
+                lock.unlock();
+                payload_cache::flushThisThread();
+                lock.lock();
+                ++idle_;
+                work_.wait(lock, [this] { return !pending_.empty(); });
+                --idle_;
+            }
+            Task* const task = pending_.back();
+            pending_.pop_back();
+            lock.unlock();
+            task->run();
+            lock.lock();
+            if (--*task->left == 0)
+                done_.notify_all();
+        }
+    }
 #if defined(_WIN32)
-unsigned __stdcall runThread(void* work)
-{
-    (*static_cast<std::function<void()>*>(work))();
-    return 0;
-}
+    static unsigned __stdcall enter(void* pool)
+    {
+        static_cast<WorkerPool*>(pool)->serve();
+        return 0;
+    }
+    bool start()
+    {
+        const uintptr_t h = ::_beginthreadex(nullptr, unsigned(kStackSize), enter, this, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
+        if (h)
+            ::CloseHandle(HANDLE(h));
+        return h != 0;
+    }
 #else
-void* runThread(void* work)
-{
-    (*static_cast<std::function<void()>*>(work))();
-    return nullptr;
-}
+    static void* enter(void* pool)
+    {
+        static_cast<WorkerPool*>(pool)->serve();
+        return nullptr;
+    }
+    bool start()
+    {
+        pthread_attr_t attributes;
+        ::pthread_attr_init(&attributes);
+        ::pthread_attr_setstacksize(&attributes, kStackSize);
+        ::pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
+        pthread_t h;
+        const bool made = ::pthread_create(&h, &attributes, enter, this) == 0;
+        ::pthread_attr_destroy(&attributes);
+        return made;
+    }
 #endif
+
+    std::mutex mutex_;
+    std::condition_variable work_, done_;
+    std::vector<Task*> pending_;
+    std::size_t idle_ = 0;
+};
 
 }  // namespace
 
@@ -52,41 +135,16 @@ void parallelFor(std::size_t count, unsigned threads, const std::function<void(s
         return;
     threads = unsigned(std::min<std::size_t>(std::max(threads, 1u), count));
     std::atomic<std::size_t> next{0};
-    std::vector<std::function<void()>> runs(threads);
     PoolMemory* const memory = PoolMemory::current();
+    std::vector<WorkerPool::Task> tasks(threads);
     for (unsigned t = 0; t < threads; ++t)
-        runs[t] = [&, t] {
+        tasks[t].run = [&, t] {
             const PoolMemory::Use use(memory);
             for (std::size_t i = next++; i < count; i = next++)
                 work(i, t);
         };
-#if defined(_WIN32)
-    std::vector<HANDLE> handles;
-    for (auto& run : runs)
-        if (const uintptr_t h = ::_beginthreadex(nullptr, unsigned(kStackSize), runThread, &run, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr))
-            handles.push_back(HANDLE(h));
-    if (handles.empty())
-        runs[0]();
-    for (HANDLE h : handles) {
-        ::WaitForSingleObject(h, INFINITE);
-        ::CloseHandle(h);
-    }
-#else
-    pthread_attr_t attributes;
-    ::pthread_attr_init(&attributes);
-    ::pthread_attr_setstacksize(&attributes, kStackSize);
-    std::vector<pthread_t> handles;
-    for (auto& run : runs) {
-        pthread_t h;
-        if (::pthread_create(&h, &attributes, runThread, &run) == 0)
-            handles.push_back(h);
-    }
-    ::pthread_attr_destroy(&attributes);
-    if (handles.empty())
-        runs[0]();
-    for (pthread_t h : handles)
-        ::pthread_join(h, nullptr);
-#endif
+    if (!WorkerPool::shared().run(tasks))
+        tasks[0].run();
 }
 
 // ------------------------------------------------------------ module formats ---

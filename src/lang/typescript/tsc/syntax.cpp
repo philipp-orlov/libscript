@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <functional>
+#include <memory>
 #include <mutex>
 
 #include "mem/pool_allocator.hpp"
@@ -27,35 +28,51 @@ namespace tsc {
 
 namespace {
 
-/// The names of the process, in lists by their hash. A name is put in front of its list and never goes, so that the threads
-/// that parse need no lock: they read the same few names all the time.
-constexpr std::size_t kNameLists = std::size_t(1) << 15;
-std::atomic<Atom> nameLists[kNameLists];
+/// The names made before `main`, in lists by their hash. They never go. Each other name is of the check that reads it
+/// (`PoolMemory::names`). A name is put in front of its list, so that the threads that parse need no lock.
+constexpr std::size_t kPermanentLists = 512;
+std::atomic<Atom> permanentNames[kPermanentLists];
 
-/// The names of `InternalSymbolName` are made at the start of every process: their lists are next to each other, in one page.
 bool isInternalName(std::string_view s) noexcept { return s.size() >= 2 && s[0] == '\xFE' && s[1] != '@' && s[1] != '#'; }
-constexpr std::size_t kInternalLists = 256;
+
+Atom findName(Atom from, Atom end, std::string_view text, std::size_t hash) noexcept
+{
+    for (; from != end; from = from->next)
+        if (from->hash == hash && from->text == text)
+            return from;
+    return nullptr;
+}
 
 }  // namespace
 
 Atom intern(std::string_view text)
 {
     const std::size_t hash = std::hash<std::string_view>()(text);
-    std::atomic<Atom>& list = nameLists[hash % (isInternalName(text) ? kInternalLists : kNameLists)];
-    AtomText* made = nullptr;
-    Atom first = list.load(std::memory_order_acquire), end = nullptr;
-    for (;;) {
-        for (Atom a = first; a != end; a = a->next)
-            if (a->hash == hash && a->text == text) {
-                delete made;
-                return a;
-            }
-        if (!made)
-            made = new AtomText{std::string(text), hash};
-        made->next = end = first;
-        if (list.compare_exchange_weak(first, made, std::memory_order_acq_rel, std::memory_order_acquire))
-            return made;
+    std::atomic<Atom>& permanent = permanentNames[hash % kPermanentLists];
+    if (const Atom a = findName(permanent.load(std::memory_order_acquire), nullptr, text, hash))
+        return a;
+    std::atomic<Atom>* const names = PoolMemory::names();
+    std::atomic<Atom>& list = names ? names[hash % PoolMemory::kNameLists] : permanent;
+    Atom first = list.load(std::memory_order_acquire);
+    if (const Atom a = findName(first, nullptr, text, hash))
+        return a;
+    const std::size_t bytes = sizeof(AtomText) + text.size() + 1;
+    void* const p = names ? PoolMemory::takeName(bytes) : ::operator new(bytes);
+    char* const chars = static_cast<char*>(p) + sizeof(AtomText);
+    *std::copy(text.begin(), text.end(), chars) = 0;
+    auto* const made = ::new (p) AtomText{{chars, text.size()}, hash, first};
+    while (!list.compare_exchange_weak(first, made, std::memory_order_acq_rel, std::memory_order_acquire)) {
+        // Another thread was first: it may have made the same name.
+        if (const Atom a = findName(first, made->next, text, hash)) {
+            if (names)
+                PoolMemory::untakeName(p, bytes);
+            else
+                ::operator delete(p);
+            return a;
+        }
+        made->next = first;
     }
+    return made;
 }
 
 // The byte 0xFE is in no UTF-8 text, so no program can write these. "default", "export=", "this" and "module.exports" are
@@ -83,6 +100,23 @@ const Atom This = intern("this");
 const Atom ModuleExports = intern("module.exports");
 }  // namespace InternalSymbolName
 
+namespace KnownName {
+const Atom Module = intern("module");
+const Atom Exports = intern("exports");
+const Atom Prototype = intern("prototype");
+const Atom EsModule = intern("__esModule");
+const Atom Bind = intern("bind");
+const Atom Zero = intern("0");
+const Atom Length = intern("length");
+const Atom HasInstance = intern("hasInstance");
+const Atom HasInstanceFallback = intern("__@hasInstance");
+const Atom Done = intern("done");
+const Atom Value = intern("value");
+const Atom Then = intern("then");
+const Atom Const = intern("const");
+const Atom Arguments = intern("arguments");
+}  // namespace KnownName
+
 bool isReservedMemberName(Atom name)
 {
     // "\xFE@..." is the name of a unique symbol's property and "\xFE#..." a private name: both are members like others.
@@ -97,8 +131,33 @@ using Lone = mem::PoolAllocator<char, &compilePool>;
 thread_local PoolMemory::Thread PoolMemory::thread_ = {};
 thread_local std::vector<Node*> SourceFile::spareNodes;
 
+PoolMemory::PoolMemory() : outer_(thread_.memory), root_(outer_ ? outer_->root_ : this), use_(this)
+{
+    if (outer_)
+        return;
+    const std::size_t bytes = kNameLists * sizeof(*names_);
+    nameBlocks_.push_back(compilePool().acquire(bytes));
+    names_ = static_cast<std::atomic<Atom>*>(nameBlocks_.back().data);
+    std::uninitialized_value_construct_n(names_, kNameLists);
+}
+
+void* PoolMemory::moreNames(std::size_t bytes)
+{
+    PoolMemory* const root = thread_.memory->root_;
+    const Block block = compilePool().acquire(std::max(bytes, std::size_t(64) * 1024));
+    {
+        const std::lock_guard<std::mutex> lock(root->mutex_);
+        root->nameBlocks_.push_back(block);
+    }
+    thread_.nameAt = reinterpret_cast<std::uintptr_t>(block.data) + bytes;
+    thread_.nameEnd = reinterpret_cast<std::uintptr_t>(block.data) + block.capacity;
+    return block.data;
+}
+
 PoolMemory::~PoolMemory()
 {
+    for (const Block& block : nameBlocks_)
+        compilePool().release(block);
     for (const Block& block : large_)
         compilePool().release(block);
     if (outer_) {

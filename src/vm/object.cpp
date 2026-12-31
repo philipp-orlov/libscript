@@ -1092,12 +1092,6 @@ void VM::functionMade(CodeBlock* code, JSFunction* f) noexcept
     noteMoved(code);
     if (code->singleAssumed) {
         code->singleAssumed = false;
-#if !defined(__aarch64__)
-        // x86-64 code is not patched: its epoch sites compare the VM's epoch, so that is what moves (as when compiled
-        // code writes a watched variable, `boxWrite`). Its exits then retire every code compiled before.
-        epochMoved();
-        return;
-#endif
         if (code->flags & CodeBlock::kGenerator) {
             epochMoved(code);  // (the code of its step too, whichever of them)
             return;

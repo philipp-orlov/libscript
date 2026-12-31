@@ -1434,8 +1434,6 @@ public:
             std::memcpy(&buf[std::size_t(at)], &v, 4);
         }
     }
-    /// Whether code made before may be changed (`patchCode`): a jump over an instruction.
-    static constexpr bool kPatches = true;
     static constexpr bool kPatchesPoll = true;
     static constexpr bool kPollAtHead = false;
     /// The place a jump may be written over: the instruction that comes next.
@@ -1452,6 +1450,7 @@ public:
         ins(0xD63F0000u | (std::uint32_t(kAddr) << 5));
         popX(30);
     }
+    void callBoxMoved(const void* stub) { callStub(stub); }
     /// A call into the runtime: the arguments are where its convention wants them; the result goes to rax (and rdx, for a
     /// function that returns two words).
     void callC(Reg r) { callRuntime(X(r)); }

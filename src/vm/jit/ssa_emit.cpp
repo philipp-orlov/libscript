@@ -2563,7 +2563,6 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
     t->argsEntry = t->rx + argsAt;
     t->osr.assign(osr.begin(), osr.end()); osr.clear();
     t->ctor = ssaCtor_;
-    t->patched = Asm::kPatches;
     for (const auto& [at, bad] : epochSites_)
         t->epochSites.emplace_back(std::uint32_t(at), std::uint32_t(bad->pos));
     for (const auto& [at, out] : pollSites_)
@@ -2861,20 +2860,15 @@ void Baseline::ssaEpochCheck(std::uint32_t i)
     epochSeen_ = true;
 }
 
-/// Nothing where code can be patched: once the epoch moves, a jump to `bad` is written over the instruction that comes next.
-/// (Whatever way leads there has come past another such place since, or is as it is for `bad` too.)
+/// The place of an epoch check: once the epoch moves, a jump to `bad` is written there (`VM::epochMoved`), over the instruction that
+/// comes next on arm64. (Whatever way leads there has come past another such place since, or is as it is for `bad` too.)
 void Baseline::ssaEpochSite(Label& bad)
 {
-    if (Asm::kPatches) {
-        // The instruction that comes next is written over with the jump out. When it is a check's already (the check
-        // before made no code: a global read as a constant), that way out stays: it resumes before what was read then,
-        // and a jump to this one would resume after it with the constant that no longer holds.
-        if (epochSites_.empty() || epochSites_.back().first != a_.here())
-            epochSites_.emplace_back(a_.here(), &bad);
-        return;
-    }
-    a_.cmpI32(mem(R12, kVmGlobalEpoch), std::int32_t(vm_.globalEpoch));
-    a_.jcc(CNE, bad);
+    // When that instruction is a check's already (the check before made no code: a global read as a constant), that way out
+    // stays: it resumes before what was read then, and a jump to this one would resume after it with the constant that no
+    // longer holds. (On x86-64 each place has bytes of its own, the first of which is run first.)
+    if (epochSites_.empty() || epochSites_.back().first != a_.here())
+        epochSites_.emplace_back(a_.patchSite(), &bad);
 }
 
 JSTypedArray* Baseline::ssaKnownTyped(std::uint32_t v, ElemKind kind) const

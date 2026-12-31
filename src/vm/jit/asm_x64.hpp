@@ -466,9 +466,6 @@ public:
         pop(a);
     }
     void nop() {}
-    /// Whether code made before may be changed at its epoch checks: no, those compare the VM's epoch here (compiled code
-    /// has no register free to call `Stubs::boxMoved` through: `callStub` takes rdx).
-    static constexpr bool kPatches = false;
     /// Whether a look at the host's interrupt flag may be left out until the host sets a handler, a jump then written over
     /// the place (`VM::interruptArmed`): yes.
     static constexpr bool kPatchesPoll = true;
@@ -523,6 +520,15 @@ public:
     {
         movImm(RDX, reinterpret_cast<std::uint64_t>(stub));
         callReg(RDX);
+    }
+    /// The same for `Stubs::boxMoved`, which keeps all registers: rdx too (twice, for the stack's alignment).
+    void callBoxMoved(const void* stub)
+    {
+        push(RDX);
+        push(RDX);
+        callStub(stub);
+        pop(RDX);
+        pop(RDX);
     }
     static constexpr bool kStubs = true;
     void usePool() noexcept {}

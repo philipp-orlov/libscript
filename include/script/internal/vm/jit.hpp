@@ -368,17 +368,13 @@ struct Tier2Code
     // One per compiled function, freed when its code is: from the payload pool, as are its tables (`Vec`).
     static void* operator new(std::size_t bytes) { return PoolAlloc<char>().allocate(bytes); }
     static void operator delete(void* p, std::size_t bytes) noexcept { PoolAlloc<char>().deallocate(static_cast<char*>(p), bytes); }
-    std::uint32_t epoch = 0;                                      ///< `VM::globalEpoch` as it was made
-    /// Where it relies on that: the offset of an instruction, and of the way out a jump there goes to once the epoch moves.
+    /// Where it relies on what it took for constant: the offset of an instruction, and of the way out a jump there goes to once that
+    /// changes.
     Vec<std::pair<std::uint32_t, std::uint32_t>> epochSites;
     VM* listed = nullptr;                                         ///< whose `epochCodes` it is in
     Vec<const void*> rests;                                       ///< the watched things it rests on (`VM::compileRests`), sorted
-    bool patched = false;  ///< its epoch checks are `epochSites`, written over once it no longer holds; else it compares `epoch`
     /// Whether something it took for constant has changed since it was made.
-    bool outdated(std::uint32_t globalEpoch) const noexcept
-    {
-        return patched ? !epochSites.empty() && !listed : epoch != globalEpoch;
-    }
+    bool outdated() const noexcept { return !epochSites.empty() && !listed; }
     /// Where a loop of it goes round with no look at the host's interrupt flag (made while the host had no interrupt
     /// handler): the offset of an instruction, and of the way out a jump there goes to once the host sets a handler.
     Vec<std::pair<std::uint32_t, std::uint32_t>> pollSites;

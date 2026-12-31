@@ -637,14 +637,13 @@ awaited in a loop, costs no promise, no generator and no job. `AsyncEnter` and `
 frame when the job's frame awaits its result.
 
 `SCRIPT_VM_SSA` sets the mode: 0 off, 1 every instruction through the baseline templates, 2 (the
-default) with its own fast paths. On x86-64, whose code is not patched (`Asm::kPatches`), what arm64 writes over with a
-jump is checked against the VM's epoch, which moves instead (`VM::functionMade`).
+default) with its own fast paths.
 
 **What code rests on.** Optimized code takes a global, a variable of a closure or a method for a constant while it stays as
 it is. Each such thing it used is in `Tier2Code::rests` (`VM::restOn`: the watch byte of a global's slot, a `Box`, the
 `Rare` of a prototype). When a watched thing changes, `VM::epochMoved` writes the jumps into the code that rests on it, and
 other code goes on. A change that is not of one such thing (a global deleted, a buffer detached) names none, and all code
-leaves. On x86-64 the code compares the epoch, so it leaves for any change.
+leaves. On x86-64 the place of such a jump is a nop of five bytes in one aligned word (`X64::patchSite`).
 A variable of a closure is such a constant only while its block has one function (`CodeBlock::only`). A generator's function
 runs another block (`GenPlan::start`), so its body finds the function through that block. When a second function with the same
 body is made, `VM::functionMade` moves the epoch for the body, and the code of the body and of its step leaves.

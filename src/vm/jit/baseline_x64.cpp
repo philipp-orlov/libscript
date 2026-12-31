@@ -550,7 +550,7 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmOptExit(VM* vm, std::uint32_t in
             }
             kind = 2;
         }
-        if (kind == 0 && code->tier2 && code->tier2->outdated(vm->globalEpoch)) {
+        if (kind == 0 && code->tier2 && code->tier2->outdated()) {
             // Something it took for constant has changed: no site is to blame, and the next compile takes it in.
             retireTier2(*vm, code);
             return handOverStep(*vm, stepInstruction(*vm, index));
@@ -1044,7 +1044,6 @@ struct CompileTime
 bool installTier2(VM* vm, CodeBlock* code, const WaitingFrame& frame, bool* later)
 {
     const VM::CodeWork busy(*vm);
-    const std::uint32_t epoch = vm->globalEpoch;
     const CodeLimit within(vm->ctx.options.jit.codeCacheLimit);
     if (vm->ctx.options.helperThreads)
         prepareCode();
@@ -1074,7 +1073,6 @@ bool installTier2(VM* vm, CodeBlock* code, const WaitingFrame& frame, bool* late
         releaseTier2(t, vm);
         return false;
     }
-    t->epoch = epoch;
     t->rests = std::move(rests);
     if (!t->epochSites.empty()) {
         try {
@@ -8697,7 +8695,7 @@ void VM::ageCode() noexcept
             ++code->codeAge;
         // Optimized code that took for constant what has changed would leave at its next run: out of use now, so that the
         // next collection frees it with the old value, whether it runs again or not. A frame in it leaves it itself.
-        if (const Tier2Code* t = code->tier2; t && t->patched && !t->retired && t->outdated(globalEpoch) &&
+        if (const Tier2Code* t = code->tier2; t && !t->retired && t->outdated() &&
                                               std::none_of(frameBase, frameTop, [&](const Frame& f) { return f.code == code; }))
             retireTier2(*this, code);
 #if defined(__aarch64__)

@@ -1780,11 +1780,8 @@ private:
     {
         a_.andI8(mem(box, kHdrAux), std::uint8_t(~Box::kWatched));
         a_.orI8(mem(box, kHdrAux), Box::kNotConstant);
-        if (Asm::kPatches) {
-            a_.mov(mem(R12, std::int32_t(offsetof(VM, movedBox))), box);
-            a_.callStub(stubs().boxMoved);
-        } else
-            a_.inc32(mem(R12, kVmGlobalEpoch));
+        a_.mov(mem(R12, std::int32_t(offsetof(VM, movedBox))), box);
+        a_.callBoxMoved(stubs().boxMoved);
     }
     void needInt(Reg v, Label& bad)
     {

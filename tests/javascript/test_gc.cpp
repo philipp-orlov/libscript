@@ -410,9 +410,7 @@ TEST(garbageHeldThroughAnArrayGoes)
     CHECK(ctx.stats().liveObjects < before.liveObjects + 2000);  // of 480,000 made; 60 of the owners are kept
 }
 
-#if defined(__aarch64__)
-// Optimized code takes the value of a global that does not change for a constant. (x86-64 code is not told of a change: it
-// finds out at its next run.)
+// Optimized code takes the value of a global that does not change for a constant.
 TEST(whatAReplacedGlobalHeldGoesThoughItsReadersDoNotRunAgain)
 {
     for (unsigned helpers : {0u, 4u}) {
@@ -446,7 +444,6 @@ TEST(whatAReplacedGlobalHeldGoesThoughItsReadersDoNotRunAgain)
         CHECK_EQ(ctx.eval("run(300000); replaced(100000); replaced(200000)").toString(), std::string("3999850000"));
     }
 }
-#endif
 
 // Compiled code pushes a frame without `new.target` when the function does not read it: what an earlier frame in the same
 // place left there may be a function that a collection freed, with its memory given back.

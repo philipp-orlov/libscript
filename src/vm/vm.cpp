@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
+#include "script/internal/ecmascript/function_texts.hpp"
 #include "script/internal/ecmascript/object.hpp"
 #include "script/internal/vm/vm.hpp"
 
@@ -581,6 +582,8 @@ void VM::shrinkIdleBuffers() noexcept
             k = std::move(keptFunctions.back());
             keptFunctions.pop_back();
         }
+    if (functionTexts)
+        functionTexts->idle();
     // (Not `boxScratch`: a collection comes while a closure is made from it.)
     shrinkIfIdle(rejectedUnhandled, 64);
     jobs.shrinkIfIdle(256);

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "script/internal/helpers.hpp"
+#include "script/internal/common.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -58,8 +59,18 @@ inline void relax() noexcept
 void helper(Pool& p) noexcept
 {
     std::unique_lock<std::mutex> lock(p.mutex);
+    bool dirty = false;  // work has run since this thread last gave its cached blocks back
     for (std::uint64_t seen = 0;;) {
-        p.wake.wait(lock, [&] { return (p.places && p.job != seen) || p.asked || !p.given.empty() || !p.soon.empty(); });
+        const auto ready = [&] { return (p.places && p.job != seen) || p.asked || !p.given.empty() || !p.soon.empty(); };
+        if (dirty && !ready()) {
+            // Before it sleeps: what it keeps for itself would lie there.
+            dirty = false;
+            lock.unlock();
+            payload_cache::flushThisThread();
+            lock.lock();
+        }
+        p.wake.wait(lock, ready);
+        dirty = true;
         if ((!p.places || p.job == seen) && !p.asked) {
             const bool soon = !p.soon.empty();
             auto& from = soon ? p.soon : p.given;

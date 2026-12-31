@@ -36,6 +36,8 @@ mem::SizeClassPool& payloadPool()
         options.maxSlabsPerClass = std::size_t{1} << 16;
         options.maxLargeBlocks = std::size_t{1} << 16;
         options.threadCacheBlocks = 32;
+        options.threadCacheMinBytes = payload_cache::kMaxBytes + 1;  // (smaller ones are cached by `payload_cache`)
+        options.threadCacheMaxBytes = std::size_t{32} << 10;
         options.hugeLargeBytes = std::size_t{2} << 20;  // a large string or buffer: one page fault for each 2 MiB
         options.verifyBlocks = false;      // every caller is the allocator below; the check costs a bitmap write
         options.name = "script";
@@ -350,6 +352,7 @@ void* refill(std::size_t bytes)
 void flushThisThread() noexcept
 {
     flush(t_cache);
+    mem::SlabPool::flushAllThisThread();
 }
 
 namespace {

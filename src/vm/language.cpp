@@ -347,7 +347,15 @@ struct ScriptTexts
             vm.functionTexts = std::make_shared<ecmascript::FunctionTexts>();
         texts = vm.functionTexts.get();
         texts->begin(source.size());
+        texts->enter();
     }
+    ~ScriptTexts()
+    {
+        if (texts)
+            texts->leave();
+    }
+    ScriptTexts(const ScriptTexts&) = delete;
+    ScriptTexts& operator=(const ScriptTexts&) = delete;
 };
 
 CodeBlock* VM::keptText(std::string_view text, std::uint64_t sort, std::size_t* place)

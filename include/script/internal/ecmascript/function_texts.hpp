@@ -71,6 +71,7 @@ public:
     /// when the function that has them is called.
     static constexpr std::size_t kLateBytes = 64 * 1024;
     static constexpr std::size_t kFunctionBytes = 32;        ///< likewise a smaller function
+    static constexpr std::size_t kMaxSourceBytes = std::size_t(16) << 20;  ///< the most program text kept
 
     /// A program of `bytes`, at least `kProgramBytes`, is about to be parsed: looks through the one before it. (Most programs
     /// come once: those cost nothing.) Forgets the programs that the last few had nothing of.
@@ -79,6 +80,17 @@ public:
     const FunctionSummary* find(std::string_view rest, bool isDeclaration);
     /// The program that `begin` was called for is compiled, of these functions besides those that were found.
     void keep(std::shared_ptr<const std::string_view> source, std::shared_ptr<const ProgramFunctions> functions);
+    /// Forgets every program.
+    void clear() noexcept;
+    /// Around the parse and the compile of a program: what `find` gave stays valid between them.
+    void enter() noexcept { ++users_; }
+    void leave() noexcept { --users_; }
+    /// A collection: the programs go once a few have passed with no new program.
+    void idle() noexcept
+    {
+        if (!users_ && ++idle_ > 2)
+            clear();
+    }
 
 private:
     static constexpr std::size_t kHashed = kFunctionBytes;  ///< the bytes of a text that name its list
@@ -101,12 +113,16 @@ private:
 
     static std::uint64_t hashOf(std::string_view text) noexcept;
     void list(Program& program);
+    std::list<Program>::iterator drop(std::list<Program>::iterator program) noexcept;
 
     std::unordered_map<std::uint64_t, std::vector<Known>> functions_;
     std::size_t count_ = 0;
     std::list<Program> programs_;
     std::uint32_t program_ = 0;
     bool late_ = false;  ///< it is one of `kLateBytes`
+    std::size_t retainedBytes_ = 0;  ///< the text of `programs_`
+    unsigned users_ = 0;             ///< programs being parsed and compiled
+    unsigned idle_ = 0;              ///< collections since the last program
 };
 
 }  // namespace ecmascript

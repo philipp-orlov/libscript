@@ -25,25 +25,35 @@ std::uint64_t FunctionTexts::hashOf(std::string_view text) noexcept
     return h;
 }
 
+std::list<FunctionTexts::Program>::iterator FunctionTexts::drop(std::list<Program>::iterator p) noexcept
+{
+    if (p->listed)
+        for (auto it = functions_.begin(); it != functions_.end();) {
+            auto& list = it->second;
+            const std::size_t before = list.size();
+            list.erase(std::remove_if(list.begin(), list.end(), [&](const Known& k) { return k.program == &*p; }), list.end());
+            count_ -= before - list.size();
+            it = list.empty() ? functions_.erase(it) : std::next(it);
+        }
+    retainedBytes_ -= p->source->size();
+    return programs_.erase(p);
+}
+
+void FunctionTexts::clear() noexcept
+{
+    functions_.clear();
+    programs_.clear();
+    count_ = 0;
+    retainedBytes_ = 0;
+}
+
 void FunctionTexts::begin(std::size_t bytes)
 {
     ++program_;
+    idle_ = 0;
     late_ = bytes >= kLateBytes;
-    for (auto p = programs_.begin(); p != programs_.end();) {
-        if (p->used + kKept >= program_) {
-            ++p;
-            continue;
-        }
-        if (p->listed)
-            for (auto it = functions_.begin(); it != functions_.end();) {
-                auto& list = it->second;
-                const std::size_t before = list.size();
-                list.erase(std::remove_if(list.begin(), list.end(), [&](const Known& k) { return k.program == &*p; }), list.end());
-                count_ -= before - list.size();
-                it = list.empty() ? functions_.erase(it) : std::next(it);
-            }
-        p = programs_.erase(p);
-    }
+    for (auto p = programs_.begin(); p != programs_.end();)
+        p = p->used + kKept >= program_ ? std::next(p) : drop(p);
     for (Program& p : programs_)
         if (!p.listed)
             list(p);
@@ -83,8 +93,13 @@ const FunctionSummary* FunctionTexts::find(std::string_view rest, bool isDeclara
 
 void FunctionTexts::keep(std::shared_ptr<const std::string_view> source, std::shared_ptr<const ProgramFunctions> functions)
 {
-    if (source && functions && !functions->functions.empty())
-        programs_.push_back(Program{std::move(source), std::move(functions), program_});
+    if (!source || !functions || functions->functions.empty() || source->size() > kMaxSourceBytes)
+        return;
+    retainedBytes_ += source->size();
+    programs_.push_back(Program{std::move(source), std::move(functions), program_});
+    // (The oldest go first; not while an outer parse may hold what `find` gave from them.)
+    while (retainedBytes_ > kMaxSourceBytes && programs_.size() > 1 && users_ <= 1)
+        drop(programs_.begin());
 }
 
 }  // namespace ecmascript

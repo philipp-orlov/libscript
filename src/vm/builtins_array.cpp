@@ -1601,7 +1601,7 @@ NATIVE(scriptHole)
 }  // namespace
 }  // namespace bi
 
-JSArray* arrayOfZeros(VM* vm, std::uint32_t n) noexcept
+SCRIPT_JIT_ABI JSArray* arrayOfZeros(VM* vm, std::uint32_t n) noexcept
 {
     try {
         // (A few have a cell of the size that compiled code takes: this fills the room from which the next ones come.)
@@ -1620,8 +1620,8 @@ const ArrayHelper* arrayHelperOf(FastNative native) noexcept
 {
     using namespace bi;
     using W = std::uint64_t;
-    static constexpr ArrayHelper own = {[](VM*, W a, W) noexcept -> W { return JSValue::boolean(isArray(JSValue::raw(a))).bits; }, 1, true, false, false};
-    static constexpr ArrayHelper filled = {[](VM* vm, W a, W) noexcept -> W {
+    static constexpr ArrayHelper own = {[](VM*, W a, W) SCRIPT_JIT_ABI noexcept -> W { return JSValue::boolean(isArray(JSValue::raw(a))).bits; }, 1, true, false, false};
+    static constexpr ArrayHelper filled = {[](VM* vm, W a, W) SCRIPT_JIT_ABI noexcept -> W {
         const JSValue v = JSValue::raw(a);
         try {
             // (The usual array first, with nothing to call.)
@@ -1633,17 +1633,17 @@ const ArrayHelper* arrayHelperOf(FastNative native) noexcept
         const JSValue all[2] = {JSValue::undefined(), v};
         return directFilledLike(vm, all, 1);
     }, 1, false, false, true, 2};
-    static constexpr ArrayHelper zeroed = {[](VM* vm, W n, W) noexcept -> W {
+    static constexpr ArrayHelper zeroed = {[](VM* vm, W n, W) SCRIPT_JIT_ABI noexcept -> W {
         try {
             return zeros(*vm, std::uint32_t(JSValue::raw(n).asInt32())).bits;
         } catch (...) {
             return 0;
         }
     }, 1, false, false, true, 1};
-    static constexpr ArrayHelper like = {[](VM* vm, W a, W ctor) noexcept -> W {
+    static constexpr ArrayHelper like = {[](VM* vm, W a, W ctor) SCRIPT_JIT_ABI noexcept -> W {
         return JSValue::int32(plainLike(*vm, JSValue::raw(ctor), JSValue::raw(a))).bits;
     }, 2, false, false, false};
-    static constexpr ArrayHelper cut = {[](VM* vm, W a, W n) noexcept -> W {
+    static constexpr ArrayHelper cut = {[](VM* vm, W a, W n) SCRIPT_JIT_ABI noexcept -> W {
         try {
             auto* const out = static_cast<JSArray*>(asObject(JSValue::raw(a)));
             const std::uint32_t to = std::uint32_t(JSValue::raw(n).asInt32());
@@ -1659,15 +1659,15 @@ const ArrayHelper* arrayHelperOf(FastNative native) noexcept
             return 0;
         }
     }, 2, false, true, false};
-    static constexpr ArrayHelper flat = {[](VM* vm, W out, W v) noexcept -> W {
+    static constexpr ArrayHelper flat = {[](VM* vm, W out, W v) SCRIPT_JIT_ABI noexcept -> W {
         try {
             return flatAdd(*vm, JSValue::raw(out), JSValue::raw(v)) ? JSValue::undefined().bits : 0;
         } catch (...) {
             return 0;
         }
     }, 2, false, true, false};
-    static constexpr ArrayHelper sized = {[](VM*, W a, W) noexcept -> W { return JSValue::int32(typedSizeOf(JSValue::raw(a))).bits; }, 1, false, false, false};
-    static constexpr ArrayHelper alike = {[](VM* vm, W a, W n) noexcept -> W {
+    static constexpr ArrayHelper sized = {[](VM*, W a, W) SCRIPT_JIT_ABI noexcept -> W { return JSValue::int32(typedSizeOf(JSValue::raw(a))).bits; }, 1, false, false, false};
+    static constexpr ArrayHelper alike = {[](VM* vm, W a, W n) SCRIPT_JIT_ABI noexcept -> W {
         try {
             return typedAlike(*vm, JSValue::raw(a), std::uint32_t(JSValue::raw(n).asInt32())).bits;
         } catch (...) {

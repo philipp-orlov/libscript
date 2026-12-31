@@ -3178,30 +3178,30 @@ struct TextStubs
     void* appendAll = nullptr;
 };
 
-std::uint64_t graphTextOrder(std::uint64_t x, std::uint64_t y) noexcept;
-std::uint64_t graphLocaleOrder(std::uint64_t x, std::uint64_t y) noexcept;
-std::uint64_t graphJoin(VM* vm, std::uint64_t x, std::uint64_t y) noexcept;
-std::uint64_t graphJoinUnit(VM* vm, std::uint64_t x, std::uint64_t unit) noexcept;
-std::uint64_t graphAppend(VM* vm, std::uint64_t x, std::uint64_t y) noexcept;
-std::uint64_t graphAppendUnit(VM* vm, std::uint64_t x, std::uint64_t unit) noexcept;
-void graphTrim(VM* vm, std::uint64_t s) noexcept;
+SCRIPT_JIT_ABI std::uint64_t graphTextOrder(std::uint64_t x, std::uint64_t y) noexcept;
+SCRIPT_JIT_ABI std::uint64_t graphLocaleOrder(std::uint64_t x, std::uint64_t y) noexcept;
+SCRIPT_JIT_ABI std::uint64_t graphJoin(VM* vm, std::uint64_t x, std::uint64_t y) noexcept;
+SCRIPT_JIT_ABI std::uint64_t graphJoinUnit(VM* vm, std::uint64_t x, std::uint64_t unit) noexcept;
+SCRIPT_JIT_ABI std::uint64_t graphAppend(VM* vm, std::uint64_t x, std::uint64_t y) noexcept;
+SCRIPT_JIT_ABI std::uint64_t graphAppendUnit(VM* vm, std::uint64_t x, std::uint64_t unit) noexcept;
+SCRIPT_JIT_ABI void graphTrim(VM* vm, std::uint64_t s) noexcept;
 const TextStubs& textStubs(VM& vm);
-double graphRemainder(double x, double y) noexcept;
-double graphPower(double x, double y) noexcept;
-std::uint64_t graphReadAny(VM* vm, std::uint64_t cell, Key key) noexcept;
-std::uint64_t graphReadValue(VM* vm, std::uint64_t value, Key key) noexcept;
-std::uint64_t graphNextChar(VM* vm, std::uint64_t text, std::uint64_t index) noexcept;
-std::uint64_t graphCharCode(VM*, std::uint64_t text, std::uint32_t index, std::uint32_t pair) noexcept;
-std::uint64_t graphTypedRead(std::uint64_t cell, std::uint32_t i) noexcept;
-std::uint64_t graphReadBelow(VM* vm, std::uint64_t cell, std::int32_t i) noexcept;
-std::uint64_t graphNameOf(std::uint64_t cell, VM* vm) noexcept;
-std::uint64_t graphReadNamed(VM* vm, std::uint64_t cell, std::uint64_t name) noexcept;
-std::uint64_t graphReadKeyed(VM* vm, std::uint64_t cell, std::uint64_t name) noexcept;
+SCRIPT_JIT_ABI double graphRemainder(double x, double y) noexcept;
+SCRIPT_JIT_ABI double graphPower(double x, double y) noexcept;
+SCRIPT_JIT_ABI std::uint64_t graphReadAny(VM* vm, std::uint64_t cell, Key key) noexcept;
+SCRIPT_JIT_ABI std::uint64_t graphReadValue(VM* vm, std::uint64_t value, Key key) noexcept;
+SCRIPT_JIT_ABI std::uint64_t graphNextChar(VM* vm, std::uint64_t text, std::uint64_t index) noexcept;
+SCRIPT_JIT_ABI std::uint64_t graphCharCode(VM*, std::uint64_t text, std::uint32_t index, std::uint32_t pair) noexcept;
+SCRIPT_JIT_ABI std::uint64_t graphTypedRead(std::uint64_t cell, std::uint32_t i) noexcept;
+SCRIPT_JIT_ABI std::uint64_t graphReadBelow(VM* vm, std::uint64_t cell, std::int32_t i) noexcept;
+SCRIPT_JIT_ABI std::uint64_t graphNameOf(std::uint64_t cell, VM* vm) noexcept;
+SCRIPT_JIT_ABI std::uint64_t graphReadNamed(VM* vm, std::uint64_t cell, std::uint64_t name) noexcept;
+SCRIPT_JIT_ABI std::uint64_t graphReadKeyed(VM* vm, std::uint64_t cell, std::uint64_t name) noexcept;
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
 extern int graphCount;
 #endif
-std::uint64_t graphIsArray(std::uint64_t x) noexcept;
-std::uint64_t graphOrder(std::uint64_t x, std::uint64_t y, std::uint64_t op) noexcept;
+SCRIPT_JIT_ABI std::uint64_t graphIsArray(std::uint64_t x) noexcept;
+SCRIPT_JIT_ABI std::uint64_t graphOrder(std::uint64_t x, std::uint64_t y, std::uint64_t op) noexcept;
 
 /// The nodes of `f` into `G`; `need`: registers from the frame's first to past the largest frame a direct call pushes. Why not, or null.
 const char* lowerGraph(Baseline& base, const graph::Front& f, std::vector<std::uint8_t>& notes, const WaitingFrame& waiting, graph::Graph& G,

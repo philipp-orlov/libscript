@@ -13,20 +13,20 @@ namespace internal {
 namespace vm {
 
 /// What `TextStubs::order` says of two strings, one of which is not in one piece of units.
-std::uint64_t graphTextOrder(std::uint64_t x, std::uint64_t y) noexcept
+SCRIPT_JIT_ABI std::uint64_t graphTextOrder(std::uint64_t x, std::uint64_t y) noexcept
 {
     return std::uint64_t(2 + compareStrings(JSValue::raw(x), JSValue::raw(y)));
 }
 
 /// The same by `localeCompare`; 0 when a collator has to say.
-std::uint64_t graphLocaleOrder(std::uint64_t x, std::uint64_t y) noexcept
+SCRIPT_JIT_ABI std::uint64_t graphLocaleOrder(std::uint64_t x, std::uint64_t y) noexcept
 {
     int order;
     return localeOrder(JSValue::raw(x), JSValue::raw(y), &order) ? std::uint64_t(2 + order) : 0;
 }
 
 /// `x + y` of two that are no objects; 0 when it throws (the baseline code does it again).
-std::uint64_t graphJoin(VM* vm, std::uint64_t x, std::uint64_t y) noexcept
+SCRIPT_JIT_ABI std::uint64_t graphJoin(VM* vm, std::uint64_t x, std::uint64_t y) noexcept
 {
     try {
         const JSValue r = add(*vm, JSValue::raw(x), JSValue::raw(y));
@@ -37,7 +37,7 @@ std::uint64_t graphJoin(VM* vm, std::uint64_t x, std::uint64_t y) noexcept
     }
     return 0;
 }
-std::uint64_t graphJoinUnit(VM* vm, std::uint64_t x, std::uint64_t unit) noexcept
+SCRIPT_JIT_ABI std::uint64_t graphJoinUnit(VM* vm, std::uint64_t x, std::uint64_t unit) noexcept
 {
     const Char c = Char(unit);
     try {
@@ -46,7 +46,7 @@ std::uint64_t graphJoinUnit(VM* vm, std::uint64_t x, std::uint64_t unit) noexcep
         return 0;
     }
 }
-std::uint64_t graphAppend(VM* vm, std::uint64_t x, std::uint64_t y) noexcept
+SCRIPT_JIT_ABI std::uint64_t graphAppend(VM* vm, std::uint64_t x, std::uint64_t y) noexcept
 {
     JSValue slot = JSValue::raw(x);
     try {
@@ -61,7 +61,7 @@ std::uint64_t graphAppend(VM* vm, std::uint64_t x, std::uint64_t y) noexcept
 }
 
 /// The same of a character by its code.
-std::uint64_t graphAppendUnit(VM* vm, std::uint64_t x, std::uint64_t unit) noexcept
+SCRIPT_JIT_ABI std::uint64_t graphAppendUnit(VM* vm, std::uint64_t x, std::uint64_t unit) noexcept
 {
     const Char c = Char(unit);
     try {
@@ -75,7 +75,7 @@ std::uint64_t graphAppendUnit(VM* vm, std::uint64_t x, std::uint64_t unit) noexc
 }
 
 /// A large string that grew in its register, and is held by more now (`Op::Unshare`).
-void graphTrim(VM* vm, std::uint64_t s) noexcept { vm->ctx.trimString(asString(JSValue::raw(s))); }
+SCRIPT_JIT_ABI void graphTrim(VM* vm, std::uint64_t s) noexcept { vm->ctx.trimString(asString(JSValue::raw(s))); }
 
 #if defined(__x86_64__)
 /// (There are too few registers: whoever asks goes the way of the runtime's functions.)

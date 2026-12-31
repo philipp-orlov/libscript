@@ -16,10 +16,10 @@ namespace script {
 namespace internal {
 namespace vm {
 
-double graphRemainder(double x, double y) noexcept { return remainderOf(x, y); }
-double graphPower(double x, double y) noexcept { return power(x, y); }
+SCRIPT_JIT_ABI double graphRemainder(double x, double y) noexcept { return remainderOf(x, y); }
+SCRIPT_JIT_ABI double graphPower(double x, double y) noexcept { return power(x, y); }
 /// What `key` reads on `cell`, by the megamorphic table, which learns it: borrowed; 0 when that is not a plain read.
-std::uint64_t graphReadAny(VM* vm, std::uint64_t cell, Key key) noexcept
+SCRIPT_JIT_ABI std::uint64_t graphReadAny(VM* vm, std::uint64_t cell, Key key) noexcept
 {
     if (!isObject(JSValue::raw(cell)))
         return 0;
@@ -28,14 +28,14 @@ std::uint64_t graphReadAny(VM* vm, std::uint64_t cell, Key key) noexcept
     return megaReadPlain(*vm, o, key, &found) ? found.bits : 0;
 }
 /// What `key` reads on `value`, a number, a string or a truth value too: 0 when that is not a plain read.
-std::uint64_t graphReadValue(VM* vm, std::uint64_t value, Key key) noexcept
+SCRIPT_JIT_ABI std::uint64_t graphReadValue(VM* vm, std::uint64_t value, Key key) noexcept
 {
     const JSValue v = JSValue::raw(value);
     JSObject* const proto = v.isNumber() ? vm->protos.number : isString(v) ? vm->protos.string : v.isBool() ? vm->protos.boolean : nullptr;
     return proto ? graphReadAny(vm, toJSValue(proto).bits, key) : graphReadAny(vm, value, key);
 }
 /// `Object.create(proto)`; 0 where `proto` is no object.
-static std::uint64_t graphCreate(VM* vm, std::uint64_t proto) noexcept
+static SCRIPT_JIT_ABI std::uint64_t graphCreate(VM* vm, std::uint64_t proto) noexcept
 {
     if (!isObject(JSValue::raw(proto)))
         return 0;
@@ -46,7 +46,7 @@ static std::uint64_t graphCreate(VM* vm, std::uint64_t proto) noexcept
     }
 }
 /// The symbols that name properties of `value`, where there are none: a new array; else 0.
-static std::uint64_t graphNoSymbols(VM* vm, std::uint64_t value) noexcept
+static SCRIPT_JIT_ABI std::uint64_t graphNoSymbols(VM* vm, std::uint64_t value) noexcept
 {
     if (!isObject(JSValue::raw(value)))
         return 0;
@@ -61,7 +61,7 @@ static std::uint64_t graphNoSymbols(VM* vm, std::uint64_t value) noexcept
     }
 }
 /// How many names `Object.keys` finds in the plain object `cell`: a number, or 0 for what is not that.
-static std::uint64_t graphKeyCount(VM* vm, std::uint64_t cell) noexcept
+static SCRIPT_JIT_ABI std::uint64_t graphKeyCount(VM* vm, std::uint64_t cell) noexcept
 {
     const JSValue o = JSValue::raw(cell);
     if (!isObject(o) || asObject(o)->cls() != ObjClass::Plain)
@@ -84,7 +84,7 @@ static std::uint64_t graphKeyCount(VM* vm, std::uint64_t cell) noexcept
     return JSValue::int32(std::int32_t(static_cast<JSArray*>(asObject(names))->length)).bits;
 }
 /// `{ ...source }` into the new object `cell`: true when it was done in one go (`takeAllFrom`, `mergeFrom`), else 0 and nothing is done.
-static std::uint64_t graphSpread(VM* vm, std::uint64_t cell, std::uint64_t source) noexcept
+static SCRIPT_JIT_ABI std::uint64_t graphSpread(VM* vm, std::uint64_t cell, std::uint64_t source) noexcept
 {
     const JSValue from = JSValue::raw(source);
     JSObject* const into = asObject(JSValue::raw(cell));
@@ -95,7 +95,7 @@ static std::uint64_t graphSpread(VM* vm, std::uint64_t cell, std::uint64_t sourc
     }
 }
 /// The character at `index` of a string that is walked, the mark of the end past it, or 0 for one of two units.
-std::uint64_t graphNextChar(VM* vm, std::uint64_t text, std::uint64_t index) noexcept
+SCRIPT_JIT_ABI std::uint64_t graphNextChar(VM* vm, std::uint64_t text, std::uint64_t index) noexcept
 {
     try {
         const StringView s = asString(JSValue::raw(text))->text();
@@ -110,7 +110,7 @@ std::uint64_t graphNextChar(VM* vm, std::uint64_t text, std::uint64_t index) noe
     }
 }
 /// The unit at `index` of a string that is still in pieces (they are joined), or with `pair` the code point there, and 1; 0 where it cannot be made.
-std::uint64_t graphCharCode(VM*, std::uint64_t text, std::uint32_t index, std::uint32_t pair) noexcept
+SCRIPT_JIT_ABI std::uint64_t graphCharCode(VM*, std::uint64_t text, std::uint32_t index, std::uint32_t pair) noexcept
 {
     try {
         const StringView s = asString(JSValue::raw(text))->text();
@@ -121,7 +121,7 @@ std::uint64_t graphCharCode(VM*, std::uint64_t text, std::uint32_t index, std::u
     }
 }
 /// `delete o[key]` of a plain object and a name or a symbol: true, or 0 where the runtime has to say.
-static std::uint64_t graphDelete(VM* vm, std::uint64_t cell, std::uint64_t key) noexcept
+static SCRIPT_JIT_ABI std::uint64_t graphDelete(VM* vm, std::uint64_t cell, std::uint64_t key) noexcept
 {
     const JSValue o = JSValue::raw(cell), k = JSValue::raw(key);
     if (!isObject(o) || asObject(o)->cls() != ObjClass::Plain || !(isSymbol(k) || (isString(k) && asString(k)->interned)))
@@ -133,7 +133,7 @@ static std::uint64_t graphDelete(VM* vm, std::uint64_t cell, std::uint64_t key) 
     }
 }
 /// Element `i` of the typed array `cell`: a number, or 0 for what is not that.
-std::uint64_t graphTypedRead(std::uint64_t cell, std::uint32_t i) noexcept
+SCRIPT_JIT_ABI std::uint64_t graphTypedRead(std::uint64_t cell, std::uint32_t i) noexcept
 {
     const auto* t = static_cast<const JSTypedArray*>(asObject(JSValue::raw(cell)));
     if (t->kind == ElemKind::BigInt64 || t->kind == ElemKind::BigUint64)
@@ -143,7 +143,7 @@ std::uint64_t graphTypedRead(std::uint64_t cell, std::uint32_t i) noexcept
     return loadNumber(t->kind, t->data + std::size_t(i) * kElemSize[std::size_t(t->kind)]).bits;
 }
 /// What the plain array `cell` has under the negative number `i`, a name: undefined, or 0 when it may have something.
-std::uint64_t graphReadBelow(VM* vm, std::uint64_t cell, std::int32_t i) noexcept
+SCRIPT_JIT_ABI std::uint64_t graphReadBelow(VM* vm, std::uint64_t cell, std::int32_t i) noexcept
 {
     Char text[11];
     Char* p = text + 11;
@@ -160,14 +160,14 @@ std::uint64_t graphReadBelow(VM* vm, std::uint64_t cell, std::int32_t i) noexcep
     return JSValue::undefined().bits;
 }
 /// The string of the table of names that has the characters of `cell`, or 0.
-std::uint64_t graphNameOf(std::uint64_t cell, VM* vm) noexcept
+SCRIPT_JIT_ABI std::uint64_t graphNameOf(std::uint64_t cell, VM* vm) noexcept
 {
     StringCell* const text = asString(JSValue::raw(cell));
     StringCell* const s = vm->ctx.stringTable.find(text->text(), text->hash());
     return s ? JSValue::cell(s).bits : 0;
 }
 /// What `cell[name]` reads, `name` anything but an object: 0 when that is no plain read.
-std::uint64_t graphReadNamed(VM* vm, std::uint64_t cell, std::uint64_t name) noexcept
+SCRIPT_JIT_ABI std::uint64_t graphReadNamed(VM* vm, std::uint64_t cell, std::uint64_t name) noexcept
 {
     const JSValue k = JSValue::raw(name);
     if (isString(k) ? asString(k)->interned : isSymbol(k) && !static_cast<ecmascript::SymbolCell*>(k.asCell())->isPrivate) {
@@ -181,12 +181,12 @@ std::uint64_t graphReadNamed(VM* vm, std::uint64_t cell, std::uint64_t name) noe
 
 /// The same of an array too, whose elements and length it reads: for a step that is not moved.
 /// `Op::GetSuperCtorOf`: the class that the class `cell` extends; 0 when it is none.
-static std::uint64_t graphParentOf(VM* vm, std::uint64_t cell) noexcept
+static SCRIPT_JIT_ABI std::uint64_t graphParentOf(VM* vm, std::uint64_t cell) noexcept
 {
     JSObject* const up = asObject(JSValue::raw(cell))->proto(*vm);
     return up && up->cls() == ObjClass::Function && constructorFunction(static_cast<JSFunction*>(up)) ? toJSValue(up).bits : 0;
 }
-std::uint64_t graphReadKeyed(VM* vm, std::uint64_t cell, std::uint64_t name) noexcept
+SCRIPT_JIT_ABI std::uint64_t graphReadKeyed(VM* vm, std::uint64_t cell, std::uint64_t name) noexcept
 {
     const JSValue base = JSValue::raw(cell), k = JSValue::raw(name);
     if (!isObject(base) || asObject(base)->cls() != ObjClass::Array)
@@ -1183,7 +1183,7 @@ struct GraphLower
     }
 
     /// What `v` is as a number, if no string has to be read and no script run for it; else 0.
-    static std::uint64_t graphPlainNumber(std::uint64_t v) noexcept
+    static SCRIPT_JIT_ABI std::uint64_t graphPlainNumber(std::uint64_t v) noexcept
     {
         const JSValue x = JSValue::raw(v);
         return x.isNumber() ? v : x.isUndefined() ? JSValue::boxDouble(std::nan("")).bits : x.isNull() ? JSValue::int32(0).bits
@@ -2732,7 +2732,7 @@ struct GraphLower
         return std::uint32_t(waiting.R[x.reg + 1u].asInt32()) & walk::kLimit ? 3 : 2;
     }
     /// The `next` of an iterator of the runtime that iterates as made; else 0.
-    static std::uint64_t graphNativeNext(VM* vm, std::uint64_t o) noexcept
+    static SCRIPT_JIT_ABI std::uint64_t graphNativeNext(VM* vm, std::uint64_t o) noexcept
     {
         const JSValue it = JSValue::raw(o);
         return isObject(it) && bi::nativeIterates(*vm, asObject(it)) ? vm->origNativeNext[bi::iteratorStateOf(asObject(it))->family].bits : 0;
@@ -2770,7 +2770,7 @@ struct GraphLower
         ckBits(iterField(o, iterLayout().how, 2), JSValue::int32(how).bits);
     }
     /// One step of a native iterator: what it gives, the mark of the end, or 0 where a step may run script.
-    static std::uint64_t graphNativeStep(VM* vm, std::uint64_t o, std::uint64_t next) noexcept
+    static SCRIPT_JIT_ABI std::uint64_t graphNativeStep(VM* vm, std::uint64_t o, std::uint64_t next) noexcept
     {
         const JSValue it = JSValue::raw(o);
         if (!isObject(it) || asObject(it)->cls() != ObjClass::Iterator)
@@ -2787,7 +2787,7 @@ struct GraphLower
         }
     }
     /// The same of the entries of an array or a typed array, without the pair: the element. (The iterator has its index.)
-    static std::uint64_t graphPairStep(VM* vm, std::uint64_t o) noexcept
+    static SCRIPT_JIT_ABI std::uint64_t graphPairStep(VM* vm, std::uint64_t o) noexcept
     {
         bi::IteratorState* const state = bi::iteratorStateOf(asObject(JSValue::raw(o)));
         if (!state->tame())
@@ -3744,7 +3744,7 @@ struct GraphLower
         auto* f = static_cast<JSFunction*>(asObject(g));
         return (f->flags & JSFunction::kNative) && !otherRealm(B.vm_, f) && f->rare() && f->rare()->boundTarget.isUndefined() ? f : nullptr;
     }
-    static std::uint64_t graphObjectToString(VM* vm, std::uint64_t self) noexcept
+    static SCRIPT_JIT_ABI std::uint64_t graphObjectToString(VM* vm, std::uint64_t self) noexcept
     {
         const JSValue w[1] = {JSValue::raw(self)};
         return scriptVmObjectToString(vm, w, 0);
@@ -4091,6 +4091,9 @@ struct GraphLower
     {
         using namespace graph;
         using Entry = Context::NumberEntry;
+#if defined(_WIN32) && defined(__x86_64__)
+        return false;  // (the call passes its arguments in the System V registers)
+#endif
         const Ins& in = code.code[i_];
         for (unsigned k = 0; k < entry.count; ++k)
             if (!(think(in.b + 2u + k) & ty::Num) || at(reg(in.b + 2u + k)).type == ty::Bool || noted(i_, note::NotNum))
@@ -4132,7 +4135,7 @@ struct GraphLower
     }
     /// A native that runs no script for what is no object (`JSFunction::kTame`) called with such values: 0 when it threw (the call
     /// is then made again outside).
-    static std::uint64_t graphTame(VM* vm, std::uint64_t self, std::uint64_t a, std::uint64_t b, std::uint64_t f, std::uint64_t argc) noexcept
+    static SCRIPT_JIT_ABI std::uint64_t graphTame(VM* vm, std::uint64_t self, std::uint64_t a, std::uint64_t b, std::uint64_t f, std::uint64_t argc) noexcept
     {
         auto* const fn = reinterpret_cast<JSFunction*>(f);
         const Rare* const r = fn->rare();
@@ -4156,12 +4159,12 @@ struct GraphLower
     }
     /// `graphTame` of `slice`, `substring` and `substr`: with whole numbers no native is called.
     template <int How>
-    static std::uint64_t graphSlice(VM* vm, std::uint64_t self, std::uint64_t a, std::uint64_t b, std::uint64_t f, std::uint64_t argc) noexcept
+    static SCRIPT_JIT_ABI std::uint64_t graphSlice(VM* vm, std::uint64_t self, std::uint64_t a, std::uint64_t b, std::uint64_t f, std::uint64_t argc) noexcept
     {
         const std::uint64_t part = bi::sliceOf<How>(*vm, JSValue::raw(self), JSValue::raw(a), JSValue::raw(b));
         return part ? part : graphTame(vm, self, a, b, f, argc);
     }
-    static constexpr std::uint64_t (*kSlices[])(VM*, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t) noexcept = {
+    static constexpr std::uint64_t (SCRIPT_JIT_ABI *kSlices[])(VM*, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t, std::uint64_t) noexcept = {
         &graphSlice<0>, &graphSlice<1>, &graphSlice<2>};
     /// The unit of the string `s` at `at`, inside it (`tok` says that it is a string): its length and the place of its text are values
     /// of their own, which a loop has before it and the next read has already.
@@ -4173,13 +4176,13 @@ struct GraphLower
         return v;
     }
     /// A primitive value as a piece of a template: a name, but for a string and a number.
-    static std::uint64_t graphPiece(VM* vm, std::uint64_t a) noexcept
+    static SCRIPT_JIT_ABI std::uint64_t graphPiece(VM* vm, std::uint64_t a) noexcept
     {
         const JSValue v = JSValue::raw(a);
         return v.isNumber() || v.isCell() ? a : toStringValue(*vm, v).bits;
     }
     /// `Number(a)`: 0 for a symbol, a BigInt and an object.
-    static std::uint64_t graphToNumber(VM* vm, std::uint64_t a) noexcept
+    static SCRIPT_JIT_ABI std::uint64_t graphToNumber(VM* vm, std::uint64_t a) noexcept
     {
         const JSValue v = JSValue::raw(a);
         double d;
@@ -4203,7 +4206,7 @@ struct GraphLower
         }
     }
     /// `Math.max` (`max`) or `Math.min` of the elements of a plain array: a number, or 0 for a list that is not one of numbers.
-    static std::uint64_t graphMostOf(VM* vm, std::uint64_t list, std::uint64_t max) noexcept
+    static SCRIPT_JIT_ABI std::uint64_t graphMostOf(VM* vm, std::uint64_t list, std::uint64_t max) noexcept
     {
         const JSValue v = JSValue::raw(list);
         if (!arrayIterationIntact(*vm, v))
@@ -4819,7 +4822,7 @@ struct GraphLower
     }
     /// What the native getter `view` (`Baseline::ssaViewGetter`) says of a cell of its class: 0 when it has to say more.
     template <std::uint32_t view>
-    static std::uint64_t graphViewGet(VM* vm, std::uint64_t cell) noexcept
+    static SCRIPT_JIT_ABI std::uint64_t graphViewGet(VM* vm, std::uint64_t cell) noexcept
     {
         JSObject* const o = asObject(JSValue::raw(cell));
         const ObjClass cls = o->cls();
@@ -4847,7 +4850,7 @@ struct GraphLower
         return 0;
     }
     /// The `buffer` of a typed array, made when it has none yet; 0 for another object, or without the memory.
-    static std::uint64_t graphBufferOf(VM* vm, std::uint64_t cell) noexcept
+    static SCRIPT_JIT_ABI std::uint64_t graphBufferOf(VM* vm, std::uint64_t cell) noexcept
     {
         JSObject* const o = asObject(JSValue::raw(cell));
         if (o->cls() != ObjClass::TypedArray && o->cls() != ObjClass::FixedTypedArray)
@@ -4859,7 +4862,7 @@ struct GraphLower
             return 0;
         }
     }
-    static std::uint64_t graphObjectIs(std::uint64_t a, std::uint64_t b) noexcept
+    static SCRIPT_JIT_ABI std::uint64_t graphObjectIs(std::uint64_t a, std::uint64_t b) noexcept
     {
         const JSValue x = JSValue::raw(a), y = JSValue::raw(b);
         if (x.isNumber() && y.isNumber()) {
@@ -4873,7 +4876,7 @@ struct GraphLower
         }
     }
     /// `Number.isInteger` (0), `isNaN` (1), `isFinite` (2), `isSafeInteger` (3).
-    static std::uint64_t graphNumberIs(std::uint64_t x, std::uint64_t mode) noexcept
+    static SCRIPT_JIT_ABI std::uint64_t graphNumberIs(std::uint64_t x, std::uint64_t mode) noexcept
     {
         const JSValue v = JSValue::raw(x);
         const double d = v.isNumber() ? v.asNumber() : 0;
@@ -4883,17 +4886,17 @@ struct GraphLower
             .bits;
     }
     /// `isNaN(x)` (1) and `isFinite(x)` (2): 0 for a symbol, a BigInt and an object.
-    static std::uint64_t graphGlobalIs(VM* vm, std::uint64_t x, std::uint64_t mode) noexcept
+    static SCRIPT_JIT_ABI std::uint64_t graphGlobalIs(VM* vm, std::uint64_t x, std::uint64_t mode) noexcept
     {
         const std::uint64_t n = graphToNumber(vm, x);
         return n ? graphNumberIs(n, mode) : 0;
     }
-    static std::uint64_t graphCharAt(VM* vm, std::uint64_t s, std::uint64_t at) noexcept
+    static SCRIPT_JIT_ABI std::uint64_t graphCharAt(VM* vm, std::uint64_t s, std::uint64_t at) noexcept
     {
         const JSValue i = JSValue::raw(at);
         return i.isInt32() ? scriptVmSsaCharAt(vm, asString(JSValue::raw(s)), std::uint32_t(i.asInt32())) : 0;
     }
-    static std::uint64_t graphNumberText(VM* vm, std::uint64_t n) noexcept
+    static SCRIPT_JIT_ABI std::uint64_t graphNumberText(VM* vm, std::uint64_t n) noexcept
     {
         const JSValue v = JSValue::raw(n);
         // (`toStringValue`: a small number whose atom is there already.)
@@ -4905,12 +4908,12 @@ struct GraphLower
             return 0;
         }
     }
-    static std::uint64_t graphFromCodePoint(VM* vm, std::uint64_t c) noexcept
+    static SCRIPT_JIT_ABI std::uint64_t graphFromCodePoint(VM* vm, std::uint64_t c) noexcept
     {
         const JSValue i = JSValue::raw(c);
         return i.isInt32() && std::uint32_t(i.asInt32()) < 256 ? vm->smallStrings[std::uint32_t(i.asInt32())].bits : 0;
     }
-    static std::uint64_t graphFromCharCode(VM* vm, std::uint64_t c) noexcept
+    static SCRIPT_JIT_ABI std::uint64_t graphFromCharCode(VM* vm, std::uint64_t c) noexcept
     {
         const JSValue i = JSValue::raw(c);
         return i.isInt32() && (std::uint32_t(i.asInt32()) & 0xFFFF) < 256 ? vm->smallStrings[std::uint32_t(i.asInt32()) & 0xFF].bits : 0;
@@ -4959,7 +4962,7 @@ struct GraphLower
         return true;
     }
     /// `fn` (a `DirectNative`) of `self` and up to three arguments.
-    static std::uint64_t graphDirect(VM* vm, std::uint64_t self, std::uint64_t a, std::uint64_t b, std::uint64_t c, std::uint64_t fn, std::uint64_t argc) noexcept
+    static SCRIPT_JIT_ABI std::uint64_t graphDirect(VM* vm, std::uint64_t self, std::uint64_t a, std::uint64_t b, std::uint64_t c, std::uint64_t fn, std::uint64_t argc) noexcept
     {
         const JSValue all[4] = {JSValue::raw(self), JSValue::raw(a), JSValue::raw(b), JSValue::raw(c)};
         return reinterpret_cast<DirectNative>(fn)(vm, all, std::uint32_t(argc));
@@ -5533,7 +5536,7 @@ struct GraphLower
         return s && !s->isDictionary() && s->count == index + 1 ? s->key : nullptr;
     }
     /// Whether what `key` reads on `cell` calls the getter `fn`.
-    static std::uint64_t graphGetterIs(VM* vm, std::uint64_t cell, Key key, std::uint64_t fn) noexcept
+    static SCRIPT_JIT_ABI std::uint64_t graphGetterIs(VM* vm, std::uint64_t cell, Key key, std::uint64_t fn) noexcept
     {
         const JSValue v = JSValue::raw(cell);
         const GetterSetter* const pair = isObject(v) ? accessorOf(*vm, asObject(v), key) : nullptr;
@@ -6664,7 +6667,7 @@ struct GraphLower
     }
 };
 
-std::uint64_t graphIsArray(std::uint64_t x) noexcept
+SCRIPT_JIT_ABI std::uint64_t graphIsArray(std::uint64_t x) noexcept
 {
     JSValue v = JSValue::raw(x);
     while (isObject(v) && proxyOf(asObject(v))) {
@@ -6678,7 +6681,7 @@ std::uint64_t graphIsArray(std::uint64_t x) noexcept
 
 /// Whether x < y (`op` 0), x <= y, x > y or x >= y, for two strings or two of numbers, undefined, null and truth values: 1 or 0;
 /// 2 for others.
-std::uint64_t graphOrder(std::uint64_t x, std::uint64_t y, std::uint64_t op) noexcept
+SCRIPT_JIT_ABI std::uint64_t graphOrder(std::uint64_t x, std::uint64_t y, std::uint64_t op) noexcept
 {
     const JSValue a = JSValue::raw(x), b = JSValue::raw(y);
     if (isString(a) && isString(b))

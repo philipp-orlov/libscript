@@ -89,14 +89,14 @@ FastNative arrayIsArrayNative() noexcept;
 /// script and gives 0 when the native has to be called; null for any other native. The first asks whether a value is an array.
 struct ArrayHelper
 {
-    std::uint64_t (*fn)(VM*, std::uint64_t, std::uint64_t) noexcept;
+    std::uint64_t (SCRIPT_JIT_ABI *fn)(VM*, std::uint64_t, std::uint64_t) noexcept;
     std::uint8_t args;
     bool asks, writes, makes;  ///< `makes`: a new array
     std::uint8_t zeros = 0;    ///< of zeros: 1 as many as the first value says, 2 as many as that array has elements
 };
 const ArrayHelper* arrayHelperOf(FastNative native) noexcept;
 /// An array of `n` zeros; null when there is no room for it.
-JSArray* arrayOfZeros(VM* vm, std::uint32_t n) noexcept;
+SCRIPT_JIT_ABI JSArray* arrayOfZeros(VM* vm, std::uint32_t n) noexcept;
 /// `Object.prototype.hasOwnProperty`: compiled code asks `scriptVmSsaHasOwn` for a name on a plain object.
 FastNative hasOwnPropertyNative() noexcept;
 FastNative objectKeysNative() noexcept;
@@ -138,16 +138,16 @@ FastNative stringIndexOfNative() noexcept;
 /// Its answer for two strings and a position that is an int32 or undefined.
 JSValue stringSearchQuick(JSValue self, JSValue needle, JSValue from, int how);
 /// `indexOf` of one unit in the string `self`, from an int32 or undefined; 0 for any other `from`.
-std::uint64_t findUnitFrom(std::uint64_t self, std::uint64_t unit, std::uint64_t from) noexcept;
+SCRIPT_JIT_ABI std::uint64_t findUnitFrom(std::uint64_t self, std::uint64_t unit, std::uint64_t from) noexcept;
 /// `String.prototype.slice`, `substring` (data 1) and `substr` (2): compiled code compares a short range with a constant
 /// itself (`s.slice(a, b) === 'k'`).
 FastNative stringSliceNative() noexcept;
 /// The function that compares what the one with data `how` of a string for two places would make with a text: `true` or `false`, or 0
 /// when that takes the call.
-using SliceTest = std::uint64_t(std::uint64_t self, std::uint64_t first, std::uint64_t second, std::uint64_t text) noexcept SCRIPT_JIT_ABI;
+using SliceTest = std::uint64_t SCRIPT_JIT_ABI(std::uint64_t self, std::uint64_t first, std::uint64_t second, std::uint64_t text) noexcept;
 SliceTest* sliceTest(unsigned how) noexcept;
 /// `s += self.slice(a, b)` (or `substring`, 1, or `substr`, 2) with a register that holds a string `s`: 0 where it cannot be made.
-using SliceAppend = std::uint64_t(VM* vm, std::uint64_t s, std::uint64_t self, std::uint64_t a, std::uint64_t b) noexcept SCRIPT_JIT_ABI;
+using SliceAppend = std::uint64_t SCRIPT_JIT_ABI(VM* vm, std::uint64_t s, std::uint64_t self, std::uint64_t a, std::uint64_t b) noexcept;
 SliceAppend* sliceAppend(unsigned how) noexcept;
 /// `parseInt`: of a string (and a radix that is a number or absent) it runs no script, so compiled code calls it straight.
 FastNative parseIntNative() noexcept;
@@ -175,7 +175,7 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmArraySearch(VM* vm, std::uint64_
 int regexpTestQuick(VM& vm, JSValue self, JSValue str);
 /// `(vm, this, first argument, second argument)`: the result of a call that runs no script, or 0: nothing was done that a
 /// second try would not do.
-using WholeCall = std::uint64_t (*)(VM*, std::uint64_t, std::uint64_t, std::uint64_t) noexcept;
+using WholeCall = std::uint64_t (SCRIPT_JIT_ABI *)(VM*, std::uint64_t, std::uint64_t, std::uint64_t) noexcept;
 /// The function that does the usual calls of `f` with `argc` arguments, for `RegExp.prototype.exec` and `test` and `match` and
 /// `replace` of strings; null for any other native. (With one argument, the last parameter says that compiled code has looked
 /// at both: see `GraphEmit::refuses`.)
@@ -339,7 +339,7 @@ ArrayIterLayout arrayIterLayout() noexcept;
 /// `Symbol.iterator`, `keys` and `entries` of arrays, and what a call of one makes for the object `self` (0: no memory); `kind`: its
 /// `nativeData`.
 FastNative arrayIteratorNative() noexcept;
-std::uint64_t newArrayIterator(VM* vm, std::uint64_t self, std::int64_t kind) noexcept;
+SCRIPT_JIT_ABI std::uint64_t newArrayIterator(VM* vm, std::uint64_t self, std::int64_t kind) noexcept;
 /// The same, already at the index `at`.
 std::uint64_t arrayIteratorAt(VM* vm, std::uint64_t self, std::int64_t kind, std::uint32_t at) noexcept;
 /// Whether `next` and `Symbol.iterator` of the iterators of Maps (`map`) or Sets are as made.
@@ -437,7 +437,7 @@ inline JSValue startKey(std::uint64_t uid, std::uint32_t pc) noexcept { return J
 JSValue generatorStarted(VM& vm, const JSValue* window, std::uint32_t n, CodeBlock* code, std::uint32_t pc);
 JSValue asyncStopped(VM& vm, const JSValue* window, std::uint32_t n, CodeBlock* code, std::uint32_t pc);
 /// `AsyncEnter`, where the frame below is the job's.
-void jitAsyncEnter(VM* vm) noexcept;
+SCRIPT_JIT_ABI void jitAsyncEnter(VM* vm) noexcept;
 /// The block that a generator, or an async function that waits, goes on in.
 CodeBlock* generatorCode(JSObject* generator) noexcept;
 /// The registers of `c` some path from the entry reads before writing, past `this` and the parameters; `reached` gets which
@@ -571,7 +571,7 @@ int jitToKey(VM& vm, std::uint32_t index);
 int jitSetFnName(VM& vm, std::uint32_t index);
 int jitKeysOf(VM& vm, std::uint32_t index);
 int jitForInHas(VM& vm, std::uint32_t index);
-std::uint64_t graphOwnNames(VM* vm, std::uint64_t cell) noexcept;
+SCRIPT_JIT_ABI std::uint64_t graphOwnNames(VM* vm, std::uint64_t cell) noexcept;
 /// `a.push(v)` or `a.pop()` the optimized code did not finish in place: the native (checked by the caller) called.
 int jitArrayPushPop(VM& vm, std::uint32_t index);
 int jitGetSuperCtor(VM& vm, std::uint32_t index);
@@ -589,7 +589,7 @@ int jitCallSpread(VM& vm, std::uint32_t index);
 /// Which ways `JNotPairs` has gone, in its profile.
 constexpr std::uint8_t kPairsSeen = 1, kOthersSeen = 2;
 /// The test of `JNotPairs` on the iterator and its `next`.
-int jitIsPairs(VM* vm, JSValue iterator, JSValue next) noexcept;
+SCRIPT_JIT_ABI int jitIsPairs(VM* vm, JSValue iterator, JSValue next) noexcept;
 /// Whether arrays iterate as made, which moves `VM::arrayIterationEpoch` on.
 int jitArraysIterate(VM* vm) noexcept;
 int jitIterPair(VM& vm, std::uint32_t index);
@@ -598,7 +598,7 @@ int jitWalkCloses(VM* vm, JSValue src) noexcept;
 int jitAsyncEnd(VM& vm, std::uint32_t index);
 int jitStartStopped(VM& vm, std::uint32_t index);
 /// The test of `JNotAwaited` on what is awaited, where no job is between (`awaitedTest`).
-int jitAwaited(VM* vm, JSValue v) noexcept;
+SCRIPT_JIT_ABI int jitAwaited(VM* vm, JSValue v) noexcept;
 /// Where in the cell of a promise its outcome is.
 /// A spread call's arguments, from the array in its window's first register, over the window from there (`CallSpread`):
 /// their count, or -1 with nothing done when the window would not fit or the callee is not a function.

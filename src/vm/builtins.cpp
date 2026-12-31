@@ -3106,7 +3106,7 @@ static inline JSValue searchString(JSValue self, JSValue needle, bool at, std::i
 
 }  // namespace
 
-std::uint64_t findUnitFrom(std::uint64_t self, std::uint64_t unit, std::uint64_t from) noexcept
+SCRIPT_JIT_ABI std::uint64_t findUnitFrom(std::uint64_t self, std::uint64_t unit, std::uint64_t from) noexcept
 {
     const StringView text = asString(JSValue::raw(self))->text();
     const JSValue at = JSValue::raw(from);

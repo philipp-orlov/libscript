@@ -2671,7 +2671,7 @@ static JSValue startStopped(VM& vm, const CodeBlock* code, const JSValue* R, con
     return (in.opcode() == Op::GenNew ? generatorStarted : asyncStopped)(vm, R + in.a, in.b, of, key % 4096);
 }
 
-void jitAsyncEnter(VM* vm) noexcept
+SCRIPT_JIT_ABI void jitAsyncEnter(VM* vm) noexcept
 {
     if (callerAwaits(*vm))
         vm->jobFrame = vm->frameTop - 1;
@@ -7611,7 +7611,7 @@ int jitKeysOf(VM& vm, std::uint32_t index)
 }
 
 /// `KeysOf` for optimized code: the names when all are the object's own, else 0 (and nothing has happened).
-std::uint64_t graphOwnNames(VM* vm, std::uint64_t cell) noexcept
+SCRIPT_JIT_ABI std::uint64_t graphOwnNames(VM* vm, std::uint64_t cell) noexcept
 {
     const JSValue value = JSValue::raw(cell);
     if (const VM::ForInNames& entry = vm->forInNames[asObject(value)->h.shape % VM::kForInNames];
@@ -7717,14 +7717,14 @@ std::int64_t jitSpreadArgs(VM& vm, std::uint32_t index)
     return (ins->c >> 1) + n;
 }
 
-int jitIsPairs(VM* vm, JSValue iterator, JSValue next) noexcept
+SCRIPT_JIT_ABI int jitIsPairs(VM* vm, JSValue iterator, JSValue next) noexcept
 {
     if (!pairIterator(*vm, iterator, next))
         return 0;
     return !next.isNumber() && bi::iteratorStateOf(asObject(iterator))->how == bi::IteratorState::kArrayPairs ? 2 : 1;
 }
 
-int jitAwaited(VM* vm, JSValue v) noexcept
+SCRIPT_JIT_ABI int jitAwaited(VM* vm, JSValue v) noexcept
 {
     JSValue result;
     return bi::awaitedAtOnce(*vm, v, &result);

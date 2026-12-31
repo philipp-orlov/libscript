@@ -2062,7 +2062,7 @@ inline bool quietRegExp(VM& vm, JSValue rx)
     return asMade(vm, rx) || (isObject(rx) && shapeAsMade(vm, asObject(rx)) && methodsPristine(vm) && asMade(vm, rx));
 }
 
-std::uint64_t wholeExec(VM* vm, std::uint64_t re, std::uint64_t s, std::uint64_t known) noexcept
+SCRIPT_JIT_ABI std::uint64_t wholeExec(VM* vm, std::uint64_t re, std::uint64_t s, std::uint64_t known) noexcept
 {
     const JSValue rx = JSValue::raw(re), text = JSValue::raw(s);
     if (known) [[likely]]
@@ -2075,7 +2075,7 @@ std::uint64_t wholeExec(VM* vm, std::uint64_t re, std::uint64_t s, std::uint64_t
     return wholeCall(vm, [&] { return builtinExec(*vm, rx, text); });
 }
 
-std::uint64_t wholeTest(VM* vm, std::uint64_t re, std::uint64_t s, std::uint64_t known) noexcept
+SCRIPT_JIT_ABI std::uint64_t wholeTest(VM* vm, std::uint64_t re, std::uint64_t s, std::uint64_t known) noexcept
 {
     if (known) [[likely]]
         if (const std::uint64_t quick = execKnown<true>(*vm, JSValue::raw(re), JSValue::raw(s))) [[likely]]
@@ -2090,7 +2090,7 @@ std::uint64_t wholeTest(VM* vm, std::uint64_t re, std::uint64_t s, std::uint64_t
     }
 }
 
-std::uint64_t wholeMatch(VM* vm, std::uint64_t s, std::uint64_t re, std::uint64_t known) noexcept
+SCRIPT_JIT_ABI std::uint64_t wholeMatch(VM* vm, std::uint64_t s, std::uint64_t re, std::uint64_t known) noexcept
 {
     const JSValue rx = JSValue::raw(re), text = JSValue::raw(s);
     if (known)
@@ -2104,7 +2104,7 @@ std::uint64_t wholeMatch(VM* vm, std::uint64_t s, std::uint64_t re, std::uint64_
 }
 
 /// How many matches `wholeMatch` would list, of a RegExp with `g`.
-std::uint64_t wholeCount(VM* vm, std::uint64_t s, std::uint64_t re, std::uint64_t) noexcept
+SCRIPT_JIT_ABI std::uint64_t wholeCount(VM* vm, std::uint64_t s, std::uint64_t re, std::uint64_t) noexcept
 {
     const JSValue rx = JSValue::raw(re), text = JSValue::raw(s);
     if (!quietRegExp(*vm, rx) || !isString(text)) [[unlikely]]
@@ -2112,7 +2112,7 @@ std::uint64_t wholeCount(VM* vm, std::uint64_t s, std::uint64_t re, std::uint64_
     return wholeCall(vm, [&] { return globalMatch<true>(*vm, rx, text); });
 }
 
-std::uint64_t wholeReplace(VM* vm, std::uint64_t s, std::uint64_t what, std::uint64_t with) noexcept
+SCRIPT_JIT_ABI std::uint64_t wholeReplace(VM* vm, std::uint64_t s, std::uint64_t what, std::uint64_t with) noexcept
 {
     const JSValue args[3] = {JSValue::raw(s), JSValue::raw(what), JSValue::raw(with)};
     if (!isString(args[1])) {

@@ -6301,6 +6301,8 @@ void Baseline::cachedRead(std::uint32_t i, const Ins& in, const InlineCache* ic,
     writeCounting(in.a);
 }
 
+static SCRIPT_JIT_ABI std::uint64_t jitAccessorOf(VM* vm, JSObject* o, Key key) noexcept { return reinterpret_cast<std::uint64_t>(accessorOf(*vm, o, key)); }
+
 /// A getter (`set` false: `a = b.key`) or a setter (`a.key = c`) where the site has found it, called like a script
 /// function without the runtime.
 void Baseline::accessorCall(std::uint32_t i, const Ins& in, const CodeLook::Prop& p, bool set)
@@ -6342,8 +6344,7 @@ void Baseline::accessorCall(std::uint32_t i, const Ins& in, const CodeLook::Prop
         a_.mov(RDI, R12);
         a_.mov(RSI, RAX);
         a_.movImm(RDX, reinterpret_cast<std::uint64_t>(code_->atoms[in.c]));
-        a_.movImm(RAX, reinterpret_cast<std::uint64_t>(static_cast<std::uint64_t (*)(VM*, JSObject*, Key) noexcept>(
-                           [](VM* vm, JSObject* o, Key key) noexcept { return reinterpret_cast<std::uint64_t>(accessorOf(*vm, o, key)); })));
+        a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&jitAccessorOf));
         a_.callC(RAX);
         a_.test(RAX, RAX);
         a_.jcc(CE, bad);

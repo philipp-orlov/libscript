@@ -122,7 +122,7 @@ static JSArray* graphLiteral(VM* vm, CodeBlock* code, std::uint32_t bc) noexcept
 }
 
 /// A box for a variable; null when there is no memory.
-static Box* graphBox(VM* vm, std::uint64_t value) noexcept
+static SCRIPT_JIT_ABI Box* graphBox(VM* vm, std::uint64_t value) noexcept
 {
     try {
         return vm->newBox(JSValue::raw(value));
@@ -132,7 +132,7 @@ static Box* graphBox(VM* vm, std::uint64_t value) noexcept
 }
 
 /// The closure of the instruction at `bc`; null when there is no memory.
-static JSFunction* graphClosure(VM* vm, CodeBlock* code, std::uint32_t bc, Box* const* boxes) noexcept
+static SCRIPT_JIT_ABI JSFunction* graphClosure(VM* vm, CodeBlock* code, std::uint32_t bc, Box* const* boxes) noexcept
 {
     CodeBlock* const child = code->children[code->code[bc].b];
     const std::uint32_t n = std::uint32_t(child->upvals.size());  // (`newFunction` may replace `child`)
@@ -2049,7 +2049,17 @@ struct GraphEmit
             }
             rrr(op, d, x, gpr(n.in[1], kT1));
         };
-        auto f3 = [&](std::uint32_t op) { rrr(op, outF(v), fpr(n.in[0], 31), fpr(n.in[1], 31)); };
+        auto f3 = [&](std::uint32_t op) {
+            const int d = outF(v), x = fpr(n.in[0], 31), y = fpr(n.in[1], 31);
+#if defined(__x86_64__)
+            if (d == y && d != x && d != kVT) {  // (where the result goes the first one has to be)
+                rrr(op, kVT, x, y);
+                movD(d, kVT);
+                return;
+            }
+#endif
+            rrr(op, d, x, y);
+        };
         auto f1 = [&](std::uint32_t op) { a.raw(op | unsigned(fpr(n.in[0])) << 5 | unsigned(outF(v))); };
         switch (n.op) {
         case NOp::KTag: case NOp::KI32: case NOp::KPtr: case NOp::TyBase: a.rawImm(outG(v), n.imm); break;
@@ -3666,7 +3676,7 @@ struct GraphEmit
         name(0);
         a.bind(end);
     }
-    static std::uint64_t graphTypeOf(VM* vm, std::uint64_t v) noexcept
+    static SCRIPT_JIT_ABI std::uint64_t graphTypeOf(VM* vm, std::uint64_t v) noexcept
     {
         return typeOf(*vm, JSValue::raw(v)).bits;
     }
@@ -3955,7 +3965,7 @@ struct GraphEmit
         a.bind(prims);
     }
     /// (2: a BigInt against a string, which may fail and makes a BigInt: not here.)
-    static std::uint64_t graphLooseEquals(std::uint64_t x, std::uint64_t y, VM* vm) noexcept
+    static SCRIPT_JIT_ABI std::uint64_t graphLooseEquals(std::uint64_t x, std::uint64_t y, VM* vm) noexcept
     {
         const JSValue l = JSValue::raw(x), r = JSValue::raw(y);
         if ((isBigInt(l) && isString(r)) || (isString(l) && isBigInt(r)))
@@ -3963,7 +3973,7 @@ struct GraphEmit
         bool ok = true;
         return looseEquals(*vm, l, r, &ok) ? 1 : 0;
     }
-    static std::uint64_t graphStrictEquals(std::uint64_t x, std::uint64_t y) noexcept { return strictEquals(JSValue::raw(x), JSValue::raw(y)) ? 1 : 0; }
+    static SCRIPT_JIT_ABI std::uint64_t graphStrictEquals(std::uint64_t x, std::uint64_t y) noexcept { return strictEquals(JSValue::raw(x), JSValue::raw(y)) ? 1 : 0; }
     /// `x ** k` for a whole `k` from 3 to 16: the products that `power` makes, which are exact for a whole `x` while they stay
     /// below 2^53. The rest (and a NaN) is a call.
     bool smallPower(Id v)
@@ -4084,7 +4094,7 @@ struct GraphEmit
             a.rawBranch(done);
         });
     }
-    static std::uint64_t graphText(VM*, std::uint64_t s) noexcept
+    static SCRIPT_JIT_ABI std::uint64_t graphText(VM*, std::uint64_t s) noexcept
     {
         try {
             return reinterpret_cast<std::uint64_t>(asString(JSValue::raw(s))->text().data());
@@ -4552,12 +4562,12 @@ struct GraphEmit
             a.rawBranch(end);
         });
     }
-    static std::uint64_t graphPutRun(VM* vm, std::uint64_t cell, const graph::PutRun* run, std::uint64_t v) noexcept
+    static SCRIPT_JIT_ABI std::uint64_t graphPutRun(VM* vm, std::uint64_t cell, const graph::PutRun* run, std::uint64_t v) noexcept
     {
         return isObject(JSValue::raw(cell)) && megaPutRun(*vm, asObject(JSValue::raw(cell)), run->key, run->names.data(), std::uint32_t(run->names.size()), run->first, JSValue::raw(v));
     }
     /// `cell.key = v` where that is a plain store: 0 with nothing done when it is not.
-    static std::uint64_t graphPutAny(VM* vm, std::uint64_t cell, Key key, std::uint64_t v) noexcept
+    static SCRIPT_JIT_ABI std::uint64_t graphPutAny(VM* vm, std::uint64_t cell, Key key, std::uint64_t v) noexcept
     {
         return isObject(JSValue::raw(cell)) && megaPut(*vm, asObject(JSValue::raw(cell)), key, JSValue::raw(v));
     }
@@ -4979,7 +4989,7 @@ struct GraphEmit
         }, done, d);
         a.bind(done);
     }
-    static JSArray* graphPair(VM* vm) noexcept
+    static SCRIPT_JIT_ABI JSArray* graphPair(VM* vm) noexcept
     {
         try {
             return smallArray(*vm, 0, 2);  // (of the size that `newArr` takes: it fills that room)
@@ -4987,7 +4997,7 @@ struct GraphEmit
             return nullptr;
         }
     }
-    static JSArray* graphNewArray(VM* vm, std::uint32_t n, CodeBlock* code, std::uint32_t index, std::uint32_t shape) noexcept
+    static SCRIPT_JIT_ABI JSArray* graphNewArray(VM* vm, std::uint32_t n, CodeBlock* code, std::uint32_t index, std::uint32_t shape) noexcept
     {
         JSArray* const made = n == ~0u ? nullptr : scriptVmSsaNewArray(vm, n, code, index);
         if (made && shape)
@@ -5355,7 +5365,7 @@ struct GraphEmit
     /// rest is the runtime's.
     /// Room for one more element in the array, full, that `v` stores behind the last of: then `v` from its start (`again`), or
     /// `cold`.
-    static std::uint64_t graphMoreRoom(VM* vm, JSArray* to) noexcept
+    static SCRIPT_JIT_ABI std::uint64_t graphMoreRoom(VM* vm, JSArray* to) noexcept
     {
         try {
             to->reserve(*vm, to->length + 1);
@@ -5366,7 +5376,7 @@ struct GraphEmit
     }
     /// Holes from the last element of the plain array to `index`, where the store that comes then is one behind the last. Nothing done and 0
     /// where that is for the long way.
-    static std::uint64_t graphMakeHoles(VM* vm, JSArray* to, std::uint32_t index) noexcept
+    static SCRIPT_JIT_ABI std::uint64_t graphMakeHoles(VM* vm, JSArray* to, std::uint32_t index) noexcept
     {
         try {
             if (index <= to->length || index - to->length > JSArray::kMaxDenseGap || to->isProto() || to->cls() != ObjClass::Array ||
@@ -6601,15 +6611,15 @@ struct GraphEmit
         });
     }
     /// `n in o` (`loadInt` with 2 in `aux`).
-    static std::uint64_t graphHasInt(VM* vm, std::uint64_t cell, std::int32_t n) noexcept
+    static SCRIPT_JIT_ABI std::uint64_t graphHasInt(VM* vm, std::uint64_t cell, std::int32_t n) noexcept
     {
         return n < 0 ? 0 : scriptVmJitHasIndex(vm, cell, std::uint32_t(n));
     }
-    static std::uint64_t graphReadInt(VM* vm, std::uint64_t cell, std::int32_t n) noexcept
+    static SCRIPT_JIT_ABI std::uint64_t graphReadInt(VM* vm, std::uint64_t cell, std::int32_t n) noexcept
     {
         return scriptVmJitKeyedRead(vm, cell, JSValue::int32(n).bits);
     }
-    static std::uint64_t graphPutInt(VM* vm, std::uint64_t cell, std::int32_t n, std::uint64_t v) noexcept
+    static SCRIPT_JIT_ABI std::uint64_t graphPutInt(VM* vm, std::uint64_t cell, std::int32_t n, std::uint64_t v) noexcept
     {
         return scriptVmJitKeyedPut(vm, cell, JSValue::int32(n).bits, v);
     }
@@ -8002,14 +8012,10 @@ bool graphTierOn() noexcept
 {
     static const bool on = [] {
         const char* v = std::getenv("SCRIPT_VM_GRAPH");
-#if defined(__x86_64__)
-        return v && *v == '1' && Asm::fpMath();
-#else
         return v ? *v != '0' : true;
-#endif
     }();
 #if defined(__x86_64__)
-    return on;
+    return on && Asm::fpMath();
 #else
     return on && Asm::hasToInt32();
 #endif

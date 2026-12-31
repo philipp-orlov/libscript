@@ -859,7 +859,16 @@ public:
     void rawExactInt32(int rd, int x);
     /// A call of a routine of the compilers, and of a C function, whose result goes to x0 too.
     void rawCall(int r);
-    void rawCallC(int r) { callRuntimeAt(r); }
+    void rawCallC(int r)
+    {
+#if defined(_WIN32)
+        aluI(5, RSP, 32);  // (one of the system's convention may write there)
+        callRuntimeAt(r);
+        aluI(0, RSP, 32);
+#else
+        callRuntimeAt(r);
+#endif
+    }
     void callRuntimeAt(int r);
     void rawAddress(int rd, Label& l);
     void rawDrop(std::int32_t bytes);  ///< gives stack back; the flags stay

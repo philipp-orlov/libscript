@@ -592,7 +592,7 @@ SCRIPT_JIT_ABI int jitAwaited(VM* vm, JSValue v) noexcept;
 void jitDropArgsPast(VM& vm, JSValue* end) noexcept;
 inline void argsDone(VM& vm, JSValue* end) noexcept
 {
-    if (vm.argsHigh > end) [[unlikely]]
+    if (BASE_UNLIKELY(vm.argsHigh > end))
         jitDropArgsPast(vm, end);
 }
 std::int64_t jitSpreadArgs(VM& vm, std::uint32_t index);

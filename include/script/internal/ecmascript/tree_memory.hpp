@@ -203,7 +203,7 @@ public:
     Name* name() const noexcept { return name_; }
     const String& str() const noexcept
     {
-        if (name_ && !name_->bytes.empty()) [[unlikely]] {
+        if (BASE_UNLIKELY(name_ && !name_->bytes.empty())) {
             name_->text.assign(name_->bytes.begin(), name_->bytes.end());
             name_->bytes = {};
         }

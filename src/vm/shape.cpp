@@ -107,15 +107,15 @@ void Dictionary::indexInts() noexcept
             }
             ++intKeys;
         }
-    std::uint32_t within = 0, last = 0;
+    std::uint32_t within = 0, highest = 0;
     for (const Entry& e : entries)
         if (e.key && wholeName(e.key, &n) && n < intsMost()) {
             ++within;
-            last = std::max(last, n);
+            highest = std::max(highest, n);
         }
     if (!within || 2 * within < intKeys)
         return;
-    const std::uint32_t count = std::min(2 * last + 2, intsMost());
+    const std::uint32_t count = std::min(2 * highest + 2, intsMost());
     try {
         ints = PoolAlloc<std::uint32_t>().allocate(count);
     } catch (...) {
@@ -483,7 +483,7 @@ void VM::releaseShapeId(std::uint32_t id) noexcept
         if (id == r.state->argumentsCalleeShape)
             r.state->argumentsCalleeShape = 0;
     }
-    if (takenIds >> (id & 63) & 1) [[unlikely]]
+    if (BASE_UNLIKELY(takenIds >> (id & 63) & 1))
         forgetTaken();  // (`JSObject::takeAllFrom` trusts the table while its ids are alive)
     for (FunctionShapes& f : functionShapes)
         if (id == f.from || id == f.to || id == f.root || id == f.holder)

@@ -11,6 +11,8 @@
 #include <arm_neon.h>
 #endif
 
+#include "base/platform.hpp"
+
 namespace script {
 namespace internal {
 namespace decimal {
@@ -163,7 +165,7 @@ struct Decimal
     const std::uint64_t upper = std::uint64_t(std::int64_t(rest) >> 63), away = rest ^ upper;
     // The next digit in the four highest bits, rounded.
     const std::uint64_t next = (rest >> 4) * 10 + (std::uint64_t(1) << 59);
-    if (!fraction || away - half + 32 < 64 || (next << 4) + 4096 < 8192) [[unlikely]]
+    if (BASE_UNLIKELY(!fraction || away - half + 32 < 64 || (next << 4) + 4096 < 8192))
         return shortestExact(value);
     const std::uint64_t whole = std::uint64_t(quotient >> 64) * 10;
     return {away < half ? whole + (upper & 10) : whole + (next >> 60), int(scale.power), away < half};
@@ -313,7 +315,7 @@ inline std::uint8_t* writeFraction(std::uint8_t* p, double value, std::uint64_t 
     *point = '.';
     // The end is mostly known long before the digits are, and what comes next need not wait for them.
     const int used = writeSixteen(p, n), most = places - d.zero;
-    if (used < most) [[unlikely]] {
+    if (BASE_UNLIKELY(used < most)) {
         __asm__("" : "+r"(p));  // (a jump, no choice between two numbers)
         return p + used;
     }

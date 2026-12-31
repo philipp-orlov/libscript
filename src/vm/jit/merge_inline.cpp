@@ -1907,13 +1907,13 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
         notes.push_back(noteOf(from, at));
         d->prof.push_back(at < from.prof.size() ? from.prof[at] : std::uint8_t(0));
         d->callProf.push_back(at < from.callProf.size() ? from.callProf[at] : 0);
-        std::uint32_t targets = 0;
+        std::uint32_t wanted = 0;
         if (call) {
             const bool had = at < from.callTargetAt.size() && from.callTargetAt[at];
             d->callTargets.push_back(had ? from.callTargets[from.callTargetAt[at] - 1] : CodeBlock::CallTargets{});
-            targets = std::uint32_t(d->callTargets.size());
+            wanted = std::uint32_t(d->callTargets.size());
         }
-        d->callTargetAt.push_back(targets);
+        d->callTargetAt.push_back(wanted);
         if (hasElemProf)
             d->elemProf.push_back(at < from.elemProf.size() ? from.elemProf[at] : std::uint16_t(0));
         if (hasElemKinds)
@@ -2427,8 +2427,8 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                     cmoved[m] = std::uint32_t(d->code.size());
                     Ins ci = C->code[m];
                     const Op op = ci.opcode();
-                    const bool live = op == Op::Cache ? m > 0 && reached[m - 1] : reached[m];
-                    if (!live) {
+                    const bool reachable = op == Op::Cache ? m > 0 && reached[m - 1] : reached[m];
+                    if (!reachable) {
                         put(Ins::make(Op::Nop), C->lines[m], *C, m);
                         continue;
                     }
@@ -2620,12 +2620,12 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                                 // The inner iterator's result object says to each `yield*` whether it is done.
                                 const std::uint32_t test = put(Ins::make(Op::JStrictNeI, what, 2), cl, *C, cn);
                                 read(t, "done");
-                                const std::uint32_t more = put(Ins::make(Op::JFalse, t), cl, *C, cn);
+                                const std::uint32_t unfinished = put(Ins::make(Op::JFalse, t), cl, *C, cn);
                                 read(in.a, "value");
                                 put(Ins::make(Op::LoadInt, what, 1), cl, *C, cn);
                                 leave(true);
                                 jumpTo(test, std::uint32_t(d->code.size()));
-                                jumpTo(more, std::uint32_t(d->code.size()));
+                                jumpTo(unfinished, std::uint32_t(d->code.size()));
                             }
                             put(Ins::make(Op::Mov, in.a, from), cl, *C, cn);
                             leave(last);
@@ -2636,9 +2636,9 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                                 // The result object's `done` and `value`, as the loop reads them of any iterator's.
                                 const std::uint32_t test = put(Ins::make(Op::JStrictNeI, rawReg, 2), cl, *C, cn);
                                 read(t, "done");
-                                const std::uint32_t more = put(Ins::make(Op::JFalse, t), cl, *C, cn);
+                                const std::uint32_t unfinished = put(Ins::make(Op::JFalse, t), cl, *C, cn);
                                 end();
-                                jumpTo(more, std::uint32_t(d->code.size()));
+                                jumpTo(unfinished, std::uint32_t(d->code.size()));
                                 read(in.a, "value");
                                 leave(false);
                                 jumpTo(test, std::uint32_t(d->code.size()));

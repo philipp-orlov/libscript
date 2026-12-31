@@ -56,7 +56,7 @@ if(SCRIPT_PROFILE STREQUAL "Compact")
     # For size over speed, and nothing that nobody calls.
     if(NOT MSVC)
         add_compile_options(-Os)
-        add_link_options(-Wl,--gc-sections)
+        add_link_options($<IF:$<PLATFORM_ID:Darwin>,-Wl$<COMMA>-dead_strip,-Wl$<COMMA>--gc-sections>)
     endif()
 endif()
 set(SCRIPT_LTO_DEFAULT OFF)
@@ -120,6 +120,11 @@ function(script_set_warnings target)
     # GCC notes that version 10.1 changed how some types are passed on arm64; all the code here is built by one compiler.
     if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
         target_compile_options(${target} PRIVATE -Wno-psabi)
+    endif()
+    if(NOT MSVC)
+        # Compiled code reads fields of classes that are not of standard layout by their offsets, which GCC and Clang
+        # support. The prelude of Lua is one literal, longer than the standard asks a compiler to take.
+        target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wno-invalid-offsetof> -Wno-overlength-strings)
     endif()
     if(SCRIPT_WARNINGS_AS_ERRORS)
         target_compile_options(${target} PRIVATE $<IF:$<BOOL:${MSVC}>,/WX,-Werror>)
@@ -455,7 +460,7 @@ find_package(Threads REQUIRED)
 # package gets them from cmake/scriptConfig.cmake.in, as libcore's own targets rather than this build's aliases.
 target_link_libraries(script PUBLIC Threads::Threads
     $<BUILD_INTERFACE:core::mem> $<BUILD_INTERFACE:core::sys> $<BUILD_INTERFACE:core::base>)
-if(SCRIPT_VM AND (SCRIPT_INTL OR SCRIPT_TEMPORAL))
+if(SCRIPT_TYPECHECK OR (SCRIPT_VM AND (SCRIPT_INTL OR SCRIPT_TEMPORAL)))
     target_include_directories(script PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 endif()
 if(SCRIPT_VM AND SCRIPT_INTL)

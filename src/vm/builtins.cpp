@@ -743,11 +743,11 @@ JSValue defineOrdinaryImpl(VM& vm, JSObject* o, Key key, const PropDesc& desc, b
     // What an array's own `length` and indices, a typed array's elements and a String's characters allow is their own rule.
     std::uint32_t index;
     const bool indexKey = arrayIndexOf(key, &index);
-    if (o->cls() == ObjClass::Arguments && argumentsWriteGoesSlow(vm, static_cast<JSArray*>(o), key)) [[unlikely]]
+    if (BASE_UNLIKELY(o->cls() == ObjClass::Arguments && argumentsWriteGoesSlow(vm, static_cast<JSArray*>(o), key)))
         slowArguments(vm, static_cast<JSArray*>(o));
-    if (argumentsKeyIsInherited(vm, o, key)) [[unlikely]]
+    if (BASE_UNLIKELY(argumentsKeyIsInherited(vm, o, key)))
         ownArgumentsProps(vm, o);
-    if (o->cls() == ObjClass::SparseArray && key == vm.atoms.length) [[unlikely]] {
+    if (BASE_UNLIKELY(o->cls() == ObjClass::SparseArray && key == vm.atoms.length)) {
         // ArraySetLength, as below, of an array whose `length` is a property by name.
         std::uint32_t wanted = 0;
         if (desc.hasValue && !desc.isAccessor() && !arrayLengthOf(vm, vv, &wanted))
@@ -3425,7 +3425,7 @@ inline void trimBounds(StringView text, int mode, std::size_t* a, std::size_t* b
         // tab to carriage return.)
         if (c <= u' ')
             return ((std::uint64_t(1) << 32 | std::uint64_t(0x1F) << 9) >> c & 1) != 0;
-        if (c < 0xA0) [[likely]]
+        if (BASE_LIKELY(c < 0xA0))
             return false;
         return c == 0xA0 || c == 0xFEFF || c == 0x1680 || (c >= 0x2000 && c <= 0x200A) || c == 0x2028 || c == 0x2029 ||
                c == 0x202F || c == 0x205F || c == 0x3000;
@@ -3460,7 +3460,7 @@ NATIVE(stringTrim)
 {
     UNUSED();
     const int how = int(reinterpret_cast<std::intptr_t>(data));  // 0 both, 1 start, 2 end
-    if (isString(self)) [[likely]] {
+    if (BASE_LIKELY(isString(self))) {
         // A string: no handle (the caller's frame holds `self` through the call) and no conversion.
         const StringView whole = asString(self)->text();
         std::size_t from, to;
@@ -3999,7 +3999,7 @@ struct JsonOut
     /// with this much memory.
     [[gnu::always_inline]] void boundary()
     {
-        if (size >= kFlushUnits && sink) [[unlikely]]  // (the size first: in a register, and small most of the time)
+        if (BASE_UNLIKELY(size >= kFlushUnits && sink))  // (the size first: in a register, and small most of the time)
             flush();
     }
     [[gnu::noinline]] void flush()
@@ -4059,7 +4059,7 @@ struct JsonOut
     /// Room for `more` characters.
     [[gnu::always_inline]] char16_t* room(std::size_t more)
     {
-        if (cap - size < more) [[unlikely]]
+        if (BASE_UNLIKELY(cap - size < more))
             grow(more);
         return data + size;
     }
@@ -4238,7 +4238,7 @@ struct JsonWriter
     static bool protosClean(VM& vm, Key toJson)
     {
         ValidityCell*& protoCell = vm.jsonProtoCell;
-        if (protoCell && protoCell->valid) [[likely]]
+        if (BASE_LIKELY(protoCell && protoCell->valid))
             return vm.jsonProtosClean;
         JSObject* ap = vm.protos.array;
         if (!ap || !vm.protos.object)
@@ -4299,7 +4299,7 @@ inline StringView jsonQuotedName(const VM::JsonShapeKeys& keys, std::size_t n) n
 inline VM::JsonShapeKeys* jsonKeysOf(VM& vm, std::uint32_t shape) noexcept
 {
     const Shape* const s = vm.shapeById(shape);
-    if (s->flags & Shape::kRoot) [[unlikely]]
+    if (BASE_UNLIKELY(s->flags & Shape::kRoot))
         return &vm.jsonNoKeys[s->proto == vm.protos.object];
     return static_cast<VM::JsonShapeKeys*>(s->jsonKeys());
 }

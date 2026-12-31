@@ -155,7 +155,7 @@ struct ContextImpl
     std::unique_ptr<mem::LocalHeap> heap_;
     mem::LocalHeap& heap()
     {
-        if (!heap_) [[unlikely]]
+        if (BASE_UNLIKELY(!heap_))
             heap_ = std::make_unique<mem::LocalHeap>(payloadHeapOptions(this));
         return *heap_;
     }
@@ -203,7 +203,7 @@ struct ContextImpl
     /// over its limit.
     BASE_ALWAYS_INLINE void* allocateTraced(TraceHeap::Space space, std::size_t bytes)
     {
-        if (void* p = traced->tryAllocate(space, bytes)) [[likely]]
+        if (void* p = traced->tryAllocate(space, bytes); BASE_LIKELY(p))
             return p;
         return allocateTracedSlow(space, bytes);
     }
@@ -238,7 +238,7 @@ struct ContextImpl
             cell->rt = this;
             cell->gcBytes = std::uint32_t(bytes);
         }
-        if (!small) [[unlikely]]
+        if (BASE_UNLIKELY(!small))
             noteLarge(asCellOf(cell));
         return cell;
     }
@@ -288,7 +288,7 @@ struct ContextImpl
     /// The last guard: no size of a cell is cut off (`GCObject::cellBytes` has 32 bits), whatever its maker checked.
     static void refuseHugeCell(std::size_t bytes)
     {
-        if (bytes > 0xFFFFFFFFu) [[unlikely]]
+        if (BASE_UNLIKELY(bytes > 0xFFFFFFFFu))
             throw Error(ErrorCode::OutOfMemory, "Out of memory: a cell of more than 4 GB");
     }
     /// Allocate a cell from the pool and register it with the heap. Budgets
@@ -357,7 +357,7 @@ struct ContextImpl
     /// The context of a string: a large one says it in its head, a small one by the heap its slot is in.
     static ContextImpl* of(const StringCell* s) noexcept
     {
-        if (s->cellBytes > mem::LocalHeap::kMaxSmall) [[unlikely]]
+        if (BASE_UNLIKELY(s->cellBytes > mem::LocalHeap::kMaxSmall))
             return largeHead(const_cast<StringCell*>(s))->rt;
         if (TraceHeap::holds(s))
             return static_cast<ContextImpl*>(TraceHeap::contextOf(s));
@@ -404,7 +404,7 @@ struct ContextImpl
     {
         cell->rt = this;
         cell->gcBytes = bytes;
-        if (bytes > mem::LocalHeap::kMaxSmall) [[unlikely]]
+        if (BASE_UNLIKELY(bytes > mem::LocalHeap::kMaxSmall))
             noteLarge(cell);
         heapBytes += bytes;
         totalAllocated += bytes;
@@ -736,7 +736,7 @@ inline EngineStack::~EngineStack()
     if (!ctx_ || --ctx_->apiDepth)
         return;
     ctx_->stackTop = nullptr;
-    if (ctx_->deepest && ctx_->totalAllocated - ctx_->allocatedBefore > (1u << 20)) [[unlikely]]
+    if (BASE_UNLIKELY(ctx_->deepest && ctx_->totalAllocated - ctx_->allocatedBefore > (1u << 20)))
         ctx_->clearDeadStack();
 }
 

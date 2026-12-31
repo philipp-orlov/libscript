@@ -136,7 +136,7 @@ struct JsonFastReader
     }
     [[gnu::always_inline]] void push(JSValue v)
     {
-        if (top == limit) [[unlikely]]
+        if (BASE_UNLIKELY(top == limit))
             growValues(v);
         *top++ = v;
     }
@@ -246,21 +246,21 @@ struct JsonFastReader
     [[gnu::noinline]] Got text(const Ch* const from)
     {
         const Ch* const to = plainEnd(from);
-        if (to == end) [[unlikely]]
+        if (BASE_UNLIKELY(to == end))
             return {};
-        if (*to != u'"') [[unlikely]]
+        if (BASE_UNLIKELY(*to != u'"'))
             return decodedText(from);
         const std::size_t n = std::size_t(to - from);
         if (n <= 1) {
             const std::size_t which = n ? from[0] : 256;
-            if (sizeof(Ch) == 1 || n == 0 || which < 256) [[likely]]
-                if (const JSValue known = vm.smallStrings[which]; !known.isUndefined()) [[likely]]
+            if (BASE_LIKELY(sizeof(Ch) == 1 || n == 0 || which < 256))
+                if (const JSValue known = vm.smallStrings[which]; BASE_LIKELY(!known.isUndefined()))
                     return {to + 1, known};
             return newText(from, n, 0, 0, nullptr);
         }
         const std::size_t bytes = n * sizeof(Ch);
         std::uint64_t first, last;
-        if (std::size_t(end - from) * sizeof(Ch) >= 8) [[likely]]
+        if (BASE_LIKELY(std::size_t(end - from) * sizeof(Ch) >= 8))
             std::memcpy(&first, from, 8);
         else
             first = firstBytes(from, bytes);
@@ -307,7 +307,7 @@ struct JsonFastReader
         const bool negative = *p == u'-';
         p += negative;
         const auto digit = [&]() { return unsigned(*p) - '0' < 10u; };
-        if (!digit()) [[unlikely]]
+        if (BASE_UNLIKELY(!digit()))
             return {};
         std::uint64_t m = 0;  // the digits as a number, right while there are 19 or fewer
         const Ch* const whole = p;
@@ -318,7 +318,7 @@ struct JsonFastReader
                 m = m * 10 + (*p++ - u'0');
             while (digit());
         std::ptrdiff_t digits = p - whole;
-        if (*p != u'.' && (*p | 0x20) != u'e') [[likely]] {
+        if (BASE_LIKELY(*p != u'.' && (*p | 0x20) != u'e')) {
             if (digits <= 9 && (m || !negative))
                 return {p, JSValue::int32(negative ? -std::int32_t(m) : std::int32_t(m))};
         }
@@ -524,7 +524,7 @@ struct JsonFastReader
         auto* o = static_cast<JSObject*>(vm.allocCell(JSObject::bytesFor(aux), Kind::Object, ObjClass::Plain, aux));
         o->h.shape = shape;
         o->slots = nullptr;
-        if (n > aux) [[unlikely]] {
+        if (BASE_UNLIKELY(n > aux)) {
             o->h.shape = vm.rootShapeFor(vm.protos.object, aux)->id;  // (no property yet, should the buffer not be had)
             Handle keep = Handle::adopt(toJSValue(o));
             o->reserveSlot(vm, n - 1);
@@ -572,7 +572,7 @@ struct JsonFastReader
     /// Any value, in `depth` arrays and objects: that of the name (or of an element of the array that is that) of `step`.
     [[gnu::always_inline]] Got value(const Ch* p, VM::JsonStep* step, std::uint32_t depth)
     {
-        if (blank(*p)) [[unlikely]]
+        if (BASE_UNLIKELY(blank(*p)))
             p = skipped(p);
         const Ch c = *p;
         if (c == u'"')
@@ -600,10 +600,10 @@ struct JsonFastReader
     [[gnu::always_inline]] static const Ch* after(const Ch* p, char16_t close, bool& last) noexcept
     {
         if (*p != u',') {
-            if (blank(*p)) [[unlikely]]
+            if (BASE_UNLIKELY(blank(*p)))
                 p = skipped(p);
             last = *p == close;
-            if (!last && *p != u',') [[unlikely]]
+            if (BASE_UNLIKELY(!last && *p != u','))
                 return nullptr;
         }
         return p + 1;
@@ -611,7 +611,7 @@ struct JsonFastReader
     /// An array from what is past its bracket on, and an object.
     [[gnu::noinline]] Got array(const Ch* p, VM::JsonStep* step, std::uint32_t depth)
     {
-        if (!fits(depth)) [[unlikely]]
+        if (BASE_UNLIKELY(!fits(depth)))
             return {};
         const std::size_t base = std::size_t(top - values);
         if (*p <= u' ')
@@ -620,20 +620,20 @@ struct JsonFastReader
         p += last;
         while (!last) {
             const Got got = value(p, step, depth + 1);
-            if (!got.p) [[unlikely]]
+            if (BASE_UNLIKELY(!got.p))
                 return got;
             push(got.v);
             p = after(got.p, u']', last);
-            if (!p) [[unlikely]]
+            if (BASE_UNLIKELY(!p))
                 return {};
         }
-        if (p == end && depth) [[unlikely]]
+        if (BASE_UNLIKELY(p == end && depth))
             return {};
         return {p, toJSValue(madeArray(base))};
     }
     [[gnu::noinline]] Got object(const Ch* p, VM::JsonStep* step, std::uint32_t depth)
     {
-        if (!fits(depth)) [[unlikely]]
+        if (BASE_UNLIKELY(!fits(depth)))
             return {};
         const std::size_t base = std::size_t(top - values);
         std::uint32_t shape = root;
@@ -646,33 +646,33 @@ struct JsonFastReader
         for (VM::JsonStep* expected = &vm.jsonSteps[step->child]; !last; expected = &vm.jsonSteps[step->next]) {
             if (*p != u'"') {
                 p = skipped(p);
-                if (*p != u'"') [[unlikely]]
+                if (BASE_UNLIKELY(*p != u'"'))
                     return {};
             }
             ++p;
-            if (followsClose(*expected, shape, p)) [[likely]] {
+            if (BASE_LIKELY(followsClose(*expected, shape, p))) {
                 step = expected;
                 shape = step->to;
                 p += step->length + 2;
             } else {
                 const Named to = name(p, shape, step);
-                if (!to.p) [[unlikely]]
+                if (BASE_UNLIKELY(!to.p))
                     return {};
-                if (!to.step) [[unlikely]]
+                if (BASE_UNLIKELY(!to.step))
                     return slowObject(p, toJSValue(madeObject(shape, base)), step, depth);
                 step = to.step;
                 shape = to.shape;
                 p = to.p;
             }
             const Got got = value(p, step, depth + 1);
-            if (!got.p) [[unlikely]]
+            if (BASE_UNLIKELY(!got.p))
                 return got;
             push(got.v);
             p = after(got.p, u'}', last);
-            if (!p) [[unlikely]]
+            if (BASE_UNLIKELY(!p))
                 return {};
         }
-        if (p == end && depth) [[unlikely]]
+        if (BASE_UNLIKELY(p == end && depth))
             return {};
         return {p, toJSValue(madeObject(shape, base))};
     }
@@ -804,10 +804,10 @@ struct JsonFastWriter
     static std::uint8_t* number(std::uint8_t* p, double d) noexcept
     {
         const double a = std::fabs(d);
-        if (!(a >= 1e-6 && a < 9007199254740992.0)) [[unlikely]]
+        if (BASE_UNLIKELY(!(a >= 1e-6 && a < 9007199254740992.0)))
             return other(p, d);
         const std::uint64_t whole = std::uint64_t(a);
-        if (a == double(whole)) [[unlikely]]
+        if (BASE_UNLIKELY(a == double(whole)))
             return other(p, d);
         *p = '-';
         return decimal::writeFraction(p + (d < 0), a, whole);
@@ -855,7 +855,7 @@ struct JsonFastWriter
 #endif
 #if !defined(__SANITIZE_ADDRESS__) && !defined(SCRIPT_JSON_CHECKED_READS)
         // (In one page with the unit before them: an empty string can end at the end of the memory there is.)
-        if (((reinterpret_cast<std::uintptr_t>(at) - 2) & 4095) <= 4096 - 18) [[likely]]
+        if (BASE_LIKELY(((reinterpret_cast<std::uintptr_t>(at) - 2) & 4095) <= 4096 - 18))
             return vld1q_u16(at);
 #endif
         return eightByOne(at, n);
@@ -880,7 +880,7 @@ struct JsonFastWriter
     [[gnu::always_inline]] std::uint8_t* quote(std::uint8_t* p, StringCell* cell, const U* s)
     {
         const std::size_t n = cell->length;
-        if (n > kShort && limit - p < std::ptrdiff_t(n)) [[unlikely]]
+        if (BASE_UNLIKELY(n > kShort && limit - p < std::ptrdiff_t(n)))
             p = grow(p, n);
         *p = '"';
 #if defined(__aarch64__)
@@ -926,9 +926,9 @@ struct JsonFastWriter
 #else
         const bool clean = copy(p + 1, s, n);
 #endif
-        if (!clean) [[unlikely]]
+        if (BASE_UNLIKELY(!clean))
             return escaped(p, s, n);
-        if (!kKnown && cell->traced() && !(cell->bits & ~StringCell::kInSource)) [[unlikely]]
+        if (BASE_UNLIKELY(!kKnown && cell->traced() && !(cell->bits & ~StringCell::kInSource)))
             cell->bits |= StringCell::kPlainJson;
         p[n + 1] = '"';
         return p + n + 2;
@@ -936,7 +936,7 @@ struct JsonFastWriter
     template <class U>
     [[gnu::noinline]] std::uint8_t* escaped(std::uint8_t* p, const U* s, std::size_t n)
     {
-        if (limit - p < std::ptrdiff_t(n * 6)) [[unlikely]]
+        if (BASE_UNLIKELY(limit - p < std::ptrdiff_t(n * 6)))
             p = grow(p, n * 6);
         *p++ = '"';
         for (std::size_t k = 0; k < n; ++k) {
@@ -972,7 +972,7 @@ struct JsonFastWriter
         if (isString(v)) {
             StringCell* cell = asString(v);
             const Char* units = reinterpret_cast<const Char*>(cell + 1);
-            if (cell->bits & StringCell::kOutOfLine) [[unlikely]] {
+            if (BASE_UNLIKELY(cell->bits & StringCell::kOutOfLine)) {
                 if (const std::uint8_t* bytes = cell->latin1())
                     return quote(p, cell, bytes);
                 units = cell->text().data();
@@ -994,7 +994,7 @@ struct JsonFastWriter
     /// Whether `o` is an array for here.
     bool plainArray(JSObject* o)
     {
-        if (o->h.shape == cleanArray) [[likely]]
+        if (BASE_LIKELY(o->h.shape == cleanArray))
             return true;
         const Shape* shape = o->shapeOf(vm);
         if (shape->isDictionary() || shape->proto != vm.protos.array || const_cast<Shape*>(shape)->indexOf(toJson) >= 0)
@@ -1038,19 +1038,19 @@ struct JsonFastWriter
     // What goes in front of an element or a property is a comma, but for the first one: the bracket.
     [[gnu::noinline]] std::uint8_t* array(std::uint8_t* p, JSObject* o, std::uint32_t depth)
     {
-        if (!plainArray(o) || (depth % 8 == 0 && !fits(o, depth))) [[unlikely]]
+        if (BASE_UNLIKELY(!plainArray(o) || (depth % 8 == 0 && !fits(o, depth))))
             return nullptr;
         objects[depth] = o;
         std::uint8_t before = '[';
         auto* const a = static_cast<JSArray*>(o);
         for (std::uint32_t i = 0; i < a->length; ++i) {
-            if (p >= limit) [[unlikely]]
+            if (BASE_UNLIKELY(p >= limit))
                 p = grow(p, 1);
             *p++ = before;
             before = ',';
             const JSValue v = a->get(i);
             p = value(p, v.isUndefined() ? JSValue::null() : v, depth + 1);
-            if (!p) [[unlikely]]
+            if (BASE_UNLIKELY(!p))
                 return nullptr;
         }
         return close(p, before, ']');
@@ -1058,12 +1058,12 @@ struct JsonFastWriter
     [[gnu::noinline]] std::uint8_t* plain(std::uint8_t* p, JSObject* o, std::uint32_t depth)
     {
         const VM::JsonShapeKeys* keys = jsonKeysOf(vm, o->h.shape);
-        if (!keys) [[unlikely]]
+        if (BASE_UNLIKELY(!keys))
             keys = learn(o, depth);
         // (An object that compiled code watches has a `Rare` with nothing of its own in it.)
         const Rare* const rare = o->rare();
-        if (!keys || !keys->bytewise || (rare && (rare->dict || rare->ext)) || (depth % 8 == 0 && !fits(o, depth)) ||
-            (!oneRealm && o->proto(vm) != vm.protos.object)) [[unlikely]]
+        if (BASE_UNLIKELY(!keys || !keys->bytewise || (rare && (rare->dict || rare->ext)) || (depth % 8 == 0 && !fits(o, depth)) ||
+            (!oneRealm && o->proto(vm) != vm.protos.object)))
             return nullptr;
         objects[depth] = o;
         std::uint8_t before = '{';
@@ -1072,27 +1072,27 @@ struct JsonFastWriter
         for (; name < end; ++name) {
             const std::int32_t at = name->at;
             const JSValue v = at >= 0 ? *reinterpret_cast<const JSValue*>(reinterpret_cast<const char*>(o) + at) : o->slots[~at];
-            if (v.isUndefined()) [[unlikely]]
+            if (BASE_UNLIKELY(v.isUndefined()))
                 continue;
             const std::size_t n = name->length;
-            if (limit - p < std::ptrdiff_t(n)) [[unlikely]]
+            if (BASE_UNLIKELY(limit - p < std::ptrdiff_t(n)))
                 p = grow(p, n);
             std::memcpy(p, name->start, 16);
-            for (std::size_t k = 16; k < n; k += 16) [[unlikely]]
+            for (std::size_t k = 16; k < n; k += 16)
                 std::memcpy(p + k, keys->bytes.data() + name->from + k, 16);
             *p = before;
             before = ',';
             p = value(p + n, v, depth + 1);
-            if (!p) [[unlikely]]
+            if (BASE_UNLIKELY(!p))
                 return nullptr;
         }
         return close(p, before, '}');
     }
     [[gnu::always_inline]] std::uint8_t* close(std::uint8_t* p, std::uint8_t before, char bracket)
     {
-        if (p >= limit) [[unlikely]]
+        if (BASE_UNLIKELY(p >= limit))
             p = grow(p, 1);
-        if (before != ',') [[unlikely]]
+        if (BASE_UNLIKELY(before != ','))
             *p++ = before;
         *p++ = std::uint8_t(bracket);
         return p;

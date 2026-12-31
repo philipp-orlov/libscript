@@ -455,7 +455,7 @@ struct JobQueue
     MicroJob& front() noexcept { return *at; }
     void push_back(const MicroJob& job)
     {
-        if (past == limit_) [[unlikely]]
+        if (BASE_UNLIKELY(past == limit_))
             makeRoom(size() * 2 <= capacity() ? capacity() : capacity() * 2);
         *past++ = job;
     }
@@ -813,7 +813,7 @@ struct VM : EngineRuntime, RealmState
     BASE_ALWAYS_INLINE void* allocCell(std::size_t bytes, Kind kind, ObjClass cls, std::uint8_t aux = 0)
     {
         void* memory = ctx.traced->tryAllocate(TraceHeap::Space::Cells, bytes);
-        if (!memory) [[unlikely]]
+        if (BASE_UNLIKELY(!memory))
             memory = allocCellSlow(bytes);
         // (The second word at once: compiled code that looks at a new object reads all of it, and would wait for bytes stored one by one.)
         const std::uint8_t second[4] = {aux, 0, std::uint8_t(cls), std::uint8_t(0x80 | std::uint8_t(kind))};
@@ -855,18 +855,18 @@ struct VM : EngineRuntime, RealmState
     /// Back at the host with no frame left: what no frame can be in any more goes (retired optimized code).
     void atHost() noexcept
     {
-        if (stackInit > stackPeak_) [[unlikely]]
+        if (BASE_UNLIKELY(stackInit > stackPeak_))
             stackPeak_ = stackInit;
         // (What a call from the host uses stays filled for the next one. A collection takes what it names.)
-        if (stackInit > stackTop + kStackStays) [[unlikely]]
+        if (BASE_UNLIKELY(stackInit > stackTop + kStackStays))
             stackInit = stackTop + kStackStays;
-        if (due()) [[unlikely]]
+        if (BASE_UNLIKELY(due()))
             dueAtHost();
     }
     /// The same between two jobs: the registers stay as they are, and the frame of the next job sits on them.
     void afterJob() noexcept
     {
-        if (due()) [[unlikely]]
+        if (BASE_UNLIKELY(due()))
             atHost();
     }
     bool due() const noexcept { return !retiredCode_.empty() || stackTrimDue_ || codeDropDue_ || shapeRecycleDue_ || copyDropDue_; }
@@ -976,8 +976,8 @@ struct VM : EngineRuntime, RealmState
     Shape* rootShapeFor(JSObject* proto, std::uint8_t aux)
     {
         const RootHit& hit = rootHits_[rootHitOf(proto, aux)];
-        if (proto && hit.proto == proto && hit.aux == aux && shapeTable_[hit.id & kShapeIndexMask] == hit.shape &&
-            hit.shape->id == hit.id && hit.shape->proto == proto && !(hit.shape->flags & Shape::kOwnRoot)) [[likely]]
+        if (BASE_LIKELY(proto && hit.proto == proto && hit.aux == aux && shapeTable_[hit.id & kShapeIndexMask] == hit.shape &&
+            hit.shape->id == hit.id && hit.shape->proto == proto && !(hit.shape->flags & Shape::kOwnRoot)))
             return hit.shape;
         return rootShapeMiss(proto, aux);
     }
@@ -1315,7 +1315,7 @@ struct VM : EngineRuntime, RealmState
         JSValue* p = stackInit;
         if (p >= upTo)
             return;
-        if (upTo > stackFillLimit) [[unlikely]]
+        if (BASE_UNLIKELY(upTo > stackFillLimit))
             commitStack(upTo);
         const std::uint64_t undefined = JSValue::undefined().bits;
 #if defined(__GNUC__)
@@ -1418,9 +1418,9 @@ struct VM : EngineRuntime, RealmState
     /// A write of a slot of `o`, about to be done or just done, wherever the runtime does one.
     void slotWritten(const JSObject* o, const JSValue* slot) noexcept
     {
-        if (o == global && globalWatch) [[unlikely]]
+        if (BASE_UNLIKELY(o == global && globalWatch))
             globalWritten(slot);
-        else if (reinterpret_cast<const CellHeader*>(o)->flags & cellflags::kIsProto) [[unlikely]]
+        else if (BASE_UNLIKELY(reinterpret_cast<const CellHeader*>(o)->flags & cellflags::kIsProto))
             protoWritten(o, slot);
         slotReplaced(o, slot);
     }
@@ -1727,12 +1727,12 @@ struct VM : EngineRuntime, RealmState
     std::unordered_map<const CodeBlock*, std::vector<KeyPair>> keyPairs;
     std::uint32_t lastKeyPair = 0;
     /// The pairs of `from`, whose instruction `k` a copy has at `moved[k]`, for that copy.
-    void copyKeyPairs(const CodeBlock* from, const std::vector<std::uint32_t>& moved, std::vector<KeyPair>& to) const
+    void copyKeyPairs(const CodeBlock* from, const std::vector<std::uint32_t>& movedTo, std::vector<KeyPair>& to) const
     {
         const auto pairs = keyPairs.find(from);
         if (pairs != keyPairs.end())
             for (const KeyPair& p : pairs->second)
-                to.push_back({moved[p.get], moved[p.put], p.id});
+                to.push_back({movedTo[p.get], movedTo[p.put], p.id});
     }
     /// The property keys that reads of `keyPairs` made of objects, each for the store of its pair.
     struct KeyOnce
@@ -1746,7 +1746,7 @@ struct VM : EngineRuntime, RealmState
     /// The key of the lexical binding `name`, if a script has declared one; else null.
     Key lexicalKeyOf(Key name) const noexcept
     {
-        if (lexicalKeys.empty()) [[likely]]
+        if (BASE_LIKELY(lexicalKeys.empty()))
             return nullptr;
         const auto it = lexicalKeys.find(name);
         return it == lexicalKeys.end() ? nullptr : it->second;

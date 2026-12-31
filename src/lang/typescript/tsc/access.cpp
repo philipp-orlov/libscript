@@ -701,7 +701,7 @@ Type* Checker::checkElementAccessExpression(Node* node, Type* exprType, std::uin
         // "T[K]" is written through the constraint only where that is "this".
         accessFlags =
             AccessFlags::Writing |
-            (isGenericObjectType(objectType) && !isThisTypeParameter(objectType) ? AccessFlags::NoIndexSignatures : 0);
+            (isGenericObjectType(objectType) && !isThisTypeParameter(objectType) ? AccessFlags::NoIndexSignatures : 0u);
         if (assignmentKind == AssignmentKind::Compound)
             accessFlags |= AccessFlags::ExpressionPosition;
     }

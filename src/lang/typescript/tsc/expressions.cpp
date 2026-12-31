@@ -446,7 +446,7 @@ Type* Checker::checkExpressionWithContextualType(Node* node, Type* contextualTyp
     pushContextualType(contextNode, contextualType, false);
     pushInferenceContext(contextNode, inferenceContext);
     Type* type =
-        checkExpression(node, checkMode | CheckMode::Contextual | (inferenceContext ? CheckMode::Inferential : 0));
+        checkExpression(node, checkMode | CheckMode::Contextual | (inferenceContext ? CheckMode::Inferential : 0u));
     // The sites inside this expression are of no use to any other.
     if (inferenceContext)
         inferenceContext->intraExpressionInferenceSites.clear();
@@ -894,7 +894,7 @@ bool Checker::parameterInitializerContainsUndefined(Node* declaration)
         }
         if (!(links.flags & NodeCheckFlags::InitializerIsUndefinedComputed))
             links.flags |= NodeCheckFlags::InitializerIsUndefinedComputed |
-                           (containsUndefined ? NodeCheckFlags::InitializerIsUndefined : 0);
+                           (containsUndefined ? NodeCheckFlags::InitializerIsUndefined : 0u);
     }
     return (links.flags & NodeCheckFlags::InitializerIsUndefined) != 0;
 }
@@ -1423,7 +1423,7 @@ Type* tryMergeUnionOfObjectTypeAndEmptyObject(Checker& c, Type* type, bool reado
         const bool isSetonlyAccessor =
             (prop->flags & SymbolFlags::SetAccessor) && !(prop->flags & SymbolFlags::GetAccessor);
         Symbol* result = c.createSymbol(SymbolFlags::Property | SymbolFlags::Optional, prop->escapedName,
-                                        (prop->checkFlags & CheckFlags::Late) | (readonly ? CheckFlags::Readonly : 0));
+                                        (prop->checkFlags & CheckFlags::Late) | (readonly ? CheckFlags::Readonly : 0u));
         SymbolLinks& links = c.getSymbolLinks(result);
         links.type = isSetonlyAccessor ? c.undefinedType : c.addOptionality(c.getTypeOfSymbol(prop), true);
         result->declarations = prop->declarations;
@@ -1457,7 +1457,7 @@ Type* Checker::checkObjectLiteral(Node* node, std::uint32_t checkMode)
         contextualPattern && (contextualPattern->kind == Kind::ObjectBindingPattern ||
                               contextualPattern->kind == Kind::ObjectLiteralExpression);
     const bool inConstContext = isConstContext(node);
-    const std::uint32_t checkFlags = inConstContext ? CheckFlags::Readonly : 0;
+    const std::uint32_t checkFlags = inConstContext ? CheckFlags::Readonly : 0u;
     const bool isJSObjectLiteral = !contextualType && isInJSFile(node) && !isInJsonFile(node);
     std::uint32_t objectFlags = ObjectFlags::FreshLiteral;
     bool patternWithComputedProperties = false;
@@ -2310,7 +2310,7 @@ Type* Checker::checkObjectLiteralAssignment(Node* node, Type* sourceType, bool r
             }
             Type* elementType = getIndexedAccessType(
                 sourceType, exprType,
-                AccessFlags::ExpressionPosition | (hasDefaultValue(property) ? AccessFlags::AllowMissing : 0),
+                AccessFlags::ExpressionPosition | (hasDefaultValue(property) ? AccessFlags::AllowMissing : 0u),
                 property->name);
             Type* type = getFlowTypeOfAssignmentPattern(property, elementType);
             checkDestructuringAssignment(
@@ -2361,7 +2361,7 @@ Type* Checker::checkArrayLiteralAssignment(Node* node, Type* sourceType, std::ui
             Type* indexType = getNumberLiteralType(double(i));
             Type* elementType = getIndexedAccessTypeOrUndefined(
                 sourceType, indexType,
-                AccessFlags::ExpressionPosition | (hasDefaultValue(element) ? AccessFlags::AllowMissing : 0),
+                AccessFlags::ExpressionPosition | (hasDefaultValue(element) ? AccessFlags::AllowMissing : 0u),
                 createSyntheticExpression(element, indexType));
             if (!elementType)
                 elementType = errorType;

@@ -25,7 +25,7 @@ namespace vm {
 
 void* VM::allocCellSlow(std::size_t bytes)
 {
-    if (bytes > TraceHeap::kMaxSmall) [[unlikely]]
+    if (BASE_UNLIKELY(bytes > TraceHeap::kMaxSmall))
         throw Error(ErrorCode::OutOfMemory, "a cell of the vm core is larger than the heap's small limit");
     return ctx.allocateTracedSlow(TraceHeap::Space::Cells, bytes);
 }

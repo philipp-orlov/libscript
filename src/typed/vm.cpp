@@ -277,8 +277,8 @@ Frame& Runtime::acquireFrame(std::size_t depth)
 std::string Runtime::captureStack() const
 {
     std::string out;
-    void* topFrame = nativeTopFrame;
-    const void* topPc = nativeTopPc;
+    [[maybe_unused]] void* topFrame = nativeTopFrame;
+    [[maybe_unused]] const void* topPc = nativeTopPc;
     for (auto it = frames.rbegin(); it != frames.rend(); ++it) {
         const Frame* frame = *it;
         if (frame && frame->nativeRun) {

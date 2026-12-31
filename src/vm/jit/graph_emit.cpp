@@ -502,7 +502,7 @@ static const GraphStubs& graphStubs()
         GraphStubs st;
         A64 a;
         using At = A64::At;
-        constexpr int kObj = 14, kKey = 15, kVal = 16, kOut = 17, kVm = 21, kStack = 28;
+        constexpr int kObj = 14, kKey = 15, kVal = 16, kOut = 17, kVm = 21;
         constexpr int EQ = 0, NE = 1, HS = 2;
         const auto rrr = [&a](std::uint32_t op, int d, int n, int m) { a.raw(op | unsigned(m) << 16 | unsigned(n) << 5 | unsigned(d)); };
         const auto cmpW = [&](int n, int m) { rrr(0x6B000000u, 31, n, m); };
@@ -845,7 +845,7 @@ static const GraphStubs& graphStubs()
         a.align(16);
         const std::int32_t find = a.here();
         if (const TableLayout l = tableLayout(); l.ok) {
-            constexpr int kKeyOf = 16, EQ = 0, LO = 3, LT = 11, kTag = 23, kNotCell = 24;
+            constexpr int kKeyOf = 16, LO = 3, LT = 11, kTag = 23, kNotCell = 24;
             Label unknown, object;
             const auto tst = [&](int n, int m) { rrr(0xEA000000u, 31, n, m); };
             a.rawMem(At::LdrB, kOut, kObj, kHdrCls);
@@ -942,7 +942,7 @@ static const GraphStubs& graphStubs()
         a.align(16);
         const std::int32_t put = a.here();
         if (const TableLayout l = tableLayout(); l.ok && kPutsInTable) {
-            constexpr int EQ = 0, HS = 2, LO = 3, HI = 8, GE = 10, LT = 11, kTag = 23, kNotCell = 24;
+            constexpr int LO = 3, HI = 8, GE = 10, LT = 11, kTag = 23, kNotCell = 24;
             Label slow, number, object, look, done, append;
             const auto tst = [&](int n, int m) { rrr(0xEA000000u, 31, n, m); };
             const auto strong = [&] {  // (a weak table takes objects, and symbols of some kinds)
@@ -1729,10 +1729,10 @@ struct GraphEmit
     void moves(graph::List<Move> m)
     {
         // Those of a register first, each once nothing wants what it overwrites; a ring goes through a spare one.
-        graph::List<Move> last;
+        graph::List<Move> lastOne;
         for (std::size_t k = 0; k < m.size();) {
             if (m[k].from == graph::kNowhere) {
-                last.push_back(m[k]);
+                lastOne.push_back(m[k]);
                 m[k] = m.back();
                 m.pop_back();
             } else {
@@ -1764,7 +1764,7 @@ struct GraphEmit
                 if (x.from == from)
                     x.from = spare;
         }
-        for (const Move& x : last)
+        for (const Move& x : lastOne)
             one(x.to, x.from, x.value);
     }
 
@@ -3022,16 +3022,16 @@ struct GraphEmit
                 later.push_back([this, v, place = place_, &bad, &hole, &back] {
                     const std::uint32_t was = place_;
                     place_ = place;
-                    const graph::Node& n = nd(v);
+                    const graph::Node& store = nd(v);
                     Label full;
                     a.bind(hole);
                     cmpXI(kT3, kHole);
                     cond(NE, full);
-                    holes(gpr(n.in[3], kT0), n.bc, bad, n.flag & kFRest);
+                    holes(gpr(store.in[3], kT0), store.bc, bad, store.flag & kFRest);
                     a.bind(full);
-                    const int x = gpr(n.in[2], kT2);
-                    elem(At::StrX, x, n);
-                    packed(gpr(n.in[3], kT0), gpr(n.in[1], kT1), x, nd(n.in[2]).type);
+                    const int x = gpr(store.in[2], kT2);
+                    elem(At::StrX, x, store);
+                    packed(gpr(store.in[3], kT0), gpr(store.in[1], kT1), x, nd(store.in[2]).type);
                     place_ = was;
                     a.rawBranch(back);
                 });
@@ -3634,7 +3634,7 @@ struct GraphEmit
         const auto name = [&](unsigned k) {
             a.rawImm(d, seen.typeNames[k]);  // (kept by the VM for its life)
         };
-        Label end, notNumber, notCell, notObject;
+        Label end, notCell, notObject;
         name(3);
         cmpX(x, kOff);
         cond(HS, end);
@@ -4163,7 +4163,7 @@ struct GraphEmit
                 a.raw(0x51400000u | (k >> 12) << 10 | unsigned(from) << 5 | unsigned(to));
                 a.raw(0x51000000u | (k & 0xFFF) << 10 | unsigned(to) << 5 | unsigned(to));
             };
-            const auto below1024 = [this](int r) { a.raw(0x7100001Fu | 0x400u << 10 | unsigned(r) << 5); };
+            const auto below1024 = [this](int unit) { a.raw(0x7100001Fu | 0x400u << 10 | unsigned(unit) << 5); };
             Label& first = labels.emplace_back();
             less(kT3, d, base::kFirstSurrogate);
             below1024(kT3);
@@ -4316,12 +4316,12 @@ struct GraphEmit
         ld(At::LdrW, kT1, o, 0);
         for (std::size_t k = 0; k < es.size(); ++k) {
             const graph::GetEntry& e = es[k];
-            const bool last = k + 1 == es.size();
+            const bool lastOne = k + 1 == es.size();
             Label next;
-            if (!last || !(n.flag & graph::kFAll)) {
+            if (!lastOne || !(n.flag & graph::kFAll)) {
                 a.rawImm(kT2, e.shape);
                 cmpW(kT1, kT2);
-                cond(NE, last ? bad : next);
+                cond(NE, lastOne ? bad : next);
             }
             if (e.valid) {
                 a.rawImm(kT2, reinterpret_cast<std::uint64_t>(e.valid));
@@ -4343,7 +4343,7 @@ struct GraphEmit
                     ld(At::LdrX, d, kT2, std::int32_t(8 * (e.index - e.aux)));
                 }
             }
-            if (!last)
+            if (!lastOne)
                 a.rawBranch(end);
             a.bind(next);
         }
@@ -4421,7 +4421,7 @@ struct GraphEmit
         constexpr int kT4 = 27;  // (it has something only during a `tableCall`)
 #endif
         const Node& n = nd(v);
-        const auto shifted = [&](std::uint32_t op, int to, int a, int b, unsigned by) { rrr(op | by << 10, to, a, b); };
+        const auto shifted = [&](std::uint32_t op, int to, int x, int y, unsigned by) { rrr(op | by << 10, to, x, y); };
         static_assert(offsetof(VM, megaRead) < 32760, "one load finds the table");
         ld(At::LdrW, kT2, o, 0);
         if (key < 0) {
@@ -5015,18 +5015,18 @@ struct GraphEmit
         Label& back = labels.emplace_back();
         // (Read from the block's list: a whole block, or its copy with its calls in place, takes its place there.)
         const auto block = [&](int r) {
-            Label last, more, copy;
+            Label lastOne, more, copy;
             a.rawImm(kT3, reinterpret_cast<std::uint64_t>(&code.children[in.b]));
             ld(At::LdrX, r, kT3, 0);
             a.bind(more);
             ld(At::LdrX, kT3, r, kCbMergedCopy);
             a.rawZero(true, true, kT3, copy);
             ld(At::LdrX, kT3, r, kCbSelfInlined);
-            a.rawZero(false, true, kT3, last);
+            a.rawZero(false, true, kT3, lastOne);
             a.bind(copy);
             movX(r, kT3);
             a.jmp(more);
-            a.bind(last);
+            a.bind(lastOne);
         };
         block(3);
         ld(At::LdrB, kT3, 3, kCbMade);
@@ -5421,7 +5421,7 @@ struct GraphEmit
     void wholeNumber(int o, int i, int x, std::uint32_t bc, bool rests, Label& bad, Label& done)
     {
         using namespace graph;
-        Label no, last;
+        Label no, lastOne;
         cmpX(x, kTag);
         a.rawCond(HS, no);  // (an int32, which has no room)
         rrr(0xCB000000u, kT3, x, kOff);  // sub x17, x, offset of doubles
@@ -5434,7 +5434,7 @@ struct GraphEmit
         a.raw(0x8B204000u | 2u << 16 | unsigned(kTag) << 5 | 2u);  // add x2, x23, w2, uxtw
         ld(At::LdrW, kT3, o, kArrayLength);
         cmpW(i, kT3);
-        a.rawCond(HS, last);
+        a.rawCond(HS, lastOne);
         ld(At::LdrX, 3, o, kArrayElems);
         a.raw(0x8B204C00u | unsigned(i) << 16 | 3u << 5 | 3u);  // add x3, x3, w, uxtw 3
         ld(At::LdrX, kT3, 3, 0);
@@ -5442,7 +5442,7 @@ struct GraphEmit
         a.rawCond(EQ, no);
         ld(At::StrX, 2, 3, 0);
         a.rawBranch(done);
-        a.bind(last);
+        a.bind(lastOne);
         a.rawCompared();
         a.rawCond(NE, no);
         ld(At::LdrW, kT3, o, kArrayCapacity);
@@ -5469,7 +5469,7 @@ struct GraphEmit
         const int d = flt && !(n.flag & kFDirty) ? fpr(n.in[2]) : kVT;  // the double
         const std::uint16_t type = nd(n.in[2]).type;
         const bool values = cls == ObjClass::Array, dbl = cls == ObjClass::NumArray;
-        const bool num = type && !(type & ~ty::Num), cell = (type & ty::Cell) && !plain(n.in[2]);
+        const bool num = type && !(type & ~ty::Num);
         Label& bad = out(v);
         Label& cold = labels.emplace_back();
         Label& hole = labels.emplace_back();
@@ -6354,9 +6354,9 @@ struct GraphEmit
         a.bind(call);
     }
     /// One of `graphStubs` is called.
-    void stub(const void* code)
+    void stub(const void* target)
     {
-        a.rawImm(kT3, reinterpret_cast<std::uint64_t>(code));
+        a.rawImm(kT3, reinterpret_cast<std::uint64_t>(target));
         a.rawCall(kT3);
     }
     /// `includes` and `indexOf` of an array, from its start.
@@ -7225,17 +7225,17 @@ struct GraphEmit
         for (unsigned r = 1 + argc; r <= c.params; ++r)
             a.mov(mem(RDI, std::int32_t(8 * r)), std::int32_t(kUndefined));
         if (c.plainThis && nd(n.in[1]).type != ty::Obj) {
-            Label& other = labels.emplace_back();
+            Label& primitive = labels.emplace_back();
             Label& fine = labels.emplace_back();
             a.test(R8, R15);
-            a.jcc(CNE, other);
+            a.jcc(CNE, primitive);
             a.cmpI8(mem(R8, kHdrKind), kObjectKind);
             a.jcc(CNE, slow);
             a.bind(fine);
             JSObject* global = seen.global;
-            later.push_back([this, base, global, &other, &fine, &slow] {
+            later.push_back([this, base, global, &primitive, &fine, &slow] {
                 // No `this`: the global object. A primitive one is the long way's.
-                a.bind(other);
+                a.bind(primitive);
                 a.mov(RAX, R8);
                 a.aluI(4, RAX, -9);
                 a.cmpI(RAX, std::int32_t(kNull));
@@ -7493,9 +7493,9 @@ struct GraphEmit
     /// A jump the runtime decides: what it is, as `kStepJump` or `kStepFall`, in x8.
     // ---- blocks ----
     bool argsInRegs = false;
-    graph::List<std::uint32_t> order_;
-    std::vector<std::uint32_t> forget_;  ///< the blocks that `forgetDead` is at the end of
-    graph::List<std::uint32_t> go_;  ///< per block: where a jump to it goes (past blocks with nothing in them)
+    graph::List<std::uint32_t> order_{};
+    std::vector<std::uint32_t> forget_{};  ///< the blocks that `forgetDead` is at the end of
+    graph::List<std::uint32_t> go_{};  ///< per block: where a jump to it goes (past blocks with nothing in them)
     Label& way(std::uint32_t s) { return at_[go_[s]]; }
     /// Where a jump to `s` goes in the end.
     bool forgets(std::uint32_t b) const { return std::find(forget_.begin(), forget_.end(), b) != forget_.end(); }
@@ -7503,12 +7503,12 @@ struct GraphEmit
     {
         for (std::size_t k = 0; k < G.blocks.size(); ++k) {
             const graph::GBlock& b = G.blocks[s];
-            const Id last = b.code.back();
-            if (s == 0 || b.header || forgets(s) || nd(last).op != NOp::Jump || nd(last).state != kNo || !A.atStart[s].empty() || !A.atEnd[s].empty() ||
-                !A.before[A.placeOf[last]].empty())
+            const Id lastOne = b.code.back();
+            if (s == 0 || b.header || forgets(s) || nd(lastOne).op != NOp::Jump || nd(lastOne).state != kNo || !A.atStart[s].empty() || !A.atEnd[s].empty() ||
+                !A.before[A.placeOf[lastOne]].empty())
                 return s;
             for (Id v : b.code)
-                if (v != last && nd(v).op != NOp::Proof)
+                if (v != lastOne && nd(v).op != NOp::Proof)
                     return s;
             s = b.succs[0];
         }
@@ -7820,7 +7820,7 @@ struct GraphEmit
     void forgetDead(std::uint32_t b)
     {
         using namespace graph;
-        List<std::uint8_t> keep(code.nregs, 0), own(1 + std::size_t(B.spill_) / 8, 0), seen(G.blocks.size(), 0);
+        List<std::uint8_t> keep(code.nregs, 0), own(1 + std::size_t(B.spill_) / 8, 0), visited(G.blocks.size(), 0);
         for (unsigned r = 0; r < code.nregs; ++r)
             keep[r] = r < B.firstLocal() || (root != 0 && front.blocks[0].nameIn[r] != kNo);
         for (const Node& n : G.nodes)
@@ -7846,7 +7846,7 @@ struct GraphEmit
         while (!todo.empty()) {
             const std::uint32_t k = todo.back();
             todo.pop_back();
-            if (std::exchange(seen[k], 1))
+            if (std::exchange(visited[k], 1))
                 continue;
             for (Id v : G.blocks[k].code) {
                 const Node& n = nd(v);

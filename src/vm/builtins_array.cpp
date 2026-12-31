@@ -94,7 +94,7 @@ bool createData(VM& vm, JSValue a, double i, JSValue v)
 {
     if (isArray(a) && !(asObject(a)->h.flags & (cellflags::kFrozen | cellflags::kNotExtensible))) {
         auto* arr = static_cast<JSArray*>(asObject(a));
-        if (i == double(arr->length) && i < 2147483647.0) [[likely]] {
+        if (BASE_LIKELY(i == double(arr->length) && i < 2147483647.0)) {
             retain(v);
             arr->append(vm, v);
             return true;
@@ -1625,7 +1625,7 @@ const ArrayHelper* arrayHelperOf(FastNative native) noexcept
         const JSValue v = JSValue::raw(a);
         try {
             // (The usual array first, with nothing to call.)
-            if (isObject(v) && vm->arraySpeciesEpoch == vm->globalEpoch && asObject(v)->h.shape == vm->arraySpeciesShape && asObject(v)->cls() == ObjClass::Array) [[likely]]
+            if (BASE_LIKELY(isObject(v) && vm->arraySpeciesEpoch == vm->globalEpoch && asObject(v)->h.shape == vm->arraySpeciesShape && asObject(v)->cls() == ObjClass::Array))
                 return zeros(*vm, static_cast<JSArray*>(asObject(v))->length).bits;
         } catch (...) {
             return 0;
@@ -1754,7 +1754,7 @@ JSValue sortPut(VM& vm, JSValue self, JSValue sorted)
 {
     auto* const to = static_cast<JSArray*>(asObject(self));
     const auto* const from = static_cast<const JSArray*>(asObject(sorted));
-    if (isArray(self) && to->boxed() && to->length == from->length && !(to->h.flags & cellflags::kFrozen)) [[likely]] {
+    if (BASE_LIKELY(isArray(self) && to->boxed() && to->length == from->length && !(to->h.flags & cellflags::kFrozen))) {
         std::copy_n(from->store, from->length, to->store);
         to->packed = from->packed;
         return self;

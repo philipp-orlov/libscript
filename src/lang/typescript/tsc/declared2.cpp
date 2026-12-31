@@ -740,7 +740,7 @@ void Checker::setStructuredTypeMembers(StructuredType* type, SymbolTable* member
     resolved->indexInfos = std::move(indexInfos);
     // This can loop back to getPropertyOfType() which would crash if the members were not there yet.
     type->resolved = resolved;
-    type->objectFlags |= type->flags & TypeFlags::Object ? ObjectFlags::MembersResolved : 0;
+    type->objectFlags |= type->flags & TypeFlags::Object ? ObjectFlags::MembersResolved : 0u;
     if (members->later())
         resolved->propertiesComputed = false;
     else if (members != emptySymbols) {
@@ -998,7 +998,7 @@ SymbolVec Checker::expandSignatureParametersWithTupleMembers(Signature* signatur
         const std::uint32_t flags = target->elementFlags[i];
         const std::uint32_t checkFlags = flags & ElementFlags::Variable   ? CheckFlags::RestParameter
                                          : flags & ElementFlags::Optional ? CheckFlags::OptionalParameter
-                                                                          : 0;
+                                                                          : 0u;
         Symbol* symbol = createSymbol(SymbolFlags::FunctionScopedVariable, name, checkFlags);
         getSymbolLinks(symbol).type = flags & ElementFlags::Rest ? createArrayType(elementTypes[i]) : elementTypes[i];
         result.push_back(symbol);
@@ -1211,11 +1211,11 @@ SymbolVec Checker::combineUnionParameters(Signature* left, Signature* right, Typ
         Atom rightName = i >= rightCount ? nullptr : getParameterNameAtPosition(right, i);
         Atom paramName = leftName == rightName ? leftName : !leftName ? rightName : !rightName ? leftName : nullptr;
         Symbol* paramSymbol =
-            createSymbol(SymbolFlags::FunctionScopedVariable | (isOptional && !isRestParam ? SymbolFlags::Optional : 0),
+            createSymbol(SymbolFlags::FunctionScopedVariable | (isOptional && !isRestParam ? SymbolFlags::Optional : 0u),
                          paramName ? paramName : intern("arg" + std::to_string(i)),
                          isRestParam  ? CheckFlags::RestParameter
                          : isOptional ? CheckFlags::OptionalParameter
-                                      : 0);
+                                      : 0u);
         getSymbolLinks(paramSymbol).type = isRestParam ? createArrayType(unionParamType) : unionParamType;
         params.push_back(paramSymbol);
     }
@@ -1714,9 +1714,9 @@ void Checker::resolveMappedTypeMembers(MappedType* type)
             const bool stripOptional =
                 strictNullChecks && !isOptional && modifiersProp && (modifiersProp->flags & SymbolFlags::Optional);
             const std::uint32_t lateFlag = modifiersProp ? modifiersProp->checkFlags & CheckFlags::Late : 0;
-            Symbol* prop = createSymbol(SymbolFlags::Property | (isOptional ? SymbolFlags::Optional : 0), propName,
-                                        lateFlag | CheckFlags::Mapped | (isReadonly ? CheckFlags::Readonly : 0) |
-                                            (stripOptional ? CheckFlags::StripOptional : 0));
+            Symbol* prop = createSymbol(SymbolFlags::Property | (isOptional ? SymbolFlags::Optional : 0u), propName,
+                                        lateFlag | CheckFlags::Mapped | (isReadonly ? CheckFlags::Readonly : 0u) |
+                                            (stripOptional ? CheckFlags::StripOptional : 0u));
             SymbolLinks& links = getSymbolLinks(prop);
             links.property.write().mappedType = type;
             links.setNameType(propNameType);
@@ -1885,7 +1885,7 @@ Symbol* Checker::createUnionOrIntersectionProperty(UnionOrIntersectionType* cont
     std::uint32_t optionalFlag = 0;
     std::uint32_t propFlags = SymbolFlags::Property;
     std::uint32_t syntheticFlag = CheckFlags::SyntheticMethod;
-    std::uint32_t checkFlags = isUnion ? 0 : CheckFlags::Readonly;
+    std::uint32_t checkFlags = isUnion ? 0u : CheckFlags::Readonly;
     bool mergedInstantiations = false;
     for (Type* current : containingType->types) {
         Type* type = getApparentType(current);
@@ -1952,7 +1952,7 @@ Symbol* Checker::createUnionOrIntersectionProperty(UnionOrIntersectionType* cont
                           (isOnly(writeModifiers, ModifierFlags::Protected) ? CheckFlags::ContainsWriteProtected
                            : isOnly(writeModifiers, ModifierFlags::Private) ? CheckFlags::ContainsWritePrivate
                                                                             : CheckFlags::ContainsWritePublic) |
-                          (modifiers & ModifierFlags::Static ? CheckFlags::ContainsStatic : 0);
+                          (modifiers & ModifierFlags::Static ? CheckFlags::ContainsStatic : 0u);
             // isPrototypeProperty
             if (!(prop->flags & SymbolFlags::Method) && !(prop->checkFlags & CheckFlags::SyntheticMethod))
                 syntheticFlag = CheckFlags::SyntheticProperty;
@@ -1960,7 +1960,7 @@ Symbol* Checker::createUnionOrIntersectionProperty(UnionOrIntersectionType* cont
             IndexInfo* indexInfo = isKnownSymbolName(name) ? nullptr : getApplicableIndexInfoForName(type, name);
             if (indexInfo) {
                 propFlags = SymbolFlags::Property;
-                checkFlags |= CheckFlags::WritePartial | (indexInfo->isReadonly ? CheckFlags::Readonly : 0);
+                checkFlags |= CheckFlags::WritePartial | (indexInfo->isReadonly ? CheckFlags::Readonly : 0u);
                 Type* indexType = indexInfo->type;
                 if (isTupleType(type)) {
                     indexType = getRestTypeOfTupleType(type);
@@ -2173,8 +2173,8 @@ std::uint32_t Checker::getDeclarationModifierFlagsFromSymbol(Symbol* s, bool isW
             contains(CheckFlags::ContainsPublic, CheckFlags::ContainsWritePublic)         ? ModifierFlags::Public
             : contains(CheckFlags::ContainsProtected, CheckFlags::ContainsWriteProtected) ? ModifierFlags::Protected
             : contains(CheckFlags::ContainsPrivate, CheckFlags::ContainsWritePrivate)     ? ModifierFlags::Private
-                                                                                          : 0;
-        return accessModifier | (s->checkFlags & CheckFlags::ContainsStatic ? ModifierFlags::Static : 0);
+                                                                                          : 0u;
+        return accessModifier | (s->checkFlags & CheckFlags::ContainsStatic ? ModifierFlags::Static : 0u);
     }
     if (s->valueDeclaration) {
         const Node* declaration = isWrite ? getDeclarationOfKind(s, Kind::SetAccessor) : nullptr;

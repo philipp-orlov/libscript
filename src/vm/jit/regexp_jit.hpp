@@ -25,7 +25,7 @@ bool regexExec(const ecmascript::regex::Program& program, std::u16string_view in
                                              ecmascript::regex::Matcher& matcher)
 {
     const ecmascript::regex::NativeMatcher* const m = program.native.load(std::memory_order_acquire);
-    if (!m || matcher.poll || matcher.room < program.registers) [[unlikely]]
+    if (BASE_UNLIKELY(!m || matcher.poll || matcher.room < program.registers))
         return -1;
     const std::uint32_t r = m->run(&matcher.frame, input.data(), std::uint32_t(input.size()), at);
     return r > 1 ? -1 : int(r);

@@ -498,7 +498,7 @@ VM::~VM()
 void VM::afterCollect() noexcept
 {
     JSValue* const peak = std::max(stackInit, stackPeak_);
-    if (std::size_t(peak - stackBase) * sizeof(JSValue) > 2 * kStackKeepBytes) [[unlikely]]
+    if (BASE_UNLIKELY(std::size_t(peak - stackBase) * sizeof(JSValue) > 2 * kStackKeepBytes))
         stackTrimDue_ = true;
     ageCode();
     shrinkIdleBuffers();
@@ -801,7 +801,7 @@ void VM::keepHostGlobals()
 
 JSValue* VM::globalVar(Key name, std::uint8_t* attrs, Key* at)
 {
-    if (Key lex = lexicalKeyOf(name)) [[unlikely]] {
+    if (Key lex = lexicalKeyOf(name); BASE_UNLIKELY(lex)) {
         if (JSValue* slot = global->findOwn(*this, lex, attrs)) {
             if (at)
                 *at = lex;

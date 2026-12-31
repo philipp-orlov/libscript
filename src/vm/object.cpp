@@ -343,7 +343,7 @@ void JSFunction::setCode(CodeBlock* c) noexcept
 
 CodeBlock* VM::fullCode(CodeBlock* code)
 {
-    if (!(code->flags & CodeBlock::kSmall)) [[likely]]
+    if (BASE_LIKELY(!(code->flags & CodeBlock::kSmall)))
         return code;
     auto* full = ::new (PoolAlloc<CodeBlock>().allocate(1)) CodeBlock();
     CodeHead& head = *code;
@@ -584,12 +584,12 @@ JSFunction* VM::newFunction(JSObject* proto, CodeBlock* code, Box* const* upvalu
     }
     // What a call of a generator or an async function runs, when that is a block of its own by now (asked now: making the
     // cell may have freed one).
-    if (!(code->flags & CodeBlock::kSmall) && code->gen && code->gen->start) [[unlikely]] {
+    if (BASE_UNLIKELY(!(code->flags & CodeBlock::kSmall) && code->gen && code->gen->start)) {
         functionMade(code, nullptr);  // (one more that has its body)
         code = code->gen->start;
     }
     // The copy of the block with its calls (`mergeInline`) or its calls of itself (`selfInline`) run in place, when a function of it has one.
-    while (code->mergedCopy || code->selfInlined) [[unlikely]]
+    while (BASE_UNLIKELY(code->mergedCopy || code->selfInlined))
         code = code->mergedCopy ? code->mergedCopy : code->selfInlined;
     f->slots = nullptr;
     f->setCode(code);
@@ -711,7 +711,7 @@ Shape::FirstMade* VM::settlingOf(const Shape* base) noexcept
 JSObject* VM::newThis(JSFunction* f, Shape* root)
 {
     Shape* const base = root->base;
-    if (base->settled) [[likely]]
+    if (BASE_LIKELY(base->settled))
         return newObject(root, newSlotsOf(*this, f, root));
     if (f->code->made == 2) {
         // A class made again from the same source (a class in a function that runs often): as the one before.
@@ -940,7 +940,7 @@ void JSObject::reserveSlot(VM& vm, std::uint32_t index)
 Rare& JSObject::leafRareOf(VM& vm)
 {
     if (h.flags & cellflags::kHasRare) {
-        if (slotsHeader()->pad) [[unlikely]]
+        if (BASE_UNLIKELY(slotsHeader()->pad))
             growSlots(vm, slotCapacity());  // a shared header and `Rare` (a promise's resolver): its own from now on
         return *slotsHeader()->rare;
     }
@@ -1110,7 +1110,7 @@ void VM::functionMade(CodeBlock* code, JSFunction* f) noexcept
 
 void VM::protoWritten(const JSObject* o, const JSValue* slot) noexcept
 {
-    if (!realms_.empty()) [[unlikely]] {
+    if (BASE_UNLIKELY(!realms_.empty())) {
         if (RealmSlot* other = otherGlobal(o)) {
             // The global object of a realm that does not run: its own record of its slots, as `globalWritten` keeps it.
             const JSValue* inl = const_cast<JSObject*>(o)->inl();
@@ -1354,7 +1354,7 @@ void JSObject::wantsRoom(VM& vm, Shape* s) noexcept
 
 void JSObject::addProperty(VM& vm, Key key, JSValue value, std::uint8_t attrs)
 {
-    if (key == vm.atoms.symHasInstance) [[unlikely]]
+    if (BASE_UNLIKELY(key == vm.atoms.symHasInstance))
         vm.hasInstanceGained();  // (each time: a function that inherits from this object may have had none until now)
     Shape* s = shapeOf(vm);
     if (s->isDictionary()) {
@@ -1778,7 +1778,7 @@ void JSObject::materialize(VM& vm)
     auto* f = static_cast<JSFunction*>(this);
     if (!(f->flags & JSFunction::kLazyProps))
         return;
-    if (otherRealm(vm, f)) [[unlikely]] {
+    if (BASE_UNLIKELY(otherRealm(vm, f))) {
         // Its `prototype` inherits from an object of the function's realm, whichever realm asks first.
         const std::uint32_t id = f->flags >> JSFunction::kRealmShift, from = vm.realmBits >> JSFunction::kRealmShift;
         if (!vm.realms_[id].gone && vm.enterRealm(id)) {
@@ -1961,7 +1961,7 @@ void JSArray::reserve(VM& vm, std::uint32_t wanted)
 {
     if (wanted <= capacity)
         return;
-    if (h.flags & cellflags::kIsProto) [[unlikely]]
+    if (BASE_UNLIKELY(h.flags & cellflags::kIsProto))
         vm.invalidateChain(this);
     if (capacity < kSmall && site && h.cls != std::uint8_t(ObjClass::Arguments) && !ownsElems())
         vm.noteSite(site & ~kFronted, capacity ? elemprof::kGrowsMore : elemprof::kGrows);
@@ -2083,7 +2083,7 @@ void JSArray::append(VM& vm, JSValue value)
             throw;
         }
     }
-    if (boxed()) [[likely]] {
+    if (BASE_LIKELY(boxed())) {
         store[length++] = value;
         noteStore(length - 1, value);
         return;
@@ -2179,7 +2179,7 @@ bool JSArray::setAt(VM& vm, std::uint32_t index, JSValue value)
         put(vm, index, value);
         return true;
     }
-    if (index - length > kMaxDenseGap || h.cls == std::uint8_t(ObjClass::SparseArray)) [[unlikely]]
+    if (BASE_UNLIKELY(index - length > kMaxDenseGap || h.cls == std::uint8_t(ObjClass::SparseArray)))
         return sparseStore(vm, this, index, value);
     try {
         resize(vm, index + 1);

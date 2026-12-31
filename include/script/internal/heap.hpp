@@ -283,7 +283,7 @@ struct StringCell
     }
     StringView text() const noexcept
     {
-        if (!(bits & kOutOfLine)) [[likely]]
+        if (BASE_LIKELY(!(bits & kOutOfLine)))
             return StringView(reinterpret_cast<const Char*>(this + 1), length);
         // A joined rope or a slice: its units are in a buffer already, read here rather than in a call.
         if (!(bits & (kRope | kLatin1)))

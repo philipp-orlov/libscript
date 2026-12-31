@@ -193,25 +193,25 @@ bool readAbsentIndex(VM& vm, JSObject* start, std::uint32_t index, JSValue* out,
             return false;
     }
     // Not a name anywhere: only what holds elements by index (as `getPropertyFrom` reads them) can have it.
-    for (JSObject* o = start; o; o = o->proto(vm)) {
-        if (proxyOf(o))
+    for (JSObject* at = start; at; at = at->proto(vm)) {
+        if (proxyOf(at))
             return false;
-        if (o->cls() == ObjClass::TypedArray) {
-            auto* t = static_cast<JSTypedArray*>(o);
+        if (at->cls() == ObjClass::TypedArray) {
+            auto* t = static_cast<JSTypedArray*>(at);
             *out = validTypedIndex(t, double(index)) ? typedGet(vm, t, index) : JSValue::undefined();
             if (found)
                 *found = validTypedIndex(t, double(index));
             return true;
         }
-        if (o->cls() == ObjClass::String) {
-            JSValue s = unwrapped(toJSValue(o), ObjClass::String);
+        if (at->cls() == ObjClass::String) {
+            JSValue s = unwrapped(toJSValue(at), ObjClass::String);
             if (isString(s) && index < asString(s)->length) {
                 *out = makeString(vm, asString(s)->text().substr(index, 1));
                 return true;
             }
         }
-        if (hasElems(o)) {
-            const JSValue v = static_cast<JSArray*>(o)->at(index);
+        if (hasElems(at)) {
+            const JSValue v = static_cast<JSArray*>(at)->at(index);
             if (!v.isHole()) {
                 retain(v);
                 *out = v;
@@ -519,16 +519,16 @@ bool setProperty(VM& vm, JSValue base, Key key, JSValue value, bool strict)
     if (receiver->cls() == ObjClass::TypedArray) {
         double n;
         if (canonicalNumericIndex(key, &n)) {
-            if (immutableView(receiver)) [[unlikely]]
+            if (BASE_UNLIKELY(immutableView(receiver)))
                 return refuse(vm, strict, "Cannot assign to an element of a typed array on an immutable ArrayBuffer");
             return typedSet(vm, static_cast<JSTypedArray*>(receiver), n, value);
         }
     }
-    if (receiver->cls() == ObjClass::Arguments && argumentsWriteGoesSlow(vm, static_cast<JSArray*>(receiver), key)) [[unlikely]]
+    if (BASE_UNLIKELY(receiver->cls() == ObjClass::Arguments && argumentsWriteGoesSlow(vm, static_cast<JSArray*>(receiver), key)))
         slowArguments(vm, static_cast<JSArray*>(receiver));
-    if (argumentsKeyIsInherited(vm, receiver, key)) [[unlikely]]
+    if (BASE_UNLIKELY(argumentsKeyIsInherited(vm, receiver, key)))
         ownArgumentsProps(vm, receiver);
-    if (receiver->cls() == ObjClass::SparseArray && key == vm.atoms.length) [[unlikely]] {
+    if (BASE_UNLIKELY(receiver->cls() == ObjClass::SparseArray && key == vm.atoms.length)) {
         std::uint32_t wanted;
         if (!arrayLengthOf(vm, value, &wanted))
             return false;
@@ -577,7 +577,7 @@ bool setProperty(VM& vm, JSValue base, Key key, JSValue value, bool strict)
             // element it has is a writable property that the receiver gets one of its own for.
             double n;
             if (canonicalNumericIndex(key, &n)) {
-                if (immutableView(p)) [[unlikely]]
+                if (BASE_UNLIKELY(immutableView(p)))
                     return refuse(vm, strict, "Cannot assign to an element of a typed array on an immutable ArrayBuffer");
                 if (!validTypedIndex(static_cast<JSTypedArray*>(p), n))
                     return true;
@@ -623,7 +623,7 @@ bool setProperty(VM& vm, JSValue base, Key key, JSValue value, bool strict)
     }
     if (receiver->h.flags & cellflags::kNotExtensible)
         return refuse(vm, strict, "Cannot add property, object is not extensible");
-    if (receiver->cls() == ObjClass::SparseArray && !sparseGrows(vm, receiver, key)) [[unlikely]]
+    if (BASE_UNLIKELY(receiver->cls() == ObjClass::SparseArray && !sparseGrows(vm, receiver, key)))
         return refuse(vm, strict, "Cannot add an element: the array's 'length' is read only");
     retain(value);
     std::uint32_t at;
@@ -666,9 +666,9 @@ bool deleteProperty(VM& vm, JSValue base, Key key, bool strict)
         if (isString(text) && (key == vm.atoms.length || (arrayIndexOf(key, &index) && index < asString(text)->length)))
             return refuse(vm, strict, "Cannot delete property of a String");
     }
-    if (o->cls() == ObjClass::Arguments && key == vm.atoms.length) [[unlikely]]
+    if (BASE_UNLIKELY(o->cls() == ObjClass::Arguments && key == vm.atoms.length))
         slowArguments(vm, static_cast<JSArray*>(o));
-    if (argumentsKeyIsInherited(vm, o, key)) [[unlikely]]
+    if (BASE_UNLIKELY(argumentsKeyIsInherited(vm, o, key)))
         ownArgumentsProps(vm, o);
     if (hasElems(o)) {
         auto* a = static_cast<JSArray*>(o);
@@ -908,9 +908,9 @@ bool defineOwn(VM& vm, JSObject* object, Key key, JSValue value, std::uint8_t at
             return ok;
         }
     }
-    if (object->cls() == ObjClass::Arguments && argumentsWriteGoesSlow(vm, static_cast<JSArray*>(object), key)) [[unlikely]]
+    if (BASE_UNLIKELY(object->cls() == ObjClass::Arguments && argumentsWriteGoesSlow(vm, static_cast<JSArray*>(object), key)))
         slowArguments(vm, static_cast<JSArray*>(object));
-    if (argumentsKeyIsInherited(vm, object, key)) [[unlikely]]
+    if (BASE_UNLIKELY(argumentsKeyIsInherited(vm, object, key)))
         ownArgumentsProps(vm, object);
     if (hasElems(object)) {
         auto* a = static_cast<JSArray*>(object);
@@ -947,7 +947,7 @@ bool defineOwn(VM& vm, JSObject* object, Key key, JSValue value, std::uint8_t at
             }
         }
     }
-    if (object->cls() == ObjClass::SparseArray && key == vm.atoms.length) [[unlikely]] {
+    if (BASE_UNLIKELY(object->cls() == ObjClass::SparseArray && key == vm.atoms.length)) {
         if (!value.isNumber() || value.asNumber() < 0 || value.asNumber() != double(std::uint32_t(value.asNumber())))
             return false;
         return setSparseLength(vm, object, std::uint32_t(value.asNumber()), false);

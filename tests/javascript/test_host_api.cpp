@@ -160,7 +160,7 @@ TEST(hostPackedDataIsReadInAnotherContext)
     CHECK_EQ(pass("({ u: undefined, n: NaN, i: -Infinity, z: -0, big: 2 ** 40, h: 0.1 })"),
              std::string("{\"u\":\"undefined\",\"n\":\"NaN\",\"i\":\"-Infinity\",\"z\":\"-0\",\"big\":1099511627776,\"h\":0.1}"));
     // Strings of every form: a rope, a slice, bytes, and a long one that is not bytes.
-    from.global().set("bytes8", from.strFill8(5000, [](std::uint8_t* to, void*) { std::memset(to, 0xE4, 5000); }, nullptr));
+    from.global().set("bytes8", from.strFill8(5000, [](std::uint8_t* out, void*) { std::memset(out, 0xE4, 5000); }, nullptr));
     CHECK_EQ(pass("var l = 'abc'.repeat(3000); [l, l + '\\u20ac' + l, l.slice(5, 4000), bytes8, 'x' + l.length].map((s) => s.length + s.slice(-3))"),
              from.eval("JSON.stringify([l, l + '\\u20ac' + l, l.slice(5, 4000), bytes8, 'x' + l.length].map((s) => s.length + s.slice(-3)))", "<test>").toString());
     CHECK_EQ(pass("[l, l + '\\u20ac' + l, l.slice(5, 4000), bytes8]"),
@@ -921,8 +921,8 @@ TEST(stringKeptAsBytesReadsAsAnyString)
         "String(x) === twin && x.valueOf() === twin && Object(x).length === 5000",
         "x.replace(/a/g, 'b') === twin.replace(/a/g, 'b')",
         "x == twin",
-        "(function (a) { let t = 0; for (let i = 0; i < a.length; i++) t += a.charCodeAt(i); return t; })(x) === "
-        "(function (a) { let t = 0; for (let i = 0; i < a.length; i++) t += a.charCodeAt(i); return t; })(twin)",
+        ("(function (a) { let t = 0; for (let i = 0; i < a.length; i++) t += a.charCodeAt(i); return t; })(x) === "
+         "(function (a) { let t = 0; for (let i = 0; i < a.length; i++) t += a.charCodeAt(i); return t; })(twin)"),
     };
     for (const char* look : firstLooks) {
         js::Value x = bytesString(ctx, n);

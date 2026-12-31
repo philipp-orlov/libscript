@@ -30,7 +30,11 @@ constexpr std::uint32_t kMaxLimbs = 64;  ///< of an operand
 constexpr std::uint32_t kMaxModulus = 32;
 
 /// A function with buffers on the stack that no text or length of a program's reaches: without the compiler's guard of them.
+#if defined(__clang__) || __GNUC__ >= 11
 #define SCRIPT_KERNEL [[gnu::noinline, gnu::no_stack_protector]]
+#else
+#define SCRIPT_KERNEL [[gnu::noinline]]
+#endif
 
 /// The BigInt in `v`, or null.
 [[gnu::always_inline]] inline const BigIntCell* bigIn(JSValue v) noexcept
@@ -47,7 +51,7 @@ constexpr std::uint32_t kMaxModulus = 32;
     const std::uint32_t bytes = std::uint32_t(sizeof(BigIntCell) + n * sizeof(Limb));
     static_assert(sizeof(BigIntCell) + (2 * kMaxLimbs + 1) * sizeof(Limb) <= TraceHeap::kMaxSmall, "a product is a small cell");
     void* const memory = ctx.traced->tryAllocate(TraceHeap::Space::Leaves, bytes);
-    if (!memory) [[unlikely]]
+    if (BASE_UNLIKELY(!memory))
         return nullptr;
     // (As `ContextImpl::newTraced`.)
     auto* cell = ::new (memory) BigIntCell(n);
@@ -86,7 +90,7 @@ SCRIPT_KERNEL std::uint64_t addLarge(VM& vm, const BigIntCell* a, const BigIntCe
     std::uint32_t n = a->count, m = b->count;
     bool negative = a->negative;
     const bool other = b->negative != minus;
-    if (n > kMaxLimbs || m > kMaxLimbs) [[unlikely]]
+    if (BASE_UNLIKELY(n > kMaxLimbs || m > kMaxLimbs))
         return 0;
     if (negative == other) {
         if (n < m) {
@@ -94,7 +98,7 @@ SCRIPT_KERNEL std::uint64_t addLarge(VM& vm, const BigIntCell* a, const BigIntCe
             std::swap(x, y);
         }
         BigIntCell* const cell = make(vm, n + 1);
-        if (!cell) [[unlikely]]
+        if (BASE_UNLIKELY(!cell))
             return 0;
         const Limb carry = limbs::add(cell->limbs(), x, n, y, m);
         cell->limbs()[n] = carry;
@@ -106,7 +110,7 @@ SCRIPT_KERNEL std::uint64_t addLarge(VM& vm, const BigIntCell* a, const BigIntCe
         negative = other;
     }
     BigIntCell* const cell = make(vm, n);
-    if (!cell) [[unlikely]]
+    if (BASE_UNLIKELY(!cell))
         return 0;
     if (limbs::sub(cell->limbs(), x, n, y, m)) {  // (of one length, with the same limb at the top)
         limbs::sub(cell->limbs(), y, n, x, m);
@@ -121,7 +125,7 @@ SCRIPT_KERNEL std::uint64_t addLarge(VM& vm, const BigIntCell* a, const BigIntCe
     if (negative != other) {
         const Limb rest = p >= q ? p - q : q - p;
         BigIntCell* const cell = make(vm, 1);
-        if (!cell) [[unlikely]]
+        if (BASE_UNLIKELY(!cell))
             return 0;
         cell->limbs()[0] = rest;
         cell->count = rest != 0;
@@ -132,10 +136,10 @@ SCRIPT_KERNEL std::uint64_t addLarge(VM& vm, const BigIntCell* a, const BigIntCe
     const Limb sum = p + q;
     const bool carry = sum < p;
     BigIntCell* const cell = make(vm, 1 + carry);
-    if (!cell) [[unlikely]]
+    if (BASE_UNLIKELY(!cell))
         return 0;
     cell->limbs()[0] = sum;
-    if (carry) [[unlikely]]
+    if (BASE_UNLIKELY(carry))
         cell->limbs()[1] = 1;
     cell->count = carry ? 2 : sum != 0;
     cell->negative = negative && (sum || carry);
@@ -147,7 +151,7 @@ template <bool minus>
 SCRIPT_JIT_ABI std::uint64_t bigAdd(VM* vm, std::uint64_t aBits, std::uint64_t bBits, JSValue* slot) noexcept
 {
     const BigIntCell *a = bigIn(JSValue::raw(aBits)), *b = bigIn(JSValue::raw(bBits));
-    if (!a || !b) [[unlikely]]
+    if (BASE_UNLIKELY(!a || !b))
         return 0;
     if (a->count > 1 || b->count > 1)
         return addLarge(*vm, a, b, minus, slot);
@@ -159,7 +163,7 @@ template <bool minus>
 SCRIPT_JIT_ABI std::uint64_t bigStep(VM* vm, std::uint64_t aBits, std::uint64_t, JSValue* slot) noexcept
 {
     const BigIntCell* const a = bigIn(JSValue::raw(aBits));
-    if (!a || a->count > 1) [[unlikely]]
+    if (BASE_UNLIKELY(!a || a->count > 1))
         return 0;
     return addSmall(*vm, a->count ? limbsOf(a)[0] : 0, a->negative, 1, minus, slot);
 }
@@ -167,11 +171,11 @@ SCRIPT_JIT_ABI std::uint64_t bigStep(VM* vm, std::uint64_t aBits, std::uint64_t,
 SCRIPT_JIT_ABI std::uint64_t bigNeg(VM* vm, std::uint64_t aBits, std::uint64_t, JSValue* slot) noexcept
 {
     const BigIntCell* const a = bigIn(JSValue::raw(aBits));
-    if (!a || a->count > kMaxLimbs) [[unlikely]]
+    if (BASE_UNLIKELY(!a || a->count > kMaxLimbs))
         return 0;
     const std::uint32_t n = a->count;
     BigIntCell* const cell = make(*vm, n);
-    if (!cell) [[unlikely]]
+    if (BASE_UNLIKELY(!cell))
         return 0;
     copy(cell->limbs(), limbsOf(a), n);
     return done(cell, n, 1, !a->negative, slot);
@@ -181,14 +185,14 @@ SCRIPT_KERNEL std::uint64_t mulLarge(VM& vm, const BigIntCell* a, const BigIntCe
 {
     const Limb *x = limbsOf(a), *y = limbsOf(b);
     const std::uint32_t n = a->count, m = b->count;
-    if (n > kMaxLimbs || m > kMaxLimbs) [[unlikely]]
+    if (BASE_UNLIKELY(n > kMaxLimbs || m > kMaxLimbs))
         return 0;
     if (!n || !m) {
         BigIntCell* const cell = make(vm, 0);
         return cell ? done(cell, 0, 0, false, slot) : 0;
     }
     BigIntCell* const cell = make(vm, n + m);
-    if (!cell) [[unlikely]]
+    if (BASE_UNLIKELY(!cell))
         return 0;
     Limb* const out = cell->limbs();
     if (n == 4 && m == 4)
@@ -207,14 +211,14 @@ SCRIPT_KERNEL std::uint64_t mulLarge(VM& vm, const BigIntCell* a, const BigIntCe
 SCRIPT_JIT_ABI std::uint64_t bigMul(VM* vm, std::uint64_t aBits, std::uint64_t bBits, JSValue* slot) noexcept
 {
     const BigIntCell *a = bigIn(JSValue::raw(aBits)), *b = bigIn(JSValue::raw(bBits));
-    if (!a || !b) [[unlikely]]
+    if (BASE_UNLIKELY(!a || !b))
         return 0;
     if (a->count > 1 || b->count > 1)
         return mulLarge(*vm, a, b, slot);
     const Wide p = Wide(a->count ? limbsOf(a)[0] : 0) * (b->count ? limbsOf(b)[0] : 0);
     const Limb low = Limb(p), high = Limb(p >> 64);
     BigIntCell* const cell = make(*vm, 1 + (high != 0));
-    if (!cell) [[unlikely]]
+    if (BASE_UNLIKELY(!cell))
         return 0;
     cell->limbs()[0] = low;
     if (high)
@@ -268,7 +272,7 @@ inline void foldNearPower(const Modulus& k, const Limb* x, std::uint32_t len, Li
         high[above] = carry;
         over = limbs::add(out, x, n, high, above + 1);
     }
-    while (over) [[unlikely]] {
+    while (BASE_UNLIKELY(over)) {
         const Wide more = Wide(over) * k.c;
         const Limb two[2] = {Limb(more), Limb(more >> 64)};
         over = limbs::add(out, out, n, two, 2);
@@ -320,7 +324,7 @@ inline void foldNearPower(const Modulus& k, const Limb* x, std::uint32_t len, Li
             w[3] &= mask;
             plus(w, q * d, 0);
         } while (w[3] > mask);
-    if (w[3] == mask) [[unlikely]] {
+    if (BASE_UNLIKELY(w[3] == mask)) {
         Limb sum[4] = {w[0], w[1], w[2], w[3]};
         const Limb all = plus(sum, d, 0);
         if (all || sum[3] > mask) {
@@ -346,7 +350,7 @@ inline void foldNearPower(const Modulus& k, const Limb* x, std::uint32_t len, Li
     } else if (top) {
         return false;
     }
-    if (u[2 * n - 1] >= k.shifted[n - 1] && limbs::compare(u + n, k.shifted, n) >= 0) [[unlikely]]
+    if (BASE_UNLIKELY(u[2 * n - 1] >= k.shifted[n - 1] && limbs::compare(u + n, k.shifted, n) >= 0))
         return false;
     // The quotient, or up to three less: high * (2^(64 n) + inverse) >> (64 n), the lowest products left out.
     Limb q[2 * kMaxModulus], p[kMaxModulus + 5], r[2][kMaxModulus + 1];
@@ -357,7 +361,7 @@ inline void foldNearPower(const Modulus& k, const Limb* x, std::uint32_t len, Li
     limbs::sub(r[0], u, n + 1, p, n + 1);
     const Limb* rest = r[0];
     rest = r[limbs::sub(r[1], r[0], n + 1, k.shifted, n) == 0];
-    while (rest[n] || (rest[n - 1] >= k.shifted[n - 1] && limbs::compare(rest, k.shifted, n) >= 0)) [[unlikely]] {
+    while (BASE_UNLIKELY(rest[n] || (rest[n - 1] >= k.shifted[n - 1] && limbs::compare(rest, k.shifted, n) >= 0))) {
         limbs::sub(r[0], rest, n + 1, k.shifted, n);
         rest = r[0];
     }
@@ -395,7 +399,7 @@ namespace {
 
 bool moduliThere(VM& vm) noexcept
 {
-    if (!vm.bigModuli) [[unlikely]] {
+    if (BASE_UNLIKELY(!vm.bigModuli)) {
         try {
             vm.bigModuli = std::make_shared<BigModuli>();
         } catch (...) {
@@ -420,7 +424,7 @@ template <bool quotient>
         const bool over = rest > Limb(guess);
         q -= over;
         rest += over ? d : 0;
-        if (rest >= d) [[unlikely]] {
+        if (BASE_UNLIKELY(rest >= d)) {
             rest -= d;
             ++q;
         }
@@ -434,7 +438,7 @@ template <bool quotient>
 SCRIPT_JIT_ABI std::uint64_t bigPow(VM* vm, std::uint64_t aBits, std::uint64_t bBits, JSValue* slot) noexcept
 {
     const BigIntCell *a = bigIn(JSValue::raw(aBits)), *b = bigIn(JSValue::raw(bBits));
-    if (!a || !b || b->count > 1 || b->negative) [[unlikely]]
+    if (BASE_UNLIKELY(!a || !b || b->count > 1 || b->negative))
         return 0;
     const Limb to = b->count ? limbsOf(b)[0] : 0;
     if (to == 2)
@@ -443,7 +447,7 @@ SCRIPT_JIT_ABI std::uint64_t bigPow(VM* vm, std::uint64_t aBits, std::uint64_t b
         return 0;
     const Limb by = limbsOf(a)[0];
     BigModuli::Power& k = vm->bigModuli->powers[(by * base::kGoldenRatio64 + to) & 15];
-    if (k.by != by || k.to != to) [[unlikely]] {
+    if (BASE_UNLIKELY(k.by != by || k.to != to)) {
         Limb p[5] = {1};
         std::uint32_t n = 1;
         for (Limb i = 0; i < to; ++i) {
@@ -459,7 +463,7 @@ SCRIPT_JIT_ABI std::uint64_t bigPow(VM* vm, std::uint64_t aBits, std::uint64_t b
         copy(k.limbs, p, n);
     }
     BigIntCell* const cell = make(*vm, k.count);
-    if (!cell) [[unlikely]]
+    if (BASE_UNLIKELY(!cell))
         return 0;
     copy(cell->limbs(), k.limbs, k.count);
     cell->count = k.count;
@@ -474,10 +478,10 @@ SCRIPT_KERNEL std::uint64_t divideLarge(VM& vm, ecmascript::bigint::BinaryOp op,
     Limb out[ecmascript::bigint::kQuickOut];
     bool negative;
     const std::size_t n = ecmascript::bigint::quick(op, a, b, out, &negative);
-    if (n >= ecmascript::bigint::kSameAsFirst) [[unlikely]]
+    if (BASE_UNLIKELY(n >= ecmascript::bigint::kSameAsFirst))
         return 0;
     BigIntCell* const cell = make(vm, std::uint32_t(n));
-    if (!cell) [[unlikely]]
+    if (BASE_UNLIKELY(!cell))
         return 0;
     copy(cell->limbs(), out, std::uint32_t(n));
     return done(cell, std::uint32_t(n), n ? out[n - 1] : 0, negative, slot);
@@ -488,7 +492,7 @@ const BigModuli::One* oneOf(VM& vm, Limb d) noexcept
     if (!moduliThere(vm))
         return nullptr;
     BigModuli::One& k = vm.bigModuli->ones[(d * base::kGoldenRatio64) >> 60];
-    if (k.by != d) [[unlikely]] {
+    if (BASE_UNLIKELY(k.by != d)) {
         k.by = d;
         k.shift = __builtin_clzll(d);
         k.inverse = Limb(~Wide(0) / (d << k.shift));  // (its limb above is a one)
@@ -521,8 +525,8 @@ Modulus* modulusOf(VM& vm, const Limb* m, std::uint32_t n) noexcept
         return nullptr;
     Modulus& k = vm.bigModuli->known[((m[0] ^ n) * base::kGoldenRatio64) >> 60];
     static_assert(BigModuli::kCount == 16);
-    if (k.n == n && limbs::compare(k.m, m, n) == 0) [[likely]] {
-        if (k.way != Modulus::Unknown) [[likely]]
+    if (BASE_LIKELY(k.n == n && limbs::compare(k.m, m, n) == 0)) {
+        if (BASE_LIKELY(k.way != Modulus::Unknown))
             return &k;
         // Seen again: worth to be prepared.
         k.shift = __builtin_clzll(m[n - 1]);
@@ -588,9 +592,9 @@ template <class F>
 [[gnu::always_inline]] inline std::uint64_t modInto(VM& vm, std::uint32_t n, bool negative, JSValue* slot, F f) noexcept
 {
     BigIntCell* const cell = make(vm, n);
-    if (!cell) [[unlikely]]
+    if (BASE_UNLIKELY(!cell))
         return 0;
-    if (!f(cell->limbs())) [[unlikely]] {
+    if (BASE_UNLIKELY(!f(cell->limbs()))) {
         cell->count = 0;
         return 0;
     }
@@ -621,11 +625,11 @@ SCRIPT_KERNEL std::uint64_t modFold(VM& vm, const Modulus& k, const BigIntCell* 
 SCRIPT_JIT_ABI std::uint64_t bigMod(VM* vm, std::uint64_t aBits, std::uint64_t bBits, JSValue* slot) noexcept
 {
     const BigIntCell *a = bigIn(JSValue::raw(aBits)), *b = bigIn(JSValue::raw(bBits));
-    if (!a || !b) [[unlikely]]
+    if (BASE_UNLIKELY(!a || !b))
         return 0;
     const Limb *x = limbsOf(a), *y = limbsOf(b);
     const std::uint32_t len = a->count, n = b->count;
-    if (!n) [[unlikely]]
+    if (BASE_UNLIKELY(!n))
         return 0;
     // Smaller already?
     if (len < n || (len == n && x[n - 1] < y[n - 1])) {
@@ -646,7 +650,7 @@ SCRIPT_JIT_ABI std::uint64_t bigMod(VM* vm, std::uint64_t aBits, std::uint64_t b
             rest = byOne<false>(*k, x, len, nullptr);
         }
         BigIntCell* const cell = make(*vm, 1);
-        if (!cell) [[unlikely]]
+        if (BASE_UNLIKELY(!cell))
             return 0;
         cell->limbs()[0] = rest;
         cell->count = rest != 0;
@@ -658,7 +662,7 @@ SCRIPT_JIT_ABI std::uint64_t bigMod(VM* vm, std::uint64_t aBits, std::uint64_t b
         return divideLarge(*vm, ecmascript::bigint::BinaryOp::Mod, a, b, slot);
     if (len == n) {
         BigIntCell* const cell = make(*vm, n);
-        if (!cell) [[unlikely]]
+        if (BASE_UNLIKELY(!cell))
             return 0;
         Limb* const out = cell->limbs();
         // Most often a sum: less than twice the modulus.
@@ -682,19 +686,19 @@ SCRIPT_JIT_ABI std::uint64_t bigMod(VM* vm, std::uint64_t aBits, std::uint64_t b
 SCRIPT_JIT_ABI std::uint64_t bigDiv(VM* vm, std::uint64_t aBits, std::uint64_t bBits, JSValue* slot) noexcept
 {
     const BigIntCell *a = bigIn(JSValue::raw(aBits)), *b = bigIn(JSValue::raw(bBits));
-    if (!a || !b) [[unlikely]]
+    if (BASE_UNLIKELY(!a || !b))
         return 0;
     const Limb *x = limbsOf(a), *y = limbsOf(b);
     const std::uint32_t len = a->count, n = b->count;
     const bool negative = a->negative != b->negative;
-    if (!n || len > kMaxLimbs) [[unlikely]]
+    if (BASE_UNLIKELY(!n || len > kMaxLimbs))
         return 0;
     if (n > 1) {
         Limb q = 0, rest[kMaxModulus];
         if (len > n || (len == n && (n > kMaxModulus || !smallQuotient(x, y, n, rest, &q))))
             return divideLarge(*vm, ecmascript::bigint::BinaryOp::Div, a, b, slot);
         BigIntCell* const cell = make(*vm, 1);
-        if (!cell) [[unlikely]]
+        if (BASE_UNLIKELY(!cell))
             return 0;
         cell->limbs()[0] = q;
         return done(cell, 1, q, negative, slot);
@@ -705,7 +709,7 @@ SCRIPT_JIT_ABI std::uint64_t bigDiv(VM* vm, std::uint64_t aBits, std::uint64_t b
     if (!power && len > 1 && !k)
         return 0;
     BigIntCell* const cell = make(*vm, len ? len : 1);
-    if (!cell) [[unlikely]]
+    if (BASE_UNLIKELY(!cell))
         return 0;
     Limb* const out = cell->limbs();
     if (len <= 1) {
@@ -728,16 +732,16 @@ template <Op op>
 SCRIPT_JIT_ABI std::uint64_t bigBits(VM* vm, std::uint64_t aBits, std::uint64_t bBits, JSValue* slot) noexcept
 {
     const BigIntCell *a = bigIn(JSValue::raw(aBits)), *b = bigIn(JSValue::raw(bBits));
-    if (!a || !b || a->negative || b->negative) [[unlikely]]
+    if (BASE_UNLIKELY(!a || !b || a->negative || b->negative))
         return 0;
     if (a->count < b->count)
         std::swap(a, b);
     const Limb *x = limbsOf(a), *y = limbsOf(b);
     const std::uint32_t m = b->count, n = op == Op::BitAnd ? m : a->count;
-    if (n > kMaxLimbs) [[unlikely]]
+    if (BASE_UNLIKELY(n > kMaxLimbs))
         return 0;
     BigIntCell* const cell = make(*vm, n);
-    if (!cell) [[unlikely]]
+    if (BASE_UNLIKELY(!cell))
         return 0;
     Limb* const out = cell->limbs();
     for (std::uint32_t i = 0; i < m; ++i)
@@ -751,11 +755,11 @@ template <bool left>
 SCRIPT_JIT_ABI std::uint64_t bigShift(VM* vm, std::uint64_t aBits, std::uint64_t bBits, JSValue* slot) noexcept
 {
     const BigIntCell *a = bigIn(JSValue::raw(aBits)), *b = bigIn(JSValue::raw(bBits));
-    if (!a || !b || b->count > 1 || b->negative || (!left && a->negative)) [[unlikely]]
+    if (BASE_UNLIKELY(!a || !b || b->count > 1 || b->negative || (!left && a->negative)))
         return 0;
     const Limb by = b->count ? limbsOf(b)[0] : 0;
     const std::uint32_t n = a->count;
-    if (n > kMaxLimbs || (left && by >= kMaxLimbs * 64)) [[unlikely]]
+    if (BASE_UNLIKELY(n > kMaxLimbs || (left && by >= kMaxLimbs * 64)))
         return 0;
     const Limb* const x = limbsOf(a);
     const int bits = int(by & 63);
@@ -764,7 +768,7 @@ SCRIPT_JIT_ABI std::uint64_t bigShift(VM* vm, std::uint64_t aBits, std::uint64_t
         const Limb top = n ? x[n - 1] >> 1 >> (63 - bits) : 0;
         const std::uint32_t size = words + n + (top != 0);
         BigIntCell* const cell = make(*vm, size);
-        if (!cell) [[unlikely]]
+        if (BASE_UNLIKELY(!cell))
             return 0;
         Limb* const out = cell->limbs();
         for (std::uint32_t i = 0; i < words; ++i)
@@ -776,7 +780,7 @@ SCRIPT_JIT_ABI std::uint64_t bigShift(VM* vm, std::uint64_t aBits, std::uint64_t
     }
     const std::uint32_t words = by >> 6 < n ? std::uint32_t(by >> 6) : n, size = n - words;
     BigIntCell* const cell = make(*vm, size);
-    if (!cell) [[unlikely]]
+    if (BASE_UNLIKELY(!cell))
         return 0;
     Limb* const out = cell->limbs();
     for (std::uint32_t i = 0; i < size; ++i)

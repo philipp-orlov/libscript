@@ -617,7 +617,7 @@ struct TableIter : IteratorState
         }
         return 1;
     }
-    int stepPair(VM&, JSValue* first, JSValue* second) override
+    int stepPair(VM&, JSValue* key, JSValue* value) override
     {
         if (!isObject(table))
             return 0;
@@ -632,8 +632,8 @@ struct TableIter : IteratorState
         const JSValue v = t->isMap ? e->value : e->key;
         retain(e->key);
         retain(v);
-        *first = e->key;
-        *second = v;
+        *key = e->key;
+        *value = v;
         return 1;
     }
 };
@@ -652,7 +652,7 @@ namespace {
 [[gnu::always_inline]] inline TableState* thisTable(VM& vm, JSValue self, ObjClass cls, const char* method)
 {
     (void)method;
-    if (isObject(self) && asObject(self)->cls() == cls) [[likely]]
+    if (BASE_LIKELY(isObject(self) && asObject(self)->cls() == cls))
         if (TableState* t = tableOf(asObject(self)))
             return t;
     return notATable(vm, cls);

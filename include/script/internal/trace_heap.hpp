@@ -81,7 +81,7 @@ public:
         const std::size_t cls = classOf(bytes);
         Room& r = classes_[std::size_t(space)][cls].room;
         char* const p = r.bump;
-        if (p == r.end) [[unlikely]]
+        if (BASE_UNLIKELY(p == r.end))
             return nullptr;
         r.bump = p + slotBytesOf(cls);
         // (The cells to come are written, and new memory is seldom in a near cache: without this a small `slice` takes a quarter more time.
@@ -156,7 +156,7 @@ public:
     {
         const std::uintptr_t at = reinterpret_cast<std::uintptr_t>(cell);
         std::uint64_t*& bits = atomsOf(at);
-        if (!bits) [[unlikely]]
+        if (BASE_UNLIKELY(!bits))
             bits = new std::uint64_t[kMarkBytes / 8]();
         bits[at % kSegmentBytes / kGranule / 64] |= std::uint64_t(1) << (at / kGranule % 64);
     }

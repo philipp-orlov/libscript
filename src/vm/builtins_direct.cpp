@@ -26,7 +26,7 @@ namespace bi {
 namespace {
 
 #define DIRECT(name) \
-    extern "C" SCRIPT_JIT_ABI std::uint64_t name([[maybe_unused]] VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
+    extern "C" SCRIPT_JIT_ABI std::uint64_t name([[maybe_unused]] VM* vm, const JSValue* thisAndArgs, [[maybe_unused]] std::uint32_t argc) noexcept
 
 /// A value the caller holds (the receiver itself) as an answer.
 inline std::uint64_t sameValue(JSValue v) noexcept
@@ -37,7 +37,7 @@ inline std::uint64_t sameValue(JSValue v) noexcept
 /// The text of `v`, a string; null data when it is none, or a rope there is no memory to join.
 inline StringView textOf(JSValue v) noexcept
 {
-    if (!isString(v)) [[unlikely]]
+    if (BASE_UNLIKELY(!isString(v)))
         return StringView();
     StringCell* const s = asString(v);
     if (s->bits & StringCell::kOutOfLine) {
@@ -68,7 +68,7 @@ template <int How>
 static SCRIPT_JIT_ABI std::uint64_t sliceIs(std::uint64_t self, std::uint64_t first, std::uint64_t second, std::uint64_t text) noexcept
 {
     const auto place = [](JSValue v) {
-        if (!v.isDouble()) [[likely]]
+        if (BASE_LIKELY(!v.isDouble()))
             return v;
         const double d = v.asDouble();
         return JSValue::int32(d >= 2147483647.0 ? 2147483647 : d <= -2147483647.0 ? -2147483647 : d == d ? std::int32_t(d) : 0);
@@ -241,13 +241,12 @@ DIRECT(scriptVmFromCharCode)
 /// `Object.prototype` with nothing a hole could meet, Array's species as made, and elements that can change. Else null.
 [[gnu::always_inline]] inline JSArray* plainArray(VM& vm, JSValue v) noexcept
 {
-    if (!isObject(v) || vm.arraySpeciesEpoch != vm.globalEpoch || !vm.holeCellPlain() ||
-        static_cast<const JSArray*>(vm.protos.array)->length) [[unlikely]]
+    if (BASE_UNLIKELY(!isObject(v) || vm.arraySpeciesEpoch != vm.globalEpoch || !vm.holeCellPlain() ||
+        static_cast<const JSArray*>(vm.protos.array)->length))
         if (!lookAtArrays(vm, v))
             return nullptr;
     JSObject* const o = asObject(v);
-    if (o->h.shape != vm.arraySpeciesShape || o->cls() != ObjClass::Array || (o->h.flags & (cellflags::kFrozen | cellflags::kNotExtensible)))
-        [[unlikely]]
+    if (BASE_UNLIKELY(o->h.shape != vm.arraySpeciesShape || o->cls() != ObjClass::Array || (o->h.flags & (cellflags::kFrozen | cellflags::kNotExtensible))))
         return nullptr;
     return static_cast<JSArray*>(o);
 }
@@ -256,7 +255,7 @@ DIRECT(scriptVmFromCharCode)
 /// arguments of a call as they were made. Else null.
 const JSArray* listToRead(VM& vm, JSValue v) noexcept
 {
-    if (const JSArray* const a = plainArray(vm, v)) [[likely]]
+    if (const JSArray* const a = plainArray(vm, v); BASE_LIKELY(a))
         return a;
     if (!isObject(v) || !hasElems(asObject(v)))
         return nullptr;

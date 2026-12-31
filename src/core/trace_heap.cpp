@@ -29,7 +29,7 @@ namespace {
 /// Blocks nobody uses that keep their pages after a trim, as a share of the blocks in use: one in this many.
 constexpr std::size_t kIdleShare = 4;
 constexpr std::size_t kIdleLeast = 16;
-constexpr std::uint8_t kScribble = 0xDB;
+[[maybe_unused]] constexpr std::uint8_t kScribble = 0xDB;
 constexpr std::size_t kFirstPart = std::size_t(8) << 10;
 
 void poison([[maybe_unused]] void* p, [[maybe_unused]] std::size_t bytes) noexcept

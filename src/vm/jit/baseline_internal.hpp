@@ -2174,7 +2174,7 @@ private:
     /// arguments: the target, the bound `this` and the bound arguments put in the window (the call's `argc` arguments moved
     /// up by `k`), as `unwrapBound` does. Anything else goes to `bad` with the window as it was. Clobbers every
     /// caller-saved register.
-    void boundIntoWindow(std::uint32_t i, unsigned base, unsigned argc, unsigned k, Label& bad)
+    void boundIntoWindow(unsigned base, unsigned argc, unsigned k, Label& bad)
     {
         auto rare = [&] {
             a_.mov(RCX, mem(RAX, kObjSlots));
@@ -2273,13 +2273,13 @@ private:
     void accessorCall(std::uint32_t i, const Ins& in, const CodeLook::Prop& p, bool set);
     void putElem(std::uint32_t i, const Ins& in);
     void defPrivate(std::uint32_t i, const Ins& in);
-    void cachedRead(std::uint32_t i, const Ins& in, const InlineCache* ic, Label& bad);
-    void megaProbe(std::uint32_t i, const Ins& in, const InlineCache* ic, Key key, Label& bad, bool cached = false);
+    void cachedRead(const Ins& in, const InlineCache* ic, Label& bad);
+    void megaProbe(const Ins& in, const InlineCache* ic, Key key, Label& bad, bool cached = false);
     bool megaTable();
     void megaFind(Label& bad);
     void wordName();
     void cachedWrite(std::uint32_t i, const Ins& in, const InlineCache* ic, Label& done, Label& bad);
-    void megaPut(std::uint32_t i, const Ins& in, Label& bad);
+    void megaPut(const Ins& in, Label& bad);
     void trapCall(std::uint32_t i, Label& join);
     /// The one trap that instruction `at`, an operation on a proxy, has run: the function by `CodeBlock::rootId`, and where the handler has it.
     struct TrapSite

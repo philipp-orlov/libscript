@@ -102,7 +102,7 @@ SCRIPT_JIT_ABI std::uint64_t graphNextChar(VM* vm, std::uint64_t text, std::uint
         const std::size_t at = std::size_t(JSValue::raw(index).asInt32());
         if (at >= s.size())
             return JSValue::hole().bits;
-        if (s[at] < 256 && !vm->smallStrings[s[at]].isUndefined()) [[likely]]
+        if (BASE_LIKELY(s[at] < 256 && !vm->smallStrings[s[at]].isUndefined()))
             return vm->smallStrings[s[at]].bits;
         return base::isHighSurrogate(s[at]) ? 0 : makeString(*vm, s.substr(at, 1)).bits;
     } catch (...) {
@@ -641,15 +641,15 @@ struct GraphLower
             return make1(NOp::KTag, graph::ty::Box, kNo, box.bits);
         }
         CodeBlock* of = check != kNo && at(check).op == NOp::CkFn ? B.vm_.codeByUid(at(check).imm) : nullptr;
-        for (const FnFork& k : fnForks_)
-            if (!of && k.fn == f && G.blocks[k.on].preds.size() == 1 && dominated(k.on))
-                of = k.code;
+        for (const FnFork& fork : fnForks_)
+            if (!of && fork.fn == f && G.blocks[fork.on].preds.size() == 1 && dominated(fork.on))
+                of = fork.code;
         // (Of a code whose functions all have the same one, that.)
         if (Box* const one = of ? B.vm_.sharedBox(of, index) : nullptr) {
-            const JSValue k = JSValue::cell(reinterpret_cast<CellPtr>(one));
-            B.holdValue(k);
+            const JSValue known = JSValue::cell(reinterpret_cast<CellPtr>(one));
+            B.holdValue(known);
             ckEpoch();
-            return make1(NOp::KTag, graph::ty::Box, kNo, k.bits);
+            return make1(NOp::KTag, graph::ty::Box, kNo, known.bits);
         }
         const Id box = make1(NOp::LdFnBox, graph::ty::Box, f, index, 0, check);
         if (check == kNo)

@@ -322,7 +322,7 @@ std::uint64_t headOf(JSValue text)
 Order orderOf(double x, double y) noexcept { return x < y ? kBelow : x > y ? kAbove : x == y ? kSame : kNeither; }
 Order orderOf(const TextKey& x, const TextKey& y, const Vec<JSValue>& texts) noexcept
 {
-    if (x.head != y.head) [[likely]]
+    if (BASE_LIKELY(x.head != y.head))
         return x.head < y.head ? kBelow : kAbove;
     const int c = compareStrings(texts[x.at], texts[y.at]);
     return c < 0 ? kBelow : c > 0 ? kAbove : kSame;

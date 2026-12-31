@@ -51,9 +51,9 @@ inline double remainderOf(double x, double y) noexcept
 {
 #if defined(__aarch64__) || defined(_M_ARM64)
     const double a = std::fabs(x), b = std::fabs(y), q = std::trunc(a / b);
-    if (q < 9007199254740992.0) [[likely]] {
+    if (BASE_LIKELY(q < 9007199254740992.0)) {
         const double r = std::fma(-q, b, a);
-        if (r == r) [[likely]]  // (not a % Infinity)
+        if (BASE_LIKELY(r == r))  // (not a % Infinity)
             return std::copysign(r < 0 ? r + b : r, x);
     }
 #endif

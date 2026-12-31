@@ -354,7 +354,7 @@ JSValue makeString(VM& vm, StringView text)
 
 JSValue makeBuilt(VM& vm, StringView text)
 {
-    if (text.size() > ContextImpl::kMaxStringLength) [[unlikely]]
+    if (BASE_UNLIKELY(text.size() > ContextImpl::kMaxStringLength))
         return vm.throwError(ErrorCode::RangeError, "Invalid string length");
     return makeString(vm, text);
 }
@@ -417,7 +417,7 @@ StringCell* cutRope(VM& vm, StringCell* rope, std::size_t start, std::size_t cou
 JSValue makeSubstring(VM& vm, JSValue whole, std::size_t start, std::size_t count)
 {
     StringCell* cell = asString(whole);
-    if (cell->isRope()) [[unlikely]]
+    if (BASE_UNLIKELY(cell->isRope()))
         if (StringCell* const part = cutRope(vm, cell, start, count))
             return JSValue::cell(part);
     const std::size_t length = cell->length;
@@ -641,7 +641,7 @@ namespace {
 template <class Make>
 JSValue numberText(VM& vm, JSValue v, Make make)
 {
-    if (vm.tearingDown) [[unlikely]]
+    if (BASE_UNLIKELY(vm.tearingDown))
         return make();
     VM::NumberText& kept = vm.numberTexts[(v.bits * base::kGoldenRatio64) >> 59];
     static_assert(VM::kNumberTexts == 32, "the top five bits index the table");

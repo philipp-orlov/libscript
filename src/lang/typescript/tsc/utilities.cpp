@@ -53,7 +53,7 @@ constexpr std::uint32_t bitsOfKind(Kind k)
         case Kind::GetAccessor:
         case Kind::SetAccessor:
             return FunctionLike | FunctionLikeDeclaration | ClassElement | ObjectLiteralElement | Declaration | Named | TypeAnnotated |
-                   (k == Kind::MethodDeclaration ? 0 : TypeElement);
+                   (k == Kind::MethodDeclaration ? 0u : TypeElement);
         case Kind::Constructor:
             return FunctionLike | FunctionLikeDeclaration | ClassElement | Declaration | Named | TypeAnnotated;
         case Kind::FunctionExpression:
@@ -153,7 +153,7 @@ constexpr std::uint32_t bitsOfKind(Kind k)
 
         case Kind::Parameter:
         case Kind::VariableDeclaration:
-        case Kind::NamedTupleMember: return Declaration | Named | TypeAnnotated | (k == Kind::NamedTupleMember ? TypeNode : 0);
+        case Kind::NamedTupleMember: return Declaration | Named | TypeAnnotated | (k == Kind::NamedTupleMember ? TypeNode : 0u);
         case Kind::TypeParameter:
         case Kind::BindingElement:
         case Kind::EnumMember:
@@ -207,7 +207,7 @@ constexpr std::uint32_t bitsOfKind(Kind k)
         case Kind::StaticKeyword:
         case Kind::OutKeyword:
         case Kind::OverrideKeyword: return Modifier;
-        default: return k >= Kind::FirstTypeNode && k <= Kind::LastTypeNode ? TypeNode : 0;
+        default: return k >= Kind::FirstTypeNode && k <= Kind::LastTypeNode ? TypeNode : 0u;
     }
 }
 

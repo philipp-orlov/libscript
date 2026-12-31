@@ -88,7 +88,7 @@ JSValue makeProxy(VM& vm, JSValue target, JSValue handler)
     // In dictionary mode no inline cache can match its shape, so every read and write of a proxy reaches its traps. What it inherits from is
     // the business of its traps as well, so all have one shape.
     if (!isFunction(target)) {
-        if (!vm.proxyShared) [[unlikely]]
+        if (BASE_UNLIKELY(!vm.proxyShared))
             makeProxyShared(vm);
         const std::uint32_t shape = vm.sharedDictShape(vm.protos.object, 0)->id;
         auto* p = static_cast<JSProxy*>(vm.allocCell(sizeof(JSProxy), Kind::Object, ObjClass::Proxy));

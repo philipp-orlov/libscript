@@ -279,17 +279,17 @@ struct Scan
         for (std::uint32_t b = 0; b < nb; ++b) {
             List<Id>& code = g.blocks[b].code;
             for (Id v : put[b]) {
-                std::size_t at = code.size() - 1;
+                std::size_t place = code.size() - 1;
                 if (!g.nodes[v].uses) {  // right before its first use here, when there is one
-                    at = 0;
-                    while (at + 1 < code.size()) {
-                        const Node& n = g.nodes[code[at]];
+                    place = 0;
+                    while (place + 1 < code.size()) {
+                        const Node& n = g.nodes[code[place]];
                         if (n.op != NOp::Phi && (n.in[0] == v || n.in[1] == v || n.in[2] == v || n.in[3] == v))
                             break;
-                        ++at;
+                        ++place;
                     }
                 }
-                code.insert(code.begin() + std::ptrdiff_t(at), v);
+                code.insert(code.begin() + std::ptrdiff_t(place), v);
             }
         }
     }
@@ -739,7 +739,7 @@ struct Scan
                 hint[p] = r;
     }
     List<List<Id>> phisOf;
-    List<std::uint32_t> loopEnd;  // per head: the last block of its loop
+    List<std::uint32_t> loopEnd{};  // per head: the last block of its loop
 
     bool free(std::uint32_t cur)
     {

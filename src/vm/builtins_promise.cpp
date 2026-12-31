@@ -123,7 +123,7 @@ JSValue takeDerived(VM& vm, JSValue kept, JSValue* context)
 /// `rootShapeFor(proto, 0)`, remembered for `Promise.prototype`.
 inline Shape* promiseRootFor(VM& vm, JSObject* proto)
 {
-    if (proto == vm.protos.promise && vm.promiseRoot) [[likely]]
+    if (BASE_LIKELY(proto == vm.protos.promise && vm.promiseRoot))
         return vm.promiseRoot;
     if (proto != vm.protos.promise)
         return vm.rootShapeFor(proto, 0);
@@ -385,9 +385,9 @@ void makeResolverShared(VM& vm)
 /// can see (the others stay undefined).
 void makeResolvers(VM& vm, JSValue promise, Handle* resolve, Handle* reject, int count = 2)
 {
-    if (!vm.resolverShared[0]) [[unlikely]]
+    if (BASE_UNLIKELY(!vm.resolverShared[0]))
         makeResolverShared(vm);
-    if (!vm.resolverShape) [[unlikely]]  // (of each realm: its functions' root)
+    if (BASE_UNLIKELY(!vm.resolverShape))  // (of each realm: its functions' root)
         vm.resolverShape = vm.rootShapeFor(vm.protos.function, 0)->id;
     if (count == 3) {  // only the reject function (`promiseNewInPlace`)
         *reject = Handle::adopt(toJSValue(resolverCell(vm, 1, promise, promiseOf(promise)->h.own16 + 1, vm.resolverShape)));
@@ -536,7 +536,7 @@ void runJob(VM& vm, const MicroJob& job)
                 return;
             }
             JSValue r = vm.callLight(job.a, JSValue::undefined(), &job.c, 1);
-            if (!isObject(r) && !r.isException() && promiseOf(job.b)) [[likely]] {  // (the usual answer)
+            if (BASE_LIKELY(!isObject(r) && !r.isException() && promiseOf(job.b))) {  // (the usual answer)
                 settle(vm, job.b, JSPromise::Fulfilled, r);
                 release(r);
                 return;
@@ -885,7 +885,7 @@ NATIVE(promiseWithResolvers)
     Capability cap;
     if (!newCapability(vm, self, &cap))
         return JSValue::exception();
-    if (vm.withResolversShape) [[likely]] {
+    if (BASE_LIKELY(vm.withResolversShape)) {
         // The shape the three properties made before, in the cell's three inline slots.
         auto* out = static_cast<JSObject*>(vm.allocCell(JSObject::bytesFor(3), Kind::Object, ObjClass::Plain, 3));
         out->h.shape = vm.withResolversShape;
@@ -1797,7 +1797,7 @@ JSValue promiseThenInPlace(VM& vm, JSValue promise, JSValue onFulfilled, JSValue
 {
     JSValue derived = newPromiseObject(vm);
     JSPromise* const p = static_cast<JSPromise*>(asObject(promise));
-    if ((p->h.own8 & 3) == JSPromise::Pending && !(p->h.own8 & JSPromise::kReaction) && !vm.asyncContextUsed) [[likely]] {
+    if (BASE_LIKELY((p->h.own8 & 3) == JSPromise::Pending && !(p->h.own8 & JSPromise::kReaction) && !vm.asyncContextUsed)) {
         // The first reaction, as `performThen` and `addReaction` make it.
         p->first = derived;
         p->onFulfilled = isFunction(onFulfilled) ? onFulfilled : JSValue::undefined();
@@ -1916,7 +1916,7 @@ inline void fulfillOwned(VM& vm, JSValue promise, JSValue value)
 {
     JSPromise* const p = promiseOf(promise);
     const std::uint8_t was = p->h.own8;
-    if ((was & 3) != JSPromise::Pending || (p->h.flags & cellflags::kHasRare) || vm.asyncContextUsed) [[unlikely]] {
+    if (BASE_UNLIKELY((was & 3) != JSPromise::Pending || (p->h.flags & cellflags::kHasRare) || vm.asyncContextUsed)) {
         settle(vm, promise, JSPromise::Fulfilled, value);
         return;
     }
@@ -1924,7 +1924,7 @@ inline void fulfillOwned(VM& vm, JSValue promise, JSValue value)
     p->settled(JSPromise::Fulfilled, value);
     if (!(was & JSPromise::kReaction))
         return;
-    if (vm.asyncContextUsed) [[unlikely]]
+    if (BASE_UNLIKELY(vm.asyncContextUsed))
         vm.enqueueOwned(JSValue::undefined(), was >> JSPromise::kJobShift, onFulfilled, derived, value);
     else
         vm.jobs.push_back(MicroJob{was >> JSPromise::kJobShift, vm.jobRealm(), onFulfilled, derived, value});
@@ -1950,7 +1950,7 @@ std::size_t VM::runThens()
             R + c->nregs + 8 > stackEnd)
             return false;
         jobs.pop_front();
-        if (R + c->nregs + 1 > stackInit) [[unlikely]]
+        if (BASE_UNLIKELY(R + c->nregs + 1 > stackInit))
             fillStack(R + c->nregs + 1);
         R[0] = JSValue::undefined();
         if (c->nparams)
@@ -1999,7 +1999,7 @@ std::size_t VM::runThens()
                 if (!called(job.a, job.c, 1, &result))
                     break;
             }
-            if (result.isException()) [[unlikely]] {
+            if (BASE_UNLIKELY(result.isException())) {
                 const JSValue e = bi::takeException(*this);
                 bi::rejectPromise(*this, job.b, e);
                 release(e);
@@ -2014,7 +2014,7 @@ std::size_t VM::runThens()
             JSValue result;
             if (!called(job.a, JSValue::undefined(), 0, &result))
                 break;
-            if (result.isException()) [[unlikely]]
+            if (BASE_UNLIKELY(result.isException()))
                 bi::plainCallThrew(*this);
         } else if (job.kind == 8) {
             jobs.pop_front();
@@ -2023,7 +2023,7 @@ std::size_t VM::runThens()
             const std::uint32_t bits = std::uint32_t(job.b.asInt32());
             auto* const values = static_cast<JSArray*>(asObject(record->store[0]));
             const JSValue waiting = record->store[1];
-            if (!(bits & 6) && values->boxed() && waiting.isInt32() && waiting.asInt32() > 1) [[likely]] {
+            if (BASE_LIKELY(!(bits & 6) && values->boxed() && waiting.isInt32() && waiting.asInt32() > 1)) {
                 values->store[bits >> 3] = job.c;
                 values->noteStore(bits >> 3, job.c);
                 record->store[1] = JSValue::int32(waiting.asInt32() - 1);

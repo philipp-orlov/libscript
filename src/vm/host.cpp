@@ -1985,7 +1985,7 @@ JSValue cloneDataOf(VM& vm, JSValue v, Cloned& seen)
     const std::uint32_t count = shape->count;
     if (o->cls() != ObjClass::Plain || shape->proto != vm.protos.object || (shape->flags & Shape::kIndexNames) || count > kMost)
         return JSValue::hole();
-    if (!(shape->marks & (Shape::kOrdinary | Shape::kNotOrdinary))) [[unlikely]] {
+    if (BASE_UNLIKELY(!(shape->marks & (Shape::kOrdinary | Shape::kNotOrdinary)))) {
         Shape* s = shape;
         while (s->count && s->attrs == attr::kDefault && cellKind(s->key) == detail::CellKind::String)
             s = s->parent;
@@ -2480,7 +2480,7 @@ Value sameDataFunction(ContextImpl& ctx)
     Locked lock(ctx);
     const FastNative native = [](VM& v, JSValue, const JSValue* args, unsigned argc, void*) -> JSValue {
         const JSValue none = JSValue::undefined();
-        return JSValue::int32(sameData(v, argc > 0 ? args[0] : none, argc > 1 ? args[1] : none, argc > 2 ? howOf(args[2]) : kLooseData, 0));
+        return JSValue::int32(sameData(v, argc > 0 ? args[0] : none, argc > 1 ? args[1] : none, howOf(argc > 2 ? args[2] : none), 0));
     };
     JSFunction* f = vm.newNativeFunction(vm.protos.function, native, nullptr, vm.internKey(std::string_view("sameData")), 3);
     f->rare()->direct = sameDataDirect;

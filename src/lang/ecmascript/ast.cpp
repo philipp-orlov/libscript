@@ -51,8 +51,8 @@ Name* NameTable::name(StringView text)
             std::copy(text.begin(), text.end(), narrow);
             return ascii(narrow, text.size(), narrow + sizeof(narrow));
         }
-        const std::string all(text.begin(), text.end());
-        return ascii(all.data(), all.size(), all.data() + all.size());
+        const std::string copy(text.begin(), text.end());
+        return ascii(copy.data(), copy.size(), copy.data() + copy.size());
     }
     const auto hash = std::uint32_t(std::hash<StringView>()(text));
     for (std::size_t i = hash;; ++i) {

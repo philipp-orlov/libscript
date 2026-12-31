@@ -83,7 +83,7 @@ std::uint32_t getTypeFactsWorker(Checker& c, Type* type, std::uint32_t callerOnl
     const bool strict = c.strictNullChecks;
     // Facts of a primitive type that can be truthy, falsy or both.
     const auto facts = [&](std::uint32_t base, bool canBeTruthy, bool canBeFalsy) {
-        return base | (canBeTruthy ? TypeFacts::Truthy : 0) | (strict ? canBeFalsy ? TypeFacts::Falsy : 0 : std::uint32_t(MaybeNullish));
+        return base | (canBeTruthy ? TypeFacts::Truthy : 0u) | (strict ? canBeFalsy ? TypeFacts::Falsy : 0u : std::uint32_t(MaybeNullish));
     };
     const auto withNullish = [&](std::uint32_t strictFacts) { return strict ? strictFacts : strictFacts | MaybeNullish; };
     if (flags & (TypeFlags::String | TypeFlags::StringMapping))
@@ -771,7 +771,7 @@ bool hasContextualTypeWithNoGenericTypes(Checker& c, Node* node, std::uint32_t c
         return false;
     // The type of a rest element shall be generic where it can.
     Type* const contextualType =
-        c.getContextualType(node, checkMode & CheckMode::RestBindingElement ? ContextFlags::SkipBindingPatterns : 0);
+        c.getContextualType(node, checkMode & CheckMode::RestBindingElement ? ContextFlags::SkipBindingPatterns : 0u);
     return contextualType && !c.isGenericType(contextualType);
 }
 

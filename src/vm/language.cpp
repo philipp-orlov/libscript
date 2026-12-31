@@ -215,7 +215,7 @@ void requiredTexts(const ecmascript::Node& n, std::vector<std::string>& out)
 
 #if SCRIPT_LANG_TYPESCRIPT
 /// The TypeScript declarations of the host classes the context has, for the checker.
-std::string hostDeclarationsOf(const ContextImpl& ctx)
+[[maybe_unused]] std::string hostDeclarationsOf(const ContextImpl& ctx)
 {
     std::string out;
     for (const auto& owned : ctx.hostClasses) {
@@ -575,7 +575,7 @@ JSValue VM::evalDirect(JSValue sourceValue)
 namespace {
 
 /// What the embedder installed on the global object is visible to a script, so the checker has to know it is there.
-std::vector<std::string> hostGlobals(VM& vm)
+[[maybe_unused]] std::vector<std::string> hostGlobals(VM& vm)
 {
     Vec<Handle> keys;
     bi::ownKeys(vm, vm.global, true, false, false, keys);
@@ -587,7 +587,7 @@ std::vector<std::string> hostGlobals(VM& vm)
 }
 
 std::shared_ptr<CompiledUnit> compileTypeScript(ContextImpl& ctx, std::string_view source, std::string_view name,
-                                                std::vector<Diagnostic>& diagnostics)
+                                                [[maybe_unused]] std::vector<Diagnostic>& diagnostics)
 {
     VM& vm = ctx.vm();
     host::syncHostClasses(ctx);

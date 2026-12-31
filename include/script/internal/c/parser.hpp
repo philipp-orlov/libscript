@@ -392,7 +392,7 @@ private:
 
     // ---- node factories ----
     template <class T>
-    T* node(std::uint32_t at, std::uint32_t col = 0)
+    T* node(std::uint32_t at, [[maybe_unused]] std::uint32_t col = 0)
     {
         T* n = arena_.make<T>();
         n->line = at;

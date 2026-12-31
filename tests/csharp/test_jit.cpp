@@ -457,7 +457,7 @@ TEST(nativeCodeIsFasterWhereItApplies)
 #else
     const int iterations = 2000000;
 #endif
-    auto time = [iterations](script::Context& ctx, script::Assembly& assembly) {
+    auto time = [](script::Context& ctx, script::Assembly& assembly) {
         const auto start = std::chrono::steady_clock::now();
         ctx.call(assembly, "K.Sum", {script::Value(iterations)});
         return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();

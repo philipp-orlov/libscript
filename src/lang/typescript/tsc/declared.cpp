@@ -486,7 +486,7 @@ Type* Checker::getBindingElementTypeFromParentType(Node* declaration, Type* pare
         parentType = getTypeWithFacts(parentType, TypeFacts::NEUndefined);
     }
     const std::uint32_t accessFlags = AccessFlags::ExpressionPosition |
-                                      (noTupleBoundsCheck || declaration->initializer ? AccessFlags::AllowMissing : 0);
+                                      (noTupleBoundsCheck || declaration->initializer ? AccessFlags::AllowMissing : 0u);
     Type* type;
     if (pattern->is(Kind::ObjectBindingPattern)) {
         if (declaration->token) {
@@ -512,7 +512,7 @@ Type* Checker::getBindingElementTypeFromParentType(Node* declaration, Type* pare
         // element property). This call also checks that the parentType is in fact an iterable or array (depending on target
         // language).
         Type* elementType = checkIteratedTypeOrElementType(
-            IterationUse::Destructuring | (declaration->token ? 0 : IterationUse::PossiblyOutOfBounds), parentType,
+            IterationUse::Destructuring | (declaration->token ? 0u : IterationUse::PossiblyOutOfBounds), parentType,
             undefinedType, pattern);
         const int index = local::indexOf(pattern->list, declaration);
         if (declaration->token) {
@@ -595,7 +595,7 @@ Type* Checker::getTypeFromObjectBindingPattern(Node* pattern, bool includePatter
             continue;
         }
         Atom text = getPropertyNameFromType(exprType);
-        Symbol* symbol = createSymbol(SymbolFlags::Property | (e->initializer ? SymbolFlags::Optional : 0), text);
+        Symbol* symbol = createSymbol(SymbolFlags::Property | (e->initializer ? SymbolFlags::Optional : 0u), text);
         getSymbolLinks(symbol).type = getTypeFromBindingElement(e, includePatternInType, reportErrors);
         members->set(text, symbol);
     }

@@ -81,7 +81,7 @@ void mergeRuns(T* first, T* mid, T* last, Vec<T>& scratch, Less& less)
             *to++ = second ? *b++ : *a++;
             many = second == was ? many + 1 : 1;
             was = second;
-            if (many < kMany) [[likely]]
+            if (BASE_LIKELY(many < kMany))
                 continue;
             many = 0;
             if (second && b < last) {
@@ -103,7 +103,7 @@ void mergeRuns(T* first, T* mid, T* last, Vec<T>& scratch, Less& less)
             *--to = front ? *--a : *--b;
             many = front == was ? many + 1 : 1;
             was = front;
-            if (many < kMany) [[likely]]
+            if (BASE_LIKELY(many < kMany))
                 continue;
             many = 0;
             if (front && a > first) {

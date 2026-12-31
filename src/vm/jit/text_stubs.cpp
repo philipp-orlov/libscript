@@ -128,7 +128,7 @@ const TextStubs& textStubs(VM& vm)
         };
         // `n` units from `from` on to `to`: all three move on, and `t` is used.
         const auto copy = [&](int to, int from, int n, int t) {
-            Label eight, four, last, two, one, done;
+            Label eight, four, last, one, done;
             const auto step = [&](std::uint32_t load, std::uint32_t store) {
                 a.raw(load | unsigned(from) << 5 | unsigned(t));
                 a.raw(store | unsigned(to) << 5 | unsigned(t));

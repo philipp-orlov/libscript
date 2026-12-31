@@ -52,8 +52,8 @@ inline JSValue partOf(VM& vm, JSValue whole, StringView s, std::size_t from, std
     const Char* const units = s.data() + from;
     if (count <= 1) {
         const std::size_t which = count == 0 ? 256 : units[0];
-        if (which <= 256 && (count == 0 || which < 256)) [[likely]]
-            if (const JSValue v = vm.smallStrings[which]; !v.isUndefined()) [[likely]] {
+        if (BASE_LIKELY(which <= 256 && (count == 0 || which < 256)))
+            if (const JSValue v = vm.smallStrings[which]; BASE_LIKELY(!v.isUndefined())) {
                 retain(v);
                 return v;
             }
@@ -79,7 +79,7 @@ inline std::int64_t fromEnd(std::int64_t v, std::int64_t n) noexcept
 template <int How>
 [[gnu::always_inline]] inline bool sliceRange(JSValue self, JSValue x, JSValue y, std::int64_t* start, std::int64_t* end) noexcept
 {
-    if (!isString(self) || !x.isInt32() || (!y.isInt32() && !y.isUndefined())) [[unlikely]]
+    if (BASE_UNLIKELY(!isString(self) || !x.isInt32() || (!y.isInt32() && !y.isUndefined())))
         return false;
     const std::int64_t n = asString(self)->length;
     std::int64_t from = x.asInt32(), to = y.isInt32() ? y.asInt32() : n;
@@ -107,10 +107,10 @@ template <int How>
     if (!sliceRange<How>(self, x, y, &from, &to))
         return 0;
     try {
-        if (asString(self)->isRope()) [[unlikely]]
+        if (BASE_UNLIKELY(asString(self)->isRope()))
             if (StringCell* const part = cutRope(vm, asString(self), std::size_t(from), std::size_t(to - from)))
                 return JSValue::cell(part).bits;
-        if (asString(self)->latin1()) [[unlikely]]
+        if (BASE_UNLIKELY(asString(self)->latin1()))
             return makeSubstring(vm, self, std::size_t(from), std::size_t(to - from)).bits;
         return partOf(vm, self, asString(self)->text(), std::size_t(from), std::size_t(to - from)).bits;
     } catch (...) {

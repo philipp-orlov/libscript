@@ -1928,8 +1928,8 @@ Ternary Relater::structuredTypeRelatedToWorker(Type* source, Type* target, bool 
             c.instantiateType(source, c.reportUnreliableMapper);
         }
         // (By this relation, so that a type that contains itself is found.)
-        if (c.isTypeMatchedByTemplateLiteralType(source, targetTemplate, [this](Type* s, Type* t, bool reportErrors) {
-                return isRelatedTo(s, t, RecursionFlags::Both, reportErrors);
+        if (c.isTypeMatchedByTemplateLiteralType(source, targetTemplate, [this](Type* s, Type* t, bool report) {
+                return isRelatedTo(s, t, RecursionFlags::Both, report);
             }))
             return Ternary::True;
     } else if (targetFlags & TypeFlags::StringMapping) {

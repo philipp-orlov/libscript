@@ -1277,7 +1277,7 @@ void roomyHeap()
     // (`malloc` writes past that block, and a small page there would keep the first huge one out.)
     constexpr std::size_t kPage = 4096;
     const std::uintptr_t at = reinterpret_cast<std::uintptr_t>(std::malloc(64)), from = (at + kPage + kHuge - 1) & ~(kHuge - 1);
-    static void* volatile passed = nullptr;  // (volatile: a compiler leaves out a block that nobody sees)
+    [[maybe_unused]] static void* volatile passed = nullptr;  // (volatile: a compiler leaves out a block that nobody sees)
     passed = std::malloc(from - at - kPage);
     sys::vmAdviseHuge(reinterpret_cast<void*>(from), kRoom - kHuge);
 #endif

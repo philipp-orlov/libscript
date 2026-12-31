@@ -642,7 +642,7 @@ inline bool narrowAscii16(const Char* p, char* out) noexcept
 
 /// Units from `p` narrowed to bytes at `o`, sixty-four at a time while they are ASCII: how many (0 where there are no wide
 /// steps).
-inline std::size_t narrowAsciiBlocks(const Char* p, std::size_t n, char*& o) noexcept
+inline std::size_t narrowAsciiBlocks([[maybe_unused]] const Char* p, [[maybe_unused]] std::size_t n, [[maybe_unused]] char*& o) noexcept
 {
     std::size_t i = 0;
 #if defined(__aarch64__)

@@ -177,7 +177,7 @@ inline JSValue sloppyThis(VM& vm, JSValue self, Handle& boxed)
 {
     if (self.isNullish())
         return toJSValue(vm.global);
-    if (!isObject(self)) [[unlikely]] {
+    if (BASE_UNLIKELY(!isObject(self))) {
         boxed = Handle::adopt(toObject(vm, self));
         return boxed.get();
     }
@@ -1505,9 +1505,9 @@ void learnElem(VM& vm, CodeBlock* code, std::size_t at, JSObject* o, Key key)
 inline bool typedLengthPlain(VM& vm, const JSObject* o)
 {
     const Shape* s = vm.shapeById(o->h.shape);
-    if (s->count != 0 || s->isDictionary()) [[unlikely]]
+    if (BASE_UNLIKELY(s->count != 0 || s->isDictionary()))
         return false;
-    if (vm.typedLengthKnown(s->proto)) [[likely]]
+    if (BASE_LIKELY(vm.typedLengthKnown(s->proto)))
         return true;
     return vm.typedLengthSlow(s->proto);
 }
@@ -2191,7 +2191,7 @@ bool restList(VM& vm, Frame* fr, const Ins* ins)
 /// true of a fresh object literal. Throws the TypeError and answers true when refused.
 bool initRefused(VM& vm, JSObject* o, Key key)
 {
-    if (proxyOf(o)) [[unlikely]]
+    if (BASE_UNLIKELY(proxyOf(o)))
         return false;
     std::uint8_t attrs = 0;
     const bool own = o->findOwn(vm, key, &attrs) != nullptr;
@@ -2214,7 +2214,7 @@ bool privateRefused(VM& vm, JSObject* target)
 bool initRefused(VM& vm, JSObject* o, Key key, JSValue value, bool* done)
 {
     *done = false;
-    if (!proxyOf(o)) [[likely]]
+    if (BASE_LIKELY(!proxyOf(o)))
         return initRefused(vm, o, key);
     *done = true;
     bi::PropDesc d;
@@ -2229,7 +2229,7 @@ bool initRefused(VM& vm, JSObject* o, Key key, JSValue value, bool* done)
 
 /// Bits of `JSArray::site` of an arguments object (`Op::ArgMap`): the elements mapped to parameters, and whether a value of a
 /// mapping that ended is kept.
-constexpr std::uint32_t kArgMapped = 0x7FFFFFFFu, kArgSaved = 0x80000000u;
+constexpr std::uint32_t kArgSaved = 0x80000000u;
 
 /// A step of a walk by index over a typed array, or over an array that became sparse since the walk began (`makeSparse`): `*done` at or past
 /// its `length`, else the element, owned (an exception when the read threw one).
@@ -3200,7 +3200,7 @@ int delegateDone(VM& vm, Frame* fr, const Ins* ins)
 /// An element of `o` accessed by instruction `at`: what the baseline code of the site is made for (as `noteElem`).
 inline void metElems(CodeBlock* code, std::size_t at, const JSObject* o)
 {
-    if (code->elemProf.empty()) [[unlikely]] {
+    if (BASE_UNLIKELY(code->elemProf.empty())) {
         if (code->hotness <= 1)  // (not yet for what runs once)
             return;
         code->elemProf.assign(code->code.size(), 0);
@@ -3262,7 +3262,7 @@ Frame* fr = vm.frameTop - 1;
 #define NEXT()                                                                           \
     do {                                                                                 \
         if constexpr (Step) {                                                            \
-            if (fr == home) [[unlikely]] {                                               \
+            if (BASE_UNLIKELY(fr == home)) {                                               \
                 fr->pc = pc;                                                             \
                 return JSValue::raw(pc == stepFall ? kStepFall : kStepJump);             \
             }                                                                            \
@@ -3272,7 +3272,7 @@ Frame* fr = vm.frameTop - 1;
 /// A loop's back edge or a call counts towards asking the host whether to stop.
 #define TICK()                                                                           \
     do {                                                                                 \
-        if (--vm.ticks == 0) [[unlikely]] {                                              \
+        if (BASE_UNLIKELY(--vm.ticks == 0)) {                                              \
             vm.ticks = kInterruptInterval;                                               \
             fr->pc = pc;                                                                 \
             if (vm.ctx.interruptAsked()) {                                               \
@@ -3286,7 +3286,7 @@ Frame* fr = vm.frameTop - 1;
     do {                                                                                 \
         /* in a single step, the frames of a call it made may move into compiled code; the stepped one not */ \
         if (!Step || fr != home) {                                                       \
-            if (vm.tier1Threshold && !code->tier1Failed && ++code->hotness >= kOsrAfter / 8) [[unlikely]] { \
+            if (BASE_UNLIKELY(vm.tier1Threshold && !code->tier1Failed && ++code->hotness >= kOsrAfter / 8)) { \
                 fr->pc = pc;                                                             \
                 if (!code->tier1)                                                        \
                     compileTier1(vm, code, code->hotness >= kOsrAfter + code->code.size() ? When::Due : When::Near); \
@@ -3347,10 +3347,10 @@ Frame* fr = vm.frameTop - 1;
 #define STRICT() (code->strictAt(std::size_t(ins - codeStart)))
 
     LOAD_FRAME();
-    if (code->prof.empty()) [[unlikely]]
+    if (BASE_UNLIKELY(code->prof.empty()))
         code->prof.assign(code->code.size() + code->nparams + 2, 0);
     vm.stackTop = R + code->nregs;
-    if (vm.resumeThrow) [[unlikely]] {
+    if (BASE_UNLIKELY(vm.resumeThrow)) {
         vm.resumeThrow = false;
         fr->pc = pc;
         goto throw_;
@@ -3387,7 +3387,7 @@ L_LoadUninit:
     SET(ins->a, JSValue::uninit());
     NEXT();
 L_CheckInit:
-    if (R[ins->a].isUninit()) [[unlikely]] {
+    if (BASE_UNLIKELY(R[ins->a].isUninit())) {
         vm.throwError(ErrorCode::ReferenceError, "Cannot access '" + toUtf8(asStringCell(atoms[ins->b])->text()) +
                                                      "' before initialization");
         FAIL();
@@ -3401,7 +3401,7 @@ L_GetGlobalOrUndef: {
     const std::uint16_t cacheId = pc->a;
     InlineCache& ic = cacheId == kNoCache ? scratch : code->caches[cacheId];
     JSObject* g = vm.global;
-    if (g->h.shape == ic.shape) [[likely]] {
+    if (BASE_LIKELY(g->h.shape == ic.shape)) {
         COPYP(ins->a, *g->slotAt(ic.index));
         ++pc;
         NEXT();
@@ -3453,7 +3453,7 @@ L_PutGlobal: {
     const std::uint16_t cacheId = pc->a;
     InlineCache& ic = cacheId == kNoCache ? scratch : code->caches[cacheId];
     JSObject* g = vm.global;
-    if (g->h.shape == ic.shape) [[likely]] {
+    if (BASE_LIKELY(g->h.shape == ic.shape)) {
         JSValue* slot = g->slotAt(ic.index);
         const JSValue old = *slot;
         *slot = R[ins->b];
@@ -3586,7 +3586,7 @@ L_ArgStore: {
 }
 L_EnvHas: {
     const JSValue env = R[ins->b];
-    if (env.isNull()) [[unlikely]] {
+    if (BASE_UNLIKELY(env.isNull())) {
         fr->pc = pc;
         const bool has = globalHasBinding(vm, atoms[ins->c]);
         if (!vm.exception.isUndefined())
@@ -3857,7 +3857,7 @@ L_Unshare:
         StringCell* s = asString(R[ins->a]);
         if (s->bits & StringCell::kSole) {
             s->bits &= std::uint8_t(~StringCell::kSole);
-            if (s->cellBytes > TraceHeap::kMaxSmall) [[unlikely]]
+            if (BASE_UNLIKELY(s->cellBytes > TraceHeap::kMaxSmall))
                 vm.ctx.trimString(s);
         }
     }
@@ -4378,7 +4378,7 @@ L_GetProp: {
     InlineCache& ic = cacheId == kNoCache ? scratch : code->caches[cacheId];
     if (isObject(base)) {
         JSObject* o = asObject(base);
-        if (o->h.shape == ic.shape) [[likely]] {
+        if (BASE_LIKELY(o->h.shape == ic.shape)) {
             if (!ic.holder) {
                 COPYP(ins->a, *o->slotAt(ic.index));
                 ++pc;
@@ -4449,7 +4449,7 @@ L_PutProp: {
     InlineCache& ic = cacheId == kNoCache ? scratch : code->caches[cacheId];
     if (isObject(base)) {
         JSObject* o = asObject(base);
-        if (o->h.shape == ic.shape) [[likely]] {
+        if (BASE_LIKELY(o->h.shape == ic.shape)) {
             if (ic.next == 0) {
                 storeSlot(o, o->slotAt(ic.index), R[ins->c]);
                 ++pc;
@@ -4534,7 +4534,7 @@ L_GetPropBound: {
 L_GetElem: {
     const JSValue base = R[ins->b];
     JSValue k = R[ins->c];
-    if (k.isDouble()) [[unlikely]] {
+    if (BASE_UNLIKELY(k.isDouble())) {
         const double d = k.asDouble();
         if (d >= 0 && d < 2147483648.0 && double(std::int32_t(d)) == d)
             k = JSValue::int32(std::int32_t(d));
@@ -4586,7 +4586,7 @@ L_GetElem: {
         vm.throwError(ErrorCode::TypeError, nullishReadMessage(base, k));
         FAIL();
     }
-    if (isPrivateKey(k)) [[unlikely]] {
+    if (BASE_UNLIKELY(isPrivateKey(k))) {
         const JSValue v = privateGet(vm, base, k);
         if (v.isException())
             FAIL();
@@ -4608,7 +4608,7 @@ L_GetElem: {
         FAIL();
     if (isObject(base) && prim.isCell() && (isSymbol(prim) || isString(prim)))
         learnElem(vm, code, std::size_t(ins - codeStart), asObject(base), key);
-    if (isObject(k)) [[unlikely]]
+    if (BASE_UNLIKELY(isObject(k)))
         keepKeyOnce(vm, fr, code, std::uint32_t(ins - codeStart), k, key);
     const JSValue v = getProperty(vm, base, key);
     release(JSValue::cell(key));
@@ -4620,7 +4620,7 @@ L_GetElem: {
 L_PutElem: {
     const JSValue base = R[ins->a];
     JSValue k = R[ins->b];
-    if (k.isDouble()) [[unlikely]] {
+    if (BASE_UNLIKELY(k.isDouble())) {
         const double d = k.asDouble();
         if (d >= 0 && d < 2147483648.0 && double(std::int32_t(d)) == d)
             k = JSValue::int32(std::int32_t(d));
@@ -4664,7 +4664,7 @@ L_PutElem: {
         vm.throwError(ErrorCode::TypeError, "Cannot set properties of " + std::string(base.isNull() ? "null" : "undefined"));
         FAIL();
     }
-    if (isPrivateKey(k)) [[unlikely]] {
+    if (BASE_UNLIKELY(isPrivateKey(k))) {
         if (!privatePut(vm, base, k, R[ins->c]))
             FAIL();
         NEXT();
@@ -4734,7 +4734,7 @@ L_InitProp: {
     InlineCache scratch;
     const std::uint16_t cacheId = pc->a;
     InlineCache& ic = cacheId == kNoCache ? scratch : code->caches[cacheId];
-    if (o->h.shape == ic.shape && !(o->h.flags & cellflags::kNotExtensible)) [[likely]] {
+    if (BASE_LIKELY(o->h.shape == ic.shape && !(o->h.flags & cellflags::kNotExtensible))) {
         // The literal's next property: the shape it had and the shape it gets.
         storeNewSlot(o, roomForAdd(vm, o, ic.index), R[ins->c]);
         o->h.shape = ic.next;
@@ -4743,9 +4743,9 @@ L_InitProp: {
     }
     bool done;
     fr->pc = pc;
-    if (initRefused(vm, o, atoms[ins->b], R[ins->c], &done)) [[unlikely]]
+    if (BASE_UNLIKELY(initRefused(vm, o, atoms[ins->b], R[ins->c], &done)))
         FAIL();
-    if (done) [[unlikely]] {
+    if (BASE_UNLIKELY(done)) {
         ++pc;
         NEXT();
     }
@@ -4768,11 +4768,11 @@ L_InitElem: {
     if (!key)
         FAIL();
     bool done;
-    if (initRefused(vm, o, key, R[ins->c], &done)) [[unlikely]] {
+    if (BASE_UNLIKELY(initRefused(vm, o, key, R[ins->c], &done))) {
         release(JSValue::cell(key));
         FAIL();
     }
-    if (done) [[unlikely]] {
+    if (BASE_UNLIKELY(done)) {
         release(JSValue::cell(key));
         NEXT();
     }
@@ -4929,7 +4929,7 @@ L_DefSetterElem: {
     release(prim);
     if (!key)
         FAIL();
-    if (initRefused(vm, target, key)) [[unlikely]] {
+    if (BASE_UNLIKELY(initRefused(vm, target, key))) {
         release(JSValue::cell(key));
         FAIL();
     }
@@ -4977,7 +4977,7 @@ L_FieldInit: {
 }
 L_GetSuperCtor: {
     JSObject* p = fn->proto(vm);
-    if (!p || !isFunction(toJSValue(p)) || !isConstructorFn(static_cast<JSFunction*>(p))) [[unlikely]] {
+    if (BASE_UNLIKELY(!p || !isFunction(toJSValue(p)) || !isConstructorFn(static_cast<JSFunction*>(p)))) {
         fr->pc = pc;
         SET(ins->a, noSuperConstructor(vm));
         NEXT();
@@ -5130,7 +5130,7 @@ L_SetNewTarget:
     NEXT();
 L_GetSuperCtorOf: {
     JSObject* p = asObject(R[ins->b])->proto(vm);
-    if (!p || !isFunction(toJSValue(p)) || !isConstructorFn(static_cast<JSFunction*>(p))) [[unlikely]] {
+    if (BASE_UNLIKELY(!p || !isFunction(toJSValue(p)) || !isConstructorFn(static_cast<JSFunction*>(p)))) {
         fr->pc = pc;
         SET(ins->a, noSuperConstructor(vm));
         NEXT();
@@ -5150,14 +5150,14 @@ L_InitFieldsOf: {
     NEXT();
 }
 L_CheckBound:
-    if (R[ins->a] != JSValue::boolean(true)) [[unlikely]] {
+    if (BASE_UNLIKELY(R[ins->a] != JSValue::boolean(true))) {
         fr->pc = pc;
         vm.throwError(ErrorCode::ReferenceError, "'this' is not there until super() has been called");
         FAIL();
     }
     NEXT();
 L_CheckUnbound:
-    if (R[ins->a] == JSValue::boolean(true)) [[unlikely]] {
+    if (BASE_UNLIKELY(R[ins->a] == JSValue::boolean(true))) {
         fr->pc = pc;
         vm.throwError(ErrorCode::ReferenceError, "super() has already been called");
         FAIL();
@@ -5165,7 +5165,7 @@ L_CheckUnbound:
     NEXT();
 L_FreshThisIfBound:
     // A second `super()` still runs the parent constructor, on an object of its own, before it fails.
-    if (R[ins->b] == JSValue::boolean(true)) [[unlikely]]
+    if (BASE_UNLIKELY(R[ins->b] == JSValue::boolean(true)))
         setReg(vm, R[ins->a], toJSValue(vm.newObject(vm.protos.object)));
     NEXT();
 L_CheckDerivedRet:
@@ -5249,7 +5249,7 @@ do_call: {
     // or bound arguments went before them). A scan clears the registers past `stackTop`, and what comes before the
     // callee's frame may allocate (its compilation, the arguments object, a rest array): the arguments are live up to there.
     vm.stackTop = std::max(R + code->nregs, R + base + 2 + argc);
-    if (!isFunction(callee)) [[unlikely]] {
+    if (BASE_UNLIKELY(!isFunction(callee))) {
         if (isNew)
             vm.throwError(ErrorCode::TypeError, describe(vm, callee) + " is not a constructor");
         else
@@ -5257,7 +5257,7 @@ do_call: {
         FAIL();
     }
     auto* f = static_cast<JSFunction*>(asObject(callee));
-    if (otherRealm(vm, f)) [[unlikely]] {
+    if (BASE_UNLIKELY(otherRealm(vm, f))) {
         // A function of another realm: that realm runs it (`VM::callAcross`).
         JSValue res = isNew     ? vm.construct(callee, &R[base + 2], argc)
                       : isSuper ? vm.construct(callee, &R[base + 2], argc, fr->newTarget)
@@ -5269,7 +5269,7 @@ do_call: {
         SETP(ins->a, res);
         NEXT();
     }
-    if (!(f->flags & JSFunction::kNative) && (f->code->flags & CodeBlock::kLazy)) [[unlikely]] {
+    if (BASE_UNLIKELY(!(f->flags & JSFunction::kNative) && (f->code->flags & CodeBlock::kLazy))) {
         if (!vm.ensureCompiled(f))
             FAIL();
     }
@@ -5287,7 +5287,7 @@ do_call: {
         if (callee.bits == vm.promiseCtor.bits || (f->flags & JSFunction::kTypedCtor)) {
             // `new Promise`: the constructor makes its promise itself (`this` undefined, the new target Promise).
             made = nullptr;
-        } else if (vm.prototypeAt2(f)) [[likely]] {
+        } else if (BASE_LIKELY(vm.prototypeAt2(f))) {
             // Every ordinary function once its `prototype` is made, and every class: `length`, `name`, `prototype`, ...
             const JSValue pv = *f->slotAt(2);
             Shape* root = vm.rootShapeFor(isObject(pv) ? asObject(pv) : vm.protos.object, 3);
@@ -5336,7 +5336,7 @@ do_call: {
             FAIL();
     }
     CodeBlock* c = f->code;
-    if ((c->flags & CodeBlock::kClassConstructor) && !isNew && !isSuper) [[unlikely]] {
+    if (BASE_UNLIKELY((c->flags & CodeBlock::kClassConstructor) && !isNew && !isSuper)) {
         JSValue res = vm.callClass(toJSValue(f), R[base + 1], &R[base + 2], argc);
         vm.stackTop = R + code->nregs;
         argsDone(vm, vm.stackTop);
@@ -5345,7 +5345,7 @@ do_call: {
         SETP(ins->a, res);
         NEXT();
     }
-    if (c->flags & CodeBlock::kGenerator) [[unlikely]] {
+    if (BASE_UNLIKELY(c->flags & CodeBlock::kGenerator)) {
         JSValue made = vm.makeGenerator(f, R[base + 1], &R[base + 2], argc, awaitsResult(fr->pc, ins->a));
         vm.stackTop = R + code->nregs;
         argsDone(vm, R + code->nregs);
@@ -5395,7 +5395,7 @@ do_call: {
             }
         }
     }
-    JSValue* newR = R + base + 1;    if (c->prof.empty()) [[unlikely]]
+    JSValue* newR = R + base + 1;    if (BASE_UNLIKELY(c->prof.empty()))
         c->prof.assign(c->code.size() + c->nparams + 2, 0);
     if (!c->tier1) {
         // What the arguments are, for the compiler of this function.
@@ -5406,7 +5406,7 @@ do_call: {
             learnRest(vm, c, argc);
     }
 
-    if (vm.frameTop >= vm.frameLimit || newR + c->nregs + 8 > vm.stackEnd || (c->tier1 && nativeStackLow())) [[unlikely]] {
+    if (BASE_UNLIKELY(vm.frameTop >= vm.frameLimit || newR + c->nregs + 8 > vm.stackEnd || (c->tier1 && nativeStackLow()))) {
         vm.throwError(ErrorCode::StackOverflow, "Maximum call stack size exceeded");
         FAIL();
     }
@@ -5420,7 +5420,7 @@ do_call: {
     JSArray* argsArray = capturesArgs(c, argc) ? captureArgumentsFor(vm, c, newR + 1, argc, toJSValue(f)) : nullptr;
     // Past what is initialised the registers are fresh; below it, what this frame sits on top of may be the caller's dead
     // temporaries or arguments the callee has no parameter for, which let go of their values now.
-    if (newR + c->nregs + 1 > vm.stackInit) [[unlikely]]
+    if (BASE_UNLIKELY(newR + c->nregs + 1 > vm.stackInit))
         vm.fillStack(newR + c->nregs + 1);  // one past: compiled code's test of the stack wants it
     {
         // All of the caller's registers above the arguments, not only those the callee's frame covers: a call this frame
@@ -5609,7 +5609,7 @@ L_IterNext: {
         SET(ins->a, item);
         NEXT();
     }
-    if (!R[it + 1].isInt32()) [[unlikely]] {
+    if (BASE_UNLIKELY(!R[it + 1].isInt32())) {
         fr->pc = pc;
         if (nextMissing(vm, R[it + 1])) {
             clearReg(R[it + 1]);
@@ -5700,7 +5700,7 @@ L_DefPrivate: {
         vm.throwError(ErrorCode::TypeError, "Cannot initialize " + privateName(R[ins->b]) + " twice on the same object");
         FAIL();
     }
-    if (privateRefused(vm, target)) [[unlikely]]
+    if (BASE_UNLIKELY(privateRefused(vm, target)))
         FAIL();
     retain(R[ins->c]);
     target->putOwn(vm, R[ins->b].asCell(), R[ins->c], attr::kWritable);
@@ -5716,7 +5716,7 @@ L_DefPrivSetter: {
         vm.throwError(ErrorCode::TypeError, "Cannot initialize private methods of class twice on the same object");
         FAIL();
     }
-    if (privateRefused(vm, target)) [[unlikely]]
+    if (BASE_UNLIKELY(privateRefused(vm, target)))
         FAIL();
     if (which == Op::DefPrivMethod) {
         retain(R[ins->c]);
@@ -5875,7 +5875,7 @@ L_AsyncIterInit: {
     NEXT();
 }
 L_CheckObject:
-    if (!isObject(R[ins->a])) [[unlikely]] {
+    if (BASE_UNLIKELY(!isObject(R[ins->a]))) {
         fr->pc = pc;
         vm.throwError(ErrorCode::TypeError, ins->b == 1   ? "Result of the Symbol.asyncIterator method is not an object"
                                             : ins->b == 2 ? "Result of the Symbol.iterator method is not an object"
@@ -5887,7 +5887,7 @@ L_CheckObject:
 L_IterClose: {
     const std::uint32_t it = ins->a;
     JSValue iterator = R[it];
-    if (bi::walksTable(iterator, R[it + 1])) [[unlikely]] {
+    if (BASE_UNLIKELY(bi::walksTable(iterator, R[it + 1]))) {
         // (Its register keeps the table: compiled code may have written that once, before a loop with this in it.)
         iterator = bi::tableWalkIterator(vm, iterator, R[it + 1]);
         if (iterator.isUndefined()) {
@@ -6102,7 +6102,7 @@ inline JitCtx jitCtx(VM& vm, std::uint32_t index, bool hasCache)
     CodeBlock* code = fr->code;
     const Ins* ins = code->code.data() + index;
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
-    if (static const char* const e = std::getenv("HELPERS"); e) [[unlikely]]
+    if (static const char* const e = std::getenv("HELPERS"); BASE_UNLIKELY(e))
         countHelper(code, index, std::strtoul(e, nullptr, 10));
 #endif
     fr->pc = ins + (hasCache ? 2 : 1);
@@ -6798,7 +6798,7 @@ void noteTrap(VM& vm, CodeBlock* code, std::uint32_t index, JSValue trap)
 int jitGetProp(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, true);
-    if (vm.ticks <= 1 && !refillTicks(vm)) [[unlikely]]
+    if (BASE_UNLIKELY(vm.ticks <= 1 && !refillTicks(vm)))
         return 0;
     const Ins* ins = c.ins;
     JSValue* R = c.R;
@@ -6911,7 +6911,7 @@ int jitGetProp(VM& vm, std::uint32_t index)
 int jitPutProp(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, true);
-    if (vm.ticks <= 1 && !refillTicks(vm)) [[unlikely]]
+    if (BASE_UNLIKELY(vm.ticks <= 1 && !refillTicks(vm)))
         return 0;
     const Ins* ins = c.ins;
     JSValue* R = c.R;
@@ -6999,7 +6999,7 @@ int jitDefPrivate(VM& vm, std::uint32_t index)
         vm.throwError(ErrorCode::TypeError, "Cannot initialize " + privateName(key) + " twice on the same object");
         return 0;
     }
-    if (privateRefused(vm, target)) [[unlikely]]
+    if (BASE_UNLIKELY(privateRefused(vm, target)))
         return 0;
     const std::uint32_t before = target->h.shape;
     retain(R[ins->c]);
@@ -7030,9 +7030,9 @@ int jitInitProp(VM& vm, std::uint32_t index)
     if (defineByTable(vm, ic, o, c.atoms[ins->b], R[ins->c]))
         return 1;
     bool done;
-    if (initRefused(vm, o, c.atoms[ins->b], R[ins->c], &done)) [[unlikely]]
+    if (BASE_UNLIKELY(initRefused(vm, o, c.atoms[ins->b], R[ins->c], &done)))
         return 0;
-    if (done) [[unlikely]]
+    if (BASE_UNLIKELY(done))
         return 1;
     const std::uint32_t before = o->h.shape;
     retain(R[ins->c]);
@@ -7254,7 +7254,7 @@ int jitBinary(VM& vm, std::uint32_t index)
 int jitIn(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
-    if (vm.ticks <= 1 && !refillTicks(vm)) [[unlikely]]
+    if (BASE_UNLIKELY(vm.ticks <= 1 && !refillTicks(vm)))
         return 0;
     const JSValue key = c.R[c.ins->b], o = c.R[c.ins->c];
     if (key.isInt32() && isObject(o) && hasElems(asObject(o))) {
@@ -7559,7 +7559,7 @@ int jitInitElem(VM& vm, std::uint32_t index)
     Handle keep = Handle::adopt(JSValue::cell(key));
     const JSValue value = c.R[c.ins->c];
     bool done;
-    if (initRefused(vm, o, key, value, &done)) [[unlikely]]
+    if (BASE_UNLIKELY(initRefused(vm, o, key, value, &done)))
         return 0;
     if (!done) {
         retain(value);
@@ -7734,7 +7734,7 @@ JSValue jitNewThisValue(VM& vm, JSValue callee)
 {
     auto* f = static_cast<JSFunction*>(asObject(callee));
     Shape* root;
-    if (vm.prototypeAt2(f)) [[likely]] {
+    if (BASE_LIKELY(vm.prototypeAt2(f))) {
         const JSValue pv = *f->slotAt(2);
         root = vm.rootShapeFor(isObject(pv) ? asObject(pv) : vm.protos.object, 3);
     } else {
@@ -7942,7 +7942,7 @@ int jitDefPrivMethod(VM& vm, std::uint32_t index)
         vm.throwError(ErrorCode::TypeError, "Cannot initialize private methods of class twice on the same object");
         return 0;
     }
-    if (privateRefused(vm, target)) [[unlikely]]
+    if (BASE_UNLIKELY(privateRefused(vm, target)))
         return 0;
     if (which == Op::DefPrivMethod) {
         const std::uint32_t before = target->h.shape;
@@ -8644,7 +8644,7 @@ static inline JSValue indexOfElems(JSValue base, JSValue k) noexcept
 int jitGetElem(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
-    if (vm.ticks <= 1 && !refillTicks(vm)) [[unlikely]]
+    if (BASE_UNLIKELY(vm.ticks <= 1 && !refillTicks(vm)))
         return 0;
     const Ins* ins = c.ins;
     JSValue* R = c.R;
@@ -8816,7 +8816,7 @@ int jitGetElem(VM& vm, std::uint32_t index)
     release(prim);
     if (!key)
         return 0;
-    if (isObject(k)) [[unlikely]]
+    if (BASE_UNLIKELY(isObject(k)))
         keepKeyOnce(vm, c.fr, c.code, index, k, key);
     // (`undefined`, `null` and the booleans are names like any other: `o[undefined]` reads `o.undefined`.)
     if (isObject(base) && ((prim.isCell() && (isSymbol(prim) || isString(prim))) || prim.isNullish() || prim.isBool())) {
@@ -8883,7 +8883,7 @@ int jitDelete(VM& vm, std::uint32_t index)
 int jitPutElem(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
-    if (vm.ticks <= 1 && !refillTicks(vm)) [[unlikely]]
+    if (BASE_UNLIKELY(vm.ticks <= 1 && !refillTicks(vm)))
         return 0;
     const Ins* ins = c.ins;
     JSValue* R = c.R;
@@ -9064,15 +9064,15 @@ JSValue VM::call(JSValue callee, JSValue thisValue, const JSValue* args, std::ui
 
 JSValue VM::callLight(JSValue callee, JSValue thisValue, const JSValue* args, std::uint32_t argc)
 {
-    if (isFunction(callee) && !nativeStackLow()) [[likely]] {
+    if (BASE_LIKELY(isFunction(callee) && !nativeStackLow())) {
         auto* f = static_cast<JSFunction*>(asObject(callee));
         CodeBlock* c = f->code;
         JSValue* R = stackTop;
-        if (!(f->flags & JSFunction::kNative) && c && c->tier1 && !otherRealm(*this, f) && frameTop < frameLimit &&
+        if (BASE_LIKELY(!(f->flags & JSFunction::kNative) && c && c->tier1 && !otherRealm(*this, f) && frameTop < frameLimit &&
             R + c->nregs + 8 <= stackEnd &&
             ((c->flags & (CodeBlock::kArrow | CodeBlock::kStrict | CodeBlock::kNoThis)) || isObject(thisValue)) &&
             !(c->flags & (CodeBlock::kClassConstructor | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen)) &&
-            !capturesArgs(c, argc)) [[likely]] {
+            !capturesArgs(c, argc))) {
             // A compiled ordinary function in a deferred frame, which holds no counts: `this` and the arguments go in, and
             // the parameters there is no argument for are undefined.
             if (R + c->nregs + 1 > stackInit)
@@ -9115,7 +9115,7 @@ JSValue VM::callRepeated(const RepeatedCall& rc, const JSValue* args, std::uint3
 {
     // What may change between calls: the code compiled or thrown away, and (a stub's, once compiled) its flags.
     CodeBlock* c = rc.fn ? rc.fn->code : nullptr;
-    if (c && rc.fit && rc.fit == c->tier1 && stackTop + c->nregs + 8 <= stackEnd && stackTop + c->nregs + 1 <= stackInit) [[likely]] {
+    if (BASE_LIKELY(c && rc.fit && rc.fit == c->tier1 && stackTop + c->nregs + 8 <= stackEnd && stackTop + c->nregs + 1 <= stackInit)) {
         // As below, by what the call before found.
         JSValue* const R = stackTop;
         const std::uint32_t np = c->nparams, n = argc < np ? argc : np;
@@ -9136,12 +9136,12 @@ JSValue VM::callRepeated(const RepeatedCall& rc, const JSValue* args, std::uint3
             atHost();
         return result;
     }
-    if (!c || !c->tier1 || stackTop + c->nregs + 8 > stackEnd ||
+    if (BASE_UNLIKELY(!c || !c->tier1 || stackTop + c->nregs + 8 > stackEnd ||
         (c->flags & (CodeBlock::kClassConstructor | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen)) ||
-        capturesArgs(c, argc)) [[unlikely]]
+        capturesArgs(c, argc)))
         return callInternal(rc.callee, rc.self, args, argc, false);
     JSValue* R = stackTop;
-    if (R + c->nregs + 1 > stackInit) [[unlikely]]
+    if (BASE_UNLIKELY(R + c->nregs + 1 > stackInit))
         fillStack(R + c->nregs + 1);
     const std::uint32_t n = argc < c->nparams ? argc : c->nparams;
     JSValue self = rc.self;
@@ -9153,7 +9153,7 @@ JSValue VM::callRepeated(const RepeatedCall& rc, const JSValue* args, std::uint3
         R[1 + i] = args[i];
     const std::uint32_t end = 1u + c->nparams;
     for (std::uint32_t i = 1 + n; i < end; ++i)
-        if (!R[i].isUndefined()) [[unlikely]]
+        if (BASE_UNLIKELY(!R[i].isUndefined()))
             clearReg(R[i]);
     *frameTop++ = Frame{c, rc.fn, nullptr, R, 0, argc, false, true, 0, JSValue::undefined()};
     const JSValue result = enterTier1(*this, c->tier1, 0);
@@ -9180,7 +9180,7 @@ JSValue VM::callInternal(JSValue callee, JSValue thisValue, const JSValue* args,
         return e;
     }
     auto* f = static_cast<JSFunction*>(asObject(callee));
-    if (otherRealm(*this, f) && !proxyOf(f)) [[unlikely]]  // (a proxy has no realm: its traps run where it is called)
+    if (BASE_UNLIKELY(otherRealm(*this, f) && !proxyOf(f)))  // (a proxy has no realm: its traps run where it is called)
         return callAcross(f, thisValue, args, argc, construct ? 1 : 0, target);
     if (f->flags & JSFunction::kNative) {
         Rare* r = f->rare();
@@ -9191,7 +9191,7 @@ JSValue VM::callInternal(JSValue callee, JSValue thisValue, const JSValue* args,
         newTarget = saved;
         return result;
     }
-    if (!ensureCompiled(f)) [[unlikely]]
+    if (BASE_UNLIKELY(!ensureCompiled(f)))
         return JSValue::exception();
     CodeBlock* c = f->code;
     if (!construct && c->tier1 &&
@@ -9203,7 +9203,7 @@ JSValue VM::callInternal(JSValue callee, JSValue thisValue, const JSValue* args,
         // script functions does.
         JSValue* R = stackTop;
         if (frameTop < frameLimit && R + c->nregs + 8 <= stackEnd) {
-            if (R + c->nregs + 1 > stackInit) [[unlikely]]
+            if (BASE_UNLIKELY(R + c->nregs + 1 > stackInit))
                 fillStack(R + c->nregs + 1);
             JSValue self = thisValue;
             Handle boxed;
@@ -9216,7 +9216,7 @@ JSValue VM::callInternal(JSValue callee, JSValue thisValue, const JSValue* args,
             // (A deferred frame: the parameters there is no argument for. The callee's code sees to its other registers.)
             const std::uint32_t end = 1u + c->nparams;
             for (std::uint32_t i = 1 + n; i < end; ++i)
-                if (!R[i].isUndefined()) [[unlikely]]
+                if (BASE_UNLIKELY(!R[i].isUndefined()))
                     clearReg(R[i]);
             *frameTop++ = Frame{c, f, nullptr, R, 0, argc, false, true, 0, JSValue::undefined()};
             const JSValue result = enterTier1(*this, c->tier1, 0);
@@ -9278,7 +9278,7 @@ JSValue VM::callInternal(JSValue callee, JSValue thisValue, const JSValue* args,
 bool VM::ensureCompiled(JSFunction* f)
 {
     CodeBlock* c = f->code;
-    if (!(c->flags & CodeBlock::kLazy)) [[likely]]
+    if (BASE_LIKELY(!(c->flags & CodeBlock::kLazy)))
         return true;
     if (c->flags & CodeBlock::kSmall) {
         c = fullCode(c);
@@ -9666,7 +9666,7 @@ bool VM::resumeRaw(JSValue generator, int mode, JSValue sent, JSValue* out, bool
         return true;
     }
     auto* f = static_cast<JSFunction*>(asObject(g->callee));
-    if (otherRealm(*this, f)) [[unlikely]] {
+    if (BASE_UNLIKELY(otherRealm(*this, f))) {
         // A generator of another realm goes on in that realm.
         const std::uint32_t from = realmBits >> JSFunction::kRealmShift;
         if (!enterRealm(f->flags >> JSFunction::kRealmShift))
@@ -9787,7 +9787,7 @@ JSValue VM::construct(JSValue callee, const JSValue* args, std::uint32_t argc, J
     const bool canConstruct = (f->flags & JSFunction::kNative) ? (f->flags & JSFunction::kConstructor) != 0 : f->code->constructor;
     if (!canConstruct)
         return throwError(ErrorCode::TypeError, describe(*this, callee) + " is not a constructor");
-    if (otherRealm(*this, f) && !proxyOf(f)) [[unlikely]]
+    if (BASE_UNLIKELY(otherRealm(*this, f) && !proxyOf(f)))
         return callAcross(f, JSValue::undefined(), args, argc, 2, target);
     // (A proxy makes no object: its trap or its target does, and that reads the `prototype`.)
     if (((f->flags & JSFunction::kLateThis) && !target.isUndefined() && target.bits != callee.bits) || proxyOf(f)) {

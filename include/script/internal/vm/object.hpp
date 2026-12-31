@@ -423,7 +423,7 @@ struct JSArray : JSObject
 /// has room for one more.
 BASE_ALWAYS_INLINE JSArray* smallArray(VM& vm, std::uint32_t n, std::uint32_t inCell)
 {
-    if (!vm.arrayRootShape) [[unlikely]]
+    if (BASE_UNLIKELY(!vm.arrayRootShape))
         vm.arrayRootShape = vm.rootShapeFor(vm.protos.array, 0)->id;
     auto* const a = static_cast<JSArray*>(vm.allocCell(JSArray::bytesFor(inCell), Kind::Object, ObjClass::Array, 0));
     a->h.shape = vm.arrayRootShape;

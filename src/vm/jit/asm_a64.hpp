@@ -87,7 +87,7 @@ public:
     std::uint8_t& operator[](std::size_t i) noexcept { return data_[i]; }
     void add(std::uint32_t v)
     {
-        if (size_ + 4 > room_) [[unlikely]]
+        if (BASE_UNLIKELY(size_ + 4 > room_))
             grow(size_ + 4);
         std::memcpy(&data_[size_], &v, 4);
         size_ += 4;

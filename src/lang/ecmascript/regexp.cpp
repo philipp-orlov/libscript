@@ -70,12 +70,6 @@ Ranges complementOf(const Ranges& r, char32_t top)
     return out;
 }
 
-bool contains(const Ranges& r, char32_t c)
-{
-    auto it = std::upper_bound(r.begin(), r.end(), c, [](char32_t v, const std::pair<char32_t, char32_t>& x) { return v < x.first; });
-    return it != r.begin() && c <= std::prev(it)->second;
-}
-
 Ranges intersect(const Ranges& a, const Ranges& b)
 {
     Ranges out;

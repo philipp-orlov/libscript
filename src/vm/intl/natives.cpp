@@ -1090,8 +1090,8 @@ Value intlNatives(script::Context& context)
             };
             char16_t text[kQuickText];
             if (f.quick.use.on(learn))
-                if (const std::size_t n = f.quick.write(time, offset, text))
-                    return str16(ctx, std::u16string_view(text, n));
+                if (const std::size_t written = f.quick.write(time, offset, text))
+                    return str16(ctx, std::u16string_view(text, written));
         }
         UErrorCode st = U_ZERO_ERROR;
         UFieldPositionIterator* it = parts ? ICU(ufieldpositer_open)(&st) : nullptr;
@@ -1218,16 +1218,16 @@ Value intlNatives(script::Context& context)
             const auto learn = [&] {
                 return f.quick.learn([&](double v) {
                     UErrorCode st = U_ZERO_ERROR;
-                    std::int32_t n = 0;
+                    std::int32_t whole = 0;
                     ICU(unumf_formatDouble)(f.nf, v, f.result, &st);
-                    const UChar* const s = ICU(ufmtval_getString)(ICU(unumf_resultAsValue)(f.result, &st), &n, &st);
-                    return failed(st) ? std::u16string() : std::u16string(s, std::size_t(n));
+                    const UChar* const s = ICU(ufmtval_getString)(ICU(unumf_resultAsValue)(f.result, &st), &whole, &st);
+                    return failed(st) ? std::u16string() : std::u16string(s, std::size_t(whole));
                 });
             };
             char16_t text[kQuickText];
             if (f.quick.use.on(learn))
-                if (const std::size_t n = f.quick.write(x.toDouble(), text))
-                    return str16(ctx, std::u16string_view(text, n));
+                if (const std::size_t written = f.quick.write(x.toDouble(), text))
+                    return str16(ctx, std::u16string_view(text, written));
         }
         Numbers::format(ci, f, x);
         UErrorCode st = U_ZERO_ERROR;

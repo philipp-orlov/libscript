@@ -2023,7 +2023,7 @@ private:
     {
         if (fn_->strict && isStrictReserved(name))
             syntaxError(at, "Unexpected strict mode reserved word");
-        if (!manyPrivates_.empty()) [[unlikely]] {
+        if (BASE_UNLIKELY(!manyPrivates_.empty())) {
             if (const ManyPrivates* many = manyPrivate(name); many && resolve(name).kind == Ref::Global) {
                 const std::uint16_t d = dst >= 0 ? std::uint16_t(dst) : temp();
                 const std::uint16_t mark = fn_->top;
@@ -6373,7 +6373,6 @@ void Compiler::forStatement(const Node& n)
     if (usings)
         openDisposal(n.a->varKind == VarKind::AwaitUsing);
     if (lexical) {
-        ecmascript::NodeList holder;  // declareLexical wants a statement list; this is one statement
         Ids names;
         for (const ecmascript::NodePtr& d : n.a->list)
             collectPatternNames(*d->a, names);
@@ -6980,7 +6979,6 @@ void Compiler::switchStatement(const Node& n)
     const std::uint16_t mark = fn_->top;
     const std::uint16_t disc = exprTemp(*n.a);
     pushScope();
-    ecmascript::NodeList all;
     // The cases share one block scope: gather their declarations the way a block's are.
     Vec<const Node*> bodies;
     for (const ecmascript::NodePtr& c : n.list)
@@ -7579,7 +7577,7 @@ void Compiler::functionBody(const Node& n, CodeBlock* block)
     }
     if (passedOn || fn_->argsPassedOn) {
         needsArgs = false;
-        block->flags |= CodeBlock::kRestRegs | (passedOn ? CodeBlock::kRestOnly : fn_->strict ? 0 : CodeBlock::kArgsCallee);
+        block->flags |= CodeBlock::kRestRegs | (passedOn ? CodeBlock::kRestOnly : fn_->strict ? 0u : CodeBlock::kArgsCallee);
         block->nparams = std::uint16_t(fixed + CodeBlock::kRestRoom + 1);
         fn_->top = std::uint16_t(1 + block->nparams);
     } else

@@ -108,7 +108,7 @@ struct VM::Tracer
         }
         BASE_ALWAYS_INLINE void cell(detail::GCObject* c)
         {
-            if (!TraceHeap::holds(c)) [[unlikely]] {
+            if (BASE_UNLIKELY(!TraceHeap::holds(c))) {
                 // Too large for the traced heap (a long string, which refers to nothing), or a cell that is not traced.
                 if (!cellMarked(c))
                     setCellMarked(c, true);
@@ -637,9 +637,9 @@ struct VM::Tracer
         for (const JSValue v : {vm.exception, vm.lazyStack, vm.newTarget, vm.noNext, vm.becameGenerator, vm.asyncContext})
             m.value(v);
         static_assert(sizeof(Atoms) % sizeof(Key) == 0, "Atoms has keys only");
-        auto* const atoms = reinterpret_cast<Key*>(&vm.atoms);
+        auto* const names = reinterpret_cast<Key*>(&vm.atoms);
         for (std::size_t i = 0; i < sizeof(Atoms) / sizeof(Key); ++i)
-            m.pointer(atoms[i]);
+            m.pointer(names[i]);
         for (JSValue v : vm.typeofNames)
             m.value(v);
         for (JSValue v : vm.smallStrings)

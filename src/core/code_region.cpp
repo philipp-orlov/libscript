@@ -331,10 +331,10 @@ CodeSpan allocateCode(std::size_t bytes) noexcept
     }
     if (const std::uint32_t at = r.fresh() || need > kReservation ? kNil : r.firstFit(std::uint32_t(need)); at != kNil) {
         const JitWriteScope writing(r);
-        const std::uint32_t bytes = r.node(at).bytes;
+        const std::uint32_t whole = r.node(at).bytes;
         r.erase(at);
-        if (bytes > need)
-            r.insert(at + std::uint32_t(need), bytes - std::uint32_t(need));
+        if (whole > need)
+            r.insert(at + std::uint32_t(need), whole - std::uint32_t(need));
         r.used += need;
         return {r.rw + at, r.rx + at, need};
     }

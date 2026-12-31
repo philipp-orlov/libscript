@@ -1273,9 +1273,9 @@ std::shared_ptr<ParsedConfig> parseConfigFile(ConfigHost& host, const std::strin
                 r.extraExtensions.push_back(std::move(e));
     }
     r.findFiles = [&fs, &r, excludeAsWritten, hasReferences = own.hasReferences] {
-        const FileSpecs& specs = r.specs;
-        r.fileNames = getFileNamesFromConfigSpecs(fs, specs, r.directory, r.options, r.extraExtensions, &r.literalFileCount);
-        if (r.fileNames.empty() && !specs.hasFiles && !hasReferences) {
+        const FileSpecs& fileSpecs = r.specs;
+        r.fileNames = getFileNamesFromConfigSpecs(fs, fileSpecs, r.directory, r.options, r.extraExtensions, &r.literalFileCount);
+        if (r.fileNames.empty() && !fileSpecs.hasFiles && !hasReferences) {
             const auto list = [](const std::vector<std::string>& from) {
                 Json j = Json::array();
                 for (const std::string& s : from)
@@ -1283,7 +1283,7 @@ std::shared_ptr<ParsedConfig> parseConfigFile(ConfigHost& host, const std::strin
                 return writeJson(j);
             };
             r.errors.push_back(createCompilerDiagnostic(Diagnostics::No_inputs_were_found_in_config_file_0_Specified_include_paths_were_1_and_exclude_paths_were_2,
-                                                        {r.fileName, list(specs.includeAsWritten), list(excludeAsWritten)}));
+                                                        {r.fileName, list(fileSpecs.includeAsWritten), list(excludeAsWritten)}));
         }
     };
     if (!filesLater || own.hasReferences || r.hasContentMappers) {

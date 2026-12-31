@@ -978,7 +978,7 @@ void Baseline::writeSites(void** table)
     writeElemSites(at, helper, helperRead);
 
     {
-        Label miss, poly, given, own, notObject, number, length, stringLength, table;
+        Label miss, poly, given, own, notObject, length, stringLength, inTable;
         // The same with the site's cache in rcx, for a place that had not run when its code was made.
         a.align(16);
         at[unsigned(Site::GetPropAt)] = a.here();
@@ -1046,7 +1046,7 @@ void Baseline::writeSites(void** table)
         a.cmp(R9, mem(R12, vmOffset(&vm_.atoms.length)));
         a.jcc(CE, length);
         a.testI8(mem(RCX, kIcFlags), InlineCache::kMegaSite);
-        a.jcc(CNE, table);
+        a.jcc(CNE, inTable);
         polyOf(miss);
         {
             Label next, found, prototype, absent, accessor, ownGetter;
@@ -1164,7 +1164,7 @@ void Baseline::writeSites(void** table)
             a.movImm(RDX, 1);
             a.siteRet();
         }
-        a.bind(table);
+        a.bind(inTable);
         if (readStubs().table) {
             a.push(RSI);
             a.mov(RDX, R9);
@@ -1223,13 +1223,13 @@ void Baseline::writeSites(void** table)
 
     begin(Site::PutProp);
     {
-        Label miss, poly, write, add, notMega, found, next, done, room, chain, table;
+        Label miss, poly, write, add, found, next, done, room, chain, inTable;
         instruction();
         needObject(RAX, miss);
         a.mov(RDI, RCX);
         cacheOf(miss);
         a.testI8(mem(RCX, kIcFlags), InlineCache::kMegaSite);
-        a.jcc(CNE, table);
+        a.jcc(CNE, inTable);
         a.mov(R11, RDI);  // the value
         a.cmpI(mem(RCX, kIcHolder), 0);
         a.jcc(CNE, miss);
@@ -1301,7 +1301,7 @@ void Baseline::writeSites(void** table)
             a.mov(RDI, mem(RDI, kEntry(offsetof(PolyEntry, validity))));
             a.jmp(found);
         }
-        a.bind(table);
+        a.bind(inTable);
         if (void* const store = storeStub()) {
             a.mov(RCX, RDI);
             a.movzx16(RDX, mem(R11, 4));
@@ -1336,7 +1336,7 @@ void Baseline::writeSites(void** table)
 
     begin(Site::TypeOf);
     {
-        Label number, fraction, undef, object, boolean, string, function, cell, notObject, given;
+        Label number, undef, object, boolean, string, function, cell, notObject, given;
         a.cmp(RAX, RBP);
         a.jcc(CAE, number);
         a.test(RAX, R15);
@@ -1604,7 +1604,6 @@ void Baseline::writeSites(void** table)
         a.bind(notNumber);
         if (op == Op::Add) {
             // Two strings: joined by the runtime, called with them.
-            Label threw;
             needString(RAX, bad);
             needString(RCX, bad);
             a.push(RSI);
@@ -2592,7 +2591,7 @@ void Baseline::writeElemSites(std::int32_t* at, Label& helper, Label& helperRead
         a.jmp(how);
     };
     {
-        Label bad, notInt, typed, hole, given, notBare, otherClass, ints, args, doubles, isView, noObject, dict;
+        Label bad, notInt, typed, hole, given, doubles, noObject, dict;
         a.align(16);
         at[unsigned(Site::GetElem)] = a.here();
         a.siteEnter();
@@ -2758,7 +2757,7 @@ void Baseline::writeElemSites(std::int32_t* at, Label& helper, Label& helperRead
         runtime(&helperThunk<jitGetElem>, helperRead);
     }
     {
-        Label bad, isNumber, typed, hole, done, stored, append, ints, doubles, kinds;
+        Label bad, isNumber, typed, hole, done, stored, append, kinds;
         a.align(16);
         at[unsigned(Site::PutElem)] = a.here();
         a.siteEnter();

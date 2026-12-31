@@ -56,7 +56,7 @@ void destroyUnreferenced(GCObject* cell) noexcept
 {
 #if SCRIPT_VM
     // A cell of the vm core, whose collector finds it.
-    if (internal::vm::isVmCell(cell)) [[unlikely]]
+    if (BASE_UNLIKELY(internal::vm::isVmCell(cell)))
         return;
 #endif
     internal::ContextImpl* rt;
@@ -874,8 +874,8 @@ void ContextImpl::armBudgets() noexcept
             growth += growth / 2;  // (a heap whose budget has grown very far may grow by one and a half times its size)
     }
     nextGcBytes = heapBytes + std::max(baseBytes, growth);
-    const std::uint64_t alive = liveObjects + liveStrings;
-    nextGcCells = std::max<std::uint64_t>({kMinCellBudget, alive * 2, alive + gcCellRoom()});
+    const std::uint64_t living = liveObjects + liveStrings;
+    nextGcCells = std::max<std::uint64_t>({kMinCellBudget, living * 2, living + gcCellRoom()});
     lowGcBytes = heapBytes * 2 >= kBurstBytes ? heapBytes / 8 : 0;
     burstCheckAt_ = lowGcBytes ? totalAllocated + kBurstCheckBytes : ~std::uint64_t{0};
     burstLowSinceNs_ = 0;
@@ -961,7 +961,7 @@ void* ContextImpl::allocateBuffer(std::size_t bytes)
 {
     if (void* p = traced->takeFreed(bytes))
         return p;
-    if (void* p = traced->tryAllocate(TraceHeap::Space::Buffers, bytes)) [[likely]]
+    if (void* p = traced->tryAllocate(TraceHeap::Space::Buffers, bytes); BASE_LIKELY(p))
         return p;
     const std::size_t taken = traced->refill(TraceHeap::Space::Buffers, bytes);
     heapBytes += taken;
@@ -1274,7 +1274,7 @@ StringCell* ContextImpl::newString(StringView text)
     cell->cellBytes = std::uint32_t(bytes);
     heapBytes += bytes;
     totalAllocated += bytes;
-    if (bytes > mem::LocalHeap::kMaxSmall) [[unlikely]]
+    if (BASE_UNLIKELY(bytes > mem::LocalHeap::kMaxSmall))
         noteLarge(asCell(cell));
     ++liveStrings;
     return cell;
@@ -1306,7 +1306,7 @@ StringCell* ContextImpl::newStringUnset(std::size_t length)
     cell->cellBytes = std::uint32_t(bytes);
     heapBytes += bytes;
     totalAllocated += bytes;
-    if (bytes > mem::LocalHeap::kMaxSmall) [[unlikely]]
+    if (BASE_UNLIKELY(bytes > mem::LocalHeap::kMaxSmall))
         noteLarge(asCell(cell));
     ++liveStrings;
     return cell;
@@ -1387,7 +1387,7 @@ StringCell* ContextImpl::newStringLatin1(std::size_t length)
 }
 
 
-Value ContextImpl::externalString(const void* data, std::size_t length, bool narrow, void (*release)(void*, void*), void* owner)
+Value ContextImpl::externalString(const void* data, std::size_t length, bool narrow, void (*release)(void*, void*), void* releaseArg)
 {
     if (length > kMaxStringLength)
         throw Error(ErrorCode::RangeError, "Invalid string length");
@@ -1397,7 +1397,7 @@ Value ContextImpl::externalString(const void* data, std::size_t length, bool nar
     if (traced)
         owners.push_back(asCell(cell));  // (of any length: the sweep gives the memory back)
     ExternalText* const record = PoolAlloc<ExternalText>().allocate(1);
-    *record = ExternalText{release, const_cast<void*>(data), owner, bytes};
+    *record = ExternalText{release, const_cast<void*>(data), releaseArg, bytes};
     cell->setExternal(record, std::uint32_t(length), narrow);
     charge(bytes);
     return detail::Access::adopt(Type::String, cell);

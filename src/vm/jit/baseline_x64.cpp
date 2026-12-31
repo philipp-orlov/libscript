@@ -1039,7 +1039,7 @@ static CallResult callPrepare(VM& vm, std::uint32_t index)
     std::uint32_t base = ins->b, argc = ins->c;
     bool grew = false;
     const CallResult r = callPrepareIn(vm, index, base, argc, grew);
-    if (grew && r.a == 0 && r.b == 0) [[unlikely]] {
+    if (BASE_UNLIKELY(grew && r.a == 0 && r.b == 0)) {
         // The window was rewritten for a bound function's arguments, so the interpreter cannot run the instruction again:
         // the call runs from here (the window may reach past the frame's registers: keep it).
         JSValue* R = fr->R;
@@ -1072,7 +1072,7 @@ CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::
     CodeBlock* code = fr->code;
     const Ins* ins = code->code.data() + index;
     JSValue* R = fr->R;
-    if (vm.ticks <= 1) [[unlikely]] {
+    if (BASE_UNLIKELY(vm.ticks <= 1)) {
         // The calls compiled code makes in place count down to here and stop there; optimized loops ask `interruptSet`
         // instead of counting, so nothing else would count again, and every call from such a loop would come this way.
         vm.ticks = 4096;
@@ -1142,7 +1142,7 @@ CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::
     if (!isFunction(callee))
         return {0, 0};
     auto* f = static_cast<JSFunction*>(asObject(callee));
-    if (otherRealm(vm, f)) [[unlikely]]
+    if (BASE_UNLIKELY(otherRealm(vm, f)))
         return {0, 0};  // the interpreter's call changes the realm
     if (isNew && argc == 2 && (f->flags & JSFunction::kNative) && f->rare()->native == proxyCtorNative()) {
         fr->pc = ins + 1;
@@ -1260,7 +1260,7 @@ CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::
         retain(R[base + 1]);
         return {handOver(vm, R[base + 1].bits), 1};
     }
-    if (c->mergedCopy && !construct) [[unlikely]]
+    if (BASE_UNLIKELY(c->mergedCopy && !construct))
         c = mergedBlock(vm, f);
     if (c->flags & CodeBlock::kLazy)
         return {0, 0};  // the interpreter compiles it
@@ -1305,7 +1305,7 @@ CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::
     }
     const std::uint32_t keep = 1 + (argc < c->nparams ? argc : c->nparams);
     JSArray* argsArray = capturesArgs(c, argc) ? jitCaptureArguments(vm, c, newR + 1, argc) : nullptr;
-    if (newR + c->nregs + 1 > vm.stackInit) [[unlikely]]
+    if (BASE_UNLIKELY(newR + c->nregs + 1 > vm.stackInit))
         vm.fillStack(newR + c->nregs + 1);  // one past: compiled code's test of the stack wants it
     {
         // What the frame sits on may be the caller's dead temporaries, or arguments the callee has no parameter for.
@@ -1367,7 +1367,7 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitConcat(VM* vm, std::uint32_t 
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitNative(VM* vm, JSFunction* f, JSValue* thisAndArgs, std::uint32_t argc)
 {
     try {
-        if (otherRealm(*vm, f)) [[unlikely]]
+        if (BASE_UNLIKELY(otherRealm(*vm, f)))
             return handOver(*vm, vm->callInternal(toJSValue(f), thisAndArgs[0], thisAndArgs + 1, argc, false).bits);
         Rare* r = f->rare();
         const JSValue saved = vm->newTarget;
@@ -1395,7 +1395,7 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitNativeOf(VM* vm, JSFunction* 
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitNewTyped(VM* vm, JSFunction* f, std::uint32_t length)
 {
     try {
-        if (otherRealm(*vm, f)) [[unlikely]] {
+        if (BASE_UNLIKELY(otherRealm(*vm, f))) {
             const JSValue n = JSValue::int32(std::int32_t(length));
             return handOver(*vm, vm->construct(toJSValue(f), &n, 1).bits);
         }
@@ -2209,7 +2209,7 @@ void Baseline::emit(std::uint32_t i)
             return;
         }
         // `key in o`: what the table says a read of it finds.
-        Label absent, done;
+        Label done;
         a_.mov(RCX, R(in.b));
         a_.mov(RAX, R(in.c));
         needObject(RAX, bad);
@@ -3162,17 +3162,17 @@ void Baseline::emit(std::uint32_t i)
             if (code_->elemProf.empty())
                 code_->elemProf.assign(code_->code.size(), 0);
             allocArray(sl, ObjClass::Array, place, places, shape);
-            Label made, ints;
+            Label stored, ints;
             a_.movImm(RDX, reinterpret_cast<std::uint64_t>(&code_->elemProf[i]));
             a_.testI8(mem(RDX, 0), elemprof::kArray);
-            a_.jcc(CNE, made);
+            a_.jcc(CNE, stored);
             a_.movImm(RCX, std::uint8_t(ObjClass::IntArray));
             a_.testI8(mem(RDX, 0), elemprof::kNumArray);
             a_.jcc(CE, ints);
             a_.movImm(RCX, std::uint8_t(ObjClass::NumArray));
             a_.bind(ints);
             a_.mov8(mem(RAX, kHdrCls), RCX);
-            a_.bind(made);
+            a_.bind(stored);
         } else {
             allocArray(sl, ObjClass::Array, place, places, shape);
         }
@@ -3185,7 +3185,7 @@ void Baseline::emit(std::uint32_t i)
             break;  // (the array was made with it: `jitNewArrayFilled`)
         // An element of a literal, while there is room for it.
         Label& sl = slow(i, &helperThunk<jitArrayPush>);
-        Label counted, number;
+        Label number;
         a_.mov(RAX, R(in.a));
         a_.mov32(RCX, mem(RAX, kArrayLength));
         a_.alu32(7, RCX, mem(RAX, kArrayCapacity));
@@ -3215,7 +3215,7 @@ void Baseline::emit(std::uint32_t i)
 
 /// Whether the result of instruction `i` is read only by a bitwise operator right after it, which takes it modulo 2^32:
 /// then an int32 sum or difference that overflows gives that operator what the double would.
-bool Baseline::truncatedUse(std::uint32_t i)
+bool Baseline::truncatedUse(std::uint32_t)
 {
     return false;
 }
@@ -3542,7 +3542,7 @@ void Baseline::bigOrder(Op op, Label& yes, Label& no, Label& bad)
 /// and xmm0-1.
 void Baseline::strictCore(Label& eq, Label& neq, Label& bad)
 {
-    Label differ, aNumber, cells, notString, numbers;
+    Label differ, aNumber, notString;
     a_.cmp(RAX, RCX);
     a_.jcc(CNE, differ);
     a_.cmp(RAX, RBP);  // the same bits are equal, unless a double is not a number
@@ -3616,7 +3616,7 @@ void Baseline::strictCore(Label& eq, Label& neq, Label& bad)
 /// compared with itself). Clobbers rdx and xmm0-1.
 void Baseline::looseCore(Label& eq, Label& neq, Label& bad)
 {
-    Label differ, aNullish, notNullish, numbers, cells;
+    Label differ, aNullish, notNullish, numbers;
     a_.cmp(RAX, RCX);
     a_.jcc(CNE, differ);
     // The same bits: equal, but for a double, which may be a NaN.
@@ -4340,11 +4340,11 @@ void Baseline::getProp(std::uint32_t i, const Ins& in)
         // The table's probe, which only a site the runtime marked takes, out of line.
         Label& probeIn = coldLabels_.emplace_back();
         Label& back = coldLabels_.emplace_back();
-        cachedRead(i, in, ic, probeIn);
+        cachedRead(in, ic, probeIn);
         a_.bind(back);
-        cold_.push_back([this, i, in, ic, key, &probeIn, &back, &bad]() {
+        cold_.push_back([this, in, ic, key, &probeIn, &back, &bad]() {
             a_.bind(probeIn);
-            megaProbe(i, in, ic, key, bad);
+            megaProbe(in, ic, key, bad);
             a_.jmp(back);
         });
         return;
@@ -4407,9 +4407,9 @@ void Baseline::getProp(std::uint32_t i, const Ins& in)
         a_.jmp(done);
         a_.bind(cached);
         a_.jmp(probeIn);
-        cold_.push_back([this, i, in, ic, key, &probeIn, &back, &bad]() {
+        cold_.push_back([this, in, ic, key, &probeIn, &back, &bad]() {
             a_.bind(probeIn);
-            megaProbe(i, in, ic, key, bad, true);
+            megaProbe(in, ic, key, bad, true);
             a_.jmp(back);
         });
     }
@@ -4905,27 +4905,27 @@ const ReadStubs& readStubs()
         a.movImm(RDX, 1);
         a.ret();
         // The entry for the object's shape and the key; `own`: none that says what a getter answers for the object itself.
-        const auto probe = [&a](bool own, Label& miss) {
+        const auto probe = [&a](bool own, Label& absent) {
             a.mov(RCX, RDX);
             if (own) {
                 a.test(RCX, R15);  // (any value can come here)
-                a.jcc(CNE, miss);
+                a.jcc(CNE, absent);
             }
             megaAt(a);
             a.cmp(RSI, mem(RDX, 0));
-            a.jcc(CNE, miss);
+            a.jcc(CNE, absent);
             if (own) {
                 a.mov(RSI, RDX);
                 a.sub(RSI, RDI);
                 a.shiftI(4, RSI, 2);
                 a.add(RSI, RDI);
                 a.cmpI32(mem(RSI, kMegaEntries + kMegaGetter), 0);
-                a.jcc(CNE, miss);
+                a.jcc(CNE, absent);
             }
             megaLoad(a);
             a.movImm(RDX, 1);
             a.ret();
-            a.bind(miss);
+            a.bind(absent);
             a.movImm(RDX, 0);
             a.ret();
         };
@@ -5081,7 +5081,7 @@ static void trapName(Asm& a, Label& no)
 static void* makeTrapStub(TrapSet::Which which, bool any)
 {
     Asm a;
-    Label miss, no, known, slots, have, args, done, other;
+    Label no, slots, have, args, done, other;
     const unsigned argc = which == TrapSet::kGet ? 3 : which == TrapSet::kSet ? 4 : 2;
     static_assert(CodeBlock::kRestRoom >= 4, "a trap's arguments go in as parameters");
     const auto object = [&](Reg r, ObjClass cls) {
@@ -5488,7 +5488,7 @@ void Baseline::trapCall(std::uint32_t i, Label& join)
 }
 
 /// `R[in.a].key = R[in.c]`, the object in rax, as `storeStub` does it, else `bad`.
-void Baseline::megaPut(std::uint32_t i, const Ins& in, Label& bad)
+void Baseline::megaPut(const Ins& in, Label& bad)
 {
     void* const stub = storeStub();
     if (!stub) {
@@ -5507,7 +5507,7 @@ void Baseline::megaPut(std::uint32_t i, const Ins& in, Label& bad)
 
 /// The object in rax: its property `key` as `readStubs` finds it (`cached`: what the place's cache holds now first),
 /// else `bad`.
-void Baseline::megaProbe(std::uint32_t i, const Ins& in, const InlineCache* ic, Key key, Label& bad, bool cached)
+void Baseline::megaProbe(const Ins& in, const InlineCache* ic, Key key, Label& bad, bool cached)
 {
     const ReadStubs& st = readStubs();
     if (!megaTable() || !st.full) {
@@ -5525,7 +5525,7 @@ void Baseline::megaProbe(std::uint32_t i, const Ins& in, const InlineCache* ic, 
     writeCounting(in.a);
 }
 
-void Baseline::cachedRead(std::uint32_t i, const Ins& in, const InlineCache* ic, Label& bad)
+void Baseline::cachedRead(const Ins& in, const InlineCache* ic, Label& bad)
 {
     // The object in rax: an own data property where the site's cache says, read from the cache as it is now.
     a_.movImm(RCX, reinterpret_cast<std::uint64_t>(ic));
@@ -5747,7 +5747,7 @@ void Baseline::putProp(std::uint32_t i, const Ins& in)
     a_.mov(RAX, R(in.a));
     needObject(RAX, bad);
     if (ic->flags & InlineCache::kMegaSite) {
-        megaPut(i, in, bad);
+        megaPut(in, bad);
         return;
     }
     // The shapes the site has seen: its inline cache, then the entries of its `PolyCache`.
@@ -5793,7 +5793,7 @@ void Baseline::cachedWrite(std::uint32_t i, const Ins& in, const InlineCache* ic
     Label one;
     a_.testI8(mem(RCX, kIcFlags), InlineCache::kMegaSite);
     a_.jcc(CE, one);
-    megaPut(i, in, bad);
+    megaPut(in, bad);
     a_.jmp(done);
     a_.bind(one);
     a_.mov32(RSI, mem(RCX, kIcShape));
@@ -6775,7 +6775,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
         }
         if (viaBound) {
             a_.bind(bound);
-            boundIntoWindow(i, base, argc, bk, helper);
+            boundIntoWindow(base, argc, bk, helper);
             // (The window holds the call of the target now: the long way from here is told how many arguments it has.)
             Label boundMiss;
             fastCall(base, argc + bk, false, boundMiss, boundMiss);
@@ -7083,7 +7083,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
     }
     if (mathInPlace) {
         // `Math.floor(x)` and its kind: a native whose data is a function of one double, called without the interpreter.
-        Label generic, notInt;
+        Label generic;
         a_.mov(RAX, R(base));
         needObject(RAX, generic);
         a_.cmpI8(mem(RAX, kHdrCls), std::uint8_t(ObjClass::Function));
@@ -8307,9 +8307,9 @@ std::atomic<const Stubs*> stubsMade{nullptr};
 
 namespace {
 /// What `Stubs::run` gave, for C++.
-inline JSValue leftTier1(VM& vm, std::uint64_t bits)
+inline JSValue leftTier1(std::uint64_t bits)
 {
-    if (bits == 0 && pendingException) [[unlikely]] {
+    if (BASE_UNLIKELY(bits == 0 && pendingException)) {
         std::exception_ptr e = std::move(pendingException);
         pendingException = nullptr;
         std::rethrow_exception(e);
@@ -8332,13 +8332,13 @@ JSValue enterTier1(VM& vm, Tier1Code* code, std::uint32_t index)
         vm.jitStackFloor = floor == 1 ? 0 : floor + kStackReserve;
     }
     const Stubs* made = stubsMade.load(std::memory_order_acquire);
-    if (!made) [[unlikely]] {
+    if (BASE_UNLIKELY(!made)) {
         made = &stubs();
         stubsMade.store(made, std::memory_order_release);
     }
     const Stubs& st = *made;
     // `new` runs the baseline code: optimized code is made for calls only.
-    return leftTier1(vm, index == 0 ? st.run(&vm, fr, nullptr, fr->construct ? code->ctorEntry : code->entry)
+    return leftTier1(index == 0 ? st.run(&vm, fr, nullptr, fr->construct ? code->ctorEntry : code->entry)
                                     : st.run(&vm, fr, code->startFor(index), st.osrEnter));
 }
 
@@ -8346,7 +8346,7 @@ std::uint64_t enterTier1Again(VM& vm, Frame* fr, const Tier1Code* code)
 {
     fr->code->codeAge = 0;
     const std::uint64_t bits = stubsMade.load(std::memory_order_relaxed)->run(&vm, fr, nullptr, code->entry);
-    if (bits == 0 && pendingException) [[unlikely]]
+    if (BASE_UNLIKELY(bits == 0 && pendingException))
         std::rethrow_exception(std::exchange(pendingException, nullptr));
     return bits;
 }

@@ -928,7 +928,7 @@ bool sortElements(VM& vm, Vec<Handle>& items, JSValue compare)
 /// The elements of `t` sorted where they are, by value (`backwards`: from the highest down). False, with nothing changed, when
 /// `compared` (by a comparison that subtracts) and a value is not all there is to it: a NaN, or a -0.
 template <class Word, class T>
-bool sortValues(JSTypedArray* t, bool backwards, bool compared)
+bool sortValues(JSTypedArray* t, bool backwards, [[maybe_unused]] bool compared)
 {
     // Each as a word without a sign in the same order: -0 before 0, and the NaNs last.
     constexpr Word kTop = Word(1) << (8 * sizeof(Word) - 1);
@@ -1424,7 +1424,7 @@ SCRIPT_JIT_ABI std::uint64_t typedSetDirect(VM*, const JSValue* thisAndArgs, std
 }
 
 /// `fill(v, from, to)` with whole numbers, where the elements are such.
-extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmTypedFill(VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
+extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmTypedFill(VM*, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
 {
     if (argc < 1 || argc > 3 || !thisAndArgs[1].isInt32() || !isObject(thisAndArgs[0]) || asObject(thisAndArgs[0])->cls() != ObjClass::TypedArray)
         return 0;

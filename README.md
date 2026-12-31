@@ -6,9 +6,9 @@
   <a href="https://github.com/philipp-orlov/libscript/actions/workflows/ci.yml"><img src="https://github.com/philipp-orlov/libscript/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-3b82f6" alt="License: Apache-2.0"></a>
   <img src="https://img.shields.io/badge/C%2B%2B-17-a855f7" alt="C++17">
-  <img src="https://img.shields.io/badge/JetStream%203%20score-26%25%20above%20JSC-22c55e" alt="JetStream 3 score: 26% above JavaScriptCore">
+  <img src="https://img.shields.io/badge/JetStream%203%20score-6%25%20above%20JSC-22c55e" alt="JetStream 3 score: 6% above JavaScriptCore">
   <img src="https://img.shields.io/badge/steady--state%20malloc-0-f472b6" alt="Steady-state malloc: 0">
-  <img src="https://img.shields.io/badge/binary-17%20MB%2C%20seven%20languages-f59e0b" alt="Binary: 17 MB with seven languages">
+  <img src="https://img.shields.io/badge/binary-14%20MB%2C%20seven%20languages-f59e0b" alt="Binary: 14 MB with seven languages">
 </p>
 
 <p align="center">
@@ -30,15 +30,15 @@ on a heap that looks the same after months of uptime. No .NET, no Node, no CPyth
 
 <table>
 <tr>
-<td align="center" width="25%"><h2>26% faster</h2><b>than JavaScriptCore</b><br>on JetStream 3.<br><sub>Ahead or level on 45 of 48 programs.</sub></td>
-<td align="center" width="25%"><h2>0.70×</h2><b>its slowest iterations</b>, of JSC's.<br><sub>Collections and compiles run<br>on helper threads.</sub></td>
+<td align="center" width="25%"><h2>6% faster</h2><b>than JavaScriptCore</b><br>on JetStream 3.<br><sub>Ahead or level on 28 of 48 programs.</sub></td>
+<td align="center" width="25%"><h2>0.88×</h2><b>its slowest iterations</b>, of JSC's.<br><sub>Collections and compiles run<br>on helper threads.</sub></td>
 <td align="center" width="25%"><h2>0 mallocs</h2><b>in steady state</b>, in any language.<br><sub>Nothing to fragment.<br>A test holds it at exactly zero.</sub></td>
-<td align="center" width="25%"><h2>17 MB</h2><b>the whole runner</b>, seven languages,<br>with Intl and Temporal.<br><sub>No ICU, no other library.</sub></td>
+<td align="center" width="25%"><h2>14 MB</h2><b>the whole runner</b>, seven languages,<br>with Intl and Temporal.<br><sub>No ICU, no other library.</sub></td>
 </tr>
 </table>
 
 <sub>The 48 JavaScript programs of JetStream 3 that run in a plain shell, against the JavaScriptCore in Bun 1.5.0 with all its
-tiers, on arm64, 2026-12-29. Numbers and method are <a href="#-against-javascriptcore">below</a>.</sub>
+tiers, on an Apple M4 Pro, 2026-12-31. Numbers and method are <a href="#-against-javascriptcore">below</a>.</sub>
 
 ## 🏁 Against JavaScriptCore
 
@@ -47,28 +47,28 @@ compiler, twenty years of tuning. libscript is a library you link into your appl
 
 | | libscript vs JSC | Ahead or level |
 | --- | :-: | :-: |
-| **Score**: the geometric mean of the next three | **0.80×** the time | 45 of 48 |
-| **First iteration** | 0.88× | 33 |
-| **Mean of the other iterations** | 0.81× | 46 |
-| **Worst four iterations** | 0.70× | 45 |
-| **Late iterations**: the median of the last quarter | 0.85× | 42 |
-| **Peak memory** of the process | 1.08× the size | 21 |
+| **Score**: the geometric mean of the next three | **0.94×** the time | 28 of 48 |
+| **First iteration** | 1.06× | 17 |
+| **Mean of the other iterations** | 0.91× | 34 |
+| **Worst four iterations** | 0.88× | 33 |
+| **Late iterations**: the median of the last quarter | 0.90× | 35 |
+| **CPU time** of the process, all threads | 0.75× | 43 |
+| **Peak memory** of the process | 0.87× the size | 36 |
 
-Furthest ahead by score: `stanford-crypto-sha256` 0.41×, `stanford-crypto-pbkdf2` 0.45×, `intl` 0.48×, `lazy-collections` 0.54×, `async-fs` 0.55×, `raytrace-private-class-fields` 0.65×, `raytrace` 0.65×, `raytrace-public-class-fields` 0.65×.
+Furthest ahead by score: `intl` 0.30×, `async-fs` 0.63×, `raytrace-private-class-fields` 0.71×, `raytrace-public-class-fields` 0.71×, `raytrace` 0.73×, `lazy-collections` 0.74×, `bigint-paillier` 0.75×.
 
-Behind by score: `proxy-mobx` 1.05×, `octane-code-load` 1.04×, `FlightPlanner` 1.03×.
+Furthest behind by score: `splay` 1.50×, `json-stringify-inspector` 1.26×, `FlightPlanner` 1.22×, `Box2D` 1.16×, `proxy-mobx` 1.13×, `delta-blue` 1.12×, `proxy-vue` 1.12×, `doxbee-promise` 1.10×. JSC is also ahead in the first iteration of 31 programs.
 
-JetStream's `WSL` is not in the table: its first iteration takes 0.86× the time in JSC, a later one 0.88×.
+JetStream's `WSL` is not in the table: its first iteration takes 1.11× the time in JSC, a later one 0.93×.
 
-The stripped `libscript` runner has 17 MB: seven language front ends, the interpreter, the JIT compilers, the TypeScript
-checker, and the data of `Intl` and `Temporal`. It needs only the C and C++ runtime libraries.
+The stripped `libscript` runner has 14 MB on macOS arm64: seven language front ends, the interpreter, the JIT compilers, the
+TypeScript checker, and the data of `Intl` and `Temporal`. It needs only the C and C++ runtime libraries.
 
-These figures are for arm64, which has the top compiler tier. On x86-64 the tier below it is the highest one, and the
-comparison was not made there.
+These figures are for one arm64 machine, and the ratio depends on the machine. The comparison was not made on x86-64.
 
-<sub>Measured on three free cores, two programs at a time, of a 20-core arm64 Linux machine (Cortex-X925), the medians of five runs in turn, a plain Release build.
-The table of all programs and where the time goes are in <a href="docs/vm-core.md">vm-core.md</a>. The scripts are in
-<a href="tools/perf">tools/perf</a>.</sub>
+<sub>Measured on an Apple M4 Pro (macOS 26.6.2) with nothing else running, one program at a time, the medians of seven runs in turn, a plain Release build.
+The table of all programs and where the time goes are in <a href="docs/vm-core.md">vm-core.md</a>. The scripts for
+Linux are in <a href="tools/perf">tools/perf</a>.</sub>
 
 ## ⚡ See it run
 
@@ -206,10 +206,9 @@ gaps are written down in [limitations.md](docs/limitations.md).
 </table>
 
 Built for long uptime. The soak has four contexts on four threads. They churn objects in JavaScript, Python and C#, and
-compile new programs in every language throughout. In 30 minutes and 77.8 million iterations (2026-12-29) the median resident
-size was 285 MiB in the middle third of the run and 283 MiB in the last. It swings between 258 and 303 MiB as the collections
-come and go, so a run of this length does not show a slow rise. The traced heap costs memory here: with the counted heap of
-November the same soak stayed at 67 to 69 MiB.
+compile new programs in every language throughout. In 30 minutes and 146 million iterations (2026-12-31, Apple M4 Pro) the
+largest resident size was 100 MB in the first third of the run, 107 MB in the second and 103 MB in the last. Over the second
+half the resident size fell by 23 MiB an hour. A run of this length does not show a slow rise.
 
 ## 🔬 Under the hood
 
@@ -220,8 +219,7 @@ November the same soak stayed at 67 to 69 MiB.
 Two engines share one `Value`, and each has its heap. C#, C and C++ compile to typed bytecode with arm64 and x86-64
 back ends; C# objects are counted. TypeScript, JavaScript, Python and Lua run on the vm core: NaN-boxed values, shapes and
 inline caches, a register interpreter, a baseline compiler and optimizing compilers; its heap is traced. The top compiler
-tier makes code for arm64 (Linux and macOS). On x86-64 (Linux and Windows) the tier below it is the highest one, and other
-platforms interpret. The one dependency is [libcore](https://github.com/philipp-orlov/libcore).
+tier makes code for arm64 (Linux and macOS) and x86-64 (Linux and Windows). Other platforms interpret. The one dependency is [libcore](https://github.com/philipp-orlov/libcore).
 
 ## 🔧 Build it
 

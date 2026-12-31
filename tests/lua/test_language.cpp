@@ -79,6 +79,23 @@ TEST(scoping)
     CHECK_EQ(num("repeat local done = true until done return 1"), 1.0);
 }
 
+// A source that starts with a name is a chunk or a list of expressions; the parser tells which without a second try.
+TEST(expressionsAndChunksThatStartWithAName)
+{
+    script::Context ctx;
+    const auto run = [&](const char* source) { return ctx.eval(source, "<lua>", script::Language::Lua).toString(); };
+    ctx.eval("x = 2; function f() return 7 end", "<lua>", script::Language::Lua);
+    CHECK_EQ(run("x"), std::string("2"));
+    CHECK_EQ(run("x + 1"), std::string("3"));
+    CHECK_EQ(run("(x + 1) * 2"), std::string("6"));
+    CHECK_EQ(run("f()"), std::string("7"));
+    CHECK_EQ(run("f() + 1"), std::string("8"));
+    CHECK_EQ(run("x = 5 return x"), std::string("5"));
+    CHECK_EQ(run("x, y = 1, 2 return x + y"), std::string("3"));
+    CHECK_EQ(run("f(); f() return x"), std::string("1"));
+    CHECK_THROWS(ctx.eval("x y", "<lua>", script::Language::Lua), script::ErrorCode::SyntaxError);
+}
+
 TEST(severalResults)
 {
     CHECK_EQ(output("local function f() return 1, 2, 3 end print(f()) print(f(), 'x') print((f())) print(({f()})[4] == nil)"),

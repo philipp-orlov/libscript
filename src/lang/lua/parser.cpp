@@ -193,18 +193,65 @@ Chunk Parser::finish(std::unique_ptr<Function> main)
     return chunk;
 }
 
+// A source that is a list of expressions gives their values; any other is a chunk. The first tokens tell which, so that
+// nothing is parsed twice and no error is thrown on the way.
 Chunk Parser::parse()
 {
-    try {
-        return parseExpression();
-    } catch (const Error&) {
+    switch (type()) {
+        case Tok::Nil:
+        case Tok::True:
+        case Tok::False:
+        case Tok::Number:
+        case Tok::String:
+        case Tok::Dots:
+        case Tok::LBrace:
+        case Tok::Not:
+        case Tok::Minus:
+        case Tok::Hash:
+        case Tok::Tilde: return parseExpression();
+        case Tok::Function: return type(1) == Tok::LParen ? parseExpression() : parseChunk();
+        case Tok::Name:
+        case Tok::LParen: return parseEither();
+        default: return parseChunk();
     }
-    pos_ = 0;
-    functions_.clear();
-    locals_.clear();
-    nameCounts_.clear();
-    depth_ = 0;
-    return parseChunk();
+}
+
+/// What starts with a name or a parenthesis: `x + 1` and `a, b` give values, `x = 1` and `f() g()` are chunks.
+Chunk Parser::parseEither()
+{
+    auto main = std::make_unique<Function>();
+    main->line = 0;
+    main->name = ascii("main chunk");
+    main->vararg = true;
+    functions_.push_back(FunctionState{main.get(), {}, 0});
+    openBlock();
+    const std::uint32_t at = peek().line;
+    std::vector<ExprPtr> values;
+    values.push_back(suffixedExpression());
+    Op op;
+    Priority p;
+    bool isStatement = !is(Tok::Eof) && !is(Tok::Comma) && !binaryOp(type(), op, p);
+    if (!isStatement) {
+        values.back() = expressionFrom(std::move(values.back()), 0);
+        while (eat(Tok::Comma))
+            values.push_back(expression());
+        isStatement = is(Tok::Assign);
+    }
+    if (isStatement) {
+        main->body.push_back(finishExprStatement(at, std::move(values)));
+        for (StatPtr& s : block())
+            main->body.push_back(std::move(s));
+    } else {
+        auto ret = makeStat(SK::Return, at);
+        main->singleResult = values.size() == 1 && !isMulti(*values[0]);
+        ret->values = std::move(values);
+        main->body.push_back(std::move(ret));
+    }
+    if (!is(Tok::Eof))
+        fail("'<eof>' expected near '" + near() + "'");
+    closeBlock();
+    functions_.pop_back();
+    return finish(std::move(main));
 }
 
 Chunk Parser::parseChunk()
@@ -504,10 +551,17 @@ StatPtr Parser::returnStatement(std::uint32_t at)
 StatPtr Parser::exprStatement()
 {
     const std::uint32_t at = peek().line;
-    ExprPtr first = suffixedExpression();
-    if (is(Tok::Assign) || is(Tok::Comma)) {
+    std::vector<ExprPtr> first;
+    first.push_back(suffixedExpression());
+    return finishExprStatement(at, std::move(first));
+}
+
+StatPtr Parser::finishExprStatement(std::uint32_t at, std::vector<ExprPtr> parsed)
+{
+    if (parsed.size() > 1 || is(Tok::Assign) || is(Tok::Comma)) {
         auto s = makeStat(SK::Assign, at);
-        s->targets.push_back(std::move(first));
+        for (ExprPtr& e : parsed)
+            s->targets.push_back(std::move(e));
         while (eat(Tok::Comma))
             s->targets.push_back(suffixedExpression());
         expect(Tok::Assign, "'='");
@@ -525,10 +579,10 @@ StatPtr Parser::exprStatement()
         }
         return s;
     }
-    if (first->kind != EK::Call && first->kind != EK::Method)
+    if (parsed[0]->kind != EK::Call && parsed[0]->kind != EK::Method)
         fail("syntax error near '" + near() + "'");
     auto s = makeStat(SK::Call, at);
-    s->values.push_back(std::move(first));
+    s->values.push_back(std::move(parsed[0]));
     return s;
 }
 
@@ -605,6 +659,12 @@ ExprPtr Parser::expression(int limit)
     } else {
         left = simpleExpression();
     }
+    return expressionFrom(std::move(left), limit);
+}
+
+/// The binary operators after `left` that bind tighter than `limit`.
+ExprPtr Parser::expressionFrom(ExprPtr left, int limit)
+{
     Op op;
     Priority p;
     while (binaryOp(type(), op, p) && p.left > limit) {

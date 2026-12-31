@@ -172,6 +172,7 @@ public:
     /// The source read as `return <source>`, which is how an expression evaluates (the interactive prompt does the
     /// same). Throws `Error(SyntaxError)` when it is not one expression list.
     Chunk parseExpression();
+    Chunk parseEither();
 
 private:
     const Token& peek(std::size_t ahead = 0) const noexcept
@@ -214,10 +215,13 @@ private:
     StatPtr localStatement(std::uint32_t at);
     StatPtr returnStatement(std::uint32_t at);
     StatPtr exprStatement();
+    /// The assignment or call whose first expressions are `parsed`.
+    StatPtr finishExprStatement(std::uint32_t at, std::vector<ExprPtr> parsed);
     std::unique_ptr<Function> functionBody(std::uint32_t at, const String& name, bool isMethod);
 
     // ---- expressions ----
     ExprPtr expression(int limit = 0);
+    ExprPtr expressionFrom(ExprPtr left, int limit);
     std::vector<ExprPtr> expressionList();
     ExprPtr simpleExpression();
     ExprPtr primaryExpression();

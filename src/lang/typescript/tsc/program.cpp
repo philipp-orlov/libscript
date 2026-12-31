@@ -10,6 +10,7 @@
 
 #include "script/internal/tsc/loader.hpp"
 #include "script/internal/tsc/utilities.hpp"
+#include "script/typecheck.hpp"
 
 #if defined(_WIN32)
 #include <process.h>
@@ -760,8 +761,12 @@ private:
             t.file = std::make_unique<SourceFile>();
             SourceFile& f = *t.file;
             if (startsWith(t.fileName, "bundled:///libs/")) {
-                f.ownedText = load_.libFile(std::string_view(t.fileName).substr(16));
-                t.missing = f.ownedText.empty();
+                const std::string_view lib = std::string_view(t.fileName).substr(16);
+                if (load_.libFile)
+                    f.text = f.ownedText = load_.libFile(lib);
+                else if (load_.bundledLibs)
+                    f.text = typecheckLibraryView(lib);
+                t.missing = f.text.empty();
             } else {
                 t.missing = !fs_.readFile(t.fileName, f.ownedText);
                 if (startsWith(f.ownedText, "\xEF\xBB\xBF"))

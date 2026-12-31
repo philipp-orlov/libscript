@@ -1221,7 +1221,7 @@ void Parser::moveTo(std::uint32_t pos)
 
 NodeList Parser::parseInParts(const RunParts& run)
 {
-    constexpr std::size_t kPart = 128 * 1024;
+    constexpr std::size_t kPart = 48 * 1024;
     const std::uint32_t pos = scanner_.tokenFullStart();
     std::vector<std::uint32_t> ends;
     for (std::size_t from = pos; from < text_.size();) {

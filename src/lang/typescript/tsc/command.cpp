@@ -861,7 +861,8 @@ private:
         load.roots = r.roots;
         load.hasRoots = !r.roots.empty();
         load.readConfig = [this](const std::string& file) { return referenced(file); };
-        load.libFile = host_.libFile ? host_.libFile : std::function<std::string(std::string_view)>(typecheckLibrary);
+        load.libFile = host_.libFile;
+        load.bundledLibs = !host_.libFile;
         load.threads = threads_;
         load.traceResolution = isTrue(r.config->options.traceResolution);
         load.traceOutput = [this](std::string_view text) { print(std::string(text)); };

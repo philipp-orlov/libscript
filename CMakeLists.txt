@@ -319,10 +319,21 @@ endif()
 if(SCRIPT_TYPECHECK)
     set(SCRIPT_TS_LIBS ${CMAKE_CURRENT_BINARY_DIR}/generated/ts_libs.inc)
     file(GLOB SCRIPT_TS_LIB_FILES CONFIGURE_DEPENDS third_party/typescript/lib/lib*.d.ts)
-    add_custom_command(OUTPUT ${SCRIPT_TS_LIBS}
-        COMMAND ${CMAKE_COMMAND} -DDIR=${CMAKE_CURRENT_SOURCE_DIR}/third_party/typescript/lib -DOUTPUT=${SCRIPT_TS_LIBS}
-                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedTsLibs.cmake
-        DEPENDS ${SCRIPT_TS_LIB_FILES} cmake/EmbedTsLibs.cmake VERBATIM)
+    if(NOT CMAKE_CROSSCOMPILING)
+        # A program of this build writes them without their comments.
+        add_executable(script_embed_ts_libs tools/embed_ts_libs.cpp)
+        list(SORT SCRIPT_TS_LIB_FILES)
+        string(REPLACE ";" "\n" SCRIPT_TS_LIB_LIST "${SCRIPT_TS_LIB_FILES}")
+        file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/generated/ts_libs.txt "${SCRIPT_TS_LIB_LIST}\n")
+        add_custom_command(OUTPUT ${SCRIPT_TS_LIBS}
+            COMMAND script_embed_ts_libs ${CMAKE_CURRENT_BINARY_DIR}/generated/ts_libs.txt ${SCRIPT_TS_LIBS}
+            DEPENDS script_embed_ts_libs ${SCRIPT_TS_LIB_FILES} VERBATIM)
+    else()
+        add_custom_command(OUTPUT ${SCRIPT_TS_LIBS}
+            COMMAND ${CMAKE_COMMAND} -DDIR=${CMAKE_CURRENT_SOURCE_DIR}/third_party/typescript/lib -DOUTPUT=${SCRIPT_TS_LIBS}
+                    -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedTsLibs.cmake
+            DEPENDS ${SCRIPT_TS_LIB_FILES} cmake/EmbedTsLibs.cmake VERBATIM)
+    endif()
     list(APPEND SCRIPT_SOURCES ${SCRIPT_TS_LIBS}
         src/lang/typescript/tsc/access.cpp
         src/lang/typescript/tsc/binder.cpp

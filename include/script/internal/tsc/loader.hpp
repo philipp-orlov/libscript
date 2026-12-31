@@ -453,7 +453,8 @@ struct LoadOptions
     /// The files to start from, instead of all of "config".
     std::vector<std::string> roots;
     bool hasRoots = false;
-    std::function<std::string(std::string_view)> libFile;  ///< "lib.dom.d.ts"; empty: there is no such file
+    std::function<std::string(std::string_view)> libFile;  ///< "lib.dom.d.ts"; empty: `bundledLibs` says
+    bool bundledLibs = false;  ///< with no `libFile`: the files built in (`typecheckLibraryView`); else there is none
     unsigned threads = 1;
     bool traceResolution = false;
     std::function<void(std::string_view)> traceOutput;

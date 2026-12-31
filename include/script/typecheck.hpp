@@ -18,6 +18,8 @@ namespace script {
 
 /// The text of a library file of TypeScript, "lib.dom.d.ts"; empty when there is none of that name.
 std::string typecheckLibrary(std::string_view name);
+/// The same where the program has it, with no copy.
+std::string_view typecheckLibraryView(std::string_view name) noexcept;
 
 /// What a check needs to know about the program it is part of.
 struct TypeCheckHost

@@ -1824,6 +1824,7 @@ TEST(regexpClassStringsAndPropertiesOfStrings)
              std::string("true,true,true,true,false,true,false,true,true,false"));
 }
 
+#if SCRIPT_INTL
 TEST(intlOnTheSystemsIcu)
 {
     // `Intl` is a data property of the global object, made at its first read. With no ICU on the system it is undefined
@@ -1857,6 +1858,7 @@ TEST(intlOnTheSystemsIcu)
                  "[Intl.NumberFormat.toString(), stack.includes('<intl>')].join('|')"),
              std::string("function NumberFormat() { [native code] }|false"));
 }
+#endif
 
 TEST(intlCanonicalLanguageTags)
 {

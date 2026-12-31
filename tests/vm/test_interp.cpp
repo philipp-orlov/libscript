@@ -6,6 +6,7 @@
 // engine before it was retired.
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -339,10 +340,25 @@ x(){}}))js",
 
 }  // namespace
 
+/// Whether this build, on this system, has what a program asks for: Intl, and the tables of Unicode.
+bool available(const char* source)
+{
+    static const bool intl = runOn("typeof Intl === 'object'").text == "true";
+    if (!intl && std::strstr(source, "Intl"))
+        return false;
+#if !SCRIPT_UNICODE_PROPERTIES
+    if (std::strstr(source, "\\p{") || std::strstr(source, "normalize("))
+        return false;
+#endif
+    return true;
+}
+
 TEST(everySnippetGivesItsValue)
 {
     int checked = 0, failed = 0;
     for (const Snippet& s : kSnippets) {
+        if (!available(s.source))
+            continue;
         const Outcome got = runOn(s.source);
         ++checked;
         if (!matches(s.want, got)) {
@@ -361,6 +377,8 @@ TEST(everySnippetGivesItsValueInCompiledCode)
 {
     int failed = 0;
     auto check = [&](const Snippet& s, bool eager, bool runtimeCode = false) {
+        if (!available(s.source))
+            return;
         const Outcome got = runOn(s.source, runtimeCode, eager, !eager);
         if (!matches(s.want, got)) {
             ++failed;

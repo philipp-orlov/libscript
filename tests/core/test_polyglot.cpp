@@ -15,6 +15,14 @@
 #include "sys/proc.hpp"
 #include "tests/test_util.hpp"
 
+#if defined(__SANITIZE_ADDRESS__)
+#define SCRIPT_TEST_ASAN 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define SCRIPT_TEST_ASAN 1
+#endif
+#endif
+
 using script::Language;
 using script::Value;
 
@@ -362,7 +370,7 @@ TEST(mixedWorkloadStaysFlatOverManyRounds)
     // Resident size is a coarse check: the allocator keeps a megabyte or two
     // of slack around the collector's sawtooth. The heap counters above are
     // the exact ones.
-#if defined(__SANITIZE_ADDRESS__)
+#if defined(SCRIPT_TEST_ASAN)
     (void)rssBefore;  // the sanitizer's quarantine grows the process on purpose
     (void)rssAfter;
 #else

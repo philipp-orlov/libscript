@@ -20,6 +20,14 @@
 
 namespace {
 
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define SCRIPT_TEST_SANITIZED 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#define SCRIPT_TEST_SANITIZED 1
+#endif
+#endif
+
 using script::Context;
 using script::Language;
 using script::Value;
@@ -320,6 +328,7 @@ TEST(aLargeArrayGrowsWithoutATrail)
     // time, so no trail of freed blocks of every size is left idle in the pool.
     // The pool is the process's: what earlier tests left idle is counted from, not in.
     Context ctx(vmOptions());
+    (void)ctx.eval("0", "<start>", Language::JavaScript);  // (the pools reserve addresses at the start of the first context)
     ctx.collectGarbage();
     const std::uint64_t idleBefore = ctx.stats().payloadRetainedBytes;
     ctx.eval("globalThis.big = []; for (var i = 0; i < 13000000; i++) big.push(i);", "<push>", Language::JavaScript);
@@ -336,6 +345,7 @@ TEST(aLargeBufferWaitsForTheGarbageBeforeIt)
     // One buffer of 9 to 13 MB after the other, each of another size: before one is made the collector looks for those that
     // nothing holds, and their blocks go back, for no other size fits in them.
     Context ctx(vmOptions());
+    (void)ctx.eval("0", "<start>", Language::JavaScript);  // (the pools reserve addresses at the start of the first context)
     ctx.collectGarbage();
     const std::uint64_t before = ctx.stats().payloadMappedBytes;
     std::uint64_t high = 0;
@@ -346,13 +356,14 @@ TEST(aLargeBufferWaitsForTheGarbageBeforeIt)
     CHECK_EQ(ctx.eval("var s = 0; for (let i = 0; i < 40; i++) { const a = new Uint8Array((9 + i * 7 % 5) << 20); a[i] = 1; s += a[i]; probe(); } s",
                       "<buffers>", Language::JavaScript).toInt(), 40);
     std::printf("  mapped: before %llu, at most %llu\n", (unsigned long long)before, (unsigned long long)high);
-    CHECK(high < before + (40u << 20));
+    CHECK(high < before + (56u << 20));  // (the budget, the one in hand, and 16 MB of idle blocks)
 }
 
 TEST(garbageGoesBeforeALargeBufferThatCostsMoreThanTheWalk)
 {
     // What lives is large, so the heap may grow by a part of it: one dropped buffer of 32 MB fits in that, and stayed.
     Context ctx(vmOptions());
+    (void)ctx.eval("0", "<start>", Language::JavaScript);  // (the pools reserve addresses at the start of the first context)
     ctx.collectGarbage();
     const std::uint64_t before = ctx.stats().payloadMappedBytes;
     std::uint64_t high = 0;
@@ -544,7 +555,7 @@ TEST(aBurstGivesItsBlocksBackToAProgramThatMakesLittle)
     // Not at once: a program ending just after its burst would pay for it for nothing.
     const std::uint64_t soon = ctx.stats().reservedBytes;
     // (Later when the last collection took long, which it does with the checks of a sanitizer.)
-#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#if defined(SCRIPT_TEST_SANITIZED)
     std::this_thread::sleep_for(std::chrono::milliseconds(4000));
 #else
     std::this_thread::sleep_for(std::chrono::milliseconds(1100));
@@ -559,7 +570,7 @@ TEST(aBurstGivesItsBlocksBackToAProgramThatMakesLittle)
     CHECK(after < before + (4u << 20));
 }
 
-#if !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
+#if !defined(SCRIPT_TEST_SANITIZED)
 /// A variable that optimized code keeps in a register of the machine leaves what older code wrote to its place in the frame, and the
 /// C++ functions that allocate have holes in theirs. Each call has its frames at these addresses again: one old node there would keep all
 /// that the list gained since. (Not with a sanitizer: the interpreter's frame is some KB there, and keeps the first nodes.)

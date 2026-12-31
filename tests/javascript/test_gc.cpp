@@ -543,3 +543,22 @@ TEST(aSmallSliceDoesNotKeepALargeText)
     ctx.collectGarbage();
     CHECK(ctx.stats().heapBytes < (1u << 20));
 }
+
+// A few survivors, of sizes that reach over pages, stay whole where the pages around them went back to the system.
+TEST(survivorsAmongDiscardedPagesStayWhole)
+{
+    js::Context ctx;
+    ctx.eval("var keep = [];"
+             "function make(i) { return i % 3 === 0 ? {i} : i % 3 === 1 ? {i, a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8}"
+             "                                                          : new Array(370).fill(i); }"
+             "function fill() { for (var j = 0; j < 100000; j++) { var o = make(j); if (j % 997 === 0) keep.push(o); } }"
+             "function wrong() { return keep.filter((o, n) => { var i = n % 101 * 997;"
+             "    return Array.isArray(o) ? o.length !== 370 || o.some(x => x !== i) : o.i !== i || (i % 3 === 1 && o.h !== 8); }).length; }");
+    for (int round = 0; round < 3; ++round) {
+        ctx.eval("fill()");
+        ctx.collectGarbage();
+        ctx.collectGarbage();
+        CHECK_EQ(ctx.eval("wrong()").toInt(), 0);
+    }
+    CHECK_EQ(ctx.eval("keep.length").toInt(), 303);
+}

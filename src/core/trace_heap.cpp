@@ -270,10 +270,11 @@ void TraceHeap::endMark(bool trim, bool again) noexcept
     takenBytes_ = 0;
     cellsAfter_ = 0;
     std::size_t kept = 0;
-    Block** tails[kSpaces][kClassCount];
-    for (std::size_t s = 0; s < kSpaces; ++s)
-        for (std::size_t k = 0; k < kClassCount; ++k)
-            tails[s][k] = &classes_[s][k].waiting;
+    // The blocks with room, by how full they are: the fullest are filled again first, so that one with a few survivors
+    // is left to empty, rather than pinned by the next thing made.
+    constexpr std::size_t kFills = 4;
+    Block* first[kSpaces][kClassCount][kFills] = {};
+    Block* last[kSpaces][kClassCount][kFills] = {};
     for (Block* b : blocks_) {
         std::uint32_t live = 0;
         for (const std::uint64_t *word = marksOf(b), *const end = word + kMarkWords; word != end; ++word)
@@ -303,10 +304,24 @@ void TraceHeap::endMark(bool trim, bool again) noexcept
             if (!bitAt(marksOf(b), p))
                 poison(p, b->slotBytes);
 #endif
-        Block**& tail = tails[std::size_t(b->space)][b->cls];
-        *tail = b;
-        tail = &b->next;
+        const std::size_t fill = std::min<std::size_t>(live * kFills / slots, kFills - 1);
+        Block*& head = first[std::size_t(b->space)][b->cls][fill];
+        Block*& tail = last[std::size_t(b->space)][b->cls][fill];
+        if (head)
+            tail->next = b;
+        else
+            head = b;
+        tail = b;
     }
+    for (std::size_t s = 0; s < kSpaces; ++s)
+        for (std::size_t k = 0; k < kClassCount; ++k) {
+            Block** link = &classes_[s][k].waiting;
+            for (std::size_t fill = kFills; fill-- > 0;)
+                if (first[s][k][fill]) {
+                    *link = first[s][k][fill];
+                    link = &last[s][k][fill]->next;
+                }
+        }
     blocks_.resize(kept);
     markedBytes_ = takenBytes_;
     if (!trim)
@@ -358,6 +373,37 @@ void TraceHeap::endMark(bool trim, bool again) noexcept
         unpoison(b->base, kBlockBytes);
         sys::vmDiscard(b->base, kBlockBytes);
         poison(b->base, kBlockBytes);
+    }
+    discardFreePages();
+}
+
+/// Of a block that little is left of, the pages no live slot reaches go back.
+void TraceHeap::discardFreePages() noexcept
+{
+    const std::size_t page = sys::pageSize();
+    const std::size_t pages = kBlockBytes / page;
+    if (pages < 2 || pages > 32)
+        return;
+    const std::uint32_t all = pages == 32 ? ~std::uint32_t(0) : (std::uint32_t(1) << pages) - 1;
+    for (const Block* b : blocks_) {
+        if (std::size_t(b->live) * b->slotBytes > kBlockBytes / 4)
+            continue;
+        // (A slot is marked at its start only, and may reach over the pages after it.)
+        std::uint32_t busy = 0;
+        for (std::size_t w = 0; w < kMarkWords && busy != all; ++w)
+            for (std::uint64_t word = marksOf(b)[w]; word; word &= word - 1) {
+                const std::size_t start = (w * 64 + unsigned(base::countTrailingZeros(word))) * kGranule;
+                for (std::size_t at = start / page; at <= (start + b->slotBytes - 1) / page; ++at)
+                    busy |= std::uint32_t(1) << at;
+            }
+        for (std::size_t from = 0; from < pages;) {
+            std::size_t to = from;
+            while (to < pages && !(busy >> to & 1))
+                ++to;
+            if (to > from)
+                sys::vmDiscard(b->base + from * page, (to - from) * page);
+            from = to + 1;
+        }
     }
 }
 

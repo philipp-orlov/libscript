@@ -91,6 +91,7 @@ public:
     }
     /// Another run for this size: the bytes of it. Never collects. Throws `std::bad_alloc`.
     std::size_t refill(Space space, std::size_t bytes);
+    void discardFreePages() noexcept;
 
     /// The next cell of every size asks for `refill`, which goes on where the run was cut: the bytes of what was cut.
     std::size_t cutRuns() noexcept;

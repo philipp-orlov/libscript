@@ -33,7 +33,7 @@ const char* const kBuiltinClasses[] = {
 /// the same name on the same kind of object. Calls to these go through a
 /// helper that looks at the receiver.
 const char* const kDispatchedMethods[] = {
-    "sort", "join", "split", "replace", "pop", "keys", "values", nullptr,
+    "sort", "join", "split", "replace", "pop", "keys", "values", "get", nullptr,
 };
 
 bool inList(const char* const* list, StringView name)

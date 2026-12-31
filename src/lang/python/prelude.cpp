@@ -551,6 +551,14 @@ var __name__ = "__main__";
     };
     py.m_keys = function (obj, ...args) { return isDict(obj) ? Array.from(obj.keys()) : obj.keys(...args); };
     py.m_values = function (obj, ...args) { return isDict(obj) ? Array.from(obj.values()) : obj.values(...args); };
+    // (Not on `Map.prototype`: the programs of the other languages in the context see that one.)
+    py.m_get = function (obj, ...args) {
+        if (!isDict(obj)) return obj.get(...args);
+        var kw = takeKw(args);
+        var k = args[0];
+        var fallback = args.length > 1 ? args[1] : kw['default'];
+        return obj.has(k) ? obj.get(k) : fallback === undefined ? null : fallback;
+    };
 
     // ---- list methods ----
     var AP = Array.prototype;
@@ -719,7 +727,6 @@ var __name__ = "__main__";
     // ---- dict methods ----
     var MP = Map.prototype;
     var mapGet = MP.get;
-    def(MP, 'get', function (k, fallback) { return this.has(k) ? mapGet.call(this, k) : fallback === undefined ? null : fallback; });
     def(MP, 'items', function () { return Array.from(this.entries()); });
     def(MP, 'update', function (other, ...rest) {
         var kw = takeKw(rest);

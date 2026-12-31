@@ -150,6 +150,16 @@ TEST(hostObjectsCrossLanguagesThroughTheHost)
     CHECK(ctx.eval("Shared.Get().Bump()", kJs).toInt() == 6);
 }
 
+TEST(pythonLeavesTheMapsOfOtherLanguagesAlone)
+{
+    script::Context ctx;
+    CHECK(ctx.eval("{'a': 1}.get('missing')\n", kPy, Language::Python).isNull());
+    CHECK_EQ(ctx.eval("d = {'a': 1, 'b': 0}\nsorted(d, key=d.get)[0] + str(d.get('zz', 2))\n", kPy, Language::Python).toString(),
+             std::string("b2"));
+    CHECK(ctx.eval("new Map([['a', 1]]).get('missing')", kJs, Language::JavaScript).isUndefined());
+    CHECK(ctx.eval("local t = {a = 1} return t.missing", "<test>.lua", Language::Lua).isNullish());
+}
+
 TEST(primitiveResultsCarryAcrossLanguages)
 {
     script::Context ctx;

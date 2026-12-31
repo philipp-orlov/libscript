@@ -7316,11 +7316,14 @@ void Baseline::ssaPromiseCall(std::uint32_t i, JSFunction* f, const ssa::Bits& l
     else
         a_.movImm(RCX, kUndefined);
     const std::vector<int> keepRegs = ssaLiveRegs();
-    ssaSaveRegs(keepRegs);
-    if (in.c >= 2)  // (r8 may hold a live value: only now)
+    const std::int32_t saved = ssaSaveRegs(keepRegs);
+    if (in.c >= 2) {  // (r8 may hold a live value: only now)
+        moveRoom_ += saved;
         loadValue(name_[in.b + 3u], R8);
-    else
+        moveRoom_ -= saved;
+    } else {
         a_.movImm(R8, kUndefined);
+    }
     a_.mov(RDI, R12);
     a_.movImm(RSI, reinterpret_cast<std::uint64_t>(f));
     a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmSsaPromiseCall));

@@ -958,8 +958,8 @@ void ContextImpl::collectCycles(bool minor, bool paced)
 #if SCRIPT_VM
     if (traced) {
         const std::uint64_t now = sys::monotonicNs();
-        trimsNow = !paced || (lastTrimNs_ && now - lastTrimNs_ >= 1000000000u);
-        if (trimsNow || !lastTrimNs_)
+        trimsNow = !paced || !lastTrimNs_ || now - lastTrimNs_ >= 1000000000u;
+        if (trimsNow)
             lastTrimNs_ = now;
         ++gcRuns;
         const std::uint64_t computed = computedNs();
@@ -1515,7 +1515,7 @@ vm::VM& ContextImpl::vm()
     if (!vm_) {
         useTracedHeap();
         const NoCollectScope building(*this);
-        payload_cache::startArena();
+        const payload_cache::StartArenaScope starting;
         vm_ = std::make_unique<vm::VM>(*this);
         runtimes_[runtimeCount_++] = vm_.get();
     }

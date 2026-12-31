@@ -136,6 +136,15 @@ void treeArena(bool on) noexcept;
 /// The same for all buffers up to 16 KiB of what the thread makes next, up to 1.5 MiB in all: what a context's start
 /// makes stays for as long as the context, and from the pool each of 40 sizes took a slab of its own, with pages of its own.
 void startArena() noexcept;
+
+/// `startArena` while this lives: the arena goes off however the scope is left.
+struct StartArenaScope
+{
+    StartArenaScope() noexcept { startArena(); }
+    ~StartArenaScope() { treeArena(false); }
+    StartArenaScope(const StartArenaScope&) = delete;
+    StartArenaScope& operator=(const StartArenaScope&) = delete;
+};
 }  // namespace payload_cache
 
 /// `mem::PoolAllocator` over `payloadPool`, with the thread's small cache in front.

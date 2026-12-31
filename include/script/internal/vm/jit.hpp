@@ -72,17 +72,6 @@ struct Tier1Code
     void* startFor(std::uint32_t index) const noexcept { return rx + startAt[index]; }
     Vec<std::uint32_t> resumeIndex;   ///< the instruction after each stop
     Vec<void*> resumes;               ///< for each of them, the way into the optimized code in use, or null
-    /// Calls whose callee, run in place by the optimized code, kept leaving that code: the call's instruction in the low 24
-    /// bits, in how many compiles that happened above them. After the second the call is made (`inlineRefused`).
-    Vec<std::uint32_t> inlineLeft;
-    /// Whether the callee of call `i` is no longer to be run in place.
-    bool inlineRefused(std::uint32_t i) const noexcept
-    {
-        for (const std::uint32_t e : inlineLeft)
-            if ((e & 0xFFFFFFu) == i)
-                return (e >> 24) >= 2;
-        return false;
-    }
 };
 
 /// The native behind `Math.floor`, `Math.sqrt` and the other one-argument functions of `Math`: a function whose `data` is
@@ -372,17 +361,6 @@ FastNative numberTextNative(bool of) noexcept;
 /// `Number`, `Boolean`.
 FastNative numberCtorNative() noexcept;
 FastNative booleanCtorNative() noexcept;
-/// Whether a `Math` native's data is `Math.sqrt`'s, which compiled code does with one instruction.
-bool mathUnaryIsSqrt(const void* data) noexcept;
-
-/// Optimized code of a function that changes no object it did not make and no global, and calls only itself, holds some
-/// registers without a count (`regs`), and passes them to its calls of itself. Whatever could run other code there -- a
-/// failed guard, a slow path -- counts first what every such frame from there up holds (`scriptVmBorrowGate`).
-struct BorrowInfo
-{
-    std::vector<std::uint16_t> regs;
-    std::uint8_t retired = 0;  ///< the code is no longer the function's entry: its calls of itself go the long way
-};
 
 /// What the optimizing compiler makes. Owned by its code block.
 struct Tier2Code
@@ -390,7 +368,6 @@ struct Tier2Code
     // One per compiled function, freed when its code is: from the payload pool, as are its tables (`Vec`).
     static void* operator new(std::size_t bytes) { return PoolAlloc<char>().allocate(bytes); }
     static void operator delete(void* p, std::size_t bytes) noexcept { PoolAlloc<char>().deallocate(static_cast<char*>(p), bytes); }
-    BorrowInfo* borrow = nullptr;                                 ///< owned
     std::uint32_t epoch = 0;                                      ///< `VM::globalEpoch` as it was made
     /// Where it relies on that: the offset of an instruction, and of the way out a jump there goes to once the epoch moves.
     Vec<std::pair<std::uint32_t, std::uint32_t>> epochSites;
@@ -414,8 +391,6 @@ struct Tier2Code
     Vec<ValidityCell*> validities;
     internal::Vec<JSValue> held;                                    ///< values the code compares against, each counted
     Vec<std::uint8_t> siteExits;                          ///< exits so far at each instruction; 128 more: it has noted a kind this code does not know
-    /// Calls whose callee it runs in place and whose guards leave before another instruction: (that one, the call).
-    Vec<std::pair<std::uint32_t, std::uint32_t>> inlined;
     bool ctor = false;                                            ///< a frame `new` made may run it
     bool retired = false;                                         ///< taken out of use (`retireTier2`): made again when next asked for
     bool frameless = false;  ///< retired as the one frame of its block left it: none can be in it (none enters retired code)
@@ -481,7 +456,7 @@ constexpr std::uint32_t kMergeLarge = 1000;
 /// A copy of `code` with the code of the functions its calls have reached (by the uid each `Call` last saw) in place, each
 /// behind a guard on that uid, the call the long way after it. Null when no call qualifies. The copy has the profile of
 /// what it was made from, and no count of its own. See merge_inline.cpp.
-/// The SSA tier's mode: 0 off (tier 2 compiles every function), 1 every instruction through the baseline templates, 2
+/// The SSA tier's mode: 0 off, 1 every instruction through the baseline templates, 2
 /// with its own fast paths. `SCRIPT_VM_SSA` sets it; by default it is 2 on every target.
 int ssaTierMode() noexcept;
 /// Whether the graph tier compiles here: it takes a variable that all functions of a code share for a constant.

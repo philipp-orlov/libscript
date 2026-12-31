@@ -391,29 +391,6 @@ void Baseline::ssaGeneric(std::uint32_t i, const ssa::Bits& liveAfter)
     ssaSync(reads, keep, clobber);
     if (ssaFailed_)
         return;
-    // A call covers the registers above its operands with the callee's frame: a slot known to hold no cell is
-    // overwritten without a look (`windowPlain`). A register above the parameters that still holds its entry value holds
-    // undefined.
-    ssaPlainWin_.assign(nregs, 0);
-    if (in.opcode() == Op::Call || in.opcode() == Op::New || in.opcode() == Op::SuperCall)
-        for (unsigned r = in.b + 1u; r < nregs; ++r) {
-            const std::uint32_t v = frame_[r];
-            if (v == ssa::kNone)
-                continue;
-            const SVal& s = sval_[v];
-            const bool plain = s.isConst ? !JSValue::raw(s.bits).isCell()
-                                         : s.rep != kRepTagged || (vKnown_[v] & kVNotCell) ||
-                                               (v == r && ssa_->values[v].kind == ssa::Value::Entry && r >= firstLocal());
-            ssaPlainWin_[r] = plain || neverCell_[r];
-        }
-#if defined(SCRIPT_JIT_ENV_OVERRIDE)
-    if (std::getenv("WINDBG") && (in.opcode() == Op::Call || in.opcode() == Op::New)) {
-        std::fprintf(stderr, "win %s @%u b%u argc%u nregs%u:", code_->name ? toUtf8(asStringCell(code_->name)->text()).c_str() : "anon", i, unsigned(in.b), unsigned(in.c), nregs);
-        for (unsigned r = in.b + 2u + in.c; r < nregs; ++r)
-            std::fprintf(stderr, " r%u:%s", r, frame_[r] == ssa::kNone ? "?" : ssaPlainWin_[r] ? "p" : "c");
-        std::fprintf(stderr, "\n");
-    }
-#endif
     // A direct call in a deferred frame comes back with its result in rax and in the frame: it joins after the load below.
     Label haveResult;
     bool joined = false;
@@ -424,7 +401,6 @@ void Baseline::ssaGeneric(std::uint32_t i, const ssa::Bits& liveAfter)
         a_.bind(slow);
     }
     emit(i);
-    ssaPlainWin_.clear();
     a_.bind(at_[i + length(i)]);  // where the template's long way comes back
     ssaForgetShapes();
     for (unsigned r = 0; r < nregs; ++r)
@@ -11977,34 +11953,7 @@ void Baseline::ssaRet(std::uint32_t i)
         frame_[0] = name_[0];
     }
     loadValue(v, RAX);
-    int movedFrom = -1;
-    std::vector<std::uint64_t> dirty((nregs + 63) / 64, 0);
-    ssaPlain_.assign(nregs, 0);
-    for (unsigned r = 0; r < nregs; ++r) {
-        const std::uint32_t fv = frame_[r];
-        const bool undef = fv != ssa::kNone && sval_[fv].isConst && sval_[fv].bits == kUndefined;
-        if (!undef)
-            dirty[r / 64] |= std::uint64_t(1) << (r % 64);
-        if (fv != ssa::kNone && !mayBeCell(fv) && r != in.a)
-            ssaPlain_[r] = 1;
-    }
-    if (movedFrom >= 0)
-        ssaPlain_[unsigned(movedFrom)] = 1;  // undefined now
-    for (unsigned r = 0; r < nregs; ++r)
-        ssaPlain_[r] = ssaPlain_[r] || neverCell_[r];
-#if defined(SCRIPT_JIT_ENV_OVERRIDE)
-    if (std::getenv("RETDBG")) {
-        unsigned nd = 0, np = 0, unk = 0;
-        for (unsigned r = 1u + code_->nparams; r < nregs; ++r) {
-            nd += (dirty[r / 64] >> (r % 64)) & 1;
-            np += ssaPlain_[r];
-            unk += frame_[r] == ssa::kNone;
-        }
-        std::fprintf(stderr, "ret @%u nregs %u dirty %u plain %u unknown %u\n", i, nregs, nd, np, unk);
-    }
-#endif
-    ret(i, in, true, &dirty);
-    ssaPlain_.clear();
+    ret(i, in, true);
 }
 
 /// How element instruction `i` is done in place: 1 on a plain array, 2 on a typed array of `kind`, 3 on `arguments` (a
@@ -12018,7 +11967,7 @@ int Baseline::ssaElemPlan(std::uint32_t i, bool put, ElemKind* kind)
         return put ? 0 : 3;  // an `arguments` object only: read in place
     if (ep == elemprof::kNamed)
         return put || !megaTable() ? 0 : 4;  // objects read by a name only: the megamorphic table, in place
-    // Nothing noted: tier 1 reads a plain array in place without a note (only its slow path notes), as tier 2 knows.
+    // Nothing noted: tier 1 reads a plain array in place without a note (only its slow path notes).
     if (!(ep & ~(elemprof::kArray | elemprof::kIntArray | elemprof::kNumArray)))
         return 1;
     if (ssaElemMixed(i))

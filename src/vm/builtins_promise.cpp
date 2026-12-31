@@ -1974,7 +1974,7 @@ std::size_t VM::runThens()
             R[1] = value;
         for (std::uint32_t i = 2; i <= c->nparams; ++i)
             R[i] = JSValue::undefined();
-        *frameTop++ = Frame{c, f, nullptr, R, 0, 0, argc, false, true, 0, JSValue::undefined()};
+        *frameTop++ = Frame{c, f, nullptr, R, 0, argc, false, true, 0, JSValue::undefined()};
         *result = entered ? JSValue::raw(enterTier1Again(*this, frameTop - 1, c->tier1)) : enterTier1(*this, c->tier1, 0);
         entered = true;
         stackTop = R;

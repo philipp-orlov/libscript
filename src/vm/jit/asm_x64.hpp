@@ -105,15 +105,6 @@ public:
     }
 
     // ---- labels ----
-    /// A label only the code before it falls into: what the peephole knows of that code still holds.
-    void bindFallthrough(Label& l)
-    {
-        const std::size_t stored = stored_, zeroed = zeroed_, storedX = storedX_;
-        bind(l);
-        stored_ = stored;
-        zeroed_ = zeroed;
-        storedX_ = storedX;
-    }
     void bind(Label& l)
     {
         stored_ = ~std::size_t(0);
@@ -692,10 +683,7 @@ public:
         b(std::uint8_t(0x58 | (r & 7)));
     }
     void int3() { b(0xCC); }
-    /// The three-operand forms the optimizing compiler uses where the assembler has them; it does not ask here.
-    static constexpr bool kThreeOperand = false;
     static constexpr int kExtraXmm = 0;
-    static constexpr int kKeptXmm = 0;
     static constexpr int kExtraGpr = 0;
     static constexpr bool kSsaGpr23 = false;
     /// `d = a op v` in 32 bits, as arm64's three-operand forms: the flags as they were for add and sub (lea; the 32-bit
@@ -711,26 +699,6 @@ public:
             mov32(d, a);
         aluI32(op, d, v);
     }
-    /// `d = a op b` in 32 bits (add, or, and, sub, xor); the flags changed.
-    void op32(int op, Reg d, Reg a, Reg b)
-    {
-        if (d == b && d != a) {
-            if (op != 5) {
-                alu32(op, d, a);  // the others commute
-                return;
-            }
-            neg32(d);
-            alu32(0, d, a);
-            return;
-        }
-        if (d != a)
-            mov32(d, a);
-        alu32(op, d, b);
-    }
-    void shift32I(int, Reg, Reg, int) {}
-    void shift32(int, Reg, Reg, Reg) {}
-    void mul32(Reg, Reg, Reg) {}
-    void neg32r(Reg, Reg) {}
     /// A call into the runtime, as against one of compiled code: the same instruction here.
     void callC(Reg r) { callReg(r); }
     /// A jump to a function of the runtime that returns to whoever called the code this ends.

@@ -5368,7 +5368,7 @@ do_call: {
     if constexpr (!Step) {
         if (callMode == 0 && pc->opcode() == Op::Ret && pc->a == ins->a && ins->opcode() == Op::Call &&
             (code->flags & (CodeBlock::kStrict | CodeBlock::kGenerator | CodeBlock::kAsync)) == CodeBlock::kStrict && !handlerAround(code, std::uint32_t(ins - codeStart)) &&
-            !fr->entry && !fr->construct && fr->borrow == 0 && fr > vm.frameBase && !c->tier1) {
+            !fr->entry && !fr->construct && fr > vm.frameBase && !c->tier1) {
             const Frame* up = fr - 1;
             if (up->pc && up->pc[-1].opcode() == Op::Call && up->pc[-1].a == fr->retDst && R > up->R) {
                 tailCarry = std::uint16_t(fr->tail < 0xFFFF ? fr->tail + 1 : fr->tail);
@@ -5433,7 +5433,7 @@ do_call: {
             vm.fillStack(newR + 2 + c->nparams);
         setReg(vm, newR[capturedAt(c)], toJSValue(argsArray));
     }
-    *vm.frameTop++ = Frame{c, f, nullptr, newR, std::uint16_t(ins->a), 0, argc, isNew || isSuper, false, tailCarry,
+    *vm.frameTop++ = Frame{c, f, nullptr, newR, std::uint16_t(ins->a), argc, isNew || isSuper, false, tailCarry,
                                           isNew ? callee : isSuper ? fr->newTarget : JSValue::undefined()};
     tailCarry = 0;
     if (c->tier1) {
@@ -9086,7 +9086,7 @@ JSValue VM::callLight(JSValue callee, JSValue thisValue, const JSValue* args, st
                 R[1 + i] = args[i];
             for (std::uint32_t i = 1 + n; i <= c->nparams; ++i)
                 R[i] = JSValue::undefined();
-            *frameTop++ = Frame{c, f, nullptr, R, 0, 0, argc, false, true, 0, JSValue::undefined()};
+            *frameTop++ = Frame{c, f, nullptr, R, 0, argc, false, true, 0, JSValue::undefined()};
             const JSValue result = enterTier1(*this, c->tier1, 0);
             stackTop = R;
             for (std::uint32_t i = 0; i <= n; ++i)
@@ -9128,7 +9128,7 @@ JSValue VM::callRepeated(const RepeatedCall& rc, const JSValue* args, std::uint3
         for (std::uint32_t i = n; i < np; ++i)
             R[1 + i] = JSValue::undefined();
         Frame* const fr = frameTop++;
-        *fr = Frame{c, rc.fn, nullptr, R, 0, 0, argc, false, true, 0, JSValue::undefined()};
+        *fr = Frame{c, rc.fn, nullptr, R, 0, argc, false, true, 0, JSValue::undefined()};
         const JSValue result = JSValue::raw(enterTier1Again(*this, fr, rc.fit));
         if (result.bits)
             retain(result);
@@ -9158,7 +9158,7 @@ JSValue VM::callRepeated(const RepeatedCall& rc, const JSValue* args, std::uint3
     for (std::uint32_t i = 1 + n; i < end; ++i)
         if (!R[i].isUndefined()) [[unlikely]]
             clearReg(R[i]);
-    *frameTop++ = Frame{c, rc.fn, nullptr, R, 0, 0, argc, false, true, 0, JSValue::undefined()};
+    *frameTop++ = Frame{c, rc.fn, nullptr, R, 0, argc, false, true, 0, JSValue::undefined()};
     const JSValue result = enterTier1(*this, c->tier1, 0);
     stackTop = R;
     clearRegs(R, 0, 1 + n);
@@ -9221,7 +9221,7 @@ JSValue VM::callInternal(JSValue callee, JSValue thisValue, const JSValue* args,
             for (std::uint32_t i = 1 + n; i < end; ++i)
                 if (!R[i].isUndefined()) [[unlikely]]
                     clearReg(R[i]);
-            *frameTop++ = Frame{c, f, nullptr, R, 0, 0, argc, false, true, 0, JSValue::undefined()};
+            *frameTop++ = Frame{c, f, nullptr, R, 0, argc, false, true, 0, JSValue::undefined()};
             const JSValue result = enterTier1(*this, c->tier1, 0);
             stackTop = R;
             clearRegs(R, 0, 1 + n);
@@ -9264,7 +9264,7 @@ JSValue VM::callInternal(JSValue callee, JSValue thisValue, const JSValue* args,
     if ((c->flags & CodeBlock::kRestRegs) && !c->tier1)
         learnRest(*this, c, argc);
     JSValue* savedTop = stackTop;
-    *frameTop++ = Frame{c, f, nullptr, R, 0, 0, argc, construct, true, 0,
+    *frameTop++ = Frame{c, f, nullptr, R, 0, argc, construct, true, 0,
                                           construct ? (target.isUndefined() ? callee : target) : JSValue::undefined()};
     if (!c->tier1 && !c->tier1Failed && c->callsNear(tier1Threshold))
         compileTier1(*this, c, When::Calls);
@@ -9342,7 +9342,7 @@ JSValue runStep(VM& vm, JSValue generator, GenState* g, CodeBlock* step, JSValue
     if (!step->tier1)
         for (std::uint32_t i = 2; i < step->nregs; ++i)
             R[i] = JSValue::undefined();
-    *vm.frameTop++ = Frame{step, static_cast<JSFunction*>(asObject(g->callee)), nullptr, R, 0, 0, 1, false, true, 0, JSValue::undefined()};
+    *vm.frameTop++ = Frame{step, static_cast<JSFunction*>(asObject(g->callee)), nullptr, R, 0, 1, false, true, 0, JSValue::undefined()};
     const JSValue result = step->tier1 ? enterTier1(vm, step->tier1, 0) : run(vm);
     vm.stackTop = R;
     if (vm.frameTop == vm.frameBase)
@@ -9487,7 +9487,7 @@ JSValue VM::startAsync(JSFunction* f, JSValue thisValue, const JSValue* args, st
         copyReg(R[i], i == 0 ? self : i <= n ? args[i - 1] : JSValue::undefined());
     if (argsArray)
         setReg(*this, R[1 + c->nparams], toJSValue(argsArray));
-    *frameTop++ = Frame{c, f, nullptr, R, 0, 0, argc, false, true, 0, JSValue::undefined()};
+    *frameTop++ = Frame{c, f, nullptr, R, 0, argc, false, true, 0, JSValue::undefined()};
     if (!c->tier1 && !c->tier1Failed && c->callsNear(tier1Threshold))
         compileTier1(*this, c, When::Calls);
     const JSValue result = c->tier1 ? enterTier1(*this, c->tier1, 0) : run(*this);
@@ -9613,7 +9613,7 @@ std::size_t VM::runAwaits()
         R[0] = job.a;
         R[1] = job.c;
         jobFrame = frameTop;
-        *frameTop++ = Frame{step, static_cast<JSFunction*>(asObject(g->callee)), nullptr, R, 0, 0, 1, false, true, 0, JSValue::undefined()};
+        *frameTop++ = Frame{step, static_cast<JSFunction*>(asObject(g->callee)), nullptr, R, 0, 1, false, true, 0, JSValue::undefined()};
         const JSValue out = ran++ ? JSValue::raw(enterTier1Again(*this, frameTop - 1, step->tier1)) : enterTier1(*this, step->tier1, 0);
         jobFrame = keep.outer;
         stackTop = R;
@@ -9730,7 +9730,7 @@ bool VM::resumeRaw(JSValue generator, int mode, JSValue sent, JSValue* out, bool
     }
     g->state = GenState::Running;
     JSValue* savedTop = stackTop;
-    *frameTop++ = Frame{c, f, c->code.data() + g->pcIndex, R, 0, 0, 0, false, true, 0, JSValue::undefined(), generator};
+    *frameTop++ = Frame{c, f, c->code.data() + g->pcIndex, R, 0, 0, false, true, 0, JSValue::undefined(), generator};
     // A body resumed often runs in compiled code from where it stopped (a `yield` or `await` there is one instruction of
     // the interpreter's, which leaves the frame as it does). A resumption that throws starts in the interpreter.
     if (!c->tier1 && !c->tier1Failed && c->callsNear(tier1Threshold))

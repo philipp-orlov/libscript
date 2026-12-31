@@ -48,7 +48,7 @@ enum Reg : std::uint8_t
     RAX = 0, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8, R9, R10, R11, R12, R13, R14, R15,
     // Registers the interface does not have and no template names: the optimizing compiler's, for its variables.
     R16, R17, R18, R19, R20, R21, R22,
-    R23  ///< the SSA tier's variables only (arm64 x18; tier 2 and `kExtraGpr` do not count it)
+    R23  ///< the SSA tier's variables only (arm64 x18; `kExtraGpr` does not count it)
 };
 
 enum Cond : std::uint8_t
@@ -788,14 +788,6 @@ public:
     }
 
     // ---- labels ----
-    /// A label only the code before it falls into: what the peephole knows of that code still holds.
-    void bindFallthrough(Label& l)
-    {
-        const std::size_t stored = stored_, zeroed = zeroed_;
-        bind(l);
-        stored_ = stored;
-        zeroed_ = zeroed;
-    }
     void bind(Label& l)
     {
         stored_ = ~std::size_t(0);
@@ -1249,12 +1241,8 @@ public:
             access(kStrW, 2, kVal, ea(*also, 2));
         setFlags(Flags::Sub);
     }
-    // ---- three operands: what the optimizing compiler uses for its typed variables where the assembler has them ----
-    static constexpr bool kThreeOperand = true;
     /// Double registers past the interface's sixteen (16 and up), which no template uses and a call does not keep.
     static constexpr int kExtraXmm = 7;
-    /// Double registers a call into the runtime keeps (23 and up), for values read once and used again.
-    static constexpr int kKeptXmm = 8;
     /// Integer registers past the interface's sixteen (16 and up).
     static constexpr int kExtraGpr = 7;
 #if defined(__APPLE__)
@@ -1262,38 +1250,8 @@ public:
 #else
     static constexpr bool kSsaGpr23 = true;  ///< `R23` exists for the SSA tier
 #endif
-    /// `d = a op b` on 32 bits, with the flags of the two-operand form.
-    void op32(int op, Reg d, Reg a, Reg b) { aluRRR(op, false, X(d), X(a), X(b)); }
+    /// `d = a op v` on 32 bits, with the flags of the two-operand form.
     void op32I(int op, Reg d, Reg a, std::int32_t v) { aluRRI(op, false, X(d), X(a), v); }
-    void shift32I(int kind, Reg d, Reg a, int n)
-    {
-        const std::uint32_t x = std::uint32_t(X(d)), f = std::uint32_t(X(a)), s = std::uint32_t(n) & 31;
-        if (kind == 4)
-            ins(0x53000000u | (((32 - s) & 31) << 16) | ((31 - s) << 10) | (f << 5) | x);
-        else
-            ins((kind == 5 ? 0x53000000u : 0x13000000u) | (s << 16) | (31u << 10) | (f << 5) | x);
-        pendingTest(int(x), false);
-    }
-    /// `d = a shifted by the low five bits of count`.
-    void shift32(int kind, Reg d, Reg a, Reg count)
-    {
-        const std::uint32_t op = kind == 4 ? 0x1AC02000u : kind == 5 ? 0x1AC02400u : 0x1AC02800u;
-        ins(op | (std::uint32_t(X(count)) << 16) | (std::uint32_t(X(a)) << 5) | std::uint32_t(X(d)));
-        pendingTest(X(d), false);
-    }
-    /// `d = a * b`; the flags, if asked for next, say whether the product left 32 bits.
-    void mul32(Reg d, Reg a, Reg b)
-    {
-        ins(0x9B207C00u | (std::uint32_t(X(b)) << 16) | (std::uint32_t(X(a)) << 5) | kTmp);
-        ins(0x2A0003E0u | (std::uint32_t(kTmp) << 16) | std::uint32_t(X(d)));
-        pendingTest(kTmp, true);
-        pendingMul_ = 1;
-    }
-    void neg32r(Reg d, Reg a)
-    {
-        ins(0x6B0003E0u | (std::uint32_t(X(a)) << 16) | std::uint32_t(X(d)));
-        setFlags(Flags::Sub);
-    }
 
     // shifts: kind 4 shl, 5 shr, 7 sar
     void shiftI(int kind, Reg r, int n)

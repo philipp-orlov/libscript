@@ -6601,11 +6601,6 @@ bool readPropertyDescriptor(VM& vm, JSObject* d, PropDesc* out)
 }
 }  // namespace bi
 
-bool mathUnaryIsSqrt(const void* data) noexcept
-{
-    return data == reinterpret_cast<const void*>(mathSqrt);
-}
-
 void noteApply(VM& vm, JSValue self) noexcept { noteApplied(vm, self); }
 
 FastNative mathPowNative() noexcept

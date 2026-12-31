@@ -2406,3 +2406,29 @@ TEST(intlRelativeTimeFormat)
         r.join('|').replace(/\s/g, ' '))js"),
              std::string(R"js(через 1 день|через 21 день|через 3 дня|через 5 дней|через 11 дней|через 1,5 дня|hace 1234 horas|dentro de 12.345 horas|12,34,567.5 सेकंड में|خلال يومين|قبل ١٢٫٢٥ يوم|0 weeks ago|in 0 weeks|in 0 weeks|in 0.002 weeks|in 1 week|100,000,000,000,000,000 years ago|yesterday|this qtr.|in 3 days|tomorrow|in 1.99 days|0.5 days ago|in 4 months|через 3 дн.|hace 1234 h|12,34,567.5 से॰ में|قبل ١٢٫٢٥ يوم|[{"type":"literal","value":"vor "},{"type":"integer","value":"1","unit":"day"},{"type":"group","value":".","unit":"day"},{"type":"integer","value":"234","unit":"day"},{"type":"decimal","value":",","unit":"day"},{"type":"fraction","value":"56","unit":"day"},{"type":"literal","value":" Tagen"}]|[{"type":"literal","value":"morgen"}]|+2 d.,+2 d.,+_2_,_05_ d.,+_2_ t,i dag|RangeError|RangeError|RangeError|RangeError|RangeError|TypeError|TypeError)js"));
 }
+
+// `transfer` moves the bytes, grows them with zeroes and cuts them, small blocks and large ones.
+TEST(transferKeepsTheBytesAndZeroesWhatIsNew)
+{
+    CHECK_EQ(run(R"JS(
+        const bad = [];
+        for (const n of [100, 8192, 8193, 300000]) {
+            for (const [how, to] of [['transfer', n], ['transfer', n * 2 + 1], ['transfer', n >> 1], ['transfer', 5],
+                                     ['transferToFixedLength', n + 7], ['transferToImmutable', n]]) {
+                const a = new ArrayBuffer(n), bytes = new Uint8Array(a);
+                for (let i = 0; i < n; i++) bytes[i] = 1 + i % 250;
+                const b = a[how](to), got = new Uint8Array(b);
+                let ok = a.byteLength === 0 && bytes.length === 0 && b.byteLength === to;
+                for (let i = 0; i < to; i++) ok = ok && got[i] === (i < n ? 1 + i % 250 : 0);
+                if (!ok) bad.push(how + ' ' + n + ' ' + to);
+            }
+        }
+        const r = new ArrayBuffer(10000, {maxByteLength: 20000});
+        new Uint8Array(r).fill(9);
+        r.resize(9000);
+        const s = r.transfer(9500);
+        bad.push(new Uint8Array(s)[9400], new Uint8Array(s)[8999], s.resizable, s.maxByteLength);
+        bad.join()
+    )JS"),
+             std::string("0,9,true,20000"));
+}

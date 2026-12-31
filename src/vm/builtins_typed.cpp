@@ -223,31 +223,39 @@ NATIVE(arrayBufferTransfer)
         return typeError(vm, "Cannot perform ArrayBuffer.prototype.transfer on an immutable ArrayBuffer");
     const bool keepResizable = b->resizable && reinterpret_cast<std::intptr_t>(data) == 0;
     const bool immutable = reinterpret_cast<std::intptr_t>(data) == 2;
-    if (!b->resizable && !b->shared && !b->release && std::size_t(length) == b->size && b->capacity == b->size) {
-        // The same length from a buffer of fixed size whose bytes the engine owns: the bytes themselves move to the new
-        // buffer and nothing is copied. Bytes a host lent are still copied, and released at the detach, as promised.
-        JSObject* o = vm.newArrayBuffer(0, 0, false);
-        if (!o)
-            return JSValue::exception();
-        auto* fresh = static_cast<BufferState*>(o->rare()->ext);
-        fresh->dropBytes();
-        fresh->data = std::exchange(b->data, nullptr);
-        fresh->size = b->size;
-        fresh->capacity = b->capacity;
-        fresh->immutable = immutable;
-        b->size = 0;
-        b->capacity = 0;
-        b->detached = true;
-        b->refreshViews();
-        return toJSValue(o);
-    }
     if (keepResizable && length > double(b->capacity))
         return vm.throwError(ErrorCode::RangeError, "ArrayBuffer.prototype.transfer: the new length is above the maximum length");
-    JSObject* o = vm.newArrayBuffer(std::size_t(length), keepResizable ? b->capacity : 0, keepResizable);
+    const std::size_t oldSize = b->size, newSize = std::size_t(length);
+    const std::size_t capacity = keepResizable ? b->capacity : newSize;
+    // Bytes the engine owns move to the new buffer where their block can stay one: as it is, or grown or shrunk where it
+    // is (its pages moved). Bytes a host lent are copied, and released at the detach, as promised.
+    const bool fits = capacity == b->capacity;
+    const bool large = b->capacity > TraceHeap::kMaxSmall && capacity > TraceHeap::kMaxSmall && capacity <= (std::size_t(1) << 31);
+    if (!b->shared && !b->release && (fits || large)) {
+        JSObject* o = vm.newEmptyArrayBuffer();
+        Handle made = Handle::adopt(toJSValue(o));
+        auto* fresh = static_cast<BufferState*>(o->rare()->ext);
+        if (std::uint8_t* const bytes = fits ? b->data : static_cast<std::uint8_t*>(vm.regrowPayload(b->data, b->capacity, capacity))) {
+            b->data = nullptr;
+            if (newSize > oldSize)
+                std::memset(bytes + oldSize, 0, newSize - oldSize);  // (a block used before, or the room of a resizable one)
+            fresh->data = bytes;
+            fresh->size = newSize;
+            fresh->capacity = capacity;
+            fresh->resizable = keepResizable;
+            fresh->immutable = immutable;
+            b->size = 0;
+            b->capacity = 0;
+            b->detached = true;
+            b->refreshViews();
+            return made.take();
+        }
+    }
+    JSObject* o = vm.newArrayBuffer(newSize, keepResizable ? capacity : 0, keepResizable);
     if (!o)
         return JSValue::exception();
     auto* fresh = static_cast<BufferState*>(o->rare()->ext);
-    std::memcpy(fresh->data, b->data, std::min(std::size_t(length), b->size));
+    std::memcpy(fresh->data, b->data, std::min(newSize, oldSize));
     fresh->immutable = immutable;
     b->dropBytes();
     b->size = 0;
@@ -313,7 +321,7 @@ NATIVE(arrayBufferSliceToImmutable)
         return typeError(vm, "the buffer has been detached");
     if (double(b->size) < to)
         return vm.throwError(ErrorCode::RangeError, "the buffer is now too short for the slice");
-    JSObject* o = vm.newArrayBuffer(std::size_t(n), 0, false);
+    JSObject* o = vm.newArrayBuffer(std::size_t(n), 0, false, /*clear=*/false);
     if (!o)
         return JSValue::exception();
     auto* fresh = static_cast<BufferState*>(o->rare()->ext);

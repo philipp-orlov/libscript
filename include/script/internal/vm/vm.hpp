@@ -1070,7 +1070,10 @@ struct VM : EngineRuntime, RealmState
     Box* newBox(JSValue ownedValue);
     /// An ArrayBuffer of `bytes` zeros; owned, or null with a RangeError pending when it cannot be had.
     /// A zeroed buffer of `bytes`; a resizable one has room for `maxBytes`. Null with an exception pending.
-    JSObject* newArrayBuffer(std::size_t bytes, std::size_t maxBytes = 0, bool resizable = false);
+    /// `clear` false: the bytes are left as they are, for a caller that writes all of them before anything can look.
+    JSObject* newArrayBuffer(std::size_t bytes, std::size_t maxBytes = 0, bool resizable = false, bool clear = true);
+    /// An `ArrayBuffer` that has no bytes yet, for a caller that gives it another's.
+    JSObject* newEmptyArrayBuffer();
     /// An ArrayBuffer over bytes the host owns; `release(bytes, owner)` runs when it dies or is detached. No copy.
     JSObject* newExternalArrayBuffer(void* bytes, std::size_t size, void (*release)(void*, void*), void* owner);
     /// A typed array over `buffer` (an ArrayBuffer object, which it counts) from `byteOffset`, `length` elements.

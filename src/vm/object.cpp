@@ -89,7 +89,17 @@ void VM::listView(JSObject* buffer, JSTypedArray* view)
     views.push_back(view);
 }
 
-JSObject* VM::newArrayBuffer(std::size_t bytes, std::size_t maxBytes, bool resizable)
+JSObject* VM::newEmptyArrayBuffer()
+{
+    JSObject* o = newObject(protos.arrayBuffer);
+    o->h.cls = std::uint8_t(ObjClass::ArrayBuffer);
+    auto* state = new BufferState();
+    state->vm = this;
+    o->rareOf(*this).ext = state;
+    return o;
+}
+
+JSObject* VM::newArrayBuffer(std::size_t bytes, std::size_t maxBytes, bool resizable, bool clear)
 {
     const std::size_t capacity = resizable ? maxBytes : bytes;
     if (capacity > (std::size_t(1) << 31)) {
@@ -100,18 +110,16 @@ JSObject* VM::newArrayBuffer(std::size_t bytes, std::size_t maxBytes, bool resiz
     // scan and the collector by them (`noteLarge`), and the general allocator is not called. Only the bytes in use are
     // zeroed; a resize zeroes what it adds.
     // (The object first: until it has the bytes, nothing says that they are in use.)
-    JSObject* o = newObject(protos.arrayBuffer);
-    o->h.cls = std::uint8_t(ObjClass::ArrayBuffer);
-    auto* state = new BufferState();
-    state->vm = this;
-    o->rareOf(*this).ext = state;
+    JSObject* o = newEmptyArrayBuffer();
+    auto* state = static_cast<BufferState*>(o->rare()->ext);
     try {
         state->data = static_cast<std::uint8_t*>(allocStorage(nullptr, capacity ? capacity : 1));
     } catch (const std::bad_alloc&) {
         throwError(ErrorCode::RangeError, "Array buffer allocation failed");
         return nullptr;
     }
-    std::memset(state->data, 0, bytes);
+    if (clear)
+        std::memset(state->data, 0, bytes);
     state->resizable = resizable;
     state->capacity = capacity;
     state->size = bytes;

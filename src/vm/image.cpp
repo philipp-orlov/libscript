@@ -96,7 +96,7 @@ struct Writer
     void string(const StringCell* s) { var(number(s)); }
 };
 
-bool isStringKey(Key k) noexcept { return k && k->kind == detail::CellKind::String; }
+bool isStringKey(Key k) noexcept { return k && cellKind(k) == detail::CellKind::String; }
 
 /// A name of `CodeBlock::atoms`: 0 for `Symbol.iterator` and 1 for `Symbol.asyncIterator`, which the code of an iteration
 /// reads, else 2 more than the number of the string. False for another symbol.
@@ -109,7 +109,7 @@ bool writeAtom(Writer& w, Key k)
     }
     if (!isStringKey(k))
         return false;
-    w.var(w.number(static_cast<StringCell*>(k)) + 2);
+    w.var(w.number(asStringCell(k)) + 2);
     return true;
 }
 
@@ -195,7 +195,7 @@ bool writeBody(Writer& w, const CodeBlock& b)
     // The name first: a stub reads it with its body, or alone when it is asked for before (`readImageName`).
     w.u8(b.name ? 1 : 0);
     if (b.name)
-        w.string(static_cast<StringCell*>(b.name));
+        w.string(asStringCell(b.name));
     w.var(std::uint32_t(b.code.size()));
     w.raw(b.code.data(), b.code.size() * sizeof(Ins));  // (a copy of them reads in a tenth of the time of smaller numbers)
     w.var(std::uint32_t(b.consts.size()));
@@ -208,7 +208,7 @@ bool writeBody(Writer& w, const CodeBlock& b)
             w.string(asString(v));
         } else if (isBigInt(v)) {
             // As its decimal digits: a literal has no sign.
-            VM& vm = v.asCell()->rt->vm();
+            VM& vm = internal::ContextImpl::ofCell(v.asCell())->vm();
             const JSValue digits = bigintToString(vm, v, 10);
             if (digits.isException() || !isString(digits))
                 return false;
@@ -536,7 +536,7 @@ bool readBody(VM& vm, Reader& r, CodeBlock* b, const std::shared_ptr<const Strin
             return fail();
         detail::incRef(key);  // a count the block keeps
         if (n >= 2)
-            static_cast<StringCell*>(key)->markInSource();
+            asStringCell(key)->markInSource();
         b->atoms.push_back(key);
     }
     const std::uint32_t handlers = r.count(4);

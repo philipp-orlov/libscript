@@ -130,7 +130,7 @@ inline std::uint8_t thisSlotsOf(CodeBlock* c) noexcept;
 inline constexpr std::uint8_t kProfBig = 4;
 inline std::uint8_t profBit(JSValue v) noexcept
 {
-    return v.isInt32() ? 1 : v.isDouble() ? 2 : v.isCell() && !isVmCell(v.asCell()) && v.asCell()->kind == detail::CellKind::BigInt ? 8 | kProfBig : 8;
+    return v.isInt32() ? 1 : v.isDouble() ? 2 : v.isCell() && !isVmCell(v.asCell()) && cellKind(v.asCell()) == detail::CellKind::BigInt ? 8 | kProfBig : 8;
 }
 /// The operand kinds of `op`, three characters (see opcodes.def).
 const char* opKinds(Op op) noexcept;

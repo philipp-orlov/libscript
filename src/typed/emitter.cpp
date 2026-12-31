@@ -818,7 +818,7 @@ void Emitter::emitConstant(const Value& value, const TypeInfo* type)
             return;
         }
         case Type::String: {
-            auto* text = static_cast<StringCell*>(detail::Access::ptr(value));
+            auto* text = asStringCell(detail::Access::ptr(value));
             op(Op::LdStr, stringRef(text ? text->text() : StringView()));
             return;
         }

@@ -67,7 +67,7 @@ void installString(TypeTable& table)
     table.addProperty(stringType, "Length", intType,
                       [](CallInfo& call) {
                           // (Not `text()`: that would join a rope and widen a Latin-1 string.)
-                          const auto* cell = static_cast<const StringCell*>(detail::Access::ptr(call.thisValue()));
+                          const auto* cell = asStringCell(detail::Access::ptr(call.thisValue()));
                           return Value(cell ? std::int32_t(cell->length) : 0);
                       },
                       nullptr);
@@ -82,7 +82,7 @@ void installString(TypeTable& table)
                     });
     table.addMethod(stringType, "Substring", self, {table.param("startIndex", intType)}, 0,
                     [](CallInfo& call) {
-                        auto* cell = static_cast<StringCell*>(detail::Access::ptr(call.thisValue()));
+                        auto* cell = asStringCell(detail::Access::ptr(call.thisValue()));
                         const std::size_t size = cell ? cell->length : 0;
                         const std::int32_t start = call.arg(0).toInt();
                         if (start < 0 || std::size_t(start) > size)
@@ -92,7 +92,7 @@ void installString(TypeTable& table)
     table.addMethod(stringType, "Substring", self,
                     {table.param("startIndex", intType), table.param("length", intType)}, 0,
                     [](CallInfo& call) {
-                        auto* cell = static_cast<StringCell*>(detail::Access::ptr(call.thisValue()));
+                        auto* cell = asStringCell(detail::Access::ptr(call.thisValue()));
                         const std::size_t size = cell ? cell->length : 0;
                         const std::int32_t start = call.arg(0).toInt();
                         const std::int32_t length = call.arg(1).toInt();

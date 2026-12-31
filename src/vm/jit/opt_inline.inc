@@ -25,7 +25,7 @@ bool readsThis(const CodeBlock& c)
 
 [[maybe_unused]] std::string codeName(const CodeBlock* c)
 {
-    return c->name ? toUtf8(static_cast<StringCell*>(c->name)->text()) : std::string("anon");
+    return c->name ? toUtf8(asStringCell(c->name)->text()) : std::string("anon");
 }
 
 }  // namespace

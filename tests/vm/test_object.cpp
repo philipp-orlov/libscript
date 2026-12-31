@@ -13,7 +13,7 @@ namespace {
 std::vector<std::string> keysOf(Fixture& f, JSObject* o)
 {
     std::vector<std::string> out;
-    o->forEachOwn(f.vm, [&](Key k, std::uint8_t, JSValue) { out.push_back(script::internal::toUtf8(static_cast<StringCell*>(k)->text())); });
+    o->forEachOwn(f.vm, [&](Key k, std::uint8_t, JSValue) { out.push_back(script::internal::toUtf8(asStringCell(k)->text())); });
     return out;
 }
 

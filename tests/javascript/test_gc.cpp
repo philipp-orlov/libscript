@@ -80,6 +80,24 @@ TEST(aBuiltStringThatIsStoredKeepsLittleRoom)
     ctx.eval("kept = null");
 }
 
+TEST(largeStringsGiveBackWhatTheyWeighed)
+{
+    // A string past the slots of the heap has a head before it. Its size says so, also once its room to grow went back:
+    // the lengths here end on both sides of the largest slot.
+    js::Context ctx;
+    ctx.eval("globalThis.kept = []; function build(n) { let s = ''; for (let i = 0; i < n; i++) s += 'x'; kept.push(s); }"
+             "function round() { for (let n = 4060; n < 4110; n++) build(n); let sum = 0; for (const s of kept) sum += s.length;"
+             "  kept.length = 0; return sum; }");
+    for (int i = 0; i < 10; ++i)
+        CHECK_EQ(ctx.eval("round()").toString(), std::string("204225"));
+    ctx.collectGarbage();
+    const auto before = ctx.stats().heapBytes;
+    for (int i = 0; i < 100; ++i)
+        ctx.eval("round()");
+    ctx.collectGarbage();
+    CHECK(ctx.stats().heapBytes <= before + 16384);  // (5000 strings: 16 bytes of each would be 80000)
+}
+
 TEST(cyclesAreReclaimedByTheCollector)
 {
     js::Context ctx;

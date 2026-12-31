@@ -635,7 +635,7 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmOptExit(VM* vm, std::uint32_t in
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
         if (kind != 0 && std::getenv("T2EXITS"))
             std::fprintf(stderr, "tier2 leave %s @%u %s kind %d prof %d elem %d (n=%zu tries %d)\n",
-                         code->name ? toUtf8(static_cast<StringCell*>(code->name)->text()).c_str() : "anon", index, opName(code->code[index].opcode()),
+                         code->name ? toUtf8(asStringCell(code->name)->text()).c_str() : "anon", index, opName(code->code[index].opcode()),
                          kind, index < code->prof.size() ? int(code->prof[index]) : -1, index < code->elemKinds.size() ? int(code->elemKinds[index]) : -1,
                          code->code.size(), int(code->tier2Tries));
 #endif
@@ -767,7 +767,7 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmOptExit(VM* vm, std::uint32_t in
                 if (fr > vm->frameBase && fr[-1].code && fr[-1].pc) {
                     const Frame& up = fr[-1];
                     std::snprintf(buf, sizeof buf, " from %s @%ld",
-                                  up.code->name ? toUtf8(static_cast<StringCell*>(up.code->name)->text()).c_str() : "anon",
+                                  up.code->name ? toUtf8(asStringCell(up.code->name)->text()).c_str() : "anon",
                                   long(up.pc - up.code->code.data()));
                     what += buf;
                 }
@@ -792,7 +792,7 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmOptExit(VM* vm, std::uint32_t in
                               y.isNumber() ? y.asNumber() : 0.0);
                 what = buf;
             }
-            std::fprintf(stderr, "tier2 exit %s @%u %s kind %d (n=%zu tries %d)%s\n", code->name ? toUtf8(static_cast<StringCell*>(code->name)->text()).c_str() : "anon", index,
+            std::fprintf(stderr, "tier2 exit %s @%u %s kind %d (n=%zu tries %d)%s\n", code->name ? toUtf8(asStringCell(code->name)->text()).c_str() : "anon", index,
                          opName(code->code[index].opcode()), kind, code->code.size(), int(code->tier2Tries), what.c_str());
         }
 #endif
@@ -1174,7 +1174,7 @@ static void optEntryFail(VM* vm, std::uint32_t header)
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     if (std::getenv("T2EXITS"))
         std::fprintf(stderr, "tier2 entry fail %s pc %ld header %d reg %d widened %d exits %u\n",
-                     code->name ? toUtf8(static_cast<StringCell*>(code->name)->text()).c_str() : "anon",
+                     code->name ? toUtf8(asStringCell(code->name)->text()).c_str() : "anon",
                      fr->pc ? long(fr->pc - code->code.data()) : -1L, int(header), int(blame) - 1, int(widened),
                      unsigned(code->optExits));
 #endif
@@ -1273,7 +1273,7 @@ void perfMapNote(const void* rx, std::size_t bytes, const CodeBlock* code, const
     if (!map)
         return;
     std::fprintf(map, "%llx %zx %s:%s:%u\n", static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(rx)), bytes,
-                 tier, code->name ? toUtf8(static_cast<StringCell*>(code->name)->text()).c_str() : "anon",
+                 tier, code->name ? toUtf8(asStringCell(code->name)->text()).c_str() : "anon",
                  code->lines.empty() ? 0u : positionLine(code->lines[0]));
     std::fflush(map);
 }
@@ -1295,7 +1295,7 @@ void perfMapStub([[maybe_unused]] const void* rx, [[maybe_unused]] std::size_t b
 /// The name of `code` for the instruction maps (T1MAP, T2MAP): no spaces.
 std::string mapName(const CodeBlock* code)
 {
-    std::string nm = code->name ? toUtf8(static_cast<StringCell*>(code->name)->text()) : std::string("anon");
+    std::string nm = code->name ? toUtf8(asStringCell(code->name)->text()) : std::string("anon");
     if (nm.empty())
         nm = "anon";
     for (char& c : nm)
@@ -1394,7 +1394,7 @@ bool installTier2(VM* vm, CodeBlock* code, const WaitingFrame& frame, bool* late
         std::fprintf(stderr, "tier2 compiled #%d\n", tier2Compiles);
     if (const char* dir = std::getenv("SCRIPT_VM_CODEDUMP")) {
         static int serial2 = 0;
-        const std::string nm = code->name ? toUtf8(static_cast<StringCell*>(code->name)->text()) : std::string("anon");
+        const std::string nm = code->name ? toUtf8(asStringCell(code->name)->text()) : std::string("anon");
         char at[32]; std::snprintf(at, sizeof at, "%p", static_cast<void*>(t->rx)); const std::string path = std::string(dir) + "/t2-" + std::to_string(++serial2) + "-" + nm + "@" + at + ".bin";
         if (std::FILE* f = std::fopen(path.c_str(), "wb")) {
             std::fwrite(t->rx, 1, t->bytes, f);
@@ -1617,7 +1617,7 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
         if (std::getenv("T2TRIG"))
             std::fprintf(stderr, "%.2f tier2 trigger %s line %u n=%zu tries %d header %d\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(),
-                         code->name ? toUtf8(static_cast<StringCell*>(code->name)->text()).c_str() : "anon",
+                         code->name ? toUtf8(asStringCell(code->name)->text()).c_str() : "anon",
                          code->lines.empty() ? 0u : unsigned(positionLine(code->lines[0])), code->code.size(), int(code->tier2Tries), int(header));
 #endif
         if (!code->tier1 || code->tier2Tries >= 16) {
@@ -1724,7 +1724,7 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
             return nullptr;
         }
         if (!active && std::getenv("T2ONLY")) {
-            const std::string nm = code->name ? toUtf8(static_cast<StringCell*>(code->name)->text()) : std::string("anon");
+            const std::string nm = code->name ? toUtf8(asStringCell(code->name)->text()) : std::string("anon");
             if (nm != std::getenv("T2ONLY")) {
                 code->tier2Counter = 0x40000000;
                 return nullptr;
@@ -2051,7 +2051,7 @@ CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::
         }
         char buf[64];
         std::snprintf(buf, sizeof buf, " @%u %s argc%u t2%d", index, opName(ins->opcode()), argc, code->tier2 != nullptr);
-        (*counts)[(code->name ? toUtf8(static_cast<StringCell*>(code->name)->text()) : std::string("anon")) + buf + " -> " + what]++;
+        (*counts)[(code->name ? toUtf8(asStringCell(code->name)->text()) : std::string("anon")) + buf + " -> " + what]++;
     }
 #endif
     // (A native callee only: `Function.prototype.call`, a bound function.)
@@ -2313,7 +2313,7 @@ extern "C" SCRIPT_JIT_ABI bool scriptVmJitAppendInPlace(JSValue* slot, std::uint
         return false;
     StringCell* s = asString(*slot);
     StringCell* t = asString(y);
-    if (s->traced)
+    if (s->traced())
         return false;  // no count says who holds it
     if (s->interned || s->rc != 1 || (s->bits & StringCell::kOutOfLine) || (t->bits & StringCell::kOutOfLine))
         return false;
@@ -4348,10 +4348,8 @@ private:
     {
         a_.test(v, R15);
         a_.jcc(CNE, bad);
-        a_.testI8(mem(v, 7), 0x80);
-        a_.jcc(CNE, bad);
-        a_.cmpI8(mem(v, kGcKind), std::uint8_t(detail::CellKind::String));
-        a_.jcc(CNE, bad);
+        a_.testI8(mem(v, 7), StringCell::kTag);
+        a_.jcc(CE, bad);
     }
     /// The characters of the string in `s`, into `dst`; a rope not yet joined, or a string kept as bytes, goes to `bad`.
     void stringChars(Reg s, Reg dst, Label& bad)
@@ -7823,7 +7821,7 @@ void Baseline::emit(std::uint32_t i)
         a_.testI8(mem(RAX, kStrBits), StringCell::kSole);
         a_.jcc(CE, done);
         a_.andI8(mem(RAX, kStrBits), std::uint8_t(~StringCell::kSole));
-        a_.cmpI32(mem(RAX, std::int32_t(offsetof(detail::GCObject, cellBytes))), std::int32_t(TraceHeap::kMaxSmall));
+        a_.cmpI32(mem(RAX, std::int32_t(offsetof(StringCell, cellBytes))), std::int32_t(StringCell::Bytes::kNoShape | TraceHeap::kMaxSmall));
         a_.jcc(CA, slow(i, &helperThunk<jitBinary>));
         a_.bind(done);
         return;
@@ -7862,7 +7860,7 @@ void Baseline::emit(std::uint32_t i)
         a_.jcc(CAE, numeric);
         a_.test(RAX, R15);
         a_.jcc(CNE, bad);
-        a_.testI8(mem(RAX, 7), 0x80);
+        a_.cmpI8(mem(RAX, 7), 0);
         a_.jcc(CNE, bad);
         a_.cmpI8(mem(RAX, kGcKind), std::uint8_t(detail::CellKind::BigInt));
         a_.jcc(CNE, bad);
@@ -8259,7 +8257,8 @@ void Baseline::append(std::uint32_t i, const Ins& in)
     a_.jcc(CNE, bad);
     a_.mov32(RSI, mem(RAX, kStrLength));
     a_.lea(RDX, mem(RSI, RSI, 1, kStrChars + 2));
-    a_.mov32(RDI, mem(RAX, std::int32_t(offsetof(detail::GCObject, cellBytes))));
+    a_.mov32(RDI, mem(RAX, std::int32_t(offsetof(StringCell, cellBytes))));
+    a_.aluI32(4, RDI, std::int32_t(~StringCell::Bytes::kNoShape));
     a_.cmp(RDX, RDI);
     a_.jcc(CA, bad);
     a_.movzx16(RCX, mem(RCX, kStrChars));
@@ -8535,7 +8534,7 @@ void Baseline::needBigInts(Label& no)
     a_.test(RDX, R15);
     a_.jcc(CNE, no);
     for (const Reg v : {RAX, RCX}) {
-        a_.testI8(mem(v, 7), 0x80);
+        a_.cmpI8(mem(v, 7), 0);
         a_.jcc(CNE, no);
         a_.cmpI8(mem(v, kGcKind), std::uint8_t(detail::CellKind::BigInt));
         a_.jcc(CNE, no);
@@ -8626,10 +8625,10 @@ void Baseline::strictCore(Label& eq, Label& neq, Label& bad)
     a_.jcc(CNE, bad);
     a_.testI8(mem(RCX, 7), 0x80);
     a_.jcc(CNE, bad);
-    a_.cmpI8(mem(RAX, kGcKind), std::uint8_t(detail::CellKind::String));
-    a_.jcc(CNE, notString);
-    a_.cmpI8(mem(RCX, kGcKind), std::uint8_t(detail::CellKind::String));
-    a_.jcc(CNE, neq);
+    a_.testI8(mem(RAX, 7), StringCell::kTag);
+    a_.jcc(CE, notString);
+    a_.testI8(mem(RCX, 7), StringCell::kTag);
+    a_.jcc(CE, neq);
     a_.mov32(RDX, mem(RAX, kStrLength));
     a_.alu32(7, RDX, mem(RCX, kStrLength));
     a_.jcc(CNE, neq);
@@ -8641,6 +8640,8 @@ void Baseline::strictCore(Label& eq, Label& neq, Label& bad)
     a_.bind(notString);
     a_.cmpI8(mem(RAX, kGcKind), std::uint8_t(detail::CellKind::BigInt));
     a_.jcc(big_ ? CNE : CE, big_ ? neq : bad);
+    a_.testI8(mem(RCX, 7), StringCell::kTag);  // (a string has no kind there)
+    a_.jcc(CNE, neq);
     a_.cmpI8(mem(RCX, kGcKind), std::uint8_t(detail::CellKind::BigInt));
     a_.jcc(big_ ? CNE : CE, big_ ? neq : bad);
     if (big_)
@@ -8764,8 +8765,8 @@ void Baseline::truth(Reg v, Label& yes, Label& no)
     a_.jcc(CE, yes);  // every object of this engine
     a_.testI8(mem(v, 7), 0x80);
     a_.jcc(CNE, yes);  // a box or the like of this engine: not a value a program sees
-    a_.cmpI8(mem(v, kGcKind), std::uint8_t(detail::CellKind::String));
-    a_.jcc(CNE, notString);
+    a_.testI8(mem(v, 7), StringCell::kTag);
+    a_.jcc(CE, notString);
     a_.cmpI32(mem(v, kStrLength), 0);
     a_.jcc(CNE, yes);
     a_.jmp(no);
@@ -8808,10 +8809,8 @@ void Baseline::typeOf(std::uint32_t i, const Ins& in)
     a_.jcc(CE, function);
     a_.jmp(object);
     a_.bind(notObject);
-    a_.testI8(mem(RAX, 7), 0x80);
-    a_.jcc(CNE, bad);
-    a_.cmpI8(mem(RAX, kGcKind), std::uint8_t(detail::CellKind::String));
-    a_.jcc(CE, string);
+    a_.testI8(mem(RAX, 7), StringCell::kTag);
+    a_.jcc(CNE, string);
     a_.jmp(bad);
     const std::pair<Label*, unsigned> cases[] = {{&undef, 0}, {&object, 1}, {&boolean, 2}, {&number, 3}, {&string, 4},
                                                  {&function, 7}};
@@ -8874,8 +8873,8 @@ void Baseline::strictJump(std::uint32_t i, const Ins& in)
             a_.jcc(CAE, neq);
             a_.testI(RAX, 2);
             a_.jcc(CNE, neq);
-            a_.cmpI8(mem(RAX, kGcKind), std::uint8_t(detail::CellKind::String));
-            a_.jcc(CNE, neq);
+            a_.testI8(mem(RAX, 7), StringCell::kTag);
+            a_.jcc(CE, neq);
             a_.mov32(RDX, mem(RAX, kStrLength));
             a_.alu32(7, RDX, mem(RCX, kStrLength));
             a_.jcc(CNE, neq);
@@ -9828,24 +9827,16 @@ void* const* ropeStubs(VM& vm)
 {
     static const auto result = [&vm] {
         std::array<void*, kMostRope + 1> st{};
-        // What a string cell has between its context and its length, as `ContextImpl::newTraced` leaves it for a rope.
-        static_assert(kGcKind % 4 == 1 && kStrBits == kGcKind + 2 && kStrLength == kGcKind + 3, "one word before the length");
-        alignas(StringCell) char like[sizeof(StringCell)];
-        StringCell* const sample = new (like) StringCell(StringView());
-        sample->traced = 1;
-        sample->young = 0;
-        sample->bits = StringCell::kRope;
-        std::uint32_t kinds;
-        std::memcpy(&kinds, like + kGcKind - 1, 4);
+        // The bytes after its size of a rope's cell, as `ContextImpl::newTraced` leaves them.
+        static_assert(offsetof(StringCell, cellBytes) == 0 && kStrBits == 4 && offsetof(StringCell, rc) == 8 && kStrLength == 12);
+        constexpr std::uint32_t kRopeFlags = StringCell::kRope | std::uint32_t(StringCell::kTag | StringCell::kInTraced) << 24;
         std::int32_t at[kMostRope + 2] = {};
         Asm a;
         for (std::uint32_t n = 2; n <= kMostRope; ++n) {
             Label no, small;
             const auto isText = [&] {
-                a.testI8(mem(RAX, 7), 0x80);
-                a.jcc(CNE, no);
-                a.cmpI8(mem(RAX, kGcKind), std::uint8_t(detail::CellKind::String));
-                a.jcc(CNE, no);
+                a.testI8(mem(RAX, 7), StringCell::kTag);
+                a.jcc(CE, no);
             };
             a.align(16);
             at[n] = a.here();
@@ -9886,17 +9877,9 @@ void* const* ropeStubs(VM& vm)
             a.jcc(CE, no);
             a.lea(RDX, mem(RAX, std::int32_t(TraceHeap::usableSize(bytes))));
             a.mov(mem(RCX, std::int32_t(offsetof(TraceHeap::Room, bump))), RDX);
-            a.mov(RCX, mem(RSI, 0));
-            a.mov(RDX, mem(RCX, 0));
+            a.movImm(RDX, std::uint64_t(kRopeFlags) << 32 | StringCell::Bytes::kNoShape | bytes);
             a.mov(mem(RAX, 0), RDX);
-            a.mov(RDX, mem(RCX, std::int32_t(offsetof(detail::GCObject, rt))));
-            a.mov(mem(RAX, std::int32_t(offsetof(detail::GCObject, rt))), RDX);
-            a.mov(mem(RAX, 8), 0);
-            static_assert(offsetof(detail::GCObject, gcBytes) == offsetof(detail::GCObject, cellBytes) + 4, "both sizes in one store");
-            a.movImm(RDX, std::uint64_t(bytes) << 32 | bytes);
-            a.mov(mem(RAX, std::int32_t(offsetof(detail::GCObject, cellBytes))), RDX);
-            a.movImm(RDX, kinds);
-            a.mov32(mem(RAX, kGcKind - 1), RDX);
+            a.mov(mem(RAX, 8), 0);  // (no count)
             a.mov32(mem(RAX, kStrLength), R9);
             a.mov(mem(RAX, std::int32_t(offsetof(StringCell, hash_))), 0);
             for (std::uint32_t k = 0; k < n; ++k) {
@@ -10235,14 +10218,14 @@ static void trapName(Asm& a, Label& no)
     a.bind(text);
     a.test(RDX, R15);
     a.jcc(CNE, no);
-    a.cmpI8(mem(RDX, kGcKind), std::uint8_t(detail::CellKind::Symbol));
+    a.testI8(mem(RDX, 7), StringCell::kTag);
     a.jcc(CNE, string);
+    a.cmpI8(mem(RDX, kGcKind), std::uint8_t(detail::CellKind::Symbol));
+    a.jcc(CNE, no);
     a.cmpI8(mem(RDX, std::int32_t(offsetof(ecmascript::SymbolCell, isPrivate))), 0);
     a.jcc(CE, known);
     a.jmp(no);
     a.bind(string);
-    a.cmpI8(mem(RDX, kGcKind), std::uint8_t(detail::CellKind::String));
-    a.jcc(CNE, no);
     a.cmpI8(mem(RDX, kStrInterned), 0);
     a.jcc(CE, no);
     a.bind(known);
@@ -10641,8 +10624,8 @@ void Baseline::trapCall(std::uint32_t i, Label& join)
         a_.jcc(CNE, number);
         a_.test(RAX, R15);
         a_.jcc(CNE, no);
-        a_.cmpI8(mem(RAX, kGcKind), std::uint8_t(detail::CellKind::String));
-        a_.jcc(CNE, no);
+        a_.testI8(mem(RAX, 7), StringCell::kTag);
+        a_.jcc(CE, no);
         a_.mov(RAX, mem(R12, vmOffset(&vm_.protos.string)));
         a_.jmp(proto);
         a_.bind(number);
@@ -13225,7 +13208,7 @@ Tier2Code* compileOptimizedCode(VM& vm, CodeBlock* code, const WaitingFrame& fra
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
         if (std::getenv("SSA_REFUSED"))
             std::fprintf(stderr, "ssa leaves to tier 2 %s: %s\n",
-                         code->name ? toUtf8(static_cast<StringCell*>(code->name)->text()).c_str() : "anon", preferWhy);
+                         code->name ? toUtf8(asStringCell(code->name)->text()).c_str() : "anon", preferWhy);
 #endif
     } else if (ssaTierMode() != 0) {
         ssa::Graph g = ssa::build(*code);
@@ -13233,7 +13216,7 @@ Tier2Code* compileOptimizedCode(VM& vm, CodeBlock* code, const WaitingFrame& fra
         if (g.ok) {
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
             if (std::getenv("SSA_DUMP"))
-                std::fprintf(stderr, "== ssa %s\n%s", code->name ? toUtf8(static_cast<StringCell*>(code->name)->text()).c_str() : "anon",
+                std::fprintf(stderr, "== ssa %s\n%s", code->name ? toUtf8(asStringCell(code->name)->text()).c_str() : "anon",
                              dump(*code).c_str());
 #endif
             // A very large function: every branch long, as its baseline code has them (`compileTier1`).
@@ -13249,7 +13232,7 @@ Tier2Code* compileOptimizedCode(VM& vm, CodeBlock* code, const WaitingFrame& fra
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
         if (std::getenv("SSA_REFUSED"))
             std::fprintf(stderr, "ssa refused %s line %u: %s %s\n",
-                         code->name ? toUtf8(static_cast<StringCell*>(code->name)->text()).c_str() : "anon",
+                         code->name ? toUtf8(asStringCell(code->name)->text()).c_str() : "anon",
                          code->lines.empty() ? 0u : unsigned(positionLine(code->lines[0])), why,
                          g.whyAt < code->code.size() ? opName(code->code[g.whyAt].opcode()) : "");
 #endif
@@ -13264,7 +13247,7 @@ Tier2Code* compileOptimizedCode(VM& vm, CodeBlock* code, const WaitingFrame& fra
                 if (!opt::effectsOf(*code, i).ok)
                     why = "op " + std::to_string(int(code->code[i].opcode())) + " at " + std::to_string(i);
             std::fprintf(stderr, "tier2 refused %s line %u: n=%zu nregs=%u %s\n",
-                         code->name ? toUtf8(static_cast<StringCell*>(code->name)->text()).c_str() : "anon", code->lines.empty() ? 0u : unsigned(positionLine(code->lines[0])),
+                         code->name ? toUtf8(asStringCell(code->name)->text()).c_str() : "anon", code->lines.empty() ? 0u : unsigned(positionLine(code->lines[0])),
                          code->code.size(), unsigned(code->nregs), why.c_str());
         }
 #endif
@@ -13272,7 +13255,7 @@ Tier2Code* compileOptimizedCode(VM& vm, CodeBlock* code, const WaitingFrame& fra
     }
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     if (std::getenv("T2DBG")) {
-        std::fprintf(stderr, "tier2 compile: %s n=%u tries=%d webs=%zu prof:", code->name ? toUtf8(static_cast<StringCell*>(code->name)->text()).c_str() : "anon",
+        std::fprintf(stderr, "tier2 compile: %s n=%u tries=%d webs=%zu prof:", code->name ? toUtf8(asStringCell(code->name)->text()).c_str() : "anon",
                      plan.n, int(code->tier2Tries), plan.webs.size());
         for (std::uint32_t i = 0; i < plan.n && i < 60; ++i)
             std::fprintf(stderr, " %u", unsigned(code->prof[i]));
@@ -13762,7 +13745,7 @@ static void haveTier1(VM& vm, CodeBlock* code, Tier1Code* t)
     if (const char* dir = std::getenv("SCRIPT_VM_CODEDUMP")) {
         // Raw code for `objdump -D -b binary -mi386:x86-64 --adjust-vma=<rx>`.
         static int serial = 0;
-        const std::string nm = code->name ? toUtf8(static_cast<StringCell*>(code->name)->text()) : std::string("anon");
+        const std::string nm = code->name ? toUtf8(asStringCell(code->name)->text()) : std::string("anon");
         const std::string path = std::string(dir) + "/t1-" + std::to_string(++serial) + "-" + nm + ".bin";
         if (std::FILE* f = std::fopen(path.c_str(), "wb")) {
             std::fwrite(t->rx, 1, t->bytes, f);

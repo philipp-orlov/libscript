@@ -100,7 +100,7 @@ TEST(propertyKeysFromEveryKindOfValue)
     auto text = [&](JSValue v) {
         Key k = toPropertyKey(vm, v);
         CHECK(k != nullptr);
-        std::string out = toUtf8(static_cast<StringCell*>(k)->text());
+        std::string out = toUtf8(asStringCell(k)->text());
         release(JSValue::cell(k));
         return out;
     };
@@ -120,8 +120,8 @@ TEST(propertyKeysFromEveryKindOfValue)
     // A string that is not interned yet maps to the interned one.
     StringCell* loose = f.ctx.impl()->newString(u"looseName");
     Key k = toPropertyKey(vm, JSValue::cell(loose));
-    CHECK(k == loose && k->kind == script::detail::CellKind::String);  // the string itself becomes the atom
-    CHECK(static_cast<StringCell*>(k)->interned);
+    CHECK(k == script::internal::asCell(loose) && script::internal::cellKind(k) == script::detail::CellKind::String);  // the string itself becomes the atom
+    CHECK(asStringCell(k)->interned);
     CHECK(k == toPropertyKey(vm, JSValue::cell(f.ctx.impl()->intern(u"looseName"))));
     // An object is not a key.
     JSObject* o = f.vm.newObject(static_cast<JSObject*>(nullptr));

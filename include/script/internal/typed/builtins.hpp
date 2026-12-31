@@ -22,32 +22,32 @@ inline Runtime& runtimeOf(CallInfo& call)
 /// what most of `System.String` does with one.
 inline StringView textOf(const Value& v) noexcept
 {
-    auto* cell = static_cast<StringCell*>(detail::Access::ptr(v));
+    auto* cell = asStringCell(detail::Access::ptr(v));
     return cell ? cell->text() : StringView();
 }
 
 inline CSList* asList(const Value& v) noexcept
 {
     auto* cell = detail::Access::ptr(v);
-    return cell && cell->kind == CellKind::List ? static_cast<CSList*>(cell) : nullptr;
+    return cell && cellKind(cell) == CellKind::List ? static_cast<CSList*>(cell) : nullptr;
 }
 
 inline CSDict* asDict(const Value& v) noexcept
 {
     auto* cell = detail::Access::ptr(v);
-    return cell && cell->kind == CellKind::Dictionary ? static_cast<CSDict*>(cell) : nullptr;
+    return cell && cellKind(cell) == CellKind::Dictionary ? static_cast<CSDict*>(cell) : nullptr;
 }
 
 inline CSBuilder* asBuilder(const Value& v) noexcept
 {
     auto* cell = detail::Access::ptr(v);
-    return cell && cell->kind == CellKind::Builder ? static_cast<CSBuilder*>(cell) : nullptr;
+    return cell && cellKind(cell) == CellKind::Builder ? static_cast<CSBuilder*>(cell) : nullptr;
 }
 
 inline CSArray* asArray(const Value& v) noexcept
 {
     auto* cell = detail::Access::ptr(v);
-    return cell && cell->kind == CellKind::Array ? static_cast<CSArray*>(cell) : nullptr;
+    return cell && cellKind(cell) == CellKind::Array ? static_cast<CSArray*>(cell) : nullptr;
 }
 
 /// Write through a `ref`/`out` argument, which arrives as the box the caller's
@@ -55,7 +55,7 @@ inline CSArray* asArray(const Value& v) noexcept
 inline void storeRef(const Value& box, Value v)
 {
     if (auto* cell = detail::Access::ptr(box)) {
-        if (cell->kind == CellKind::Box)
+        if (cellKind(cell) == CellKind::Box)
             static_cast<Box*>(cell)->value = std::move(v);
     }
 }

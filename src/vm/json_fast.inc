@@ -206,7 +206,7 @@ struct JsonFastReader
         for (std::size_t k = 0; k < n; ++k)
             to[k] = char16_t(from[k]);
     }
-    JSValue made(StringCell* cell) { return fromValue(vm, detail::Access::adopt(Type::String, cell)); }
+    JSValue made(StringCell* cell) { return fromValue(vm, detail::Access::adopt(Type::String, asCell(cell))); }
 
     /// The text of a string with an escape (or UTF-8 past ASCII) in `out`; `p` is past its first quote, and goes past
     /// the closing one. False when it is not valid.
@@ -380,7 +380,7 @@ struct JsonFastReader
     bool follows(const VM::JsonStep& step, const Ch* p) const noexcept
     {
         return std::size_t(end - p) > step.length && p[step.length] == u'"' && (step.ascii || !utf8) &&
-               jsonSame(p, static_cast<StringCell*>(step.key)->text().data(), step.length);
+               jsonSame(p, asStringCell(step.key)->text().data(), step.length);
     }
     /// The same for bytes with a colon after the quote, and for a step from `shape`: a few instructions.
     [[gnu::always_inline]] bool followsClose(const VM::JsonStep& step, std::uint32_t shape, const Ch* p) const noexcept
@@ -928,7 +928,7 @@ struct JsonFastWriter
 #endif
         if (!clean) [[unlikely]]
             return escaped(p, s, n);
-        if (!kKnown && cell->traced && !(cell->bits & ~StringCell::kInSource)) [[unlikely]]
+        if (!kKnown && cell->traced() && !(cell->bits & ~StringCell::kInSource)) [[unlikely]]
             cell->bits |= StringCell::kPlainJson;
         p[n + 1] = '"';
         return p + n + 2;
@@ -1116,7 +1116,7 @@ struct JsonFastWriter
             }
             StringCell* cell = vm.ctx.newStringUnset(n);
             JsonFastReader<std::uint8_t>::widen(cell->mutableChars(), data, n);
-            return fromValue(vm, detail::Access::adopt(Type::String, cell));
+            return fromValue(vm, detail::Access::adopt(Type::String, asCell(cell)));
         }
         if (n > ContextImpl::kMaxStringLength)
             throw JsonTooLong();
@@ -1127,16 +1127,16 @@ struct JsonFastWriter
             cap = n;
             vm.ctx.reserve(n);
             StringCell* cell = vm.ctx.newCellSized<StringCell>(StringCell::kRopeBytes, StringCell::Latin1{}, nullptr, 0u);
-            vm.ctx.owners.push_back(cell);
+            vm.ctx.owners.push_back(asCell(cell));
             *reinterpret_cast<void**>(cell + 1) = data;
             cell->length = std::uint32_t(n);
             vm.ctx.charge(n);
             data = small;
-            return fromValue(vm, detail::Access::adopt(Type::String, cell));
+            return fromValue(vm, detail::Access::adopt(Type::String, asCell(cell)));
         }
         StringCell* cell = vm.ctx.newStringLatin1(n);
         std::memcpy(const_cast<std::uint8_t*>(cell->latin1()), data, n);
-        return fromValue(vm, detail::Access::adopt(Type::String, cell));
+        return fromValue(vm, detail::Access::adopt(Type::String, asCell(cell)));
     }
 };
 

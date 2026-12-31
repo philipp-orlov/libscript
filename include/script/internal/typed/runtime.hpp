@@ -134,7 +134,7 @@ struct Runtime : EngineRuntime
 inline Runtime* runtimeOf(const Value& v) noexcept
 {
     GCObject* p = detail::Access::ptr(v);
-    return p && p->rt ? p->rt->typedIfAny() : nullptr;
+    return p && internal::ContextImpl::ofCell(p) ? internal::ContextImpl::ofCell(p)->typedIfAny() : nullptr;
 }
 
 }  // namespace typed

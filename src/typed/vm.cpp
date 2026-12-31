@@ -400,10 +400,10 @@ const TypeInfo* typeOf(Runtime& rt, const Value& v) noexcept
         default: break;
     }
     GCObject* cell = detail::Access::ptr(v);
-    if (cell && cell->kind == CellKind::Array) {
+    if (cell && cellKind(cell) == CellKind::Array) {
         return nullptr;  // arrays compare by element type; see isInstanceOf
     }
-    if (cell && cell->kind == CellKind::Native) {
+    if (cell && cellKind(cell) == CellKind::Native) {
         // A wrapper made before this engine existed learns its class now.
         auto* native = static_cast<NativeCell*>(cell);
         if (!native->typedType) {
@@ -449,7 +449,7 @@ Value cloneValue(Runtime& rt, const Value& v)
     if (!v.isObject())
         return v;
     GCObject* cell = detail::Access::ptr(v);
-    if (!cell || cell->kind != CellKind::Instance)
+    if (!cell || cellKind(cell) != CellKind::Instance)
         return v;
     auto* source = static_cast<CSInstance*>(cell);
     CSInstance* copy = rt.newInstance(source->type);
@@ -469,7 +469,7 @@ String toStringValue(Runtime& rt, const Value& v)
         case Type::Float: return floatToString(detail::Access::r4(v));
         case Type::Double: return doubleToString(detail::Access::r8(v));
         case Type::String: {
-            auto* text = static_cast<StringCell*>(detail::Access::ptr(v));
+            auto* text = asStringCell(detail::Access::ptr(v));
             return text ? String(text->text()) : String();
         }
         default: break;
@@ -499,7 +499,7 @@ String toStringValue(Runtime& rt, const Value& v)
 Value concatStrings(Runtime& rt, const Value* parts, std::size_t count)
 {
     const auto textOf = [](const Value& v) {
-        auto* cell = static_cast<StringCell*>(detail::Access::ptr(v));
+        auto* cell = asStringCell(detail::Access::ptr(v));
         return cell ? cell->text() : StringView();
     };
     if (count == 2 && parts[0].isString() && parts[1].isString())
@@ -508,7 +508,7 @@ Value concatStrings(Runtime& rt, const Value* parts, std::size_t count)
     std::size_t total = 0;
     for (std::size_t i = 0; i < count; ++i) {
         if (parts[i].isString()) {
-            auto* text = static_cast<StringCell*>(detail::Access::ptr(parts[i]));
+            auto* text = asStringCell(detail::Access::ptr(parts[i]));
             total += text ? text->text().size() : 0;
         } else {
             total += 8;

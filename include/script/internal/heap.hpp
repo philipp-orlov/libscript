@@ -144,6 +144,14 @@ using detail::CellKind;
 using detail::GCObject;
 using detail::GcList;
 
+// A string is a cell with a header of its own (`StringCell`), not a `GCObject`: byte 7, which says it is one, is the top
+// byte of the table of virtual functions of a `GCObject` (zero) and has the top bit in a cell of the vm core.
+inline bool isStringCell(const GCObject* c) noexcept { return (reinterpret_cast<const std::uint8_t*>(c)[7] & 0x40) != 0; }
+inline StringCell* asStringCell(GCObject* c) noexcept { return reinterpret_cast<StringCell*>(c); }
+inline const StringCell* asStringCell(const GCObject* c) noexcept { return reinterpret_cast<const StringCell*>(c); }
+/// What a cell that is not one of the vm core's is.
+inline CellKind cellKind(const GCObject* c) noexcept { return isStringCell(c) ? CellKind::String : c->kind; }
+
 // --------------------------------------------------------- shared cells ---
 
 /// A string: immutable, its characters in the cell itself, so a string is one
@@ -163,7 +171,7 @@ struct ExternalText
     std::size_t charged;  ///< the bytes at `data`, counted in the heap while the record lives
 };
 
-struct StringCell : GCObject
+struct StringCell
 {
     enum Bits : std::uint8_t
     {
@@ -187,16 +195,40 @@ struct StringCell : GCObject
         kPlainJson = 128,
         kOutOfLine = kRope | kFlattened | kSlice | kLatin1,  ///< the characters are not after the cell: what native code tests
     };
-    bool interned = false;  ///< also present in the context's string table
-    std::uint8_t bits = 0;  ///< `Bits`; one byte, so a string still fits the padding of its header
-    std::uint32_t length;
-    std::size_t hash_ = 0;  ///< 0 until someone asks
+    /// `gcFlags`: `kTag` always, and what `GCObject` keeps in its bits.
+    enum : std::uint8_t { kInTraced = 1, kListed = 2, kMarked = 4, kTag = 0x40 };
+    /// The bytes of its slot or allocation, stored with the top bit set, so that the first word of a string is no shape's
+    /// id: compiled code guards on the first word of a cell before it knows that it is an object.
+    struct Bytes
+    {
+        static constexpr std::uint32_t kNoShape = 0x80000000u;
+        std::uint32_t word = kNoShape;
+        operator std::uint32_t() const noexcept { return word & ~kNoShape; }
+        Bytes& operator=(std::uint32_t bytes) noexcept
+        {
+            word = bytes | kNoShape;
+            return *this;
+        }
+    } cellBytes;                    ///< 0
+    std::uint8_t bits = 0;          ///< 4: `Bits`
+    bool interned = false;          ///< 5: also present in the context's string table
+    std::uint8_t cls_ = 0;          ///< 6: always 0, a plain class, and what `CellKind::String` is: compiled code compares it
+    std::uint8_t gcFlags = kTag;    ///< 7
+    std::uint32_t rc = 1;           ///< 8: where `script::Value` counts
+    std::uint32_t length;           ///< 12
+    std::size_t hash_ = 0;          ///< 16: 0 until someone asks
 
-    static constexpr bool kTraced = true;
+    static constexpr bool kTraced = true;  ///< (of the kind: taken from the traced heap where there is one)
+    static constexpr bool kLeaf = false;
+    bool traced() const noexcept { return gcFlags & kInTraced; }  ///< (of this cell: it is in the traced heap)
+    bool listed() const noexcept { return gcFlags & kListed; }
+    bool marked() const noexcept { return gcFlags & kMarked; }
+    void setFlag(std::uint8_t flag, bool on = true) noexcept { gcFlags = std::uint8_t(on ? gcFlags | flag : gcFlags & ~flag); }
+    StringCell(const StringCell&) = delete;
+    StringCell& operator=(const StringCell&) = delete;
 
     explicit StringCell(StringView a, StringView b = StringView()) : length(std::uint32_t(a.size() + b.size()))
     {
-        kind = CellKind::String;
         auto* chars = reinterpret_cast<Char*>(this + 1);
         if (!a.empty())
             std::memcpy(chars, a.data(), a.size() * sizeof(Char));
@@ -206,7 +238,6 @@ struct StringCell : GCObject
     /// A rope of two strings, each of which it holds a count of: the caller's work, in a context without a traced heap.
     StringCell(StringCell* head, StringCell* tail) : bits(kRope), length(head->length + tail->length)
     {
-        kind = CellKind::String;
         halves()[0] = head;
         halves()[1] = tail;
     }
@@ -214,7 +245,6 @@ struct StringCell : GCObject
     /// hears of the first look at its characters (`vm::VM::noteSite`).
     StringCell(StringCell* const* parts, std::uint32_t count, std::uint32_t units, std::uint32_t site) : bits(kRope), length(units)
     {
-        kind = CellKind::String;
         for (std::uint32_t i = 0; i < count; ++i)
             halves()[i] = parts[i];
         std::memcpy(static_cast<void*>(halves() + count), &site, sizeof site);
@@ -226,7 +256,6 @@ struct StringCell : GCObject
     /// caller's work, as a rope's.
     StringCell(StringCell* whole, const Char* chars, std::uint32_t count) : bits(kSlice), length(count)
     {
-        kind = CellKind::String;
         buffer() = const_cast<Char*>(chars);
         halves()[1] = whole;
     }
@@ -235,7 +264,6 @@ struct StringCell : GCObject
     {};
     StringCell(Latin1, std::uint8_t* bytes, std::uint32_t count) : bits(kLatin1), length(count)
     {
-        kind = CellKind::String;
         halves()[1] = nullptr;
         buffer() = reinterpret_cast<Char*>(bytes);
     }
@@ -243,11 +271,10 @@ struct StringCell : GCObject
     /// work, and so is `whole->markAppendable()`: it says that its bytes are read past its own widening.
     StringCell(Latin1, StringCell* whole, const std::uint8_t* bytes, std::uint32_t count) : bits(kLatin1 | kSlice), length(count)
     {
-        kind = CellKind::String;
         buffer() = reinterpret_cast<Char*>(const_cast<std::uint8_t*>(bytes));
         halves()[1] = whole;
     }
-    ~StringCell() override;
+    ~StringCell();
 
     /// The characters as bytes while the string is kept so (`kLatin1`), null for any other string.
     const std::uint8_t* latin1() const noexcept
@@ -269,7 +296,7 @@ struct StringCell : GCObject
             hash_ = bits & kLatin1 ? hashLatin1(latin1(), length) : hashString(text());
         return hash_;
     }
-    std::size_t heapSize() const override
+    std::size_t heapSize() const noexcept
     {
         if (bits & (kRope | kSlice))
             return cellBytes;
@@ -366,7 +393,7 @@ struct StringCell : GCObject
     bool inSource() const noexcept { return bits & kInSource; }
     void markInSource() noexcept { bits |= kInSource; }
     /// A rope's halves are let go at teardown, before any cell is destroyed.
-    void clearReferences() override;
+    void clearReferences() noexcept;
     /// The buffer of a flattened rope, which its context frees: the cell no longer names it.
     Char* takeBuffer() noexcept
     {
@@ -392,6 +419,37 @@ private:
     StringView outOfLine() noexcept;
 };
 static_assert(alignof(StringCell) >= alignof(Char));
+static_assert(sizeof(StringCell) == 24, "every string pays for its header");
+static_assert(offsetof(StringCell, gcFlags) == 7 && offsetof(StringCell, cls_) == 6, "read through a `GCObject*`");
+static_assert(offsetof(StringCell, rc) == detail::kCellCountOffset, "value.hpp counts at this offset");
+
+/// In front of a string too large for the slots of a heap (`mem::LocalHeap::kMaxSmall`): what its slot would have said.
+struct alignas(16) LargeStringHead
+{
+    ContextImpl* rt;
+    std::int32_t largeIndex;  ///< its place in `ContextImpl::largeCells`
+    std::uint32_t pad;
+};
+static_assert(sizeof(LargeStringHead) == 16);
+inline LargeStringHead* largeHead(StringCell* s) noexcept { return reinterpret_cast<LargeStringHead*>(s) - 1; }
+
+// The bits that every cell has, through a `GCObject*` that may name a string.
+inline bool cellMarked(const GCObject* c) noexcept { return isStringCell(c) ? asStringCell(c)->marked() : c->gcColor != 0; }
+inline void setCellMarked(GCObject* c, bool on) noexcept
+{
+    if (isStringCell(c))
+        asStringCell(c)->setFlag(StringCell::kMarked, on);
+    else
+        c->gcColor = on;
+}
+inline bool cellListed(const GCObject* c) noexcept { return isStringCell(c) ? asStringCell(c)->listed() : c->listed != 0; }
+inline void setCellListed(GCObject* c, bool on) noexcept
+{
+    if (isStringCell(c))
+        asStringCell(c)->setFlag(StringCell::kListed, on);
+    else
+        c->listed = on;
+}
 
 /// The interned strings: open addressing over a flat table of cell pointers,
 /// looked up by content without building a key, and with no node per entry.

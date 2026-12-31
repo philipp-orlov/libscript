@@ -133,11 +133,11 @@ void render(VM& vm, JSValue v, int depth, std::string& out)
     out += "{";
     bool first = true;
     o->forEachOwn(vm, [&](Key k, std::uint8_t attrs, JSValue value) {
-        if (!(attrs & attr::kEnumerable) || k->kind != detail::CellKind::String)
+        if (!(attrs & attr::kEnumerable) || cellKind(k) != detail::CellKind::String)
             return;
         out += first ? " " : ", ";
         first = false;
-        out += toUtf8(static_cast<StringCell*>(k)->text()) + ": ";
+        out += toUtf8(asStringCell(k)->text()) + ": ";
         if (attrs & attr::kAccessor)
             out += "[Getter/Setter]";
         else
@@ -424,8 +424,8 @@ std::vector<std::string> keys(const Value& v)
                 out.push_back(std::to_string(i));
     }
     o->forEachOwn(vm, [&](Key k, std::uint8_t attrs, JSValue) {
-        if ((attrs & attr::kEnumerable) && k->kind == detail::CellKind::String)
-            out.push_back(toUtf8(static_cast<StringCell*>(k)->text()));
+        if ((attrs & attr::kEnumerable) && cellKind(k) == detail::CellKind::String)
+            out.push_back(toUtf8(asStringCell(k)->text()));
     });
     return out;
 }
@@ -1987,7 +1987,7 @@ JSValue cloneDataOf(VM& vm, JSValue v, Cloned& seen)
         return JSValue::hole();
     if (!(shape->marks & (Shape::kOrdinary | Shape::kNotOrdinary))) [[unlikely]] {
         Shape* s = shape;
-        while (s->count && s->attrs == attr::kDefault && s->key->kind == detail::CellKind::String)
+        while (s->count && s->attrs == attr::kDefault && cellKind(s->key) == detail::CellKind::String)
             s = s->parent;
         shape->marks |= s->count || (s->flags & Shape::kOwnRoot) ? Shape::kNotOrdinary : Shape::kOrdinary;
     }
@@ -2150,7 +2150,7 @@ struct Packer
         const Shape* steps[kPackProperties];
         const Shape* s = shape;
         for (std::uint32_t k = count; k > 0; --k, s = s->parent) {
-            if (s->attrs != attr::kDefault || s->key->kind != detail::CellKind::String)
+            if (s->attrs != attr::kDefault || cellKind(s->key) != detail::CellKind::String)
                 return false;
             steps[k - 1] = s;
         }
@@ -2159,7 +2159,7 @@ struct Packer
         seen.add(o, nullptr);
         head(Pack::Object, count);
         for (std::uint32_t i = 0; i < count; ++i) {
-            text(static_cast<StringCell*>(steps[i]->key));
+            text(asStringCell(steps[i]->key));
             if (!value(*o->slotAt(i), depth + 1))
                 return false;
         }
@@ -2374,7 +2374,7 @@ std::uint32_t plainSteps(const Shape* shape, const Shape** steps) noexcept
     if (shape->isDictionary() || (shape->flags & Shape::kIndexNames) || count > kPackProperties)
         return ~0u;
     for (std::uint32_t k = count; k > 0; --k, shape = shape->parent) {
-        if (shape->attrs != attr::kDefault || shape->key->kind != detail::CellKind::String)
+        if (shape->attrs != attr::kDefault || cellKind(shape->key) != detail::CellKind::String)
             return ~0u;
         steps[k - 1] = shape;
     }

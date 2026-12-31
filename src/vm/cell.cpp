@@ -74,10 +74,10 @@ void VM::needsFinalizer(JSObject* o)
 
 void VM::holdForeign(detail::GCObject* cell)
 {
-    if (cell->listed || cell->traced)
+    if (cellListed(cell) || ContextImpl::isTracedCell(cell))
         return;
     foreign_.push_back(cell);
-    cell->listed = 1;
+    setCellListed(cell, true);
     ::script::detail::incRef(cell);
 }
 
@@ -325,7 +325,7 @@ void VM::releaseRoots() noexcept
             destroyShape(s);
         }
     for (detail::GCObject* c : foreign_) {
-        c->listed = 0;
+        setCellListed(c, false);
         ::script::detail::decRef(c);
     }
     foreign_.clear();

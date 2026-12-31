@@ -1375,7 +1375,7 @@ void JSObject::addProperty(VM& vm, Key key, JSValue value, std::uint8_t attrs)
         *slotAt(index) = value;
     } else {
         // (A plain object that goes on gaining whole numbers for names is a table: `Dictionary::ints`.)
-        const bool table = s->count >= kTableNames && (s->flags & Shape::kIndexNames) && cls() == ObjClass::Plain && key->kind == detail::CellKind::String &&
+        const bool table = s->count >= kTableNames && (s->flags & Shape::kIndexNames) && cls() == ObjClass::Plain && cellKind(key) == detail::CellKind::String &&
                            startsAsIndex(key) && !isProto() && !vm.isGlobal(this);
         const std::uint32_t most = isProto() && !vm.isGlobal(this) ? kMaxPrototypeProperties : kMaxFastProperties;
         Shape* next = s->count < most && !table ? s->after(vm, key, attrs) : nullptr;
@@ -1591,7 +1591,7 @@ bool JSObject::harden(VM& vm, bool freeze)
     const Shape* t = known.from == h.shape && known.frozen == freeze ? vm.shapeById(known.to) : nullptr;
     if (!t || t->id != known.to) {
         t = shapeWithAttrs(vm, shapeOf(vm), 0, false, [&](const Entry& e) {
-            if (e.key->kind == detail::CellKind::Symbol && static_cast<const ecmascript::SymbolCell*>(e.key)->isPrivate)
+            if (cellKind(e.key) == detail::CellKind::Symbol && static_cast<const ecmascript::SymbolCell*>(e.key)->isPrivate)
                 return e.attrs;
             return std::uint8_t(e.attrs & ~(attr::kConfigurable | (freeze && !(e.attrs & attr::kAccessor) ? attr::kWritable : 0)));
         });
@@ -1622,7 +1622,7 @@ bool JSObject::setAttrs(VM& vm, Key key, std::uint8_t attrs)
         if (was != attrs && !(vm.isGlobal(this) && was == (attr::kAccessor | attr::kConfigurable) && slotAt(std::uint32_t(i))->isUndefined()))
             dictionaryChanging(vm);
         rare()->dict->entries[i].attrs = attrs;
-        if (rare()->dict->ints && key->kind == detail::CellKind::String && startsAsIndex(key))
+        if (rare()->dict->ints && cellKind(key) == detail::CellKind::String && startsAsIndex(key))
             rare()->dict->indexInts();
     } else {
         const std::int32_t i = s->indexOf(key);
@@ -1652,7 +1652,7 @@ const Dictionary* JSObject::numbered(VM& vm)
     if (cls() != ObjClass::Plain || !shapeOf(vm)->isDictionary())
         return nullptr;
     Dictionary& d = *rare()->dict;
-    if (std::uint32_t n; !d.ints && d.live / 2 >= d.intTried && d.live > 4 && d.entries[0].key && d.entries[0].key->kind == detail::CellKind::String &&
+    if (std::uint32_t n; !d.ints && d.live / 2 >= d.intTried && d.live > 4 && d.entries[0].key && cellKind(d.entries[0].key) == detail::CellKind::String &&
                          arrayIndexOf(d.entries[0].key, &n) && (!proto(vm) || proto(vm) == vm.protos.object)) {
         d.intTried = d.live;
         d.intInside = h.aux;

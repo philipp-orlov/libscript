@@ -457,7 +457,7 @@ NATIVE(objectKeys)
         // at its final size, with the values read from their slots when every listed property is data (a getter could
         // change the object between two reads).
         Shape* const shape = o->shapeOf(vm);
-        auto listed = [](const Shape* s) { return (s->attrs & attr::kEnumerable) && s->key->kind != detail::CellKind::Symbol; };
+        auto listed = [](const Shape* s) { return (s->attrs & attr::kEnumerable) && cellKind(s->key) != detail::CellKind::Symbol; };
         const Shape* order[64];
         std::uint32_t count = 0;
         bool plainData = true;
@@ -709,11 +709,11 @@ bool readPropDesc(VM& vm, JSObject* d, PropDesc* out)
 /// A property key as an error message shows it.
 std::string keyText(Key key)
 {
-    if (key->kind == detail::CellKind::Symbol) {
+    if (cellKind(key) == detail::CellKind::Symbol) {
         const auto* sym = static_cast<const ecmascript::SymbolCell*>(key);
         return "Symbol(" + toUtf8(sym->description) + ")";
     }
-    return toUtf8(static_cast<StringCell*>(key)->text());
+    return toUtf8(asStringCell(key)->text());
 }
 
 bool sameValueOf(JSValue a, JSValue b)
@@ -1092,7 +1092,7 @@ NATIVE(objectFreeze)
     }
     Vec<Key> keys;
     o->forEachOwn(vm, [&](Key k, std::uint8_t, JSValue) {
-        if (k->kind != detail::CellKind::Symbol || !static_cast<ecmascript::SymbolCell*>(k)->isPrivate)
+        if (cellKind(k) != detail::CellKind::Symbol || !static_cast<ecmascript::SymbolCell*>(k)->isPrivate)
             keys.push_back(k);
     });
     for (Key k : keys) {
@@ -1458,7 +1458,7 @@ NATIVE(functionToString)
     std::string name;
     if (f->flags & JSFunction::kNative) {
         if (Rare* r = f->rare(); r && r->fnName)
-            name = toUtf8(static_cast<StringCell*>(r->fnName)->text());
+            name = toUtf8(asStringCell(r->fnName)->text());
         // A name that is no identifier (`get $&` of RegExp) goes in as a computed name: the text keeps the syntax of a
         // native function.
         const std::size_t start = name.rfind("get ", 0) == 0 || name.rfind("set ", 0) == 0 ? 4 : 0;
@@ -1486,7 +1486,7 @@ NATIVE(functionToString)
     }
     readImageName(vm, f->code);
     if (f->code->name)
-        name = toUtf8(static_cast<StringCell*>(f->code->name)->text());
+        name = toUtf8(asStringCell(f->code->name)->text());
     return str(vm, "function " + name + "() { [native code] }");
 }
 
@@ -1564,7 +1564,7 @@ NATIVE(functionBind)
             given = vm.internKey(StringView());
             detail::decRef(given);
         }
-        if (given && given->kind != detail::CellKind::String)
+        if (given && cellKind(given) != detail::CellKind::String)
             given = nullptr;
         const std::uint32_t own = native ? (r ? r->fnLength : 0) : target->code->length;
         length = given && own > bound ? own - bound : 0;
@@ -3376,7 +3376,7 @@ NATIVE(stringCase)
         Char* to = cell->mutableChars();
         std::memcpy(to, text.data(), same * sizeof(Char));  // (the part already in the case asked for)
         foldAscii(text.data() + same, to + same, text.size() - same, lo, delta);
-        return fromValue(vm, detail::Access::adopt(Type::String, cell));
+        return fromValue(vm, detail::Access::adopt(Type::String, asCell(cell)));
     }
     String out;
     out.reserve(text.size());
@@ -3601,7 +3601,7 @@ NATIVE(stringRepeat)
         std::memcpy(out + have, out, take * sizeof(Char));
         have += take;
     }
-    return fromValue(vm, detail::Access::adopt(Type::String, cell));
+    return fromValue(vm, detail::Access::adopt(Type::String, asCell(cell)));
 }
 
 NATIVE(stringPad)
@@ -3646,7 +3646,7 @@ NATIVE(stringPad)
     }
     StringCell* cell = vm.ctx.newStringUnset(target);
     write(cell->mutableChars());
-    return fromValue(vm, detail::Access::adopt(Type::String, cell));
+    return fromValue(vm, detail::Access::adopt(Type::String, asCell(cell)));
 }
 
 JSValue stringReplaceText(VM& vm, const Handle& s, JSValue pat, JSValue replacement, bool all);
@@ -4315,7 +4315,7 @@ bool jsonReadKeys(VM& vm, JSObject* o, Key toJson, VM::JsonShapeKeys& keys)
     for (std::uint32_t i = 0; i < shape->count; ++i) {
         const Entry e = shape->entryAt(i);
         std::uint32_t index;
-        const bool symbol = e.key->kind == detail::CellKind::Symbol;
+        const bool symbol = cellKind(e.key) == detail::CellKind::Symbol;
         if ((e.attrs & attr::kAccessor) || (!symbol && arrayIndexOf(e.key, &index))) {
             clearShapeKeys(keys);
             return false;
@@ -4326,7 +4326,7 @@ bool jsonReadKeys(VM& vm, JSObject* o, Key toJson, VM::JsonShapeKeys& keys)
         keys.names.push_back(e.key);
         keys.slots.push_back(i);
         JsonOut q;
-        jsonQuote(q, static_cast<StringCell*>(e.key)->text());
+        jsonQuote(q, asStringCell(e.key)->text());
         q.push_back(u':');
         keys.quoted.append(q.data, q.size);
         keys.ends.push_back(std::uint32_t(keys.quoted.size()));
@@ -5062,7 +5062,7 @@ NATIVE(jsonStringify)
             }
             narrow = high < 256;
         }
-        const JSValue made = fromValue(vm, detail::Access::adopt(Type::String, cell));
+        const JSValue made = fromValue(vm, detail::Access::adopt(Type::String, asCell(cell)));
         if (narrow)
             return made;
         release(made);

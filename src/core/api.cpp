@@ -232,12 +232,12 @@ ContextImpl* contextOf(const Value& v) noexcept
         return &vm::host::contextOf(v);
 #endif
     GCObject* p = cellOf(v);
-    return p ? p->rt : nullptr;
+    return p ? internal::ContextImpl::ofCell(p) : nullptr;
 }
 [[maybe_unused]] bool isTyped(const Value& v) noexcept
 {
     GCObject* p = cellOf(v);
-    return p && detail::isTypedCell(p->kind);
+    return p && detail::isTypedCell(internal::cellKind(p));
 }
 
 ContextImpl& need(const Value& v, const char* what)
@@ -361,11 +361,11 @@ bool Value::isError() const noexcept
         return vm::host::isError(*this);
 #endif
     GCObject* cell = cellOf(*this);
-    if (!cell || !cell->rt)
+    if (!cell || !internal::ContextImpl::ofCell(cell))
         return false;
 #if SCRIPT_ENGINE_TYPED
-    if (detail::isTypedCell(cell->kind)) {
-        typed::Runtime* rt = cell->rt->typedIfAny();
+    if (detail::isTypedCell(internal::cellKind(cell))) {
+        typed::Runtime* rt = internal::ContextImpl::ofCell(cell)->typedIfAny();
         const typed::TypeInfo* type = typed::typeOfCell(cell);
         return rt && type && rt->types->core().exceptionType &&
                type->derivesFrom(rt->types->core().exceptionType);
@@ -476,7 +476,7 @@ bool Value::isNative() const noexcept
     GCObject* cell = cellOf(*this);
     if (!cell)
         return false;
-    if (cell->kind == CellKind::Native)
+    if (internal::cellKind(cell) == CellKind::Native)
         return true;
     return false;
 }
@@ -491,8 +491,8 @@ std::string Value::typeName() const
     if (!cell)
         return script::toString(tag_);
 #if SCRIPT_ENGINE_TYPED
-    if (detail::isTypedCell(cell->kind) || cell->kind == CellKind::String) {
-        if (typed::Runtime* rt = cell->rt ? cell->rt->typedIfAny() : nullptr)
+    if (detail::isTypedCell(internal::cellKind(cell)) || internal::cellKind(cell) == CellKind::String) {
+        if (typed::Runtime* rt = internal::ContextImpl::ofCell(cell) ? internal::ContextImpl::ofCell(cell)->typedIfAny() : nullptr)
             return rt->types->describe(typed::typeOf(*rt, *this));
     }
 #endif
@@ -513,7 +513,7 @@ bool Value::toBool() const noexcept
         case Type::Float: return detail::Access::r4(*this) != 0 && !std::isnan(detail::Access::r4(*this));
         case Type::Double:
             return detail::Access::r8(*this) != 0 && !std::isnan(detail::Access::r8(*this));
-        case Type::String: return static_cast<StringCell*>(cellOf(*this))->length != 0;
+        case Type::String: return asStringCell(cellOf(*this))->length != 0;
         default: return true;
     }
 }
@@ -529,7 +529,7 @@ double Value::toDoubleSlow() const
     if (!heap())
         return tag_ == Type::Undefined ? std::nan("") : numberOf(*this);
     if (tag_ == Type::String)
-        return stringToDouble(static_cast<StringCell*>(cellOf(*this))->text());
+        return stringToDouble(asStringCell(cellOf(*this))->text());
     return 0;
 }
 
@@ -566,9 +566,9 @@ std::u16string_view Value::units() const
         return vm::host::units(*this);
 #endif
     GCObject* cell = cellOf(*this);
-    if (!cell || cell->kind != CellKind::String)
+    if (!cell || internal::cellKind(cell) != CellKind::String)
         return {};
-    return static_cast<StringCell*>(cell)->text();
+    return asStringCell(cell)->text();
 }
 
 std::string_view Value::latin1() const noexcept
@@ -576,9 +576,9 @@ std::string_view Value::latin1() const noexcept
     if (tag_ != Type::String)
         return {};
     GCObject* cell = cellOf(*this);
-    if (!cell || cell->kind != CellKind::String)
+    if (!cell || internal::cellKind(cell) != CellKind::String)
         return {};
-    const auto* text = static_cast<const StringCell*>(cell);
+    const auto* text = asStringCell(cell);
     const std::uint8_t* bytes = text->latin1();
     return bytes ? std::string_view(reinterpret_cast<const char*>(bytes), text->length) : std::string_view();
 }
@@ -591,7 +591,7 @@ const StringCell* stringCellOf(const Value& v) noexcept
     if (v.type() != Type::String)
         return nullptr;
     GCObject* cell = cellOf(v);
-    return cell && cell->kind == CellKind::String ? static_cast<const StringCell*>(cell) : nullptr;
+    return cell && internal::cellKind(cell) == CellKind::String ? asStringCell(cell) : nullptr;
 }
 
 using base::isHighSurrogate;
@@ -1521,7 +1521,7 @@ std::size_t Value::stringLength() const noexcept
     if (tag_ != Type::String)
         return 0;
     GCObject* cell = cellOf(*this);
-    return cell && cell->kind == CellKind::String ? static_cast<const StringCell*>(cell)->length : 0;
+    return cell && internal::cellKind(cell) == CellKind::String ? asStringCell(cell)->length : 0;
 }
 
 std::string Value::toString() const
@@ -1544,16 +1544,16 @@ std::string Value::toString() const
     if (!cell)
         return primitiveToString(*this);
 #if SCRIPT_VM
-    if (cell->kind == CellKind::BigInt)
+    if (internal::cellKind(cell) == CellKind::BigInt)
         return vm::host::bigintText(*this);
 #endif
     ContextImpl& rt = need(*this, "toString");
     Guard guard(&rt);
 #if SCRIPT_ENGINE_TYPED
-    if (detail::isTypedCell(cell->kind))
+    if (detail::isTypedCell(internal::cellKind(cell)))
         return toUtf8(typed::toStringValue(rt.typed(), *this));
 #endif
-    if (cell->kind == CellKind::Box)
+    if (internal::cellKind(cell) == CellKind::Box)
         return static_cast<Box*>(cell)->value.toString();
     return script::toString(tag_);
 }
@@ -1572,8 +1572,8 @@ std::string Value::inspect() const
     ContextImpl& rt = need(*this, "inspect");
     Guard guard(&rt);
 #if SCRIPT_ENGINE_TYPED
-    if (detail::isTypedCell(cell->kind)) {
-        if (cell->kind == CellKind::Array) {
+    if (detail::isTypedCell(internal::cellKind(cell))) {
+        if (internal::cellKind(cell) == CellKind::Array) {
             auto* array = static_cast<typed::CSArray*>(cell);
             std::string out = "[";
             for (std::uint32_t i = 0; i < array->length; ++i) {
@@ -1588,7 +1588,7 @@ std::string Value::inspect() const
             return out + "]";
         }
         const typed::TypeInfo* type = typed::typeOfCell(cell);
-        if (cell->kind == CellKind::Instance && type) {
+        if (internal::cellKind(cell) == CellKind::Instance && type) {
             auto* instance = static_cast<typed::CSInstance*>(cell);
             std::string out = toUtf8(type->name) + " { ";
             bool first = true;
@@ -1637,8 +1637,8 @@ std::string Value::toJson(int indent) const
             default: return primitiveToString(*this);
         }
     }
-    if (cell->kind == CellKind::String)
-        return quoteJson(static_cast<StringCell*>(cell)->text());
+    if (internal::cellKind(cell) == CellKind::String)
+        return quoteJson(asStringCell(cell)->text());
     (void)indent;
     notSupported("toJson");
 }
@@ -1662,8 +1662,8 @@ bool Value::strictEquals(const Value& o) const noexcept
         case Type::Null: return true;
         case Type::Bool: return detail::Access::boolean(*this) == detail::Access::boolean(o);
         case Type::String: {
-            auto* a = static_cast<StringCell*>(cellOf(*this));
-            auto* b = static_cast<StringCell*>(cellOf(o));
+            auto* a = asStringCell(cellOf(*this));
+            auto* b = asStringCell(cellOf(o));
             return a == b || (a && b && a->text() == b->text());
         }
         default: return detail::Access::ptr(*this) == detail::Access::ptr(o);
@@ -1729,9 +1729,9 @@ Value Value::get(std::uint32_t index) const
     GCObject* cell = cellOf(*this);
     if (!cell)
         throw Error(ErrorCode::NullReference, "the value is null");
-    ContextImpl& rt = *cell->rt;
+    ContextImpl& rt = *internal::ContextImpl::ofCell(cell);
     Guard guard(&rt);
-    switch (cell->kind) {
+    switch (internal::cellKind(cell)) {
 #if SCRIPT_ENGINE_TYPED
         case CellKind::Array: {
             auto* array = static_cast<typed::CSArray*>(cell);
@@ -1747,7 +1747,7 @@ Value Value::get(std::uint32_t index) const
         }
 #endif
         case CellKind::String: {
-            auto* text = static_cast<StringCell*>(cell);
+            auto* text = asStringCell(cell);
             if (index >= text->length)
                 throw Error(ErrorCode::IndexOutOfRange, "the index is outside the string");
             if (const std::uint8_t* narrow = text->latin1())
@@ -1823,9 +1823,9 @@ void Value::set(std::uint32_t index, const Value& v)
     GCObject* cell = cellOf(*this);
     if (!cell)
         throw Error(ErrorCode::NullReference, "the value is null");
-    ContextImpl& rt = *cell->rt;
+    ContextImpl& rt = *internal::ContextImpl::ofCell(cell);
     Guard guard(&rt);
-    switch (cell->kind) {
+    switch (internal::cellKind(cell)) {
 #if SCRIPT_ENGINE_TYPED
         case CellKind::Array: {
             auto* array = static_cast<typed::CSArray*>(cell);
@@ -1958,8 +1958,8 @@ std::uint32_t Value::length() const
     GCObject* cell = cellOf(*this);
     if (!cell)
         return 0;
-    switch (cell->kind) {
-        case CellKind::String: return static_cast<StringCell*>(cell)->length;
+    switch (internal::cellKind(cell)) {
+        case CellKind::String: return asStringCell(cell)->length;
 #if SCRIPT_ENGINE_TYPED
         case CellKind::Array: return static_cast<typed::CSArray*>(cell)->length;
         case CellKind::List: return std::uint32_t(static_cast<typed::CSList*>(cell)->items.size());
@@ -1977,9 +1977,9 @@ void Value::push(const Value& v)
     GCObject* cell = cellOf(*this);
     if (!cell)
         throw Error(ErrorCode::NullReference, "the value is null");
-    Guard guard(cell->rt);
+    Guard guard(internal::ContextImpl::ofCell(cell));
 #if SCRIPT_ENGINE_TYPED
-    if (cell->kind == CellKind::List) {
+    if (internal::cellKind(cell) == CellKind::List) {
         static_cast<typed::CSList*>(cell)->add(v);
         return;
     }
@@ -2166,7 +2166,7 @@ void* Value::nativeHandle(const void* typeKey) const noexcept
     GCObject* cell = cellOf(*this);
     if (!cell)
         return nullptr;
-    if (cell->kind == CellKind::Native) {
+    if (internal::cellKind(cell) == CellKind::Native) {
         auto* native = static_cast<NativeCell*>(cell);
         return native->slot.typeKey == typeKey ? native->slot.data : nullptr;
     }

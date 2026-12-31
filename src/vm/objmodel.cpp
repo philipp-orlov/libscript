@@ -964,7 +964,7 @@ JSValue definePropertyFromDescriptor(VM& vm, JSObject* o, Key key, JSObject* des
     if (r < 0)
         return JSValue::exception();
     if (!r) {
-        std::string name = key->kind == detail::CellKind::Symbol ? std::string("symbol") : toUtf8(static_cast<StringCell*>(key)->text());
+        std::string name = cellKind(key) == detail::CellKind::Symbol ? std::string("symbol") : toUtf8(asStringCell(key)->text());
         return fail(vm, "Cannot redefine property: " + name);
     }
     return JSValue::undefined();
@@ -1006,7 +1006,7 @@ int setIntegrity(VM& vm, JSObject* o, bool frozen)
             if (ok < 0)
                 return -1;
             if (!ok)
-                return fail(vm, "Cannot redefine property: " + toUtf8(key->kind == detail::CellKind::Symbol ? StringView(u"symbol") : static_cast<StringCell*>(key)->text())), -1;
+                return fail(vm, "Cannot redefine property: " + toUtf8(cellKind(key) == detail::CellKind::Symbol ? StringView(u"symbol") : asStringCell(key)->text())), -1;
         } else {
             d.hasConfigurable = true;
             const int ok = objDefineOwnProperty(vm, o, key, d);

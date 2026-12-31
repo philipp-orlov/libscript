@@ -80,10 +80,12 @@ inline bool reserveLowAddressSpace() noexcept
     }();
     return needed;
 }
-inline mem::LocalHeap::Options payloadHeapOptions()
+/// `owner`: what `mem::LocalHeap::ownerOf` answers for a small slot of the heap.
+inline mem::LocalHeap::Options payloadHeapOptions(void* owner = nullptr)
 {
     reserveLowAddressSpace();
     mem::LocalHeap::Options options;
+    options.owner = owner;
     options.large = &payloadPool();
     options.hugeAfter = 1;  // huge pages past the first segment: splay -2.6%, earley-boyer -1.7%; a small context stays small
     return options;
@@ -413,6 +415,9 @@ using GCObject = ::script::detail::GCObject;
 struct StringCell;
 struct Box;
 struct ContextImpl;
+/// A string where a cell of any kind is named (`heap.hpp`: `isStringCell`, `asStringCell` go back).
+inline GCObject* asCell(StringCell* s) noexcept { return reinterpret_cast<GCObject*>(s); }
+inline const GCObject* asCell(const StringCell* s) noexcept { return reinterpret_cast<const GCObject*>(s); }
 
 /// An owning handle to a GC cell. Assignment and destruction maintain the
 /// reference count; the cycle collector deals with what refcounting cannot.
@@ -465,13 +470,22 @@ public:
     bool operator!=(const Ref& o) const noexcept { return p_ != o.p_; }
 
 private:
-    static GCObject* base(T* p) noexcept { return static_cast<GCObject*>(p); }
+    static GCObject* base(T* p) noexcept
+    {
+        if constexpr (std::is_same_v<T, StringCell>)
+            return asCell(p);
+        else
+            return static_cast<GCObject*>(p);
+    }
     T* p_ = nullptr;
 };
 
 }  // namespace internal
 
 namespace detail {
+
+inline void incRef(internal::StringCell* s) noexcept { incRef(internal::asCell(s)); }
+inline void decRef(internal::StringCell* s) noexcept { decRef(internal::asCell(s)); }
 
 /// The internals' key to the private representation of `Value`.
 struct Access
@@ -514,6 +528,9 @@ struct Access
             incRef(o);
         return v;
     }
+    static Value make(Type t, internal::StringCell* s) noexcept { return make(t, internal::asCell(s)); }
+    static Value adopt(Type t, internal::StringCell* s) noexcept { return adopt(t, internal::asCell(s)); }
+    static void lend(void* to, Type t, internal::StringCell* s) noexcept { lend(to, t, internal::asCell(s)); }
     /// Wrap a cell with no reference, at `to`: for a value that is never destroyed, of a cell that somebody else keeps.
     static void lend(void* to, Type t, GCObject* o) noexcept
     {

@@ -197,7 +197,7 @@ public:
                 break;
             }
             case Type::String: {
-                auto* text = static_cast<StringCell*>(detail::Access::ptr(v));
+                auto* text = asStringCell(detail::Access::ptr(v));
                 w_.u32(w_.intern(text ? text->text() : StringView()));
                 break;
             }

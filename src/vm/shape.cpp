@@ -20,7 +20,7 @@ namespace vm {
 /// Whether `key` is a whole number as text, which goes into `n`.
 static bool wholeName(Key key, std::uint32_t* n) noexcept
 {
-    return key->kind == detail::CellKind::String && startsAsIndex(key) && arrayIndexOf(key, n);
+    return cellKind(key) == detail::CellKind::String && startsAsIndex(key) && arrayIndexOf(key, n);
 }
 
 std::uint32_t Dictionary::append(Key key, std::uint8_t attrs)
@@ -268,7 +268,7 @@ Shape* Shape::after(VM& vm, Key k, std::uint8_t a)
         return nullptr;
     // A name the program's source spells is as many as the source has; one made at run time can be as many as the
     // program likes, and an object keyed by them is a dictionary, not a tree.
-    const bool runtimeName = k->kind == detail::CellKind::String && !(static_cast<StringCell*>(k)->bits & StringCell::kInSource);
+    const bool runtimeName = cellKind(k) == detail::CellKind::String && !(asStringCell(k)->bits & StringCell::kInSource);
     if (runtimeName ? runtimeTransitions >= (vm.shapesAlive() < kManyShapes ? kMaxRuntimeTransitions : kScanLimit)
                     : transitions.size() - runtimeTransitions >= kMaxSourceTransitions)
         return nullptr;
@@ -295,7 +295,7 @@ Shape* Shape::after(VM& vm, Key k, std::uint8_t a)
         n->flags |= kIndexNames;
     if ((marks & kPinned) || (!(a & attr::kConfigurable) && (a & (attr::kAccessor | attr::kWritable)) != attr::kWritable))
         n->marks = kPinned;
-    if ((marks & kSymbolNames) || k->kind != detail::CellKind::String)
+    if ((marks & kSymbolNames) || cellKind(k) != detail::CellKind::String)
         n->marks |= kSymbolNames;
     detail::incRef(k);
     if (transitions.empty() && (marks & kTaken))
@@ -817,7 +817,7 @@ bool VM::noteFields(JSObject* o, bool fresh)
         for (std::uint32_t i = std::min<std::uint32_t>(s->count, 64); i-- > 0;) {
             const Entry e = s->entryAt(i);
             // (What a constructor makes and who made an object is asked by code that watches them.)
-            if (e.key->kind == detail::CellKind::String && e.key != atoms.prototype && e.key != atoms.constructor &&
+            if (cellKind(e.key) == detail::CellKind::String && e.key != atoms.prototype && e.key != atoms.constructor &&
                 (e.attrs & attr::kWritable) && !(e.attrs & attr::kAccessor) && !isFunction(*o->slotAt(i)))
                 now |= std::uint64_t(1) << i;
         }

@@ -1946,7 +1946,7 @@ struct VM : EngineRuntime, RealmState
     /// Short joins of two interned strings and the atom they make (`concatStrings`): a name built as `"visit" + name`
     /// each time is found here, not made and then looked up. A pair met once is noted without `joined` (and no count:
     /// a pair noted by mistake only makes a join an atom); met again, the join is made an atom, and the entry holds a
-    /// count of all three.
+    /// count of all three. A collection empties the entries.
     struct JoinSeen
     {
         StringCell* head = nullptr;

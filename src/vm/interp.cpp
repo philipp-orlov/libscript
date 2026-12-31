@@ -41,8 +41,8 @@ namespace {
 /// The error of a class called without `new`, in JavaScriptCore's words: with the name the class itself has, if any.
 std::string classCallMessage(const CodeBlock* c)
 {
-    const bool named = c->name && !(c->flags & CodeBlock::kInferredName) && !static_cast<StringCell*>(c->name)->text().empty();
-    return "Cannot call a class constructor " + (named ? toUtf8(static_cast<StringCell*>(c->name)->text()) + " " : std::string()) + "without |new|";
+    const bool named = c->name && !(c->flags & CodeBlock::kInferredName) && !asStringCell(c->name)->text().empty();
+    return "Cannot call a class constructor " + (named ? toUtf8(asStringCell(c->name)->text()) + " " : std::string()) + "without |new|";
 }
 
 /// SetFunctionName for a function made under a computed key: the key's text, a symbol's description in brackets, an
@@ -55,29 +55,29 @@ void setFunctionName(VM& vm, JSValue fnv, Key key, const char* prefix)
     if (f->flags & JSFunction::kNative)
         return;
     readImageName(vm, f->code);
-    const bool hasName = f->code->name && !static_cast<StringCell*>(f->code->name)->text().empty();
+    const bool hasName = f->code->name && !asStringCell(f->code->name)->text().empty();
     if (hasName)
         return;
     Key name;
     if (key == vm.namingSymbol && !*prefix) {
         name = vm.symbolsName;
         detail::incRef(name);
-    } else if (key->kind == detail::CellKind::String && static_cast<StringCell*>(key)->interned && !*prefix) {
+    } else if (cellKind(key) == detail::CellKind::String && asStringCell(key)->interned && !*prefix) {
         name = key;
         detail::incRef(name);
     } else {
         String text;
-        if (key->kind == detail::CellKind::Symbol) {
+        if (cellKind(key) == detail::CellKind::Symbol) {
             const auto* sym = static_cast<const ecmascript::SymbolCell*>(key);
             if (sym->hasDescription)
                 text = u"[" + sym->description + u"]";
         } else {
-            text = String(static_cast<StringCell*>(key)->text());
+            text = String(asStringCell(key)->text());
         }
         if (*prefix)
             text = fromUtf8(prefix) + text;
         name = vm.internKey(StringView(text));
-        if (key->kind == detail::CellKind::Symbol && !*prefix)
+        if (cellKind(key) == detail::CellKind::Symbol && !*prefix)
             vm.namingSymbol = key, vm.symbolsName = name;
     }
     if (f->flags & JSFunction::kLazyProps) {
@@ -778,7 +778,7 @@ JSValue forInKeysNow(VM& vm, JSValue value, bool* own)
             // list, and nothing above it for its names to hide.
             bool any = false;
             for (const Shape* sh = o->shapeOf(vm); sh && sh->count && !any; sh = sh->parent)
-                any = sh->key->kind == detail::CellKind::String && (sh->attrs & attr::kEnumerable);
+                any = cellKind(sh->key) == detail::CellKind::String && (sh->attrs & attr::kEnumerable);
             if (!any && !(o->cls() == ObjClass::Function && (static_cast<JSFunction*>(o)->flags & JSFunction::kLazyProps)))
                 return;
         }
@@ -801,7 +801,7 @@ JSValue forInKeysNow(VM& vm, JSValue value, bool* own)
                     indexes.push_back(i);
         }
         o->forEachOwn(vm, [&](Key k, std::uint8_t attrs, JSValue) {
-            if (k->kind != detail::CellKind::String)
+            if (cellKind(k) != detail::CellKind::String)
                 return;
             if (!(attrs & attr::kEnumerable)) {
                 level.push_back(k);  // hides the same name further up, though it is not listed
@@ -837,7 +837,7 @@ JSValue forInKeysNow(VM& vm, JSValue value, bool* own)
         bool clean = true;
         const auto noNames = [&](JSObject* p) {
             p->forEachOwn(vm, [&](Key k, std::uint8_t attrs, JSValue) {
-                clean = clean && !(k->kind == detail::CellKind::String && (attrs & attr::kEnumerable));
+                clean = clean && !(cellKind(k) == detail::CellKind::String && (attrs & attr::kEnumerable));
             });
         };
         for (JSObject* p = o->proto(vm); p && clean; p = p->proto(vm)) {
@@ -872,7 +872,7 @@ JSValue forInKeysNow(VM& vm, JSValue value, bool* own)
             result->reserve(vm, count);
             for (std::uint32_t i = 0; i < count && clean; ++i) {
                 const Entry e = shape->entryAt(i);
-                if (e.key->kind != detail::CellKind::String || !(e.attrs & attr::kEnumerable))
+                if (cellKind(e.key) != detail::CellKind::String || !(e.attrs & attr::kEnumerable))
                     continue;
                 std::uint32_t index;
                 if (arrayIndexOf(e.key, &index))
@@ -1002,7 +1002,7 @@ static Key takeKeyOnce(VM& vm, const CodeBlock* code, std::uint32_t at, JSValue 
 /// A read of, or a store to, a lexical binding of the global scope whose declaration has not run.
 static void throwUninitialized(VM& vm, Key name)
 {
-    vm.throwError(ErrorCode::ReferenceError, "Cannot access '" + toUtf8(static_cast<StringCell*>(name)->text()) + "' before initialization");
+    vm.throwError(ErrorCode::ReferenceError, "Cannot access '" + toUtf8(asStringCell(name)->text()) + "' before initialization");
 }
 
 /// The value of the global `name` of `reader`, an accessor under the key `own`: of the host's code its copy of an accessor
@@ -1044,7 +1044,7 @@ static bool checkGlobal(VM& vm, Key name, unsigned kind)
 {
     JSObject* g = vm.global;
     auto declared = [&] {
-        vm.throwError(ErrorCode::SyntaxError, "Identifier '" + toUtf8(static_cast<StringCell*>(name)->text()) + "' has already been declared");
+        vm.throwError(ErrorCode::SyntaxError, "Identifier '" + toUtf8(asStringCell(name)->text()) + "' has already been declared");
         return false;
     };
     const Key lex = vm.lexicalKeyOf(name);
@@ -1066,7 +1066,7 @@ static bool checkGlobal(VM& vm, Key name, unsigned kind)
         ok = !d.isAccessor() && d.writable && d.enumerable;
     }
     if (!ok)
-        vm.throwError(ErrorCode::TypeError, "Cannot declare global " + std::string(kind == 2 ? "function" : "variable") + " '" + toUtf8(static_cast<StringCell*>(name)->text()) + "'");
+        vm.throwError(ErrorCode::TypeError, "Cannot declare global " + std::string(kind == 2 ? "function" : "variable") + " '" + toUtf8(asStringCell(name)->text()) + "'");
     return ok;
 }
 
@@ -1911,7 +1911,7 @@ void learnElemStore(VM& vm, CodeBlock* code, std::size_t at, JSObject* o, std::u
         return;
     double numeric;
     InlineCache found;
-    if (o->cls() != ObjClass::TypedArray && o->cls() != ObjClass::String && (!hasElems(o) || key->kind == detail::CellKind::Symbol) &&
+    if (o->cls() != ObjClass::TypedArray && o->cls() != ObjClass::String && (!hasElems(o) || cellKind(key) == detail::CellKind::Symbol) &&
         key != vm.atoms.symHasInstance && !canonicalNumericIndex(key, &numeric) && cacheable(vm, o)) {
         if (o->h.shape == before)
             learnOwnWrite(vm, found, o, key);
@@ -3466,7 +3466,7 @@ L_LoadUninit:
     NEXT();
 L_CheckInit:
     if (R[ins->a].isUninit()) [[unlikely]] {
-        vm.throwError(ErrorCode::ReferenceError, "Cannot access '" + toUtf8(static_cast<StringCell*>(atoms[ins->b])->text()) +
+        vm.throwError(ErrorCode::ReferenceError, "Cannot access '" + toUtf8(asStringCell(atoms[ins->b])->text()) +
                                                      "' before initialization");
         FAIL();
     }
@@ -3514,7 +3514,7 @@ L_GetGlobalOrUndef: {
             NEXT();
         }
         fr->pc = pc;  // the error's stack is taken as it is made: it needs this instruction's place
-        vm.throwError(ErrorCode::ReferenceError, toUtf8(static_cast<StringCell*>(key)->text()) + " is not defined");
+        vm.throwError(ErrorCode::ReferenceError, toUtf8(asStringCell(key)->text()) + " is not defined");
         FAIL();
     }
     fr->pc = pc;
@@ -3565,7 +3565,7 @@ L_PutGlobal: {
     }
     if (!slot && STRICT() && !hasProperty(vm, toJSValue(g), key)) {
         fr->pc = pc;  // the error's stack is taken as it is made: it needs this instruction's place
-        vm.throwError(ErrorCode::ReferenceError, toUtf8(static_cast<StringCell*>(key)->text()) + " is not defined");
+        vm.throwError(ErrorCode::ReferenceError, toUtf8(asStringCell(key)->text()) + " is not defined");
         FAIL();
     }
     fr->pc = pc;
@@ -5772,7 +5772,7 @@ L_IterNext: {
 }
 
 L_NewPrivateName: {
-    JSValue sym = vm.newSymbol(static_cast<StringCell*>(atoms[ins->b])->text(), true);
+    JSValue sym = vm.newSymbol(asStringCell(atoms[ins->b])->text(), true);
     static_cast<ecmascript::SymbolCell*>(sym.asCell())->isPrivate = true;
     SET(ins->a, sym);
     NEXT();
@@ -6093,7 +6093,7 @@ std::uint64_t stepInstruction(VM& vm, std::uint32_t index)
                 top.push_back({v, k});
             std::sort(top.rbegin(), top.rend());
             for (std::size_t i = 0; i < top.size() && i < 40; ++i)
-                std::fprintf(stderr, "STEP %5.1f%% %s:%u @%u %s\n", 100. * top[i].first / from, top[i].second.first->name ? toUtf8(static_cast<StringCell*>(top[i].second.first->name)->text()).c_str() : "-", std::uint32_t(top[i].second.first->code.size()), top[i].second.second, opName(top[i].second.first->code[top[i].second.second].opcode()));
+                std::fprintf(stderr, "STEP %5.1f%% %s:%u @%u %s\n", 100. * top[i].first / from, top[i].second.first->name ? toUtf8(asStringCell(top[i].second.first->name)->text()).c_str() : "-", std::uint32_t(top[i].second.first->code.size()), top[i].second.second, opName(top[i].second.first->code[top[i].second.second].opcode()));
         }
     }
 #endif
@@ -6164,7 +6164,7 @@ void countHelper(CodeBlock* code, std::uint32_t index, unsigned long from)
     if (!at.second++) {
         const InlineSite* const in = code->siteAt(index);
         const auto name = [](const CodeBlock* c) {
-            return (c->name ? toUtf8(static_cast<StringCell*>(c->name)->text()) : std::string("anon")) + ":" + std::to_string(c->lines.empty() ? 0u : unsigned(positionLine(c->lines[0])));
+            return (c->name ? toUtf8(asStringCell(c->name)->text()) : std::string("anon")) + ":" + std::to_string(c->lines.empty() ? 0u : unsigned(positionLine(c->lines[0])));
         };
         at.first = std::string(opName(code->code[index].opcode())) + " @" + std::to_string(index) + " " + (in && in->callee ? name(in->callee) + " in " : "") + name(code);
     }
@@ -6232,7 +6232,7 @@ int jitPutGlobal(VM& vm, std::uint32_t index)
     }
     const bool strict = c.code->strictAt(index);
     if (!slot && strict && !hasProperty(vm, toJSValue(g), key)) {
-        vm.throwError(ErrorCode::ReferenceError, toUtf8(static_cast<StringCell*>(key)->text()) + " is not defined");
+        vm.throwError(ErrorCode::ReferenceError, toUtf8(asStringCell(key)->text()) + " is not defined");
         return 0;
     }
     if (!setProperty(vm, toJSValue(g), key, c.R[ins->b], strict) && !vm.exception.isUndefined())
@@ -6274,7 +6274,7 @@ int jitGetGlobal(VM& vm, std::uint32_t index)
             setReg(vm, c.R[ins->a], JSValue::undefined());
             return 1;
         }
-        vm.throwError(ErrorCode::ReferenceError, toUtf8(static_cast<StringCell*>(key)->text()) + " is not defined");
+        vm.throwError(ErrorCode::ReferenceError, toUtf8(asStringCell(key)->text()) + " is not defined");
         return 0;
     }
     JSValue v = getProperty(vm, toJSValue(g), key);
@@ -6335,7 +6335,7 @@ static bool megaFindRead(VM& vm, JSObject* o, Key key, bool lasting, MegaEntry* 
     // A name that is an index, or a typed array's, and `length` may be answered by elements: only that a plain object has none is
     // kept, and where it has a `length`. What has elements has no slots in place, or it is a String, whose shape no plain object has (`setProto`, `stringCtor`).
     double numeric;
-    const bool isLength = key == vm.atoms.length, element = isLength || (key->kind == detail::CellKind::String && canonicalNumericIndex(key, &numeric));
+    const bool isLength = key == vm.atoms.length, element = isLength || (cellKind(key) == detail::CellKind::String && canonicalNumericIndex(key, &numeric));
     if (element && (o->cls() != ObjClass::Plain || !o->h.aux || o->isDictionary(vm)))
         return false;
     // A dictionary only once a site's cache took it (the table does not count its reads: a dictionary marked cached gives

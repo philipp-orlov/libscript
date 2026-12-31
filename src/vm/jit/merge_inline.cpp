@@ -1389,7 +1389,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
     // `Function.prototype.call` as the engine made it, for the `f.call(...)` sites: the first test of their guard.
     JSValue callNative = JSValue::undefined();
     if (ssaTier && vm.protos.function) {
-        const JSValue* slot = vm.protos.function->findOwn(vm, vm.ctx.intern(StringView(u"call")));
+        const JSValue* slot = vm.protos.function->findOwn(vm, asCell(vm.ctx.intern(StringView(u"call"))));
         if (slot && isFunction(*slot)) {
             auto* f = static_cast<JSFunction*>(asObject(*slot));
             if ((f->flags & JSFunction::kNative) && f->rare() && f->rare()->native == vm.functionCallNative)
@@ -1400,7 +1400,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
     // (`argsListIs`), which the compiled test reads as a constant.
     JSValue applyNative = JSValue::undefined();
     if (ssaTier && vm.protos.function) {
-        const JSValue* slot = vm.protos.function->findOwn(vm, vm.ctx.intern(StringView(u"apply")));
+        const JSValue* slot = vm.protos.function->findOwn(vm, asCell(vm.ctx.intern(StringView(u"apply"))));
         if (slot && isFunction(*slot)) {
             auto* f = static_cast<JSFunction*>(asObject(*slot));
             if ((f->flags & JSFunction::kNative) && f->rare() && f->rare()->native == vm.functionApplyNative)
@@ -1674,9 +1674,9 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                     }
                     std::fprintf(stderr, "refused: %s%s line %u size %zu > %u, ran %u of %u (called from %s)\n",
                                  (C->flags & CodeBlock::kBuiltin) ? "builtin " : "",
-                                 C->name ? toUtf8(static_cast<StringCell*>(C->name)->text()).c_str() : "anon",
+                                 C->name ? toUtf8(asStringCell(C->name)->text()).c_str() : "anon",
                                  C->lines.empty() ? 0u : unsigned(positionLine(C->lines[0])), C->code.size(), kMergeMaxCallee,
-                                 ran, makers, c->name ? toUtf8(static_cast<StringCell*>(c->name)->text()).c_str() : "anon");
+                                 ran, makers, c->name ? toUtf8(asStringCell(c->name)->text()).c_str() : "anon");
                 }
 #endif
                 continue;
@@ -1766,8 +1766,8 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
         if (std::getenv("T2INL"))
             std::fprintf(stderr, "no room: %s at %u of %s (%u sites, %u added, cost %u)\n",
-                         s->callee->name ? toUtf8(static_cast<StringCell*>(s->callee->name)->text()).c_str() : "anon", s->at,
-                         c->name ? toUtf8(static_cast<StringCell*>(c->name)->text()).c_str() : "anon", normal, added, s->cost);
+                         s->callee->name ? toUtf8(asStringCell(s->callee->name)->text()).c_str() : "anon", s->at,
+                         c->name ? toUtf8(asStringCell(c->name)->text()).c_str() : "anon", normal, added, s->cost);
 #endif
         if (!s->construct && !s->getter && !s->trap && s->native.isUndefined())
             leftOut(s->at, s->callee);
@@ -2999,7 +2999,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
     }
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     if (std::getenv("T2INL")) {
-        auto nm = [](const CodeBlock* b) { return b->name ? toUtf8(static_cast<StringCell*>(b->name)->text()) : std::string("anon"); };
+        auto nm = [](const CodeBlock* b) { return b->name ? toUtf8(asStringCell(b->name)->text()) : std::string("anon"); };
         std::fprintf(stderr, "merge%s %s line %u: %zu -> %zu instructions, sites:", hot ? " (hot)" : more ? " (loop)" : "", nm(c).c_str(),
                      c->lines.empty() ? 0u : unsigned(positionLine(c->lines[0])), c->code.size(), d->code.size());
         for (const Site& s : sites)

@@ -274,7 +274,7 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
     if (trace)
         std::fprintf(stderr, "%.2f graph exit%s %s:%u #%u @%u %s kind %d note %d teach @%u %s, tries %u\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(),
                      tier2Current(code) && code->tier2->graph == table ? "" : " (old)",
-                     code->name ? toUtf8(static_cast<StringCell*>(code->name)->text()).c_str() : "anon",
+                     code->name ? toUtf8(asStringCell(code->name)->text()).c_str() : "anon",
                      code->lines.empty() ? 0u : unsigned(positionLine(code->lines[0])), at, x.bc, opName(code->code[x.bc].opcode()), int(x.kind),
                      int(note), x.teach, x.teach < code->code.size() ? opName(code->code[x.teach].opcode()) : "entry", unsigned(code->tier2Tries));
 #endif
@@ -355,6 +355,14 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table
     }
 }
 
+/// `tst` of the byte of the cell in `cell` that says a string (`StringCell::kTag`), which it leaves in `t`: NE for one.
+inline void testStringTag(A64& a, int t, int cell)
+{
+    a.rawMem(A64::At::LdrB, t, cell, std::int32_t(offsetof(StringCell, gcFlags)));
+    std::uint32_t f = 0;
+    A64::rawLogical(StringCell::kTag, false, &f);
+    a.raw(0x72000000u | f | unsigned(t) << 5 | 31u);
+}
 struct GraphJob;
 /// Ends a job. `helpers`: whether the context lets helpers work.
 struct EndGraphJob
@@ -653,12 +661,8 @@ const GraphStubs& graphStubs()
             rrr(0xAA000000u, kOut, kOut, kTag);
             a.ret();
             a.bind(name);
-            a.rawMem(At::LdrSB, kVal, kKey, 7);
-            cmpWI(kVal, 0);
-            a.rawCond(11, no);  // (LT: a cell of the VM)
-            a.rawMem(At::LdrB, kVal, kKey, kGcKind);
-            cmpWI(kVal, unsigned(detail::CellKind::String));
-            a.rawCond(NE, no);
+            testStringTag(a, kVal, kKey);
+            a.rawCond(EQ, no);
             a.rawMem(At::LdrW, kVal, kKey, kStrLength);
             cmpWI(kVal, 1);
             a.rawCond(NE, no);
@@ -689,9 +693,8 @@ const GraphStubs& graphStubs()
             constexpr int LO = 3, HI = 8, LT = 11;
             const auto tstCell = [&](int r) { rrr(0xEA000000u, 31, r, kNotCell); };
             const auto isName = [&](int r, Label& no) {
-                a.rawMem(At::LdrB, kVal, r, kGcKind);
-                cmpWI(kVal, unsigned(detail::CellKind::String));
-                a.rawCond(NE, no);
+                testStringTag(a, kVal, r);
+                a.rawCond(EQ, no);
                 a.rawMem(At::LdrB, kVal, r, kStrInterned);
                 a.rawZero(false, false, kVal, no);
             };
@@ -840,9 +843,8 @@ const GraphStubs& graphStubs()
             a.rawMem(At::LdrSB, kOut, kKey, 7);
             cmpWI(kOut, 0);
             a.rawCond(LT, object);
-            a.rawMem(At::LdrB, kOut, kKey, kGcKind);
-            cmpWI(kOut, unsigned(detail::CellKind::String));
-            a.rawCond(NE, unknown);
+            testStringTag(a, kOut, kKey);
+            a.rawCond(EQ, unknown);
             a.rawMem(At::LdrX, kOut, kKey, kStrHash);
             a.rawZero(false, true, kOut, unknown);
             {
@@ -852,12 +854,8 @@ const GraphStubs& graphStubs()
                 a.bind(other);
                 tst(kKeyOf, kNotCell);
                 a.rawCond(NE, next);
-                a.rawMem(At::LdrSB, 0, kKeyOf, 7);
-                cmpWI(0, 0);
-                a.rawCond(LT, next);
-                a.rawMem(At::LdrB, 0, kKeyOf, kGcKind);
-                cmpWI(0, unsigned(detail::CellKind::String));
-                a.rawCond(NE, next);
+                testStringTag(a, 0, kKeyOf);
+                a.rawCond(EQ, next);
                 a.rawMem(At::LdrX, 0, kKeyOf, kStrHash);
                 a.rawMem(At::LdrX, 17, kKey, kStrHash);
                 rrr(0xEB000000u, 31, 0, 17);
@@ -962,9 +960,8 @@ const GraphStubs& graphStubs()
             {
                 // A short string that is an atom is another key than all with other bits (`storedKey`).
                 Label next, none, have;
-                a.rawMem(At::LdrB, kOut, kKey, kGcKind);
-                cmpWI(kOut, unsigned(detail::CellKind::String));
-                a.rawCond(NE, slow);
+                testStringTag(a, kOut, kKey);
+                a.rawCond(EQ, slow);
                 a.rawMem(At::LdrB, kOut, kKey, kStrInterned);
                 a.rawZero(false, false, kOut, slow);
                 a.rawMem(At::LdrW, kOut, kKey, kStrLength);
@@ -1830,11 +1827,16 @@ struct GraphEmit
             cond(NE, bad);
             return;
         }
-        A64::rawLogical(0x80, false, &f);
-        a.raw(0x72000000u | f | unsigned(kT3) << 5 | kZ);
+        if (set == ty::Str) {
+            testStringTag(a, kT3, r);
+            cond(EQ, bad);
+            return;
+        }
+        ld(At::LdrB, kT3, r, kHdrKind);
+        cmpWI(kT3, 0);
         cond(NE, bad);
         ld(At::LdrB, kT3, r, kGcKind);
-        cmpWI(kT3, int(set == ty::Str ? detail::CellKind::String : detail::CellKind::BigInt));
+        cmpWI(kT3, int(detail::CellKind::BigInt));
         cond(NE, bad);
     }
     /// The holes of the array in `arr` read as undefined, as far as the prototypes go; else `bad`.
@@ -3057,8 +3059,8 @@ struct GraphEmit
             cmpW(kT3, kT2);
             cond(EQ, end);
             ld(At::StrB, kT2, s, kStrBits);
-            ld(At::LdrW, kT3, s, std::int32_t(offsetof(detail::GCObject, cellBytes)));
-            a.rawImm(kT2, TraceHeap::kMaxSmall);
+            ld(At::LdrW, kT3, s, std::int32_t(offsetof(StringCell, cellBytes)));
+            a.rawImm(kT2, StringCell::Bytes::kNoShape | TraceHeap::kMaxSmall);
             cmpW(kT3, kT2);
             cond(HI, large);
             a.bind(end);
@@ -3514,14 +3516,13 @@ struct GraphEmit
                     cmpX(x, kOff);
                     cond(HS, number);
                 }
-                ld(At::LdrB, kT3, x, kHdrKind);
+                testStringTag(a, kT3, x);
+                cond(NE, str);
                 std::uint32_t f = 0;
                 A64::rawLogical(0x80, false, &f);
                 a.raw(0x72000000u | f | unsigned(kT3) << 5 | kZ);
                 cond(NE, yes);
                 ld(At::LdrB, kT3, x, kGcKind);
-                cmpWI(kT3, int(detail::CellKind::String));
-                cond(EQ, str);
                 cmpWI(kT3, int(detail::CellKind::BigInt));
                 cond(NE, yes);
                 ld(At::LdrW, kT3, x, kBigCount);
@@ -3581,16 +3582,9 @@ struct GraphEmit
         a.rawBranch(end);
         a.bind(notObject);
         {
-            Label other;
-            std::uint32_t f = 0;
-            A64::rawLogical(0x80, false, &f);
-            a.raw(0x72000000u | f | unsigned(kT3) << 5 | kZ);
-            cond(NE, other);
-            ld(At::LdrB, kT3, x, kGcKind);
-            cmpWI(kT3, int(detail::CellKind::String));
+            testStringTag(a, kT3, x);
             name(4);
-            cond(EQ, end);
-            a.bind(other);
+            cond(NE, end);
             const graph::List<int> r = kept(keptFor(v));
             movX(kT0, x);
             const std::int32_t room = save(r);
@@ -3770,8 +3764,17 @@ struct GraphEmit
                 cond(EQ, no);
                 tstX(kT3, kNotCell);
                 cond(NE, call);
-                ld(At::LdrB, kT3, x, kGcKind);
-                ld(At::LdrB, kT2, y, kGcKind);
+                // (A string has its kind nowhere: `String` for one.)
+                for (const auto& [t, cell] : {std::pair<int, int>{kT3, x}, {kT2, y}}) {
+                    Label text, have;
+                    testStringTag(a, t, cell);
+                    cond(NE, text);
+                    ld(At::LdrB, t, cell, kGcKind);
+                    a.rawBranch(have);
+                    a.bind(text);
+                    a.rawImm(t, std::uint64_t(detail::CellKind::String));
+                    a.bind(have);
+                }
                 cmpWI(kT3, int(detail::CellKind::Symbol));
                 cond(EQ, no);
                 cmpWI(kT2, int(detail::CellKind::Symbol));
@@ -3798,17 +3801,16 @@ struct GraphEmit
                 cond(NE, no);
                 // Two strings of different lengths, or both in the table of names: they differ.
                 Label call, text;
-                ld(At::LdrB, kT3, x, kGcKind);
-                cmpWI(kT3, int(detail::CellKind::String));
+                testStringTag(a, kT3, x);
                 // (Of other kinds only a BigInt has equals: a symbol is itself.)
-                cond(EQ, text);
+                cond(NE, text);
+                ld(At::LdrB, kT3, x, kGcKind);
                 cmpWI(kT3, int(detail::CellKind::BigInt));
                 cond(NE, no);
                 a.rawBranch(call);
                 a.bind(text);
-                ld(At::LdrB, kT3, y, kGcKind);
-                cmpWI(kT3, int(detail::CellKind::String));
-                cond(NE, no);
+                testStringTag(a, kT3, y);
+                cond(EQ, no);
                 texts(x, y, yes, no);
                 a.bind(call);
             }
@@ -5679,7 +5681,10 @@ struct GraphEmit
             a.rawAdd(2, 3, kStrChars);
             cmpX(1, 2);
             cond(NE, other);
-            ld(At::LdrW, 1, 3, std::int32_t(offsetof(detail::GCObject, cellBytes)));
+            ld(At::LdrW, 1, 3, std::int32_t(offsetof(StringCell, cellBytes)));
+            std::uint32_t top = 0;
+            A64::rawLogical(~StringCell::Bytes::kNoShape, false, &top);
+            a.raw(0x12000000u | top | 1u << 5 | 1u);  // and w1: `StringCell::Bytes`
             a.raw(0x11000000u | unsigned(kStrChars / 2 + 1) << 10 | 0u << 5 | 2u);
             a.raw(0x6B000000u | 2u << 16 | 1u << 10 | 1u << 5 | 31u);
             cond(LO, other);
@@ -5695,7 +5700,10 @@ struct GraphEmit
             ld(At::LdrW, 0, s, std::int32_t(detail::kCellCountOffset));
             a.rawZero(true, false, 0, other);
             ld(At::LdrW, 0, s, kStrLength);
-            ld(At::LdrW, 1, s, std::int32_t(offsetof(detail::GCObject, cellBytes)));
+            ld(At::LdrW, 1, s, std::int32_t(offsetof(StringCell, cellBytes)));
+            std::uint32_t top = 0;
+            A64::rawLogical(~StringCell::Bytes::kNoShape, false, &top);
+            a.raw(0x12000000u | top | 1u << 5 | 1u);  // and w1: `StringCell::Bytes`
             a.raw(0x11000000u | unsigned(kStrChars / 2 + 1) << 10 | 0u << 5 | 2u);  // add w2, w0, #: units to the end of the next one
             a.raw(0x6B000000u | 2u << 16 | 1u << 10 | 1u << 5 | 31u);              // cmp w1, w2, lsl #1
             cond(LO, other);
@@ -6964,7 +6972,7 @@ struct GraphEmit
         std::string s = std::string(how) + opName(in.opcode());
         const auto atom = [&](std::uint32_t k) {
             const JSValue v = JSValue::cell(reinterpret_cast<CellPtr>(const_cast<void*>(static_cast<const void*>(code.atoms[k]))));
-            return isString(v) ? "." + toUtf8(static_cast<StringCell*>(v.asCell())->text()) : std::string("[symbol]");
+            return isString(v) ? "." + toUtf8(asStringCell(v.asCell())->text()) : std::string("[symbol]");
         };
         if (in.opcode() == Op::GetProp)
             s += atom(in.c);
@@ -7433,14 +7441,8 @@ struct GraphEmit
             cond(NE, rest);
             movX(kT1, x);
             // (An object has something else where other cells have their kind.)
-            std::uint32_t f = 0;
-            A64::rawLogical(0x80, false, &f);
-            ld(At::LdrB, kT3, x, kHdrKind);
-            a.raw(0x72000000u | f | unsigned(kT3) << 5 | kZ);
-            cond(NE, have);
-            ld(At::LdrB, kT3, x, kGcKind);
-            cmpWI(kT3, int(detail::CellKind::String));
-            cond(NE, have);
+            testStringTag(a, kT3, x);
+            cond(EQ, have);
             ld(At::LdrB, kT3, x, kStrInterned);
             a.rawZero(false, false, kT3, look);
             a.bind(have);

@@ -35,7 +35,7 @@ std::size_t hashValue(const Value& v) noexcept
             return std::size_t(bits);
         }
         case Type::String: {
-            auto* s = static_cast<StringCell*>(detail::Access::ptr(v));
+            auto* s = asStringCell(detail::Access::ptr(v));
             return s->hash();
         }
         default:
@@ -60,8 +60,8 @@ bool valueEquals(const Value& a, const Value& b) noexcept
         case Type::Float: return detail::Access::r4(a) == detail::Access::r4(b);
         case Type::Double: return detail::Access::r8(a) == detail::Access::r8(b);
         case Type::String: {
-            auto* x = static_cast<StringCell*>(detail::Access::ptr(a));
-            auto* y = static_cast<StringCell*>(detail::Access::ptr(b));
+            auto* x = asStringCell(detail::Access::ptr(a));
+            auto* y = asStringCell(detail::Access::ptr(b));
             return x == y || (x && y && x->text() == y->text());
         }
         default: return detail::Access::ptr(a) == detail::Access::ptr(b);
@@ -72,7 +72,7 @@ const TypeInfo* typeOfCell(const GCObject* cell) noexcept
 {
     if (!cell)
         return nullptr;
-    switch (cell->kind) {
+    switch (cellKind(cell)) {
         case CellKind::Instance: return static_cast<const CSInstance*>(cell)->type;
         case CellKind::Array: return static_cast<const CSArray*>(cell)->elemType;
         case CellKind::Delegate: return static_cast<const CSDelegate*>(cell)->type;

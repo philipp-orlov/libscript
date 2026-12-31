@@ -102,7 +102,7 @@ void Runtime::unloadUnusedUnits() noexcept
     ctx.allCells(cells);
     for (const GCObject* cell : cells) {
         keepType(typeOfCell(cell));
-        if (cell->kind == CellKind::Delegate)
+        if (cellKind(cell) == CellKind::Delegate)
             keepMethod(static_cast<const CSDelegate*>(cell)->method);
     }
     // A later unit may still have named one of them, by the name of its class.

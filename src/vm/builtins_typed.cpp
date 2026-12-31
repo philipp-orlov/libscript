@@ -1022,7 +1022,7 @@ JSValue asciiString(VM& vm, std::size_t length, Fill fill)
     if (length >= ContextImpl::kLatin1Length) {
         StringCell* cell = vm.ctx.newStringLatin1(length);
         fill(const_cast<std::uint8_t*>(cell->latin1()));
-        return fromValue(vm, detail::Access::adopt(Type::String, cell));
+        return fromValue(vm, detail::Access::adopt(Type::String, asCell(cell)));
     }
     if (length <= ContextImpl::kInternedLength) {
         char16_t local[ContextImpl::kInternedLength];
@@ -1031,7 +1031,7 @@ JSValue asciiString(VM& vm, std::size_t length, Fill fill)
     }
     StringCell* cell = vm.ctx.newStringUnset(length);
     fill(cell->mutableChars());
-    return fromValue(vm, detail::Access::adopt(Type::String, cell));
+    return fromValue(vm, detail::Access::adopt(Type::String, asCell(cell)));
 }
 
 NATIVE(bytesToBase64)

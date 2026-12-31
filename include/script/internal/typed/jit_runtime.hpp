@@ -42,8 +42,7 @@ inline constexpr std::int64_t kTypeVtableOffset = offsetof(TypeInfo, vtable);
 #if defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif
-static_assert(sizeof(CSInstance) == 48 && sizeof(CSArray) == 48 && sizeof(StringCell) == 48,
-              "the small cells should fill the padding of their header");
+static_assert(sizeof(CSInstance) == 48 && sizeof(CSArray) == 48, "the small cells should fill the padding of their header");
 inline constexpr std::int64_t instanceSlotOffset(std::uint32_t slot) noexcept
 {
     return std::int64_t(sizeof(CSInstance)) + std::int64_t(slot) * 16;

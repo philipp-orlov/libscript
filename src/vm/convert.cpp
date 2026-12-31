@@ -17,7 +17,7 @@ Type typeOfCell(const detail::GCObject* cell) noexcept
 {
     if (isVmCell(cell))
         return Type::Object;
-    switch (cell->kind) {
+    switch (cellKind(cell)) {
         case detail::CellKind::String: return Type::String;
         case detail::CellKind::Symbol: return Type::Symbol;
         case detail::CellKind::BigInt: return Type::BigInt;
@@ -67,7 +67,7 @@ Key toPropertyKey(VM& vm, JSValue v)
             }
             Key& slot = chunk[std::size_t(i) % VM::kSmallIndexKeys];
             if (!slot) {
-                slot = vm.ctx.intern(numberToString(double(i)));
+                slot = asCell(vm.ctx.intern(numberToString(double(i))));
                 detail::incRef(slot);  // the table's own count: a sweep of unused names must leave it be
             }
             detail::incRef(slot);
@@ -77,7 +77,7 @@ Key toPropertyKey(VM& vm, JSValue v)
     Key s = nullptr;
     if (isString(v)) {
         StringCell* text = asString(v);
-        s = text->interned ? text : vm.ctx.atomize(text);
+        s = asCell(text->interned ? text : vm.ctx.atomize(text));
     } else if (isSymbol(v)) {
         s = v.asCell();
     } else if (v.isNumber()) {
@@ -86,7 +86,7 @@ Key toPropertyKey(VM& vm, JSValue v)
         static_assert(VM::kNumberNames == 1024, "the top ten bits index the table");
         VM::NumberText& kept = vm.numberNameOf(v);
         if (!kept.text || kept.bits != v.bits) {
-            s = vm.ctx.intern(numberToString(v.asNumber()));
+            s = asCell(vm.ctx.intern(numberToString(v.asNumber())));
             if (kept.text)
                 detail::decRef(kept.text);
             kept = {v.bits, s};
@@ -165,9 +165,9 @@ JSValue concatStrings(VM& vm, JSValue a, JSValue b)
             if (seen.head != x || seen.tail != y) {
                 // Met once: noted, and made as any other join (which may yet be appended to in place).
                 if (const VM::JoinSeen& old = place[1]; old.joined) {
-                    detail::decRef(old.head);
-                    detail::decRef(old.tail);
-                    detail::decRef(old.joined);
+                    detail::decRef(asCell(old.head));
+                    detail::decRef(asCell(old.tail));
+                    detail::decRef(asCell(old.joined));
                 }
                 place[1] = place[0];
                 place[0] = VM::JoinSeen{x, y, nullptr};
@@ -175,9 +175,9 @@ JSValue concatStrings(VM& vm, JSValue a, JSValue b)
             }
             const JSValue atom = fromValue(vm, vm.ctx.concat(x->text(), y->text()));  // interned, being short
             seen.joined = asString(atom);
-            detail::incRef(x);
-            detail::incRef(y);
-            detail::incRef(seen.joined);
+            detail::incRef(asCell(x));
+            detail::incRef(asCell(y));
+            detail::incRef(asCell(seen.joined));
             return atom;
         }
         return joined(vm, x, y);  // not interned: what is made is rarely asked for again

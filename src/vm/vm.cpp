@@ -630,7 +630,7 @@ void appendFrame(std::string& out, const CodeBlock* owner, const char* unnamed, 
     out += "\n    at ";
     const std::size_t before = out.size();
     if (owner->name)
-        base::appendUtf8FromUtf16(static_cast<StringCell*>(owner->name)->text(), out);
+        base::appendUtf8FromUtf16(asStringCell(owner->name)->text(), out);
     if (out.size() == before)
         out += unnamed;
     out += " (";
@@ -757,7 +757,7 @@ Key VM::lexicalKeyFor(Key name)
 {
     if (Key have = lexicalKeyOf(name))
         return have;
-    JSValue sym = newSymbol(static_cast<StringCell*>(name)->text(), true);
+    JSValue sym = newSymbol(asStringCell(name)->text(), true);
     static_cast<ecmascript::SymbolCell*>(sym.asCell())->isPrivate = true;
     detail::incRef(name);
     lexicalKeys.emplace(name, sym.asCell());
@@ -768,7 +768,7 @@ void VM::setHostGlobal(Key name, JSValue value, std::uint8_t attrs)
 {
     Key& own = hostKeys[name];
     if (!own) {
-        own = newSymbol(static_cast<StringCell*>(name)->text(), true).asCell();
+        own = newSymbol(asStringCell(name)->text(), true).asCell();
         static_cast<ecmascript::SymbolCell*>(own)->isPrivate = true;
         detail::incRef(name);
     }
@@ -790,7 +790,7 @@ void VM::keepHostGlobals()
         if (attrs & attr::kAccessor)
             if (const JSValue get = reinterpret_cast<const GetterSetter*>(value.asCell())->getter; isFunction(get) && (static_cast<JSFunction*>(asObject(get))->flags & JSFunction::kNative))
                 return;
-        if (name->kind == detail::CellKind::String && (attrs & attr::kConfigurable))
+        if (cellKind(name) == detail::CellKind::String && (attrs & attr::kConfigurable))
             all.push_back({name, value, std::uint8_t(attrs & (attr::kAccessor | attr::kWritable | attr::kConfigurable))});
     });
     for (const Own& own : all) {
@@ -831,8 +831,8 @@ JSValue* VM::globalVar(const CodeBlock& reader, Key name, std::uint8_t* attrs, K
 Key VM::internKey(StringView text)
 {
     StringCell* s = ctx.intern(text);
-    detail::incRef(s);
-    return s;
+    detail::incRef(asCell(s));
+    return asCell(s);
 }
 
 Key VM::internKey(std::string_view text)

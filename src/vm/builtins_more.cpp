@@ -54,7 +54,7 @@ bool ownKeys(VM& vm, JSObject* o, bool strings, bool symbols, bool onlyEnumerabl
     o->forEachOwn(vm, [&](Key k, std::uint8_t attrs, JSValue) {
         if (onlyEnumerable && !(attrs & attr::kEnumerable))
             return;
-        if (k->kind == detail::CellKind::Symbol) {
+        if (cellKind(k) == detail::CellKind::Symbol) {
             if (symbols && !static_cast<ecmascript::SymbolCell*>(k)->isPrivate)
                 syms.push_back(k);
             return;
@@ -283,7 +283,7 @@ JSValue namesOfShape(VM& vm, JSObject* o, bool withSymbols)
         const Shape* const shape = o->shapeOf(vm);
         if (shape->count <= 64) {
             for (const Shape* s = shape; s->count != 0; s = s->parent) {
-                if (s->key->kind == detail::CellKind::Symbol) {
+                if (cellKind(s->key) == detail::CellKind::Symbol) {
                     if (!withSymbols || static_cast<ecmascript::SymbolCell*>(s->key)->isPrivate)
                         continue;
                     ++symbols;
@@ -294,7 +294,7 @@ JSValue namesOfShape(VM& vm, JSObject* o, bool withSymbols)
             std::uint32_t name = 0, symbol = count - symbols;
             for (std::uint32_t k = count; k-- > 0;) {
                 detail::incRef(order[k]);
-                out->store[order[k]->kind == detail::CellKind::Symbol ? symbol++ : name++] = JSValue::cell(order[k]);
+                out->store[cellKind(order[k]) == detail::CellKind::Symbol ? symbol++ : name++] = JSValue::cell(order[k]);
             }
             out->length = count;
             out->repack(0);
@@ -911,7 +911,7 @@ NATIVE(reflectOp)
 [[gnu::always_inline]] static inline bool indexNameOf(const StringCell* name, std::uint32_t* at) noexcept
 {
     if (name->length != 1 || (name->bits & StringCell::kLatin1))
-        return arrayIndexOf(const_cast<StringCell*>(name), at);
+        return arrayIndexOf(asCell(const_cast<StringCell*>(name)), at);
     *at = std::uint32_t(name->text()[0]) - u'0';
     return *at < 10;
 }

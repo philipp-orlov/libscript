@@ -1349,10 +1349,8 @@ void Baseline::writeSites(void** table)
         a.jcc(CE, function);
         a.jmp(object);
         a.bind(notObject);
-        a.testI8(mem(RAX, 7), 0x80);
-        a.jcc(CNE, stepRead);
-        a.cmpI8(mem(RAX, kGcKind), std::uint8_t(detail::CellKind::String));
-        a.jcc(CE, string);
+        a.testI8(mem(RAX, 7), StringCell::kTag);
+        a.jcc(CNE, string);
         a.jmp(stepRead);
         // What the place was asked of goes to its profile (`profBit`), as the general template has it.
         a.bind(number);

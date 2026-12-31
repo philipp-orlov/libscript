@@ -524,14 +524,14 @@ JSValue VM::evalDirect(JSValue sourceValue)
         std::vector<std::uint8_t> flags;
         std::vector<EvalMapped> mapped;
         for (const EvalVar& v : vars) {
-            names.push_back(String(static_cast<StringCell*>(caller->atoms[v.atom])->text()));
+            names.push_back(String(asStringCell(caller->atoms[v.atom])->text()));
             depths.push_back(v.depth);
             if (v.param)
                 params.push_back(names.back());
             flags.push_back(v.flags);
             if (v.mapIndex >= 0) {
                 mapped.resize(names.size());
-                mapped.back() = {v.mapIndex, String(static_cast<StringCell*>(caller->atoms[v.margs])->text())};
+                mapped.back() = {v.mapIndex, String(asStringCell(caller->atoms[v.margs])->text())};
             }
         }
         ecmascript::TreeMemory memory;

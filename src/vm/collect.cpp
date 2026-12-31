@@ -110,8 +110,8 @@ struct VM::Tracer
         {
             if (!TraceHeap::holds(c)) [[unlikely]] {
                 // Too large for the traced heap (a long string, which refers to nothing), or a cell that is not traced.
-                if (!c->gcColor)
-                    c->gcColor = 1;
+                if (!cellMarked(c))
+                    setCellMarked(c, true);
                 return;
             }
             if (TraceHeap::mark<Shared>(c) && TraceHeap::spaceOf(c) != TraceHeap::Space::Leaves)
@@ -346,8 +346,8 @@ struct VM::Tracer
         BASE_ALWAYS_INLINE void look(detail::GCObject* c)
         {
             if (!isVmCell(c)) {
-                if (c->kind == CellKind::String)
-                    static_cast<StringCell*>(c)->trace([this](StringCell* part) { cell(part); },
+                if (cellKind(c) == CellKind::String)
+                    asStringCell(c)->trace([this](StringCell* part) { cell(asCell(part)); },
                                                        [this](void* text, std::size_t bytes) { storage(text, bytes); });
                 return;
             }
@@ -546,11 +546,11 @@ struct VM::Tracer
                 outside.push_back(Outside{at, at + bytes, owner});
         };
         for (detail::GCObject* c : ctx.largeTraced_)
-            add(c, c->cellBytes, c);
+            add(c, ContextImpl::cellBytesOf(c), c);
         for (detail::GCObject* c : ctx.owners)
-            if (c->kind == CellKind::String) {
-                static_cast<StringCell*>(c)->trace([](StringCell*) {}, [&](void* text, std::size_t bytes) { add(text, bytes, c); });
-                if (const ExternalText* of = static_cast<StringCell*>(c)->external())  // (a `StringView` of it keeps it too)
+            if (cellKind(c) == CellKind::String) {
+                asStringCell(c)->trace([](StringCell*) {}, [&](void* text, std::size_t bytes) { add(text, bytes, c); });
+                if (const ExternalText* of = asStringCell(c)->external())  // (a `StringView` of it keeps it too)
                     add(of->data, of->charged, c);
             }
         for (detail::GCObject* c : vm.finalizable_) {
@@ -666,11 +666,6 @@ struct VM::Tracer
         }
         for (const VM::ShapeKeys& k : vm.shapeKeys)
             m.pointer(k.names);
-        for (const VM::JoinSeen& j : vm.joinsSeen) {
-            m.pointer(j.head);
-            m.pointer(j.tail);
-            m.pointer(j.joined);
-        }
         for (const VM::JsonStep& step : vm.jsonSteps)
             m.pointer(step.key);
         for (Box* b : vm.closureBoxes)
@@ -714,13 +709,15 @@ struct VM::Tracer
         std::fill(std::begin(vm.ownNames), std::end(vm.ownNames), VM::OwnName{});
         // (JSON.parse's texts hold a place in its source and the string made there, both of which may be large.)
         std::fill(std::begin(vm.jsonTexts), std::end(vm.jsonTexts), VM::JsonText{});
+        // (The joins seen keep up to as many strings as they have places.)
+        std::fill(std::begin(vm.joinsSeen), std::end(vm.joinsSeen), VM::JoinSeen{});
         std::size_t split = 0;  // (units of the texts that were split: 1 MB at most)
         for (VM::SplitHit& hit : vm.splitHits) {
             if (!std::exchange(hit.again, false)) {
                 hit = {};
                 continue;
             }
-            const std::size_t units = hit.text.isCell() ? static_cast<StringCell*>(hit.text.asCell())->length : 0;
+            const std::size_t units = hit.text.isCell() ? asStringCell(hit.text.asCell())->length : 0;
             if (units > (std::size_t(1) << 18) || split + units > (std::size_t(1) << 19)) {
                 hit = {};
                 continue;
@@ -756,7 +753,7 @@ struct VM::Tracer
             if (!std::exchange(hit.again, false))
                 continue;
             const JSValue result = JSValue::raw(hit.result);
-            const std::size_t size = static_cast<StringCell*>(result.asCell())->length;
+            const std::size_t size = asStringCell(result.asCell())->length;
             if (kept + size <= std::size_t(1) << 19)
                 kept += size, m.value(result);
         }
@@ -1083,8 +1080,8 @@ void VM::collect(bool paced) noexcept
     std::size_t kept = 0;
     GcList gone;
     for (detail::GCObject* c : foreign_) {
-        if (c->gcColor || detail::cellCount(c) > 1) {
-            c->gcColor = 0;
+        if (cellMarked(c) || detail::cellCount(c) > 1) {
+            setCellMarked(c, false);
             foreign_[kept++] = c;
         } else {
             gone.push_back(c);
@@ -1092,7 +1089,7 @@ void VM::collect(bool paced) noexcept
     }
     foreign_.resize(kept);
     for (detail::GCObject* c : gone) {
-        c->listed = 0;
+        setCellListed(c, false);
         ::script::detail::decRef(c);
     }
     releaseDeadStates();

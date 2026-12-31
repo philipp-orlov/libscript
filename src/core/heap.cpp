@@ -59,42 +59,49 @@ void destroyUnreferenced(GCObject* cell) noexcept
     if (internal::vm::isVmCell(cell)) [[unlikely]]
         return;
 #endif
-    // A pinned cell stays until its context ends, which frees it with everything else. Not every holder of one keeps a
-    // count of it -- native code writes it into the objects it makes without one -- so its count says nothing.
-    if (cell->pinned) {
-        cellCount(cell) = 1;
-        return;
-    }
-    if (cell->traced)
-        return;
-    internal::ContextImpl* rt = cell->rt;
-    if (!rt) {
-        cell->~GCObject();
-        ::operator delete(cell);
-        return;
-    }
-    if (rt->tearingDown)
-        return;  // the teardown loop owns every remaining cell
-    // A string with its characters in its cell, in no table: nothing to let go of and no destructor that does anything.
-    // What programs make by the million (a key, a joined label) goes back to the heap here.
-    if (cell->kind == CellKind::String && cell->cellBytes) {
-        auto* text = static_cast<internal::StringCell*>(cell);
+    internal::ContextImpl* rt;
+    if (internal::isStringCell(cell)) {
+        const internal::StringCell* const text = internal::asStringCell(cell);
+        if (text->traced())
+            return;
+        rt = internal::ContextImpl::of(text);
+        if (rt->tearingDown)
+            return;  // the teardown loop owns every remaining cell
+        // A string with its characters in its cell, in no table: nothing to let go of and no destructor that does anything.
+        // What programs make by the million (a key, a joined label) goes back to the heap here.
         if (!text->interned && !(text->bits & internal::StringCell::kOutOfLine)) {
+            const std::uint32_t bytes = text->cellBytes;
+            rt->unlink(cell);
+            rt->freeCellMemory(cell, bytes, true);
+            return;
+        }
+    } else {
+        // A pinned cell stays until its context ends, which frees it with everything else. Not every holder of one keeps a
+        // count of it -- native code writes it into the objects it makes without one -- so its count says nothing.
+        if (cell->pinned) {
+            cellCount(cell) = 1;
+            return;
+        }
+        if (cell->traced)
+            return;
+        rt = cell->rt;
+        if (!rt) {
+            cell->~GCObject();
+            ::operator delete(cell);
+            return;
+        }
+        if (rt->tearingDown)
+            return;  // the teardown loop owns every remaining cell
+        // A BigInt holds its limbs in its cell, and nothing else.
+        if (cell->kind == CellKind::BigInt) {
             rt->unlink(cell);
             rt->heap.deallocate(cell, cell->cellBytes);
             return;
         }
     }
-    // A BigInt holds its limbs in its cell, and nothing else.
-    if (cell->kind == CellKind::BigInt) {
-        rt->unlink(cell);
-        rt->heap.deallocate(cell, cell->cellBytes);
-        return;
-    }
     if (rt->destroying) {
         rt->unlink(cell);
-        cell->pendingNext = rt->pendingFree;
-        rt->pendingFree = cell;
+        rt->park(cell);
         return;
     }
 
@@ -103,8 +110,9 @@ void destroyUnreferenced(GCObject* cell) noexcept
     rt->destroyCell(cell);
     while (rt->pendingFree) {
         GCObject* next = rt->pendingFree;
-        rt->pendingFree = next->pendingNext;
-        next->rt = nullptr;
+        rt->pendingFree = internal::ContextImpl::nextPending(next);
+        if (!internal::isStringCell(next))
+            next->rt = nullptr;
         rt->destroyCell(next);
     }
     rt->destroying = false;
@@ -122,7 +130,13 @@ void noteHeld(GCObject* cell) noexcept
         rt = static_cast<internal::ContextImpl*>(internal::TraceHeap::contextOf(cell));
     } else
 #endif
-    {
+    if (internal::isStringCell(cell)) {
+        internal::StringCell* const text = internal::asStringCell(cell);
+        if (!text->traced() || text->listed())
+            return;
+        text->setFlag(internal::StringCell::kListed);
+        rt = internal::ContextImpl::of(text);
+    } else {
         // (Volatile: a byte is read, not the eight that have it. Those would wait for the ones written into them just now.)
         const volatile GCObject& c = *cell;
         if (!c.traced || c.listed)
@@ -155,7 +169,7 @@ void ContextImpl::dropHeld() noexcept
             continue;
         }
 #endif
-        c->listed = 0;
+        setCellListed(c, false);
     }
     held.resize(kept);
     heldRoom_ = std::max<std::size_t>(512, kept * 2);
@@ -165,10 +179,10 @@ void ContextImpl::dropHeld() noexcept
 
 StringCell::~StringCell()
 {
-    if (traced)
+    if (traced())
         return;  // (its context sees to what it owns, and the collector to what it refers to)
-    if (interned && rt)
-        rt->stringTable.erase(this);
+    if (interned)
+        ContextImpl::of(this)->stringTable.erase(this);
     if (bits & kRope) {
         // Onto the context's worklist when they die too, so a long chain of halves frees without recursing.
         detail::decRef(halves()[0]);
@@ -178,9 +192,9 @@ StringCell::~StringCell()
         detail::decRef(halves()[1]);
 }
 
-void StringCell::clearReferences()
+void StringCell::clearReferences() noexcept
 {
-    if (traced)
+    if (traced())
         return;
     if (bits & kSlice) {
         StringCell* of = halves()[1];
@@ -235,10 +249,11 @@ private:
 /// A buffer for the characters of this string, whose context accounts for it when the string is traced.
 void* StringCell::allocateText(std::size_t bytes)
 {
-    if (!traced)
+    if (!traced())
         return bytes <= payload_cache::kMaxBytes ? payload_cache::take(bytes) : payload_cache::takeLarge(bytes);
+    ContextImpl* const rt = ContextImpl::of(this);
     if (bytes > TraceHeap::kMaxSmall && !(textBytes() > TraceHeap::kMaxSmall) && !external())
-        rt->owners.push_back(this);
+        rt->owners.push_back(asCell(this));
     return rt->allocateText(bytes);
 }
 
@@ -266,12 +281,11 @@ StringView StringCell::outOfLine() noexcept
             chars[i] = narrow[i];
         StringCell* const of = halves()[1];
         halves()[1] = nullptr;
+        const std::size_t was = traced() ? 0 : heapSize();
         buffer() = chars;
         bits = std::uint8_t((bits & ~(kLatin1 | kSlice)) | kFlattened);
-        if (!traced) {
-            const std::uint32_t was = gcBytes;
-            gcBytes = std::uint32_t(heapSize());
-            rt->heapBytes += gcBytes - was;
+        if (!traced()) {
+            ContextImpl::of(this)->heapBytes += heapSize() - was;
             detail::decRef(of);
         }
         return StringView(chars, length);
@@ -285,10 +299,12 @@ StringView StringCell::outOfLine() noexcept
             chars[i] = narrow[i];
         // (Bytes slices may read stay: ours parked, the host's on their record.)
         const bool hosts = external() != nullptr, sliced = bits & kAppendable;
+        ContextImpl* const rt = ContextImpl::of(this);
+        const std::size_t was = traced() ? 0 : heapSize();
         if (hosts) {
         } else if (sliced)
             halves()[1] = reinterpret_cast<StringCell*>(narrow);  // (`parkedBytes`)
-        else if (traced)
+        else if (traced())
             rt->freeText(narrow, length);
         else if (length <= payload_cache::kMaxBytes)
             payload_cache::give(narrow, length);
@@ -298,11 +314,8 @@ StringView StringCell::outOfLine() noexcept
         bits = std::uint8_t((bits & ~kLatin1) | kFlattened);
         if (hosts && !sliced)
             releaseExternal(*rt);
-        if (traced)
-            return StringView(chars, length);
-        const std::uint32_t was = gcBytes;
-        gcBytes = std::uint32_t(heapSize());
-        rt->heapBytes += gcBytes - was;
+        if (!traced())
+            rt->heapBytes += heapSize() - was;
         return StringView(chars, length);
     }
     if (bits & kRope) {
@@ -362,17 +375,16 @@ StringView StringCell::outOfLine() noexcept
         if ((cellBytes - sizeof(*this)) % sizeof(void*)) {
             std::uint32_t site;
             std::memcpy(&site, static_cast<const void*>(halves() + parts()), sizeof site);
-            rt->vmIfAny()->noteSite(site, vm::elemprof::kRead);
+            ContextImpl::of(this)->vmIfAny()->noteSite(site, vm::elemprof::kRead);
         }
 #endif
+        const std::size_t was = traced() ? 0 : heapSize();
         buffer() = chars;
         halves()[1] = nullptr;
         bits = std::uint8_t((bits & ~(kRope | kAppendable)) | kFlattened);
-        if (traced)
+        if (traced())
             return StringView(chars, length);
-        const std::uint32_t was = gcBytes;
-        gcBytes = std::uint32_t(heapSize());
-        rt->heapBytes += gcBytes - was;
+        ContextImpl::of(this)->heapBytes += heapSize() - was;
         detail::decRef(head);
         detail::decRef(tail);
     }
@@ -563,14 +575,17 @@ ContextImpl::~ContextImpl()
     for (GCObject* cell : all)
         ++cell->rc;
     for (GCObject* cell : all)
-        cell->clearReferences();
+        if (isStringCell(cell))
+            asStringCell(cell)->clearReferences();
+        else
+            cell->clearReferences();
     pendingFree = nullptr;
     largeCells.clear();
     for (GCObject* cell : all)
         destroyCell(cell);
     stringTable.clear();
     for (GCObject* cell : largeTraced_)
-        heap.deallocate(cell, cell->cellBytes);
+        freeCellMemory(cell, cellBytesOf(cell), isStringCell(cell));
 
     typed_.reset();
     vm_.reset();
@@ -594,24 +609,24 @@ void ContextImpl::releaseAll(const Value* values, std::size_t count) noexcept
         if (!child || --child->rc != 0 || inTeardown)
             continue;
 #if SCRIPT_VM
-        if (vm::isVmCell(child) || child->traced)
+        if (vm::isVmCell(child) || isTracedCell(child))
             continue;
 #endif
-        if (!child->rt || !destroying) {
+        if (!destroying || (!isStringCell(child) && !child->rt)) {
             detail::destroyUnreferenced(child);
             continue;
         }
         unlink(child);
-        child->pendingNext = pendingFree;
-        pendingFree = child;
+        park(child);
     }
 }
 
 void ContextImpl::destroyCell(GCObject* cell) noexcept
 {
-    const std::uint32_t bytes = cell->cellBytes;
+    const std::uint32_t bytes = cellBytesOf(cell);
+    const bool string = isStringCell(cell);
     // The kinds a program makes by the million get out of the virtual call.
-    switch (cell->kind) {
+    switch (cellKind(cell)) {
 #if SCRIPT_ENGINE_TYPED
         case CellKind::Instance: {
             // By hand, not through `~Value` and `decRef`, because a dying tree spends its time here.
@@ -628,7 +643,7 @@ void ContextImpl::destroyCell(GCObject* cell) noexcept
         }
 #endif
         case CellKind::String: {
-            auto* text = static_cast<StringCell*>(cell);
+            auto* text = asStringCell(cell);
             text->releaseExternal(*this);
             if (std::uint8_t* parked = text->takeParked()) {
                 if (text->length <= payload_cache::kMaxBytes)
@@ -649,58 +664,67 @@ void ContextImpl::destroyCell(GCObject* cell) noexcept
                 else
                     payload_cache::giveLarge(latin1, text->length);
             }
-            cell->~GCObject();
+            text->~StringCell();
             break;
         }
         default: cell->~GCObject(); break;
     }
     if (bytes)
-        heap.deallocate(cell, bytes);
+        freeCellMemory(cell, bytes, string);
     else
         ::operator delete(cell);
 }
 
 void ContextImpl::link(GCObject* cell) noexcept
 {
+    if (isStringCell(cell)) {
+        const StringCell* const text = asStringCell(cell);
+        const std::size_t bytes = text->heapSize();
+        heapBytes += bytes;
+        totalAllocated += bytes;
+        if (text->cellBytes > mem::LocalHeap::kMaxSmall)
+            noteLarge(cell);
+        ++liveStrings;
+        return;
+    }
     cell->rt = this;
     cell->gcBytes = std::uint32_t(cell->heapSize());
     heapBytes += cell->gcBytes;
     totalAllocated += cell->gcBytes;
     if (cell->cellBytes > mem::LocalHeap::kMaxSmall)
         noteLarge(cell);
-    if (cell->kind == CellKind::String)
-        ++liveStrings;
-    else
-        ++liveObjects;
+    ++liveObjects;
 }
 
 void ContextImpl::unlink(GCObject* cell) noexcept
 {
-    if (cell->cellBytes > mem::LocalHeap::kMaxSmall)
+    if (cellBytesOf(cell) > mem::LocalHeap::kMaxSmall)
         forgetLarge(cell);
-    heapBytes -= std::min<std::uint64_t>(heapBytes, cell->gcBytes);
-    if (cell->kind == CellKind::String)
+    if (isStringCell(cell)) {
+        heapBytes -= std::min<std::uint64_t>(heapBytes, asStringCell(cell)->heapSize());
         --liveStrings;
-    else
-        --liveObjects;
+        return;
+    }
+    heapBytes -= std::min<std::uint64_t>(heapBytes, cell->gcBytes);
+    --liveObjects;
     cell->rt = nullptr;
 }
 
 void ContextImpl::noteLarge(GCObject* cell)
 {
-    if (cell->traced) {
+    if (isTracedCell(cell)) {
         largeTraced_.push_back(cell);
         return;
     }
-    cell->gcRef = std::int32_t(largeCells.size());
+    largeIndex(cell) = std::int32_t(largeCells.size());
     largeCells.push_back(cell);
 }
 
 void ContextImpl::forgetLarge(GCObject* cell) noexcept
 {
     GCObject* last = largeCells.back();
-    largeCells[std::size_t(cell->gcRef)] = last;
-    last->gcRef = cell->gcRef;
+    largeCells[std::size_t(largeIndex(cell))] = last;
+    largeIndex(last) = largeIndex(cell);
     largeCells.pop_back();
 }
 
@@ -864,7 +888,7 @@ void ContextImpl::useTracedHeap()
     GcList all;
     allCells(all);
     for (GCObject* cell : all)
-        if (cell->kind == CellKind::String || cell->kind == CellKind::BigInt || cell->kind == CellKind::Symbol)
+        if (const CellKind kind = cellKind(cell); kind == CellKind::String || kind == CellKind::BigInt || kind == CellKind::Symbol)
             ++cell->rc;
     tracedHeap = std::make_unique<TraceHeap>(options.smallSegments);
     tracedHeap->context = this;
@@ -983,7 +1007,7 @@ void ContextImpl::sweepTraced() noexcept
         }
         largeAtoms_.resize(n);
         // (The mark first: it is not in the cell, which the look at a live string then leaves alone.)
-        stringTable.remove(gone, [](StringCell* text) { return !markedCell(text) && text->traced; },
+        stringTable.remove(gone, [](StringCell* text) { return !markedCell(text) && text->traced(); },
                            [](StringCell* text) { text->interned = false; });
     }
     std::size_t kept = 0;
@@ -992,11 +1016,11 @@ void ContextImpl::sweepTraced() noexcept
             owners[kept++] = cell;
             continue;
         }
-        if (cell->kind == CellKind::Symbol) {
+        if (!isStringCell(cell)) {  // (a symbol)
             cell->~GCObject();
             continue;
         }
-        auto* text = static_cast<StringCell*>(cell);
+        StringCell* const text = asStringCell(cell);
         text->releaseExternal(*this);
         if (text->textBytes() > TraceHeap::kMaxSmall)  // (its small buffers go with the marks)
             text->trace([](StringCell*) {}, [&](void* buffer, std::size_t n) {
@@ -1008,13 +1032,15 @@ void ContextImpl::sweepTraced() noexcept
     // (A large cell may be in `owners` as well, so after them.)
     kept = 0;
     for (GCObject* cell : largeTraced_) {
-        if (!all && cell->gcColor) {
-            cell->gcColor = 0;
+        const bool string = isStringCell(cell);
+        if (!all && cellMarked(cell)) {
+            setCellMarked(cell, false);
             largeTraced_[kept++] = cell;
             continue;
         }
-        heapBytes -= cell->cellBytes;
-        heap.deallocate(cell, cell->cellBytes);
+        const std::uint32_t bytes = cellBytesOf(cell);
+        heapBytes -= bytes + (string ? sizeof(LargeStringHead) : 0);
+        freeCellMemory(cell, bytes, string);
     }
     largeTraced_.resize(kept);
 }
@@ -1087,16 +1113,24 @@ void ContextImpl::collectCycles(bool minor, bool paced)
         bool minor;
         void add(GCObject* cell)
         {
+            if (isStringCell(cell)) {
+                const StringCell* const text = asStringCell(cell);
+                if (text->traced())
+                    return;
+                const std::size_t bytes = text->heapSize();  // (as it was counted: a string says what it weighs)
+                leafWas += bytes;
+                leafBytes += bytes;
+                return;
+            }
             if ((minor && !cell->young) || cell->traced)
                 return;
-            if (cell->kind != CellKind::String && cell->kind != CellKind::BigInt && cell->kind != CellKind::Symbol) {
+            if (cell->kind != CellKind::BigInt && cell->kind != CellKind::Symbol) {
                 cell->young = 1;
                 all.push_back(cell);
                 return;
             }
             leafWas += cell->gcBytes;
-            cell->gcBytes = std::uint32_t(cell->kind == CellKind::String ? static_cast<StringCell*>(cell)->StringCell::heapSize()
-                                                                        : cell->heapSize());
+            cell->gcBytes = std::uint32_t(cell->heapSize());
             leafBytes += cell->gcBytes;
             cell->young = 0;
         }
@@ -1120,7 +1154,7 @@ void ContextImpl::collectCycles(bool minor, bool paced)
         kids.clear();
         cell->children(kids);
         for (GCObject* kid : kids) {
-            if (kid && kid->rt == this && kid->young)
+            if (kid && !isStringCell(kid) && kid->rt == this && kid->young)
                 --kid->gcRef;
         }
     }
@@ -1139,7 +1173,7 @@ void ContextImpl::collectCycles(bool minor, bool paced)
         kids.clear();
         cell->children(kids);
         for (GCObject* kid : kids) {
-            if (kid && kid->young && !kid->gcColor) {
+            if (kid && !isStringCell(kid) && kid->young && !kid->gcColor) {
                 kid->gcColor = 1;
                 work.push_back(kid);
             }
@@ -1148,7 +1182,7 @@ void ContextImpl::collectCycles(bool minor, bool paced)
 
     // `gcRef` was scratch until here; freeing a big cell below needs its place back.
     for (std::size_t i = 0; i < largeCells.size(); ++i)
-        largeCells[i]->gcRef = std::int32_t(i);
+        largeIndex(largeCells[i]) = std::int32_t(i);
 
     // 3. The rest is a cycle nothing can reach. Pin it, cut its edges, release.
     GcList garbage;
@@ -1236,14 +1270,12 @@ StringCell* ContextImpl::newString(StringView text)
     refuseHugeCell(bytes);
     maybeCollect();
     reserve(bytes);
-    auto* cell = new (heap.allocate(bytes)) StringCell(head, tail);
+    auto* cell = new (stringMemory(bytes)) StringCell(head, tail);
     cell->cellBytes = std::uint32_t(bytes);
-    cell->rt = this;
-    cell->gcBytes = std::uint32_t(bytes);
     heapBytes += bytes;
     totalAllocated += bytes;
     if (bytes > mem::LocalHeap::kMaxSmall) [[unlikely]]
-        noteLarge(cell);
+        noteLarge(asCell(cell));
     ++liveStrings;
     return cell;
 }
@@ -1269,15 +1301,13 @@ StringCell* ContextImpl::newStringUnset(std::size_t length)
     refuseHugeCell(bytes);
     maybeCollect();
     reserve(bytes);
-    auto* cell = new (heap.allocate(bytes)) StringCell(StringView());
+    auto* cell = new (stringMemory(bytes)) StringCell(StringView());
     cell->length = std::uint32_t(length);
     cell->cellBytes = std::uint32_t(bytes);
-    cell->rt = this;
-    cell->gcBytes = std::uint32_t(bytes);
     heapBytes += bytes;
     totalAllocated += bytes;
     if (bytes > mem::LocalHeap::kMaxSmall) [[unlikely]]
-        noteLarge(cell);
+        noteLarge(asCell(cell));
     ++liveStrings;
     return cell;
 }
@@ -1338,7 +1368,7 @@ StringCell* ContextImpl::newStringLatin1(std::size_t length)
         auto* made = newCellSized<StringCell>(StringCell::kRopeBytes, StringCell::Latin1{}, nullptr, 0u);
         const std::size_t room = std::max<std::size_t>(length, 1);
         if (room > TraceHeap::kMaxSmall)
-            owners.push_back(made);
+            owners.push_back(asCell(made));
         *reinterpret_cast<void**>(made + 1) = allocateText(room);
         made->length = std::uint32_t(length);
         return made;
@@ -1365,7 +1395,7 @@ Value ContextImpl::externalString(const void* data, std::size_t length, bool nar
     reserve(bytes);
     StringCell* cell = newCellSized<StringCell>(StringCell::kRopeBytes, StringCell::Latin1{}, nullptr, 0u);
     if (traced)
-        owners.push_back(cell);  // (of any length: the sweep gives the memory back)
+        owners.push_back(asCell(cell));  // (of any length: the sweep gives the memory back)
     ExternalText* const record = PoolAlloc<ExternalText>().allocate(1);
     *record = ExternalText{release, const_cast<void*>(data), owner, bytes};
     cell->setExternal(record, std::uint32_t(length), narrow);
@@ -1379,19 +1409,23 @@ void ContextImpl::trimString(StringCell* s) noexcept
     if (s->cellBytes <= mem::LocalHeap::kMaxSmall || (s->bits & StringCell::kOutOfLine) || length < 256 ||
         s->capacity() - length <= length / 4)
         return;
-    const std::size_t now = heap.shrinkLarge(s, s->cellBytes, sizeof(StringCell) + length * sizeof(Char));
-    if (!now)
+    constexpr std::size_t head = sizeof(LargeStringHead);
+    const std::size_t wanted = sizeof(StringCell) + length * sizeof(Char);
+    if (wanted <= mem::LocalHeap::kMaxSmall)
+        return;  // (by its size it would have no head)
+    const std::size_t taken = heap.shrinkLarge(largeHead(s), head + s->cellBytes, head + wanted);
+    if (!taken)
         return;
     // (A string with room weighs what its cell does: `heapSize`.)
-    heapBytes -= std::min<std::uint64_t>(heapBytes, s->gcBytes - std::uint32_t(now));
+    const std::size_t now = taken - head;
+    heapBytes -= std::min<std::uint64_t>(heapBytes, s->cellBytes - now);
     s->cellBytes = std::uint32_t(now);
-    s->gcBytes = std::uint32_t(now);
 }
 
 
 void ContextImpl::enterAtom(StringCell* cell)
 {
-    if (cell->traced) {
+    if (cell->traced()) {
         if (TraceHeap::holds(cell))
             traced->noteAtom(cell);
         else
@@ -1451,7 +1485,7 @@ StringCell* ContextImpl::atomize(StringCell* s)
         s->hash_ = hash;
         enterAtom(s);
         s->bits &= std::uint8_t(~StringCell::kSole);
-        if (!s->traced)
+        if (!s->traced())
             detail::incRef(s);
         return s;
     }

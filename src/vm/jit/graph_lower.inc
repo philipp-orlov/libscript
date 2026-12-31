@@ -147,7 +147,7 @@ static std::uint64_t graphReadBelow(VM* vm, std::uint64_t cell, std::int32_t i) 
         return JSValue::undefined().bits;  // (no object has a property of that name)
     for (JSObject* o = asObject(JSValue::raw(cell)); o; o = o->proto(*vm))
         if ((o->cls() != ObjClass::Array && o->cls() != ObjClass::IntArray && o->cls() != ObjClass::NumArray && o->cls() != ObjClass::Plain) ||
-            o->findOwn(*vm, name))
+            o->findOwn(*vm, asCell(name)))
             return 0;
     return JSValue::undefined().bits;
 }
@@ -1445,7 +1445,7 @@ struct GraphLower
                 const JSValue k = regs[in.c];
                 StringCell* const name = !isString(k) ? nullptr : asString(k)->interned ? asString(k) : B.vm_.ctx.findInterned(asString(k)->text());
                 std::uint32_t place;
-                if (!isObject(regs[in.b]) || !name || arrayIndexOf(name, &place) || !constantOf(asObject(regs[in.b]), name, kByGetter, &regs[in.a], depth))
+                if (!isObject(regs[in.b]) || !name || arrayIndexOf(asCell(name), &place) || !constantOf(asObject(regs[in.b]), asCell(name), kByGetter, &regs[in.a], depth))
                     return false;
                 break;
             }
@@ -1614,7 +1614,7 @@ struct GraphLower
     {
         VM& vm = B.vm_;
         const ObjClass c = o->cls();
-        if ((c != ObjClass::Plain && c != ObjClass::Function) || o == vm.global || key->kind != detail::CellKind::String || o->isDictionary(vm) ||
+        if ((c != ObjClass::Plain && c != ObjClass::Function) || o == vm.global || cellKind(key) != detail::CellKind::String || o->isDictionary(vm) ||
             (c == ObjClass::Function && (static_cast<JSFunction*>(o)->flags & JSFunction::kLazyProps)) || (o->rare() && o->rare()->watched))
             return false;
         std::uint8_t attrs = 0;
@@ -1912,7 +1912,7 @@ struct GraphLower
         const Id v = make(NOp::LdPoly, ty::Any & ~(ty::Hole | ty::Uninit | ty::Box), o, ckType(o, ty::Cell));
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
         if (std::getenv("GRAPH_GETS")) {
-            auto text = [](Key k) { return k && k->kind == script::detail::CellKind::String ? toUtf8(static_cast<StringCell*>(k)->text()) : std::string("$"); };
+            auto text = [](Key k) { return k && cellKind(k) == script::detail::CellKind::String ? toUtf8(asStringCell(k)->text()) : std::string("$"); };
             std::fprintf(stderr, "GET %s@%u .%s:", mapName(&code).c_str(), i_, text(code.atoms[in.c]).c_str());
             for (const GetEntry& e : gets) {
                 const Shape* sh = B.liveShape(e.shape);
@@ -2082,7 +2082,7 @@ struct GraphLower
         if (all.empty())
             return false;
         auto run = std::make_unique<PutRun>();
-        run->key = B.vm_.ctx.newString(u"stores that give an object several names");  // (too long for an atom: a cell of its own)
+        run->key = asCell(B.vm_.ctx.newString(u"stores that give an object several names"));  // (too long for an atom: a cell of its own)
         B.holdValue(JSValue::cell(run->key));
         run->first = es[0].index;
         run->names = std::move(names);
@@ -3800,7 +3800,7 @@ struct GraphLower
         const bool walk = r && r->native == bi::arrayIteratorNative() && in.c == 1 && (think(in.b + 2u) & ty::Obj);
         if (!own && !walk && !(r && r->direct == scriptVmObjectToString && in.c == 1))
             return false;
-        const JSValue* const call = B.vm_.protos.function->findOwn(B.vm_, B.vm_.ctx.intern(StringView(u"call")));
+        const JSValue* const call = B.vm_.protos.function->findOwn(B.vm_, asCell(B.vm_.ctx.intern(StringView(u"call"))));
         if (!call || !isFunction(*call) || !asObject(*call)->rare() || asObject(*call)->rare()->native != B.vm_.functionCallNative)
             return false;
         B.holdValue(*call);
@@ -3895,7 +3895,7 @@ struct GraphLower
     /// Whether `v` is `Function.prototype.call`, as far as anyone knows.
     bool isCall(Id v)
     {
-        const JSValue* const call = B.vm_.protos.function ? B.vm_.protos.function->findOwn(B.vm_, B.vm_.ctx.intern(StringView(u"call"))) : nullptr;
+        const JSValue* const call = B.vm_.protos.function ? B.vm_.protos.function->findOwn(B.vm_, asCell(B.vm_.ctx.intern(StringView(u"call")))) : nullptr;
         const JSValue g = at(v).op == graph::NOp::KTag ? JSValue::raw(at(v).imm) : B.guessBefore(i_, code.code[i_].b);
         return call && isFunction(*call) && g.bits == call->bits && asObject(*call)->rare() && asObject(*call)->rare()->native == B.vm_.functionCallNative;
     }
@@ -4962,11 +4962,11 @@ struct GraphLower
                 for (std::uint32_t j = i_; j-- > 0;)
                     if (code.code[j].opcode() == Op::GetProp && code.code[j].a == in.b) {
                         const JSValue k = JSValue::cell(reinterpret_cast<CellPtr>(const_cast<void*>(static_cast<const void*>(code.atoms[code.code[j].c]))));
-                        at = isString(k) ? "." + toUtf8(static_cast<StringCell*>(k.asCell())->text()) : "[symbol]";
+                        at = isString(k) ? "." + toUtf8(asStringCell(k.asCell())->text()) : "[symbol]";
                         break;
                     }
                 std::fprintf(stderr, "graph call %u %s %s%s argc %u prof %d\n", 1u << (3 * std::min(3u, F.blocks[b_].depth)), at.c_str(),
-                             !f ? "unknown" : f->flags & JSFunction::kNative ? "native" : "script ", isString(nm) ? toUtf8(static_cast<StringCell*>(nm.asCell())->text()).c_str() : "", in.c, int(prof(i_)));
+                             !f ? "unknown" : f->flags & JSFunction::kNative ? "native" : "script ", isString(nm) ? toUtf8(asStringCell(nm.asCell())->text()).c_str() : "", in.c, int(prof(i_)));
             }
 #endif
             return false;
@@ -5018,7 +5018,7 @@ struct GraphLower
         const bool apply = t.viaApply && in.c == 1;
         if (t.viaCall == apply || t.viaBound || !t.viaUid)
             return false;
-        const JSValue* const call = B.vm_.protos.function->findOwn(B.vm_, B.vm_.ctx.intern(apply ? StringView(u"apply") : StringView(u"call")));
+        const JSValue* const call = B.vm_.protos.function->findOwn(B.vm_, asCell(B.vm_.ctx.intern(apply ? StringView(u"apply") : StringView(u"call"))));
         if (!call || !isFunction(*call) || !asObject(*call)->rare() || asObject(*call)->rare()->native != (apply ? B.vm_.functionApplyNative : B.vm_.functionCallNative))
             return false;
         const bool one = t.viaUid != ~std::uint64_t(0) && !t.viaMore[0];
@@ -5974,7 +5974,7 @@ struct GraphLower
                             dead = dead || !B.liveShape(code.poly[ic->pad - 1].e[k].shape);
                         }
                     std::fprintf(stderr, "generic read %s@%u .%s depth %u prof %u notes %u entries %zu%s: shape %u next %u holder %d poly %s\n", mapName(&code).c_str(), i_,
-                                 toUtf8(static_cast<StringCell*>(code.atoms[in.c])->text()).c_str(), G.blocks[b_].depth, unsigned(i_ < code.prof.size() ? code.prof[i_] : 0),
+                                 toUtf8(asStringCell(code.atoms[in.c])->text()).c_str(), G.blocks[b_].depth, unsigned(i_ < code.prof.size() ? code.prof[i_] : 0),
                                  unsigned(i_ < notes.size() ? notes[i_] : 0), B.ssaReadEntries(i_).size(), dead ? " dead" : "", ic ? ic->shape : 0, ic ? ic->next : 0, ic && ic->holder ? 1 : 0, kinds.c_str());
                 }
 #endif
@@ -5992,7 +5992,7 @@ struct GraphLower
                 if (puts) {
                     const std::uint16_t id = code.code[i_ + 1].a;
                     const InlineCache* ic = id == kNoCache ? nullptr : &code.caches[id];
-                    std::fprintf(stderr, "generic put %s of %s depth %u prof %u notes %u: %s", mapName(&code).c_str(), toUtf8(static_cast<StringCell*>(code.atoms[in.b])->text()).c_str(),
+                    std::fprintf(stderr, "generic put %s of %s depth %u prof %u notes %u: %s", mapName(&code).c_str(), toUtf8(asStringCell(code.atoms[in.b])->text()).c_str(),
                                  G.blocks[b_].depth, unsigned(i_ < code.prof.size() ? code.prof[i_] : 0), unsigned(i_ < notes.size() ? notes[i_] : 0), ic ? "" : "no cache");
                     if (ic) {
                         std::fprintf(stderr, "shape %u next %u holder %d flags %u", ic->shape, ic->next, ic->holder != nullptr, unsigned(ic->flags));

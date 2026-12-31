@@ -17,7 +17,7 @@ namespace {
 
 bool isOldKind(JSValue v, detail::CellKind k) noexcept
 {
-    return v.isCell() && !isVmCell(v.asCell()) && v.asCell()->kind == k;
+    return v.isCell() && !isVmCell(v.asCell()) && cellKind(v.asCell()) == k;
 }
 
 JSValue number(std::uint32_t n) noexcept
@@ -54,7 +54,7 @@ bool readStart(VM& vm, JSValue base, JSObject** start, Key key, JSValue* direct)
         *start = vm.protos.boolean;
     else if (isOldKind(base, detail::CellKind::String)) {
         *start = vm.protos.string;
-        auto* s = static_cast<StringCell*>(base.asCell());
+        auto* s = asStringCell(base.asCell());
         std::uint32_t index;
         if (key == vm.atoms.length) {
             *direct = number(s->length);
@@ -80,9 +80,9 @@ int objSet(VM& vm, JSObject* o, Key key, JSValue value, JSValue receiver);
 
 bool arrayIndexOf(Key key, std::uint32_t* index) noexcept
 {
-    if (key->kind != detail::CellKind::String)
+    if (cellKind(key) != detail::CellKind::String)
         return false;
-    const StringView text = static_cast<StringCell*>(key)->text();
+    const StringView text = asStringCell(key)->text();
     if (text.empty() || text.size() > 10)
         return false;
     if (text[0] == u'0')
@@ -101,9 +101,9 @@ bool arrayIndexOf(Key key, std::uint32_t* index) noexcept
 
 bool canonicalNumericIndex(Key key, double* out) noexcept
 {
-    if (key->kind != detail::CellKind::String)
+    if (cellKind(key) != detail::CellKind::String)
         return false;
-    const StringView text = static_cast<StringCell*>(key)->text();
+    const StringView text = asStringCell(key)->text();
     if (text.empty())
         return false;
     const Char c = text[0];
@@ -286,9 +286,9 @@ std::string nullishReadMessage(JSValue base, JSValue key)
         what = std::to_string(key.asInt32());
     else if (key.isNumber())
         what = toUtf8(numberToString(key.asNumber()));
-    else if (key.isCell() && !isVmCell(key.asCell()) && key.asCell()->kind == detail::CellKind::String)
-        what = toUtf8(static_cast<StringCell*>(key.asCell())->text());
-    else if (key.isCell() && !isVmCell(key.asCell()) && key.asCell()->kind == detail::CellKind::Symbol)
+    else if (key.isCell() && !isVmCell(key.asCell()) && cellKind(key.asCell()) == detail::CellKind::String)
+        what = toUtf8(asStringCell(key.asCell())->text());
+    else if (key.isCell() && !isVmCell(key.asCell()) && cellKind(key.asCell()) == detail::CellKind::Symbol)
         what = "Symbol(" + toUtf8(static_cast<const ecmascript::SymbolCell*>(key.asCell())->description) + ")";
     return "Cannot read properties of " + std::string(base.isNull() ? "null" : "undefined") +
            (what.empty() ? std::string() : " (reading '" + what + "')");
@@ -306,9 +306,9 @@ std::string evaluatingMessage(VM& vm, JSValue base, Key key)
     const std::size_t at = std::size_t(f.pc - f.code->code.data());
     const std::size_t start = sourceOffsetAt(f.code, at ? at - 1 : 0);
     // (a symbol is a key too: its read is worded by `nullishReadMessage`)
-    if (start == std::string::npos || !key || isVmCell(key) || key->kind != detail::CellKind::String)
+    if (start == std::string::npos || !key || isVmCell(key) || cellKind(key) != detail::CellKind::String)
         return {};
-    const std::string name = toUtf8(static_cast<StringCell*>(key)->text());
+    const std::string name = toUtf8(asStringCell(key)->text());
     const std::string_view s = *f.code->source;
     auto ident = [](unsigned char c) { return std::isalnum(c) || c == '_' || c == '$' || c >= 0x80; };
     // A method's read is placed at the method's name: back to where its object starts.
@@ -499,7 +499,7 @@ bool setProperty(VM& vm, JSValue base, Key key, JSValue value, bool strict)
             start = vm.protos.boolean;
         } else if (isOldKind(base, detail::CellKind::String)) {
             std::uint32_t index;
-            if (key != vm.atoms.length && !(arrayIndexOf(key, &index) && index < static_cast<StringCell*>(base.asCell())->length))
+            if (key != vm.atoms.length && !(arrayIndexOf(key, &index) && index < asStringCell(base.asCell())->length))
                 start = vm.protos.string;
         } else if (isOldKind(base, detail::CellKind::Symbol)) {
             start = vm.protos.symbol;

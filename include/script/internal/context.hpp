@@ -151,7 +151,7 @@ struct ContextImpl
     std::uint64_t nextGcCells = 0;
     bool tearingDown = false;
 
-    mem::LocalHeap heap{payloadHeapOptions()};
+    mem::LocalHeap heap{payloadHeapOptions(this)};
     /// Cells whose refcount hit zero while another cell was being destroyed.
     /// Threaded through `pendingNext`, so unwinding a deep object graph is a loop
     /// rather than a recursion deep enough to overflow the C++ stack.
@@ -212,16 +212,27 @@ struct ContextImpl
     T* newTraced(TraceHeap::Space space, std::size_t bytes, Args&&... args)
     {
         const bool small = bytes <= TraceHeap::kMaxSmall;
-        void* memory = small ? allocateTraced(space, bytes) : allocateTracedLarge(bytes);
+        void* memory;
+        if (small) {
+            memory = allocateTraced(space, bytes);
+        } else if constexpr (std::is_same_v<T, StringCell>) {
+            memory = stringHead(allocateTracedLarge(sizeof(LargeStringHead) + bytes));
+        } else {
+            memory = allocateTracedLarge(bytes);
+        }
         T* cell = new (memory) T(std::forward<Args>(args)...);
         cell->rc = 0;
-        cell->traced = 1;
-        cell->young = 0;
-        cell->rt = this;
         cell->cellBytes = std::uint32_t(bytes);
-        cell->gcBytes = std::uint32_t(bytes);
+        if constexpr (std::is_same_v<T, StringCell>) {
+            cell->setFlag(StringCell::kInTraced);
+        } else {
+            cell->traced = 1;
+            cell->young = 0;
+            cell->rt = this;
+            cell->gcBytes = std::uint32_t(bytes);
+        }
         if (!small) [[unlikely]]
-            noteLarge(cell);
+            noteLarge(asCellOf(cell));
         return cell;
     }
     [[gnu::noinline]] void* allocateTracedLarge(std::size_t bytes);
@@ -230,7 +241,7 @@ struct ContextImpl
     /// Whether the last mark found a traced cell of the core (between `beginMark` and `endMark`).
     static bool markedCell(const GCObject* cell) noexcept
     {
-        return TraceHeap::holds(cell) ? TraceHeap::marked(cell) : cell->gcColor != 0;
+        return TraceHeap::holds(cell) ? TraceHeap::marked(cell) : cellMarked(cell);
     }
     /// The ends of a collection for what this class keeps: strings nothing names leave the table (before `endMark`), large
     /// cells and buffers go back.
@@ -293,17 +304,73 @@ struct ContextImpl
         }
         maybeCollect();
         reserve(bytes);  // a cell that would not fit is refused before any memory is taken
-        void* memory = heap.allocate(bytes);
+        constexpr bool string = std::is_same_v<T, StringCell>;
+        void* memory;
+        if (string && bytes > mem::LocalHeap::kMaxSmall)
+            memory = stringHead(heap.allocate(sizeof(LargeStringHead) + bytes));
+        else
+            memory = heap.allocate(bytes);
         T* cell;
         try {
             cell = new (memory) T(std::forward<Args>(args)...);
         } catch (...) {
-            heap.deallocate(memory, bytes);
+            freeCellMemory(memory, bytes, string);
             throw;
         }
         cell->cellBytes = std::uint32_t(bytes);
-        link(cell);
+        link(asCellOf(cell));
         return cell;
+    }
+    static_assert(TraceHeap::kMaxSmall == mem::LocalHeap::kMaxSmall, "a string past either has a head before it");
+    static GCObject* asCellOf(GCObject* cell) noexcept { return cell; }
+    static GCObject* asCellOf(StringCell* s) noexcept { return asCell(s); }
+    /// The place of a large string in the memory taken for it and its head.
+    void* stringHead(void* memory) noexcept
+    {
+        return ::new (memory) LargeStringHead{this, -1, 0} + 1;
+    }
+    /// The memory of a cell of `bytes` from `heap`, back to it.
+    void freeCellMemory(void* cell, std::size_t bytes, bool string) noexcept
+    {
+        if (string && bytes > mem::LocalHeap::kMaxSmall)
+            heap.deallocate(static_cast<LargeStringHead*>(cell) - 1, sizeof(LargeStringHead) + bytes);
+        else
+            heap.deallocate(cell, bytes);
+    }
+    static std::uint32_t cellBytesOf(const GCObject* cell) noexcept { return isStringCell(cell) ? asStringCell(cell)->cellBytes : cell->cellBytes; }
+    static bool isTracedCell(const GCObject* cell) noexcept { return isStringCell(cell) ? asStringCell(cell)->traced() : cell->traced; }
+    /// The context of a string: a large one says it in its head, a small one by the heap its slot is in.
+    static ContextImpl* of(const StringCell* s) noexcept
+    {
+        if (s->cellBytes > mem::LocalHeap::kMaxSmall) [[unlikely]]
+            return largeHead(const_cast<StringCell*>(s))->rt;
+        if (TraceHeap::holds(s))
+            return static_cast<ContextImpl*>(TraceHeap::contextOf(s));
+        return static_cast<ContextImpl*>(mem::LocalHeap::ownerOf(s));
+    }
+    static ContextImpl* ofCell(const GCObject* cell) noexcept { return isStringCell(cell) ? of(asStringCell(cell)) : cell->rt; }
+    /// The next of the cells that wait to be destroyed (`pendingFree`): a string keeps it where its hash was.
+    static GCObject* nextPending(const GCObject* cell) noexcept
+    {
+        return isStringCell(cell) ? reinterpret_cast<GCObject*>(asStringCell(cell)->hash_) : cell->pendingNext;
+    }
+    void park(GCObject* cell) noexcept
+    {
+        if (isStringCell(cell))
+            asStringCell(cell)->hash_ = reinterpret_cast<std::uintptr_t>(pendingFree);
+        else
+            cell->pendingNext = pendingFree;
+        pendingFree = cell;
+    }
+    /// Memory for a counted string of `bytes`, with its head when it is large.
+    void* stringMemory(std::size_t bytes)
+    {
+        return bytes > mem::LocalHeap::kMaxSmall ? stringHead(heap.allocate(sizeof(LargeStringHead) + bytes)) : heap.allocate(bytes);
+    }
+    /// A large cell's place in `largeCells`.
+    static std::int32_t& largeIndex(GCObject* cell) noexcept
+    {
+        return isStringCell(cell) ? largeHead(asStringCell(cell))->largeIndex : cell->gcRef;
     }
     void destroyCell(GCObject* cell) noexcept;
     void releaseAll(const Value* values, std::size_t count) noexcept;
@@ -317,6 +384,7 @@ struct ContextImpl
     /// A string made with room that is no longer appended to: with more than a quarter of its length to spare, the room goes back in place
     /// (only for a cell past the classes the pool carves from slabs; any other stays as it is).
     void trimString(StringCell* s) noexcept;
+    static bool markedCell(const StringCell* s) noexcept { return markedCell(asCell(s)); }
     void linkKnown(GCObject* cell, std::uint32_t bytes) noexcept
     {
         cell->rt = this;

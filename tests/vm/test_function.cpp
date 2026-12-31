@@ -79,7 +79,7 @@ TEST(lengthNameAndPrototypeAppearOnDemand)
     release(proto);
     // The order of `Object.getOwnPropertyNames(fn)`.
     std::vector<std::string> names;
-    fn->forEachOwn(f.vm, [&](Key k, std::uint8_t, JSValue) { names.push_back(toUtf8(static_cast<StringCell*>(k)->text())); });
+    fn->forEachOwn(f.vm, [&](Key k, std::uint8_t, JSValue) { names.push_back(toUtf8(asStringCell(k)->text())); });
     CHECK((names == std::vector<std::string>{"length", "name", "prototype"}));
     // The prototype made a cycle: both go when nothing outside holds one of them.
     hold(proto);

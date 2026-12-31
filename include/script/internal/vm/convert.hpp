@@ -62,19 +62,19 @@ inline double remainderOf(double x, double y) noexcept
 
 inline bool isString(JSValue v) noexcept
 {
-    return v.isCell() && !isVmCell(v.asCell()) && v.asCell()->kind == detail::CellKind::String;
+    return v.isCell() && !isVmCell(v.asCell()) && cellKind(v.asCell()) == detail::CellKind::String;
 }
 inline StringCell* asString(JSValue v) noexcept
 {
-    return static_cast<StringCell*>(v.asCell());
+    return asStringCell(v.asCell());
 }
 inline bool isSymbol(JSValue v) noexcept
 {
-    return v.isCell() && !isVmCell(v.asCell()) && v.asCell()->kind == detail::CellKind::Symbol;
+    return v.isCell() && !isVmCell(v.asCell()) && cellKind(v.asCell()) == detail::CellKind::Symbol;
 }
 inline bool isBigInt(JSValue v) noexcept
 {
-    return v.isCell() && !isVmCell(v.asCell()) && v.asCell()->kind == detail::CellKind::BigInt;
+    return v.isCell() && !isVmCell(v.asCell()) && cellKind(v.asCell()) == detail::CellKind::BigInt;
 }
 
 /// `n` units from `from` to `to`: short pieces (most of a template's) without a call, as two parts of one size that may

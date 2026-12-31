@@ -118,6 +118,7 @@ struct JSValue
     }
     /// A cell as it is, uncounted.
     static JSValue cell(CellPtr c) noexcept { return JSValue{static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(c))}; }
+    static JSValue cell(StringCell* s) noexcept { return cell(internal::asCell(s)); }
 };
 static_assert(sizeof(JSValue) == 8, "a value is eight bytes");
 

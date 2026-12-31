@@ -105,7 +105,7 @@ TEST(aNameMadeAtRunTimeIsLimitedToSoManyTransitionsPerShape)
     std::uint32_t made = 0;
     for (std::uint32_t i = 0; i < kMaxRuntimeTransitions + 10; ++i) {
         StringCell* name = f.ctx.impl()->intern(script::internal::fromUtf8("dyn" + std::to_string(i)));
-        if (root->after(f.vm, name, attr::kDefault))
+        if (root->after(f.vm, asCell(name), attr::kDefault))
             ++made;
     }
     CHECK_EQ(made, kMaxRuntimeTransitions);
@@ -113,7 +113,7 @@ TEST(aNameMadeAtRunTimeIsLimitedToSoManyTransitionsPerShape)
     for (int i = 0; i < 40; ++i) {
         StringCell* name = f.ctx.impl()->intern(script::internal::fromUtf8("src" + std::to_string(i)));
         name->bits |= StringCell::kInSource;
-        CHECK(root->after(f.vm, name, attr::kDefault) != nullptr);
+        CHECK(root->after(f.vm, asCell(name), attr::kDefault) != nullptr);
     }
 }
 
@@ -125,7 +125,7 @@ TEST(manyTransitionsFromOneShapeAreAllFound)
     for (int i = 0; i < 200; ++i) {
         StringCell* name = f.ctx.impl()->intern(script::internal::fromUtf8("t" + std::to_string(i)));
         name->bits |= StringCell::kInSource;
-        made.push_back({name, root->after(f.vm, name, attr::kDefault)});
+        made.push_back({asCell(name), root->after(f.vm, asCell(name), attr::kDefault)});
     }
     for (auto& [k, s] : made)
         CHECK(root->after(f.vm, k, attr::kDefault) == s);

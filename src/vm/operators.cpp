@@ -468,9 +468,9 @@ bool toBoolean(JSValue v) noexcept
     if (v.isNullish() || v.isHole() || v.isUninit())
         return false;
     if (v.isCell()) {
-        if (!isVmCell(v.asCell()) && v.asCell()->kind == detail::CellKind::String)
-            return static_cast<StringCell*>(v.asCell())->length != 0;
-        if (!isVmCell(v.asCell()) && v.asCell()->kind == detail::CellKind::BigInt)
+        if (!isVmCell(v.asCell()) && cellKind(v.asCell()) == detail::CellKind::String)
+            return asStringCell(v.asCell())->length != 0;
+        if (!isVmCell(v.asCell()) && cellKind(v.asCell()) == detail::CellKind::BigInt)
             return !bigintIsZero(v);
         return !isHtmlDDA(v);
     }

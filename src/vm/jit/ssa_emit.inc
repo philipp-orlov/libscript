@@ -373,10 +373,10 @@ void Baseline::ssaGeneric(std::uint32_t i, const ssa::Bits& liveAfter)
             ic = buf;
             if (in.opcode() == Op::GetProp && in.c < code_->atoms.size() && code_->atoms[in.c] &&
                 isString(JSValue::cell(code_->atoms[in.c])))
-                ic += " ." + toUtf8(static_cast<StringCell*>(code_->atoms[in.c])->text());
+                ic += " ." + toUtf8(asStringCell(code_->atoms[in.c])->text());
         }
         std::fprintf(stderr, "ssa generic %s @%u %s prof %d%s\n",
-                     code_->name ? toUtf8(static_cast<StringCell*>(code_->name)->text()).c_str() : "anon", i,
+                     code_->name ? toUtf8(asStringCell(code_->name)->text()).c_str() : "anon", i,
                      opName(in.opcode()), i < code_->prof.size() ? int(code_->prof[i]) : -1, ic.c_str());
     }
 #endif
@@ -425,7 +425,7 @@ void Baseline::ssaGeneric(std::uint32_t i, const ssa::Bits& liveAfter)
         }
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     if (std::getenv("WINDBG") && (in.opcode() == Op::Call || in.opcode() == Op::New)) {
-        std::fprintf(stderr, "win %s @%u b%u argc%u nregs%u:", code_->name ? toUtf8(static_cast<StringCell*>(code_->name)->text()).c_str() : "anon", i, unsigned(in.b), unsigned(in.c), nregs);
+        std::fprintf(stderr, "win %s @%u b%u argc%u nregs%u:", code_->name ? toUtf8(asStringCell(code_->name)->text()).c_str() : "anon", i, unsigned(in.b), unsigned(in.c), nregs);
         for (unsigned r = in.b + 2u + in.c; r < nregs; ++r)
             std::fprintf(stderr, " r%u:%s", r, frame_[r] == ssa::kNone ? "?" : ssaPlainWin_[r] ? "p" : "c");
         std::fprintf(stderr, "\n");
@@ -3126,7 +3126,7 @@ bool Baseline::ssaLoadElim(ssa::Graph& g)
             if (found != ssa::kNone) {
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
                 if (std::getenv("SSA_ELIMDBG"))
-                    std::fprintf(stderr, "elim %s @%u %s v%u := v%u\n", code_->name ? toUtf8(static_cast<StringCell*>(code_->name)->text()).c_str() : "anon", i, opName(op), g.defBase[i], found);
+                    std::fprintf(stderr, "elim %s @%u %s v%u := v%u\n", code_->name ? toUtf8(asStringCell(code_->name)->text()).c_str() : "anon", i, opName(op), g.defBase[i], found);
 #endif
                 if (lirChecked_[i] && g.values[found].kind == ssa::Value::Def)
                     lirChecked_[g.values[found].at] = 1;  // the read that is left makes its checks
@@ -3565,10 +3565,8 @@ bool Baseline::ssaBranch(std::uint32_t b, std::uint32_t i)
             a_.jcc(CNE, notCell);
             a_.cmpI8(mem(x, kHdrKind), kObjectKind);
             a_.jcc(CE, T);
-            a_.testI8(mem(x, 7), 0x80);
-            a_.jcc(CNE, bad);
-            a_.cmpI8(mem(x, kGcKind), std::uint8_t(detail::CellKind::String));
-            a_.jcc(CNE, bad);
+            a_.testI8(mem(x, 7), StringCell::kTag);
+            a_.jcc(CE, bad);
             a_.cmpI32(mem(x, kStrLength), 0);
             a_.jcc(CE, F);
             a_.jmp(T);
@@ -7144,8 +7142,8 @@ void Baseline::tableProbe(bool has, ObjClass cls, Label& call, Label& done)
         a_.jcc(CNE, call);
         a_.testI8(mem(RSI, 7), 0x80);  // (an object: it has values of its own where a string has its kind)
         a_.jcc(CNE, number);
-        a_.cmpI8(mem(RSI, kGcKind), std::uint8_t(detail::CellKind::String));
-        a_.jcc(CNE, call);
+        a_.testI8(mem(RSI, 7), StringCell::kTag);
+        a_.jcc(CE, call);
         a_.cmpI8(mem(RSI, kStrInterned), 0);
         a_.jcc(CE, call);
         a_.cmpI(mem(RSI, kStrHash), 0);
@@ -7209,10 +7207,8 @@ void Baseline::tableProbe(bool has, ObjClass cls, Label& call, Label& done)
                 a_.test(RCX, text ? R15 : R14);
                 a_.jcc(text ? CNE : CE, on);
                 if (text) {
-                    a_.testI8(mem(RCX, 7), 0x80);
-                    a_.jcc(CNE, on);
-                    a_.cmpI8(mem(RCX, kGcKind), std::uint8_t(detail::CellKind::String));
-                    a_.jcc(CNE, on);
+                    a_.testI8(mem(RCX, 7), StringCell::kTag);
+                    a_.jcc(CE, on);
                     a_.cmpI8(mem(RCX, kStrInterned), 0);
                     a_.jcc(CE, call);  // (rdi is the state now: the call takes the object again)
                 } else {
@@ -7952,10 +7948,8 @@ void Baseline::ssaLength(std::uint32_t i)
     }
     a_.test(RAX, R15);
     a_.jcc(CNE, bad);  // no cell
-    a_.testI8(mem(RAX, 7), 0x80);
-    a_.jcc(CNE, notString);
-    a_.cmpI8(mem(RAX, kGcKind), std::uint8_t(detail::CellKind::String));
-    a_.jcc(CNE, notString);
+    a_.testI8(mem(RAX, 7), StringCell::kTag);
+    a_.jcc(CE, notString);
     a_.mov32(RAX, mem(RAX, kStrLength));
     a_.jmp(done);
     a_.bind(notString);
@@ -13895,10 +13889,14 @@ void Baseline::ssaEqualsCore(std::uint32_t i, bool loose, Label& bad, Label& eq,
         a_.jcc(CNE, slow);
         a_.testI8(mem(RCX, 7), 0x80);
         a_.jcc(CNE, slow);
-        a_.cmpI8(mem(RAX, kGcKind), std::uint8_t(detail::CellKind::Symbol));
-        a_.jcc(CE, ne);
-        a_.cmpI8(mem(RCX, kGcKind), std::uint8_t(detail::CellKind::Symbol));
-        a_.jcc(CE, ne);
+        for (const Reg r : {RAX, RCX}) {
+            Label text;
+            a_.testI8(mem(r, 7), StringCell::kTag);  // (a string has no kind there)
+            a_.jcc(CNE, text);
+            a_.cmpI8(mem(r, kGcKind), std::uint8_t(detail::CellKind::Symbol));
+            a_.jcc(CE, ne);
+            a_.bind(text);
+        }
         if (big_) {
             Label other;
             needBigInts(other);
@@ -13934,10 +13932,10 @@ void Baseline::ssaEqualsCore(std::uint32_t i, bool loose, Label& bad, Label& eq,
         a_.jcc(CNE, call);
         a_.test(RCX, R15);
         a_.jcc(CNE, call);
-        a_.cmpI8(mem(RAX, kGcKind), std::uint8_t(detail::CellKind::String));
-        a_.jcc(CNE, call);
-        a_.cmpI8(mem(RCX, kGcKind), std::uint8_t(detail::CellKind::String));
-        a_.jcc(CNE, call);
+        a_.testI8(mem(RAX, 7), StringCell::kTag);
+        a_.jcc(CE, call);
+        a_.testI8(mem(RCX, 7), StringCell::kTag);
+        a_.jcc(CE, call);
         a_.mov32(RDX, mem(RAX, kStrLength));
         a_.alu32(7, RDX, mem(RCX, kStrLength));
         a_.jcc(CNE, ne);
@@ -14128,10 +14126,8 @@ void Baseline::ssaEqualsString(std::uint32_t i, JSValue k, Label& eq, Label& ne,
     }
     a_.test(RAX, R15);
     a_.jcc(CNE, ne);
-    a_.testI8(mem(RAX, 7), 0x80);
-    a_.jcc(CNE, ne);
-    a_.cmpI8(mem(RAX, kGcKind), std::uint8_t(detail::CellKind::String));
-    a_.jcc(CNE, ne);
+    a_.testI8(mem(RAX, 7), StringCell::kTag);
+    a_.jcc(CE, ne);
     a_.cmpI32(mem(RAX, kStrLength), std::int32_t(text->length));
     a_.jcc(CNE, ne);
     if (text->interned) {
@@ -14220,10 +14216,8 @@ bool Baseline::ssaTypeOf(std::uint32_t i)
     a_.jcc(CE, function);
     a_.jmp(object);
     a_.bind(notObject);
-    a_.testI8(mem(RAX, 7), 0x80);
-    a_.jcc(CNE, bad);
-    a_.cmpI8(mem(RAX, kGcKind), std::uint8_t(detail::CellKind::String));
-    a_.jcc(CNE, bad);
+    a_.testI8(mem(RAX, 7), StringCell::kTag);
+    a_.jcc(CE, bad);
     a_.bind(string);
     a_.movImm(RAX, names[4]);
     a_.jmp(done);

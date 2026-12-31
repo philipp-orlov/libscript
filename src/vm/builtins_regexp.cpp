@@ -1776,7 +1776,7 @@ JSValue fastReplace(VM& vm, JSValue self, RegExpData* d, JSValue textValue, JSVa
             copied = spans[i].to;
         }
         std::memcpy(out, s.data() + copied, (s.size() - copied) * sizeof(Char));
-        return cell ? fromValue(vm, detail::Access::adopt(Type::String, cell)) : makeString(vm, StringView(small, total));
+        return cell ? fromValue(vm, detail::Access::adopt(Type::String, asCell(cell))) : makeString(vm, StringView(small, total));
     }
     // The bounds of every match, one match after another: a few of them without an allocation.
     const std::size_t groups = d->program().groups, width = 2 * groups;

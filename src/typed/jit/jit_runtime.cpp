@@ -29,7 +29,7 @@ Type tagOfCell(const GCObject* cell) noexcept
 {
     if (!cell)
         return Type::Null;
-    switch (cell->kind) {
+    switch (cellKind(cell)) {
         case CellKind::String: return Type::String;
         case CellKind::Array: return Type::Array;
         case CellKind::Delegate: return Type::Delegate;
@@ -247,7 +247,7 @@ std::int32_t scriptJitStringEquals(GCObject* a, GCObject* b) noexcept
         return 1;
     if (!a || !b)
         return 0;
-    return static_cast<StringCell*>(a)->text() == static_cast<StringCell*>(b)->text() ? 1 : 0;
+    return asStringCell(a)->text() == asStringCell(b)->text() ? 1 : 0;
 }
 
 double scriptJitFmod(double a, double b) noexcept
@@ -417,7 +417,7 @@ void scriptJitBuilderAppendString(Runtime* rt, CSBuilder* builder, GCObject* tex
     guarded(*rt, __builtin_return_address(0), [&]() -> int {
         const std::size_t before = builder->buf.capacity();
         if (text)
-            builder->buf += static_cast<StringCell*>(text)->text();
+            builder->buf += asStringCell(text)->text();
         builder->chargeIfGrown(builder->buf, before);
         return 0;
     });

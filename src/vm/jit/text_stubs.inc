@@ -89,13 +89,12 @@ static void graphTrim(VM* vm, std::uint64_t s) noexcept { vm->ctx.trimString(asS
 const TextStubs& textStubs(VM& vm)
 {
     static const TextStubs result = [&vm] {
-        static_assert(sizeof(StringCell) == 48 && offsetof(StringCell, cellBytes) == 16 && offsetof(StringCell, gcBytes) == 20 &&
-                          offsetof(StringCell, rt) == 24 && offsetof(StringCell, length) == 36 && offsetof(StringCell, hash_) == 40,
-                      "the six words of a string cell");
         TextStubs st;
         A64 a;
         using At = A64::At;
         constexpr int kX = 14, kY = 15, kT = 16, kOut = 17, kVm = 21;
+        static_assert(offsetof(StringCell, cellBytes) == 0 && offsetof(StringCell, interned) == offsetof(StringCell, bits) + 1);
+        constexpr std::int32_t kLengthAt = std::int32_t(offsetof(StringCell, length)), kHashAt = std::int32_t(offsetof(StringCell, hash_));
         constexpr int EQ = 0, NE = 1, HS = 2, LO = 3, HI = 8, LS = 9;
         const auto rrr = [&a](std::uint32_t op, int d, int n, int m) { a.raw(op | unsigned(m) << 16 | unsigned(n) << 5 | unsigned(d)); };
         const auto any = [&a](int r, std::uint32_t bits) {  // tst (`bits`: ones side by side)
@@ -106,6 +105,12 @@ const TextStubs& textStubs(VM& vm)
         const auto cmpWI = [&a](int r, unsigned v) { a.raw(0x7100001Fu | v << 10 | unsigned(r) << 5); };
         const auto cmpX = [&](int n, int m) { rrr(0xEB000000u, 31, n, m); };
         const auto wordX2 = [&](int d, int n, int m) { a.raw(0x8B204400u | unsigned(m) << 16 | unsigned(n) << 5 | unsigned(d)); };  // add d, n, m, uxtw #1
+        const auto bytesOf = [&a](int d, int s) {  // (`StringCell::Bytes`)
+            a.rawMem(At::LdrW, d, s, std::int32_t(offsetof(StringCell, cellBytes)));
+            std::uint32_t f = 0;
+            A64::rawLogical(~StringCell::Bytes::kNoShape, false, &f);
+            a.raw(0x12000000u | f | unsigned(d) << 5 | unsigned(d));
+        };
         const auto notFlat = [&](int r, Label& slow) {  // (of the bits in `r`)
             any(r, StringCell::kRope);
             a.rawCond(NE, slow);
@@ -149,14 +154,6 @@ const TextStubs& textStubs(VM& vm)
             step(0x78402400u, 0x78002400u);
             a.bind(done);
         };
-        // A string cell as `ContextImpl::newTraced` leaves it: what is not its size, its context or its length.
-        alignas(StringCell) char like[sizeof(StringCell)];
-        StringCell* const sample = new (like) StringCell(StringView());
-        sample->rc = 0;
-        sample->traced = 1;
-        sample->young = 0;
-        std::uint64_t words[6];
-        std::memcpy(words, like, sizeof words);
         TraceHeap& heap = *vm.ctx.traced;
         const auto at = [&heap](TraceHeap::Space s, std::size_t bytes) {
             return std::int64_t(reinterpret_cast<char*>(heap.room(s, bytes)) - reinterpret_cast<char*>(&heap));
@@ -174,19 +171,17 @@ const TextStubs& textStubs(VM& vm)
         };
         // The cell's words: `bytes` and `length` are registers, `t` is free.
         const auto head = [&](std::uint8_t bits, int bytes, int length, int t) {
-            a.rawImm(t, words[0]);
-            a.rawMem(At::StrX, t, kOut, 0);
-            a.rawMem(At::StrX, 31, kOut, 8);
-            a.rawMem(At::StrW, bytes, kOut, 16);
-            a.rawMem(At::StrW, bytes, kOut, 20);
-            a.rawMem(At::LdrX, t, kVm, std::int32_t(offsetof(VM, siteContext)));
-            a.rawMem(At::StrX, t, kOut, 24);
-            std::uint64_t flags = words[4] & 0xFFFFFFFFu;
-            reinterpret_cast<char*>(&flags)[offsetof(StringCell, bits) - 32] = char(bits);
-            a.rawImm(t, flags);
-            a.rawMem(At::StrW, t, kOut, 32);
-            a.rawMem(At::StrW, length, kOut, 36);
-            a.rawMem(At::StrX, 31, kOut, 40);
+            // (As `ContextImpl::newTraced` leaves a cell: neither interned nor counted.)
+            constexpr std::uint32_t kFlags = std::uint32_t(StringCell::kTag | StringCell::kInTraced) << 24;
+            std::uint32_t top = 0;
+            A64::rawLogical(StringCell::Bytes::kNoShape, false, &top);
+            a.raw(0x32000000u | top | unsigned(bytes) << 5 | unsigned(t));  // orr: `StringCell::Bytes`
+            a.rawMem(At::StrW, t, kOut, std::int32_t(offsetof(StringCell, cellBytes)));
+            a.rawImm(t, kFlags | bits);
+            a.rawMem(At::StrW, t, kOut, std::int32_t(offsetof(StringCell, bits)));
+            a.rawMem(At::StrW, 31, kOut, std::int32_t(offsetof(StringCell, rc)));
+            a.rawMem(At::StrW, length, kOut, std::int32_t(offsetof(StringCell, length)));
+            a.rawMem(At::StrX, 31, kOut, std::int32_t(offsetof(StringCell, hash_)));
         };
         constexpr std::int32_t kBits = std::int32_t(offsetof(StringCell, bits)), kNamed = std::int32_t(offsetof(StringCell, interned));
         // The entry of the pair kX, kY in `VM::joinsSeen`, in kT: on at `make` unless both are names, and once the pair is noted as a new one.
@@ -231,7 +226,7 @@ const TextStubs& textStubs(VM& vm)
             a.rawBranch(make);
             a.bind(same);
         };
-        // The room of the size class for a string of `length` units, 232 at most, gives a cell, to x17. The bytes of the class are in x3 then.
+        // The room of the size class for a string of `length` units, `kOwnUnits` at most, gives a cell, to x17. The bytes of the class are in x3 then.
         const auto roomFor = [&](int length, Label& slow) {
             a.rawImm(kT, sizeof(StringCell) - 1);
             wordX2(kT, kT, length);
@@ -292,8 +287,8 @@ const TextStubs& textStubs(VM& vm)
             a.align(16);
             starts[append] = a.here();
             Label slow, first, second, plain, make, shared, rope, long1, links, chunk, big, grow, linkIt, room, other, full, after;
-            a.rawMem(At::LdrW, 0, kX, 36);
-            a.rawMem(At::LdrW, 1, kY, 36);
+            a.rawMem(At::LdrW, 0, kX, kLengthAt);
+            a.rawMem(At::LdrW, 1, kY, kLengthAt);
             a.rawZero(false, false, 0, second);
             a.rawZero(false, false, 1, first);
             a.rawMem(At::LdrB, 2, kX, kBits);
@@ -316,7 +311,7 @@ const TextStubs& textStubs(VM& vm)
                 a.rawCond(NE, rope);
                 cmpWI(1, 256);  // (the library's copy is the faster one from about there on)
                 a.rawCond(HS, slow);
-                a.rawMem(At::LdrW, kT, kX, 16);
+                bytesOf(kT, kX);
                 a.rawImm(kOut, sizeof(StringCell));
                 wordX2(kOut, kOut, 8);
                 cmpX(kT, kOut);
@@ -325,8 +320,8 @@ const TextStubs& textStubs(VM& vm)
                 a.rawAdd(2, kX, sizeof(StringCell));
                 wordX2(2, 2, 0);
                 copy(2, kT, 1, kOut);
-                a.rawMem(At::StrW, 8, kX, 36);
-                a.rawMem(At::StrX, 31, kX, 40);
+                a.rawMem(At::StrW, 8, kX, kLengthAt);
+                a.rawMem(At::StrX, 31, kX, kHashAt);
                 a.rawBranch(first);
                 a.bind(plain);
                 cmpWI(1, kLinkedLength);
@@ -378,7 +373,7 @@ const TextStubs& textStubs(VM& vm)
             a.rawMem(At::LdrB, kT, 3, kBits);
             any(kT, StringCell::kAppendable);
             a.rawCond(EQ, slow);
-            a.rawMem(At::LdrW, kT, 3, 36);
+            a.rawMem(At::LdrW, kT, 3, kLengthAt);
             cmpX(kT, 0);
             a.rawCond(NE, slow);
             a.rawAdd(kT, 3, sizeof(StringCell));
@@ -387,7 +382,7 @@ const TextStubs& textStubs(VM& vm)
             a.rawCond(NE, slow);
             a.rawImm(kT, sizeof(StringCell));
             wordX2(kT, kT, 8);
-            a.rawMem(At::LdrW, kOut, 3, 16);
+            bytesOf(kOut, 3);
             cmpX(kOut, kT);
             a.rawCond(LO, slow);
             constexpr std::size_t kSliceBytes = sizeof(StringCell) + StringCell::kRopeBytes;
@@ -402,7 +397,7 @@ const TextStubs& textStubs(VM& vm)
             a.rawMem(At::LdrB, 2, kY, kBits);
             units(0, kY, 2);
             copy(kT, 0, 1, 2);
-            a.rawMem(At::StrW, 8, 3, 36);
+            a.rawMem(At::StrW, 8, 3, kLengthAt);
             a.rawImm(0, kSliceBytes);
             head(StringCell::kSlice, 0, 8, 2);
             a.ret();
@@ -413,21 +408,21 @@ const TextStubs& textStubs(VM& vm)
                 cmpWI(1, kLinkedLength);
                 a.rawCond(HS, linkIt);
                 a.rawMem(At::LdrX, 2, kX, sizeof(StringCell) + 8);
-                a.rawMem(At::LdrW, 0, 2, 36);
+                a.rawMem(At::LdrW, 0, 2, kLengthAt);
                 rrr(0x0B000000u, kOut, 0, 1);
                 a.rawMem(At::LdrB, kT, 2, kBits);
                 any(kT, StringCell::kSole);
                 a.rawCond(EQ, other);
                 a.rawImm(kT, sizeof(StringCell));
                 wordX2(kT, kT, kOut);
-                a.rawMem(At::LdrW, 3, 2, 16);
+                bytesOf(3, 2);
                 cmpX(3, kT);
                 a.rawCond(LO, full);
-                a.rawMem(At::StrW, kOut, 2, 36);
-                a.rawMem(At::StrX, 31, 2, 40);
+                a.rawMem(At::StrW, kOut, 2, kLengthAt);
+                a.rawMem(At::StrX, 31, 2, kHashAt);
                 a.bind(after);
-                a.rawMem(At::StrW, 8, kX, 36);
-                a.rawMem(At::StrX, 31, kX, 40);
+                a.rawMem(At::StrW, 8, kX, kLengthAt);
+                a.rawMem(At::StrX, 31, kX, kHashAt);
                 a.rawMem(At::LdrB, 3, kY, kBits);
                 units(kT, kY, 3);
                 a.rawAdd(2, 2, sizeof(StringCell));
@@ -459,7 +454,7 @@ const TextStubs& textStubs(VM& vm)
                 copy(3, kT, 8, 2);
                 a.rawAdd(2, kOut, 0);
                 a.rawMem(At::StrX, 2, kX, sizeof(StringCell) + 8);
-                a.rawMem(At::LdrW, 8, kX, 36);
+                a.rawMem(At::LdrW, 8, kX, kLengthAt);
                 rrr(0x8B000000u, 8, 8, 1);
                 a.rawBranch(after);
                 // One that is too long to be copied each time it grows, or a string of another's.
@@ -478,7 +473,7 @@ const TextStubs& textStubs(VM& vm)
                 a.bind(chunk);
                 newChunk(2, 8, 1, slow);
                 a.rawAdd(0, kOut, 0);
-                a.rawMem(At::StrW, 1, 0, 36);
+                a.rawMem(At::StrW, 1, 0, kLengthAt);
                 a.rawMem(At::LdrB, 2, kY, kBits);
                 units(kT, kY, 2);
                 a.rawAdd(3, 0, sizeof(StringCell));
@@ -558,7 +553,7 @@ const TextStubs& textStubs(VM& vm)
             for (std::uint32_t k = 0; k < n; ++k) {
                 Label first, next;
                 a.rawMem(At::LdrX, kY, 1, std::int32_t(8 * k));
-                a.rawMem(At::LdrW, kT, kY, 36);
+                a.rawMem(At::LdrW, kT, kY, kLengthAt);
                 a.rawZero(false, false, kT, next);
                 a.rawZero(false, true, kX, first);
                 cmpWI(5, ContextImpl::kInternedLength);
@@ -583,7 +578,7 @@ const TextStubs& textStubs(VM& vm)
                 a.rawMem(At::LdrX, kX, 1, std::int32_t(8 * k));
                 a.rawMem(At::LdrB, 2, kX, kBits);
                 units(kT, kX, 2);
-                a.rawMem(At::LdrW, 0, kX, 36);
+                a.rawMem(At::LdrW, 0, kX, kLengthAt);
                 copy(3, kT, 0, 2);
             }
             a.rawAdd(8, kOut, 0);
@@ -619,17 +614,14 @@ const TextStubs& textStubs(VM& vm)
                 a.bind(noNumber);
                 rrr(0xEA000000u, 31, kX, kNotCell);
                 a.rawCond(NE, slow);
-                a.rawMem(At::LdrB, kT, kX, 7);
-                any(kT, 0x80);
-                a.rawCond(NE, slow);
-                a.rawMem(At::LdrB, kT, kX, kGcKind);
-                cmpWI(kT, unsigned(detail::CellKind::String));
-                a.rawCond(NE, slow);
+                a.rawMem(At::LdrB, kT, kX, std::int32_t(offsetof(StringCell, gcFlags)));
+                any(kT, StringCell::kTag);
+                a.rawCond(EQ, slow);
                 a.bind(text);
             }
             a.rawMem(At::LdrB, kOut, kX, kBits);
             notFlat(kOut, slow);
-            a.rawMem(At::LdrW, kY, kX, 36);
+            a.rawMem(At::LdrW, kY, kX, kLengthAt);
             rrr(0x8B000000u, kSum, kSum, kY);
             a.rawAdd(3, 3, 8);
             a.rawBranch(look);
@@ -638,16 +630,16 @@ const TextStubs& textStubs(VM& vm)
             a.rawCond(HS, slow);
             // Where they go, as `roomAtEnd` has it.
             const auto fits = [&](Label& no) {
-                a.rawMem(At::LdrW, kX, kEnd, 36);
+                a.rawMem(At::LdrW, kX, kEnd, kLengthAt);
                 a.rawImm(3, sizeof(StringCell));
                 rrr(0x8B000000u, kY, kX, kSum);
                 wordX2(3, 3, kY);
-                a.rawMem(At::LdrW, 2, kEnd, 16);
+                bytesOf(2, kEnd);
                 cmpX(2, 3);
                 a.rawCond(LO, no);
                 a.rawBranch(fill);
             };
-            a.rawMem(At::LdrW, kLength, kS, 36);
+            a.rawMem(At::LdrW, kLength, kS, kLengthAt);
             rrr(0x8B000000u, kTotal, kLength, kSum);
             a.rawMem(At::LdrB, kT, kS, kBits);
             any(kT, StringCell::kFlattened | StringCell::kSlice);
@@ -714,20 +706,20 @@ const TextStubs& textStubs(VM& vm)
             link(kS, kEnd, kLength, StringCell::kSole, slow);
             a.rawAdd(kS, kOut, 0);
             a.bind(fill);
-            a.rawMem(At::LdrW, 3, kEnd, 36);
+            a.rawMem(At::LdrW, 3, kEnd, kLengthAt);
             a.rawAdd(2, kEnd, sizeof(StringCell));
             wordX2(2, 2, 3);
             rrr(0x0B000000u, 3, 3, kSum);
-            a.rawMem(At::StrW, 3, kEnd, 36);
-            a.rawMem(At::StrX, 31, kEnd, 40);
-            a.rawMem(At::StrW, kTotal, kS, 36);
-            a.rawMem(At::StrX, 31, kS, 40);
+            a.rawMem(At::StrW, 3, kEnd, kLengthAt);
+            a.rawMem(At::StrX, 31, kEnd, kHashAt);
+            a.rawMem(At::StrW, kTotal, kS, kLengthAt);
+            a.rawMem(At::StrX, 31, kS, kHashAt);
             a.bind(next);
             a.rawZero(false, false, kLeft, done);
             a.rawAdd(kLeft, kLeft, -1);
             a.raw(0xF8408400u | unsigned(kPiece) << 5 | unsigned(kX));  // ldr x14, [x1], #8
             a.rawMem(At::LdrB, kOut, kX, kBits);
-            a.rawMem(At::LdrW, kY, kX, 36);
+            a.rawMem(At::LdrW, kY, kX, kLengthAt);
             units(kT, kX, kOut);
             copy(2, kT, kY, kOut);
             a.rawBranch(next);
@@ -742,8 +734,8 @@ const TextStubs& textStubs(VM& vm)
             a.align(16);
             orders[locale] = a.here();
             Label slow, four, last, one, apart, lengths, given;
-            a.rawMem(At::LdrW, 0, kX, 36);
-            a.rawMem(At::LdrW, 1, kY, 36);
+            a.rawMem(At::LdrW, 0, kX, kLengthAt);
+            a.rawMem(At::LdrW, 1, kY, kLengthAt);
             a.rawMem(At::LdrB, 2, kX, kBits);
             a.rawMem(At::LdrB, 3, kY, kBits);
             notFlat(2, slow);

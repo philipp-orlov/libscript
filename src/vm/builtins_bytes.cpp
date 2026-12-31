@@ -497,7 +497,7 @@ JSValue namesOf(VM& vm, const JSValue* a)
             std::uint32_t place;
             if (!hidden && !(attrs & attr::kEnumerable))
                 return;
-            if (k->kind == detail::CellKind::Symbol)
+            if (cellKind(k) == detail::CellKind::Symbol)
                 symbols = symbols || !static_cast<ecmascript::SymbolCell*>(k)->isPrivate;
             else if (arrayIndexOf(k, &place))
                 index = index || !bare;
@@ -514,7 +514,7 @@ JSValue namesOf(VM& vm, const JSValue* a)
             add(k.get());
     } else if (symbols) {
         o->forEachOwn(vm, [&](Key k, std::uint8_t attrs, JSValue) {
-            if (k->kind == detail::CellKind::Symbol && (hidden || (attrs & attr::kEnumerable)) && !static_cast<ecmascript::SymbolCell*>(k)->isPrivate)
+            if (cellKind(k) == detail::CellKind::Symbol && (hidden || (attrs & attr::kEnumerable)) && !static_cast<ecmascript::SymbolCell*>(k)->isPrivate)
                 add(JSValue::cell(k));
         });
     }

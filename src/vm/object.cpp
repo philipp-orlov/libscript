@@ -736,6 +736,11 @@ JSObject* VM::newThis(JSFunction* f, Shape* root)
             }
             plain = plain && plainConstructor(*fn->code) && (!init || (init->code && plainConstructor(*init->code)));
         }
+        // (A value that the prototype has, no method, is one that objects get their own of later: `Node.prototype.left = null`.)
+        if (plain && base->proto)
+            base->proto->forEachOwn(*this, [&](Key, std::uint8_t attrs, JSValue v) {
+                plain = plain && ((attrs & attr::kAccessor) || isFunction(v));
+            });
         if (plain) {
             // (An object that `Object.create` made may have grown before: it says nothing of those that `new` makes.)
             base->hintSlots(0);

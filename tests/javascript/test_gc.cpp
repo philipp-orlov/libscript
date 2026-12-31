@@ -44,6 +44,7 @@ TEST(whatThingsWeighStaysWhatItIs)
     js::Context ctx;
     ctx.eval("0");
     const auto weigh = [&](const char* setup) {
+        ctx.collectGarbage();  // (what is dropped already is not to go in between)
         const auto before = ctx.stats().heapBytes;
         ctx.eval(setup);
         return (ctx.stats().heapBytes - before) / 100000;
@@ -51,6 +52,10 @@ TEST(whatThingsWeighStaysWhatItIs)
     // A small object: 80 bytes of header and 16 a property, in the one cell; and the array holding them, about 21 each.
     CHECK(weigh("globalThis.o = []; function P(a, b) { this.a = a; this.b = b; }"
                 "for (let i = 0; i < 100000; i++) o.push(new P(i, i));") <= 112 + 24);
+    ctx.eval("o = null");
+    // The same where the prototype has values that each object gets its own of after `new`: they are in the one cell too (75 bytes, not 107).
+    CHECK(weigh("globalThis.o = []; function N(k) { this.k = k; this.v = k; } N.prototype.left = null; N.prototype.right = null;"
+                "for (let i = 0; i < 100000; i++) { const n = new N(i); n.left = n.right = i; o.push(n); }") <= 96);
     ctx.eval("o = null");
     // A number in an array: 8 bytes, or at most twice that for the room to grow.
     CHECK(weigh("globalThis.n = []; for (let i = 0; i < 100000; i++) n.push(i);") <= 24);

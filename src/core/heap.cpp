@@ -1693,6 +1693,7 @@ vm::VM& ContextImpl::vm()
         useTracedHeap();
         const NoCollectScope building(*this);
         vm_ = std::make_unique<vm::VM>(*this);
+        lastTrimNs_ = sys::monotonicNs();  // (a program that starts takes the pages it gives back again at once)
         runtimes_[runtimeCount_++] = vm_.get();
     }
     return *vmIfAny();

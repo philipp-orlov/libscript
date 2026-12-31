@@ -182,6 +182,7 @@ void TraceHeap::firstPart(Class& c) noexcept
     const std::size_t part = std::max(std::max(used, kFirstPart) / slot, std::size_t(1)) * slot;
     if (part < std::size_t(c.room.end - c.room.bump))
         c.room.end = c.room.bump + part;
+    unpoison(c.room.bump, std::size_t(c.room.end - c.room.bump));  // (to prefault reads the pages)
     sys::vmPrefault(c.room.bump, std::size_t(c.room.end - c.room.bump));
 }
 

@@ -110,7 +110,7 @@ struct Stubs
 
 extern "C" SCRIPT_JIT_ABI void scriptVmJitBoxMoved(VM* vm)
 {
-    vm->epochMoved(std::exchange(vm->movedBox, nullptr));  // (the collector takes a field of the VM for a holder)
+    vm->epochMoved(std::exchange(vm->movedBox, nullptr));
 }
 
 /// A function's way in: the frame in rsi, its registers (the frame's `R`) in rdi, so that nothing waits on the frame's
@@ -10401,7 +10401,7 @@ void* makeTrapStub(TrapSet::Which which, bool any)
         a.mov(RDI, mem(RSI, kProxyTarget));
         a.mov(RDI, mem(RDI, 0));
         a.mov32(RCX, RDI);
-        a.aluI32(4, RCX, std::int32_t(std::size(static_cast<VM*>(nullptr)->openTargets) - 1));
+        a.aluI32(4, RCX, std::int32_t(std::extent_v<decltype(VM::openTargets)> - 1));
         a.cmp(RDI, mem(R12, RCX, 8, kVmOpenTargets));
         a.jcc(CNE, other);
     }
@@ -10542,7 +10542,7 @@ void Baseline::trapDirect(std::uint32_t i, const TrapSite& t, unsigned which, La
         a_.mov(RDI, mem(RSI, kProxyTarget));
         a_.mov(RDI, mem(RDI, 0));
         a_.mov32(RCX, RDI);
-        a_.aluI32(4, RCX, std::int32_t(std::size(static_cast<VM*>(nullptr)->openTargets) - 1));
+        a_.aluI32(4, RCX, std::int32_t(std::extent_v<decltype(VM::openTargets)> - 1));
         a_.cmp(RDI, mem(R12, RCX, 8, kVmOpenTargets));
         a_.jcc(CNE, ask);
     }

@@ -415,7 +415,7 @@ bool arrayLengthOf(VM& vm, JSValue value, std::uint32_t* out)
         if (!toNumber(vm, value, &first) || !toNumber(vm, value, &asNumber))
             return false;
     }
-    if (!(asNumber >= 0) || asNumber != double(std::uint32_t(asNumber))) {
+    if (!(asNumber >= 0 && asNumber < 4294967296.0) || asNumber != double(std::uint32_t(asNumber))) {
         vm.throwError(ErrorCode::RangeError, "Invalid array length");
         return false;
     }

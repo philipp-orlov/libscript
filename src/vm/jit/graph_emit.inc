@@ -6796,7 +6796,7 @@ struct GraphEmit
         ld(At::LdrX, kT3, kT3, 0);
         // (A target known to limit none: `VM::openTargets`.)
         std::uint32_t f = 0;
-        A64::rawLogical(std::size(static_cast<VM*>(nullptr)->openTargets) - 1, false, &f);
+        A64::rawLogical(std::extent_v<decltype(VM::openTargets)> - 1, false, &f);
         a.raw(0x12000000u | f | unsigned(kT3) << 5 | kT2);
         rrr(0x8B000C00u, kT2, kVm, kT2);
         ld(At::LdrX, kT2, kT2, kVmOpenTargets);

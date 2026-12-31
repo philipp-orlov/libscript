@@ -563,9 +563,10 @@ bool Baseline::inlineBody(InlineCtx& cx, CodeBlock* C, const IVal& callee, JSVal
         }
         case Op::GetElem: {
             // `this.#x` of a getter or small method: the name and the shape the site found, checked, then the slot.
-            if (!(C->flags & CodeBlock::kPrivate) || j >= C->privCaches.size())
+            const PrivateCache* const found = C->privCacheAt(j);
+            if (!(C->flags & CodeBlock::kPrivate) || !found)
                 return false;
-            const PrivateCache& pc = C->privCaches[j];
+            const PrivateCache& pc = *found;
             const IVal recv = regs[ci.b], keyv = regs[ci.c];
             if (!pc.key || !pc.shape || recv.kind != IVal::Box || keyv.kind != IVal::Box || stale(recv) || stale(keyv) ||
                 (C->prof[j] & opt::kProfFailed))
@@ -2357,9 +2358,10 @@ bool Baseline::inlineNew(std::uint32_t i, bool decideOnly)
     std::int64_t fieldFnReg = -1, thisCopy = -1;
     // `this.#x = v` and the field initialiser's `#x = constant`: stores at the index the site found, the shape as it was.
     auto privateStore = [&](const CodeBlock* B, std::uint32_t j, const void* key, bool define, IVal v, JSValue* own = nullptr) {
-        if (!key || j >= B->privCaches.size())
+        const PrivateCache* const found = B->privCacheAt(j);
+        if (!key || !found)
             return false;
-        const PrivateCache& pc = B->privCaches[j];
+        const PrivateCache& pc = *found;
         if (pc.key != key || pc.shape != shape || pc.index >= aux || (define ? pc.next == 0 : pc.next != 0))
             return false;
         stores.push_back(Store{pc.index, v, own});

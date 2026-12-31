@@ -92,7 +92,7 @@ void Baseline::wordsOf(VM& vm, CodeBlock* code, std::uint32_t i, std::vector<std
     const Ins& in = code->code[i];
     switch (in.opcode()) {
     case Op::GetGlobal: case Op::GetGlobalOrUndef: {
-        const CodeBlock::GlobalRec rec = code->globalRecs[i];
+        const CodeBlock::GlobalRec rec = *code->globalRecAt(i);
         const std::uint32_t aux = vm.global->h.aux;
         to.push_back(rec.epoch == vm.globalEpoch && rec.index >= aux ? std::uint64_t(rec.index) << 32 | (rec.index - aux + 1) : 0);
         return;
@@ -344,12 +344,11 @@ struct BaseJob
             code->elemProf.assign(n, 0);
         if (code->elemKinds.empty())
             code->elemKinds.assign(n, 0);
-        if (code->globalRecs.empty())
-            code->globalRecs.assign(n, CodeBlock::GlobalRec{});
+        code->ensureGlobalRecs();
         if (code->callProf.empty())
             code->callProf.assign(n, 0);
-        if ((code->flags & CodeBlock::kPrivate) && code->privCaches.empty())
-            code->privCaches.assign(n, PrivateCache{});
+        if (code->flags & CodeBlock::kPrivate)
+            code->ensurePrivCaches();
         iterStubs();
         ropeStubs(vm);
         auto job = std::make_unique<BaseJob>(vm, code);

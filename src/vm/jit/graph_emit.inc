@@ -8350,8 +8350,8 @@ void GraphEmit::look(VM& vm, GraphJob& job)
     s.holeCell = vm.holeStoreCell();
     if (s.holeCell)
         B.hold(s.holeCell);
-    for (std::uint32_t i = 0; i < code->holeRecs.size(); ++i)
-        if (const HoleRec* r = code->holeRecs[i]; r && r->shape && r->cell && r->cell->valid && r->cell->holes == 1) {
+    for (const auto& [i, r] : code->holeRecs)
+        if (r->shape && r->cell && r->cell->valid && r->cell->holes == 1) {
             B.hold(r->cell);
             s.holes.push_back({i, r->shape, r->cell});
         }

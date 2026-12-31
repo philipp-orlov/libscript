@@ -543,6 +543,15 @@ private:
 };
 static_assert(sizeof(LineTable) == sizeof(void*), "a vector is one pointer");
 
+/// The value of instruction `at` in a table of (instruction, value) pairs in the order of the instructions, or null.
+template <class T>
+T* siteEntry(LeanVec<std::pair<std::uint32_t, T>>& table, std::size_t at) noexcept
+{
+    auto* const found = std::lower_bound(table.begin(), table.end(), at,
+                                         [](const std::pair<std::uint32_t, T>& e, std::size_t i) { return e.first < i; });
+    return found != table.end() && found->first == at ? &found->second : nullptr;
+}
+
 struct CodeBlock : CodeHead
 {
 
@@ -557,17 +566,19 @@ struct CodeBlock : CodeHead
     LeanVec<InlineCache> caches;
     LeanVec<PolyCache> poly;
     LeanVec<SuperCache> superCaches;
-    /// Per instruction (an element site), the array shape it last met whose prototypes have no element (`VM::plainHoles`),
+    /// For an element site, the array shape it last met whose prototypes have no element (`VM::plainHoles`),
     /// other than a plain array's, with the validity cell that says so; compiled code reads and writes holes of such an
     /// array in place. Made on first need, never moved; each holds a count of its cell.
-    LeanVec<struct HoleRec*> holeRecs;
+    LeanVec<std::pair<std::uint32_t, struct HoleRec*>> holeRecs;  ///< (instruction, record), in the instructions' order
     /// Per instruction, the allocation site (`VM::allocSiteFor`) of compiled code that makes an object there; 0: none yet.
     LeanVec<std::uint32_t> allocSites;
     /// Four entries to a site (`ElemCache::kWays`), made when a read by name first learns; `elemSite[at]` is the index of the
     /// first of the site at instruction `at` plus one, 0 for none yet.
     LeanVec<ElemCache> elemCaches;
     LeanVec<std::uint32_t> elemSite;
-    LeanVec<PrivateCache> privCaches;  ///< one per instruction, made with the baseline code of a function that names `#x`
+    /// (instruction, cache), one for each instruction that can name `#x`, made with the baseline code of a function that
+    /// does (`ensurePrivCaches`). Compiled code names them by address: the table does not move after.
+    LeanVec<std::pair<std::uint32_t, PrivateCache>> privCaches;
     /// The `uid` of the function the baseline code last called from each `Call` (0 for none): the optimizing compiler's hint
     /// for what to inline. One per instruction once the baseline code is made.
     LeanVec<std::uint64_t> callProf;
@@ -600,14 +611,26 @@ struct CodeBlock : CodeHead
     LeanVec<CallTargets> callTargets;
     LeanVec<std::uint32_t> callTargetAt;
     /// Where the baseline code of a `GetGlobal`/`PutGlobal` finds its data property of the global object: the slot's index,
-    /// good while `epoch` is the VM's `globalEpoch`; the helper that runs when it is not writes it again. One per
-    /// instruction once the baseline code is made.
+    /// good while `epoch` is the VM's `globalEpoch`; the helper that runs when it is not writes it again. One for each
+    /// such instruction once the baseline code is made (`ensureGlobalRecs`), and the table does not move after.
     struct GlobalRec
     {
         std::uint32_t epoch = 0xFFFFFFFFu;
         std::uint32_t index = 0;
     };
-    LeanVec<GlobalRec> globalRecs;
+    LeanVec<std::pair<std::uint32_t, GlobalRec>> globalRecs;
+    static bool namesGlobal(Op op) noexcept { return op == Op::GetGlobal || op == Op::GetGlobalOrUndef || op == Op::PutGlobal; }
+    static bool namesPrivate(Op op) noexcept
+    {
+        return op == Op::GetElem || op == Op::PutElem || op == Op::DefPrivate || op == Op::DefPrivMethod || op == Op::In;
+    }
+    void ensureGlobalRecs();
+    void ensurePrivCaches();
+    /// The record of instruction `at`, or null.
+    GlobalRec* globalRecAt(std::size_t at) noexcept { return siteEntry(globalRecs, at); }
+    PrivateCache* privCacheAt(std::size_t at) noexcept { return siteEntry(privCaches, at); }
+    const GlobalRec* globalRecAt(std::size_t at) const noexcept { return const_cast<CodeBlock*>(this)->globalRecAt(at); }
+    const PrivateCache* privCacheAt(std::size_t at) const noexcept { return const_cast<CodeBlock*>(this)->privCacheAt(at); }
     /// What the instructions have made so far (profBit: 1 int32, 2 double, 8 anything else), one byte per instruction, then
     /// one per parameter for what calls passed: the optimizing compiler's type feedback. Empty until the code first runs.
     LeanVec<std::uint8_t> prof;

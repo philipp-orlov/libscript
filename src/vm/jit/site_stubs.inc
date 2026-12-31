@@ -263,10 +263,9 @@ bool Baseline::shortSite(std::uint32_t i, const Ins& in)
             result(in.a);
         return true;
     case Op::GetGlobal: case Op::GetGlobalOrUndef:
-        if (code_->globalRecs.empty())
-            code_->globalRecs.assign(code_->code.size(), CodeBlock::GlobalRec{});
+        code_->ensureGlobalRecs();
         // (Read often in code that runs little else: the place's record is given, and its register written here.)
-        a_.movImm(RCX, reinterpret_cast<std::uint64_t>(&code_->globalRecs[i]));
+        a_.movImm(RCX, reinterpret_cast<std::uint64_t>(code_->globalRecAt(i)));
         if (const std::uint64_t word = *wordsAt(i)) {
             // Where it was when this was made, as long as the record says so.
             Label &other = coldLabels_.emplace_back(), &done = coldLabels_.emplace_back();

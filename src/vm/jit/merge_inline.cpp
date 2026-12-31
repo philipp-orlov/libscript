@@ -1873,7 +1873,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                std::any_of(sites.begin(), sites.end(), [&](const Site& s) { return !(s.callee->*table).empty(); });
     };
     const bool hasElemProf = has(&CodeBlock::elemProf), hasElemKinds = has(&CodeBlock::elemKinds),
-               hasGlobalRecs = has(&CodeBlock::globalRecs), hasElemSite = has(&CodeBlock::elemSite);
+               hasElemSite = has(&CodeBlock::elemSite);
     // (Room for what the sites add at most, so that the tables do not move as they grow.)
     const std::size_t room = n + added + addedTiny;
     d->code.reserve(room);
@@ -1885,8 +1885,6 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
         d->elemProf.reserve(room);
     if (hasElemKinds)
         d->elemKinds.reserve(room);
-    if (hasGlobalRecs)
-        d->globalRecs.reserve(room);
     if (hasElemSite)
         d->elemSite.reserve(room);
     std::size_t caches = c->caches.size(), targets = c->callTargets.size();
@@ -1920,8 +1918,6 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
             d->elemProf.push_back(at < from.elemProf.size() ? from.elemProf[at] : std::uint16_t(0));
         if (hasElemKinds)
             d->elemKinds.push_back(at < from.elemKinds.size() ? from.elemKinds[at] : std::uint8_t(0));
-        if (hasGlobalRecs)
-            d->globalRecs.push_back(at < from.globalRecs.size() ? from.globalRecs[at] : CodeBlock::GlobalRec{});
         std::uint32_t site = 0;
         if (at < from.elemSite.size() && from.elemSite[at]) {
             const std::uint32_t first = from.elemSite[at] - 1;
@@ -1937,8 +1933,6 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
         }
         if (hasElemSite)
             d->elemSite.push_back(site);
-        if (hasPriv)
-            d->privCaches.push_back(at < from.privCaches.size() ? from.privCaches[at] : PrivateCache{});
     };
     auto putCache = [&](const CodeBlock& from, std::uint16_t id) -> std::uint16_t {
         if (id == kNoCache || id >= from.caches.size())
@@ -1962,6 +1956,16 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
     auto put = [&](Ins in, std::uint32_t line, const CodeBlock& from, std::uint32_t at) {
         d->code.push_back(in);
         d->lines.push_back(line);
+        // The records by instruction: the copy has those of its instructions, from the block each came from.
+        const auto to = std::uint32_t(d->code.size() - 1);
+        if (CodeBlock::namesGlobal(in.opcode())) {
+            const CodeBlock::GlobalRec* const rec = from.globalRecAt(at);
+            d->globalRecs.push_back({to, rec ? *rec : CodeBlock::GlobalRec{}});
+        }
+        if (hasPriv && CodeBlock::namesPrivate(in.opcode())) {
+            const PrivateCache* const pc = from.privCacheAt(at);
+            d->privCaches.push_back({to, pc ? *pc : PrivateCache{}});
+        }
         putSide(from, at, in.opcode() == Op::Call || in.opcode() == Op::IterNext || in.opcode() == Op::GenStep);
         return std::uint32_t(d->code.size() - 1);
     };

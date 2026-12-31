@@ -544,7 +544,7 @@ std::string privateName(JSValue symbol)
 /// The site's `PrivateCache`, or null when the function has none.
 inline PrivateCache* privateCacheAt(CodeBlock* code, std::uint32_t index) noexcept
 {
-    return index < code->privCaches.size() ? &code->privCaches[index] : nullptr;
+    return code->privCacheAt(index);
 }
 
 /// Remember where `base[symbol]` found an own data property (writable, for a store).
@@ -3279,6 +3279,8 @@ int delegateDone(VM& vm, Frame* fr, const Ins* ins)
 inline void metElems(CodeBlock* code, std::size_t at, const JSObject* o)
 {
     if (code->elemProf.empty()) [[unlikely]] {
+        if (code->hotness <= 1)  // (not yet for what runs once)
+            return;
         code->elemProf.assign(code->code.size(), 0);
         code->elemKinds.assign(code->code.size(), 0);
     }
@@ -6197,11 +6199,12 @@ namespace {
 /// Tell the baseline code of instruction `at` where the global object keeps the data property whose slot is `slot`.
 void noteGlobalSlot(VM& vm, CodeBlock* code, std::uint32_t at, JSValue* slot)
 {
-    if (at >= code->globalRecs.size())
+    CodeBlock::GlobalRec* const rec = code->globalRecAt(at);
+    if (!rec)
         return;
     JSObject* g = vm.global;
     JSValue* inl = g->inl();
-    CodeBlock::GlobalRec& r = code->globalRecs[at];
+    CodeBlock::GlobalRec& r = *rec;
     r.index = slot >= inl && slot < inl + g->h.aux ? std::uint32_t(slot - inl) : std::uint32_t(slot - g->slots) + g->h.aux;
     r.epoch = vm.globalEpoch;
 }

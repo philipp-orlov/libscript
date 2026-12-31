@@ -449,8 +449,8 @@ void VM::cutCode(CodeBlock* code) noexcept
     for (const SuperCache& s : code->superCaches)
         if (s.validity)
             releaseValidity(s.validity);
-    for (HoleRec* h : code->holeRecs) {
-        if (h && h->cell)
+    for (const auto& [at, h] : code->holeRecs) {
+        if (h->cell)
             releaseValidity(h->cell);
         delete h;
     }

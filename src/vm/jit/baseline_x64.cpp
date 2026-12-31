@@ -4713,8 +4713,8 @@ private:
     {
         const Ins& in = code_->code[i];
         const auto& uw = plan_->useWebs[i];
-        return in.opcode() == Op::GetElem && (code_->flags & CodeBlock::kPrivate) && i < code_->privCaches.size() &&
-               code_->privCaches[i].key && code_->privCaches[i].shape && uw.size() >= 2 && uw[0] < 0 && uw[1] < 0 &&
+        const PrivateCache* const found = code_->privCacheAt(i);
+        return in.opcode() == Op::GetElem && (code_->flags & CodeBlock::kPrivate) && found && found->key && found->shape && uw.size() >= 2 && uw[0] < 0 && uw[1] < 0 &&
                !(i < code_->prof.size() && (code_->prof[i] & opt::kProfFailed));
     }
     /// Code that seldom runs, emitted after the function's own (`emitTails`), so that the code that runs stays together.
@@ -5371,8 +5371,7 @@ private:
     {
         if (!(code_->flags & CodeBlock::kPrivate))
             return false;
-        if (code_->privCaches.empty())
-            code_->privCaches.assign(code_->code.size(), PrivateCache{});
+        code_->ensurePrivCaches();
         return true;
     }
     /// `base[#name]` as site `i` last found it: the object in rax, the key in rcx; the slot's address in rdx, else `bad`.
@@ -5380,7 +5379,7 @@ private:
     /// Another shape than the site found last: `other`, with rax and rcx as they were.
     void privateSlot(std::uint32_t i, Label& bad, Label* other = nullptr)
     {
-        a_.movImm(RDX, reinterpret_cast<std::uint64_t>(&code_->privCaches[i]));
+        a_.movImm(RDX, reinterpret_cast<std::uint64_t>(code_->privCacheAt(i)));
         a_.cmp(RCX, mem(RDX, kPrivKey));
         a_.jcc(CNE, bad);
         needObject(RAX, bad);
@@ -11291,7 +11290,7 @@ void Baseline::defPrivate(std::uint32_t i, const Ins& in)
     Label& bad = slow(i, &helperThunk<jitDefPrivate>);
     a_.mov(RAX, R(in.a));
     a_.mov(RCX, R(in.b));
-    a_.movImm(RDX, reinterpret_cast<std::uint64_t>(&code_->privCaches[i]));
+    a_.movImm(RDX, reinterpret_cast<std::uint64_t>(code_->privCacheAt(i)));
     a_.cmp(RCX, mem(RDX, kPrivKey));
     a_.jcc(CNE, bad);
     a_.mov32(RSI, mem(RDX, kPrivNext));
@@ -11528,9 +11527,8 @@ void Baseline::globalRecSlot(std::uint32_t i, Label& bad, bool write)
     const std::uint64_t word = seen ? seen[0] : reinterpret_cast<std::uint64_t>(vm_.global) | std::uint64_t(vm_.global->h.aux) << 48;
     const std::uint64_t watch = seen ? seen[1] : reinterpret_cast<std::uint64_t>(vm_.globalWatch.get());
     const std::int32_t aux = std::int32_t(word >> 48);
-    if (code_->globalRecs.empty())
-        code_->globalRecs.assign(code_->code.size(), CodeBlock::GlobalRec{});
-    a_.movImm(RCX, reinterpret_cast<std::uint64_t>(&code_->globalRecs[i]));
+    code_->ensureGlobalRecs();
+    a_.movImm(RCX, reinterpret_cast<std::uint64_t>(code_->globalRecAt(i)));
     a_.mov32(RAX, mem(RCX, 0));
     a_.alu32(7, RAX, mem(R12, kVmGlobalEpoch));
     a_.jcc(CNE, bad);
@@ -13480,6 +13478,7 @@ void VM::dropColdCode() noexcept
             releaseTier2(code->tier2, this);
             code->tier2 = nullptr;
         }
+        dropBaseJobs(*this, code);
         dropped += code->tier1->bytes;
         releaseTier1(code->tier1, this);
         code->tier1 = nullptr;
@@ -13489,6 +13488,24 @@ void VM::dropColdCode() noexcept
         code->tier1Failed = false;
         code->tier2Counter = 0x40000000;
         code->codeAge = 0;
+        // What the code learned goes with it: it is learned again if the function gets hot again. (The records of
+        // holes stay: `HoleRec` is named by address.)
+        for (const ElemCache& e : code->elemCaches) {
+            if (e.validity)
+                releaseValidity(e.validity);
+            if (e.key)
+                detail::decRef(e.key);
+        }
+        code->elemCaches = {};
+        code->elemSite = {};
+        code->prof = {};
+        code->callProf = {};
+        code->callTargetAt = {};
+        code->callTargets = {};
+        code->elemProf = {};
+        code->elemKinds = {};
+        code->globalRecs = {};
+        code->privCaches = {};
     });
     codeDropped_ += dropped;
 }
@@ -13569,7 +13586,7 @@ bool VM::forgetShapeIds() noexcept
                     releaseValidity(p.e[i].validity);
             p = PolyCache{};
         }
-        for (PrivateCache& c : code->privCaches)
+        for (auto& [at, c] : code->privCaches)
             c.shape = c.next = c.index = 0;
         for (ElemCache& e : code->elemCaches) {
             if (e.validity)
@@ -13578,9 +13595,8 @@ bool VM::forgetShapeIds() noexcept
                 detail::decRef(e.key);
             e = ElemCache{};
         }
-        for (HoleRec* h : code->holeRecs)
-            if (h)
-                h->shape = 0;  // (the record stays where it is, with its cell)
+        for (const auto& [at, h] : code->holeRecs)
+            h->shape = 0;  // (the record stays where it is, with its cell)
         code->generatorShape = 0;
         if (code->constructor)
             code->firstTree = 0;

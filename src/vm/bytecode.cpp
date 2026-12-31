@@ -74,6 +74,28 @@ std::string dump(const CodeBlock& block)
     return out;
 }
 
+namespace {
+
+/// An entry in `table` for each instruction of `code` that `names` says, unless there are entries.
+template <class T, class Names>
+void makeSites(LeanVec<std::pair<std::uint32_t, T>>& table, const LeanVec<Ins>& code, Names names)
+{
+    if (!table.empty())
+        return;
+    std::size_t n = 0;
+    for (const Ins& in : code)
+        n += names(in.opcode());
+    table.reserve(n);  // (only so much: compiled code names the entries by address)
+    for (std::size_t i = 0; i < code.size(); ++i)
+        if (names(code[i].opcode()))
+            table.push_back({std::uint32_t(i), T{}});
+}
+
+}  // namespace
+
+void CodeBlock::ensureGlobalRecs() { makeSites(globalRecs, code, namesGlobal); }
+void CodeBlock::ensurePrivCaches() { makeSites(privCaches, code, namesPrivate); }
+
 }  // namespace vm
 }  // namespace internal
 }  // namespace script

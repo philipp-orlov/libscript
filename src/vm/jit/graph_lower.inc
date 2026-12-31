@@ -3089,10 +3089,10 @@ struct GraphLower
     /// What the place in hand found last under a private name, while objects of that shape live; null for no such place.
     const PrivateCache* privateSite()
     {
-        if (!(code.flags & CodeBlock::kPrivate) || i_ >= code.privCaches.size())
+        if (!(code.flags & CodeBlock::kPrivate))
             return nullptr;
-        const PrivateCache& pc = code.privCaches[i_];
-        return pc.key && pc.shape && B.liveShape(pc.shape) ? &pc : nullptr;
+        const PrivateCache* const pc = code.privCacheAt(i_);
+        return pc && pc->key && pc->shape && B.liveShape(pc->shape) ? pc : nullptr;
     }
     /// The object of a private name's place, its name and shape looked at; the check of the shape goes to `tok`.
     Id privateBase(const PrivateCache& pc, unsigned object, unsigned name, Id* tok)
@@ -3691,7 +3691,7 @@ struct GraphLower
         std::uint8_t attrs = 0;
         JSObject* const g = vm.global;
         JSValue* const slot = vm.globalVar(code, code.atoms[in.a], &attrs);
-        if (!slot || !(attrs & attr::kWritable) || (attrs & attr::kAccessor) || i_ >= code.globalRecs.size() || code.globalRecs[i_].epoch == kNo ||
+        if (!slot || !(attrs & attr::kWritable) || (attrs & attr::kAccessor) || !code.globalRecAt(i_) || code.globalRecAt(i_)->epoch == kNo ||
             (g->rare() && g->rare()->watched))
             return false;
         const std::uint32_t index = vm.globalSlotIndex(slot);

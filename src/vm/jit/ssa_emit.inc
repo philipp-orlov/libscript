@@ -4620,9 +4620,10 @@ bool Baseline::ssaNewPlan(std::uint32_t i, SsaNew* out, JSFunction* of)
     };
     // `this.#x = v` (`define`: the initialiser's `#x = v`) at the index the site found, the shape as it was.
     auto privateStore = [&](const CodeBlock* B, std::uint32_t j, const void* key, bool define, const SsaNew::Store& st) {
-        if (!key || j >= B->privCaches.size())
+        const PrivateCache* const found = B->privCacheAt(j);
+        if (!key || !found)
             return false;
-        const PrivateCache& pc = B->privCaches[j];
+        const PrivateCache& pc = *found;
         if (pc.key != key || pc.shape != p.shape || pc.index >= p.aux || (define ? pc.next == 0 : pc.next != 0))
             return false;
         SsaNew::Store s = st;
@@ -6097,8 +6098,8 @@ void Baseline::ssaNewArray(std::uint32_t i, const ssa::Bits& liveAfter)
 
 bool Baseline::ssaPrivateSite(std::uint32_t i) const
 {
-    return code_->code[i].opcode() == Op::GetElem && (code_->flags & CodeBlock::kPrivate) && i < code_->privCaches.size() &&
-           code_->privCaches[i].key && code_->privCaches[i].shape;
+    const PrivateCache* const found = code_->privCacheAt(i);
+    return code_->code[i].opcode() == Op::GetElem && (code_->flags & CodeBlock::kPrivate) && found && found->key && found->shape;
 }
 
 /// The strings the VM keeps for each character below 256, all made now (by the compiler, which may make cells), so that
@@ -6179,7 +6180,7 @@ void Baseline::ssaStringRead(std::uint32_t i)
 void Baseline::ssaPrivateRead(std::uint32_t i)
 {
     const Ins& in = code_->code[i];
-    const PrivateCache& pc = code_->privCaches[i];
+    const PrivateCache& pc = *code_->privCacheAt(i);
     const JSValue key = JSValue::cell(reinterpret_cast<CellPtr>(const_cast<void*>(pc.key)));
     holdValue(key);
     Label& bad = ssaExit(i);

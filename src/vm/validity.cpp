@@ -5,6 +5,7 @@
 //
 // `validityOf(P)` is registered with every object above `P` (and `P` itself), so a change to any of them reaches it
 // directly: no walk down from the changed object, and no global epoch that one freed prototype anywhere would move.
+#include <memory>
 #include <utility>
 
 #include "script/internal/vm/census.hpp"
@@ -309,12 +310,13 @@ bool VM::plainHoles(JSArray* a)
 
 HoleRec* VM::holeRecAt(CodeBlock* code, std::uint32_t index)
 {
-    if (code->holeRecs.size() < code->code.size())  // (merged inlining makes the code longer)
-        code->holeRecs.resize(code->code.size(), nullptr);
-    HoleRec*& rec = code->holeRecs[index];
-    if (!rec)
-        rec = new HoleRec();
-    return rec;
+    if (HoleRec** const found = siteEntry(code->holeRecs, index))
+        return *found;
+    auto rec = std::make_unique<HoleRec>();
+    const auto* const after = std::lower_bound(code->holeRecs.begin(), code->holeRecs.end(), index,
+                                               [](const std::pair<std::uint32_t, HoleRec*>& e, std::uint32_t at) { return e.first < at; });
+    code->holeRecs.insert(after, std::make_pair(index, rec.get()));
+    return rec.release();
 }
 
 void VM::noteHoleShape(CodeBlock* code, std::uint32_t index, JSArray* a)

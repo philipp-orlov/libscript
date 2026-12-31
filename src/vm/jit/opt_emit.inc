@@ -1046,7 +1046,7 @@ bool Baseline::emitTyped(std::uint32_t i)
         if (privateReadSite(i)) {
             // `o.#x` where the site has found it: the name and the shape checked, the slot read straight into the
             // result's variable. Anything else leaves the code before the read.
-            const PrivateCache& pc = code_->privCaches[i];
+            const PrivateCache& pc = *code_->privCacheAt(i);
             const JSValue key = JSValue::cell(reinterpret_cast<CellPtr>(const_cast<void*>(pc.key)));
             holdValue(key);
             Label& bad = exitBefore(i);

@@ -59,19 +59,19 @@ struct Runtime : EngineRuntime
 
     // ---- types and assemblies ----
     std::unique_ptr<TypeTable> types;
-    std::vector<std::shared_ptr<AssemblyImpl>> assemblies;
+    Vec<std::shared_ptr<AssemblyImpl>> assemblies;
     /// The next `beforeCompile` that collects, by number of units loaded.
     std::size_t collectAtUnits = kCollectEveryUnits;
     static constexpr std::size_t kCollectEveryUnits = 256;
     /// Set while initializers run: that loop walks `assemblies` by index.
     bool initializing = false;
     /// Static classes the host declared, by name.
-    std::unordered_map<String, TypeInfo*> hostTypes;
-    std::vector<std::unique_ptr<TypeInfo>> hostOwned;
-    std::vector<std::unique_ptr<MethodInfo>> hostMethods;
-    std::unordered_map<const void*, TypeInfo*> nativeClasses;
+    PoolMap<String, TypeInfo*> hostTypes;
+    Vec<std::unique_ptr<TypeInfo>> hostOwned;
+    Vec<std::unique_ptr<MethodInfo>> hostMethods;
+    PoolMap<const void*, TypeInfo*> nativeClasses;
     /// Interface dispatch: (concrete type, interface method) -> implementation.
-    std::unordered_map<std::uint64_t, MethodInfo*> ifaceCache;
+    PoolMap<std::uint64_t, MethodInfo*> ifaceCache;
 
     /// Create the host classes and members the binding layer has declared
     /// since the last call. Runs before every compile and before a host
@@ -92,10 +92,10 @@ struct Runtime : EngineRuntime
     void unloadUnusedUnits() noexcept;
 
     // ---- vm ----
-    std::vector<Frame*> frames;
+    Vec<Frame*> frames;
     /// One reusable frame per call depth; a call at depth n reuses the buffers
     /// the previous call at that depth left behind.
-    std::vector<std::unique_ptr<Frame>> framePool;
+    Vec<std::unique_ptr<Frame>> framePool;
 
     Frame& acquireFrame(std::size_t depth);
 

@@ -226,11 +226,11 @@ int opStackDelta(Op op) noexcept;
 
 /// Append an instruction. Operands are always 32 bits, little-endian, so the
 /// same body decodes identically on every machine.
-inline void emitOp(std::vector<std::uint8_t>& code, Op op)
+inline void emitOp(Vec<std::uint8_t>& code, Op op)
 {
     code.push_back(std::uint8_t(op));
 }
-inline void emitU32(std::vector<std::uint8_t>& code, std::uint32_t v)
+inline void emitU32(Vec<std::uint8_t>& code, std::uint32_t v)
 {
     code.push_back(std::uint8_t(v));
     code.push_back(std::uint8_t(v >> 8));
@@ -242,7 +242,7 @@ inline std::uint32_t readU32(const std::uint8_t* p) noexcept
     return std::uint32_t(p[0]) | (std::uint32_t(p[1]) << 8) | (std::uint32_t(p[2]) << 16) |
            (std::uint32_t(p[3]) << 24);
 }
-inline void patchU32(std::vector<std::uint8_t>& code, std::size_t at, std::uint32_t v) noexcept
+inline void patchU32(Vec<std::uint8_t>& code, std::size_t at, std::uint32_t v) noexcept
 {
     code[at] = std::uint8_t(v);
     code[at + 1] = std::uint8_t(v >> 8);

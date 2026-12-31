@@ -1,16 +1,16 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-// Lua tokenizer. Reads UTF-8 source and produces the whole token stream at once. Long strings and long comments
+// Lua tokenizer. Reads UTF-8 source, a token at a time, whose names and texts are of the tree's table (`NameTable`). Long strings and long comments
 // (`[[...]]`, `[==[...]==]`) are read here, and every string literal arrives with its escapes already decoded.
 #pragma once
 
 #include <cstdint>
 #include <string>
 #include <string_view>
-#include <vector>
+#include <type_traits>
 
-#include "script/internal/common.hpp"
+#include "script/internal/ecmascript/tree_memory.hpp"
 
 namespace script {
 namespace internal {
@@ -87,19 +87,21 @@ struct Token
 {
     Tok type = Tok::Eof;
     std::uint32_t line = 0;
-    String text;        ///< a name, or a string literal's decoded text
-    double number = 0;  ///< a number literal's value
+    ecmascript::NameRef text;  ///< a name, or a string literal's decoded text
+    double number = 0;         ///< a number literal's value
 };
+static_assert(sizeof(Token) == 24 && std::is_trivially_destructible_v<Token>);
 
 const char* tokenName(Tok type) noexcept;
 
 class Lexer
 {
 public:
+    using Bytes = std::basic_string<char, std::char_traits<char>, PoolAlloc<char>>;
     Lexer(std::string_view source, const std::string& name);
 
-    /// Every token, ending with `Eof`. Throws `Error(SyntaxError)`.
-    std::vector<Token> tokenize();
+    /// The next token; after the last one, `Eof` each time. Throws `Error(SyntaxError)`.
+    Token next();
 
     [[noreturn]] static void fail(const std::string& sourceName, std::uint32_t line, const std::string& message);
 
@@ -113,8 +115,8 @@ private:
     void newline();
     /// `[` followed by `=`* and `[`: the number of `=`, or -1 when this is not a long bracket.
     int longBracketLevel() const noexcept;
-    std::string longString(int level);
-    std::string quotedString(char quote);
+    Bytes longString(int level);
+    Bytes quotedString(char quote);
     double numberLiteral();
     void skipComment();
 

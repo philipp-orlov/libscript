@@ -217,7 +217,7 @@ int opStackDelta(Op op) noexcept
 std::string disassemble(const MethodInfo& method)
 {
     std::string out = method.qualifiedName() + ":\n";
-    const std::vector<std::uint8_t>& code = method.body.code;
+    const Vec<std::uint8_t>& code = method.body.code;
     std::size_t pc = 0;
     char buf[32];
     while (pc < code.size()) {
@@ -480,7 +480,7 @@ String toStringValue(Runtime& rt, const Value& v)
     if (v.isArray())
         return ascii("System.Array");
     if (type) {
-        std::vector<MethodInfo*> methods;
+        Vec<MethodInfo*> methods;
         type->collectMethods(ascii("ToString"), methods);
         for (MethodInfo* method : methods) {
             if (!method->params.empty() || method->isStatic())
@@ -839,7 +839,7 @@ bool dispatch(Runtime& rt, Frame& frame, const Value& exception)
 /// `Leave`: run the finally blocks between here and there, then jump.
 void leave(Frame& frame, std::uint32_t target)
 {
-    std::vector<std::uint32_t> chain;
+    Vec<std::uint32_t> chain;
     for (const Handler& handler : frame.method->body.handlers) {
         if (handler.kind != HandlerKind::Finally)
             continue;

@@ -173,8 +173,6 @@ set(SCRIPT_CORE_SOURCES
 # checker synthesizes record members by parsing C# text, so all of it belongs
 # to the engine. The C# *language* option adds only the registration.
 set(SCRIPT_TYPED_SOURCES
-    src/lang/csharp/lexer.cpp
-    src/lang/csharp/parser.cpp
     src/lang/csharp/checker.cpp
     src/lang/csharp/clone.cpp
     src/lang/csharp/records.cpp
@@ -210,7 +208,9 @@ set(SCRIPT_DYNAMIC_SOURCES
 
 script_language(NAME csharp OPTION SCRIPT_LANG_CSHARP ENGINE TYPED
     SOURCES
-        src/lang/csharp/csharp.cpp)
+        src/lang/csharp/csharp.cpp
+        src/lang/csharp/lexer.cpp
+        src/lang/csharp/parser.cpp)
 script_language(NAME typescript OPTION SCRIPT_LANG_TYPESCRIPT ENGINE DYNAMIC
     SOURCES
         src/lang/typescript/types.cpp

@@ -141,53 +141,12 @@ bool startsOperand(Tok t) noexcept
 
 }  // namespace
 
-const char* operatorText(BinaryOp op) noexcept
-{
-    switch (op) {
-        case BinaryOp::Add: return "+";
-        case BinaryOp::Subtract: return "-";
-        case BinaryOp::Multiply: return "*";
-        case BinaryOp::Divide: return "/";
-        case BinaryOp::Modulo: return "%";
-        case BinaryOp::And: return "&";
-        case BinaryOp::Or: return "|";
-        case BinaryOp::Xor: return "^";
-        case BinaryOp::ShiftLeft: return "<<";
-        case BinaryOp::ShiftRight: return ">>";
-        case BinaryOp::Equal: return "==";
-        case BinaryOp::NotEqual: return "!=";
-        case BinaryOp::Less: return "<";
-        case BinaryOp::LessEqual: return "<=";
-        case BinaryOp::Greater: return ">";
-        case BinaryOp::GreaterEqual: return ">=";
-        case BinaryOp::LogicalAnd: return "&&";
-        case BinaryOp::LogicalOr: return "||";
-        case BinaryOp::Coalesce: return "??";
-    }
-    return "?";
-}
-
-const char* operatorText(UnaryOp op) noexcept
-{
-    switch (op) {
-        case UnaryOp::Plus: return "+";
-        case UnaryOp::Minus: return "-";
-        case UnaryOp::Not: return "!";
-        case UnaryOp::Complement: return "~";
-        case UnaryOp::PreIncrement:
-        case UnaryOp::PostIncrement: return "++";
-        case UnaryOp::PreDecrement:
-        case UnaryOp::PostDecrement: return "--";
-    }
-    return "?";
-}
-
 // -------------------------------------------------------------- parser ---
 
 Parser::Parser(std::string_view source, std::string name, Arena& arena)
     : arena_(arena), name_(std::move(name))
 {
-    Lexer lexer(source, name_);
+    Lexer lexer(source, name_, arena_);
     tokens_ = lexer.tokenize();
 }
 
@@ -202,7 +161,7 @@ String Parser::expectName(const char* what)
 {
     if (!identifierLike(type()))
         failAt(peek(), std::string("expected ") + what + ", found " + tokenName(type()));
-    return advance().text;
+    return advance().text();
 }
 
 void Parser::fail(const std::string& message) const
@@ -276,7 +235,7 @@ void Parser::parseNamespaceBody(const String& prefix, CompilationUnit* unit, boo
                     fail("expected a namespace name");
                 if (!path.empty())
                     path.push_back(u'.');
-                path += advance().text;
+                path += advance().text();
                 if (!match(Tok::Dot))
                     break;
             }
@@ -480,7 +439,7 @@ void Parser::parseMember(TypeDecl* decl)
 
     // A constructor is the only member whose name is the type's own and which
     // has no return type.
-    if (identifierLike(type()) && peek().text == decl->name && type(1) == Tok::LParen) {
+    if (identifierLike(type()) && peek().view() == decl->name && type(1) == Tok::LParen) {
         advance();
         MethodDecl* ctor = arena_.make<MethodDecl>();
         ctor->line = line;
@@ -513,9 +472,9 @@ void Parser::parseMember(TypeDecl* decl)
         fail("indexers are not supported");
     if (!identifierLike(type()))
         fail("expected a member name");
-    String name = advance().text;
+    String name = advance().text();
 
-    std::vector<String> typeParams;
+    Vec<String> typeParams;
     if (check(Tok::Lt)) {
         std::size_t end = 0;
         if (isTypeArgumentList(pos_, end))
@@ -548,7 +507,7 @@ void Parser::parseMember(TypeDecl* decl)
             break;
         if (!identifierLike(type()))
             fail("expected a field name");
-        name = advance().text;
+        name = advance().text();
     }
     expect(Tok::Semicolon, "';'");
 }
@@ -644,9 +603,9 @@ void Parser::parsePropertyRest(TypeDecl* decl, std::uint16_t modifiers, TypeRef*
     decl->props.push_back(std::move(prop));
 }
 
-std::vector<String> Parser::parseTypeParams()
+Vec<String> Parser::parseTypeParams()
 {
-    std::vector<String> params;
+    Vec<String> params;
     if (!match(Tok::Lt))
         return params;
     do {
@@ -656,7 +615,7 @@ std::vector<String> Parser::parseTypeParams()
             advance();
         if (!identifierLike(type()))
             fail("expected a type parameter name");
-        const String name = advance().text;
+        const String name = advance().text();
         for (const String& seen : params) {
             if (seen == name)
                 fail("duplicate type parameter '" + toUtf8(name) + "'");
@@ -669,9 +628,9 @@ std::vector<String> Parser::parseTypeParams()
     return params;
 }
 
-std::vector<TypeConstraint> Parser::parseConstraints()
+Vec<TypeConstraint> Parser::parseConstraints()
 {
-    std::vector<TypeConstraint> constraints;
+    Vec<TypeConstraint> constraints;
     while (check(Tok::Where)) {
         advance();
         TypeConstraint constraint;
@@ -679,7 +638,7 @@ std::vector<TypeConstraint> Parser::parseConstraints()
         constraint.column = peek().column;
         if (!identifierLike(type()))
             fail("expected a type parameter name");
-        constraint.name = advance().text;
+        constraint.name = advance().text();
         expect(Tok::Colon, "':'");
         do {
             if (check(Tok::Class) && type(1) != Tok::Dot) {
@@ -702,9 +661,9 @@ std::vector<TypeConstraint> Parser::parseConstraints()
     return constraints;
 }
 
-std::vector<ParamDecl> Parser::parseParams()
+Vec<ParamDecl> Parser::parseParams()
 {
-    std::vector<ParamDecl> params;
+    Vec<ParamDecl> params;
     expect(Tok::LParen, "'('");
     if (match(Tok::RParen))
         return params;
@@ -722,7 +681,7 @@ std::vector<ParamDecl> Parser::parseParams()
         param.typeRef = parseType();
         if (!identifierLike(type()))
             fail("expected a parameter name");
-        param.name = advance().text;
+        param.name = advance().text();
         if (match(Tok::Assign))
             param.defaultValue = parseExpression();
         params.push_back(std::move(param));
@@ -854,7 +813,7 @@ TypeRef* Parser::parseType()
             if (identifierLike(type()) && type(1) != Tok::Comma && type(1) != Tok::RParen)
                 ref->tupleNames.push_back(String());
             else if (identifierLike(type()))
-                ref->tupleNames.push_back(advance().text);
+                ref->tupleNames.push_back(advance().text());
             else
                 ref->tupleNames.push_back(String());
         } while (match(Tok::Comma));
@@ -878,7 +837,7 @@ TypeRef* Parser::parseType()
         for (;;) {
             if (!identifierLike(type()))
                 fail("expected a type name");
-            ref->path.push_back(advance().text);
+            ref->path.push_back(advance().text());
             std::size_t end = 0;
             if (check(Tok::Lt) && isTypeArgumentList(pos_, end)) {
                 advance();
@@ -1041,8 +1000,8 @@ Stmt* Parser::parseStatement()
         LocalFunctionStmt* node = newStmt<LocalFunctionStmt>(line);
         const std::uint16_t modifiers = parseModifiers();
         TypeRef* returnType = parseType();
-        String name = advance().text;
-        std::vector<String> typeParams;
+        String name = advance().text();
+        Vec<String> typeParams;
         std::size_t end = 0;
         if (check(Tok::Lt) && isTypeArgumentList(pos_, end))
             typeParams = parseTypeParams();
@@ -1141,7 +1100,7 @@ Deconstruction* Parser::parseDeconstructionTargets()
         target.line = peek().line;
         if (check(Tok::LParen) || (check(Tok::Var) && type(1) == Tok::LParen)) {
             target.nested = parseDeconstructionTargets();
-        } else if (identifierLike(type()) && peek().text == u"_" &&
+        } else if (identifierLike(type()) && peek().view() == u"_" &&
                    (type(1) == Tok::Comma || type(1) == Tok::RParen)) {
             advance();
             target.discard = true;
@@ -1152,7 +1111,7 @@ Deconstruction* Parser::parseDeconstructionTargets()
                 target.typeRef = parseType();
             if (!identifierLike(type()))
                 fail("expected a name");
-            target.name = advance().text;
+            target.name = advance().text();
         }
         node->targets.push_back(std::move(target));
     } while (match(Tok::Comma));
@@ -1180,7 +1139,7 @@ Stmt* Parser::parseLocalDecl(bool expectSemicolon)
         var.line = peek().line;
         if (!identifierLike(type()))
             fail("expected a variable name");
-        var.name = advance().text;
+        var.name = advance().text();
         if (match(Tok::Assign)) {
             if (check(Tok::LBrace)) {
                 // `int[] a = { 1, 2 }`: an array initializer without `new`.
@@ -1295,7 +1254,7 @@ Stmt* Parser::parseForEach()
         node->typeRef = parseType();
         if (!identifierLike(type()))
             fail("expected a variable name");
-        node->name = advance().text;
+        node->name = advance().text();
     }
     expect(Tok::In, "'in'");
     node->sequence = parseExpression();
@@ -1421,7 +1380,7 @@ Stmt* Parser::parseTry()
         if (match(Tok::LParen)) {
             clause.typeRef = parseType();
             if (identifierLike(type()))
-                clause.name = advance().text;
+                clause.name = advance().text();
             expect(Tok::RParen, "')'");
         }
         if (match(Tok::When)) {
@@ -1645,7 +1604,7 @@ Expr* Parser::parseLambda()
     if (identifierLike(type())) {
         LambdaParam param;
         param.line = peek().line;
-        param.name = advance().text;
+        param.name = advance().text();
         node->params.push_back(std::move(param));
     } else {
         expect(Tok::LParen, "'('");
@@ -1673,16 +1632,16 @@ Expr* Parser::parseLambda()
     return node;
 }
 
-std::vector<Argument> Parser::parseArguments()
+Vec<Argument> Parser::parseArguments()
 {
-    std::vector<Argument> args;
+    Vec<Argument> args;
     expect(Tok::LParen, "'('");
     if (match(Tok::RParen))
         return args;
     do {
         Argument arg;
         if (identifierLike(type()) && type(1) == Tok::Colon) {
-            arg.name = advance().text;
+            arg.name = advance().text();
             advance();
         }
         if (match(Tok::Ref))
@@ -1695,7 +1654,7 @@ std::vector<Argument> Parser::parseArguments()
             arg.outLine = peek().line;
             if (check(Tok::Var) && identifierLike(type(1))) {
                 arg.outTypeRef = parseType();
-                arg.outName = advance().text;
+                arg.outName = advance().text();
                 args.push_back(std::move(arg));
                 continue;
             }
@@ -1704,7 +1663,7 @@ std::vector<Argument> Parser::parseArguments()
                 (end + 1 >= tokens_.size() || tokens_[end + 1].type == Tok::Comma ||
                  tokens_[end + 1].type == Tok::RParen)) {
                 arg.outTypeRef = parseType();
-                arg.outName = advance().text;
+                arg.outName = advance().text();
                 args.push_back(std::move(arg));
                 continue;
             }
@@ -1759,7 +1718,7 @@ Expr* Parser::parsePrimary()
         node->operand = parseUnary();
         return node;
     }
-    if (identifierLike(token.type) && token.text == u"_" && type(1) != Tok::Dot &&
+    if (identifierLike(token.type) && token.view() == u"_" && type(1) != Tok::Dot &&
         type(1) != Tok::LParen) {
         advance();
         return newExpr<DiscardExpr>(line, column);
@@ -1791,9 +1750,12 @@ Expr* Parser::parsePrimary()
                 case Tok::False: node->literal = LiteralKind::Bool; break;
                 default: node->literal = LiteralKind::Null; break;
             }
-            node->intValue = token.type == Tok::True ? 1 : token.intValue;
-            node->realValue = token.realValue;
-            node->text = token.text;
+            if (token.type == Tok::StringLit)
+                node->text = token.text();
+            else if (token.type == Tok::FloatLit || token.type == Tok::DoubleLit)
+                node->realValue = token.realValue;
+            else
+                node->intValue = token.type == Tok::True ? 1 : token.type == Tok::False || token.type == Tok::Null ? 0 : token.intValue;
             return node;
         }
         case Tok::DecimalLit:
@@ -1827,7 +1789,7 @@ Expr* Parser::parsePrimary()
             for (;;) {
                 if (!identifierLike(type()) && !typeKeyword(type()))
                     fail("expected a name");
-                node->name = advance().text;
+                node->name = advance().text();
                 if (!match(Tok::Dot))
                     break;
             }
@@ -1857,7 +1819,7 @@ Expr* Parser::parsePrimary()
             // a colon is an element name, not a label.
             TupleElement first;
             if (identifierLike(type()) && type(1) == Tok::Colon) {
-                first.name = advance().text;
+                first.name = advance().text();
                 advance();
             }
             first.value = parseExpression();
@@ -1870,7 +1832,7 @@ Expr* Parser::parsePrimary()
             while (match(Tok::Comma)) {
                 TupleElement element;
                 if (identifierLike(type()) && type(1) == Tok::Colon) {
-                    element.name = advance().text;
+                    element.name = advance().text();
                     advance();
                 }
                 element.value = parseExpression();
@@ -1890,7 +1852,7 @@ Expr* Parser::parsePrimary()
     }
     if (identifierLike(token.type)) {
         NameExpr* node = newExpr<NameExpr>(line, column);
-        node->name = advance().text;
+        node->name = advance().text();
         // `Max<int>(a, b)`: only a call can follow, which is what tells this
         // apart from `a < b > (c)`.
         std::size_t end = 0;
@@ -1911,10 +1873,10 @@ Expr* Parser::parsePrimary()
 Expr* Parser::parseInterpolated(const Token& token)
 {
     InterpolatedExpr* node = newExpr<InterpolatedExpr>(token.line, token.column);
-    node->parts = token.parts;
-    for (std::size_t i = 0; i < token.exprs.size(); ++i) {
-        node->holes.push_back(parseExpressionSource(token.exprs[i], token.line));
-        node->formats.push_back(fromUtf8(token.formats[i]));
+    node->parts = token.interpolation->parts;
+    for (const Interpolation::Hole& hole : token.interpolation->holes) {
+        node->holes.push_back(parseExpressionSource(hole.expr, token.line));
+        node->formats.push_back(fromUtf8(hole.format));
     }
     return node;
 }
@@ -1993,7 +1955,7 @@ void Parser::parseInitializer(ObjectCreationExpr* node)
     while (!check(Tok::RBrace) && !check(Tok::Eof)) {
         if (identifierLike(type()) && type(1) == Tok::Assign) {
             InitializerEntry entry;
-            entry.name = advance().text;
+            entry.name = advance().text();
             advance();
             entry.value = parseExpression();
             node->initializers.push_back(std::move(entry));
@@ -2165,11 +2127,11 @@ Pattern* Parser::parsePrimaryPattern()
             return node;
         }
         node->kind = PatternKind::Var;
-        node->bindingName = advance().text;
+        node->bindingName = advance().text();
         return node;
     }
 
-    if (identifierLike(type()) && peek().text == u"_" && type(1) != Tok::Dot) {
+    if (identifierLike(type()) && peek().view() == u"_" && type(1) != Tok::Dot) {
         advance();
         node->kind = PatternKind::Discard;
         return node;
@@ -2201,7 +2163,7 @@ Pattern* Parser::parsePrimaryPattern()
         if (check(Tok::LBrace))
             parsePropertySubpatterns(node);
         if (identifierLike(type()) && !check(Tok::When) && !check(Tok::And) && !check(Tok::Or))
-            node->bindingName = advance().text;
+            node->bindingName = advance().text();
         return node;
     }
 
@@ -2234,7 +2196,7 @@ void Parser::parsePatternTail(Pattern* node)
     if (check(Tok::LBrace))
         parsePropertySubpatterns(node);
     if (identifierLike(type()) && !check(Tok::When) && !check(Tok::And) && !check(Tok::Or))
-        node->bindingName = advance().text;
+        node->bindingName = advance().text();
 }
 
 Expr* Parser::parsePostfix(Expr* target)
@@ -2253,7 +2215,7 @@ Expr* Parser::parsePostfix(Expr* target)
             node->nullConditional = conditional;
             if (!identifierLike(type()) && !typeKeyword(type()))
                 fail("expected a member name");
-            node->name = advance().text;
+            node->name = advance().text();
             std::size_t end = 0;
             if (check(Tok::Lt) && isTypeArgumentList(pos_, end) && end < tokens_.size() &&
                 tokens_[end].type == Tok::LParen) {

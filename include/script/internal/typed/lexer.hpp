@@ -192,18 +192,46 @@ bool identifierLike(Tok t) noexcept;
 /// True for the built-in type keywords: `int`, `string`, `object` ...
 bool typeKeyword(Tok t) noexcept;
 
+struct Arena;
+/// Text of a source in memory of the pool.
+using Bytes = std::basic_string<char, std::char_traits<char>, PoolAlloc<char>>;
+
+/// An interpolated string, in the arena of the tree. The holes are in the source.
+struct Interpolation
+{
+    struct Hole
+    {
+        std::string_view expr;
+        std::string_view format;  ///< the `:fmt`, or empty
+    };
+    Vec<String> parts;  ///< literal chunks, one more than the holes
+    Vec<Hole> holes;
+};
+
 struct Token
 {
     Tok type = Tok::Eof;
     std::uint32_t line = 1;
     std::uint32_t column = 1;
-    String text;              ///< identifier name or string value
-    std::int64_t intValue = 0;
-    double realValue = 0;
-    std::vector<String> parts;        ///< interpolation: literal chunks
-    std::vector<std::string> exprs;   ///< interpolation: hole sources
-    std::vector<std::string> formats; ///< interpolation: the `:fmt` of each hole
+    std::uint32_t length = 0;  ///< of `chars`
+    union
+    {
+        std::int64_t intValue = 0;           ///< of an integer or a character
+        double realValue;                    ///< of a FloatLit or DoubleLit
+        const Char* chars;                   ///< identifier name or string value, in the arena
+        const Interpolation* interpolation;  ///< of an InterpolatedLit
+    };
+
+    void setText(StringView text) noexcept
+    {
+        chars = text.data();
+        length = std::uint32_t(text.size());
+    }
+    /// Empty for a token without one.
+    StringView view() const noexcept { return length ? StringView(chars, length) : StringView(); }
+    String text() const { return String(view()); }
 };
+static_assert(sizeof(Token) == 24 && std::is_trivially_copyable_v<Token>);
 
 /// A single-pass tokenizer. `>>` is deliberately not produced as one token
 /// where a type argument list could close, so the parser splits it itself; see
@@ -211,13 +239,14 @@ struct Token
 class Lexer
 {
 public:
-    Lexer(std::string_view source, std::string name);
+    /// `name`, the source's in messages, must outlive the lexer. The texts of the tokens go to `arena`.
+    Lexer(std::string_view source, const std::string& name, Arena& arena);
 
     Token next();
     /// Tokenize the whole input. The parser works off the vector because C#
     /// needs unbounded lookahead in a couple of places -- telling a cast from
     /// a parenthesized expression, and a generic call from a comparison.
-    std::vector<Token> tokenize();
+    Vec<Token> tokenize();
 
     [[noreturn]] void fail(const std::string& message) const;
     [[noreturn]] static void fail(const std::string& sourceName, std::uint32_t line,
@@ -240,14 +269,15 @@ private:
     Token make(Tok type, std::size_t length) noexcept;
 
     std::string_view src_;
-    std::string name_;
+    const std::string& name_;
+    Arena& arena_;
     std::size_t pos_ = 0;
     std::uint32_t line_ = 1;
     std::size_t lineStart_ = 0;
 };
 
 /// Maps an identifier to its keyword token, or `Tok::Identifier`.
-Tok keywordOf(StringView word) noexcept;
+Tok keywordOf(std::string_view word) noexcept;
 
 }  // namespace typed
 }  // namespace internal

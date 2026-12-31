@@ -49,7 +49,7 @@ bool inList(const char* const* list, StringView name)
 
 // ---------------------------------------------------------------- plumbing ---
 
-Parser::Parser(std::string_view source, std::string name) : name_(std::move(name))
+Parser::Parser(std::string_view source, const std::string& name) : name_(name)
 {
     Lexer lexer(source, name_);
     toks_ = lexer.tokenize();
@@ -674,7 +674,7 @@ Parser::NodePtr Parser::tryStatement()
         NodePtr body;
         std::uint32_t line;
     };
-    std::vector<Handler> handlers;
+    Vec<Handler> handlers;
     while (is(Tok::Except)) {
         Handler h;
         h.line = line();
@@ -813,7 +813,7 @@ Parser::NodeList Parser::parameters(bool isMethod, String* selfName)
 /// `def name(params): body`, as a function declaration or -- inside a class
 /// -- a method definition. `decorators` may hold staticmethod, classmethod,
 /// property or `<name>.setter`.
-Parser::NodePtr Parser::functionDef(std::vector<String> decorators, bool inClass, PropKind& kind,
+Parser::NodePtr Parser::functionDef(Vec<String> decorators, bool inClass, PropKind& kind,
                                     bool& isStatic)
 {
     const std::uint32_t at = line();
@@ -922,7 +922,7 @@ Parser::NodePtr Parser::functionDef(std::vector<String> decorators, bool inClass
 
 void Parser::decorated(NodeList& out)
 {
-    std::vector<String> decorators;
+    Vec<String> decorators;
     while (eat(Tok::At)) {
         if (!is(Tok::Name))
             fail("expected a decorator name");
@@ -993,7 +993,7 @@ void Parser::classDef(NodeList& out)
     scope().className = name;
     scope().baseName = baseName;
 
-    std::vector<std::pair<String, NodePtr>> attributes;
+    Vec<std::pair<String, NodePtr>> attributes;
     expect(Tok::Colon, "':'");
     expect(Tok::Newline, "end of line");
     expect(Tok::Indent, "an indented class body");
@@ -1633,7 +1633,7 @@ Parser::NodePtr Parser::callExpression(NodePtr callee, std::uint32_t at)
 {
     expect(Tok::LParen, "'('");
     NodeList args;
-    std::vector<std::pair<String, NodePtr>> keywords;
+    Vec<std::pair<String, NodePtr>> keywords;
     while (!is(Tok::RParen)) {
         if (eat(Tok::StarStar))
             fail("'**' in a call is not supported");
@@ -1802,7 +1802,7 @@ Parser::NodePtr Parser::stringAtom()
         if (t.type == Tok::String) {
             piece = string(t.text, at);
         } else {
-            piece = fstring(t);
+            piece = fstring(*t.fstring, t.line);
         }
         if (!result) {
             result = std::move(piece);
@@ -1833,51 +1833,47 @@ Parser::NodePtr Parser::stringAtom()
     return result;
 }
 
-Parser::NodePtr Parser::fstring(const Token& token)
+Parser::NodePtr Parser::fstring(const FString& text, std::uint32_t at)
 {
-    NodePtr tpl = make(NK::TemplateLit, token.line);
-    for (const String& part : token.parts)
-        tpl->writeExtra().strs.push_back(ecmascript::treeText(StringView(part)));
-    for (std::size_t i = 0; i < token.exprs.size(); ++i) {
-        Parser sub(token.exprs[i], name_);
+    NodePtr tpl = make(NK::TemplateLit, at);
+    tpl->writeExtra().strs = text.parts;
+    for (const FString::Field& field : text.fields) {
+        Parser sub(field.expr, name_);
         for (Token& t : sub.toks_)
-            t.line = token.line;
+            t.line = at;
         sub.scopes_.push_back(Scope{});
         sub.scopes_.back().kind = Scope::Kind::Function;
         sub.tempCounter_ = tempCounter_;
         NodePtr value = sub.exprList();
         if (!sub.is(Tok::Newline) && !sub.is(Tok::Eof))
-            fail(token.line, "invalid expression in f-string");
+            fail(at, "invalid expression in f-string");
         tempCounter_ = sub.tempCounter_;
         for (const String& temp : sub.scopes_.back().declared)
             newTempNamed(temp);
         for (PendingCall& p : sub.pendingCalls_)
             pendingCalls_.push_back(std::move(p));
-        const char conv = token.convs[i];
+        const char conv = field.conv;
         NodeList args;
         if (conv == 'r') {
             NodeList inner;
             inner.push_back(std::move(value));
-            value = helper("repr", std::move(inner), token.line);
+            value = helper("repr", std::move(inner), at);
         }
         args.push_back(std::move(value));
-        if (!token.specs[i].empty()) {
-            const std::string& spec = token.specs[i];
-            if (spec.find('{') != std::string::npos) {
+        if (!field.spec.empty()) {
+            const std::string_view spec = field.spec;
+            if (spec.find('{') != std::string_view::npos) {
                 // `{x:{width}.{prec}f}`: the spec is an f-string of its own.
                 Lexer lexer(spec, name_);
-                Token inner;
-                inner.line = token.line;
-                lexer.splitFString(spec, /*isRaw=*/true, inner);
-                args.push_back(fstring(inner));
+                args.push_back(fstring(*lexer.splitFString(spec, /*isRaw=*/true), at));
             } else {
-                args.push_back(string(fromUtf8(spec), token.line));
+                args.push_back(string(fromUtf8(spec), at));
             }
-            tpl->list.push_back(helper("format", std::move(args), token.line));
+            tpl->list.push_back(helper("format", std::move(args), at));
         } else if (conv == 'r') {
             tpl->list.push_back(std::move(args[0]));
         } else {
-            tpl->list.push_back(helper("str", std::move(args), token.line));
+            tpl->list.push_back(helper("str", std::move(args), at));
         }
     }
     return tpl;
@@ -2016,8 +2012,8 @@ Parser::NodePtr Parser::comprehension(NodePtr element, NodePtr value, int kind)
         NodePtr iterable;
         NodeList conditions;
     };
-    std::vector<Clause> clauses;
-    std::vector<String> loopVars;
+    Vec<Clause> clauses;
+    Vec<String> loopVars;
     while (is(Tok::For)) {
         advance();
         Clause c;
@@ -2295,7 +2291,7 @@ bool Parser::containsSuperCall(const Node& n)
     return false;
 }
 
-void Parser::collectNames(const Node& target, std::vector<String>& out)
+void Parser::collectNames(const Node& target, Vec<String>& out)
 {
     switch (target.kind) {
         case NK::Identifier:

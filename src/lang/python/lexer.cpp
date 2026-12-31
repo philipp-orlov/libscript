@@ -61,18 +61,11 @@ constexpr Keyword kKeywords[] = {
 
 }  // namespace
 
-Tok keywordOf(StringView word) noexcept
+Tok keywordOf(std::string_view word) noexcept
 {
-    for (const Keyword& k : kKeywords) {
-        const std::size_t n = std::strlen(k.word);
-        if (word.size() != n)
-            continue;
-        bool same = true;
-        for (std::size_t i = 0; i < n && same; ++i)
-            same = word[i] == char16_t(k.word[i]);
-        if (same)
+    for (const Keyword& k : kKeywords)
+        if (word == k.word)
             return k.token;
-    }
     return Tok::Name;
 }
 
@@ -113,14 +106,14 @@ const char* tokenName(Tok t) noexcept
     return "operator";
 }
 
-Lexer::Lexer(std::string_view source, std::string name) : src_(source), name_(std::move(name)) {}
+Lexer::Lexer(std::string_view source, const std::string& name) : src_(source), name_(name) {}
 
 void Lexer::fail(const std::string& sourceName, std::uint32_t line, const std::string& message)
 {
     throw Error(ErrorCode::SyntaxError, sourceName + ":" + std::to_string(line) + ": " + message);
 }
 
-void Lexer::push(std::vector<Token>& out, Tok type, std::size_t width)
+void Lexer::push(Vec<Token>& out, Tok type, std::size_t width)
 {
     Token t;
     t.type = type;
@@ -129,9 +122,9 @@ void Lexer::push(std::vector<Token>& out, Tok type, std::size_t width)
     pos_ += width;
 }
 
-std::vector<Token> Lexer::tokenize()
+Vec<Token> Lexer::tokenize()
 {
-    std::vector<Token> out;
+    Vec<Token> out;
     // A UTF-8 byte order mark is not part of the program.
     if (src_.size() >= 3 && src_[0] == '\xEF' && src_[1] == '\xBB' && src_[2] == '\xBF')
         pos_ = 3;
@@ -151,7 +144,7 @@ std::vector<Token> Lexer::tokenize()
 /// At the start of a physical line outside any bracket: measure the
 /// indentation, skip blank and comment-only lines, and emit the indentation
 /// tokens the column implies.
-void Lexer::lineStart(std::vector<Token>& out)
+void Lexer::lineStart(Vec<Token>& out)
 {
     for (;;) {
         int column = 0;
@@ -199,7 +192,7 @@ void Lexer::lineStart(std::vector<Token>& out)
     }
 }
 
-void Lexer::readToken(std::vector<Token>& out)
+void Lexer::readToken(Vec<Token>& out)
 {
     const char c = peek();
     switch (c) {
@@ -377,8 +370,15 @@ Token Lexer::readName()
     const std::size_t start = pos_;
     while (isNameChar(peek()))
         ++pos_;
-    t.text = fromUtf8(src_.substr(start, pos_ - start));
-    t.type = keywordOf(t.text);
+    const std::string_view word = src_.substr(start, pos_ - start);
+    t.type = keywordOf(word);
+    if (t.type != Tok::Name)
+        return t;
+    ecmascript::NameTable& names = ecmascript::TreeMemory::current().names();
+    if (std::all_of(word.begin(), word.end(), [](char c) { return static_cast<unsigned char>(c) < 0x80; }))
+        t.text = names.ascii(word.data(), word.size(), src_.data() + src_.size());
+    else
+        t.text = fromUtf8(word);
     return t;
 }
 
@@ -502,7 +502,7 @@ Token Lexer::readString(std::string_view prefix)
     t.line = line;
     if (isF) {
         t.type = Tok::FString;
-        splitFString(body, isRaw, t);
+        t.fstring = splitFString(body, isRaw);
     } else {
         t.type = Tok::String;
         t.text = cook(body, isRaw);
@@ -510,10 +510,11 @@ Token Lexer::readString(std::string_view prefix)
     return t;
 }
 
-/// `parts[0] {exprs[0]:specs[0]} parts[1] ...`. Doubled braces are literal.
-void Lexer::splitFString(std::string_view body, bool isRaw, Token& token) const
+/// `parts[0] {fields[0].expr:fields[0].spec} parts[1] ...`. Doubled braces are literal.
+const FString* Lexer::splitFString(std::string_view body, bool isRaw) const
 {
-    std::string chunk;
+    auto* const out = ::new (ecmascript::TreeMemory::current().take(sizeof(FString))) FString();
+    std::basic_string<char, std::char_traits<char>, PoolAlloc<char>> chunk;
     std::size_t i = 0;
     while (i < body.size()) {
         const char c = body[i];
@@ -606,34 +607,31 @@ void Lexer::splitFString(std::string_view body, bool isRaw, Token& token) const
             fail("unterminated replacement field in f-string");
         if (exprEnd == std::string_view::npos)
             exprEnd = i;
-        std::string expr(body.substr(exprStart, exprEnd - exprStart));
+        std::string_view expr = body.substr(exprStart, exprEnd - exprStart);
         // Trim so `{ x }` and `{x=}` do not confuse the expression parser.
         while (!expr.empty() && (expr.back() == ' ' || expr.back() == '\t'))
-            expr.pop_back();
+            expr.remove_suffix(1);
         if (expr.empty())
             fail("empty expression in f-string");
         bool selfDocumenting = false;
         if (expr.back() == '=') {
             selfDocumenting = true;
-            expr.pop_back();
+            expr.remove_suffix(1);
             while (!expr.empty() && (expr.back() == ' ' || expr.back() == '\t'))
-                expr.pop_back();
+                expr.remove_suffix(1);
         }
         if (selfDocumenting) {
             chunk += body.substr(exprStart, exprEnd - exprStart);
             if (!conv)
                 conv = 'r';
         }
-        token.parts.push_back(cook(chunk, isRaw));
+        out->parts.push_back(ecmascript::treeText(StringView(cook(chunk, isRaw))));
         chunk.clear();
-        token.exprs.push_back(expr);
-        token.specs.emplace_back(specStart == std::string_view::npos
-                                     ? std::string()
-                                     : std::string(body.substr(specStart, i - specStart)));
-        token.convs.push_back(conv);
+        out->fields.push_back({expr, specStart == std::string_view::npos ? std::string_view() : body.substr(specStart, i - specStart), conv});
         ++i;  // the closing brace
     }
-    token.parts.push_back(cook(chunk, isRaw));
+    out->parts.push_back(ecmascript::treeText(StringView(cook(chunk, isRaw))));
+    return out;
 }
 
 }  // namespace python

@@ -64,11 +64,11 @@ private:
                                 String name, std::uint32_t line);
     void parsePropertyRest(TypeDecl* decl, std::uint16_t modifiers, TypeRef* typeRef, String name,
                            std::uint32_t line);
-    std::vector<ParamDecl> parseParams();
+    Vec<ParamDecl> parseParams();
     /// `<T, U>` after a type or method name. Empty when there was none.
-    std::vector<String> parseTypeParams();
+    Vec<String> parseTypeParams();
     /// Every `where T : ...` clause that follows a signature.
-    std::vector<TypeConstraint> parseConstraints();
+    Vec<TypeConstraint> parseConstraints();
 
     // ---- types ----
     TypeRef* parseType();
@@ -117,7 +117,7 @@ private:
     Expr* parseNewExpression();
     Expr* parseLambda();
     Expr* parseInterpolated(const Token& token);
-    std::vector<Argument> parseArguments();
+    Vec<Argument> parseArguments();
     void parseInitializer(ObjectCreationExpr* node);
     bool looksLikeLambda() const;
     bool looksLikeCast() const;
@@ -145,7 +145,7 @@ private:
 
     Arena& arena_;
     std::string name_;
-    std::vector<Token> tokens_;
+    Vec<Token> tokens_;
     std::size_t pos_ = 0;
     /// Non-zero inside a type declaration, so `parseStatement` can refuse to
     /// swallow a member.

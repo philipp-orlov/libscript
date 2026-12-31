@@ -64,14 +64,13 @@ void Checker::errorAt(const Expr* expr, std::uint32_t code, const std::string& m
 
 TypeInfo* Checker::newType(TypeKind kind, const String& fullName)
 {
-    auto owned = std::make_unique<TypeInfo>();
-    TypeInfo* type = owned.get();
+    TypeInfo* type = assembly_.metaArena.make<TypeInfo>();
     type->kind = kind;
     type->fullName = fullName;
     const std::size_t dot = fullName.rfind(u'.');
     type->name = dot == String::npos ? fullName : fullName.substr(dot + 1);
     type->assembly = &assembly_;
-    assembly_.types.push_back(std::move(owned));
+    assembly_.types.push_back(type);
     assembly_.typeIndex[fullName] = type;
     types_.adopt(type);
     return type;
@@ -80,17 +79,57 @@ TypeInfo* Checker::newType(TypeKind kind, const String& fullName)
 MethodInfo* Checker::newMethod(TypeInfo* owner, const String& name, const TypeInfo* returnType,
                                std::uint16_t flags)
 {
-    auto owned = std::make_unique<MethodInfo>();
-    MethodInfo* method = owned.get();
+    MethodInfo* method = assembly_.metaArena.make<MethodInfo>();
     method->name = name;
     method->owner = owner;
     method->returnType = returnType;
     method->flags = flags;
     method->assembly = &assembly_;
     method->index = std::uint32_t(assembly_.methodTable.size());
-    assembly_.methodTable.push_back(std::move(owned));
+    assembly_.methodTable.push_back(method);
     owner->methods.push_back(method);
     return method;
+}
+
+const char* operatorText(BinaryOp op) noexcept
+{
+    switch (op) {
+        case BinaryOp::Add: return "+";
+        case BinaryOp::Subtract: return "-";
+        case BinaryOp::Multiply: return "*";
+        case BinaryOp::Divide: return "/";
+        case BinaryOp::Modulo: return "%";
+        case BinaryOp::And: return "&";
+        case BinaryOp::Or: return "|";
+        case BinaryOp::Xor: return "^";
+        case BinaryOp::ShiftLeft: return "<<";
+        case BinaryOp::ShiftRight: return ">>";
+        case BinaryOp::Equal: return "==";
+        case BinaryOp::NotEqual: return "!=";
+        case BinaryOp::Less: return "<";
+        case BinaryOp::LessEqual: return "<=";
+        case BinaryOp::Greater: return ">";
+        case BinaryOp::GreaterEqual: return ">=";
+        case BinaryOp::LogicalAnd: return "&&";
+        case BinaryOp::LogicalOr: return "||";
+        case BinaryOp::Coalesce: return "??";
+    }
+    return "?";
+}
+
+const char* operatorText(UnaryOp op) noexcept
+{
+    switch (op) {
+        case UnaryOp::Plus: return "+";
+        case UnaryOp::Minus: return "-";
+        case UnaryOp::Not: return "!";
+        case UnaryOp::Complement: return "~";
+        case UnaryOp::PreIncrement:
+        case UnaryOp::PostIncrement: return "++";
+        case UnaryOp::PreDecrement:
+        case UnaryOp::PostDecrement: return "--";
+    }
+    return "?";
 }
 
 // ------------------------------------------------------------- driver ---
@@ -213,7 +252,7 @@ void Checker::resolveBaseTypes(TypeDecl* decl)
     }
     if (decl->kind == DeclKind::Delegate) {
         const TypeInfo* result = resolve(decl->returnTypeRef);
-        std::vector<ParamInfo> params;
+        Vec<ParamInfo> params;
         for (ParamDecl& p : decl->params) {
             ParamInfo info;
             info.name = p.name;
@@ -416,7 +455,7 @@ void Checker::declareMembers(TypeDecl* decl)
         return;
     // Property accessors become ordinary methods, so everything downstream --
     // overload resolution, the emitter, the VM -- only knows about methods.
-    std::vector<MethodDecl*> accessors;
+    Vec<MethodDecl*> accessors;
     for (PropertyDecl& prop : decl->props) {
         const TypeInfo* propType = resolve(prop.typeRef);
         PropertyInfo info;
@@ -585,7 +624,7 @@ void Checker::verifyInterfaces(TypeDecl* decl)
             if (!iface)
                 continue;
             for (const MethodInfo* wanted : iface->methods) {
-                std::vector<MethodInfo*> candidates;
+                Vec<MethodInfo*> candidates;
                 type->collectMethods(wanted->name, candidates);
                 bool found = false;
                 for (const MethodInfo* candidate : candidates) {
@@ -677,7 +716,7 @@ const TypeInfo* Checker::resolve(TypeRef* ref, bool reportErrors)
     const TypeInfo* type = nullptr;
 
     if (ref->isTuple) {
-        std::vector<const TypeInfo*> elements;
+        Vec<const TypeInfo*> elements;
         for (TypeRef* arg : ref->typeArgs)
             elements.push_back(resolve(arg, reportErrors));
         type = elements.size() >= 2 ? types_.tupleOf(elements, ref->tupleNames) : core.errorType;
@@ -721,7 +760,7 @@ const TypeInfo* Checker::resolve(TypeRef* ref, bool reportErrors)
         if (type) {
             // fall through to the array and nullable suffixes
         } else if (!ref->typeArgs.empty()) {
-            std::vector<const TypeInfo*> args;
+            Vec<const TypeInfo*> args;
             for (TypeRef* arg : ref->typeArgs)
                 args.push_back(resolve(arg, reportErrors));
             const String simple = ref->path.back();
@@ -786,7 +825,7 @@ String Checker::templateKey(StringView name, std::size_t arity)
     return key;
 }
 
-String Checker::instantiatedName(StringView base, const std::vector<const TypeInfo*>& args) const
+String Checker::instantiatedName(StringView base, const Vec<const TypeInfo*>& args) const
 {
     String name(base);
     name.push_back(u'<');
@@ -809,9 +848,9 @@ const TypeInfo* Checker::lookupTypeParam(StringView name) const
     return nullptr;
 }
 
-bool Checker::checkConstraints(const std::vector<TypeConstraint>& constraints,
-                               const std::vector<String>& params,
-                               const std::vector<const TypeInfo*>& args, std::uint32_t line,
+bool Checker::checkConstraints(const Vec<TypeConstraint>& constraints,
+                               const Vec<String>& params,
+                               const Vec<const TypeInfo*>& args, std::uint32_t line,
                                std::uint32_t column, bool reportErrors)
 {
     bool ok = true;
@@ -879,7 +918,7 @@ void Checker::declareInstantiated(TypeDecl* decl)
 }
 
 const TypeInfo* Checker::instantiate(const GenericType& generic,
-                                     const std::vector<const TypeInfo*>& args, std::uint32_t line,
+                                     const Vec<const TypeInfo*>& args, std::uint32_t line,
                                      std::uint32_t column, bool reportErrors)
 {
     const CoreTypes& core = types_.core();
@@ -943,8 +982,8 @@ const TypeInfo* Checker::instantiate(const GenericType& generic,
 }
 
 bool Checker::unify(const TypeRef* param, const TypeInfo* actual,
-                    const std::vector<String>& typeParams,
-                    std::vector<const TypeInfo*>& bindings) const
+                    const Vec<String>& typeParams,
+                    Vec<const TypeInfo*>& bindings) const
 {
     if (!param || !actual)
         return false;
@@ -990,8 +1029,8 @@ bool Checker::unify(const TypeRef* param, const TypeInfo* actual,
 }
 
 bool Checker::inferTypeArguments(const MethodDecl* templateDecl,
-                                 const std::vector<Argument>& args,
-                                 std::vector<const TypeInfo*>& out)
+                                 const Vec<Argument>& args,
+                                 Vec<const TypeInfo*>& out)
 {
     out.assign(templateDecl->typeParams.size(), nullptr);
     for (std::size_t i = 0; i < args.size() && i < templateDecl->params.size(); ++i) {
@@ -1008,7 +1047,7 @@ bool Checker::inferTypeArguments(const MethodDecl* templateDecl,
 }
 
 MethodInfo* Checker::instantiateMethod(MethodDecl* templateDecl,
-                                       const std::vector<const TypeInfo*>& args,
+                                       const Vec<const TypeInfo*>& args,
                                        std::uint32_t line, std::uint32_t column, bool reportErrors)
 {
     const CoreTypes& core = types_.core();
@@ -1252,7 +1291,7 @@ void Checker::checkMethodBody(TypeDecl* decl, MethodDecl* method)
     // Constructor chaining is checked in the constructor's own scope.
     if (method->isConstructor && (method->chainsToBase || method->chainsToThis)) {
         const TypeInfo* target = method->chainsToThis ? decl->info : decl->info->base;
-        std::vector<MethodInfo*> ctors;
+        Vec<MethodInfo*> ctors;
         if (target)
             target->collectMethods(ascii(".ctor"), ctors);
         MethodInfo* chosen = pickOverload(ctors, method->chainArgs, ascii(".ctor"), method->line,
@@ -1422,7 +1461,7 @@ void Checker::checkStatement(Stmt* stmt)
             // A dictionary is walked through a list of its entries.
             const TypeInfo* walked = sequence;
             if (sequence->nativeKind == NativeKind::Dictionary) {
-                std::vector<MethodInfo*> entries;
+                Vec<MethodInfo*> entries;
                 sequence->collectMethods(ascii("$Entries"), entries);
                 if (!entries.empty()) {
                     node->getEnumerator = entries[0];
@@ -1438,16 +1477,16 @@ void Checker::checkStatement(Stmt* stmt)
                 // A string is walked through its Length and indexer, like a List.
                 if (const PropertyInfo* length = sequence->findProperty(ascii("Length")))
                     node->countGetter = length->getter;
-                std::vector<MethodInfo*> chars;
+                Vec<MethodInfo*> chars;
                 sequence->collectMethods(ascii("get_Chars"), chars);
                 node->itemGetter = chars.empty() ? nullptr : chars[0];
             } else if (walked->nativeKind == NativeKind::List) {
                 node->over = walked == sequence ? ForEachStmt::Over::List : ForEachStmt::Over::Dictionary;
                 element = walked->typeArgs.empty() ? core.objectType : walked->typeArgs[0];
-                std::vector<MethodInfo*> getters;
+                Vec<MethodInfo*> getters;
                 walked->collectMethods(ascii("get_Item"), getters);
                 node->itemGetter = getters.empty() ? nullptr : getters[0];
-                std::vector<MethodInfo*> counts;
+                Vec<MethodInfo*> counts;
                 walked->collectMethods(ascii("get_Count"), counts);
                 node->countGetter = counts.empty() ? nullptr : counts[0];
             } else if (sequence->kind != TypeKind::Error) {
@@ -1672,7 +1711,7 @@ Expr* Checker::coerce(Expr* expr, const TypeInfo* target, const char* context)
 
     if (target && target->kind == TypeKind::Delegate &&
         (expr->kind == ExprKind::Name || expr->kind == ExprKind::MemberAccess)) {
-        std::vector<MethodInfo*>* group = nullptr;
+        Vec<MethodInfo*>* group = nullptr;
         if (expr->kind == ExprKind::Name)
             group = &static_cast<NameExpr*>(expr)->group;
         else
@@ -1758,7 +1797,7 @@ bool Checker::constantFits(const Value& value, const TypeInfo* target)
     }
 }
 
-MethodInfo* Checker::matchDelegate(const std::vector<MethodInfo*>& group,
+MethodInfo* Checker::matchDelegate(const Vec<MethodInfo*>& group,
                                    const TypeInfo* delegateType)
 {
     const MethodInfo* wanted = delegateType->invoke;
@@ -1781,15 +1820,15 @@ MethodInfo* Checker::matchDelegate(const std::vector<MethodInfo*>& group,
 
 // --------------------------------------------------- overload resolution ---
 
-bool Checker::bindArguments(MethodInfo* method, std::vector<Argument>& args, bool apply)
+bool Checker::bindArguments(MethodInfo* method, Vec<Argument>& args, bool apply)
 {
     const std::size_t count = method->params.size();
     const bool hasParams = count > 0 && method->params.back().mode == ParamMode::Params;
 
-    std::vector<Expr*> positional(count, nullptr);
-    std::vector<Argument*> sources(count, nullptr);
+    Vec<Expr*> positional(count, nullptr);
+    Vec<Argument*> sources(count, nullptr);
     std::size_t next = 0;
-    std::vector<Argument> extras;
+    Vec<Argument> extras;
 
     for (Argument& arg : args) {
         if (!arg.name.empty()) {
@@ -1946,7 +1985,7 @@ bool Checker::bindArguments(MethodInfo* method, std::vector<Argument>& args, boo
     }
 
     if (apply) {
-        std::vector<Argument> rebuilt;
+        Vec<Argument> rebuilt;
         for (std::size_t i = 0; i < count; ++i) {
             Argument arg;
             arg.value = positional[i];
@@ -1958,11 +1997,11 @@ bool Checker::bindArguments(MethodInfo* method, std::vector<Argument>& args, boo
     return true;
 }
 
-MethodInfo* Checker::pickOverload(const std::vector<MethodInfo*>& candidates,
-                                  std::vector<Argument>& args, const String& name,
+MethodInfo* Checker::pickOverload(const Vec<MethodInfo*>& candidates,
+                                  Vec<Argument>& args, const String& name,
                                   std::uint32_t line, std::uint32_t column, bool report)
 {
-    std::vector<MethodInfo*> viable;
+    Vec<MethodInfo*> viable;
     for (MethodInfo* candidate : candidates) {
         if (bindArguments(candidate, args, false))
             viable.push_back(candidate);
@@ -2000,7 +2039,7 @@ MethodInfo* Checker::pickOverload(const std::vector<MethodInfo*>& candidates,
     return chosen;
 }
 
-int Checker::overloadScore(MethodInfo* method, const std::vector<Argument>& args)
+int Checker::overloadScore(MethodInfo* method, const Vec<Argument>& args)
 {
     int score = 0;
     if (!method->params.empty() && method->params.back().mode == ParamMode::Params)
@@ -2232,7 +2271,7 @@ const TypeInfo* Checker::checkName(NameExpr* expr)
                 fn_->capturesThis = true;
             return prop->type;
         }
-        std::vector<MethodInfo*> group;
+        Vec<MethodInfo*> group;
         fn_->owner->collectMethods(expr->name, group);
         collectGenericMethods(fn_->owner, expr->name, expr->genericGroup);
         if (!group.empty() || !expr->genericGroup.empty()) {
@@ -2331,7 +2370,7 @@ const TypeInfo* Checker::checkMember(MemberAccessExpr* expr)
         return prop->type;
     }
 
-    std::vector<MethodInfo*> group;
+    Vec<MethodInfo*> group;
     target->collectMethods(expr->name, group);
     collectGenericMethods(target, expr->name, expr->genericGroup);
     if (!group.empty() || !expr->genericGroup.empty()) {
@@ -2347,7 +2386,7 @@ const TypeInfo* Checker::checkMember(MemberAccessExpr* expr)
 }
 
 void Checker::collectGenericMethods(const TypeInfo* type, StringView name,
-                                    std::vector<MethodDecl*>& out) const
+                                    Vec<MethodDecl*>& out) const
 {
     for (const TypeInfo* t = type; t; t = t->base) {
         const auto it = genericMethods_.find(t);
@@ -2360,9 +2399,9 @@ void Checker::collectGenericMethods(const TypeInfo* type, StringView name,
     }
 }
 
-MethodInfo* Checker::resolveGenericCall(const std::vector<MethodDecl*>& candidates,
-                                        const std::vector<TypeRef*>& explicitArgs,
-                                        std::vector<Argument>& args, const String& name,
+MethodInfo* Checker::resolveGenericCall(const Vec<MethodDecl*>& candidates,
+                                        const Vec<TypeRef*>& explicitArgs,
+                                        Vec<Argument>& args, const String& name,
                                         std::uint32_t line, std::uint32_t column)
 {
     // The arguments have to be typed before anything can be inferred from
@@ -2373,7 +2412,7 @@ MethodInfo* Checker::resolveGenericCall(const std::vector<MethodDecl*>& candidat
             checkExpr(arg.value);
     }
 
-    std::vector<MethodInfo*> instantiated;
+    Vec<MethodInfo*> instantiated;
     for (MethodDecl* candidate : candidates) {
         if (candidate->params.size() != args.size()) {
             const bool variadic = !candidate->params.empty() &&
@@ -2381,7 +2420,7 @@ MethodInfo* Checker::resolveGenericCall(const std::vector<MethodDecl*>& candidat
             if (!variadic && args.size() > candidate->params.size())
                 continue;
         }
-        std::vector<const TypeInfo*> bound;
+        Vec<const TypeInfo*> bound;
         if (!explicitArgs.empty()) {
             if (explicitArgs.size() != candidate->typeParams.size())
                 continue;
@@ -2406,9 +2445,9 @@ MethodInfo* Checker::resolveGenericCall(const std::vector<MethodDecl*>& candidat
 const TypeInfo* Checker::checkInvocation(InvocationExpr* expr)
 {
     const CoreTypes& core = types_.core();
-    std::vector<MethodInfo*>* group = nullptr;
-    std::vector<MethodDecl*>* genericGroup = nullptr;
-    const std::vector<TypeRef*>* explicitTypeArgs = nullptr;
+    Vec<MethodInfo*>* group = nullptr;
+    Vec<MethodDecl*>* genericGroup = nullptr;
+    const Vec<TypeRef*>* explicitTypeArgs = nullptr;
     String name;
     bool staticCall = false;
 
@@ -2488,7 +2527,7 @@ const TypeInfo* Checker::checkInvocation(InvocationExpr* expr)
         (group->empty() || (explicitTypeArgs && !explicitTypeArgs->empty()) ||
          !pickOverload(*group, expr->args, name, expr->line, expr->column, false));
     if (wantsGeneric) {
-        static const std::vector<TypeRef*> kNone;
+        static const Vec<TypeRef*> kNone;
         method = resolveGenericCall(*genericGroup, explicitTypeArgs ? *explicitTypeArgs : kNone,
                                     expr->args, name, expr->line, expr->column);
     } else {
@@ -2552,14 +2591,14 @@ const TypeInfo* Checker::checkElementAccess(ElementAccessExpr* expr)
     }
     if (target->kind == TypeKind::String) {
         expr->index = coerce(expr->index, core.intType, "index");
-        std::vector<MethodInfo*> getters;
+        Vec<MethodInfo*> getters;
         target->collectMethods(ascii("get_Chars"), getters);
         expr->getter = getters.empty() ? nullptr : getters[0];
         return core.charType;
     }
     if (target->nativeKind == NativeKind::List || target->nativeKind == NativeKind::Dictionary) {
-        std::vector<MethodInfo*> getters;
-        std::vector<MethodInfo*> setters;
+        Vec<MethodInfo*> getters;
+        Vec<MethodInfo*> setters;
         target->collectMethods(ascii("get_Item"), getters);
         target->collectMethods(ascii("set_Item"), setters);
         expr->getter = getters.empty() ? nullptr : getters[0];
@@ -2589,7 +2628,7 @@ Expr* Checker::lengthOf(Expr* target, const TypeInfo* type, const Expr* at)
         return node;
     }
     if (type->kind == TypeKind::String) {
-        std::vector<MethodInfo*> getters;
+        Vec<MethodInfo*> getters;
         type->collectMethods(ascii("get_Length"), getters);
         if (getters.empty())
             return nullptr;
@@ -2602,7 +2641,7 @@ Expr* Checker::lengthOf(Expr* target, const TypeInfo* type, const Expr* at)
         call->type = core.intType;
         return call;
     }
-    std::vector<MethodInfo*> getters;
+    Vec<MethodInfo*> getters;
     type->collectMethods(ascii("get_Count"), getters);
     if (getters.empty())
         return nullptr;
@@ -2659,7 +2698,7 @@ const TypeInfo* Checker::checkSlice(ElementAccessExpr* expr, const TypeInfo* tar
     // A slice is Substring for a string and an array copy otherwise, both of
     // which the library already provides.
     if (target->kind == TypeKind::String) {
-        std::vector<MethodInfo*> candidates;
+        Vec<MethodInfo*> candidates;
         target->collectMethods(ascii("Substring"), candidates);
         MethodInfo* chosen = nullptr;
         for (MethodInfo* candidate : candidates) {
@@ -2708,7 +2747,7 @@ const TypeInfo* Checker::checkSlice(ElementAccessExpr* expr, const TypeInfo* tar
         return core.errorType;
     }
     const TypeInfo* arrayType = lookupType(ascii("System.Array"));
-    std::vector<MethodInfo*> candidates;
+    Vec<MethodInfo*> candidates;
     if (arrayType)
         arrayType->collectMethods(ascii("Slice"), candidates);
     if (candidates.empty()) {
@@ -2770,13 +2809,13 @@ const TypeInfo* Checker::checkCollection(CollectionExpr* expr, const TypeInfo* t
         return target;
     }
 
-    std::vector<MethodInfo*> ctors;
+    Vec<MethodInfo*> ctors;
     target->collectMethods(ascii(".ctor"), ctors);
     for (MethodInfo* candidate : ctors) {
         if (candidate->params.empty())
             expr->ctor = candidate;
     }
-    std::vector<MethodInfo*> adders;
+    Vec<MethodInfo*> adders;
     target->collectMethods(ascii("Add"), adders);
     for (MethodInfo* candidate : adders) {
         if (candidate->params.size() == 1)
@@ -2858,7 +2897,7 @@ const TypeInfo* Checker::checkObjectCreationOf(ObjectCreationExpr* expr, const T
         errorAt(expr, 144, "cannot create an instance of the abstract type '" + describe(type) +
                                "'");
 
-    std::vector<MethodInfo*> ctors;
+    Vec<MethodInfo*> ctors;
     type->collectMethods(ascii(".ctor"), ctors);
     if (!ctors.empty()) {
         expr->ctor = pickOverload(ctors, expr->args, type->name, expr->line, expr->column, true);
@@ -3721,7 +3760,7 @@ Expr* Checker::lowerPositionalPattern(Pattern* pattern, std::uint32_t slot, cons
         return test ? test : makeBool(true, at);
     }
 
-    std::vector<MethodInfo*> candidates;
+    Vec<MethodInfo*> candidates;
     if (type)
         type->collectMethods(ascii("Deconstruct"), candidates);
     MethodInfo* chosen = nullptr;
@@ -3745,7 +3784,7 @@ Expr* Checker::lowerPositionalPattern(Pattern* pattern, std::uint32_t slot, cons
     call->receiver = makeLocalRead(slot, type, at);
     call->type = types_.core().voidType;
     call->callee = call->receiver;
-    std::vector<std::uint32_t> slots;
+    Vec<std::uint32_t> slots;
     for (std::size_t i = 0; i < chosen->params.size(); ++i) {
         const std::uint32_t out = addTemporary(chosen->params[i].type);
         fn_->boxed[out] = 1;
@@ -3896,8 +3935,8 @@ Expr* Checker::makeElementRead(std::uint32_t slot, const TypeInfo* type, Expr* i
 
 const TypeInfo* Checker::checkTuple(TupleExpr* expr)
 {
-    std::vector<const TypeInfo*> elements;
-    std::vector<String> names;
+    Vec<const TypeInfo*> elements;
+    Vec<String> names;
     for (TupleElement& element : expr->elements) {
         const TypeInfo* type = checkExpr(element.value);
         if (type == types_.core().nullType)
@@ -3911,7 +3950,7 @@ const TypeInfo* Checker::checkTuple(TupleExpr* expr)
     }
     const TypeInfo* type = types_.tupleOf(elements, names);
     // Construction is an ordinary call to the tuple's constructor.
-    std::vector<MethodInfo*> ctors;
+    Vec<MethodInfo*> ctors;
     type->collectMethods(ascii(".ctor"), ctors);
     expr->ctor = ctors.empty() ? nullptr : ctors.front();
     return type;
@@ -3922,7 +3961,7 @@ const TypeInfo* Checker::checkWith(WithExpr* expr)
     const TypeInfo* type = checkExpr(expr->target);
     if (!type || type->kind == TypeKind::Error)
         return types_.core().errorType;
-    std::vector<MethodInfo*> clones;
+    Vec<MethodInfo*> clones;
     type->collectMethods(ascii(kRecordClone), clones);
     if (clones.empty()) {
         errorAt(expr, 8858, "'" + describe(type) + "' is not a record; 'with' needs one");
@@ -3941,7 +3980,7 @@ const TypeInfo* Checker::checkWith(WithExpr* expr)
         entry.field = field;
         entry.value = coerce(entry.value, prop ? prop->type : field->type, "assignment");
         if (prop) {
-            std::vector<MethodInfo*> setters;
+            Vec<MethodInfo*> setters;
             type->collectMethods(u"set_" + entry.name, setters);
             entry.setter = setters.empty() ? nullptr : setters.front();
         }
@@ -3966,12 +4005,12 @@ void Checker::checkDeconstruction(Deconstruction* node, Expr*& value, std::uint3
         return;
 
     // A tuple is taken apart by field; anything else needs a Deconstruct.
-    std::vector<const TypeInfo*> pieces;
+    Vec<const TypeInfo*> pieces;
     if (source->nativeKind == NativeKind::Tuple) {
         for (const TypeInfo* arg : source->typeArgs)
             pieces.push_back(arg);
     } else {
-        std::vector<MethodInfo*> candidates;
+        Vec<MethodInfo*> candidates;
         source->collectMethods(ascii("Deconstruct"), candidates);
         for (MethodInfo* candidate : candidates) {
             if (candidate->params.size() == node->targets.size())
@@ -4062,7 +4101,7 @@ void Checker::checkUsing(UsingStmt* stmt)
     // Whatever shape it was written in, it becomes one slot holding the
     // resource and a try/finally that disposes it.
     const TypeInfo* type = nullptr;
-    std::vector<Stmt*> before;
+    Vec<Stmt*> before;
     if (stmt->declaration) {
         auto* decl = static_cast<LocalDeclStmt*>(stmt->declaration);
         checkStatement(decl);
@@ -4092,7 +4131,7 @@ void Checker::checkUsing(UsingStmt* stmt)
         error(stmt->line, 1, 1674,
               "'" + describe(type) + "' is not IDisposable, so it cannot be used with 'using'");
 
-    std::vector<MethodInfo*> disposers;
+    Vec<MethodInfo*> disposers;
     if (type)
         type->collectMethods(ascii("Dispose"), disposers);
     for (MethodInfo* candidate : disposers) {
@@ -4278,8 +4317,8 @@ const TypeInfo* Checker::checkSwitchExpr(SwitchExpr* expr)
     // arm backwards so the tail is in hand when the head is made.
     Expr* result = nullptr;
     const TypeInfo* resultType = nullptr;
-    std::vector<Expr*> values;
-    std::vector<Expr*> tests;
+    Vec<Expr*> values;
+    Vec<Expr*> tests;
     for (SwitchArm& arm : expr->arms) {
         pushScope();
         Expr* subject = makeLocalRead(slot, subjectType, expr);
@@ -4359,7 +4398,7 @@ Expr* Checker::makeMatchFailure(const Expr* at, const TypeInfo* type)
     create->line = at->line;
     create->column = at->column;
     create->type = failure;
-    std::vector<MethodInfo*> ctors;
+    Vec<MethodInfo*> ctors;
     failure->collectMethods(ascii(".ctor"), ctors);
     for (MethodInfo* candidate : ctors) {
         if (candidate->params.size() == 1 &&

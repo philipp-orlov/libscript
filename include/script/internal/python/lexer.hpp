@@ -12,7 +12,7 @@
 #include <string_view>
 #include <vector>
 
-#include "script/internal/common.hpp"
+#include "script/internal/ecmascript/tree_memory.hpp"
 
 namespace script {
 namespace internal {
@@ -120,37 +120,47 @@ enum class Tok : std::uint8_t
 
 const char* tokenName(Tok t) noexcept;
 
+/// An f-string arrives pre-split, in the memory of the tree: `parts` are the cooked literal chunks, one more than the fields.
+struct FString
+{
+    struct Field
+    {
+        std::string_view expr;  ///< in the source
+        std::string_view spec;  ///< the raw format spec after `:`, in the source, or empty
+        char conv;              ///< the `!r`/`!s` conversion character, or 0
+    };
+    ecmascript::TreeSpan<StringView> parts;
+    ecmascript::TreeSpan<Field> fields;
+};
+
 struct Token
 {
     Tok type = Tok::Eof;
     std::uint32_t line = 1;
-    String text;        ///< a name, or the cooked value of a string
-    double number = 0;
-    /// An f-string arrives pre-split: `parts` are the cooked literal chunks
-    /// (one more than the fields), and for each field `exprs` holds the raw
-    /// source of the expression, `specs` the raw format spec after `:` (or
-    /// empty) and `convs` the `!r`/`!s` conversion character (or 0).
-    std::vector<String> parts;
-    std::vector<std::string> exprs;
-    std::vector<std::string> specs;
-    std::vector<char> convs;
+    ecmascript::NameRef text;  ///< a name, or the cooked value of a string
+    union
+    {
+        double number = 0;
+        const FString* fstring;  ///< of an FString
+    };
 };
+static_assert(sizeof(Token) == 24 && std::is_trivially_destructible_v<Token>);
 
 class Lexer
 {
 public:
-    Lexer(std::string_view source, std::string name);
+    /// `name`, the source's in messages, must outlive the lexer.
+    Lexer(std::string_view source, const std::string& name);
 
     /// The whole stream, ending in `Eof`. Throws `Error(SyntaxError)`.
-    std::vector<Token> tokenize();
+    Vec<Token> tokenize();
 
     [[noreturn]] static void fail(const std::string& sourceName, std::uint32_t line,
                                   const std::string& message);
 
-    /// Split the body of an f-string (the text between the quotes) into
-    /// `token.parts`, `exprs`, `specs` and `convs`. A format spec may itself
+    /// Split the body of an f-string (the text between the quotes). A format spec may itself
     /// hold replacement fields; the parser splits it again with this.
-    void splitFString(std::string_view body, bool isRaw, Token& token) const;
+    const FString* splitFString(std::string_view body, bool isRaw) const;
 
 private:
     char peek(std::size_t ahead = 0) const noexcept
@@ -159,25 +169,25 @@ private:
     }
     [[noreturn]] void fail(const std::string& message) const { fail(name_, line_, message); }
 
-    void lineStart(std::vector<Token>& out);
-    void readToken(std::vector<Token>& out);
+    void lineStart(Vec<Token>& out);
+    void readToken(Vec<Token>& out);
     Token readNumber();
     Token readString(std::string_view prefix);
     Token readName();
     void readEscape(String& out, std::size_t& i, std::string_view body) const;
     String cook(std::string_view raw, bool isRaw) const;
-    void push(std::vector<Token>& out, Tok type, std::size_t width);
+    void push(Vec<Token>& out, Tok type, std::size_t width);
 
     std::string_view src_;
-    std::string name_;
+    const std::string& name_;
     std::size_t pos_ = 0;
     std::uint32_t line_ = 1;
     int depth_ = 0;  ///< open brackets: newlines inside them are not logical
-    std::vector<int> indents_{0};
+    Vec<int> indents_{0};
 };
 
 /// Maps a name to its keyword token, or `Tok::Name`.
-Tok keywordOf(StringView word) noexcept;
+Tok keywordOf(std::string_view word) noexcept;
 
 }  // namespace python
 }  // namespace internal

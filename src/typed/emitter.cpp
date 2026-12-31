@@ -204,9 +204,9 @@ void Emitter::emitMethod(TypeDecl* decl, MethodDecl* method)
     const int savedProtected = protectedDepth_;
     const std::uint32_t savedReturnSlot = returnSlot_;
     const bool savedHasReturnSlot = hasReturnSlot_;
-    std::vector<std::size_t> savedReturns;
+    Vec<std::size_t> savedReturns;
     savedReturns.swap(returnJumps_);
-    std::vector<Loop> savedLoops;
+    Vec<Loop> savedLoops;
     savedLoops.swap(loops_);
 
     method_ = info;
@@ -334,7 +334,7 @@ void Emitter::emitConstructorPrologue(TypeDecl* decl, MethodDecl* method)
     } else if (decl->info->base && decl->info->base->assembly) {
         // The base may live in another assembly; what matters is that it is a
         // declared type with a constructor to run, not where it was compiled.
-        std::vector<MethodInfo*> ctors;
+        Vec<MethodInfo*> ctors;
         decl->info->base->collectMethods(ascii(".ctor"), ctors);
         for (MethodInfo* ctor : ctors) {
             if (ctor->params.empty()) {
@@ -622,7 +622,7 @@ void Emitter::emitForEach(ForEachStmt* stmt)
             op(Op::LdLoc, stmt->sequenceSlot);
             const MethodInfo* count = stmt->countGetter;
             if (!count && stmt->sequence->type) {
-                std::vector<MethodInfo*> getters;
+                Vec<MethodInfo*> getters;
                 stmt->sequence->type->collectMethods(ascii("get_Length"), getters);
                 if (getters.empty())
                     stmt->sequence->type->collectMethods(ascii("get_Count"), getters);
@@ -685,13 +685,13 @@ void Emitter::emitSwitch(SwitchStmt* stmt)
                           stmt->subject->type->kind == TypeKind::String;
     const bool wide = isLong(stmt->subject->type);
 
-    std::vector<std::size_t> entries;
+    Vec<std::size_t> entries;
     std::size_t defaultJump = 0;
     bool hasDefault = false;
 
     // One entry per label, in source order, so the first match wins and no
     // later test is evaluated for its side effects.
-    std::vector<std::size_t> sectionEntryCount;
+    Vec<std::size_t> sectionEntryCount;
     for (const SwitchSection& section : stmt->sections) {
         std::size_t count = 0;
         for (const Expr* label : section.labels) {
@@ -717,9 +717,9 @@ void Emitter::emitSwitch(SwitchStmt* stmt)
     defaultJump = jump(Op::Br);
 
     loops_.push_back({});
-    std::vector<std::uint32_t> bodyOffsets;
+    Vec<std::uint32_t> bodyOffsets;
     std::size_t labelIndex = 0;
-    std::vector<std::uint32_t> defaults;
+    Vec<std::uint32_t> defaults;
     std::size_t sectionIndex = 0;
     for (const SwitchSection& section : stmt->sections) {
         const std::uint32_t at = here();
@@ -753,7 +753,7 @@ void Emitter::emitTry(TryStmt* stmt)
     const std::size_t leaveBody = jump(Op::Leave);
     const std::uint32_t protectedEnd = here();
 
-    std::vector<std::size_t> leaves{leaveBody};
+    Vec<std::size_t> leaves{leaveBody};
     for (const CatchClause& clause : stmt->catches) {
         Handler handler;
         handler.start = protectedStart;
@@ -1114,7 +1114,7 @@ void Emitter::emitConvert(const ConvertExpr* expr)
 {
     if (expr->conv == ConvKind::MethodGroup) {
         // A method group becomes a delegate over that method.
-        const std::vector<MethodInfo*>* group =
+        const Vec<MethodInfo*>* group =
             expr->operand->kind == ExprKind::Name
                 ? &static_cast<const NameExpr*>(expr->operand)->group
                 : &static_cast<const MemberAccessExpr*>(expr->operand)->group;
@@ -1201,7 +1201,7 @@ void Emitter::emitInterpolated(const InterpolatedExpr* expr)
         const String& format = i < expr->formats.size() ? expr->formats[i] : String();
         if (!format.empty()) {
             const TypeInfo* stringType = rt_.types->core().stringType;
-            std::vector<MethodInfo*> formatters;
+            Vec<MethodInfo*> formatters;
             stringType->collectMethods(ascii("FormatValue"), formatters);
             if (!formatters.empty()) {
                 emitExpr(expr->holes[i]);
@@ -1882,7 +1882,7 @@ void Emitter::emitObjectCreation(const ObjectCreationExpr* expr)
             emitExpr(entry.value);
             emitCall(entry.prop->setter, 2, false, false);
         } else if (entry.key) {
-            std::vector<MethodInfo*> setters;
+            Vec<MethodInfo*> setters;
             type->collectMethods(ascii("set_Item"), setters);
             emitExpr(entry.key);
             emitExpr(entry.value);
@@ -1891,7 +1891,7 @@ void Emitter::emitObjectCreation(const ObjectCreationExpr* expr)
         }
     }
     if (!expr->elements.empty()) {
-        std::vector<MethodInfo*> adders;
+        Vec<MethodInfo*> adders;
         type->collectMethods(ascii("Add"), adders);
         for (const Expr* item : expr->elements) {
             op(Op::Dup);

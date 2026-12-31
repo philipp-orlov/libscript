@@ -54,7 +54,7 @@ int hexValue(char c) noexcept
     return c - 'A' + 10;
 }
 
-void appendUtf8(std::string& out, std::uint32_t cp)
+void appendUtf8(Lexer::Bytes& out, std::uint32_t cp)
 {
     if (cp < 0x80) {
         out += char(cp);
@@ -219,14 +219,14 @@ int Lexer::longBracketLevel() const noexcept
     return peek(i) == '[' ? level : -1;
 }
 
-std::string Lexer::longString(int level)
+Lexer::Bytes Lexer::longString(int level)
 {
     const std::uint32_t startLine = line_;
     pos_ += std::size_t(level) + 2;
     // A line break right after the opening bracket is not part of the string.
     if (peek() == '\r' || peek() == '\n')
         newline();
-    std::string out;
+    Bytes out;
     for (;;) {
         if (pos_ >= src_.size())
             fail(name_, startLine, "unfinished long string or comment");
@@ -254,10 +254,10 @@ std::string Lexer::longString(int level)
     }
 }
 
-std::string Lexer::quotedString(char quote)
+Lexer::Bytes Lexer::quotedString(char quote)
 {
     ++pos_;
-    std::string out;
+    Bytes out;
     for (;;) {
         if (pos_ >= src_.size())
             fail("unfinished string");
@@ -433,22 +433,19 @@ void Lexer::skipComment()
         ++pos_;
 }
 
-std::vector<Token> Lexer::tokenize()
+Token Lexer::next()
 {
-    std::vector<Token> out;
     auto push = [&](Tok type, std::size_t width) {
         Token t;
         t.type = type;
         t.line = line_;
-        out.push_back(std::move(t));
         pos_ += width;
+        return t;
     };
     for (;;) {
         const char c = peek();
-        if (pos_ >= src_.size()) {
-            push(Tok::Eof, 0);
-            return out;
-        }
+        if (pos_ >= src_.size())
+            return push(Tok::Eof, 0);
         switch (c) {
             case '\n':
             case '\r': newline(); continue;
@@ -461,54 +458,39 @@ std::vector<Token> Lexer::tokenize()
                     skipComment();
                     continue;
                 }
-                push(Tok::Minus, 1);
-                continue;
-            case '+': push(Tok::Plus, 1); continue;
-            case '*': push(Tok::Star, 1); continue;
-            case '/': peek(1) == '/' ? push(Tok::DoubleSlash, 2) : push(Tok::Slash, 1); continue;
-            case '%': push(Tok::Percent, 1); continue;
-            case '^': push(Tok::Caret, 1); continue;
-            case '#': push(Tok::Hash, 1); continue;
-            case '&': push(Tok::Amp, 1); continue;
-            case '~': peek(1) == '=' ? push(Tok::NotEq, 2) : push(Tok::Tilde, 1); continue;
-            case '|': push(Tok::Pipe, 1); continue;
+                return push(Tok::Minus, 1);
+            case '+': return push(Tok::Plus, 1);
+            case '*': return push(Tok::Star, 1);
+            case '/': return peek(1) == '/' ? push(Tok::DoubleSlash, 2) : push(Tok::Slash, 1);
+            case '%': return push(Tok::Percent, 1);
+            case '^': return push(Tok::Caret, 1);
+            case '#': return push(Tok::Hash, 1);
+            case '&': return push(Tok::Amp, 1);
+            case '~': return peek(1) == '=' ? push(Tok::NotEq, 2) : push(Tok::Tilde, 1);
+            case '|': return push(Tok::Pipe, 1);
             case '<':
-                if (peek(1) == '<')
-                    push(Tok::Shl, 2);
-                else if (peek(1) == '=')
-                    push(Tok::Le, 2);
-                else
-                    push(Tok::Lt, 1);
-                continue;
+                return peek(1) == '<' ? push(Tok::Shl, 2) : peek(1) == '=' ? push(Tok::Le, 2) : push(Tok::Lt, 1);
             case '>':
-                if (peek(1) == '>')
-                    push(Tok::Shr, 2);
-                else if (peek(1) == '=')
-                    push(Tok::Ge, 2);
-                else
-                    push(Tok::Gt, 1);
-                continue;
-            case '=': peek(1) == '=' ? push(Tok::EqEq, 2) : push(Tok::Assign, 1); continue;
-            case '(': push(Tok::LParen, 1); continue;
-            case ')': push(Tok::RParen, 1); continue;
-            case '{': push(Tok::LBrace, 1); continue;
-            case '}': push(Tok::RBrace, 1); continue;
-            case ']': push(Tok::RBracket, 1); continue;
-            case ';': push(Tok::Semicolon, 1); continue;
-            case ':': peek(1) == ':' ? push(Tok::DoubleColon, 2) : push(Tok::Colon, 1); continue;
-            case ',': push(Tok::Comma, 1); continue;
+                return peek(1) == '>' ? push(Tok::Shr, 2) : peek(1) == '=' ? push(Tok::Ge, 2) : push(Tok::Gt, 1);
+            case '=': return peek(1) == '=' ? push(Tok::EqEq, 2) : push(Tok::Assign, 1);
+            case '(': return push(Tok::LParen, 1);
+            case ')': return push(Tok::RParen, 1);
+            case '{': return push(Tok::LBrace, 1);
+            case '}': return push(Tok::RBrace, 1);
+            case ']': return push(Tok::RBracket, 1);
+            case ';': return push(Tok::Semicolon, 1);
+            case ':': return peek(1) == ':' ? push(Tok::DoubleColon, 2) : push(Tok::Colon, 1);
+            case ',': return push(Tok::Comma, 1);
             case '[': {
                 const int level = longBracketLevel();
                 if (level < 0) {
-                    push(Tok::LBracket, 1);
-                    continue;
+                    return push(Tok::LBracket, 1);
                 }
                 Token t;
                 t.type = Tok::String;
                 t.line = line_;
                 t.text = luaString(longString(level));
-                out.push_back(std::move(t));
-                continue;
+                return t;
             }
             case '"':
             case '\'': {
@@ -516,17 +498,14 @@ std::vector<Token> Lexer::tokenize()
                 t.type = Tok::String;
                 t.line = line_;
                 t.text = luaString(quotedString(c));
-                out.push_back(std::move(t));
-                continue;
+                return t;
             }
             case '.':
                 if (peek(1) == '.') {
-                    peek(2) == '.' ? push(Tok::Dots, 3) : push(Tok::Concat, 2);
-                    continue;
+                    return peek(2) == '.' ? push(Tok::Dots, 3) : push(Tok::Concat, 2);
                 }
                 if (!isDigit(peek(1))) {
-                    push(Tok::Dot, 1);
-                    continue;
+                    return push(Tok::Dot, 1);
                 }
                 break;
             default: break;
@@ -536,8 +515,7 @@ std::vector<Token> Lexer::tokenize()
             t.type = Tok::Number;
             t.line = line_;
             t.number = numberLiteral();
-            out.push_back(std::move(t));
-            continue;
+            return t;
         }
         if (isNameStart(c)) {
             const std::size_t start = pos_;
@@ -554,9 +532,8 @@ std::vector<Token> Lexer::tokenize()
                 }
             }
             if (t.type == Tok::Name)
-                t.text = fromUtf8(word);
-            out.push_back(std::move(t));
-            continue;
+                t.text = ecmascript::TreeMemory::current().names().ascii(word.data(), word.size(), src_.data() + src_.size());
+            return t;
         }
         if (static_cast<unsigned char>(c) < 0x20 || static_cast<unsigned char>(c) >= 0x7F)
             fail("unexpected symbol near '<\\" + std::to_string(static_cast<unsigned char>(c)) + ">'");

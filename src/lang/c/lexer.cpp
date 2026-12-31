@@ -6,6 +6,7 @@
 #include "base/number.hpp"
 #include "base/utf16.hpp"
 #include "script/internal/c/lexer.hpp"
+#include "script/internal/typed/ast.hpp"
 
 #include <cmath>
 #include <cstdlib>
@@ -69,29 +70,17 @@ constexpr Keyword kCppKeywords[] = {
     {"reinterpret_cast", Tok::ReinterpretCast},
 };
 
-bool sameWord(StringView word, const char* text) noexcept
-{
-    const std::size_t n = std::strlen(text);
-    if (word.size() != n)
-        return false;
-    for (std::size_t i = 0; i < n; ++i) {
-        if (word[i] != char16_t(text[i]))
-            return false;
-    }
-    return true;
-}
-
 }  // namespace
 
-Tok keywordOf(StringView word, bool cpp) noexcept
+Tok keywordOf(std::string_view word, bool cpp) noexcept
 {
     for (const Keyword& k : kKeywords) {
-        if (sameWord(word, k.word))
+        if (word == k.word)
             return k.token;
     }
     if (cpp) {
         for (const Keyword& k : kCppKeywords) {
-            if (sameWord(word, k.word))
+            if (word == k.word)
                 return k.token;
         }
     }
@@ -135,8 +124,8 @@ const char* tokenName(Tok t) noexcept
     return "operator";
 }
 
-Lexer::Lexer(std::string_view source, std::string name, bool cpp)
-    : src_(source), name_(std::move(name)), cpp_(cpp)
+Lexer::Lexer(std::string_view source, const std::string& name, typed::Arena& arena, bool cpp)
+    : src_(source), name_(name), arena_(arena), cpp_(cpp)
 {}
 
 void Lexer::fail(const std::string& sourceName, std::uint32_t line, const std::string& message)
@@ -144,9 +133,9 @@ void Lexer::fail(const std::string& sourceName, std::uint32_t line, const std::s
     throw Error(ErrorCode::SyntaxError, sourceName + ":" + std::to_string(line) + ": " + message);
 }
 
-std::vector<Token> Lexer::tokenize()
+Vec<Token> Lexer::tokenize()
 {
-    std::vector<Token> out;
+    Vec<Token> out;
     if (src_.size() >= 3 && src_[0] == '\xEF' && src_[1] == '\xBB' && src_[2] == '\xBF')
         pos_ = 3;
     while (readToken(out)) {
@@ -206,7 +195,7 @@ void Lexer::skipSpace()
 /// A `#` line. `#define NAME replacement` records an object-like macro whose
 /// replacement is tokenized (and itself macro-expanded) here; everything else
 /// is skipped to the end of the line.
-void Lexer::directive(std::vector<Token>&)
+void Lexer::directive(Vec<Token>&)
 {
     ++pos_;  // '#'
     while (peek() == ' ' || peek() == '\t')
@@ -249,10 +238,10 @@ void Lexer::directive(std::vector<Token>&)
             if (body[i] == '\\' && body[i + 1] == '\n')
                 body[i] = ' ';
         }
-        Lexer inner(body, name_, cpp_);
+        Lexer inner(body, name_, arena_, cpp_);
         inner.macros_ = macros_;
         inner.line_ = line_;
-        std::vector<Token> replacement = inner.tokenize();
+        Vec<Token> replacement = inner.tokenize();
         replacement.pop_back();  // Eof
         macros_[name] = std::move(replacement);
         return;
@@ -272,26 +261,26 @@ void Lexer::directive(std::vector<Token>&)
     restOfLine();
 }
 
-void Lexer::emit(std::vector<Token>& out, Token token)
+void Lexer::emit(Vec<Token>& out, const Token& token)
 {
-    if (token.type == Tok::Identifier) {
-        auto it = macros_.find(token.text);
+    if (token.type == Tok::Identifier && !macros_.empty()) {
+        auto it = macros_.find(token.text());
         if (it != macros_.end()) {
             if (++expansionDepth_ > 64)
-                fail("macro expansion too deep: " + toUtf8(token.text));
+                fail("macro expansion too deep: " + toUtf8(token.view()));
             for (Token t : it->second) {
                 t.line = token.line;
                 t.column = token.column;
-                emit(out, std::move(t));
+                emit(out, t);
             }
             --expansionDepth_;
             return;
         }
     }
-    out.push_back(std::move(token));
+    out.push_back(token);
 }
 
-bool Lexer::readToken(std::vector<Token>& out)
+bool Lexer::readToken(Vec<Token>& out)
 {
     skipSpace();
     if (pos_ >= src_.size())
@@ -353,7 +342,7 @@ bool Lexer::readToken(std::vector<Token>& out)
     }
     t.line = line_;
     t.column = column;
-    emit(out, std::move(t));
+    emit(out, t);
     return true;
 }
 
@@ -520,10 +509,11 @@ Token Lexer::readString()
 {
     Token t;
     t.type = Tok::StringLit;
+    String text;
     // Adjacent literals concatenate: "a" "b".
     for (;;) {
         ++pos_;  // opening quote
-        std::string raw;
+        typed::Bytes raw;
         for (;;) {
             if (pos_ >= src_.size() || peek() == '\n')
                 fail("unterminated string literal");
@@ -543,7 +533,7 @@ Token Lexer::readString()
             ++pos_;
         }
         ++pos_;  // closing quote
-        t.text += fromUtf8(raw);
+        text += fromUtf8(raw);
         // Look past whitespace and comments for another literal.
         const std::size_t save = pos_;
         const std::uint32_t saveLine = line_;
@@ -558,6 +548,7 @@ Token Lexer::readString()
         atLineStart_ = saveAtLineStart;
         break;
     }
+    t.setText(arena_.text(text));
     return t;
 }
 
@@ -567,8 +558,10 @@ Token Lexer::readIdentifier()
     const std::size_t start = pos_;
     while (isIdentChar(peek()))
         ++pos_;
-    t.text = fromUtf8(src_.substr(start, pos_ - start));
-    t.type = keywordOf(t.text, cpp_);
+    const std::string_view word = src_.substr(start, pos_ - start);
+    t.type = keywordOf(word, cpp_);
+    if (t.type == Tok::Identifier)
+        t.setText(arena_.text(fromUtf8(word)));
     return t;
 }
 

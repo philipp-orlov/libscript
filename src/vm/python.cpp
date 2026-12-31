@@ -353,11 +353,12 @@ std::shared_ptr<CompiledUnit> compilePython(ContextImpl& ctx, std::string_view s
     installPrelude(vm);
     ecmascript::TreeMemory memory;
     memory.column = 1;  // (these trees know lines only)
-    python::Parser parser(source, std::string(name));
+    const std::string sourceName(name);
+    python::Parser parser(source, sourceName);
     ecmascript::NodePtr tree = parser.parseModule();
     auto unit = std::make_shared<Program>();
     unit->language = Language::Python;
-    unit->name = std::string(name);
+    unit->name = sourceName;
     unit->context = &ctx;
     unit->alive = ctx.alive;
     unit->vm = &vm;

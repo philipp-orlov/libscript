@@ -64,7 +64,7 @@ enum class Dialect : std::uint8_t
     Cpp,
 };
 
-/// A C or C++ type, as far as the front end tracks it.
+/// A C or C++ type, as far as the front end tracks it. The types it is made of are in the arena of the tree.
 struct CType
 {
     enum class Kind : std::uint8_t
@@ -92,26 +92,26 @@ struct CType
 
     Kind kind = Kind::Int;
     String structName;             ///< Kind::Struct
-    std::shared_ptr<CType> elem;   ///< Kind::Array, Vector; the key of a Map; first of a Pair
-    std::shared_ptr<CType> elem2;  ///< the value of a Map; second of a Pair
+    const CType* elem = nullptr;   ///< Kind::Array, Vector; the key of a Map; first of a Pair
+    const CType* elem2 = nullptr;  ///< the value of a Map; second of a Pair
 
     static CType of(Kind k) { return CType{k, {}, nullptr, nullptr}; }
     static CType structOf(String name) { return CType{Kind::Struct, std::move(name), nullptr, nullptr}; }
-    static CType arrayOf(const CType& element)
+    static CType arrayOf(typed::Arena& arena, const CType& element)
     {
-        return CType{Kind::Array, {}, std::make_shared<CType>(element), nullptr};
+        return CType{Kind::Array, {}, arena.make<CType>(element), nullptr};
     }
-    static CType vectorOf(const CType& element)
+    static CType vectorOf(typed::Arena& arena, const CType& element)
     {
-        return CType{Kind::Vector, {}, std::make_shared<CType>(element), nullptr};
+        return CType{Kind::Vector, {}, arena.make<CType>(element), nullptr};
     }
-    static CType mapOf(const CType& key, const CType& value)
+    static CType mapOf(typed::Arena& arena, const CType& key, const CType& value)
     {
-        return CType{Kind::Map, {}, std::make_shared<CType>(key), std::make_shared<CType>(value)};
+        return CType{Kind::Map, {}, arena.make<CType>(key), arena.make<CType>(value)};
     }
-    static CType pairOf(const CType& first, const CType& second)
+    static CType pairOf(typed::Arena& arena, const CType& first, const CType& second)
     {
-        return CType{Kind::Pair, {}, std::make_shared<CType>(first), std::make_shared<CType>(second)};
+        return CType{Kind::Pair, {}, arena.make<CType>(first), arena.make<CType>(second)};
     }
 
     bool isIntegral() const noexcept { return kind >= Kind::Char && kind <= Kind::ULong; }
@@ -138,18 +138,18 @@ struct HostClassSpec
         bool isConstructor = false;
         bool isStatic = true;
         CType result;
-        std::vector<CType> params;
+        Vec<CType> params;
     };
     String name;
     bool hasConstructor = false;
-    std::vector<Member> members;
+    Vec<Member> members;
 };
 
 class Parser
 {
 public:
     Parser(std::string_view source, std::string name, typed::Arena& arena,
-           std::vector<HostClassSpec> hostClasses = {}, Dialect dialect = Dialect::C);
+           Vec<HostClassSpec> hostClasses = {}, Dialect dialect = Dialect::C);
 
     /// The whole translation unit. Throws `Error(SyntaxError)`.
     typed::CompilationUnit* parseUnit();
@@ -183,13 +183,13 @@ private:
         /// A C++ class named bare: `Point(1, 2)` or `Point::count`.
         const ClassInfo* classType = nullptr;
         /// `sizeof(T)`, and `n * sizeof(T)`: what `malloc` needs to know.
-        std::shared_ptr<CType> sizeofType;
+        const CType* sizeofType = nullptr;
         Expr* countExpr = nullptr;
         /// C++: `m[k]` reads through a helper that inserts a default the way
         /// `operator[]` does; this is the indexer form to assign through, and
         /// the map's type, for a compound assignment's helper.
         Expr* store = nullptr;
-        std::shared_ptr<CType> mapType;
+        const CType* mapType = nullptr;
         /// C++: `std::cout` (1) or `std::cerr` (2), or the `<<` chain so far.
         int stream = 0;
         /// C++: the range-for variable over a map. `first` is the key
@@ -197,7 +197,7 @@ private:
         String pairKey;
         Expr* pairMap = nullptr;
         /// C++: a `{...}` argument, typed by whatever it is given to.
-        std::shared_ptr<std::vector<Typed>> braceList;
+        const Vec<Typed>* braceList = nullptr;
     };
 
     struct Symbol
@@ -213,12 +213,12 @@ private:
     struct FuncInfo
     {
         CType returnType;
-        std::vector<CType> params;
-        std::vector<bool> byRef;
+        Vec<CType> params;
+        Vec<bool> byRef;
         /// C: a `T*` parameter made `ref` by its body's `*p`; the name alone is
         /// the pointer. False for a C++ `T&`, whose name is the value.
-        std::vector<bool> refByPointer;
-        std::vector<Expr*> defaults;  ///< per parameter; null when it has none
+        Vec<bool> refByPointer;
+        Vec<Expr*> defaults;  ///< per parameter; null when it has none
         std::size_t required = 0;     ///< parameters without a default
         bool variadic = false;
         bool isLibc = false;
@@ -239,12 +239,12 @@ private:
     struct ClassInfo
     {
         String name;
-        std::vector<Field> fields;
+        Vec<Field> fields;
         typed::TypeDecl* decl = nullptr;
         // C++
         String base;
-        std::unordered_map<String, std::vector<FuncInfo>> methods;
-        std::vector<FuncInfo> ctors;
+        PoolMap<String, Vec<FuncInfo>> methods;
+        Vec<FuncInfo> ctors;
         bool isClass = false;      ///< `class`: members are private by default
         bool isAbstract = false;
     };
@@ -292,7 +292,7 @@ private:
         String name;
         String owner;   ///< C++: `Point::length` names a member out of line
         CType type;
-        std::vector<Expr*> arrayLengths;
+        Vec<Expr*> arrayLengths;
         int pointers = 0;
         bool isReference = false;  ///< C++: `T&`
         std::uint32_t line = 0;
@@ -305,24 +305,24 @@ private:
     void enumDefinition();
     CType structType(std::uint32_t at);
     void functionDefinition(const Specifiers& spec, Declarator decl);
-    std::vector<typed::ParamDecl> parameters(FuncInfo& info, std::vector<CType>& types,
-                                             std::vector<String>& names,
-                                             std::vector<bool>& scalarPointer);
+    Vec<typed::ParamDecl> parameters(FuncInfo& info, Vec<CType>& types,
+                                             Vec<String>& names,
+                                             Vec<bool>& scalarPointer);
     /// Decide `ref` or array for each scalar pointer parameter from the body
     /// that follows, and record the signature in `info`.
-    void resolvePointerParams(std::vector<typed::ParamDecl>& params, std::vector<CType>& types,
-                              const std::vector<String>& names,
-                              const std::vector<bool>& scalarPointer, FuncInfo& info,
+    void resolvePointerParams(Vec<typed::ParamDecl>& params, Vec<CType>& types,
+                              const Vec<String>& names,
+                              const Vec<bool>& scalarPointer, FuncInfo& info,
                               bool isDefinition);
     /// Parse a body with its parameters in scope.
-    Stmt* functionBody(const std::vector<typed::ParamDecl>& params, const std::vector<CType>& types,
-                       const std::vector<String>& names, const FuncInfo& info,
+    Stmt* functionBody(const Vec<typed::ParamDecl>& params, const Vec<CType>& types,
+                       const Vec<String>& names, const FuncInfo& info,
                        const CType& returnType, const String& qualifiedName);
     /// Record a function or method signature; a redeclaration replaces its own
     /// entry (keeping the defaults a prototype declared), a new C++ overload is
     /// appended. Fills `params` with the defaults the entry ends up with.
-    void registerFunction(std::vector<FuncInfo>& overloads, FuncInfo& info, const String& name,
-                          std::uint32_t at, std::vector<typed::ParamDecl>* params = nullptr);
+    void registerFunction(Vec<FuncInfo>& overloads, FuncInfo& info, const String& name,
+                          std::uint32_t at, Vec<typed::ParamDecl>* params = nullptr);
     void globalDeclaration(const Specifiers& spec, Declarator decl);
     Expr* initializer(const CType& type, Declarator* decl, std::uint32_t at);
     Expr* structInitializer(const CType& type, std::uint32_t at);
@@ -341,11 +341,11 @@ private:
     // ---- statements ----
     /// One C statement may become several engine statements (a declaration
     /// list of mixed types, a comma expression), so they are appended.
-    void statement(std::vector<Stmt*>& out);
+    void statement(Vec<Stmt*>& out);
     /// A statement in a position that holds exactly one: a loop body, a branch.
     Stmt* embedded();
     Stmt* block();
-    void localDeclaration(const Specifiers& spec, std::vector<Stmt*>& out);
+    void localDeclaration(const Specifiers& spec, Vec<Stmt*>& out);
     Stmt* ifStatement();
     Stmt* whileStatement();
     Stmt* doStatement();
@@ -364,8 +364,8 @@ private:
     Typed postfix(Typed base);
     Typed primary();
     Typed call(Typed callee, const String& name, std::uint32_t at, std::uint32_t col);
-    std::vector<Typed> arguments();
-    Typed libcCall(const String& name, std::vector<Typed>& args, std::uint32_t at,
+    Vec<Typed> arguments();
+    Typed libcCall(const String& name, Vec<Typed>& args, std::uint32_t at,
                    std::uint32_t col);
     Typed sizeofExpr();
     Typed member(Typed base, std::uint32_t at, std::uint32_t col);
@@ -411,7 +411,7 @@ private:
     Expr* libcRef(const char* member, std::uint32_t at);
     Expr* memberRef(Expr* target, const char* member, std::uint32_t at);
     Expr* castTo(Expr* e, const CType& to, std::uint32_t at);
-    Expr* invoke(Expr* callee, std::vector<Expr*> args, std::uint32_t at, std::uint32_t col = 0);
+    Expr* invoke(Expr* callee, Vec<Expr*> args, std::uint32_t at, std::uint32_t col = 0);
 
     // ---- scopes ----
     void pushScope() { scopes_.emplace_back(); }
@@ -428,27 +428,27 @@ private:
     void outOfLineDefinition(const Specifiers& spec, Declarator decl);
     void constructorDefinition(ClassInfo& info, std::uint16_t access, std::uint32_t at);
     /// The parts of a constructor after its parameters: `: x(a), Base(b) { }`.
-    void constructorBody(ClassInfo& info, typed::MethodDecl* method, const std::vector<CType>& types,
-                         const std::vector<String>& names, const FuncInfo& info2);
+    void constructorBody(ClassInfo& info, typed::MethodDecl* method, const Vec<CType>& types,
+                         const Vec<String>& names, const FuncInfo& info2);
     void methodDefinition(ClassInfo& info, const Specifiers& spec, Declarator decl,
                           std::uint16_t access, bool inClass);
     const ClassInfo* classNamed(const String& name) const;
     const Field* findField(const ClassInfo& info, const String& name, const ClassInfo** owner) const;
-    const std::vector<FuncInfo>* findMethods(const ClassInfo& info, const String& name) const;
+    const Vec<FuncInfo>* findMethods(const ClassInfo& info, const String& name) const;
     const ClassInfo* methodOwner(const ClassInfo& info, const String& name) const;
     /// Refuse a private or protected member reached from outside its class.
     void checkAccess(const ClassInfo& owner, std::uint16_t access, const String& member,
                      std::uint32_t at) const;
     bool isSubclass(const String& derived, const String& base) const;
-    const FuncInfo& pickOverload(const std::vector<FuncInfo>& overloads, const std::vector<Typed>& args,
+    const FuncInfo& pickOverload(const Vec<FuncInfo>& overloads, const Vec<Typed>& args,
                                  const std::string& what, std::uint32_t at) const;
-    Expr* bindArguments(const FuncInfo& info, std::vector<Typed>& args, std::vector<typed::Argument>& out,
+    Expr* bindArguments(const FuncInfo& info, Vec<Typed>& args, Vec<typed::Argument>& out,
                         const std::string& what, std::uint32_t at);
     Typed methodCall(Expr* target, const ClassInfo& owner, const String& name, std::uint32_t at,
                      std::uint32_t col);
     Typed classMember(Typed base, const ClassInfo& info, std::uint32_t at, std::uint32_t col);
     Typed staticMember(const ClassInfo& info, std::uint32_t at, std::uint32_t col);
-    Typed construct(const CType& type, std::vector<Typed>& args, std::uint32_t at, std::uint32_t col);
+    Typed construct(const CType& type, Vec<Typed>& args, std::uint32_t at, std::uint32_t col);
     Typed newExpression();
     Stmt* deleteStatement();
     Stmt* tryStatement();
@@ -459,7 +459,7 @@ private:
     /// Skip `std::` or a known namespace qualifier; true if one was skipped.
     bool skipQualifier();
     /// `<T>` / `<K, V>` after `vector`, `map`, `pair`.
-    std::vector<CType> templateArguments(std::size_t count, const char* what);
+    Vec<CType> templateArguments(std::size_t count, const char* what);
     void expectCloseAngle();
     CType typeName(std::uint32_t at);
     /// A `std::` type keyword, or a user class, spelled as a type in an
@@ -485,7 +485,7 @@ private:
     Expr* countOf(Typed& container, std::uint32_t at, std::uint32_t col);
     bool cpp() const noexcept { return dialect_ == Dialect::Cpp; }
 
-    std::vector<Token> toks_;
+    Vec<Token> toks_;
     std::size_t pos_ = 0;
     std::string name_;
     typed::Arena& arena_;
@@ -494,14 +494,14 @@ private:
     typed::TypeDecl* globals_ = nullptr;
     bool prepass_ = false;
 
-    std::vector<std::unordered_map<String, Symbol>> scopes_;
-    std::unordered_map<String, ClassInfo> structs_;
-    std::unordered_map<String, CType> typedefs_;
-    std::unordered_map<String, std::int64_t> constants_;
-    std::unordered_map<String, std::vector<FuncInfo>> functions_;
-    std::unordered_map<String, bool> helpers_;  ///< synthesized methods already made
-    std::unordered_set<String> namespaces_;
-    std::vector<HostClassSpec> hostClasses_;
+    Vec<PoolMap<String, Symbol>> scopes_;
+    PoolMap<String, ClassInfo> structs_;
+    PoolMap<String, CType> typedefs_;
+    PoolMap<String, std::int64_t> constants_;
+    PoolMap<String, Vec<FuncInfo>> functions_;
+    PoolMap<String, bool> helpers_;  ///< synthesized methods already made
+    PoolSet<String> namespaces_;
+    Vec<HostClassSpec> hostClasses_;
     /// The function being parsed: its return type, for `return`.
     CType returnType_;
     String currentFunction_;

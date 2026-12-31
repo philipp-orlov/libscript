@@ -54,7 +54,7 @@ const char* kindName(Kind k) noexcept
     return "?";
 }
 
-CType kindOfLetter(char letter)
+CType kindOfLetter(typed::Arena& arena, char letter)
 {
     switch (letter) {
         case 'i': return CType::of(Kind::Int);
@@ -63,7 +63,7 @@ CType kindOfLetter(char letter)
         case 'd': return CType::of(Kind::Double);
         case 'c': return CType::of(Kind::Char);
         case 's': return CType::of(Kind::Str);
-        case 'A': return CType::arrayOf(CType::of(Kind::Char));
+        case 'A': return CType::arrayOf(arena, CType::of(Kind::Char));
         case 'b': return CType::of(Kind::Bool);
         case 'v': return CType::of(Kind::Void);
         default: return CType::of(Kind::Int);
@@ -106,10 +106,10 @@ std::string Parser::describe(const CType& t) const
 // ---------------------------------------------------------------- plumbing ---
 
 Parser::Parser(std::string_view source, std::string name, Arena& arena,
-               std::vector<HostClassSpec> hostClasses, Dialect dialect)
+               Vec<HostClassSpec> hostClasses, Dialect dialect)
     : name_(std::move(name)), arena_(arena), dialect_(dialect), hostClasses_(std::move(hostClasses))
 {
-    Lexer lexer(source, name_, cpp());
+    Lexer lexer(source, name_, arena_, cpp());
     toks_ = lexer.tokenize();
     if (cpp())
         namespaces_.insert(ascii("std"));
@@ -149,7 +149,7 @@ String Parser::expectName(const char* what)
 {
     if (!is(Tok::Identifier))
         fail(std::string("expected ") + what + " but found " + tokenName(type()));
-    return advance().text;
+    return advance().text();
 }
 
 void Parser::fail(const std::string& message) const
@@ -247,7 +247,7 @@ Parser::Expr* Parser::memberRef(Expr* target, const char* member, std::uint32_t 
     return m;
 }
 
-Parser::Expr* Parser::invoke(Expr* callee, std::vector<Expr*> args, std::uint32_t at, std::uint32_t col)
+Parser::Expr* Parser::invoke(Expr* callee, Vec<Expr*> args, std::uint32_t at, std::uint32_t col)
 {
     auto* call = node<T::InvocationExpr>(at, col);
     call->callee = callee;
@@ -274,7 +274,7 @@ Parser::TypeRef* Parser::typeRef(const CType& type, std::uint32_t at) const
     const CType* t = &type;
     while (t->kind == Kind::Array) {
         ++ref->arrayRank;
-        t = t->elem.get();
+        t = t->elem;
     }
     switch (t->kind) {
         case Kind::Void: ref->predefined = T::Tok::Void; break;
@@ -419,10 +419,10 @@ void Parser::external()
             case Tok::Identifier:
                 // `Point::Point(...)` -- a constructor defined out of line.
                 if (type(1) == Tok::ColonColon && type(2) == Tok::Identifier &&
-                    peek(2).text == peek().text && type(3) == Tok::LParen) {
-                    auto it = structs_.find(peek().text);
+                    peek(2).text() == peek().text() && type(3) == Tok::LParen) {
+                    auto it = structs_.find(peek().text());
                     if (it == structs_.end())
-                        fail("'" + toUtf8(peek().text) + "' is not a class");
+                        fail("'" + toUtf8(peek().text()) + "' is not a class");
                     advance();
                     advance();
                     advance();  // the second name; constructorDefinition starts at '('
@@ -529,7 +529,7 @@ bool Parser::startsType() const
         case Tok::Mutable:
         case Tok::Typename: return cpp();
         case Tok::Identifier: {
-            const String& word = peek().text;
+            const String& word = peek().text();
             if (typedefs_.count(word))
                 return true;
             if (hostClassNamed(word) && type(1) != Tok::Dot && type(1) != Tok::LParen &&
@@ -544,7 +544,7 @@ bool Parser::startsType() const
                     i += 2;
                 if (type(i) != Tok::Identifier)
                     return false;
-                const String& name = peek(i).text;
+                const String& name = peek(i).text();
                 return name == u"string" || name == u"vector" || name == u"map" ||
                        name == u"unordered_map" || name == u"pair" || typedefs_.count(name) ||
                        (structs_.count(name) && type(i + 1) != Tok::ColonColon &&
@@ -627,8 +627,8 @@ Parser::Specifiers Parser::specifiers()
             case Tok::Identifier: {
                 if (sawBase || longs || sawSigned || sawUnsigned)
                     goto done;
-                if (cpp() && (skipQualifier() || !lookup(peek().text))) {
-                    const String& word = peek().text;
+                if (cpp() && (skipQualifier() || !lookup(peek().text()))) {
+                    const String& word = peek().text();
                     if (word == u"string" || word == u"vector" || word == u"map" ||
                         word == u"unordered_map" || word == u"pair" || exceptionTypeFor(word) ||
                         (structs_.count(word) && !typedefs_.count(word))) {
@@ -639,12 +639,12 @@ Parser::Specifiers Parser::specifiers()
                         return spec;
                     }
                 }
-                auto alias = typedefs_.find(peek().text);
+                auto alias = typedefs_.find(peek().text());
                 if (alias == typedefs_.end()) {
                     // A host class used as a type: `Vec2 v = Vec2(1, 2);`.
-                    if (hostClassNamed(peek().text) && type(1) != Tok::Dot && type(1) != Tok::LParen &&
+                    if (hostClassNamed(peek().text()) && type(1) != Tok::Dot && type(1) != Tok::LParen &&
                         type(1) != Tok::ColonColon) {
-                        spec.base = CType::structOf(advance().text);
+                        spec.base = CType::structOf(advance().text());
                         spec.any = true;
                         return spec;
                     }
@@ -693,11 +693,11 @@ CType Parser::pointerTo(const CType& base, std::uint32_t at) const
         case Kind::Void: fail(at, "'void*' is not supported");
         case Kind::Bool:
             if (cpp())
-                return CType::arrayOf(base);
+                return CType::arrayOf(arena_, base);
             fail(at, "a pointer to this type is not supported");
         case Kind::Vector:
         case Kind::Map: return base;  // a container is a reference already
-        default: return CType::arrayOf(base);
+        default: return CType::arrayOf(arena_, base);
     }
 }
 
@@ -720,12 +720,12 @@ Parser::Declarator Parser::declarator(const CType& base, bool allowAbstract)
     if (is(Tok::LParen))
         fail("function pointers are not supported");
     if (is(Tok::Identifier)) {
-        d.name = advance().text;
+        d.name = advance().text();
         if (cpp() && is(Tok::ColonColon) && type(1) == Tok::Identifier) {
             // `Point::length`: a member defined outside its class.
             advance();
             d.owner = d.name;
-            d.name = advance().text;
+            d.name = advance().text();
         }
     } else if (!allowAbstract) {
         fail(std::string("expected a name but found ") + tokenName(type()));
@@ -743,7 +743,7 @@ Parser::Declarator Parser::declarator(const CType& base, bool allowAbstract)
         d.arrayLengths.push_back(length);
     }
     for (std::size_t i = 0; i < d.arrayLengths.size(); ++i)
-        t = CType::arrayOf(t);
+        t = CType::arrayOf(arena_, t);
     d.type = t;
     d.isFunction = is(Tok::LParen);
     return d;
@@ -754,7 +754,7 @@ CType Parser::structType(std::uint32_t at)
 {
     String tag;
     if (is(Tok::Identifier)) {
-        tag = advance().text;
+        tag = advance().text();
     } else if (!is(Tok::LBrace)) {
         fail("expected a struct name or body");
     } else {
@@ -842,7 +842,7 @@ void Parser::enumDefinition()
     const bool scoped = cpp() && (eat(Tok::Class) || eat(Tok::Struct));
     String tag;
     if (is(Tok::Identifier)) {
-        tag = advance().text;  // every enum is an int; the tag only scopes the names
+        tag = advance().text();  // every enum is an int; the tag only scopes the names
         if (cpp())
             typedefs_[tag] = CType::of(Kind::Int);
     }
@@ -876,7 +876,7 @@ int Parser::pointerUsage(const String& name, std::size_t from, std::size_t to)
     int usage = 0;
     for (std::size_t i = from; i < to; ++i) {
         const Token& t = toks_[i];
-        if (t.type != Tok::Identifier || t.text != name)
+        if (t.type != Tok::Identifier || t.view() != name)
             continue;
         const Tok after = i + 1 < to ? toks_[i + 1].type : Tok::Eof;
         if (after == Tok::LBracket) {
@@ -916,7 +916,7 @@ int Parser::pointerUsage(const String& name, std::size_t from, std::size_t to)
                 }
             }
             if (k > from && toks_[k].type == Tok::LParen && toks_[k - 1].type == Tok::Identifier) {
-                auto callee = functions_.find(toks_[k - 1].text);
+                auto callee = functions_.find(toks_[k - 1].text());
                 if (callee != functions_.end() && argIndex < callee->second.front().byRef.size()) {
                     usage |= callee->second.front().byRef[argIndex] ? 1 : 2;
                     continue;
@@ -930,11 +930,11 @@ int Parser::pointerUsage(const String& name, std::size_t from, std::size_t to)
     return usage;
 }
 
-std::vector<T::ParamDecl> Parser::parameters(FuncInfo& info, std::vector<CType>& types,
-                                              std::vector<String>& names,
-                                              std::vector<bool>& scalarPointer)
+Vec<T::ParamDecl> Parser::parameters(FuncInfo& info, Vec<CType>& types,
+                                              Vec<String>& names,
+                                              Vec<bool>& scalarPointer)
 {
-    std::vector<T::ParamDecl> params;
+    Vec<T::ParamDecl> params;
     expect(Tok::LParen, "'('");
     if (is(Tok::Void) && type(1) == Tok::RParen) {
         advance();
@@ -1002,10 +1002,10 @@ void Parser::functionDefinition(const Specifiers& spec, Declarator decl)
         fail(at, "function typedefs are not supported");
     FuncInfo info;
     info.returnType = decl.type;
-    std::vector<CType> types;
-    std::vector<String> names;
-    std::vector<bool> scalarPointer;
-    std::vector<T::ParamDecl> params = parameters(info, types, names, scalarPointer);
+    Vec<CType> types;
+    Vec<String> names;
+    Vec<bool> scalarPointer;
+    Vec<T::ParamDecl> params = parameters(info, types, names, scalarPointer);
     if (info.variadic)
         fail(at, "variadic functions are not supported");
 
@@ -1048,9 +1048,9 @@ void Parser::functionDefinition(const Specifiers& spec, Declarator decl)
 
 /// Scalar pointer parameters: by reference when the body dereferences them,
 /// arrays when it indexes them. The body is the block that follows.
-void Parser::resolvePointerParams(std::vector<T::ParamDecl>& params, std::vector<CType>& types,
-                                  const std::vector<String>& names,
-                                  const std::vector<bool>& scalarPointer, FuncInfo& info,
+void Parser::resolvePointerParams(Vec<T::ParamDecl>& params, Vec<CType>& types,
+                                  const Vec<String>& names,
+                                  const Vec<bool>& scalarPointer, FuncInfo& info,
                                   bool isDefinition)
 {
     std::size_t bodyStart = pos_;
@@ -1083,8 +1083,8 @@ void Parser::resolvePointerParams(std::vector<T::ParamDecl>& params, std::vector
     info.params = types;
 }
 
-void Parser::registerFunction(std::vector<FuncInfo>& overloads, FuncInfo& info, const String& name,
-                              std::uint32_t at, std::vector<T::ParamDecl>* params)
+void Parser::registerFunction(Vec<FuncInfo>& overloads, FuncInfo& info, const String& name,
+                              std::uint32_t at, Vec<T::ParamDecl>* params)
 {
     for (FuncInfo& existing : overloads) {
         if (existing.isLibc)
@@ -1116,8 +1116,8 @@ void Parser::registerFunction(std::vector<FuncInfo>& overloads, FuncInfo& info, 
     overloads.push_back(info);
 }
 
-Parser::Stmt* Parser::functionBody(const std::vector<T::ParamDecl>& params,
-                                   const std::vector<CType>& types, const std::vector<String>& names,
+Parser::Stmt* Parser::functionBody(const Vec<T::ParamDecl>& params,
+                                   const Vec<CType>& types, const Vec<String>& names,
                                    const FuncInfo& info, const CType& returnType,
                                    const String& qualifiedName)
 {
@@ -1147,7 +1147,7 @@ void Parser::globalDeclaration(const Specifiers& spec, Declarator first)
         if (eat(Tok::Assign)) {
             init = initializer(decl.type, &decl, decl.line);
         } else if (cpp() && (is(Tok::LParen) || is(Tok::LBrace)) && decl.arrayLengths.empty()) {
-            std::vector<Typed> args = arguments();
+            Vec<Typed> args = arguments();
             init = construct(decl.type, args, decl.line, decl.column).expr;
         } else {
             init = defaultValue(decl.type, &decl, decl.line);
@@ -1246,7 +1246,7 @@ Parser::Expr* Parser::newStructArray(const CType& element, Expr* length, std::ui
     if (!helpers_.count(helperName)) {
         helpers_[helperName] = true;
         // static T[] $new_T(int n) { T[] a = new T[n]; for (int i = 0; i < n; i++) a[i] = new T(); return a; }
-        T::MethodDecl* method = newHelper(helperName, CType::arrayOf(element), at);
+        T::MethodDecl* method = newHelper(helperName, CType::arrayOf(arena_, element), at);
         T::ParamDecl n;
         n.name = ascii("n");
         n.line = at;
@@ -1255,7 +1255,7 @@ Parser::Expr* Parser::newStructArray(const CType& element, Expr* length, std::ui
 
         auto* body = node<T::BlockStmt>(at);
         auto* declStmt = node<T::LocalDeclStmt>(at);
-        declStmt->typeRef = typeRef(CType::arrayOf(element), at);
+        declStmt->typeRef = typeRef(CType::arrayOf(arena_, element), at);
         T::VarDeclarator var;
         var.name = ascii("a");
         var.line = at;
@@ -1313,8 +1313,8 @@ Parser::Expr* Parser::newJaggedArray(const CType& element, Expr* outer, Expr* in
     if (!helpers_.count(helperName)) {
         helpers_[helperName] = true;
         // static T[][] $new2_T(int a, int b) { T[][] m = new T[a][]; for (int i = 0; i < a; i++) m[i] = new T[b]; return m; }
-        const CType row = CType::arrayOf(element);
-        const CType matrix = CType::arrayOf(row);
+        const CType row = CType::arrayOf(arena_, element);
+        const CType matrix = CType::arrayOf(arena_, row);
         T::MethodDecl* method = newHelper(helperName, matrix, at);
         for (const char* pname : {"a", "b"}) {
             T::ParamDecl p;
@@ -1387,13 +1387,13 @@ Parser::Expr* Parser::initializer(const CType& type, Declarator* decl, std::uint
             auto* create = node<T::ArrayCreationExpr>(at);
             create->elementTypeRef = typeRef(*type.elem, at);
             create->hasInitializer = true;
-            const std::size_t count = declared ? std::size_t(n) : lit.text.size() + 1;
-            if (lit.text.size() > count)
+            const std::size_t count = declared ? std::size_t(n) : lit.length + 1;
+            if (lit.length > count)
                 fail(at, "initializer string is longer than the array");
             for (std::size_t i = 0; i < count; ++i) {
                 auto* ch = node<T::LiteralExpr>(at);
                 ch->literal = LiteralKind::Char;
-                ch->intValue = i < lit.text.size() ? lit.text[i] : 0;
+                ch->intValue = i < lit.length ? lit.chars[i] : 0;
                 create->elements.push_back(ch);
             }
             return create;
@@ -1462,7 +1462,7 @@ Parser::Expr* Parser::initializer(const CType& type, Declarator* decl, std::uint
     if (type.kind == Kind::Struct && is(Tok::LBrace))
         return structInitializer(type, at);
     if (cpp() && type.isContainer() && is(Tok::LBrace)) {
-        std::vector<Typed> args = arguments();
+        Vec<Typed> args = arguments();
         return construct(type, args, at, column()).expr;
     }
     return coerce(assignment(), type);
@@ -1547,7 +1547,7 @@ Parser::Stmt* Parser::block()
 Parser::Stmt* Parser::embedded()
 {
     const std::uint32_t at = line();
-    std::vector<Stmt*> out;
+    Vec<Stmt*> out;
     statement(out);
     if (out.size() == 1)
         return out[0];
@@ -1556,7 +1556,7 @@ Parser::Stmt* Parser::embedded()
     return b;
 }
 
-void Parser::statement(std::vector<Stmt*>& out)
+void Parser::statement(Vec<Stmt*>& out)
 {
     NestingScope nest(nest_);
     if (nest.tooDeep())
@@ -1616,7 +1616,7 @@ void Parser::statement(std::vector<Stmt*>& out)
     expect(Tok::Semicolon, "';'");
 }
 
-void Parser::localDeclaration(const Specifiers& spec, std::vector<Stmt*>& out)
+void Parser::localDeclaration(const Specifiers& spec, Vec<Stmt*>& out)
 {
     if (spec.isExtern)
         fail("'extern' is not allowed inside a function");
@@ -1654,7 +1654,7 @@ void Parser::localDeclaration(const Specifiers& spec, std::vector<Stmt*>& out)
             init = initializer(d.type, &d, d.line);
         } else if (cpp() && (is(Tok::LParen) || is(Tok::LBrace)) && d.arrayLengths.empty()) {
             // Direct initialization: `Point p(1, 2);`, `std::vector<int> v(n, 0);`.
-            std::vector<Typed> args = arguments();
+            Vec<Typed> args = arguments();
             init = construct(d.type, args, d.line, d.column).expr;
         } else {
             init = defaultValue(d.type, &d, d.line);
@@ -2369,7 +2369,7 @@ Parser::Typed Parser::sizeofExpr()
                 fail(at, "unexpected name in sizeof");
             expect(Tok::RParen, "')'");
             result.expr = intLiteral(sizeOf(d.type), at);
-            result.sizeofType = std::make_shared<CType>(d.type);
+            result.sizeofType = arena_.make<CType>(d.type);
             return result;
         }
         pos_ = save;
@@ -2387,12 +2387,12 @@ Parser::Typed Parser::sizeofExpr()
         product->left = length;
         product->right = intLiteral(sizeOf(*operand.type.elem), at);
         result.expr = product;
-        result.sizeofType = std::make_shared<CType>(*operand.type.elem);
+        result.sizeofType = arena_.make<CType>(*operand.type.elem);
         result.countExpr = cloneSimple(length);
         return result;
     }
     result.expr = intLiteral(sizeOf(operand.type), at);
-    result.sizeofType = std::make_shared<CType>(operand.type);
+    result.sizeofType = arena_.make<CType>(operand.type);
     return result;
 }
 
@@ -2448,7 +2448,7 @@ Parser::Typed Parser::postfix(Typed base)
                     break;
                 }
                 if (base.classType && !base.expr) {
-                    std::vector<Typed> args = arguments();
+                    Vec<Typed> args = arguments();
                     base = construct(base.type, args, at, col);
                     break;
                 }
@@ -2460,7 +2460,7 @@ Parser::Typed Parser::postfix(Typed base)
             }
             case Tok::LBrace:
                 if (base.classType && !base.expr) {
-                    std::vector<Typed> args = arguments();
+                    Vec<Typed> args = arguments();
                     base = construct(base.type, args, at, col);
                     break;
                 }
@@ -2547,7 +2547,7 @@ Parser::Typed Parser::index(Typed base, std::uint32_t at, std::uint32_t col)
         e->target = base.expr;
         e->index = key.expr;
         result.store = e;
-        result.mapType = std::make_shared<CType>(base.type);
+        result.mapType = arena_.make<CType>(base.type);
         result.expr = mapGet(base, key, at, col);
         result.type = *base.type.elem2;
         return result;
@@ -2682,7 +2682,7 @@ Parser::Typed Parser::primary()
             const Token& t = advance();
             auto* lit = node<T::LiteralExpr>(at, col);
             lit->literal = LiteralKind::String;
-            lit->text = t.text;
+            lit->text = t.text();
             result.type = CType::of(Kind::Str);
             result.expr = lit;
             return result;
@@ -2728,14 +2728,14 @@ Parser::Typed Parser::primary()
     if (cpp()) {
         skipQualifier();
         if (startsType() && (type(1) == Tok::LParen || type(1) == Tok::Lt || type(1) == Tok::LBrace) &&
-            !structs_.count(peek().text) && !hostClassNamed(peek().text)) {
+            !structs_.count(peek().text()) && !hostClassNamed(peek().text())) {
             // `std::string(...)`, `std::vector<int>(n)`, `Point(1, 2)` is below.
             Specifiers spec = specifiers();
             return functionalCast(spec.base, at, col);
         }
         // `Color::Red`, `Point::count`, `Base::method`
         if (is(Tok::Identifier) && type(1) == Tok::ColonColon && type(2) == Tok::Identifier) {
-            auto scoped = constants_.find(peek().text + u"::" + peek(2).text);
+            auto scoped = constants_.find(peek().text() + u"::" + peek(2).text());
             if (scoped != constants_.end()) {
                 advance();
                 advance();
@@ -2744,7 +2744,7 @@ Parser::Typed Parser::primary()
                 result.type = CType::of(Kind::Int);
                 return result;
             }
-            if (peek().text == u"string" && peek(2).text == u"npos") {
+            if (peek().view() == u"string" && peek(2).view() == u"npos") {
                 advance();
                 advance();
                 advance();
@@ -2755,7 +2755,7 @@ Parser::Typed Parser::primary()
         }
     }
 
-    const String name = advance().text;
+    const String name = advance().text();
     if (name == u"NULL") {
         result.expr = nullLiteral(at);
         result.type = CType::of(Kind::Null);
@@ -2868,14 +2868,14 @@ Parser::Typed Parser::primary()
 /// a function of this program is called through the synthesized class; the
 /// rest is `libc`.
 /// `(a, b, c)` or `{a, b, c}`: the arguments of a call or a construction.
-std::vector<Parser::Typed> Parser::arguments()
+Vec<Parser::Typed> Parser::arguments()
 {
     const Tok close = is(Tok::LBrace) ? Tok::RBrace : Tok::RParen;
     if (close == Tok::RBrace)
         advance();
     else
         expect(Tok::LParen, "'('");
-    std::vector<Typed> args;
+    Vec<Typed> args;
     const bool braced = close == Tok::RBrace;
     while (!is(close)) {
         if (is(Tok::LBrace)) {
@@ -2883,10 +2883,10 @@ std::vector<Parser::Typed> Parser::arguments()
             // vector of classes, or a container passed to a parameter. It has
             // no type of its own until something gives it one.
             const std::uint32_t at = line();
-            std::vector<Typed> entry = arguments();
+            Vec<Typed> entry = arguments();
             Typed list;
             list.type = CType::of(Kind::Void);
-            list.braceList = std::make_shared<std::vector<Typed>>(std::move(entry));
+            list.braceList = arena_.make<Vec<Typed>>(std::move(entry));
             list.expr = nullptr;
             list.type.kind = Kind::Null;
             args.push_back(std::move(list));
@@ -2906,7 +2906,7 @@ Parser::Typed Parser::call(Typed callee, const String& name, std::uint32_t at, s
 {
     if (callee.methodOwner)
         return methodCall(nullptr, *callee.methodOwner, name, at, col);
-    std::vector<Typed> args = arguments();
+    Vec<Typed> args = arguments();
     const std::string ascii8 = toUtf8(name);
 
     auto user = functions_.find(name);
@@ -2936,9 +2936,9 @@ Parser::Typed Parser::call(Typed callee, const String& name, std::uint32_t at, s
             if (element.kind == Kind::Char) {
                 // A char buffer: malloc(n) or malloc(n * sizeof(char)) is a string in C
                 // terms, and there is no mutable string; give a char array.
-                result.type = CType::arrayOf(element);
+                result.type = CType::arrayOf(arena_, element);
             } else {
-                result.type = CType::arrayOf(element);
+                result.type = CType::arrayOf(arena_, element);
             }
             result.expr = arrayInitializer(result.type, count, at);
             return result;
@@ -2984,8 +2984,8 @@ Parser::Typed Parser::call(Typed callee, const String& name, std::uint32_t at, s
 /// The arguments of a call, converted to the parameters they bind to. A
 /// scalar pointer parameter wants `&x` (C) and a reference parameter wants a
 /// variable (C++); `&s` for a struct is the struct, `&a[0]` is the array.
-Parser::Expr* Parser::bindArguments(const FuncInfo& info, std::vector<Typed>& args,
-                                    std::vector<T::Argument>& out, const std::string& what,
+Parser::Expr* Parser::bindArguments(const FuncInfo& info, Vec<Typed>& args,
+                                    Vec<T::Argument>& out, const std::string& what,
                                     std::uint32_t at)
 {
     for (std::size_t i = 0; i < args.size(); ++i) {
@@ -3032,7 +3032,7 @@ Parser::Expr* Parser::bindArguments(const FuncInfo& info, std::vector<Typed>& ar
     return nullptr;
 }
 
-Parser::Typed Parser::libcCall(const String& name, std::vector<Typed>& args, std::uint32_t at,
+Parser::Typed Parser::libcCall(const String& name, Vec<Typed>& args, std::uint32_t at,
                                std::uint32_t col)
 {
     const std::string ascii8 = toUtf8(name);
@@ -3100,7 +3100,7 @@ Parser::Typed Parser::libcCall(const String& name, std::vector<Typed>& args, std
         if (arg.addressOf || !arg.expr)
             fail(at, "invalid argument to '" + ascii8 + "'");
         T::Argument a;
-        const CType want = kindOfLetter(letter);
+        const CType want = kindOfLetter(arena_, letter);
         if (letter == 's' || letter == 'A') {
             if (!(arg.type.same(want) || (letter == 's' && arg.type.kind == Kind::Null)))
                 fail(at, "argument " + std::to_string(i + 1) + " of '" + ascii8 + "': expected " +
@@ -3115,7 +3115,7 @@ Parser::Typed Parser::libcCall(const String& name, std::vector<Typed>& args, std
         fail(at, "too many arguments to '" + ascii8 + "'");
     Typed result;
     result.expr = invoke;
-    result.type = kindOfLetter(chosen->result);
+    result.type = kindOfLetter(arena_, chosen->result);
     return result;
 }
 
@@ -3163,7 +3163,7 @@ Parser::Typed Parser::hostMember(Typed base, const HostClassSpec& spec, std::uin
         result.expr = access;
         return result;
     }
-    std::vector<Typed> args = arguments();
+    Vec<Typed> args = arguments();
     if (args.size() != found->params.size())
         fail(at, "'" + toUtf8(spec.name) + "." + toUtf8(name) + "' takes " +
                      std::to_string(found->params.size()) + " argument" +
@@ -3184,7 +3184,7 @@ Parser::Typed Parser::hostConstruct(const HostClassSpec& spec, std::uint32_t at,
 {
     if (!spec.hasConstructor)
         fail(at, "'" + toUtf8(spec.name) + "' has no constructor");
-    std::vector<Typed> args = arguments();
+    Vec<Typed> args = arguments();
     const HostClassSpec::Member* ctor = nullptr;
     for (const HostClassSpec::Member& m : spec.members) {
         if (m.isConstructor && m.params.size() == args.size())
@@ -3278,7 +3278,7 @@ Parser::Expr* Parser::coerce(Typed value, const CType& to)
     const std::uint32_t at = value.expr ? value.expr->line : line();
     if (value.braceList) {
         // `{1, 2, 3}` where a vector, a class or an array is wanted.
-        std::vector<Typed> args = *value.braceList;
+        Vec<Typed> args = *value.braceList;
         lastArgsBraced_ = true;
         if (to.kind == Kind::Array) {
             auto* create = node<T::ArrayCreationExpr>(at);

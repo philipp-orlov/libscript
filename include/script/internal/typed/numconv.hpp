@@ -33,7 +33,7 @@ bool parseDouble(StringView text, double& out);
 
 /// Digits of a literal, after the lexer stripped separators. Returns false on
 /// overflow of the widest type.
-bool parseIntegerLiteral(const std::string& digits, int radix, std::uint64_t& out);
+bool parseIntegerLiteral(std::string_view digits, int radix, std::uint64_t& out);
 
 }  // namespace typed
 }  // namespace internal

@@ -2524,7 +2524,7 @@ private:
     struct ParamTdz
     {
         const Fn* fn = nullptr;
-        std::map<String, std::size_t> index;
+        PoolOrderedMap<String, std::size_t> index;
         std::size_t current = 0;
     } paramTdz_;
     bool beforeItsTurn(Id name) const
@@ -2565,11 +2565,11 @@ private:
         std::uint16_t metadata = 0;       ///< with its metadata object,
         std::uint16_t staticExtra = 0;    ///< with the initializers that the decorators of static methods add,
         std::uint16_t classExtra = 0;     ///< and with the ones that the decorators of the class add
-        std::map<const Node*, std::uint16_t> lists;     ///< the register with the decorators of an element
-        std::map<const Node*, std::uint16_t> keys;      ///< the register with the computed key of a public method
-        std::map<const Node*, std::uint16_t> inits;     ///< the boxed register with the initializers of a field or accessor
-        std::map<const Node*, String> storage;          ///< the private name of the slot of an accessor
-        std::map<const Node*, std::pair<const Node*, const Node*>> accessors;  ///< its getter and its setter, in `made`
+        PoolOrderedMap<const Node*, std::uint16_t> lists;     ///< the register with the decorators of an element
+        PoolOrderedMap<const Node*, std::uint16_t> keys;      ///< the register with the computed key of a public method
+        PoolOrderedMap<const Node*, std::uint16_t> inits;     ///< the boxed register with the initializers of a field or accessor
+        PoolOrderedMap<const Node*, String> storage;          ///< the private name of the slot of an accessor
+        PoolOrderedMap<const Node*, std::pair<const Node*, const Node*>> accessors;  ///< its getter and its setter, in `made`
         ecmascript::NodeList made;
         Vec<const Node*> elements;  ///< the methods and accessors: defined after all keys, static ones first
         Vec<const Node*> fields;    ///< the fields with decorators
@@ -3292,7 +3292,7 @@ void Compiler::checkClassMembers(const Node& n)
         }
     }
     // Private names: one declaration each, except a getter and a setter of the same kind of member.
-    std::map<String, int> kinds;  // 1 getter, 2 setter, 4 anything else, 8 static
+    PoolOrderedMap<String, int> kinds;  // 1 getter, 2 setter, 4 anything else, 8 static
     for (const ecmascript::NodePtr& m : n.list) {
         if ((m->kind != NK::MethodDef && m->kind != NK::FieldDef) || !m->isPrivate)
             continue;

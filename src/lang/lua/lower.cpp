@@ -16,6 +16,7 @@
 //   x == nil              x == null
 //   goto continue         a labelled block left with `break`, or a labelled loop entered again with `continue`
 #include <cmath>
+#include <optional>
 
 #include "script/error.hpp"
 #include "script/internal/lua/parser.hpp"
@@ -49,7 +50,7 @@ const char* const kUnsafeFields[] = {
 
 /// A string key that is stored as a property of its own: not an array index (those are the sequence part's) and not
 /// one of the names above.
-bool plainField(const String& key)
+bool plainField(StringView key)
 {
     if (key.empty())
         return false;
@@ -104,9 +105,9 @@ bool boolish(const Expr& e) noexcept
     }
 }
 
-bool containsGoto(const Block& block, const String& label);
+bool containsGoto(const Block& block, const NameRef& label);
 
-bool containsGoto(const Stat& s, const String& label)
+bool containsGoto(const Stat& s, const NameRef& label)
 {
     switch (s.kind) {
         case SK::Goto: return s.label == label;
@@ -119,7 +120,7 @@ bool containsGoto(const Stat& s, const String& label)
             if (containsGoto(s.body, label) || containsGoto(s.orElse, label))
                 return true;
             for (const auto& e : s.elseIfs) {
-                if (containsGoto(e.second, label))
+                if (containsGoto(e.body, label))
                     return true;
             }
             return false;
@@ -128,7 +129,7 @@ bool containsGoto(const Stat& s, const String& label)
     }
 }
 
-bool containsGoto(const Block& block, const String& label)
+bool containsGoto(const Block& block, const NameRef& label)
 {
     for (const StatPtr& s : block) {
         if (containsGoto(*s, label))
@@ -142,9 +143,9 @@ class Lowerer
 public:
     explicit Lowerer(std::string name) : name_(std::move(name)) {}
 
-    NodePtr program(Chunk& chunk)
+    NodePtr program(Function& chunk)
     {
-        NodePtr main = function(*chunk.main);
+        NodePtr main = function(chunk);
         NodePtr program = make(NK::Program, 1);
         program->list.push_back(exprStatement(call(std::move(main), {}, 1)));
         return program;
@@ -165,12 +166,12 @@ private:
     };
     struct Fn
     {
-        std::vector<String> temps;
-        std::vector<bool> busy;
-        std::vector<LoopEntry> loops;
-        std::vector<LabelEntry> labels;
+        Vec<String> temps;
+        Vec<bool> busy;
+        Vec<LoopEntry> loops;
+        Vec<LabelEntry> labels;
     };
-    std::vector<Fn> fns_;
+    Vec<Fn> fns_;
     int tempCounter_ = 0;
     int labelCounter_ = 0;
     std::string name_;
@@ -412,7 +413,7 @@ private:
         return helperOf("mv", e.line, callRaw(e));
     }
 
-    NodeList arguments(std::vector<ExprPtr>& list)
+    NodeList arguments(const ExprList& list)
     {
         NodeList out;
         for (std::size_t i = 0; i < list.size(); ++i) {
@@ -698,7 +699,7 @@ private:
         for (std::size_t i = from; i < to; ++i) {
             if (stats[i]->kind != SK::Label)
                 continue;
-            const String& name = stats[i]->label;
+            const NameRef name = stats[i]->label;
             std::size_t start = i;
             for (std::size_t k = from; k < i; ++k) {
                 if (containsGoto(*stats[k], name)) {
@@ -847,7 +848,7 @@ private:
             case SK::GenFor: out.push_back(genericFor(s)); return;
             case SK::Return: out.push_back(returnStatement(s)); return;
             case SK::Break: {
-                std::vector<LoopEntry>& loops = fns_.back().loops;
+                Vec<LoopEntry>& loops = fns_.back().loops;
                 std::size_t k = loops.size();
                 while (k > 0 && loops[k - 1].synthetic)
                     --k;
@@ -865,7 +866,7 @@ private:
                 return;
             }
             case SK::Goto: {
-                const std::vector<LabelEntry>& labels = fns_.back().labels;
+                const Vec<LabelEntry>& labels = fns_.back().labels;
                 for (auto it = labels.rbegin(); it != labels.rend(); ++it) {
                     if (it->name != s.label)
                         continue;
@@ -937,31 +938,31 @@ private:
         }
         // Every table and key on the left, then every value, then the stores.
         const std::size_t n = s.targets.size(), m = s.values.size();
-        std::vector<std::unique_ptr<Temp>> objects(n), keys(n), held(n);
+        Vec<std::optional<Temp>> objects(n), keys(n), held(n);
         for (std::size_t i = 0; i < n; ++i) {
             Expr& t = *s.targets[i];
             if (t.kind != EK::Index)
                 continue;
             NodePtr object = expr(*t.a);
-            objects[i] = std::make_unique<Temp>(*this);
+            objects[i].emplace(*this);
             out.push_back(exprStatement(assign(objects[i]->id(at), std::move(object), at)));
             if (!(t.b->kind == EK::String || t.b->kind == EK::Number)) {
                 NodePtr key = expr(*t.b);
-                keys[i] = std::make_unique<Temp>(*this);
+                keys[i].emplace(*this);
                 out.push_back(exprStatement(assign(keys[i]->id(at), std::move(key), at)));
             }
         }
         const bool expands = m < n && isMulti(*s.values[m - 1]) && !knownSingle(*s.values[m - 1]);
-        std::unique_ptr<Temp> rest;
+        std::optional<Temp> rest;
         for (std::size_t i = 0; i < m; ++i) {
             Expr& v = *s.values[i];
             if (i + 1 == m && expands) {
                 NodePtr all = values(v);
-                rest = std::make_unique<Temp>(*this);
+                rest.emplace(*this);
                 out.push_back(exprStatement(assign(rest->id(at), std::move(all), at)));
             } else if (i < n) {
                 NodePtr value = expr(v);
-                held[i] = std::make_unique<Temp>(*this);
+                held[i].emplace(*this);
                 out.push_back(exprStatement(assign(held[i]->id(at), std::move(value), at)));
             } else {
                 out.push_back(exprStatement(isMulti(v) && v.kind != EK::Vararg ? callRaw(v) : expr(v)));
@@ -996,9 +997,9 @@ private:
         head->b = blockNode(s.body, s.line);
         NodePtr* tail = &head->c;
         for (auto& e : s.elseIfs) {
-            NodePtr n = make(NK::If, e.first->line);
-            n->a = truth(*e.first);
-            n->b = blockNode(e.second, e.first->line);
+            NodePtr n = make(NK::If, e.cond->line);
+            n->a = truth(*e.cond);
+            n->b = blockNode(e.body, e.cond->line);
             *tail = std::move(n);
             tail = &(*tail)->c;
         }
@@ -1012,7 +1013,7 @@ private:
         const std::uint32_t at = s.line;
         Expr& start = *s.values[0];
         Expr& limit = *s.values[1];
-        Expr* step = s.values.size() > 2 ? s.values[2].get() : nullptr;
+        Expr* step = s.values.size() > 2 ? s.values[2] : nullptr;
         auto checked = [&](Expr& e, const char* what) {
             if (e.kind == EK::Number)
                 return expr(e);
@@ -1022,11 +1023,11 @@ private:
         const double stepValue = step ? step->number : 1;
         // The loop's temporaries are taken first: the three expressions are evaluated while they are live.
         Temp counter(*this);
-        std::unique_ptr<Temp> bound, stride;
+        std::optional<Temp> bound, stride;
         if (limit.kind != EK::Number)
-            bound = std::make_unique<Temp>(*this);
+            bound.emplace(*this);
         if (!stepKnown || stepValue == 0)
-            stride = std::make_unique<Temp>(*this);
+            stride.emplace(*this);
         NodePtr startNode = checked(start, "initial");
         NodePtr limitNode = checked(limit, "limit");
         NodePtr stepNode = step ? checked(*step, "step") : nullptr;
@@ -1144,17 +1145,16 @@ private:
 
 }  // namespace
 
-ecmascript::NodePtr lower(Chunk& chunk, const std::string& name)
+ecmascript::NodePtr lower(Function& main, const std::string& name)
 {
     Lowerer lowerer(name);
-    return lowerer.program(chunk);
+    return lowerer.program(main);
 }
 
 ecmascript::NodePtr compile(std::string_view source, const std::string& name)
 {
     Parser parser(source, name);
-    Chunk chunk = parser.parse();
-    return lower(chunk, name);
+    return lower(*parser.parse(), name);
 }
 
 }  // namespace lua

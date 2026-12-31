@@ -573,18 +573,18 @@ private:
         return node;
     }
 
-    std::vector<TypeRef*> cloneList(const std::vector<TypeRef*>& refs)
+    Vec<TypeRef*> cloneList(const Vec<TypeRef*>& refs)
     {
-        std::vector<TypeRef*> out;
+        Vec<TypeRef*> out;
         out.reserve(refs.size());
         for (const TypeRef* ref : refs)
             out.push_back(type(ref));
         return out;
     }
 
-    std::vector<Argument> arguments(const std::vector<Argument>& args)
+    Vec<Argument> arguments(const Vec<Argument>& args)
     {
-        std::vector<Argument> out;
+        Vec<Argument> out;
         out.reserve(args.size());
         for (const Argument& arg : args) {
             Argument copy;
@@ -599,9 +599,9 @@ private:
         return out;
     }
 
-    std::vector<ParamDecl> params(const std::vector<ParamDecl>& in)
+    Vec<ParamDecl> params(const Vec<ParamDecl>& in)
     {
-        std::vector<ParamDecl> out;
+        Vec<ParamDecl> out;
         out.reserve(in.size());
         for (const ParamDecl& param : in) {
             ParamDecl copy;
@@ -615,9 +615,9 @@ private:
         return out;
     }
 
-    std::vector<TypeConstraint> constraints(const std::vector<TypeConstraint>& in)
+    Vec<TypeConstraint> constraints(const Vec<TypeConstraint>& in)
     {
-        std::vector<TypeConstraint> out;
+        Vec<TypeConstraint> out;
         out.reserve(in.size());
         for (const TypeConstraint& constraint : in) {
             TypeConstraint copy;

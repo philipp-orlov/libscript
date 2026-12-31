@@ -24,7 +24,7 @@ const char* const kReserved[] = {
     "globalThis", "__lua",     "__luaG",   "async",     "of",      "get",       "set",      nullptr,
 };
 
-bool reserved(const String& name)
+bool reserved(StringView name)
 {
     for (const char* const* r = kReserved; *r; ++r) {
         if (name == ascii(*r))
@@ -75,9 +75,17 @@ bool isMulti(const Expr& e) noexcept
     return e.kind == EK::Call || e.kind == EK::Method || e.kind == EK::Vararg;
 }
 
+/// A `T` in the memory of the thread's newest tree.
+template <class T>
+T* inTree()
+{
+    static_assert(std::is_trivially_destructible_v<T>, "nobody destroys what a tree has");
+    return ::new (ecmascript::TreeMemory::current().take(sizeof(T))) T();
+}
+
 ExprPtr makeExpr(EK kind, std::uint32_t line)
 {
-    auto e = std::make_unique<Expr>();
+    auto e = inTree<Expr>();
     e->kind = kind;
     e->line = line;
     return e;
@@ -85,7 +93,7 @@ ExprPtr makeExpr(EK kind, std::uint32_t line)
 
 StatPtr makeStat(SK kind, std::uint32_t line)
 {
-    auto s = std::make_unique<Stat>();
+    auto s = inTree<Stat>();
     s->kind = kind;
     s->line = line;
     return s;
@@ -95,11 +103,7 @@ StatPtr makeStat(SK kind, std::uint32_t line)
 
 // ---------------------------------------------------------------- plumbing ---
 
-Parser::Parser(std::string_view source, std::string name) : name_(std::move(name))
-{
-    Lexer lexer(source, name_);
-    toks_ = lexer.tokenize();
-}
+Parser::Parser(std::string_view source, std::string name) : name_(std::move(name)), lexer_(source, name_), cur_(lexer_.next()) {}
 
 bool Parser::eat(Tok t)
 {
@@ -150,7 +154,7 @@ void Parser::fail(std::uint32_t at, const std::string& message) const
     Lexer::fail(name_, at, message);
 }
 
-String Parser::name()
+NameRef Parser::name()
 {
     if (!is(Tok::Name))
         fail("<name> expected near '" + near() + "'");
@@ -159,23 +163,24 @@ String Parser::name()
 
 // ------------------------------------------------------------------ scopes ---
 
-Local* Parser::declare(const String& name)
+Local* Parser::declare(NameRef name)
 {
-    auto local = std::make_unique<Local>();
+    auto local = inTree<Local>();
     local->name = name;
-    const int count = ++nameCounts_[name];
-    local->js = count == 1 && !reserved(name) ? name : name + ascii("$" + std::to_string(count));
-    Local* raw = local.get();
-    locals_.push_back(std::move(local));
-    return raw;
+    const int count = ++nameCounts_[name.name()];
+    if (count == 1 && !reserved(name))
+        local->js = name;
+    else
+        local->js = name + ascii("$" + std::to_string(count));
+    return local;
 }
 
-Local* Parser::resolve(const String& name) const
+Local* Parser::resolve(NameRef name) const
 {
     for (auto f = functions_.rbegin(); f != functions_.rend(); ++f) {
         for (auto b = f->blocks.rbegin(); b != f->blocks.rend(); ++b) {
             for (auto l = b->rbegin(); l != b->rend(); ++l) {
-                if ((*l)->name == name)
+                if ((*l)->name.is(name.name()))
                     return *l;
             }
         }
@@ -185,17 +190,9 @@ Local* Parser::resolve(const String& name) const
 
 // ------------------------------------------------------------------- chunk ---
 
-Chunk Parser::finish(std::unique_ptr<Function> main)
-{
-    Chunk chunk;
-    chunk.main = std::move(main);
-    chunk.locals = std::move(locals_);
-    return chunk;
-}
-
 // A source that is a list of expressions gives their values; any other is a chunk. The first tokens tell which, so that
 // nothing is parsed twice and no error is thrown on the way.
-Chunk Parser::parse()
+Function* Parser::parse()
 {
     switch (type()) {
         case Tok::Nil:
@@ -209,7 +206,7 @@ Chunk Parser::parse()
         case Tok::Minus:
         case Tok::Hash:
         case Tok::Tilde: return parseExpression();
-        case Tok::Function: return type(1) == Tok::LParen ? parseExpression() : parseChunk();
+        case Tok::Function: return nextType() == Tok::LParen ? parseExpression() : parseChunk();
         case Tok::Name:
         case Tok::LParen: return parseEither();
         default: return parseChunk();
@@ -217,16 +214,16 @@ Chunk Parser::parse()
 }
 
 /// What starts with a name or a parenthesis: `x + 1` and `a, b` give values, `x = 1` and `f() g()` are chunks.
-Chunk Parser::parseEither()
+Function* Parser::parseEither()
 {
-    auto main = std::make_unique<Function>();
+    auto main = inTree<Function>();
     main->line = 0;
     main->name = ascii("main chunk");
     main->vararg = true;
-    functions_.push_back(FunctionState{main.get(), {}, 0});
+    functions_.push_back(FunctionState{main, {}, 0});
     openBlock();
     const std::uint32_t at = peek().line;
-    std::vector<ExprPtr> values;
+    ExprList values;
     values.push_back(suffixedExpression());
     Op op;
     Priority p;
@@ -251,31 +248,31 @@ Chunk Parser::parseEither()
         fail("'<eof>' expected near '" + near() + "'");
     closeBlock();
     functions_.pop_back();
-    return finish(std::move(main));
+    return main;
 }
 
-Chunk Parser::parseChunk()
+Function* Parser::parseChunk()
 {
-    auto main = std::make_unique<Function>();
+    auto main = inTree<Function>();
     main->line = 0;
     main->name = ascii("main chunk");
     main->vararg = true;
-    functions_.push_back(FunctionState{main.get(), {}, 0});
+    functions_.push_back(FunctionState{main, {}, 0});
     openBlock();
     main->body = block();
     if (!is(Tok::Eof))
         fail("'<eof>' expected near '" + near() + "'");
     closeBlock();
     functions_.pop_back();
-    return finish(std::move(main));
+    return main;
 }
 
-Chunk Parser::parseExpression()
+Function* Parser::parseExpression()
 {
-    auto main = std::make_unique<Function>();
+    auto main = inTree<Function>();
     main->name = ascii("main chunk");
     main->vararg = true;
-    functions_.push_back(FunctionState{main.get(), {}, 0});
+    functions_.push_back(FunctionState{main, {}, 0});
     openBlock();
     auto ret = makeStat(SK::Return, peek().line);
     ret->values = expressionList();
@@ -285,7 +282,7 @@ Chunk Parser::parseExpression()
     main->body.push_back(std::move(ret));
     closeBlock();
     functions_.pop_back();
-    return finish(std::move(main));
+    return main;
 }
 
 // -------------------------------------------------------------- statements ---
@@ -408,7 +405,7 @@ StatPtr Parser::ifStatement(std::uint32_t at)
         openBlock();
         Block body = block();
         closeBlock();
-        s->elseIfs.emplace_back(std::move(cond), std::move(body));
+        s->elseIfs.push_back(ElseIf{cond, body});
     }
     if (eat(Tok::Else)) {
         s->hasElse = true;
@@ -422,8 +419,8 @@ StatPtr Parser::ifStatement(std::uint32_t at)
 
 StatPtr Parser::forStatement(std::uint32_t at)
 {
-    const String first = name();
-    StatPtr s;
+    const NameRef first = name();
+    StatPtr s = nullptr;
     if (is(Tok::Assign)) {
         advance();
         s = makeStat(SK::NumFor, at);
@@ -439,14 +436,14 @@ StatPtr Parser::forStatement(std::uint32_t at)
         s->locals.push_back(var);
     } else if (is(Tok::Comma) || is(Tok::In)) {
         s = makeStat(SK::GenFor, at);
-        std::vector<String> names{first};
+        Vec<NameRef> names{first};
         while (eat(Tok::Comma))
             names.push_back(name());
         expect(Tok::In, "'in'");
         s->values = expressionList();
         expect(Tok::Do, "'do'");
         openBlock();
-        for (const String& n : names) {
+        for (const NameRef& n : names) {
             Local* var = declare(n);
             activate(var);
             s->locals.push_back(var);
@@ -465,15 +462,17 @@ StatPtr Parser::forStatement(std::uint32_t at)
 StatPtr Parser::functionStatement(std::uint32_t at)
 {
     // function a.b.c:m(...) body
-    String full = name();
-    ExprPtr target = nameExpression(full, at);
+    const NameRef first = name();
+    String full = first;
+    ExprPtr target = nameExpression(first, at);
     bool isMethod = false;
     while (is(Tok::Dot) || is(Tok::Colon)) {
         isMethod = is(Tok::Colon);
         advance();
         const std::uint32_t keyAt = peek().line;
-        const String key = name();
-        full += (isMethod ? ascii(":") : ascii(".")) + key;
+        const NameRef key = name();
+        full += isMethod ? u':' : u'.';
+        full += key.str();
         ExprPtr index = makeExpr(EK::Index, keyAt);
         index->a = std::move(target);
         index->b = makeExpr(EK::String, keyAt);
@@ -486,7 +485,9 @@ StatPtr Parser::functionStatement(std::uint32_t at)
         target->local->assigned = true;
     auto s = makeStat(SK::Assign, at);
     ExprPtr fn = makeExpr(EK::Function, at);
-    fn->function = functionBody(at, full, isMethod);
+    NameRef fullName;
+    fullName = full;
+    fn->function = functionBody(at, fullName, isMethod);
     s->targets.push_back(std::move(target));
     s->values.push_back(std::move(fn));
     return s;
@@ -496,23 +497,23 @@ StatPtr Parser::localStatement(std::uint32_t at)
 {
     if (eat(Tok::Function)) {
         auto s = makeStat(SK::LocalFunction, at);
-        const String n = name();
+        const NameRef n = name();
         Local* local = declare(n);
         activate(local);  // visible in its own body, for recursion
         ExprPtr fn = makeExpr(EK::Function, at);
         fn->function = functionBody(at, n, false);
-        local->function = fn->function.get();
+        local->function = fn->function;
         s->locals.push_back(local);
         s->values.push_back(std::move(fn));
         return s;
     }
     auto s = makeStat(SK::Local, at);
-    std::vector<Local*> declared;
+    TreeSpan<Local*> declared;
     int closes = 0;
     do {
         Local* local = declare(name());
         if (eat(Tok::Lt)) {
-            const String attrib = name();
+            const NameRef attrib = name();
             if (attrib == u"close") {
                 local->close = true;
                 ++closes;
@@ -551,12 +552,12 @@ StatPtr Parser::returnStatement(std::uint32_t at)
 StatPtr Parser::exprStatement()
 {
     const std::uint32_t at = peek().line;
-    std::vector<ExprPtr> first;
+    ExprList first;
     first.push_back(suffixedExpression());
     return finishExprStatement(at, std::move(first));
 }
 
-StatPtr Parser::finishExprStatement(std::uint32_t at, std::vector<ExprPtr> parsed)
+StatPtr Parser::finishExprStatement(std::uint32_t at, ExprList parsed)
 {
     if (parsed.size() > 1 || is(Tok::Assign) || is(Tok::Comma)) {
         auto s = makeStat(SK::Assign, at);
@@ -586,15 +587,15 @@ StatPtr Parser::finishExprStatement(std::uint32_t at, std::vector<ExprPtr> parse
     return s;
 }
 
-std::unique_ptr<Function> Parser::functionBody(std::uint32_t at, const String& fname, bool isMethod)
+Function* Parser::functionBody(std::uint32_t at, NameRef fname, bool isMethod)
 {
-    auto fn = std::make_unique<Function>();
+    auto fn = inTree<Function>();
     fn->line = at;
     fn->name = fname;
-    functions_.push_back(FunctionState{fn.get(), {}, 0});
+    functions_.push_back(FunctionState{fn, {}, 0});
     openBlock();
     if (isMethod) {
-        Local* self = declare(ascii("self"));
+        Local* self = declare(ecmascript::TreeMemory::current().names().name(StringView(u"self")));
         activate(self);
         fn->params.push_back(self);
     }
@@ -620,9 +621,9 @@ std::unique_ptr<Function> Parser::functionBody(std::uint32_t at, const String& f
 
 // ------------------------------------------------------------- expressions ---
 
-std::vector<ExprPtr> Parser::expressionList()
+ExprList Parser::expressionList()
 {
-    std::vector<ExprPtr> out;
+    ExprList out;
     out.push_back(expression());
     while (eat(Tok::Comma))
         out.push_back(expression());
@@ -634,7 +635,7 @@ ExprPtr Parser::expression(int limit)
     NestingScope nest(depth_);
     if (nest.tooDeep())
         fail("chunk has too many syntax levels");
-    ExprPtr left;
+    ExprPtr left = nullptr;
     const std::uint32_t at = peek().line;
     Op unary = Op::Add;
     bool isUnary = true;
@@ -706,14 +707,14 @@ ExprPtr Parser::simpleExpression()
         case Tok::Function: {
             advance();
             ExprPtr e = makeExpr(EK::Function, at);
-            e->function = functionBody(at, String(), false);
+            e->function = functionBody(at, NameRef(), false);
             return e;
         }
         default: return suffixedExpression();
     }
 }
 
-ExprPtr Parser::nameExpression(const String& n, std::uint32_t at)
+ExprPtr Parser::nameExpression(NameRef n, std::uint32_t at)
 {
     if (Local* local = resolve(n)) {
         ExprPtr e = makeExpr(EK::Local, at);
@@ -729,7 +730,7 @@ ExprPtr Parser::primaryExpression()
 {
     const std::uint32_t at = peek().line;
     if (is(Tok::Name)) {
-        const String n = advance().text;
+        const NameRef n = advance().text;
         return nameExpression(n, at);
     }
     if (eat(Tok::LParen)) {
@@ -791,9 +792,9 @@ ExprPtr Parser::suffixedExpression()
     }
 }
 
-std::vector<ExprPtr> Parser::callArguments()
+ExprList Parser::callArguments()
 {
-    std::vector<ExprPtr> args;
+    ExprList args;
     const std::uint32_t at = peek().line;
     if (is(Tok::String)) {
         ExprPtr s = makeExpr(EK::String, at);
@@ -826,7 +827,7 @@ ExprPtr Parser::tableConstructor()
             expect(Tok::RBracket, "']'");
             expect(Tok::Assign, "'='");
             f.value = expression();
-        } else if (is(Tok::Name) && type(1) == Tok::Assign) {
+        } else if (is(Tok::Name) && nextType() == Tok::Assign) {
             f.key = makeExpr(EK::String, peek().line);
             f.key->text = advance().text;
             advance();

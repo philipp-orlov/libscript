@@ -11,6 +11,7 @@
 #include <cstring>
 #include <functional>
 #include <iterator>
+#include <map>
 #include <new>
 #include <string>
 #include <string_view>
@@ -174,6 +175,8 @@ template <class T>
 using Vec = std::vector<T, PoolAlloc<T>>;
 template <class K, class V, class H = std::hash<K>, class E = std::equal_to<K>>
 using PoolMap = std::unordered_map<K, V, H, E, PoolAlloc<std::pair<const K, V>>>;
+template <class K, class V>
+using PoolOrderedMap = std::map<K, V, std::less<K>, PoolAlloc<std::pair<const K, V>>>;
 template <class K, class H = std::hash<K>, class E = std::equal_to<K>>
 using PoolSet = std::unordered_set<K, H, E, PoolAlloc<K>>;
 

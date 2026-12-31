@@ -93,11 +93,11 @@ public:
     const TypeInfo* enumerableOf(const TypeInfo* element);
     /// `(int, string)`. Element names are aliases onto the same slots, so
     /// `p.x` and `p.Item1` are the same field.
-    const TypeInfo* tupleOf(const std::vector<const TypeInfo*>& elements,
-                            const std::vector<String>& names = {});
+    const TypeInfo* tupleOf(const Vec<const TypeInfo*>& elements,
+                            const Vec<String>& names = {});
     /// `Func<...>` and `Action<...>`, which is how a lambda gets a type.
-    const TypeInfo* funcOf(const std::vector<const TypeInfo*>& params, const TypeInfo* result);
-    const TypeInfo* actionOf(const std::vector<const TypeInfo*>& params);
+    const TypeInfo* funcOf(const Vec<const TypeInfo*>& params, const TypeInfo* result);
+    const TypeInfo* actionOf(const Vec<const TypeInfo*>& params);
 
     /// Create a type the table owns. Used for the core library and for the
     /// built-in generics; an assembly owns the types it declares itself and
@@ -110,7 +110,7 @@ public:
     /// the C# signature reads, so the checker sees no difference between this
     /// and a method the program declared.
     MethodInfo* addMethod(TypeInfo* owner, const char* name, const TypeInfo* returnType,
-                          std::vector<ParamInfo> params, std::uint16_t flags, NativeFunction fn);
+                          Vec<ParamInfo> params, std::uint16_t flags, NativeFunction fn);
     PropertyInfo* addProperty(TypeInfo* owner, const char* name, const TypeInfo* type,
                               NativeFunction getter, NativeFunction setter, bool isStatic = false);
     ParamInfo param(const char* name, const TypeInfo* type,
@@ -139,12 +139,12 @@ private:
 
     Runtime* rt_ = nullptr;
     CoreTypes core_;
-    std::vector<std::unique_ptr<TypeInfo>> owned_;
-    std::vector<std::unique_ptr<MethodInfo>> methods_;
-    std::unordered_map<String, TypeInfo*> index_;
-    std::unordered_map<const TypeInfo*, TypeInfo*> arrays_;
-    std::unordered_map<String, TypeInfo*> constructed_;
-    std::unordered_map<int, const TypeInfo*> exceptions_;
+    Vec<std::unique_ptr<TypeInfo>> owned_;
+    Vec<std::unique_ptr<MethodInfo>> methods_;
+    PoolMap<String, TypeInfo*> index_;
+    PoolMap<const TypeInfo*, TypeInfo*> arrays_;
+    PoolMap<String, TypeInfo*> constructed_;
+    PoolMap<int, const TypeInfo*> exceptions_;
     const TypeInfo* byKind_[std::size_t(TypeKind::Error) + 1] = {};
 };
 

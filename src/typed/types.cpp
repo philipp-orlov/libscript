@@ -127,7 +127,7 @@ const PropertyInfo* TypeInfo::findProperty(StringView propName) const noexcept
     return nullptr;
 }
 
-void TypeInfo::collectMethods(StringView methodName, std::vector<MethodInfo*>& out) const
+void TypeInfo::collectMethods(StringView methodName, Vec<MethodInfo*>& out) const
 {
     for (const TypeInfo* t = this; t; t = t->base) {
         for (MethodInfo* m : t->methods) {
@@ -161,7 +161,7 @@ AssemblyImpl::~AssemblyImpl()
     // has to take them back out of it.
     if (rt && rt->types) {
         for (auto& type : types)
-            rt->types->forget(type.get());
+            rt->types->forget(type);
     }
     release();
 }
@@ -289,7 +289,7 @@ ParamInfo TypeTable::param(const char* name, const TypeInfo* type, ParamMode mod
 }
 
 MethodInfo* TypeTable::addMethod(TypeInfo* owner, const char* name, const TypeInfo* returnType,
-                                 std::vector<ParamInfo> params, std::uint16_t flags,
+                                 Vec<ParamInfo> params, std::uint16_t flags,
                                  NativeFunction fn)
 {
     auto owned = std::make_unique<MethodInfo>();
@@ -418,7 +418,7 @@ const TypeInfo* TypeTable::arrayOf(const TypeInfo* element)
 
 namespace {
 
-String constructedName(const char* base, const std::vector<const TypeInfo*>& args)
+String constructedName(const char* base, const Vec<const TypeInfo*>& args)
 {
     String name = ascii(base);
     name.push_back(u'<');
@@ -433,8 +433,8 @@ String constructedName(const char* base, const std::vector<const TypeInfo*>& arg
 
 }  // namespace
 
-const TypeInfo* TypeTable::tupleOf(const std::vector<const TypeInfo*>& elements,
-                                  const std::vector<String>& names)
+const TypeInfo* TypeTable::tupleOf(const Vec<const TypeInfo*>& elements,
+                                  const Vec<String>& names)
 {
     const String name = constructedName("System.ValueTuple", elements);
     const auto it = constructed_.find(name);
@@ -612,10 +612,10 @@ const TypeInfo* TypeTable::keyValuePairOf(const TypeInfo* key, const TypeInfo* v
     return type;
 }
 
-const TypeInfo* TypeTable::funcOf(const std::vector<const TypeInfo*>& params,
+const TypeInfo* TypeTable::funcOf(const Vec<const TypeInfo*>& params,
                                   const TypeInfo* result)
 {
-    std::vector<const TypeInfo*> args = params;
+    Vec<const TypeInfo*> args = params;
     args.push_back(result);
     const String name = constructedName("System.Func", args);
     const auto it = constructed_.find(name);
@@ -634,14 +634,14 @@ const TypeInfo* TypeTable::funcOf(const std::vector<const TypeInfo*>& params,
     index_[name] = type;
     owned_.push_back(std::move(owned));
 
-    std::vector<ParamInfo> invokeParams;
+    Vec<ParamInfo> invokeParams;
     for (std::size_t i = 0; i < params.size(); ++i)
         invokeParams.push_back(param(("arg" + std::to_string(i)).c_str(), params[i]));
     type->invoke = addMethod(type, "Invoke", result, std::move(invokeParams), 0, nullptr);
     return type;
 }
 
-const TypeInfo* TypeTable::actionOf(const std::vector<const TypeInfo*>& params)
+const TypeInfo* TypeTable::actionOf(const Vec<const TypeInfo*>& params)
 {
     const String name = constructedName("System.Action", params);
     const auto it = constructed_.find(name);
@@ -660,7 +660,7 @@ const TypeInfo* TypeTable::actionOf(const std::vector<const TypeInfo*>& params)
     index_[name] = type;
     owned_.push_back(std::move(owned));
 
-    std::vector<ParamInfo> invokeParams;
+    Vec<ParamInfo> invokeParams;
     for (std::size_t i = 0; i < params.size(); ++i)
         invokeParams.push_back(param(("arg" + std::to_string(i)).c_str(), params[i]));
     type->invoke = addMethod(type, "Invoke", core_.voidType, std::move(invokeParams), 0, nullptr);

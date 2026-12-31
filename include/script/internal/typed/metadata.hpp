@@ -16,6 +16,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "mem/object_arena.hpp"
 #include "script/internal/common.hpp"
 #include "script/internal/language.hpp"
 
@@ -220,15 +221,15 @@ struct LineEntry
 /// a back end compile it on another thread while the interpreter runs it.
 struct MethodBody
 {
-    std::vector<std::uint8_t> code;
-    std::vector<Handler> handlers;
-    std::vector<LineEntry> lines;
+    Vec<std::uint8_t> code;
+    Vec<Handler> handlers;
+    Vec<LineEntry> lines;
     /// Static type of every local, in slot order. The JIT needs this to pick
     /// machine registers; the interpreter only uses it to zero-initialize.
-    std::vector<const TypeInfo*> localTypes;
+    Vec<const TypeInfo*> localTypes;
     /// Locals whose address is taken -- captured by a lambda, or passed as
     /// `ref`/`out`. They live in a heap box instead of the frame.
-    std::vector<std::uint8_t> localBoxed;
+    Vec<std::uint8_t> localBoxed;
     std::uint32_t maxStack = 8;
 
     std::size_t byteSize() const noexcept
@@ -269,7 +270,7 @@ struct MethodInfo
     String name;
     const TypeInfo* owner = nullptr;
     const TypeInfo* returnType = nullptr;
-    std::vector<ParamInfo> params;
+    Vec<ParamInfo> params;
     std::uint16_t flags = 0;
     Access access = Access::Private;
     /// Position in the owner's vtable for a virtual method, else -1.
@@ -281,7 +282,7 @@ struct MethodInfo
     /// A lambda reads its captured variables out of boxes the delegate
     /// carries. These are the frame slots they are copied into, in the order
     /// the delegate stores them.
-    std::vector<std::uint32_t> captureSlots;
+    Vec<std::uint32_t> captureSlots;
     /// An auto-property accessor has no body: it reads or writes this slot.
     /// `kNoSlot` for every other method.
     std::uint32_t accessorSlot = kNoSlot;
@@ -344,26 +345,26 @@ struct TypeInfo
     String fullName;  ///< `System.Collections.Generic.List<int>`, `Geometry.Point`
 
     const TypeInfo* base = nullptr;
-    std::vector<const TypeInfo*> interfaces;
+    Vec<const TypeInfo*> interfaces;
     const TypeInfo* element = nullptr;             ///< array element type
-    std::vector<const TypeInfo*> typeArgs;         ///< a constructed generic type
+    Vec<const TypeInfo*> typeArgs;         ///< a constructed generic type
     const TypeInfo* underlying = nullptr;          ///< enum backing type
 
-    std::vector<FieldInfo> fields;      ///< instance fields declared here
-    std::vector<FieldInfo> statics;     ///< static and const fields declared here
-    std::vector<PropertyInfo> props;
-    std::vector<MethodInfo*> methods;   ///< declared here, owned by the assembly
-    std::vector<MethodInfo*> vtable;    ///< flattened, base entries first
+    Vec<FieldInfo> fields;      ///< instance fields declared here
+    Vec<FieldInfo> statics;     ///< static and const fields declared here
+    Vec<PropertyInfo> props;
+    Vec<MethodInfo*> methods;   ///< declared here, owned by the assembly
+    Vec<MethodInfo*> vtable;    ///< flattened, base entries first
     MethodInfo* invoke = nullptr;       ///< the signature of a delegate type
 
     /// Total instance slots, including the base class's.
     std::uint32_t instanceSlots = 0;
     /// The tag each slot of a new instance starts with, so that writing a primitive field is writing its payload. Made
     /// the first time an instance is.
-    mutable std::vector<Type> slotTags;
+    mutable Vec<Type> slotTags;
     /// A new instance of this type, byte for byte, ready to be copied: writing it out field by field is most of what
     /// allocating an object costs. Made the first time an instance is.
-    mutable std::vector<std::uint64_t> instanceImage;
+    mutable Vec<std::uint64_t> instanceImage;
     /// First slot of this type's static fields in the assembly's static store.
     std::uint32_t staticBase = 0;
     /// The C++ type this stands for, when `nativeKind == Host`.
@@ -375,7 +376,7 @@ struct TypeInfo
     const FieldInfo* findField(StringView fieldName) const noexcept;
     const PropertyInfo* findProperty(StringView propName) const noexcept;
     /// Every method of that name, this type first, then bases.
-    void collectMethods(StringView methodName, std::vector<MethodInfo*>& out) const;
+    void collectMethods(StringView methodName, Vec<MethodInfo*>& out) const;
 };
 
 // ------------------------------------------------------------- assembly ---
@@ -384,6 +385,9 @@ struct TypeInfo
 /// storage. One allocation-owning root, so unloading is dropping the object.
 struct AssemblyImpl : CompiledUnit
 {
+    /// Holds each `TypeInfo` and `MethodInfo`. The first member: what points at them goes before them.
+    mem::ObjectArena metaArena{metaOptions()};
+
     AssemblyImpl() = default;
     ~AssemblyImpl() override;
     AssemblyImpl(const AssemblyImpl&) = delete;
@@ -391,17 +395,17 @@ struct AssemblyImpl : CompiledUnit
 
     Runtime* rt = nullptr;
 
-    std::vector<std::unique_ptr<TypeInfo>> types;
-    std::vector<std::unique_ptr<MethodInfo>> methodTable;
+    Vec<TypeInfo*> types;
+    Vec<MethodInfo*> methodTable;
     /// What the instruction stream's type and method operands index. A
     /// reference may point outside the assembly -- at the core library, or at
     /// a host class -- which is why this is not the table above.
-    std::vector<const TypeInfo*> typeRefs;
-    std::vector<const MethodInfo*> methodRefs;
+    Vec<const TypeInfo*> typeRefs;
+    Vec<const MethodInfo*> methodRefs;
     /// String literals, interned once at load and shared by every use.
-    std::vector<Value> strings;
+    Vec<Value> strings;
     /// Backing store for every static field the assembly declares.
-    std::vector<Value> statics;
+    Vec<Value> statics;
     MethodInfo* entry = nullptr;
     /// Whether the source declared a type of its own. Names are global across
     /// units, so such a unit stays for as long as the context does. A unit that
@@ -410,7 +414,7 @@ struct AssemblyImpl : CompiledUnit
     bool declaresNames = true;
     bool unusedCandidate = false;  ///< scratch for `Runtime::unloadUnusedUnits`
     /// Static field initializers, run once when the assembly is loaded.
-    std::vector<MethodInfo*> initializers;
+    Vec<MethodInfo*> initializers;
     bool initialized = false;
     /// Source file names, indexed by methods' line tables.
     std::shared_ptr<const std::string> sourceName;
@@ -425,7 +429,16 @@ struct AssemblyImpl : CompiledUnit
     /// before the context tears the heap down.
     void release() noexcept;
 
-    std::unordered_map<String, TypeInfo*> typeIndex;
+    PoolMap<String, TypeInfo*> typeIndex;
+
+private:
+    static mem::Arena::Options metaOptions()
+    {
+        mem::Arena::Options o;
+        o.source = &payloadPool();
+        o.chunkBytes = 4096;
+        return o;
+    }
 };
 
 }  // namespace typed

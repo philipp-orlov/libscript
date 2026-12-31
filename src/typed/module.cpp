@@ -131,9 +131,9 @@ public:
     ImageWriter(const AssemblyImpl& assembly, Writer& writer) : w_(writer)
     {
         for (std::size_t i = 0; i < assembly.types.size(); ++i)
-            typeIndex_[assembly.types[i].get()] = std::uint32_t(i);
+            typeIndex_[assembly.types[i]] = std::uint32_t(i);
         for (std::size_t i = 0; i < assembly.methodTable.size(); ++i)
-            methodIndex_[assembly.methodTable[i].get()] = std::uint32_t(i);
+            methodIndex_[assembly.methodTable[i]] = std::uint32_t(i);
     }
 
     void typeRef(const TypeInfo* type)
@@ -243,7 +243,7 @@ std::vector<std::uint8_t> writeImage(const AssemblyImpl& assembly)
         for (const TypeInfo* iface : type->interfaces)
             w.typeRef(iface);
 
-        auto writeFields = [&](const std::vector<FieldInfo>& fields) {
+        auto writeFields = [&](const Vec<FieldInfo>& fields) {
             body.u32(std::uint32_t(fields.size()));
             for (const FieldInfo& field : fields) {
                 w.name(field.name);
@@ -387,7 +387,7 @@ const TypeInfo* resolveTypeName(Runtime& rt, StringView fullName)
 
     const StringView head = fullName.substr(0, open);
     const StringView argText = fullName.substr(open + 1, fullName.size() - open - 2);
-    std::vector<const TypeInfo*> args;
+    Vec<const TypeInfo*> args;
     int depth = 0;
     std::size_t start = 0;
     for (std::size_t i = 0; i <= argText.size(); ++i) {
@@ -450,7 +450,7 @@ public:
             const std::uint32_t index = r_.u32();
             if (index >= assembly_.types.size())
                 throw Error(ErrorCode::BadImage, "a type index is out of range");
-            return assembly_.types[index].get();
+            return assembly_.types[index];
         }
         const String text = String(name());
         const TypeInfo* resolved = resolveTypeName(rt_, text);
@@ -469,17 +469,17 @@ public:
             const std::uint32_t index = r_.u32();
             if (index >= assembly_.methodTable.size())
                 throw Error(ErrorCode::BadImage, "a method index is out of range");
-            return assembly_.methodTable[index].get();
+            return assembly_.methodTable[index];
         }
         const TypeInfo* owner = typeRef();
         const String methodName = String(name());
         const std::uint32_t count = r_.u32();
-        std::vector<const TypeInfo*> params;
+        Vec<const TypeInfo*> params;
         params.reserve(count);
         for (std::uint32_t i = 0; i < count; ++i)
             params.push_back(typeRef());
 
-        std::vector<MethodInfo*> candidates;
+        Vec<MethodInfo*> candidates;
         if (owner)
             owner->collectMethods(methodName, candidates);
         for (MethodInfo* candidate : candidates) {
@@ -588,16 +588,16 @@ std::shared_ptr<AssemblyImpl> readImageChecked(Runtime& rt, const void* data, st
     if (typeCount > body.remaining() || methodCount > body.remaining())
         throw Error(ErrorCode::BadImage, "the assembly image is truncated");
     for (std::uint32_t i = 0; i < typeCount; ++i)
-        assembly->types.push_back(std::make_unique<TypeInfo>());
+        assembly->types.push_back(assembly->metaArena.make<TypeInfo>());
     for (std::uint32_t i = 0; i < methodCount; ++i) {
-        auto method = std::make_unique<MethodInfo>();
+        MethodInfo* method = assembly->metaArena.make<MethodInfo>();
         method->index = i;
         method->assembly = assembly.get();
-        assembly->methodTable.push_back(std::move(method));
+        assembly->methodTable.push_back(method);
     }
 
     for (std::uint32_t i = 0; i < typeCount; ++i) {
-        TypeInfo* type = assembly->types[i].get();
+        TypeInfo* type = assembly->types[i];
         type->assembly = assembly.get();
         type->fullName = String(r.name());
         const std::size_t dot = type->fullName.rfind(u'.');
@@ -617,7 +617,7 @@ std::shared_ptr<AssemblyImpl> readImageChecked(Runtime& rt, const void* data, st
         for (std::uint32_t k = 0; k < interfaceCount; ++k)
             type->interfaces.push_back(r.typeRef());
 
-        auto readFields = [&](std::vector<FieldInfo>& fields) {
+        auto readFields = [&](Vec<FieldInfo>& fields) {
             const std::uint32_t count = body.u32();
             for (std::uint32_t k = 0; k < count; ++k) {
                 FieldInfo field;
@@ -663,7 +663,7 @@ std::shared_ptr<AssemblyImpl> readImageChecked(Runtime& rt, const void* data, st
     }
 
     for (std::uint32_t i = 0; i < methodCount; ++i) {
-        MethodInfo* method = assembly->methodTable[i].get();
+        MethodInfo* method = assembly->methodTable[i];
         method->name = String(r.name());
         method->owner = r.typeRef();
         method->returnType = r.typeRef();

@@ -31,8 +31,8 @@ public:
 private:
     struct Loop
     {
-        std::vector<std::size_t> breaks;
-        std::vector<std::size_t> continues;
+        Vec<std::size_t> breaks;
+        Vec<std::size_t> continues;
         std::uint32_t continueTarget = 0;
         bool hasContinueTarget = false;
     };
@@ -88,8 +88,8 @@ private:
     void patchTo(std::size_t at, std::uint32_t target);
     void patchHere(std::size_t at);
     std::uint32_t here() const noexcept { return std::uint32_t(code().size()); }
-    std::vector<std::uint8_t>& code() noexcept { return method_->body.code; }
-    const std::vector<std::uint8_t>& code() const noexcept { return method_->body.code; }
+    Vec<std::uint8_t>& code() noexcept { return method_->body.code; }
+    const Vec<std::uint8_t>& code() const noexcept { return method_->body.code; }
     void adjust(int delta);
     void line(std::uint32_t line);
 
@@ -110,14 +110,14 @@ private:
     int stack_ = 0;
     int maxStack_ = 0;
     std::uint32_t lastLine_ = 0;
-    std::vector<Loop> loops_;
+    Vec<Loop> loops_;
     /// A `return` inside a `try` that has a `finally` cannot just return: the
     /// finally has to run first. Those returns stash the value and leave to a
     /// single epilogue at the end of the method.
     int protectedDepth_ = 0;
     std::uint32_t returnSlot_ = 0;
     bool hasReturnSlot_ = false;
-    std::vector<std::size_t> returnJumps_;
+    Vec<std::size_t> returnJumps_;
 };
 
 }  // namespace typed

@@ -2115,7 +2115,7 @@ Value Value::invoke(std::string_view method, const Value* args, std::size_t coun
         const typed::TypeInfo* type = typed::typeOf(t, *this);
         if (!type)
             throw Error(ErrorCode::NullReference, "the value is null");
-        std::vector<typed::MethodInfo*> candidates;
+        Vec<typed::MethodInfo*> candidates;
         type->collectMethods(fromUtf8(method), candidates);
         for (typed::MethodInfo* candidate : candidates) {
             if (candidate->params.size() != count)
@@ -3004,7 +3004,7 @@ Value Context::newObject(const Assembly& assembly, std::string_view typeName,
         throw Error(ErrorCode::ArgumentException, "no type '" + std::string(typeName) + "'");
     rt.ensureInitialized();
 
-    std::vector<typed::MethodInfo*> ctors;
+    Vec<typed::MethodInfo*> ctors;
     type->collectMethods(ascii(".ctor"), ctors);
     for (typed::MethodInfo* ctor : ctors) {
         if (ctor->params.size() != args.size())

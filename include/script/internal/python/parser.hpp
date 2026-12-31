@@ -20,8 +20,6 @@
 #include <set>
 #include <string>
 #include <string_view>
-#include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -35,7 +33,8 @@ namespace python {
 class Parser
 {
 public:
-    Parser(std::string_view source, std::string name);
+    /// `source` and `name`, the source's in messages, must outlive the parser.
+    Parser(std::string_view source, const std::string& name);
 
     /// A whole module, as an `NK::Program`. Throws `Error(SyntaxError)`.
     ecmascript::NodePtr parseModule();
@@ -77,11 +76,12 @@ private:
         /// False for a lambda or comprehension: it emits no declarations, so
         /// its temporaries belong to the enclosing function.
         bool holdsTemps = true;
-        std::vector<String> declared;
-        std::set<String> seen;
-        std::set<String> params;
-        std::set<String> globals;
-        std::set<String> nonlocals;
+        Vec<String> declared;
+        using Names = std::set<String, std::less<String>, PoolAlloc<String>>;
+        Names seen;
+        Names params;
+        Names globals;
+        Names nonlocals;
         /// Set on a method's scope: the name its first parameter gave `self`.
         String selfName;
         /// Set on a class scope, for `Base.__init__(self, ...)` and `super()`.
@@ -90,7 +90,7 @@ private:
         /// A `raise` with no operand rethrows this.
         String currentException;
     };
-    std::vector<Scope> scopes_;
+    Vec<Scope> scopes_;
     Scope& scope() { return scopes_.back(); }
     /// The nearest function or module scope.
     Scope& varScope();
@@ -110,7 +110,7 @@ private:
     NodePtr whileStatement();
     NodePtr forStatement();
     NodePtr tryStatement();
-    NodePtr functionDef(std::vector<String> decorators, bool inClass, ecmascript::PropKind& kind,
+    NodePtr functionDef(Vec<String> decorators, bool inClass, ecmascript::PropKind& kind,
                         bool& isStatic);
     void classDef(NodeList& out);
     void decorated(NodeList& out);
@@ -146,7 +146,7 @@ private:
     NodePtr callExpression(NodePtr callee, std::uint32_t at);
     NodePtr subscript(NodePtr base, std::uint32_t at);
     NodePtr stringAtom();
-    NodePtr fstring(const Token& token);
+    NodePtr fstring(const FString& text, std::uint32_t at);
     NodePtr listDisplay();
     NodePtr dictOrSetDisplay();
     NodePtr parenthesized();
@@ -178,30 +178,30 @@ private:
     static NodePtr clone(const Node& n);
     static bool isNoneLiteral(const Node& n);
     static bool containsSuperCall(const Node& n);
-    static void collectNames(const Node& target, std::vector<String>& out);
+    static void collectNames(const Node& target, Vec<String>& out);
 
     // ---- calls with keyword arguments ----
     struct Signature
     {
-        std::vector<String> params;
+        Vec<String> params;
         bool variadic = false;
     };
     struct PendingCall
     {
         Node* call = nullptr;
         String callee;
-        std::vector<std::pair<String, NodePtr>> keywords;
+        Vec<std::pair<String, NodePtr>> keywords;
         std::uint32_t line = 0;
     };
-    std::unordered_map<String, Signature> functions_;
-    std::unordered_set<String> classes_;
-    std::vector<PendingCall> pendingCalls_;
+    PoolMap<String, Signature> functions_;
+    PoolSet<String> classes_;
+    Vec<PendingCall> pendingCalls_;
     void resolveKeywordCalls();
     bool isKnownClass(StringView name) const;
 
-    std::vector<Token> toks_;
+    Vec<Token> toks_;
     std::size_t pos_ = 0;
-    std::string name_;
+    const std::string& name_;
     int tempCounter_ = 0;
     std::size_t depth_ = 0;  ///< levels of nested statements and expressions being parsed
 };

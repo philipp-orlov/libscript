@@ -49,11 +49,11 @@ private:
         MethodDecl* decl = nullptr;
         Function* parent = nullptr;
         LambdaExpr* lambda = nullptr;
-        std::vector<std::unordered_map<String, Local>> scopes;
-        std::vector<const TypeInfo*> localTypes;
-        std::vector<std::uint8_t> boxed;
+        Vec<PoolMap<String, Local>> scopes;
+        Vec<const TypeInfo*> localTypes;
+        Vec<std::uint8_t> boxed;
         /// For a lambda: the enclosing slot each captured box comes from.
-        std::vector<std::uint32_t> captures;
+        Vec<std::uint32_t> captures;
         const TypeInfo* owner = nullptr;
         bool isStatic = true;
         bool capturesThis = false;
@@ -94,29 +94,29 @@ private:
     /// `Box` with two arguments is a different template from `Box` with one.
     static String templateKey(StringView name, std::size_t arity);
     /// The name an instantiation is registered and diagnosed under.
-    String instantiatedName(StringView base, const std::vector<const TypeInfo*>& args) const;
+    String instantiatedName(StringView base, const Vec<const TypeInfo*>& args) const;
     /// Build (or find) the closed type for `Box<int>`, running every
     /// declaration pass on a fresh copy of the template's tree.
     const TypeInfo* instantiate(const GenericType& generic,
-                                const std::vector<const TypeInfo*>& args, std::uint32_t line,
+                                const Vec<const TypeInfo*>& args, std::uint32_t line,
                                 std::uint32_t column, bool reportErrors);
     /// Build (or find) the closed method for `Max<int>`.
     MethodInfo* instantiateMethod(MethodDecl* templateDecl,
-                                  const std::vector<const TypeInfo*>& args, std::uint32_t line,
+                                  const Vec<const TypeInfo*>& args, std::uint32_t line,
                                   std::uint32_t column, bool reportErrors);
     /// Work out the type arguments of a generic method from its arguments.
-    bool inferTypeArguments(const MethodDecl* templateDecl, const std::vector<Argument>& args,
-                            std::vector<const TypeInfo*>& out);
+    bool inferTypeArguments(const MethodDecl* templateDecl, const Vec<Argument>& args,
+                            Vec<const TypeInfo*>& out);
     /// Match a parameter's written type against an actual type, binding any
     /// type parameter it mentions.
     bool unify(const TypeRef* param, const TypeInfo* actual,
-               const std::vector<String>& typeParams,
-               std::vector<const TypeInfo*>& bindings) const;
+               const Vec<String>& typeParams,
+               Vec<const TypeInfo*>& bindings) const;
     /// A type parameter currently in scope, or null.
     const TypeInfo* lookupTypeParam(StringView name) const;
-    bool checkConstraints(const std::vector<TypeConstraint>& constraints,
-                          const std::vector<String>& params,
-                          const std::vector<const TypeInfo*>& args, std::uint32_t line,
+    bool checkConstraints(const Vec<TypeConstraint>& constraints,
+                          const Vec<String>& params,
+                          const Vec<const TypeInfo*>& args, std::uint32_t line,
                           std::uint32_t column, bool reportErrors);
     /// Run the declaration passes over one freshly instantiated declaration.
     void declareInstantiated(TypeDecl* decl);
@@ -197,16 +197,16 @@ private:
     /// promotion of both.
     const TypeInfo* shiftResult(const TypeInfo* left) const;
     /// The overload of a method group whose signature a delegate type wants.
-    MethodInfo* matchDelegate(const std::vector<MethodInfo*>& group, const TypeInfo* delegateType);
+    MethodInfo* matchDelegate(const Vec<MethodInfo*>& group, const TypeInfo* delegateType);
 
     /// Pick the overload the arguments fit. Returns null and reports when
     /// nothing fits or the choice is ambiguous.
-    MethodInfo* pickOverload(const std::vector<MethodInfo*>& candidates,
-                             std::vector<Argument>& args, const String& name, std::uint32_t line,
+    MethodInfo* pickOverload(const Vec<MethodInfo*>& candidates,
+                             Vec<Argument>& args, const String& name, std::uint32_t line,
                              std::uint32_t column, bool report = true);
-    bool bindArguments(MethodInfo* method, std::vector<Argument>& args, bool apply);
+    bool bindArguments(MethodInfo* method, Vec<Argument>& args, bool apply);
     /// How well an overload fits, for the rare call that two of them accept.
-    int overloadScore(MethodInfo* method, const std::vector<Argument>& args);
+    int overloadScore(MethodInfo* method, const Vec<Argument>& args);
 
     // ---- scopes ----
     void pushScope();
@@ -237,46 +237,46 @@ private:
     AssemblyImpl& assembly_;
     std::vector<Diagnostic> diagnostics_;
     std::string sourceName_;
-    std::vector<String> usings_;
-    std::vector<TypeDecl*> decls_;
+    Vec<String> usings_;
+    Vec<TypeDecl*> decls_;
     Function* fn_ = nullptr;
     /// Lambda bodies are checked after the method that contains them, because
     /// the delegate type they convert to is only known at the use site.
-    std::vector<std::pair<LambdaExpr*, Function*>> pendingLambdas_;
+    Vec<std::pair<LambdaExpr*, Function*>> pendingLambdas_;
     int lambdaCounter_ = 0;
 
     /// The generic declarations of this unit, by name and arity.
-    std::unordered_map<String, GenericType> generics_;
+    PoolMap<String, GenericType> generics_;
     /// Generic methods, by the type that declares them.
-    std::unordered_map<const TypeInfo*, std::vector<MethodDecl*>> genericMethods_;
+    PoolMap<const TypeInfo*, Vec<MethodDecl*>> genericMethods_;
     /// Collect the generic methods called `name` visible on `type`.
     void collectGenericMethods(const TypeInfo* type, StringView name,
-                               std::vector<MethodDecl*>& out) const;
+                               Vec<MethodDecl*>& out) const;
     /// Resolve a call to a generic method: bind the type arguments, whether
     /// they were written or have to be inferred, and instantiate.
-    MethodInfo* resolveGenericCall(const std::vector<MethodDecl*>& candidates,
-                                   const std::vector<TypeRef*>& explicitArgs,
-                                   std::vector<Argument>& args, const String& name,
+    MethodInfo* resolveGenericCall(const Vec<MethodDecl*>& candidates,
+                                   const Vec<TypeRef*>& explicitArgs,
+                                   Vec<Argument>& args, const String& name,
                                    std::uint32_t line, std::uint32_t column);
     /// Closed types already built, by instantiated name. An entry is made
     /// before the members are declared, so a type that mentions itself --
     /// `class Node<T> { Node<T> next; }` -- terminates.
-    std::unordered_map<String, const TypeInfo*> instantiations_;
-    std::unordered_map<String, MethodInfo*> methodInstantiations_;
+    PoolMap<String, const TypeInfo*> instantiations_;
+    PoolMap<String, MethodInfo*> methodInstantiations_;
     /// Type parameters bound by the instantiation being checked. Nested
     /// instantiations push another frame.
-    std::vector<std::unordered_map<String, const TypeInfo*>> typeParamScopes_;
+    Vec<PoolMap<String, const TypeInfo*>> typeParamScopes_;
     /// Instantiated declarations whose bodies still need checking. Checking
     /// one may instantiate more, so this is drained rather than iterated.
-    std::vector<TypeDecl*> pendingInstantiations_;
+    Vec<TypeDecl*> pendingInstantiations_;
     /// Every instantiation built, in the order they were built, to be handed
     /// to the emitter once checking is done.
-    std::vector<TypeDecl*> instantiatedDecls_;
+    Vec<TypeDecl*> instantiatedDecls_;
     /// Local functions in scope, innermost last. A local function is renamed
     /// when it is hoisted onto its type, so the name it was written with only
     /// exists here -- and it has to outlive the enclosing `Function`, because
     /// the function's own body is checked while the block is still open.
-    std::vector<std::unordered_map<String, MethodDecl*>> localFunctionScopes_;
+    Vec<PoolMap<String, MethodDecl*>> localFunctionScopes_;
     /// Depth guard: `class Rec<T> { Rec<Rec<T>> f; }` has no fixed point.
     int instantiationDepth_ = 0;
 };

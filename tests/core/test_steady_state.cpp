@@ -292,3 +292,80 @@ TEST(runTimePathsMakeNoHeapCalls)
     }
 }
 #endif
+
+namespace {
+
+/// A compile makes a few objects that outlive it, and no call of malloc for each token, node or name of the source.
+[[maybe_unused]] void expectFewCallsPerCompile(Language language, const std::string& function, const std::string& end = "")
+{
+    std::string source;
+    for (int i = 0; i < 60; ++i) {
+        std::string one = function;
+        for (std::size_t at; (at = one.find('#')) != std::string::npos;)
+            one.replace(at, 1, std::to_string(i));
+        source += one;
+    }
+    source += end;
+    Context::Options o;
+    o.language = language;
+    Context ctx(o);
+    for (const script::Diagnostic& d : ctx.diagnose(source))
+        ::tst::fail(__FILE__, __LINE__, d.message);
+    unsigned long long calls = 0;
+    for (int tries = 0; tries < 12; ++tries) {
+        for (int i = 0; i < 4; ++i)
+            (void)ctx.diagnose(source);
+        bench::AllocScope scope;
+        for (int i = 0; i < 4; ++i)
+            (void)ctx.diagnose(source);
+        calls = scope.calls();
+        if (calls <= 4 * 8)
+            return;
+    }
+    ::tst::fail(__FILE__, __LINE__, "heap calls per compile: " + std::to_string(double(calls) / 4));
+}
+
+}  // namespace
+
+#if SCRIPT_LANG_JAVASCRIPT
+TEST(javascriptCompilesWithFewHeapCalls)
+{
+    expectFewCallsPerCompile(Language::JavaScript, "function work#(first, second) { let text = `value ${first} of ${second}`; const o = { name#: text, list: "
+                                                   "[1, 2.5, 'a string constant'] }; for (const x of o.list) text += x; return () => text + o.name#; }\n"
+                                                   "class Shape# { side = 1; static made = 0; constructor(size = 2) { this.size = size; } get area() { return this.size * 2; } ['m' + 1]() {} }\n");
+}
+#endif
+
+#if SCRIPT_LANG_PYTHON
+TEST(pythonCompilesWithFewHeapCalls)
+{
+    expectFewCallsPerCompile(Language::Python, "def work#(first, second=2):\n    text = f'value {first} of {second:>5}'\n    items = [x * 2 for x in "
+                                               "range(10)]\n    for item in items:\n        text += str(item)\n    return text\n");
+}
+#endif
+
+#if SCRIPT_LANG_LUA
+TEST(luaCompilesWithFewHeapCalls)
+{
+    expectFewCallsPerCompile(Language::Lua, "function work#(first, second)\n  local text = 'a value that is long ' .. first\n  local t = { name# = text, 1, "
+                                            "2.5 }\n  for i = 1, 10 do text = text .. i end\n  return function() return text .. t.name# end\nend\n");
+}
+#endif
+
+#if SCRIPT_LANG_CSHARP
+TEST(csharpCompilesWithFewHeapCalls)
+{
+    expectFewCallsPerCompile(Language::CSharp, "record Point#(int First, string Second) { public int Sum() { return First + 1; } }\nclass Work# { public int "
+                                               "Value; public string Text(int first) { var p = new Point#(first, \"a string constant\"); return $\"value "
+                                               "{p.First} of {Value}\"; } }\n");
+}
+#endif
+
+#if SCRIPT_LANG_C
+TEST(cCompilesWithFewHeapCalls)
+{
+    expectFewCallsPerCompile(Language::C, "struct item# { int first; double second; };\nint work#(int first, int second) { int list[10]; int sum = 0; for (int i = "
+                                          "0; i < 10; i++) { list[i] = first * i; sum += list[i]; } printf(\"%d\\n\", second); return sum; }\n",
+                             "int main() { return work0(1, 2); }\n");
+}
+#endif

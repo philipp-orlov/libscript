@@ -29,7 +29,7 @@ void instantiateTuple(TypeTable& table, TypeInfo* type)
         return instance;
     };
 
-    std::vector<ParamInfo> params;
+    Vec<ParamInfo> params;
     for (std::uint32_t i = 0; i < arity; ++i)
         params.push_back(table.param(toUtf8(type->fields[i].name).c_str(), type->typeArgs[i]));
     table.addMethod(type, ".ctor", core.voidType, std::move(params), MethodConstructor, newTuple);
@@ -82,7 +82,7 @@ void instantiateTuple(TypeTable& table, TypeInfo* type)
 
     // `var (a, b) = pair;` goes through the same Deconstruct any other type
     // would, so the checker needs no special case for tuples.
-    std::vector<ParamInfo> outs;
+    Vec<ParamInfo> outs;
     for (std::uint32_t i = 0; i < arity; ++i) {
         ParamInfo out = table.param(toUtf8(type->fields[i].name).c_str(), type->typeArgs[i]);
         out.mode = ParamMode::Out;

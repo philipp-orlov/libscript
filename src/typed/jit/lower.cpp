@@ -183,7 +183,7 @@ struct Scope
     bool resultNonNull = false;
 };
 
-bool bodyHasLoop(const std::vector<std::uint8_t>& code)
+bool bodyHasLoop(const Vec<std::uint8_t>& code)
 {
     for (std::size_t pc = 0; pc < code.size();) {
         const Op op = Op(code[pc]);
@@ -381,7 +381,7 @@ private:
     std::vector<std::uint8_t> assignedSlots(const MethodInfo& m) const
     {
         std::vector<std::uint8_t> out(m.frameSize(), 0);
-        const std::vector<std::uint8_t>& code = m.body.code;
+        const Vec<std::uint8_t>& code = m.body.code;
         for (std::size_t pc = 0; pc < code.size();) {
             const Op op = Op(code[pc]);
             if (op == Op::StLoc) {
@@ -397,7 +397,7 @@ private:
     /// Give a label to every branch target, and find what is reachable.
     void scanBranches(Scope& s)
     {
-        const std::vector<std::uint8_t>& code = s.method->body.code;
+        const Vec<std::uint8_t>& code = s.method->body.code;
         for (std::size_t pc = 0; pc < code.size();) {
             const Op op = Op(code[pc]);
             if (pc + 1 + std::size_t(opArity(op)) * 4 > code.size())
@@ -421,7 +421,7 @@ private:
 
     std::vector<std::uint8_t> reachable(const MethodInfo& m) const
     {
-        const std::vector<std::uint8_t>& code = m.body.code;
+        const Vec<std::uint8_t>& code = m.body.code;
         std::vector<std::uint8_t> seen(code.size() + 1, 0);
         std::vector<std::uint32_t> work{0};
         for (const Handler& handler : m.body.handlers)
@@ -1106,7 +1106,7 @@ private:
     void lowerBody(Scope& s)
     {
         const MethodInfo& m = *s.method;
-        const std::vector<std::uint8_t>& code = m.body.code;
+        const Vec<std::uint8_t>& code = m.body.code;
         const std::vector<std::uint8_t> live = reachable(m);
         bool fallsIn = true;
         bool hasOsr = osr_ && !s.parent;
@@ -2490,7 +2490,7 @@ private:
         storesNothing_.emplace(&method, true);
         bool result = !method.isNative() && !method.isAbstract() && !method.body.code.empty() &&
                       method.body.handlers.empty();
-        const std::vector<std::uint8_t>& code = method.body.code;
+        const Vec<std::uint8_t>& code = method.body.code;
         for (std::size_t pc = 0; result && pc < code.size();) {
             const Op op = Op(code[pc]);
             switch (op) {
@@ -2530,7 +2530,7 @@ private:
     {
         reads.assign(m.frameSize(), 0);
         branches = false;
-        const std::vector<std::uint8_t>& code = m.body.code;
+        const Vec<std::uint8_t>& code = m.body.code;
         for (std::size_t pc = 0; pc < code.size();) {
             const Op op = Op(code[pc]);
             if (op == Op::LdLoc) {

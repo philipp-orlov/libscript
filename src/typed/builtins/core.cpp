@@ -43,7 +43,7 @@ TypeInfo* defineException(TypeTable& table, const char* name, const TypeInfo* ba
     TypeInfo* type = table.create(TypeKind::Class, name);
     type->base = base;
     type->instanceSlots = base ? base->instanceSlots : 0;
-    type->vtable = base ? base->vtable : std::vector<MethodInfo*>();
+    type->vtable = base ? base->vtable : Vec<MethodInfo*>();
     table.registerException(code, type);
 
     const TypeInfo* stringType = table.core().stringType;

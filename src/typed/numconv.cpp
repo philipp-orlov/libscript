@@ -232,7 +232,7 @@ bool parseDouble(StringView text, double& out)
     return true;
 }
 
-bool parseIntegerLiteral(const std::string& digits, int radix, std::uint64_t& out)
+bool parseIntegerLiteral(std::string_view digits, int radix, std::uint64_t& out)
 {
     if (digits.empty())
         return false;

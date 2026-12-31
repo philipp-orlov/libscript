@@ -549,7 +549,7 @@ void installLibc(Runtime& rt)
     };
 
     for (const LibcFunction* f = kFunctions; f->name; ++f) {
-        std::vector<typed::ParamInfo> params;
+        Vec<typed::ParamInfo> params;
         for (const char* p = f->params; *p; ++p)
             params.push_back(table.param(*p == 'V' ? "args" : "a", typeOf(*p)));
         NativeFunction fn = native(f->name);

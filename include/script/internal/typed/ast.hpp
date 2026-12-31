@@ -10,6 +10,7 @@
 // them; there is no second tree.
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -32,7 +33,15 @@ namespace typed {
 /// A syntax tree goes away together, with the compilation. Its chunks are of the compilers' pool, which collections trim.
 struct Arena : mem::ObjectArena
 {
-    Arena() : ObjectArena(options()) {}
+    Arena() : ObjectArena(options()), texts_(options()) {}
+
+    /// A copy of `text` that stays as long as the tree.
+    StringView text(StringView text)
+    {
+        Char* const to = texts_.allocateArray<Char>(text.size());
+        std::copy(text.begin(), text.end(), to);
+        return {to, text.size()};
+    }
 
 private:
     static mem::Arena::Options options()
@@ -41,6 +50,7 @@ private:
         o.source = &compilePool();
         return o;
     }
+    mem::Arena texts_;
 };
 
 // ----------------------------------------------------------------- kinds ---
@@ -149,13 +159,13 @@ const char* operatorText(UnaryOp op) noexcept;
 struct TypeRef
 {
     Tok predefined = Tok::Eof;          ///< `int`, `string`, ... or Eof
-    std::vector<String> path;           ///< `System.Collections.Generic.List`
-    std::vector<TypeRef*> typeArgs;
+    Vec<String> path;           ///< `System.Collections.Generic.List`
+    Vec<TypeRef*> typeArgs;
     std::uint32_t arrayRank = 0;        ///< number of `[]` suffixes
     bool nullable = false;              ///< a trailing `?`
     bool isVar = false;
     bool isTuple = false;               ///< `(int, string)`
-    std::vector<String> tupleNames;     ///< one per element, possibly empty
+    Vec<String> tupleNames;     ///< one per element, possibly empty
     std::uint32_t line = 0;
     std::uint32_t column = 0;
     /// Filled in by the checker.
@@ -169,7 +179,7 @@ struct TypeConstraint
     bool hasClass = false;            ///< `where T : class`
     bool hasStruct = false;           ///< `where T : struct`
     bool hasNew = false;              ///< `where T : new()`
-    std::vector<TypeRef*> types;      ///< base class and interfaces
+    Vec<TypeRef*> types;      ///< base class and interfaces
     std::uint32_t line = 0;
     std::uint32_t column = 0;
 };
@@ -220,8 +230,8 @@ struct Pattern
     Expr* value = nullptr;             ///< a constant or relational operand
     BinaryOp op = BinaryOp::Less;      ///< which relational test
     bool negated = false;
-    std::vector<Pattern*> children;    ///< and/or/not operands, list elements
-    std::vector<PropertySubpattern> properties;
+    Vec<Pattern*> children;    ///< and/or/not operands, list elements
+    Vec<PropertySubpattern> properties;
     /// Filled in by the checker.
     std::uint32_t bindingSlot = 0;
     bool hasSlot = false;
@@ -289,9 +299,9 @@ struct LiteralExpr : Expr
 
 struct InterpolatedExpr : Expr
 {
-    std::vector<String> parts;   ///< one more than `holes`
-    std::vector<Expr*> holes;
-    std::vector<String> formats;
+    Vec<String> parts;   ///< one more than `holes`
+    Vec<Expr*> holes;
+    Vec<String> formats;
 
     InterpolatedExpr() : Expr(ExprKind::Interpolated) {}
 };
@@ -299,17 +309,17 @@ struct InterpolatedExpr : Expr
 struct NameExpr : Expr
 {
     String name;
-    std::vector<TypeRef*> typeArgs;      ///< `Max<int>(...)`
+    Vec<TypeRef*> typeArgs;      ///< `Max<int>(...)`
     /// Resolution results.
     SymbolKind symbol = SymbolKind::None;
     std::uint32_t slot = 0;              ///< local, parameter or field slot
     const FieldInfo* field = nullptr;
     const PropertyInfo* prop = nullptr;
     const TypeInfo* namedType = nullptr;
-    std::vector<MethodInfo*> group;      ///< candidate methods
+    Vec<MethodInfo*> group;      ///< candidate methods
     /// Generic methods of the same name, instantiated by the call that uses
     /// them. They have no `MethodInfo` until then.
-    std::vector<MethodDecl*> genericGroup;
+    Vec<MethodDecl*> genericGroup;
     /// A local function's synthesized method, when the name is one.
     MethodDecl* localFunction = nullptr;
 
@@ -321,14 +331,14 @@ struct MemberAccessExpr : Expr
     Expr* target = nullptr;         ///< null when the left side named a type
     const TypeInfo* staticTarget = nullptr;
     String name;
-    std::vector<TypeRef*> typeArgs; ///< `x.Map<int>(...)`
+    Vec<TypeRef*> typeArgs; ///< `x.Map<int>(...)`
     bool nullConditional = false;
 
     SymbolKind symbol = SymbolKind::None;
     const FieldInfo* field = nullptr;
     const PropertyInfo* prop = nullptr;
-    std::vector<MethodInfo*> group;
-    std::vector<MethodDecl*> genericGroup;
+    Vec<MethodInfo*> group;
+    Vec<MethodDecl*> genericGroup;
     /// `array.Length` is the one member with no metadata behind it: the
     /// length lives in the cell header, so it gets its own instruction.
     bool arrayLength = false;
@@ -350,7 +360,7 @@ struct Argument
 struct InvocationExpr : Expr
 {
     Expr* callee = nullptr;
-    std::vector<Argument> args;
+    Vec<Argument> args;
     /// Resolution results: exactly one of these is set.
     MethodInfo* method = nullptr;
     bool virtualCall = false;
@@ -392,10 +402,10 @@ struct InitializerEntry
 struct ObjectCreationExpr : Expr
 {
     TypeRef* typeRef = nullptr;      ///< null for a target-typed `new(...)`
-    std::vector<Argument> args;
-    std::vector<InitializerEntry> initializers;
+    Vec<Argument> args;
+    Vec<InitializerEntry> initializers;
     /// Collection initializer elements: `new List<int> { 1, 2, 3 }`.
-    std::vector<Expr*> elements;
+    Vec<Expr*> elements;
     MethodInfo* ctor = nullptr;
 
     ObjectCreationExpr() : Expr(ExprKind::ObjectCreation) {}
@@ -405,7 +415,7 @@ struct ArrayCreationExpr : Expr
 {
     TypeRef* elementTypeRef = nullptr;
     Expr* size = nullptr;                ///< `new int[n]`
-    std::vector<Expr*> elements;         ///< `new int[] { ... }`
+    Vec<Expr*> elements;         ///< `new int[] { ... }`
     bool hasInitializer = false;
 
     ArrayCreationExpr() : Expr(ExprKind::ArrayCreation) {}
@@ -488,14 +498,14 @@ struct LambdaParam
 
 struct LambdaExpr : Expr
 {
-    std::vector<LambdaParam> params;
+    Vec<LambdaParam> params;
     Expr* bodyExpr = nullptr;
     Stmt* bodyBlock = nullptr;
     TypeRef* returnTypeRef = nullptr;
     bool isStatic = false;
     /// Filled in by the checker: the synthesized method and what it captures.
     MethodInfo* method = nullptr;
-    std::vector<std::uint32_t> capturedSlots;
+    Vec<std::uint32_t> capturedSlots;
     bool capturesThis = false;
 
     LambdaExpr() : Expr(ExprKind::Lambda) {}
@@ -556,7 +566,7 @@ struct SwitchArm
 struct SwitchExpr : Expr
 {
     Expr* subject = nullptr;
-    std::vector<SwitchArm> arms;
+    Vec<SwitchArm> arms;
     std::uint32_t subjectSlot = 0;
     /// The conditional chain the checker turned the arms into.
     Expr* lowered = nullptr;
@@ -572,7 +582,7 @@ struct TupleElement
 
 struct TupleExpr : Expr
 {
-    std::vector<TupleElement> elements;
+    Vec<TupleElement> elements;
     MethodInfo* ctor = nullptr;
 
     TupleExpr() : Expr(ExprKind::Tuple) {}
@@ -618,7 +628,7 @@ struct CollectionElement
 /// `[1, 2, ..rest]`, typed by what it is assigned to.
 struct CollectionExpr : Expr
 {
-    std::vector<CollectionElement> elements;
+    Vec<CollectionElement> elements;
     /// Filled in by the checker: how to build the target type.
     MethodInfo* ctor = nullptr;
     MethodInfo* adder = nullptr;
@@ -632,7 +642,7 @@ struct CollectionExpr : Expr
 struct WithExpr : Expr
 {
     Expr* target = nullptr;
-    std::vector<InitializerEntry> initializers;
+    Vec<InitializerEntry> initializers;
     MethodInfo* cloneMethod = nullptr;
 
     WithExpr() : Expr(ExprKind::With) {}
@@ -644,7 +654,7 @@ struct WithExpr : Expr
 /// while it pulls the pieces out.
 struct SequenceExpr : Expr
 {
-    std::vector<Expr*> before;
+    Vec<Expr*> before;
     Expr* value = nullptr;
 
     SequenceExpr() : Expr(ExprKind::Sequence) {}
@@ -662,7 +672,7 @@ struct Stmt
 
 struct BlockStmt : Stmt
 {
-    std::vector<Stmt*> statements;
+    Vec<Stmt*> statements;
 
     BlockStmt() : Stmt(StmtKind::Block) {}
 };
@@ -695,7 +705,7 @@ struct DeconstructTarget
 struct Deconstruction
 {
     TypeRef* typeRef = nullptr;   ///< the `var` or explicit type in front
-    std::vector<DeconstructTarget> targets;
+    Vec<DeconstructTarget> targets;
     /// Filled in by the checker: `Deconstruct` when the source is not a tuple.
     MethodInfo* deconstructor = nullptr;
     std::uint32_t sourceSlot = 0;
@@ -707,7 +717,7 @@ struct Deconstruction
 struct LocalDeclStmt : Stmt
 {
     TypeRef* typeRef = nullptr;
-    std::vector<VarDeclarator> vars;
+    Vec<VarDeclarator> vars;
     bool isConst = false;
     bool isUsing = false;          ///< `using var f = ...;`
     /// `var (a, b) = pair;` instead of the declarators above.
@@ -751,9 +761,9 @@ struct DoWhileStmt : Stmt
 
 struct ForStmt : Stmt
 {
-    std::vector<Stmt*> init;
+    Vec<Stmt*> init;
     Expr* condition = nullptr;
-    std::vector<Expr*> update;
+    Vec<Expr*> update;
     Stmt* body = nullptr;
 
     ForStmt() : Stmt(StmtKind::For) {}
@@ -798,10 +808,10 @@ struct SwitchCaseLabel
 struct SwitchSection
 {
     /// Empty `labels` with `isDefault` marks `default:`.
-    std::vector<Expr*> labels;
-    std::vector<SwitchCaseLabel> patterns;
+    Vec<Expr*> labels;
+    Vec<SwitchCaseLabel> patterns;
     bool isDefault = false;
-    std::vector<Stmt*> statements;
+    Vec<Stmt*> statements;
     std::uint32_t line = 0;
     /// The pattern labels, lowered and joined; null when there are none.
     Expr* test = nullptr;
@@ -810,7 +820,7 @@ struct SwitchSection
 struct SwitchStmt : Stmt
 {
     Expr* subject = nullptr;
-    std::vector<SwitchSection> sections;
+    Vec<SwitchSection> sections;
     /// Set by the checker when any case is a pattern: the subject lives in
     /// this slot and each section's `test` reads it.
     bool usesPatterns = false;
@@ -857,7 +867,7 @@ struct CatchClause
 struct TryStmt : Stmt
 {
     Stmt* body = nullptr;
-    std::vector<CatchClause> catches;
+    Vec<CatchClause> catches;
     Stmt* finallyBlock = nullptr;
 
     TryStmt() : Stmt(StmtKind::Try) {}
@@ -940,14 +950,14 @@ struct MethodDecl
     String name;
     std::uint16_t modifiers = 0;
     TypeRef* returnTypeRef = nullptr;
-    std::vector<ParamDecl> params;
+    Vec<ParamDecl> params;
     Stmt* body = nullptr;
     Expr* expressionBody = nullptr;   ///< `=> expr;`
     bool isConstructor = false;
     /// `: base(...)` or `: this(...)`.
     bool chainsToBase = false;
     bool chainsToThis = false;
-    std::vector<Argument> chainArgs;
+    Vec<Argument> chainArgs;
     std::uint32_t line = 0;
     TypeDecl* owner = nullptr;
     MethodInfo* info = nullptr;      ///< filled in by the checker's declare pass
@@ -955,9 +965,9 @@ struct MethodDecl
     /// `T Max<T>(...)`: the parameters, and what each was bound to in this
     /// instantiation. A declaration with `typeParams` and no `typeArgs` is a
     /// template; the checker never emits it directly.
-    std::vector<String> typeParams;
-    std::vector<TypeConstraint> constraints;
-    std::vector<const TypeInfo*> typeArgs;
+    Vec<String> typeParams;
+    Vec<TypeConstraint> constraints;
+    Vec<const TypeInfo*> typeArgs;
     /// The template this was instantiated from, for diagnostics.
     MethodDecl* genericFrom = nullptr;
     /// Declared inside a method body rather than on a type.
@@ -1019,14 +1029,14 @@ struct TypeDecl
     String name;
     String fullName;
     std::uint16_t modifiers = 0;
-    std::vector<TypeRef*> baseTypes;
-    std::vector<FieldDecl> fields;
-    std::vector<MethodDecl*> methods;
-    std::vector<PropertyDecl> props;
-    std::vector<EnumMemberDecl> enumMembers;
+    Vec<TypeRef*> baseTypes;
+    Vec<FieldDecl> fields;
+    Vec<MethodDecl*> methods;
+    Vec<PropertyDecl> props;
+    Vec<EnumMemberDecl> enumMembers;
     /// A delegate declaration's signature.
     TypeRef* returnTypeRef = nullptr;
-    std::vector<ParamDecl> params;
+    Vec<ParamDecl> params;
     std::uint32_t line = 0;
     TypeInfo* info = nullptr;  ///< filled in by the checker's declare pass
     /// Field initializers are checked once, in the first constructor that
@@ -1036,9 +1046,9 @@ struct TypeDecl
     /// `class Box<T>`: the parameters, and what each was bound to in this
     /// instantiation. A declaration with `typeParams` and no `typeArgs` is a
     /// template: it is cloned per instantiation and never checked directly.
-    std::vector<String> typeParams;
-    std::vector<TypeConstraint> constraints;
-    std::vector<const TypeInfo*> typeArgs;
+    Vec<String> typeParams;
+    Vec<TypeConstraint> constraints;
+    Vec<const TypeInfo*> typeArgs;
     /// The template this was instantiated from, for diagnostics.
     TypeDecl* genericFrom = nullptr;
     /// A `record` gets its members synthesized before the declare pass.
@@ -1048,17 +1058,17 @@ struct TypeDecl
 
 struct CompilationUnit
 {
-    std::vector<String> usings;
+    Vec<String> usings;
     /// `using static Math;` -- the members of these types are in scope
     /// unqualified.
-    std::vector<String> staticUsings;
-    std::vector<TypeDecl*> types;
+    Vec<String> staticUsings;
+    Vec<TypeDecl*> types;
     /// Top-level statements, wrapped into a synthesized entry point.
-    std::vector<Stmt*> topLevel;
+    Vec<Stmt*> topLevel;
     /// Functions declared beside the top-level statements. They become static
     /// methods of the same synthesized class, which is what makes them visible
     /// before the line that declares them.
-    std::vector<MethodDecl*> topLevelMethods;
+    Vec<MethodDecl*> topLevelMethods;
     std::string sourceName;
 };
 

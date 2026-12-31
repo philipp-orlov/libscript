@@ -10,11 +10,8 @@
 #pragma once
 
 #include <cstdint>
-#include <memory>
 #include <string>
 #include <string_view>
-#include <unordered_map>
-#include <vector>
 
 #include "script/internal/ecmascript/ast.hpp"
 #include "script/internal/lua/lexer.hpp"
@@ -26,15 +23,19 @@ namespace lua {
 struct Function;
 struct Expr;
 struct Stat;
-using ExprPtr = std::unique_ptr<Expr>;
-using StatPtr = std::unique_ptr<Stat>;
-using Block = std::vector<StatPtr>;
+using ecmascript::NameRef;
+using ecmascript::TreeSpan;
+/// In the memory of the thread's newest tree, as all of the Lua tree is: nobody destroys it.
+using ExprPtr = Expr*;
+using StatPtr = Stat*;
+using Block = TreeSpan<StatPtr>;
+using ExprList = TreeSpan<ExprPtr>;
 
 /// One local variable (a parameter, a `local`, a loop variable).
 struct Local
 {
-    String name;
-    String js;               ///< its name in the lowered program, unique in the chunk
+    NameRef name;
+    NameRef js;              ///< its name in the lowered program, unique in the chunk
     bool assigned = false;   ///< written somewhere after its declaration
     bool close = false;      ///< `<close>`
     Function* function = nullptr;  ///< set for `local function f`: what a call of `f` calls while it is not assigned
@@ -91,8 +92,8 @@ enum class Op : std::uint8_t
 
 struct Field
 {
-    ExprPtr key;  ///< null: positional
-    ExprPtr value;
+    ExprPtr key = nullptr;  ///< null: positional
+    ExprPtr value = nullptr;
 };
 
 struct Expr
@@ -101,19 +102,19 @@ struct Expr
     Op op = Op::Add;
     std::uint32_t line = 0;
     double number = 0;
-    String text;  ///< a string's text, a global's or a method's name
+    NameRef text;  ///< a string's text, a global's or a method's name
     Local* local = nullptr;
-    ExprPtr a, b;
-    std::vector<ExprPtr> list;   ///< a call's arguments
-    std::vector<Field> fields;   ///< a table constructor's fields
-    std::unique_ptr<Function> function;
+    ExprPtr a = nullptr, b = nullptr;
+    ExprList list;               ///< a call's arguments
+    TreeSpan<Field> fields;      ///< a table constructor's fields
+    Function* function = nullptr;
 };
 
 struct Function
 {
     std::uint32_t line = 0;
-    String name;  ///< for stack traces
-    std::vector<Local*> params;
+    NameRef name;  ///< for stack traces
+    TreeSpan<Local*> params;
     bool vararg = false;
     Block body;
     /// Every `return` gives at most one value, and none of them a call or `...`: a call of it needs no unpacking.
@@ -138,25 +139,25 @@ enum class SK : std::uint8_t
     LocalFunction,  ///< local function locals[0]  (function in values[0])
 };
 
+struct ElseIf
+{
+    ExprPtr cond;
+    Block body;
+};
+
 struct Stat
 {
     SK kind = SK::Do;
     std::uint32_t line = 0;
-    std::vector<Local*> locals;
-    std::vector<ExprPtr> targets;
-    std::vector<ExprPtr> values;
-    ExprPtr cond;
+    TreeSpan<Local*> locals;
+    ExprList targets;
+    ExprList values;
+    ExprPtr cond = nullptr;
     Block body;
-    std::vector<std::pair<ExprPtr, Block>> elseIfs;
+    TreeSpan<ElseIf> elseIfs;
     Block orElse;
     bool hasElse = false;
-    String label;
-};
-
-struct Chunk
-{
-    std::unique_ptr<Function> main;
-    std::vector<std::unique_ptr<Local>> locals;
+    NameRef label;
 };
 
 class Parser
@@ -166,41 +167,52 @@ public:
 
     /// The source as an expression list (`return <source>`) when it is one, as the interactive prompt reads it, so that
     /// `6 * 7` evaluates to 42; as a chunk otherwise. Throws the chunk's `Error(SyntaxError)` when it is neither.
-    Chunk parse();
+    Function* parse();
     /// The whole chunk. Throws `Error(SyntaxError)`.
-    Chunk parseChunk();
+    Function* parseChunk();
     /// The source read as `return <source>`, which is how an expression evaluates (the interactive prompt does the
     /// same). Throws `Error(SyntaxError)` when it is not one expression list.
-    Chunk parseExpression();
-    Chunk parseEither();
+    Function* parseExpression();
+    Function* parseEither();
 
 private:
-    const Token& peek(std::size_t ahead = 0) const noexcept
+    const Token& peek() const noexcept { return cur_; }
+    Tok type() const noexcept { return cur_.type; }
+    /// The type of the token after the current one.
+    Tok nextType()
     {
-        const std::size_t i = pos_ + ahead;
-        return i < toks_.size() ? toks_[i] : toks_.back();
+        if (!ahead_) {
+            next_ = lexer_.next();
+            ahead_ = true;
+        }
+        return next_.type;
     }
-    Tok type(std::size_t ahead = 0) const noexcept { return peek(ahead).type; }
     bool is(Tok t) const noexcept { return type() == t; }
-    const Token& advance() { return toks_[pos_ < toks_.size() - 1 ? pos_++ : pos_]; }
+    Token advance()
+    {
+        const Token was = cur_;
+        cur_ = ahead_ ? next_ : lexer_.next();
+        ahead_ = false;
+        return was;
+    }
     bool eat(Tok t);
     void expect(Tok t, const char* what);
     void expectMatch(Tok t, Tok open, std::uint32_t openLine);
     [[noreturn]] void fail(const std::string& message) const;
     [[noreturn]] void fail(std::uint32_t line, const std::string& message) const;
     std::string near() const;
-    String name();
+    NameRef name();
 
     // ---- scopes ----
     struct FunctionState
     {
         Function* function = nullptr;
-        std::vector<std::vector<Local*>> blocks;
+        Vec<Vec<Local*>> blocks;
         int loops = 0;
     };
-    std::vector<FunctionState> functions_;
-    Local* declare(const String& name);
-    Local* resolve(const String& name) const;
+    Vec<FunctionState> functions_;
+    Local* declare(NameRef name);
+    Local* resolve(NameRef name) const;
     void openBlock() { functions_.back().blocks.emplace_back(); }
     void closeBlock() { functions_.back().blocks.pop_back(); }
     void activate(Local* local) { functions_.back().blocks.back().push_back(local); }
@@ -216,33 +228,31 @@ private:
     StatPtr returnStatement(std::uint32_t at);
     StatPtr exprStatement();
     /// The assignment or call whose first expressions are `parsed`.
-    StatPtr finishExprStatement(std::uint32_t at, std::vector<ExprPtr> parsed);
-    std::unique_ptr<Function> functionBody(std::uint32_t at, const String& name, bool isMethod);
+    StatPtr finishExprStatement(std::uint32_t at, ExprList parsed);
+    Function* functionBody(std::uint32_t at, NameRef name, bool isMethod);
 
     // ---- expressions ----
     ExprPtr expression(int limit = 0);
     ExprPtr expressionFrom(ExprPtr left, int limit);
-    std::vector<ExprPtr> expressionList();
+    ExprList expressionList();
     ExprPtr simpleExpression();
     ExprPtr primaryExpression();
     ExprPtr suffixedExpression();
     ExprPtr tableConstructor();
-    std::vector<ExprPtr> callArguments();
-    ExprPtr nameExpression(const String& name, std::uint32_t at);
+    ExprList callArguments();
+    ExprPtr nameExpression(NameRef name, std::uint32_t at);
 
-    Chunk finish(std::unique_ptr<Function> main);
-
-    std::vector<Token> toks_;
-    std::size_t pos_ = 0;
     std::string name_;
-    std::vector<std::unique_ptr<Local>> locals_;
-    std::unordered_map<String, int> nameCounts_;
+    Lexer lexer_;
+    Token cur_, next_;
+    bool ahead_ = false;  ///< `next_` is read
+    PoolMap<const ecmascript::Name*, int> nameCounts_;
     std::size_t depth_ = 0;
 };
 
 /// The chunk as the engine's syntax tree: a program whose one statement calls the chunk's function, so the program's
 /// value is what the chunk returns.
-ecmascript::NodePtr lower(Chunk& chunk, const std::string& name);
+ecmascript::NodePtr lower(Function& main, const std::string& name);
 
 /// Parse and lower a source. Throws `Error(SyntaxError)`.
 ecmascript::NodePtr compile(std::string_view source, const std::string& name);

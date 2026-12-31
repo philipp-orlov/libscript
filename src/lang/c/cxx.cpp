@@ -55,7 +55,7 @@ const Parser::Field* Parser::findField(const ClassInfo& info, const String& name
     return nullptr;
 }
 
-const std::vector<Parser::FuncInfo>* Parser::findMethods(const ClassInfo& info, const String& name) const
+const Vec<Parser::FuncInfo>* Parser::findMethods(const ClassInfo& info, const String& name) const
 {
     const ClassInfo* owner = methodOwner(info, name);
     return owner ? &owner->methods.at(name) : nullptr;
@@ -157,7 +157,7 @@ void Parser::memberDeclaration(ClassInfo& info, std::uint16_t access)
         // A destructor has nothing to do here: the collector owns the memory.
         // An empty one is accepted so ordinary classes compile; a body is not.
         advance();
-        if (!is(Tok::Identifier) || advance().text != info.name)
+        if (!is(Tok::Identifier) || advance().text() != info.name)
             fail(at, "a destructor is named after its class");
         expect(Tok::LParen, "'('");
         expect(Tok::RParen, "')'");
@@ -193,7 +193,7 @@ void Parser::memberDeclaration(ClassInfo& info, std::uint16_t access)
         default: break;
     }
     const bool isExplicit = eat(Tok::Explicit);
-    if (is(Tok::Identifier) && peek().text == info.name && type(1) == Tok::LParen) {
+    if (is(Tok::Identifier) && peek().view() == info.name && type(1) == Tok::LParen) {
         advance();
         constructorDefinition(info, access, at);
         return;
@@ -225,7 +225,7 @@ void Parser::memberDeclaration(ClassInfo& info, std::uint16_t access)
         if (eat(Tok::Assign)) {
             init = initializer(d.type, &d, d.line);
         } else if (is(Tok::LBrace)) {
-            std::vector<Typed> args = arguments();
+            Vec<Typed> args = arguments();
             init = construct(d.type, args, d.line, d.column).expr;
         } else if (d.type.kind == Kind::Struct && d.pointers == 0) {
             // A member object is built with its owner -- unless its class
@@ -270,10 +270,10 @@ void Parser::methodDefinition(ClassInfo& info, const Specifiers& spec, Declarato
     fi.isStatic = spec.isStatic;
     fi.isVirtual = spec.isVirtual;
     fi.access = access;
-    std::vector<CType> types;
-    std::vector<String> names;
-    std::vector<bool> scalarPointer;
-    std::vector<T::ParamDecl> params = parameters(fi, types, names, scalarPointer);
+    Vec<CType> types;
+    Vec<String> names;
+    Vec<bool> scalarPointer;
+    Vec<T::ParamDecl> params = parameters(fi, types, names, scalarPointer);
     if (fi.variadic)
         fail(at, "variadic functions are not supported");
     while (is(Tok::Const) || is(Tok::Noexcept))
@@ -296,7 +296,7 @@ void Parser::methodDefinition(ClassInfo& info, const Specifiers& spec, Declarato
     // A method with the signature of a virtual one in a base class overrides
     // it, whether or not `override` was written.
     if (!info.base.empty()) {
-        if (const std::vector<FuncInfo>* inherited = findMethods(*classNamed(info.base), d.name)) {
+        if (const Vec<FuncInfo>* inherited = findMethods(*classNamed(info.base), d.name)) {
             for (const FuncInfo& m : *inherited) {
                 bool same = m.params.size() == fi.params.size();
                 for (std::size_t i = 0; same && i < fi.params.size(); ++i)
@@ -312,7 +312,7 @@ void Parser::methodDefinition(ClassInfo& info, const Specifiers& spec, Declarato
         fi.isVirtual = true;
         info.isAbstract = true;
     }
-    std::vector<FuncInfo>& overloads = info.methods[d.name];
+    Vec<FuncInfo>& overloads = info.methods[d.name];
     if (!inClass) {
         // Out of line: the class body declared it, and knows its access,
         // storage and virtuality.
@@ -383,10 +383,10 @@ void Parser::constructorDefinition(ClassInfo& info, std::uint16_t access, std::u
     FuncInfo fi;
     fi.returnType = CType::of(Kind::Void);
     fi.access = access;
-    std::vector<CType> types;
-    std::vector<String> names;
-    std::vector<bool> scalarPointer;
-    std::vector<T::ParamDecl> params = parameters(fi, types, names, scalarPointer);
+    Vec<CType> types;
+    Vec<String> names;
+    Vec<bool> scalarPointer;
+    Vec<T::ParamDecl> params = parameters(fi, types, names, scalarPointer);
     while (is(Tok::Noexcept))
         advance();
     bool defaulted = false;
@@ -450,8 +450,8 @@ void Parser::constructorDefinition(ClassInfo& info, std::uint16_t access, std::u
     info.decl->methods.push_back(method);
 }
 
-void Parser::constructorBody(ClassInfo& info, T::MethodDecl* method, const std::vector<CType>& types,
-                             const std::vector<String>& names, const FuncInfo& fi)
+void Parser::constructorBody(ClassInfo& info, T::MethodDecl* method, const Vec<CType>& types,
+                             const Vec<String>& names, const FuncInfo& fi)
 {
     pushScope();
     for (std::size_t i = 0; i < names.size(); ++i) {
@@ -465,14 +465,14 @@ void Parser::constructorBody(ClassInfo& info, T::MethodDecl* method, const std::
     currentClass_ = &info;
     currentStatic_ = false;
 
-    std::vector<Stmt*> inits;
+    Vec<Stmt*> inits;
     if (eat(Tok::Colon)) {
         do {
             const std::uint32_t at = line();
             const std::uint32_t col = column();
             skipQualifier();
             const String target = expectName("a member or the base class");
-            std::vector<Typed> args = arguments();
+            Vec<Typed> args = arguments();
             if (target == info.base) {
                 const ClassInfo& base = *classNamed(info.base);
                 if (base.ctors.empty()) {
@@ -532,7 +532,7 @@ void Parser::outOfLineDefinition(const Specifiers& spec, Declarator decl)
     if (eat(Tok::Assign)) {
         init = initializer(decl.type, &decl, decl.line);
     } else if (is(Tok::LParen) || is(Tok::LBrace)) {
-        std::vector<Typed> args = arguments();
+        Vec<Typed> args = arguments();
         init = construct(decl.type, args, decl.line, decl.column).expr;
     }
     expect(Tok::Semicolon, "';'");
@@ -550,8 +550,8 @@ void Parser::outOfLineDefinition(const Specifiers& spec, Declarator decl)
 
 // ---------------------------------------------------------- calls, members ---
 
-const Parser::FuncInfo& Parser::pickOverload(const std::vector<FuncInfo>& overloads,
-                                             const std::vector<Typed>& args, const std::string& what,
+const Parser::FuncInfo& Parser::pickOverload(const Vec<FuncInfo>& overloads,
+                                             const Vec<Typed>& args, const std::string& what,
                                              std::uint32_t at) const
 {
     if (overloads.size() == 1 && !cpp()) {
@@ -624,10 +624,10 @@ const Parser::FuncInfo& Parser::pickOverload(const std::vector<FuncInfo>& overlo
 Parser::Typed Parser::methodCall(Expr* target, const ClassInfo& owner, const String& name,
                                  std::uint32_t at, std::uint32_t col)
 {
-    const std::vector<FuncInfo>* overloads = findMethods(owner, name);
+    const Vec<FuncInfo>* overloads = findMethods(owner, name);
     if (!overloads)
         fail(at, "'" + toUtf8(owner.name) + "' has no method '" + toUtf8(name) + "'");
-    std::vector<Typed> args = arguments();
+    Vec<Typed> args = arguments();
     const std::string what = toUtf8(owner.name) + "::" + toUtf8(name);
     const FuncInfo& fi = pickOverload(*overloads, args, what, at);
     checkAccess(*methodOwner(owner, name), fi.access, name, at);
@@ -688,7 +688,7 @@ Parser::Typed Parser::staticMember(const ClassInfo& info, std::uint32_t at, std:
     // `Base::method(...)` inside a subclass calls the base's version.
     if (currentClass_ && !currentStatic_ && currentClass_->name != info.name &&
         isSubclass(currentClass_->name, info.name) && is(Tok::LParen)) {
-        if (const std::vector<FuncInfo>* overloads = findMethods(info, name)) {
+        if (const Vec<FuncInfo>* overloads = findMethods(info, name)) {
             if (!overloads->front().isStatic)
                 return methodCall(node<T::BaseExpr>(at, col), info, name, at, col);
         }
@@ -715,7 +715,7 @@ Parser::Typed Parser::staticMember(const ClassInfo& info, std::uint32_t at, std:
 
 /// `T(args)`, `T{args}`, `new T(args)`, `T x(args)`: a value of `type` from
 /// its arguments. A scalar takes one argument and converts it.
-Parser::Typed Parser::construct(const CType& type, std::vector<Typed>& args, std::uint32_t at,
+Parser::Typed Parser::construct(const CType& type, Vec<Typed>& args, std::uint32_t at,
                                 std::uint32_t col)
 {
     const bool braced = lastArgsBraced_;
@@ -891,7 +891,7 @@ Parser::Typed Parser::functionalCast(const CType& type, std::uint32_t at, std::u
 {
     if (!is(Tok::LParen) && !is(Tok::LBrace))
         fail(at, "expected '(' after the type");
-    std::vector<Typed> args = arguments();
+    Vec<Typed> args = arguments();
     return construct(type, args, at, col);
 }
 
@@ -902,8 +902,8 @@ Parser::Typed Parser::newExpression()
     const std::uint32_t col = column();
     expect(Tok::New, "'new'");
     Specifiers spec;
-    if (is(Tok::Identifier) && hostClassNamed(peek().text) && !structs_.count(peek().text)) {
-        spec.base = CType::structOf(advance().text);  // `new Vec2(1, 2)` on a host class
+    if (is(Tok::Identifier) && hostClassNamed(peek().text()) && !structs_.count(peek().text())) {
+        spec.base = CType::structOf(advance().text());  // `new Vec2(1, 2)` on a host class
         spec.any = true;
     } else {
         spec = specifiers();
@@ -920,11 +920,11 @@ Parser::Typed Parser::newExpression()
         if (is(Tok::LBrace))
             fail(at, "'new T[n]{...}' is not supported; assign the elements");
         Typed result;
-        result.type = CType::arrayOf(spec.base);
+        result.type = CType::arrayOf(arena_, spec.base);
         result.expr = arrayInitializer(result.type, coerce(n, CType::of(Kind::Int)), at);
         return result;
     }
-    std::vector<Typed> args;
+    Vec<Typed> args;
     if (is(Tok::LParen) || is(Tok::LBrace))
         args = arguments();
     else
@@ -1032,7 +1032,7 @@ Parser::Stmt* Parser::throwStatement()
         t->value = v.expr;
     } else if (v.type.kind == Kind::Str) {
         // `throw "message"`: wrapped, so a `catch (const std::exception&)` sees it.
-        std::vector<Typed> args{v};
+        Vec<Typed> args{v};
         t->value = construct(CType::structOf(ascii("System.Exception")), args, t->line, 0).expr;
     } else {
         fail(t->line, "throw a std::exception type, such as std::runtime_error(\"message\")");
@@ -1057,7 +1057,7 @@ Parser::Stmt* Parser::rangeFor(const Specifiers& spec, Declarator decl, std::uin
         case Kind::Array:
         case Kind::Vector: element = *sequence.type.elem; break;
         case Kind::Str: element = CType::of(Kind::Char); break;
-        case Kind::Map: element = CType::pairOf(*sequence.type.elem, *sequence.type.elem2); break;
+        case Kind::Map: element = CType::pairOf(arena_, *sequence.type.elem, *sequence.type.elem2); break;
         default: fail(at, "a range-for needs an array, a std::vector, a std::map or a std::string, not " +
                               describe(sequence.type));
     }
@@ -1096,7 +1096,7 @@ void Parser::namespaceBlock()
 {
     expect(Tok::Namespace, "'namespace'");
     if (is(Tok::Identifier)) {
-        namespaces_.insert(advance().text);
+        namespaces_.insert(advance().text());
         while (eat(Tok::ColonColon))
             namespaces_.insert(expectName("a namespace name"));
     }
@@ -1131,7 +1131,7 @@ void Parser::usingDirective()
     }
     if (is(Tok::Identifier) && type(1) == Tok::Assign) {
         // `using Name = type;` is a typedef.
-        const String name = advance().text;
+        const String name = advance().text();
         advance();
         Specifiers spec = specifiers();
         if (!spec.any || spec.isAuto)
@@ -1153,7 +1153,7 @@ bool Parser::skipQualifier()
 {
     bool skipped = false;
     while (is(Tok::Identifier) && type(1) == Tok::ColonColon && type(2) == Tok::Identifier &&
-           namespaces_.count(peek().text) && !structs_.count(peek().text)) {
+           namespaces_.count(peek().text()) && !structs_.count(peek().text())) {
         advance();
         advance();
         skipped = true;
@@ -1175,12 +1175,12 @@ void Parser::expectCloseAngle()
     fail(std::string("expected '>' but found ") + tokenName(type()));
 }
 
-std::vector<CType> Parser::templateArguments(std::size_t count, const char* what)
+Vec<CType> Parser::templateArguments(std::size_t count, const char* what)
 {
     if (!is(Tok::Lt))
         fail(std::string(what) + " needs its type arguments: " + what + "<...>");
     advance();
-    std::vector<CType> out;
+    Vec<CType> out;
     for (std::size_t i = 0; i < count; ++i) {
         Specifiers spec = specifiers();
         if (!spec.any || spec.isAuto)
@@ -1202,25 +1202,25 @@ std::vector<CType> Parser::templateArguments(std::size_t count, const char* what
 /// class name (the `std::` already skipped).
 CType Parser::typeName(std::uint32_t at)
 {
-    const String word = advance().text;
+    const String word = advance().text();
     if (word == u"string")
         return CType::of(Kind::Str);
     if (word == u"vector") {
-        std::vector<CType> args = templateArguments(1, "std::vector");
+        Vec<CType> args = templateArguments(1, "std::vector");
         if (args[0].kind == Kind::Array)
             fail(at, "a std::vector of arrays is not supported; use a vector of vectors");
-        return CType::vectorOf(args[0]);
+        return CType::vectorOf(arena_, args[0]);
     }
     if (word == u"map" || word == u"unordered_map") {
-        std::vector<CType> args = templateArguments(2, "std::map");
+        Vec<CType> args = templateArguments(2, "std::map");
         const CType& key = args[0];
         if (!(key.isNumeric() || key.kind == Kind::Str || key.kind == Kind::Bool))
             fail(at, "a std::map key must be a number, a character, a bool or a std::string");
-        return CType::mapOf(key, args[1]);
+        return CType::mapOf(arena_, key, args[1]);
     }
     if (word == u"pair") {
-        std::vector<CType> args = templateArguments(2, "std::pair");
-        return CType::pairOf(args[0], args[1]);
+        Vec<CType> args = templateArguments(2, "std::pair");
+        return CType::pairOf(arena_, args[0], args[1]);
     }
     if (const char* engine = exceptionTypeFor(word))
         return CType::structOf(ascii(engine));
@@ -1409,7 +1409,7 @@ Parser::Expr* Parser::vectorFill(const CType& type, Expr* count, Typed* value, s
             n.line = at;
             n.typeRef = typeRef(CType::of(Kind::Int), at);
             method->params.push_back(std::move(n));
-            std::vector<Expr*> innerArgs;
+            Vec<Expr*> innerArgs;
             for (std::size_t i = 0; i < inner->args.size(); ++i) {
                 T::ParamDecl p;
                 p.name = ascii("p" + std::to_string(i));
@@ -1454,7 +1454,7 @@ Parser::Expr* Parser::vectorFill(const CType& type, Expr* count, Typed* value, s
             body->statements.push_back(ret);
             method->body = body;
         }
-        std::vector<Expr*> args{count};
+        Vec<Expr*> args{count};
         for (const T::Argument& a : inner->args)
             args.push_back(a.value);
         return invoke(globalRef(helperName, at), args, at);
@@ -1512,7 +1512,7 @@ Parser::Expr* Parser::vectorFill(const CType& type, Expr* count, Typed* value, s
         body->statements.push_back(ret);
         method->body = body;
     }
-    std::vector<Expr*> args{count};
+    Vec<Expr*> args{count};
     if (value)
         args.push_back(coerce(*value, elem));
     return invoke(globalRef(helperName, at), args, at);
@@ -1529,7 +1529,7 @@ Parser::Typed Parser::stringMember(Typed base, const String& name, std::uint32_t
 {
     const std::string ascii8 = toUtf8(name);
     const bool call = is(Tok::LParen);
-    std::vector<Typed> args;
+    Vec<Typed> args;
     if (call)
         args = arguments();
     auto need = [&](std::size_t n, const char* shape) {
@@ -1557,7 +1557,7 @@ Parser::Typed Parser::stringMember(Typed base, const String& name, std::uint32_t
     if (ascii8 == "substr") {
         if (!call || args.empty() || args.size() > 2)
             fail(at, "std::string::substr is called as s.substr(pos) or s.substr(pos, count)");
-        std::vector<Expr*> a{base.expr, coerce(args[0], CType::of(Kind::Int))};
+        Vec<Expr*> a{base.expr, coerce(args[0], CType::of(Kind::Int))};
         if (args.size() == 2)
             a.push_back(coerce(args[1], CType::of(Kind::Int)));
         result.expr = invoke(libcRef("__substr", at), a, at, col);
@@ -1645,7 +1645,7 @@ Parser::Typed Parser::vectorMember(Typed base, const String& name, std::uint32_t
     const std::string ascii8 = toUtf8(name);
     const CType elem = *base.type.elem;
     const bool call = is(Tok::LParen);
-    std::vector<Typed> args;
+    Vec<Typed> args;
     if (call)
         args = arguments();
     auto need = [&](std::size_t n, const char* shape) {
@@ -1731,7 +1731,7 @@ Parser::Typed Parser::mapMember(Typed base, const String& name, std::uint32_t at
 {
     const std::string ascii8 = toUtf8(name);
     const bool call = is(Tok::LParen);
-    std::vector<Typed> args;
+    Vec<Typed> args;
     if (call)
         args = arguments();
     auto need = [&](std::size_t n, const char* shape) {
@@ -1827,7 +1827,7 @@ Parser::Typed Parser::stdFunction(const String& name, std::uint32_t at, std::uin
         fail(at, "std::sort is not supported; sort with a loop");
     if (ascii8 == "getline")
         fail(at, "std::getline is not supported: there is no input stream");
-    std::vector<Typed> args = arguments();
+    Vec<Typed> args = arguments();
     if (ascii8 == "to_string") {
         if (args.size() != 1 || !args[0].expr)
             fail(at, "std::to_string takes one value");

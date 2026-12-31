@@ -19,6 +19,9 @@
 
 namespace script {
 namespace internal {
+namespace typed {
+struct Arena;
+}
 namespace c {
 
 enum class Tok : std::uint8_t
@@ -153,23 +156,38 @@ const char* tokenName(Tok t) noexcept;
 struct Token
 {
     Tok type = Tok::Eof;
-    std::uint32_t line = 1;
-    std::uint32_t column = 1;
-    String text;  ///< identifier name or string value
-    std::int64_t intValue = 0;
-    double realValue = 0;
     bool isUnsigned = false;
     bool isLong = false;
     bool isFloat = false;
+    std::uint32_t line = 1;
+    std::uint32_t column = 1;
+    std::uint32_t length = 0;  ///< of `chars`
+    union
+    {
+        std::int64_t intValue = 0;  ///< of an integer or a character
+        double realValue;           ///< of a FloatLit
+        const Char* chars;          ///< identifier name or string value, in the arena
+    };
+
+    void setText(StringView text) noexcept
+    {
+        chars = text.data();
+        length = std::uint32_t(text.size());
+    }
+    /// Empty for a token without one.
+    StringView view() const noexcept { return length ? StringView(chars, length) : StringView(); }
+    String text() const { return String(view()); }
 };
+static_assert(sizeof(Token) == 24 && std::is_trivially_copyable_v<Token>);
 
 class Lexer
 {
 public:
-    Lexer(std::string_view source, std::string name, bool cpp = false);
+    /// `name`, the source's in messages, must outlive the lexer. The texts of the tokens go to `arena`.
+    Lexer(std::string_view source, const std::string& name, typed::Arena& arena, bool cpp = false);
 
     /// The whole stream, ending in `Eof`. Throws `Error(SyntaxError)`.
-    std::vector<Token> tokenize();
+    Vec<Token> tokenize();
 
     [[noreturn]] static void fail(const std::string& sourceName, std::uint32_t line,
                                   const std::string& message);
@@ -183,28 +201,29 @@ private:
 
     /// Skip whitespace and comments; returns true at the start of a line.
     void skipSpace();
-    void directive(std::vector<Token>& out);
-    bool readToken(std::vector<Token>& out);
+    void directive(Vec<Token>& out);
+    bool readToken(Vec<Token>& out);
     Token readNumber();
     Token readChar();
     Token readString();
     Token readIdentifier();
     std::uint32_t readEscape();
-    void emit(std::vector<Token>& out, Token token);
+    void emit(Vec<Token>& out, const Token& token);
 
     std::string_view src_;
-    std::string name_;
+    const std::string& name_;
+    typed::Arena& arena_;
     bool cpp_ = false;
     std::size_t pos_ = 0;
     std::size_t lineStart_ = 0;
     std::uint32_t line_ = 1;
     bool atLineStart_ = true;
     /// Object-like macros, by name, as the tokens that replace them.
-    std::unordered_map<String, std::vector<Token>> macros_;
+    PoolMap<String, Vec<Token>> macros_;
     int expansionDepth_ = 0;
 };
 
-Tok keywordOf(StringView word, bool cpp) noexcept;
+Tok keywordOf(std::string_view word, bool cpp) noexcept;
 
 }  // namespace c
 }  // namespace internal

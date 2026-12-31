@@ -24,14 +24,14 @@ namespace {
 
 /// The C type a C#-spelled host signature stands for; null when C has no
 /// spelling for it (generics, delegates, nullable types).
-bool cTypeOf(const std::string& spelled, c::CType& out)
+bool cTypeOf(Arena& arena, const std::string& spelled, c::CType& out)
 {
     using Kind = c::CType::Kind;
     if (spelled.size() > 2 && spelled.compare(spelled.size() - 2, 2, "[]") == 0) {
         c::CType element;
-        if (!cTypeOf(spelled.substr(0, spelled.size() - 2), element))
+        if (!cTypeOf(arena, spelled.substr(0, spelled.size() - 2), element))
             return false;
-        out = element.kind == Kind::Char ? c::CType::of(Kind::Str) : c::CType::arrayOf(element);
+        out = element.kind == Kind::Char ? c::CType::of(Kind::Str) : c::CType::arrayOf(arena, element);
         return true;
     }
     struct Named
@@ -64,9 +64,9 @@ bool cTypeOf(const std::string& spelled, c::CType& out)
     return true;
 }
 
-std::vector<c::HostClassSpec> hostClassSpecs(const ContextImpl& ctx)
+Vec<c::HostClassSpec> hostClassSpecs(Arena& arena, const ContextImpl& ctx)
 {
-    std::vector<c::HostClassSpec> specs;
+    Vec<c::HostClassSpec> specs;
     for (const auto& info : ctx.hostClasses) {
         c::HostClassSpec spec;
         spec.name = fromUtf8(info->name);
@@ -76,10 +76,10 @@ std::vector<c::HostClassSpec> hostClassSpecs(const ContextImpl& ctx)
             m.isStatic = member.spec.isStatic;
             m.isMethod = member.spec.kind == HostMember::Method || member.spec.kind == HostMember::Constructor;
             m.isConstructor = member.spec.kind == HostMember::Constructor;
-            bool ok = cTypeOf(member.spec.csharpReturn, m.result);
+            bool ok = cTypeOf(arena, member.spec.csharpReturn, m.result);
             for (const std::string& p : member.spec.csharpParams) {
                 c::CType t;
-                ok = ok && cTypeOf(p, t);
+                ok = ok && cTypeOf(arena, p, t);
                 m.params.push_back(t);
             }
             if (!ok)
@@ -104,7 +104,7 @@ std::shared_ptr<CompiledUnit> compileCFamily(ContextImpl& ctx, std::string_view 
     rt.beforeCompile();
     c::installLibc(rt);
     Arena arena;
-    c::Parser parser(source, std::string(name), arena, hostClassSpecs(ctx),
+    c::Parser parser(source, std::string(name), arena, hostClassSpecs(arena, ctx),
                      language == Language::Cpp ? c::Dialect::Cpp : c::Dialect::C);
     CompilationUnit* unit = parser.parseUnit();
 

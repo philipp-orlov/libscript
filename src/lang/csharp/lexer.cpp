@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "base/number.hpp"
-#include "script/internal/typed/lexer.hpp"
+#include "script/internal/typed/ast.hpp"
 
 #include <cstdlib>
 #include <unordered_map>
@@ -36,9 +36,9 @@ bool isHex(char c) noexcept
     return isDigit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
 }
 
-const std::unordered_map<std::string, Tok>& keywordTable()
+const std::unordered_map<std::string_view, Tok>& keywordTable()
 {
-    static const std::unordered_map<std::string, Tok> table = {
+    static const std::unordered_map<std::string_view, Tok> table = {
         {"abstract", Tok::Abstract},   {"as", Tok::As},
         {"base", Tok::Base},           {"bool", Tok::Bool},
         {"break", Tok::Break},         {"byte", Tok::Byte},
@@ -163,7 +163,7 @@ const char* tokenName(Tok t) noexcept
     }
     for (const auto& entry : keywordTable()) {
         if (entry.second == t)
-            return entry.first.c_str();
+            return entry.first.data();
     }
     return "token";
 }
@@ -219,22 +219,16 @@ bool typeKeyword(Tok t) noexcept
     }
 }
 
-Tok keywordOf(StringView word) noexcept
+Tok keywordOf(std::string_view word) noexcept
 {
-    std::string narrow;
-    narrow.reserve(word.size());
-    for (Char c : word) {
-        if (c >= 128)
-            return Tok::Identifier;
-        narrow.push_back(char(c));
-    }
-    const auto it = keywordTable().find(narrow);
+    const auto it = keywordTable().find(word);
     return it == keywordTable().end() ? Tok::Identifier : it->second;
 }
 
 // --------------------------------------------------------------- lexer ---
 
-Lexer::Lexer(std::string_view source, std::string name) : src_(source), name_(std::move(name))
+Lexer::Lexer(std::string_view source, const std::string& name, Arena& arena)
+    : src_(source), name_(name), arena_(arena)
 {
     // A UTF-8 byte order mark is not part of the program.
     if (src_.size() >= 3 && std::uint8_t(src_[0]) == 0xEF && std::uint8_t(src_[1]) == 0xBB &&
@@ -303,9 +297,9 @@ void Lexer::skipSpace()
     }
 }
 
-std::vector<Token> Lexer::tokenize()
+Vec<Token> Lexer::tokenize()
 {
-    std::vector<Token> tokens;
+    Vec<Token> tokens;
     for (;;) {
         Token t = next();
         const bool done = t.type == Tok::Eof;
@@ -433,9 +427,11 @@ Token Lexer::readIdentifier()
     t.line = line_;
     t.column = std::uint32_t(start - lineStart_ + 1);
     const std::size_t nameStart = start + (verbatim ? 1 : 0);
-    t.text = fromUtf8(src_.substr(nameStart, pos_ - nameStart));
+    const std::string_view word = src_.substr(nameStart, pos_ - nameStart);
     // `@class` is the identifier `class`, not the keyword.
-    t.type = verbatim ? Tok::Identifier : keywordOf(t.text);
+    t.type = verbatim ? Tok::Identifier : keywordOf(word);
+    if (identifierLike(t.type) || typeKeyword(t.type))  // (`x.object` names a member)
+        t.setText(arena_.text(fromUtf8(word)));
     return t;
 }
 
@@ -447,7 +443,7 @@ Token Lexer::readNumber()
     t.column = std::uint32_t(start - lineStart_ + 1);
 
     int radix = 10;
-    std::string digits;
+    Bytes digits;
     if (peek() == '0' && (peek(1) == 'x' || peek(1) == 'X')) {
         radix = 16;
         pos_ += 2;
@@ -594,6 +590,7 @@ Token Lexer::readString()
     t.line = line_;
     t.column = std::uint32_t(pos_ - lineStart_ + 1);
     t.type = Tok::StringLit;
+    String text;
     ++pos_;  // the quote
     for (;;) {
         if (pos_ >= src_.size() || src_[pos_] == '\n')
@@ -601,10 +598,11 @@ Token Lexer::readString()
         const char c = src_[pos_];
         if (c == '"') {
             ++pos_;
+            t.setText(arena_.text(text));
             return t;
         }
         if (c == '\\') {
-            t.text.push_back(readEscape());
+            text.push_back(readEscape());
             continue;
         }
         if (std::uint8_t(c) >= 0x80) {
@@ -612,11 +610,11 @@ Token Lexer::readString()
             std::size_t len = 1;
             while (pos_ + len < src_.size() && (std::uint8_t(src_[pos_ + len]) & 0xC0) == 0x80)
                 ++len;
-            t.text += fromUtf8(src_.substr(pos_, len));
+            text += fromUtf8(src_.substr(pos_, len));
             pos_ += len;
             continue;
         }
-        t.text.push_back(Char(c));
+        text.push_back(Char(c));
         ++pos_;
     }
 }
@@ -693,7 +691,7 @@ Token Lexer::readRawString()
         }
         raw = out;
     }
-    t.text = fromUtf8(raw);
+    t.setText(arena_.text(fromUtf8(raw)));
     return t;
 }
 
@@ -704,7 +702,7 @@ Token Lexer::readVerbatimString()
     t.column = std::uint32_t(pos_ - lineStart_ + 1);
     t.type = Tok::StringLit;
     ++pos_;  // the quote
-    std::string raw;
+    Bytes raw;
     for (;;) {
         if (pos_ >= src_.size())
             fail("unterminated string literal");
@@ -716,7 +714,7 @@ Token Lexer::readVerbatimString()
                 continue;
             }
             ++pos_;
-            t.text = fromUtf8(raw);
+            t.setText(arena_.text(fromUtf8(raw)));
             return t;
         }
         if (c == '\n') {
@@ -738,8 +736,10 @@ Token Lexer::readInterpolated(bool verbatim)
         ++pos_;
     ++pos_;
 
+    Interpolation& in = *arena_.make<Interpolation>();
+    t.interpolation = &in;
     String chunk;
-    std::string rawChunk;
+    Bytes rawChunk;
     auto flush = [&]() {
         if (!rawChunk.empty()) {
             chunk += fromUtf8(rawChunk);
@@ -759,7 +759,7 @@ Token Lexer::readInterpolated(bool verbatim)
             }
             ++pos_;
             flush();
-            t.parts.push_back(chunk);
+            in.parts.push_back(chunk);
             return t;
         }
         if (c == '{' && peek(1) == '{') {
@@ -774,7 +774,7 @@ Token Lexer::readInterpolated(bool verbatim)
         }
         if (c == '{') {
             flush();
-            t.parts.push_back(chunk);
+            in.parts.push_back(chunk);
             chunk.clear();
             ++pos_;
 
@@ -816,10 +816,9 @@ Token Lexer::readInterpolated(bool verbatim)
                 ++pos_;
             }
             const std::size_t end = formatAt == std::string::npos ? pos_ : formatAt;
-            t.exprs.push_back(std::string(src_.substr(start, end - start)));
-            t.formats.push_back(formatAt == std::string::npos
-                                    ? std::string()
-                                    : std::string(src_.substr(formatAt + 1, pos_ - formatAt - 1)));
+            in.holes.push_back({src_.substr(start, end - start),
+                                formatAt == std::string::npos ? std::string_view()
+                                                              : src_.substr(formatAt + 1, pos_ - formatAt - 1)});
             ++pos_;  // the closing brace
             continue;
         }

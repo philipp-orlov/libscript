@@ -126,8 +126,12 @@ Box* graphBox(VM* vm, std::uint64_t value) noexcept
 JSFunction* graphClosure(VM* vm, CodeBlock* code, std::uint32_t bc, Box* const* boxes) noexcept
 {
     CodeBlock* const child = code->children[code->code[bc].b];
+    const std::uint32_t n = std::uint32_t(child->upvals.size());  // (`newFunction` may replace `child`)
     try {
-        return vm->newFunction(vm->protos.function, child, boxes, std::uint32_t(child->upvals.size()));
+        JSFunction* const f = vm->newFunction(vm->protos.function, child, boxes, n);
+        // (The compiled code's scratch array is a root: what stays in it would be kept for good.)
+        std::fill_n(vm->closureBoxes, std::min<std::size_t>(n, std::size(vm->closureBoxes)), nullptr);
+        return f;
     } catch (...) {
         return nullptr;
     }

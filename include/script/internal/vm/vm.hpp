@@ -519,8 +519,8 @@ std::size_t sourceOffsetAt(const CodeBlock* code, std::size_t at);
 /// VM, with one realm or with many.
 struct RealmState
 {
-    /// Cleared memory, for this and the `VM`: the collector scans every word of both, and what lies between two fields would
-    /// be what the memory held before, a dead cell perhaps.
+    /// Cleared memory, for this and the `VM`. The collector does not scan them: it marks their fields one by one
+    /// (`Tracer::realm`, `Tracer::fields` in collect.cpp).
     static void* operator new(std::size_t bytes);
     static void operator delete(void* p, std::size_t bytes) noexcept;
     RealmState() noexcept
@@ -770,6 +770,8 @@ struct RealmState
     bool holePlain_ = false;
 };
 
+/// A field of this or of `RealmState` that holds a cell must be marked in `Tracer::fields` or `Tracer::realm`, or be a cache
+/// that `Tracer::roots` or `Tracer::sweepCaches` empties (collect.cpp). Nothing else keeps what it names.
 struct VM : EngineRuntime, RealmState
 {
     /// The code that the baseline code of all functions shares (jit/site_stubs.inc), set with the first of it.
@@ -1947,7 +1949,7 @@ struct VM : EngineRuntime, RealmState
     };
     static constexpr std::size_t kJoinsSeen = 1024;
     /// The last count of one character in a long text (`text.match(/\n/g)`): the beginning of a program is asked about again and
-    /// again, each time a little longer. The collector reads `whole` here, so its characters stay.
+    /// again, each time a little longer. It does not keep `whole`: a collection empties it when nothing else does.
     struct UnitCount
     {
         StringCell* whole = nullptr;

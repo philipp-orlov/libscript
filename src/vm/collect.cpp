@@ -570,9 +570,38 @@ struct VM::Tracer
         std::sort(outside.begin(), outside.end(), [](const Outside& a, const Outside& b) { return a.from < b.from; });
     }
 
+    /// What a realm holds, field by field. A new field of `RealmState` that holds a cell must be here, or be a cache that
+    /// `sweepCaches` empties: nothing else marks it.
     template <class M>
     void realm(M& m, RealmState& s)
     {
+        // (Caches of shapes: their prototypes are not kept for them.)
+        std::fill(std::begin(s.pristineGenerators), std::end(s.pristineGenerators), PristineGenerator{});
+        for (JSObject* p : s.errorProtos)
+            m.pointer(p);
+        m.pointer(s.global);
+        static_assert(sizeof(Intrinsics) % sizeof(JSObject*) == 0, "Intrinsics has pointers to objects only");
+        auto* const protos = reinterpret_cast<JSObject**>(&s.protos);
+        for (std::size_t i = 0; i < sizeof(Intrinsics) / sizeof(JSObject*); ++i)
+            m.pointer(protos[i]);
+        for (const JSValue v : {s.origArrayValues, s.origTypedValues, s.origIteratorNext, s.origStringIterator, s.origGeneratorNext,
+                                s.origGeneratorReturn, s.origIteratorSelf, s.origAsyncGenNext, s.origAsyncIteratorSelf, s.regexpCtor,
+                                s.regexpExec, s.promiseCtor, s.arrayConstructor, s.legacyInput, s.legacyText, s.legacyRegExp, s.intl,
+                                s.temporal, s.arraySpecies, s.typedSpecies, s.promiseThen, s.promiseSpecies, s.promiseResolveFn,
+                                s.promiseWithResolversFn, s.functionApplyFn})
+            m.value(v);
+        for (JSValue v : s.origNativeNext)
+            m.value(v);
+        for (JSValue v : s.regexpTakers)
+            m.value(v);
+        for (JSValue v : s.typedCtors)
+            m.value(v);
+        for (JSValue v : s.scriptCallbacks)
+            m.value(v);
+        for (JSValue v : s.scriptBuiltins)
+            m.value(v);
+        for (JSValue v : s.tableIterators)
+            m.value(v);
         for (auto* const keys : {&s.lexicalKeys, &s.hostKeys})
             for (auto& [name, key] : *keys) {
                 m.pointer(name);
@@ -594,6 +623,58 @@ struct VM::Tracer
         }
         for (JSObject* p : s.ctorProtos)
             m.pointer(p);
+    }
+
+    /// The same for the VM's own fields.
+    template <class M>
+    void fields(M& m)
+    {
+        for (const JSValue v : {vm.exception, vm.lazyStack, vm.newTarget, vm.noNext, vm.becameGenerator, vm.asyncContext})
+            m.value(v);
+        static_assert(sizeof(Atoms) % sizeof(Key) == 0, "Atoms has keys only");
+        auto* const atoms = reinterpret_cast<Key*>(&vm.atoms);
+        for (std::size_t i = 0; i < sizeof(Atoms) / sizeof(Key); ++i)
+            m.pointer(atoms[i]);
+        for (JSValue v : vm.typeofNames)
+            m.value(v);
+        for (JSValue v : vm.smallStrings)
+            m.value(v);
+        for (Key k : vm.wordNames)
+            m.pointer(k);
+        for (Key k : vm.smallIndexKeys)
+            m.pointer(k);
+        for (const VM::TrapKey& t : vm.trapKeys)
+            m.pointer(t.key);
+        m.pointer(vm.jsonToJson);
+        m.pointer(vm.namingSymbol);
+        m.pointer(vm.symbolsName);
+        // Small caches of names and short texts.
+        for (const VM::Cut& c : vm.cuts)
+            m.pointer(c.key);
+        for (const VM::BoundName& b : vm.boundNames) {
+            m.pointer(b.of);
+            m.pointer(b.name);
+        }
+        for (const VM::TagText& t : vm.tagTexts) {
+            m.value(t.tag);
+            m.value(t.text);
+        }
+        for (const VM::ShapeKeys& k : vm.shapeKeys)
+            m.pointer(k.names);
+        for (const VM::JoinSeen& j : vm.joinsSeen) {
+            m.pointer(j.head);
+            m.pointer(j.tail);
+            m.pointer(j.joined);
+        }
+        for (const VM::JsonStep& step : vm.jsonSteps)
+            m.pointer(step.key);
+        for (Box* b : vm.closureBoxes)
+            m.pointer(b);
+        // (A native function sets it as it is entered: with nothing under way it names a call that is over.)
+        if (vm.frameTop != vm.frameBase || ctx.callDepth || vm.runningJobs_ || ctx.activeEngine != EngineKind::None)
+            m.pointer(vm.nativeCallee);
+        else
+            vm.nativeCallee = nullptr;
     }
 
     template <class M>
@@ -626,17 +707,29 @@ struct VM::Tracer
         vm.forgetInstances();
         vm.instanceNumbers.clear();
         std::fill(std::begin(vm.ownNames), std::end(vm.ownNames), VM::OwnName{});
-        std::fill(std::begin(vm.pristineGenerators), std::end(vm.pristineGenerators), PristineGenerator{});
-        for (VM::SplitHit& hit : vm.splitHits)
-            if (!std::exchange(hit.again, false))
+        // (JSON.parse's texts hold a place in its source and the string made there, both of which may be large.)
+        std::fill(std::begin(vm.jsonTexts), std::end(vm.jsonTexts), VM::JsonText{});
+        std::size_t split = 0;  // (units of the texts that were split: 1 MB at most)
+        for (VM::SplitHit& hit : vm.splitHits) {
+            if (!std::exchange(hit.again, false)) {
                 hit = {};
-        m.words(&vm, sizeof(VM));
+                continue;
+            }
+            const std::size_t units = hit.text.isCell() ? static_cast<StringCell*>(hit.text.asCell())->length : 0;
+            if (units > (std::size_t(1) << 18) || split + units > (std::size_t(1) << 19)) {
+                hit = {};
+                continue;
+            }
+            split += units;
+            m.value(hit.text);
+            m.word(hit.separator.bits);  // (a string, or the number of a RegExp's pattern)
+            m.pointer(hit.pieces);
+        }
+        fields(m);
         realm(m, vm);
         for (RealmSlot& slot : vm.realms_)
-            if (slot.state) {
-                m.words(slot.state.get(), sizeof(RealmState));
+            if (slot.state)
                 realm(m, *slot.state);
-            }
 
         JSValue* const top = vm.liveTop();
         m.words(vm.stackBase, std::size_t(top - vm.stackBase) * sizeof(JSValue));
@@ -672,8 +765,8 @@ struct VM::Tracer
             m.value(v);
         for (JSValue v : vm.rejectedUnhandled)
             m.value(v);
-        for (const auto& args : vm.hostArgs)
-            m.words(args->data(), args->capacity() * sizeof(JSValue));
+        for (std::uint32_t i = 0; i < vm.hostArgDepth; ++i)
+            m.words(vm.hostArgs[i]->data(), vm.hostArgs[i]->size() * sizeof(JSValue));
         for (Box* b : vm.boxScratch)
             m.word(reinterpret_cast<std::uintptr_t>(b));
         for (const NumberText& n : vm.numberTexts)
@@ -682,9 +775,11 @@ struct VM::Tracer
             m.pointer(n.text);
         for (const KeyOnce& k : vm.keyOnce)
             m.pointer(k.key);
-        for (const ForInNames& e : vm.forInNames)
+        for (const ForInNames& e : vm.forInNames) {
             for (Key k : e.names)
                 m.pointer(k);
+            m.value(e.keys);
+        }
         for (const auto& e : vm.jsonShapes)
             for (Key k : e->names)
                 m.pointer(k);
@@ -809,9 +904,43 @@ struct VM::Tracer
         t.tables.insert(t.tables.end(), m.found.begin(), m.found.end());
     }
 
+    /// The caches that do not keep what they name: what has no mark leaves them.
+    void sweepCaches() noexcept
+    {
+        const auto ofRealm = [](RealmState& s) noexcept {
+            for (const JSObject*& p : s.adderProto)
+                if (p && !TraceHeap::marked(p))
+                    p = nullptr;
+            if (s.dateProto && !TraceHeap::marked(s.dateProto))
+                s.dateProto = nullptr;
+            for (JSObject*& p : s.typedLengthProto)
+                if (p && !TraceHeap::marked(p))
+                    p = nullptr;
+            for (RealmState::SpeciesHit& h : s.speciesHits)
+                if (h.proto && !TraceHeap::marked(h.proto))
+                    h = {};
+        };
+        ofRealm(vm);
+        for (RealmSlot& slot : vm.realms_)
+            if (slot.state)
+                ofRealm(*slot.state);
+        for (VM::ForInProto& p : vm.forInProtos)
+            if (p.object && !TraceHeap::marked(p.object))
+                p = {};
+        for (VM::InstanceEntry& e : vm.instanceCache)
+            if (e.want && !TraceHeap::marked(e.want)) {
+                if (e.validity)
+                    vm.releaseValidity(e.validity);
+                e = {};
+            }
+        if (vm.unitCount.whole && !ContextImpl::markedCell(vm.unitCount.whole))
+            vm.unitCount = {};
+    }
+
     /// With the marks made: whatever names a cell that has none forgets it, and what such cells own goes.
     void sweep() noexcept
     {
+        sweepCaches();
         for (detail::GCObject* c : tables)
             stateOf(c)->dropEntries(&dead, nullptr);
         for (std::size_t k = 0; k < vm.savedArgs_.size();) {

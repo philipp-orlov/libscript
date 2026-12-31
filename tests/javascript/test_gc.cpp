@@ -490,3 +490,20 @@ TEST(namesOutliveACollectionThatTakesAFewOrManyOthers)
         CHECK_EQ(ctx.eval("var t = {}; for (let i = 0; i < 60; i++) t['other' + i] = i; t.other59 + ',' + ('other60' in t)").toString(), std::string("59,false"));
     }
 }
+
+// What the engine's own caches name (the texts of JSON.parse, the last text a character was counted in) goes with the
+// program's last reference to it: the collector marks the fields of the VM one by one, and not every word of it.
+TEST(cachesDoNotKeepLargeTexts)
+{
+    js::Context ctx;
+    ctx.eval("0");
+    ctx.collectGarbage();
+    const auto before = ctx.stats().heapBytes;
+    ctx.eval(R"(var big = '{"a":"' + 'x'.repeat(2000000) + '","b":"' + 'y'.repeat(2000000) + '"}';
+                var parsed = JSON.parse(big);
+                var n = big.match(/x/g).length + parsed.a.match(/x/g).length;
+                /z/.exec('z');  // (`RegExp.input` keeps the last text matched)
+                big = parsed = undefined;)");
+    ctx.collectGarbage();
+    CHECK(ctx.stats().heapBytes < before + (256u << 10));
+}

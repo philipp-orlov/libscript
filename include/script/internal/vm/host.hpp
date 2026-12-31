@@ -58,10 +58,10 @@ std::string toJson(const Value& v, int indent);
 void writeJson(const Value& v, int indent, void (*write)(void* context, const char* data, std::size_t size), void* context);
 Value prototype(const Value& v);
 void setPrototype(const Value& v, const Value& proto);
-Value call(const Value& fn, const Value& thisValue, const std::vector<Value>& args);
+Value call(const Value& fn, const Value& thisValue, const Value* args, std::size_t count);
 Value call(const Value& fn, const Value* args, std::size_t count);
-Value invoke(const Value& v, std::string_view method, const std::vector<Value>& args);
-Value construct(const Value& fn, const std::vector<Value>& args);
+Value invoke(const Value& v, std::string_view method, const Value* args, std::size_t count);
+Value construct(const Value& fn, const Value* args, std::size_t count);
 
 // What `Context` makes and hands out when it runs on the vm core.
 Value global(ContextImpl& ctx);

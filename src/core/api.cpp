@@ -2064,32 +2064,46 @@ Value Value::call(const Value* args, std::size_t count) const
     if (vm::host::owns(*this))
         return vm::host::call(*this, args, count);
 #endif
-    return callWithThis(Value::undefined(), std::vector<Value>(args, args + count));
+    return callWithThis(Value::undefined(), args, count);
 }
 
 Value Value::callWithThis(const Value& thisValue, const std::vector<Value>& args) const
 {
+    return callWithThis(thisValue, args.data(), args.size());
+}
+
+Value Value::callWithThis(const Value& thisValue, const Value* args, std::size_t count) const
+{
 #if SCRIPT_VM
     if (vm::host::owns(*this))
-        return vm::host::call(*this, thisValue, args);
+        return vm::host::call(*this, thisValue, args, count);
 #endif
     ContextImpl& rt = need(*this, "call");
     Guard guard(&rt);
 #if SCRIPT_ENGINE_TYPED
     if (tag_ == Type::Delegate) {
-        std::vector<Value> copy = args;
+        ContextImpl::ArgBuffer buffer(rt);
+        std::vector<Value>& copy = buffer.args;
+        copy.assign(args, args + count);
         return typed::invokeDelegate(rt.typed(), *this, copy.data(), std::uint32_t(copy.size()));
     }
 #endif
     (void)thisValue;
+    (void)args;
+    (void)count;
     throw Error(ErrorCode::NotSupported, "the value is not callable");
 }
 
 Value Value::invoke(std::string_view method, const std::vector<Value>& args) const
 {
+    return invoke(method, args.data(), args.size());
+}
+
+Value Value::invoke(std::string_view method, const Value* args, std::size_t count) const
+{
 #if SCRIPT_VM
     if (vm::host::owns(*this))
-        return vm::host::invoke(*this, method, args);
+        return vm::host::invoke(*this, method, args, count);
 #endif
     ContextImpl& rt = need(*this, "invoke");
     Guard guard(&rt);
@@ -2102,35 +2116,42 @@ Value Value::invoke(std::string_view method, const std::vector<Value>& args) con
         std::vector<typed::MethodInfo*> candidates;
         type->collectMethods(fromUtf8(method), candidates);
         for (typed::MethodInfo* candidate : candidates) {
-            if (candidate->params.size() != args.size())
+            if (candidate->params.size() != count)
                 continue;
-            std::vector<Value> call;
-            call.reserve(args.size() + 1);
+            ContextImpl::ArgBuffer buffer(rt);
+            std::vector<Value>& call = buffer.args;
+            call.reserve(count + 1);
             if (!candidate->isStatic())
                 call.push_back(*this);
-            for (const Value& arg : args)
-                call.push_back(arg);
+            call.insert(call.end(), args, args + count);
             const typed::MethodInfo* target =
                 candidate->isStatic() ? candidate : typed::resolveVirtual(t, *this, candidate);
             return typed::invoke(t, target, call.data(), std::uint32_t(call.size()));
         }
         throw Error(ErrorCode::ArgumentException, "no method '" + std::string(method) +
-                                                      "' takes " + std::to_string(args.size()) +
+                                                      "' takes " + std::to_string(count) +
                                                       " argument(s)");
     }
 #else
     (void)args;
+    (void)count;
     notSupported("invoke");
 #endif
 }
 
 Value Value::construct(const std::vector<Value>& args) const
 {
+    return construct(args.data(), args.size());
+}
+
+Value Value::construct(const Value* args, std::size_t count) const
+{
 #if SCRIPT_VM
     if (vm::host::owns(*this))
-        return vm::host::construct(*this, args);
+        return vm::host::construct(*this, args, count);
 #endif
     (void)args;
+    (void)count;
     noEngine("construct");
 }
 
@@ -2545,8 +2566,21 @@ Value Context::run(const Assembly& assembly, const std::vector<Value>& args)
     return front.run(*impl_, *assembly.impl(), args);
 }
 
+Value Context::run(const Assembly& assembly, const Value* args, std::size_t count)
+{
+    Lock lock(*this);
+    ContextImpl::ArgBuffer buffer(*impl_);
+    buffer.args.assign(args, args + count);
+    return run(assembly, buffer.args);
+}
+
 Value Context::call(const Assembly& assembly, std::string_view qualifiedMethod,
                     const std::vector<Value>& args)
+{
+    return call(assembly, qualifiedMethod, args.data(), args.size());
+}
+
+Value Context::call(const Assembly& assembly, std::string_view qualifiedMethod, const Value* args, std::size_t count)
 {
     Lock lock(*this);
 #if SCRIPT_ENGINE_TYPED
@@ -2561,12 +2595,13 @@ Value Context::call(const Assembly& assembly, std::string_view qualifiedMethod,
                     "no method '" + std::string(qualifiedMethod) + "' in the assembly");
     ContextImpl::ArgBuffer buffer(*impl_);
     std::vector<Value>& call = buffer.args;
-    call.assign(args.begin(), args.end());
+    call.assign(args, args + count);
     return typed::invoke(rt, method, call.data(), std::uint32_t(call.size()));
 #else
     (void)assembly;
     (void)qualifiedMethod;
     (void)args;
+    (void)count;
     noEngine("call");
 #endif
 }

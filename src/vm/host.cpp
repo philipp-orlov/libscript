@@ -572,14 +572,14 @@ void setPrototype(const Value& v, const Value& proto)
     o->setProto(vm, p);
 }
 
-Value call(const Value& fn, const Value& thisValue, const std::vector<Value>& args)
+Value call(const Value& fn, const Value& thisValue, const Value* args, std::size_t count)
 {
     VM& vm = vmFor(fn);
     Locked lock(vm.ctx);
     ContextImpl::ActiveEngine active(vm.ctx, EngineKind::Vm);
     Handle callee = Handle::adopt(fromValue(vm, fn));
     Handle self = Handle::adopt(fromValue(vm, thisValue));
-    ArgList argv(vm, args);
+    ArgList argv(vm, args, count);
     return finish(vm, vm.call(callee.get(), self.get(), argv.data(), argv.size()));
 }
 
@@ -593,7 +593,7 @@ Value call(const Value& fn, const Value* args, std::size_t count)
     return finish(vm, vm.call(callee.get(), JSValue::undefined(), argv.data(), argv.size()));
 }
 
-Value invoke(const Value& v, std::string_view method, const std::vector<Value>& args)
+Value invoke(const Value& v, std::string_view method, const Value* args, std::size_t count)
 {
     VM& vm = vmFor(v);
     Locked lock(vm.ctx);
@@ -605,17 +605,17 @@ Value invoke(const Value& v, std::string_view method, const std::vector<Value>& 
     if (fn.isException())
         raisePending(vm);
     Handle callee = Handle::adopt(fn);
-    ArgList argv(vm, args);
+    ArgList argv(vm, args, count);
     return finish(vm, vm.call(callee.get(), self.get(), argv.data(), argv.size()));
 }
 
-Value construct(const Value& fn, const std::vector<Value>& args)
+Value construct(const Value& fn, const Value* args, std::size_t count)
 {
     VM& vm = vmFor(fn);
     Locked lock(vm.ctx);
     ContextImpl::ActiveEngine active(vm.ctx, EngineKind::Vm);
     Handle callee = Handle::adopt(fromValue(vm, fn));
-    ArgList argv(vm, args);
+    ArgList argv(vm, args, count);
     return finish(vm, vm.construct(callee.get(), argv.data(), argv.size()));
 }
 
@@ -754,10 +754,22 @@ JSValue hostCall(VM& vm, JSValue self, const JSValue* args, std::uint32_t argc, 
     auto* state = static_cast<HostFunction*>(data);
     ContextImpl& ctx = vm.ctx;
     alignas(Value) std::byte few[8 * sizeof(Value)];
-    std::unique_ptr<std::byte[]> more;
-    if (argc > 8)
-        more.reset(new std::byte[argc * sizeof(Value)]);
-    Value* const to = reinterpret_cast<Value*>(more ? more.get() : few);
+    // Memory only: what is in it is lent (`lend`), so nothing is destroyed.
+    struct MoreArgs
+    {
+        Value* p = nullptr;
+        std::uint32_t n = 0;
+        ~MoreArgs()
+        {
+            if (p)
+                PoolAlloc<Value>().deallocate(p, n);
+        }
+    } more;
+    if (argc > 8) {
+        more.p = PoolAlloc<Value>().allocate(argc);
+        more.n = argc;
+    }
+    Value* const to = more.p ? more.p : reinterpret_cast<Value*>(few);
     for (std::uint32_t i = 0; i < argc; ++i)
         lend(to + i, vm, args[i]);
     alignas(Value) std::byte receiver[sizeof(Value)];

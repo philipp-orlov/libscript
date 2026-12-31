@@ -20,7 +20,9 @@
 // Everything here is header-only template glue over the plain Context API.
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <functional>
 #include <map>
 #include <memory>
@@ -83,6 +85,8 @@ SCRIPT_SPELL(double, "double", "number");
 SCRIPT_SPELL(std::string, "string", "string");
 SCRIPT_SPELL(std::string_view, "string", "string");
 SCRIPT_SPELL(const char*, "string", "string");
+SCRIPT_SPELL(std::u16string_view, "string", "string");
+SCRIPT_SPELL(Value::Bytes, "object", "Uint8Array");
 SCRIPT_SPELL(Value, "object", "any");
 #undef SCRIPT_SPELL
 
@@ -112,7 +116,8 @@ struct IsSpecial<std::function<R(A...)>> : std::true_type
 template <class T>
 constexpr bool isHostClass =
     std::is_class_v<T> && !IsSpecial<T>::value && !std::is_same_v<T, std::string> &&
-    !std::is_same_v<T, std::string_view> && !std::is_same_v<T, Value>;
+    !std::is_same_v<T, std::string_view> && !std::is_same_v<T, std::u16string_view> && !std::is_same_v<T, Value::Bytes> &&
+    !std::is_same_v<T, Value>;
 
 /// A bound class passed or returned by value: the wrapper copies it.
 template <class T>
@@ -212,19 +217,22 @@ template <>
 struct Convert<Value>
 {
     static Value to(Context&, const Value& v) { return v; }
+    static Value from(const Value& v) { return v; }
     static Value from(Context&, const Value& v) { return v; }
 };
 template <>
 struct Convert<bool>
 {
     static Value to(Context&, bool v) { return Value(v); }
-    static bool from(Context&, const Value& v) { return v.toBool(); }
+    static bool from(const Value& v) { return v.toBool(); }
+    static bool from(Context&, const Value& v) { return from(v); }
 };
 template <>
 struct Convert<char16_t>
 {
     static Value to(Context&, char16_t v) { return Value(v); }
-    static char16_t from(Context&, const Value& v) { return char16_t(v.toInt()); }
+    static char16_t from(const Value& v) { return char16_t(v.toInt()); }
+    static char16_t from(Context&, const Value& v) { return from(v); }
 };
 template <class T>
 struct Convert<T, std::enable_if_t<std::is_integral_v<T> && !std::is_same_v<T, bool> &&
@@ -237,7 +245,8 @@ struct Convert<T, std::enable_if_t<std::is_integral_v<T> && !std::is_same_v<T, b
         else
             return Value(std::int32_t(v));
     }
-    static T from(Context&, const Value& v) { return T(v.toLong()); }
+    static T from(const Value& v) { return T(v.toLong()); }
+    static T from(Context&, const Value& v) { return from(v); }
 };
 template <class T>
 struct Convert<T, std::enable_if_t<std::is_floating_point_v<T>>>
@@ -249,25 +258,53 @@ struct Convert<T, std::enable_if_t<std::is_floating_point_v<T>>>
         else
             return Value(double(v));
     }
-    static T from(Context&, const Value& v) { return T(v.toDouble()); }
+    static T from(const Value& v) { return T(v.toDouble()); }
+    static T from(Context&, const Value& v) { return from(v); }
 };
 template <class T>
 struct Convert<T, std::enable_if_t<std::is_enum_v<T>>>
 {
     static Value to(Context&, T v) { return Value(std::int32_t(std::underlying_type_t<T>(v))); }
-    static T from(Context&, const Value& v) { return static_cast<T>(v.toLong()); }
+    static T from(const Value& v) { return static_cast<T>(v.toLong()); }
+    static T from(Context&, const Value& v) { return from(v); }
 };
 template <>
 struct Convert<std::string>
 {
     static Value to(Context& ctx, const std::string& v) { return ctx.str(v); }
-    static std::string from(Context&, const Value& v) { return v.toString(); }
+    static std::string from(const Value& v) { return v.toString(); }
+    static std::string from(Context&, const Value& v) { return from(v); }
 };
 template <>
 struct Convert<std::string_view>
 {
     static Value to(Context& ctx, std::string_view v) { return ctx.str(v); }
     static std::string from(Context&, const Value& v) { return v.toString(); }
+};
+/// The units of a string value, in place: good while the value lives. Empty for a value that is no string.
+template <>
+struct Convert<std::u16string_view>
+{
+    static Value to(Context& ctx, std::u16string_view v)
+    {
+        return ctx.strFill(v.size(), [v](char16_t* units) { std::copy(v.begin(), v.end(), units); });
+    }
+    static std::u16string_view from(const Value& v) { return v.units(); }
+    static std::u16string_view from(Context&, const Value& v) { return from(v); }
+};
+/// The bytes of a buffer, in place (`Value::bytes`); to the script, a `Uint8Array` with a copy of them.
+template <>
+struct Convert<Value::Bytes>
+{
+    static Value to(Context& ctx, Value::Bytes v)
+    {
+        Value out = ctx.newUint8ArrayUncleared(v.size);
+        if (v.size)
+            std::memcpy(out.bytes().data, v.data, v.size);
+        return out;
+    }
+    static Value::Bytes from(const Value& v) { return v.bytes(); }
+    static Value::Bytes from(Context&, const Value& v) { return from(v); }
 };
 
 namespace detail {
@@ -341,6 +378,14 @@ struct Convert<std::optional<T>>
         if (v.isNullish())
             return std::nullopt;
         return Convert<T>::from(ctx, v);
+    }
+    /// (There when `Convert<T>` has a `from` that needs no context: then none is needed here.)
+    template <class U = T>
+    static auto from(const Value& v) -> std::optional<decltype(Convert<U>::from(v))>
+    {
+        if (v.isNullish())
+            return std::nullopt;
+        return Convert<U>::from(v);
     }
 };
 template <class T>
@@ -424,8 +469,13 @@ struct Convert<std::function<R(A...)>>
             throw Error(ErrorCode::InvalidCast, "expected a function");
         return [v](A... args) -> R {
             Context& ctx = *v.context();
-            std::vector<Value> argv{Convert<std::decay_t<A>>::to(ctx, args)...};
-            Value r = v.call(argv);
+            Value r;
+            if constexpr (sizeof...(A) == 0) {
+                r = v.call(static_cast<const Value*>(nullptr), 0);
+            } else {
+                const Value argv[sizeof...(A)]{Convert<std::decay_t<A>>::to(ctx, args)...};
+                r = v.call(argv, sizeof...(A));
+            }
             if constexpr (!std::is_void_v<R>)
                 return Convert<std::decay_t<R>>::from(ctx, r);
             else
@@ -444,7 +494,8 @@ struct Convert<T*, std::enable_if_t<std::is_class_v<T>>>
             return Value::null();
         return ctx.native(typeKey<T>(), const_cast<std::remove_const_t<T>*>(p), nullptr);
     }
-    static T* from(Context&, const Value& v)
+    static T* from(Context&, const Value& v) { return from(v); }
+    static T* from(const Value& v)
     {
         if (v.isNullish())
             return nullptr;
@@ -470,7 +521,8 @@ struct Convert<std::shared_ptr<T>>
             [](void* owner) { delete static_cast<std::shared_ptr<T>*>(owner); }, holder);
     }
     /// Non-owning: the returned pointer is valid while the wrapper is alive.
-    static std::shared_ptr<T> from(Context&, const Value& v)
+    static std::shared_ptr<T> from(Context&, const Value& v) { return from(v); }
+    static std::shared_ptr<T> from(const Value& v)
     {
         if (v.isNullish())
             return nullptr;
@@ -849,15 +901,40 @@ Value Context::fn(std::string_view name, F&& f)
                     int(std::tuple_size_v<typename detail::FunctionTraits<std::decay_t<F>>::Args>));
 }
 
+namespace detail {
+/// Whether `Convert<T>` has a `from` that needs no context.
+template <class T, class = void>
+struct FromAlone : std::false_type
+{};
+template <class T>
+struct FromAlone<T, std::void_t<decltype(Convert<T>::from(std::declval<const Value&>()))>> : std::true_type
+{};
+template <class T>
+struct IsOptional : std::false_type
+{};
+template <class T>
+struct IsOptional<std::optional<T>> : std::true_type
+{};
+}  // namespace detail
+
 template <class T>
 T Value::as() const
 {
-    if (Context* ctx = context())
-        return Convert<std::decay_t<T>>::from(*ctx, *this);
-    // A primitive belongs to no context. Conversions out of script never
-    // allocate, so an empty one stands in; making it costs about a microsecond.
-    Context detached;
-    return Convert<std::decay_t<T>>::from(detached, *this);
+    using D = std::decay_t<T>;
+    if constexpr (detail::FromAlone<D>::value) {
+        return Convert<D>::from(*this);
+    } else {
+        if constexpr (detail::IsOptional<D>::value) {
+            if (isNullish())
+                return std::nullopt;
+        }
+        if (Context* ctx = context())
+            return Convert<D>::from(*ctx, *this);
+        // A primitive belongs to no context, and what is asked for here needs a real value: an empty context stands in
+        // for the conversion to say so.
+        Context detached;
+        return Convert<D>::from(detached, *this);
+    }
 }
 
 template <class T>
@@ -889,9 +966,12 @@ Value Value::operator()(A&&... args) const
     Context* ctx = context();
     if (!ctx)
         throw Error(ErrorCode::InvalidOperation, "the value does not belong to a context");
-    std::vector<Value> converted{
-        Convert<std::decay_t<A>>::to(*ctx, std::forward<A>(args))...};
-    return call(converted);
+    if constexpr (sizeof...(A) == 0) {
+        return call(static_cast<const Value*>(nullptr), 0);
+    } else {
+        const Value converted[sizeof...(A)]{Convert<std::decay_t<A>>::to(*ctx, std::forward<A>(args))...};
+        return call(converted, sizeof...(A));
+    }
 }
 
 template <class R, class... A>

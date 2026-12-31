@@ -372,10 +372,13 @@ public:
     /// The same with `count` arguments at `args`: no vector is made (a host that calls a function for every event).
     Value call(const Value* args, std::size_t count) const;
     Value callWithThis(const Value& thisValue, const std::vector<Value>& args) const;
+    Value callWithThis(const Value& thisValue, const Value* args, std::size_t count) const;
     /// `this.Method(args...)`; a C# overload is picked from the arguments.
     Value invoke(std::string_view method, const std::vector<Value>& args = {}) const;
+    Value invoke(std::string_view method, const Value* args, std::size_t count) const;
     /// `new f(args...)` for a JavaScript constructor.
     Value construct(const std::vector<Value>& args = {}) const;
+    Value construct(const Value* args, std::size_t count) const;
     /// Convert every argument, then call: `fn(1, "two", true)`.
     template <class... A>
     Value operator()(A&&... args) const;

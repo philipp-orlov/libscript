@@ -427,10 +427,12 @@ public:
     Value evalFile(const std::string& path, Language language = Language::Auto);
     /// Run an assembly's entry point.
     Value run(const Assembly& assembly, const std::vector<Value>& args = {});
+    Value run(const Assembly& assembly, const Value* args, std::size_t count);
     /// Call `Type.Method(args...)` in a C# assembly. The overload is picked
     /// from the arguments.
     Value call(const Assembly& assembly, std::string_view qualifiedMethod,
                const std::vector<Value>& args = {});
+    Value call(const Assembly& assembly, std::string_view qualifiedMethod, const Value* args, std::size_t count);
     /// Add ambient TypeScript declarations -- `declare function`,
     /// `interface`, `type` -- that every later TypeScript compile starts
     /// with. Declarations accumulate. Bindings made through `Class<T>` and

@@ -197,6 +197,28 @@ TEST(hostCallsWithTwelveArgumentsMakeNothing)
     CHECK(total > 0);
 }
 
+TEST(hostBoundaryMakesNothing)
+{
+    Context::Options o;
+    o.language = Language::JavaScript;
+    Context ctx(o);
+    ctx.global().set("twelve", ctx.fn("twelve", [](int a, int b, int c, int d, int e, int f, int g, int h, int i, int j, int k, int l) {
+        return a + b + c + d + e + f + g + h + i + j + k + l;
+    }));
+    ctx.global().set("pair", ctx.fn("pair", [](std::u16string_view text, Value::Bytes bytes) { return int(text.size() + bytes.size); }));
+    Value fn = ctx.eval("(function (a, b, c) { return twelve(a, b, c, 4, 5, 6, 7, 8, 9, 10, 11, 12) + pair('text', bytes); })",
+                        "<boundary>", Language::JavaScript);
+    ctx.eval("var bytes = new Uint8Array(8);", "<bytes>", Language::JavaScript);
+    double total = 0;
+    expectNoHeapCalls(ctx, [&] {
+        for (int i = 0; i < 100; ++i) {
+            total += fn(1, 2, 3).toDouble();
+            total += Value(42).as<int>() + Value(3.5).as<double>();
+        }
+    });
+    CHECK_EQ(fn(1, 2, 3).as<int>(), 78 + 12);
+}
+
 TEST(stringMethodsWithNothingToDoMakeNothing)
 {
     // trim, replace without a match, a case change that changes nothing (ASCII or not), padding to a shorter length and

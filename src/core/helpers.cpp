@@ -105,7 +105,7 @@ bool startHelper(Pool& p) noexcept
 {
 #if !defined(_WIN32)
     sigset_t all, old;
-    ::sigfillset(&all);
+    sigfillset(&all); // (a macro on macOS)
     ::pthread_sigmask(SIG_BLOCK, &all, &old);
 #endif
     bool started = true;

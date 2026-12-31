@@ -72,7 +72,7 @@ bool nearIndexes(Graph& g)
         for (const Id v : g.blocks[b].code) {
             const Node n = g.nodes[v];
             if (n.op == NOp::ShrI && (n.flag & kFImm))
-                bases.push_back({n.in[0], n.imm & 31, v});
+                bases.push_back({n.in[0], std::uint32_t(n.imm & 31), v});
             if ((n.op == NOp::LdTyped || n.op == NOp::StTyped) && n.in[1] != kNo)
                 if (const Id now = find(n.in[1], b); now != kNo)
                     g.nodes[v].in[1] = now;

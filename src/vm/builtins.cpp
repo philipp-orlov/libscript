@@ -6097,7 +6097,7 @@ void VM::attachStack(JSObject* o, JSValue made)
     // (Two places for each: a program that asks what a value is by calls that throw does so at tens of places in turn.)
     std::size_t at = hash % kStacksSeen;
     bool same = false;
-    for (const std::size_t to : {(hash >> 8) % kStacksSeen, at}) {
+    for (const std::size_t to : {std::size_t((hash >> 8) % kStacksSeen), at}) {
         const StackSeen& seen = stacksSeen[to];
         same = !seen.text.isUndefined() && seen.frames.size() == 2 + 2 * n && seen.frames[0] == limit && seen.frames[1] == left;
         for (std::size_t k = 0; same && k < n; ++k)

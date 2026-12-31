@@ -26,9 +26,13 @@ using script::Value;
 
 std::uint64_t mallocInUse()
 {
-#if defined(__GLIBC__) && __GLIBC_PREREQ(2, 33)
+#if defined(__GLIBC__)
+#if __GLIBC_PREREQ(2, 33)
     const struct mallinfo2 mi = mallinfo2();
     return mi.uordblks + mi.hblkhd;
+#else
+    return 0;
+#endif
 #else
     return 0;
 #endif

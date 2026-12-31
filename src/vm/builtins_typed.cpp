@@ -760,10 +760,13 @@ std::size_t decodeGroups(const Ch* p, std::size_t groups, const std::uint8_t (&o
             }
             if (vmaxvq_u8(bad) & 0x80)
                 break;
-            if (to)
-                vst3q_u8(to + 3 * k, {{vorrq_u8(vshlq_n_u8(v.val[0], 2), vshrq_n_u8(v.val[1], 4)),
-                                       vorrq_u8(vshlq_n_u8(v.val[1], 4), vshrq_n_u8(v.val[2], 2)),
-                                       vorrq_u8(vshlq_n_u8(v.val[2], 6), v.val[3])}});
+            if (to) {
+                // (`vst3q_u8` is a macro to Apple's clang: a braced list would be three arguments to it.)
+                const uint8x16x3_t out = {{vorrq_u8(vshlq_n_u8(v.val[0], 2), vshrq_n_u8(v.val[1], 4)),
+                                           vorrq_u8(vshlq_n_u8(v.val[1], 4), vshrq_n_u8(v.val[2], 2)),
+                                           vorrq_u8(vshlq_n_u8(v.val[2], 6), v.val[3])}};
+                vst3q_u8(to + 3 * k, out);
+            }
         }
     }
 #endif

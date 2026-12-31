@@ -5,7 +5,7 @@
 // in a register says nothing of the register's high half; whoever boxes or widens it takes the low half.
 //
 // x14-x17 and v31 are free within a node. x25, x26 and x29 keep their value over calls. The rest of what the allocator hands
-// out is x0-x13, x18 and v0-v30.
+// out is x0-x13, x18 (not on macOS and Windows) and v0-v30.
 
 /// Where a register's value is when the code is left (`GraphExit`).
 struct GraphSlot
@@ -1226,7 +1226,12 @@ struct GraphEmit
     static constexpr int kT0 = 14, kT1 = 15, kT2 = 16, kT3 = 17, kRegs = 19, kOff = 20, kVm = 21, kFr = 22, kTag = 23, kNotCell = 24, kSp = 28, kZ = 31;
     static constexpr int kVT = 31;
     static constexpr int kMod = 28;  ///< the first of three registers `ModF` works in
-    static constexpr std::uint64_t kFree = 0x7FFFFFFF00000000ull | 0x3FFFu | (1u << 18) | (1u << 25) | (1u << 26) | (1u << 29);
+#if defined(__APPLE__) || defined(_WIN32)
+    static constexpr std::uint32_t kX18 = 0;  ///< macOS and Windows keep x18 for themselves
+#else
+    static constexpr std::uint32_t kX18 = 1u << 18;
+#endif
+    static constexpr std::uint64_t kFree = 0x7FFFFFFF00000000ull | 0x3FFFu | kX18 | (1u << 25) | (1u << 26) | (1u << 29);
     static constexpr std::uint64_t kKept = (1u << 25) | (1u << 26) | (1u << 29);
 
     Baseline& B;
@@ -8249,7 +8254,7 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
         }
     }
     code->tier1->graphWait = 0;
-    GraphJobPtr job(new GraphJob(vm, code), {vm.ctx.options.helperThreads});
+    GraphJobPtr job(new GraphJob(vm, code), {vm.ctx.options.helperThreads != 0});
     Baseline& B = job->B;
     B.ssaOn_ = 2;
     B.waiting_ = frame;

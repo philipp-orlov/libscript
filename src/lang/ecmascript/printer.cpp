@@ -2231,14 +2231,7 @@ TranspileResult transpileSource(std::string_view source, std::string* owned, std
         if (options.form == TranspileOptions::Form::Function)
             for (const std::string& p : options.scriptParams)
                 params.push_back(internal::fromUtf8(p));
-        internal::payload_cache::treeArena(true);
-        try {
-            tree = parser.parseModule(syntax, params);
-        } catch (...) {
-            internal::payload_cache::treeArena(false);
-            throw;
-        }
-        internal::payload_cache::treeArena(false);
+        tree = parser.parseModule(syntax, params);
     };
 #if SCRIPT_TYPECHECK
     // The parser knows the common type syntax. A source with other type syntax goes without its types.
@@ -2304,6 +2297,7 @@ TranspileResult transpileSource(std::string_view source, std::string* owned, std
             // Now, not at the next compile or collection: its blocks (the pool keeps some mapped for the next tree, without
             // their pages) and what the allocator holds free.
             internal::compilePool().trim();
+            internal::payloadPool().trim(true);
 #if defined(__GLIBC__)
             ::malloc_trim(0);
 #endif

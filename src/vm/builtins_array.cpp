@@ -2537,8 +2537,8 @@ const struct
 };
 static_assert(std::size(kArrayCallbacks) == std::extent_v<decltype(VM::scriptCallbacks)>);
 
-/// Method `index` of `kArrayCallbacks` as a function the VM keeps. All are made at the first use of one, as stubs:
-/// nothing is parsed until a stub is called (`lazyBuiltin`). Those of typed arrays and tables are made apart.
+/// Method `index` of `kArrayCallbacks` as a function the VM keeps, made at its first use as a stub: nothing is parsed
+/// until the stub is called (`lazyBuiltin`).
 JSValue scriptCallback(VM& vm, std::size_t index)
 {
     if (vm.scriptCallbacks[index].isUndefined()) {
@@ -2552,36 +2552,34 @@ JSValue scriptCallback(VM& vm, std::size_t index)
                                               scriptLike,        scriptFromSlow,   scriptReduceRightSlow, scriptAtSlow, scriptFlatMapSlow, scriptFlat,
                                               scriptTypedSize,   scriptTypedAlike, scriptTypedShorter, scriptTypedSlow,  scriptTypedReduceSlow,
                                               kTableHelpers[0],  kTableHelpers[1]};
-        Box* boxes[kHelpers];
-        for (int i = 0; i < kHelpers; ++i)
-        {
-            JSFunction* const f = vm.newNativeFunction(vm.protos.function, natives[i], nullptr, nullptr, 0);
-            f->rare()->direct = i == 0    ? directOwnElements
-                                : i == 1  ? directFilledLike
-                                : i == 11 ? directPut
-                                : i == 12 ? directTaken
-                                : i == 13 ? directWrite
-                                          : nullptr;
-            boxes[i] = vm.newBox(toJSValue(f));
+        static_assert(kHelpers == int(std::extent_v<decltype(VM::scriptHelpers)>));
+        std::vector<std::u16string> names;
+        Box* given[kHelpers];
+        std::uint32_t n = 0;
+        for (int i = 0; i < kHelpers; ++i) {
+            if (!(kArrayCallbacks[index].helpers & (1 << i)))
+                continue;
+            if (vm.scriptHelpers[i].isUndefined()) {
+                JSFunction* const f = vm.newNativeFunction(vm.protos.function, natives[i], nullptr, nullptr, 0);
+                f->rare()->direct = i == 0    ? directOwnElements
+                                    : i == 1  ? directFilledLike
+                                    : i == 11 ? directPut
+                                    : i == 12 ? directTaken
+                                    : i == 13 ? directWrite
+                                              : nullptr;
+                vm.scriptHelpers[i] = toJSValue(f);
+            }
+            names.emplace_back(kNames[i]);
+            given[n++] = vm.newBox(vm.scriptHelpers[i]);
         }
         const auto file = std::make_shared<const String>(u"<array>");
-        const bool typed = index >= kOfTyped;
-        for (std::size_t m = typed ? kOfTyped : 0; m < (typed ? std::size(kArrayCallbacks) : kOfTyped); ++m) {
-            std::vector<std::u16string> names;
-            Box* given[kHelpers];
-            std::uint32_t n = 0;
-            for (int i = 0; i < kHelpers; ++i)
-                if (kArrayCallbacks[m].helpers & (1 << i)) {
-                    names.emplace_back(kNames[i]);
-                    given[n++] = boxes[i];
-                }
-            const std::uint16_t params = m == 10 || m == kSort || m == kReduceRight + 1 || m == kAt || m == kTypedReduce + 1 || m == kTypedReduce + 3 ? 1 : m == kFromIterable || m == kFromIterable + 1 ? 3 : m == kTypedFrom ? 4 : 2;
-            CodeBlock* code = lazyBuiltin(vm, kArrayCallbacks[m].text, file, kArrayCallbacks[m].name, 1, params, names);
-            vm.scriptCallbacks[m] = toJSValue(vm.newFunction(vm.protos.function, code, given, n));
-            vm.releaseCode(code);  // the function has its own count
-        }
-        for (Box* box : boxes)
-            detail::decRef(reinterpret_cast<CellPtr>(box));
+        const std::size_t m = index;
+        const std::uint16_t params = m == 10 || m == kSort || m == kReduceRight + 1 || m == kAt || m == kTypedReduce + 1 || m == kTypedReduce + 3 ? 1 : m == kFromIterable || m == kFromIterable + 1 ? 3 : m == kTypedFrom ? 4 : 2;
+        CodeBlock* code = lazyBuiltin(vm, kArrayCallbacks[m].text, file, kArrayCallbacks[m].name, 1, params, names);
+        vm.scriptCallbacks[m] = toJSValue(vm.newFunction(vm.protos.function, code, given, n));
+        vm.releaseCode(code);  // the function has its own count
+        for (std::uint32_t i = 0; i < n; ++i)
+            detail::decRef(reinterpret_cast<CellPtr>(given[i]));
     }
     return vm.scriptCallbacks[index];
 }

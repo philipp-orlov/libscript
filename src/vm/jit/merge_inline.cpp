@@ -416,40 +416,6 @@ bool writesNewTarget(const CodeBlock* C)
     return std::any_of(C->code.begin(), C->code.end(), [](const Ins& in) { return in.opcode() == Op::SetNewTarget; });
 }
 
-/// A constructor whose body the optimizing tier runs in place of `new` itself (`ssaNewPlan`): it only stores arguments and
-/// constants into `this` (after calling the class's field initialiser), by name or as `this.#x = v` (the private name
-/// read from its variable right before). Merging it would make its stores the long way.
-bool plainConstructor(const CodeBlock& C)
-{
-    int fieldInit = -1;  // the register of the field initialiser, whose call is the only one
-    for (std::uint32_t j = 0; j < C.code.size(); j = opt::nextOf(C, j)) {
-        const Ins& in = C.code[j];
-        switch (in.opcode()) {
-        case Op::FieldInit:
-            fieldInit = in.a;
-            break;
-        case Op::Call:
-            if (int(in.b) != fieldInit)
-                return false;
-            break;
-        case Op::Nop: case Op::Cache: case Op::PutProp: case Op::LoadUndef: case Op::LoadInt: case Op::LoadK: case Op::LoadNull:
-        case Op::LoadTrue: case Op::LoadFalse: case Op::Mov: case Op::Ret: case Op::JUndefined: case Op::DefPrivate:
-            break;
-        case Op::GetUpval: {
-            const std::uint32_t k = opt::nextOf(C, j);
-            if (!(C.flags & CodeBlock::kPrivate) || k >= C.code.size() || C.code[k].opcode() != Op::PutElem || C.code[k].a != 0 ||
-                C.code[k].b != in.a)
-                return false;
-            j = k;  // (the store is passed over with the read)
-            break;
-        }
-        default:
-            return false;
-        }
-    }
-    return true;
-}
-
 /// Whether the function `C` may be run in place of a call with `argc` arguments. `extraArgs`: more arguments than `C` has
 /// parameters are let through (a callback that gets the element, its index and the array and takes the element only; up to
 /// 8 more at any call): they lie where the callee's other registers start, and it sets each of those before it reads it

@@ -527,6 +527,8 @@ struct RealmState
     {
         for (JSValue& v : scriptCallbacks)
             v = JSValue::undefined();
+        for (JSValue& v : scriptHelpers)
+            v = JSValue::undefined();
         for (JSValue& v : scriptBuiltins)
             v = JSValue::undefined();
     }
@@ -622,6 +624,7 @@ struct RealmState
     /// before. `callbackElements`: the elements the native loops of those methods have done, up to where the
     /// JavaScript loops take over.
     JSValue scriptCallbacks[44];
+    JSValue scriptHelpers[28];  ///< the natives those call, each made with the first method that needs it
     /// The built-in functions written in JavaScript (builtins_script.cpp): made at the first use, undefined before.
     JSValue scriptBuiltins[16];
     /// What intl.js exports (builtins_intl.cpp): undefined before the first use of Intl, null with no ICU on the system.
@@ -2167,7 +2170,8 @@ private:
     GcList finalizable_;  ///< `needsFinalizer`
     GcList viewed_;       ///< the ArrayBuffers with typed arrays in `BufferState::views`
     GcList foreign_;      ///< `holdForeign`
-    std::unordered_map<Shape*, Shape::FirstMade> settling_;  ///< by first root
+    internal::Vec<std::pair<Shape*, Shape::FirstMade>> settling_;  ///< by first root; few at a time
+    Shape::FirstMade* settlingOf(const Shape* base) noexcept;      ///< null: not being settled
     internal::Vec<Shape*> deadRoots_;         ///< of prototypes that a collection found dead: their trees go at its end
     internal::Vec<NativeState*> deadStates_;  ///< of objects found dead: deleted at the end of the collection, as a host's may call back
     void releaseDeadStates() noexcept;

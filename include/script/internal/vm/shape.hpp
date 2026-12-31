@@ -297,7 +297,7 @@ struct Shape
     static constexpr std::uint8_t kUnsettled = 1;
     struct FirstMade
     {
-        static constexpr unsigned kMost = 8;
+        static constexpr unsigned kMost = 4;
         Shape* root = nullptr;      ///< their tree
         JSObject* made[kMost] = {}; ///< (null: gone)
         unsigned n = 0;

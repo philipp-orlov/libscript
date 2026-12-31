@@ -10,6 +10,7 @@
 #include <cstring>
 
 #include "jit/code_region.hpp"
+#include "jit/opt_analysis.hpp"
 
 #include "script/internal/heap.hpp"
 #include "script/internal/ecmascript/object.hpp"
@@ -663,10 +664,50 @@ std::uint8_t VM::slotsOfKin(JSFunction* f, Shape* base)
     return c->kin.slots;
 }
 
-// The first objects of a class are made with 25 slots, or as many as the text tells of, in a tree of shapes of their own, as nothing tells yet how many it takes
+// A class whose constructors show what they give `this` (`plainConstructor`) is settled at once, by the text.
+// The first objects of any other are made with 13 slots, or as many as the text tells of, in a tree of shapes of their own, as nothing tells yet how many it takes
 // (what a constructor calls may add most of them). When some are made, the tree is one of objects with the slots they
 // had use for: a slot in place stays where it is, and none past those was used. So one class has one tree; with a guess
 // that grows, every cache would meet the objects made before under another shape.
+bool plainConstructor(const CodeBlock& C) noexcept
+{
+    int fieldInit = -1;  // the register of the field initialiser, whose call is the only one
+    for (std::uint32_t j = 0; j < C.code.size(); j = opt::nextOf(C, j)) {
+        const Ins& in = C.code[j];
+        switch (in.opcode()) {
+        case Op::FieldInit:
+            fieldInit = in.a;
+            break;
+        case Op::Call:
+            if (int(in.b) != fieldInit)
+                return false;
+            break;
+        case Op::Nop: case Op::Cache: case Op::PutProp: case Op::LoadUndef: case Op::LoadInt: case Op::LoadK: case Op::LoadNull:
+        case Op::LoadTrue: case Op::LoadFalse: case Op::Mov: case Op::Ret: case Op::JUndefined: case Op::DefPrivate: case Op::InitProp:
+            break;
+        case Op::GetUpval: {
+            const std::uint32_t k = opt::nextOf(C, j);
+            if (!(C.flags & CodeBlock::kPrivate) || k >= C.code.size() || C.code[k].opcode() != Op::PutElem || C.code[k].a != 0 ||
+                C.code[k].b != in.a)
+                return false;
+            j = k;  // (the store is passed over with the read)
+            break;
+        }
+        default:
+            return false;
+        }
+    }
+    return true;
+}
+
+Shape::FirstMade* VM::settlingOf(const Shape* base) noexcept
+{
+    for (auto& [of, first] : settling_)
+        if (of == base)
+            return &first;
+    return nullptr;
+}
+
 JSObject* VM::newThis(JSFunction* f, Shape* root)
 {
     Shape* const base = root->base;
@@ -681,22 +722,40 @@ JSObject* VM::newThis(JSFunction* f, Shape* root)
             return newObject(rootShapeFor(base->proto, aux), aux);
         }
     }
-    if (!settling_[base].root) {
+    if (!settlingOf(base)) {
         // (The constructors and what makes the fields run now in any case, so they are compiled first: `newSlotsOf` reads their code.)
+        bool plain = true;
         for (JSObject* g = f; g && g->cls() == ObjClass::Function && !(static_cast<JSFunction*>(g)->flags & JSFunction::kNative); g = g->proto(*this)) {
             auto* const fn = static_cast<JSFunction*>(g);
             const Rare* const r = fn->rare();
-            if (!fn->code || !ensureCompiled(fn) || (r && isFunction(r->fieldInit) && !ensureCompiled(static_cast<JSFunction*>(asObject(r->fieldInit))))) {
+            auto* const init = r && isFunction(r->fieldInit) ? static_cast<JSFunction*>(asObject(r->fieldInit)) : nullptr;
+            if (!fn->code || !ensureCompiled(fn) || (init && !ensureCompiled(init))) {
                 clearException();  // (it comes again when the code runs)
+                plain = false;
                 break;
             }
+            plain = plain && plainConstructor(*fn->code) && (!init || (init->code && plainConstructor(*init->code)));
+        }
+        if (plain) {
+            // (An object that `Object.create` made may have grown before: it says nothing of those that `new` makes.)
+            base->hintSlots(0);
+            base->hintTried = false;
+            const std::uint8_t aux = newSlotsOf(*this, f, base);
+            base->settled = 1;
+            base->hintSlots(aux > 3 ? aux : 0);
+            return newObject(rootShapeFor(base->proto, aux), aux);
         }
     }
-    Shape::FirstMade& first = settling_[base];
-    if (!first.root) {
-        const std::uint8_t aux = std::max<std::uint8_t>(25, newSlotsOf(*this, f, base));
+    Shape::FirstMade* first = settlingOf(base);
+    if (!first) {
+        settling_.emplace_back(base, Shape::FirstMade{});
+        first = &settling_.back().second;
+    }
+    if (!first->root) {
+        const std::uint8_t aux = std::max<std::uint8_t>(13, newSlotsOf(*this, f, base));
         Shape* const t = newShape();
-        first.root = t;
+        first = settlingOf(base);  // (a collection moves the entries)
+        first->root = t;
         t->root = t;
         t->flags = Shape::kRoot | Shape::kOwnRoot;
         t->aux = aux;
@@ -710,12 +769,14 @@ JSObject* VM::newThis(JSFunction* f, Shape* root)
         if (f->code->constructor && !(f->code->flags & CodeBlock::kSmall) && !f->code->firstTree)
             f->code->firstTree = t->id;
     }
-    if (first.n == Shape::FirstMade::kMost) {
+    if (first->n == Shape::FirstMade::kMost) {
         settleSlots(f, base);
         return newThis(f, rootShapeFor(base->proto, 3));
     }
-    JSObject* o = newObject(first.root, first.root->aux);
-    first.made[first.n++] = o;
+    Shape* const tree = first->root;
+    JSObject* o = newObject(tree, tree->aux);
+    if (Shape::FirstMade* const now = settlingOf(base))  // (a collection moves the entries)
+        now->made[now->n++] = o;
     return o;
 }
 
@@ -724,8 +785,7 @@ void VM::settleSlots(JSFunction* f, Shape* base)
     if (base->settled)
         return;
     // (All shapes of the first objects' tree: one is made when an object gets there.)
-    const auto at = settling_.find(base);
-    Shape::FirstMade* const first = at == settling_.end() ? nullptr : &at->second;
+    Shape::FirstMade* const first = settlingOf(base);
     Vec<Shape*> all;
     if (first && first->root)
         all.push_back(first->root);
@@ -749,7 +809,9 @@ void VM::settleSlots(JSFunction* f, Shape* base)
     first->root->flags &= std::uint8_t(~Shape::kOwnRoot);
     *base->auxId(aux) = first->root->id;
     std::fill(std::begin(rootHits_), std::end(rootHits_), RootHit{});
-    settling_.erase(at);
+    *std::find_if(settling_.begin(), settling_.end(), [base](const auto& entry) { return entry.first == base; }) =
+        std::move(settling_.back());
+    settling_.pop_back();
 }
 
 JSFunction* VM::newNativeFunction(JSObject* proto, FastNative fn, void* data, Key name, std::uint32_t length)

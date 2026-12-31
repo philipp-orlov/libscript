@@ -601,6 +601,8 @@ struct VM::Tracer
             m.value(v);
         for (JSValue v : s.scriptCallbacks)
             m.value(v);
+        for (JSValue v : s.scriptHelpers)
+            m.value(v);
         for (JSValue v : s.scriptBuiltins)
             m.value(v);
         for (JSValue v : s.tableIterators)
@@ -973,15 +975,17 @@ struct VM::Tracer
         for (CodeBlock* c : vm.orphanCode_)
             forget(c);
 
-        for (auto at = vm.settling_.begin(); at != vm.settling_.end();) {
-            if (at->first->proto && !TraceHeap::marked(at->first->proto)) {  // (its trees go too)
-                at = vm.settling_.erase(at);
+        for (std::size_t i = 0; i < vm.settling_.size();) {
+            auto& [base, first] = vm.settling_[i];
+            if (base->proto && !TraceHeap::marked(base->proto)) {  // (its trees go too)
+                vm.settling_[i] = std::move(vm.settling_.back());
+                vm.settling_.pop_back();
                 continue;
             }
-            for (JSObject*& o : at->second.made)
+            for (JSObject*& o : first.made)
                 if (o && !TraceHeap::marked(o))
                     o = nullptr;
-            ++at;
+            ++i;
         }
 
         // The views that die leave the lists of the buffers that live.

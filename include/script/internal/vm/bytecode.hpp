@@ -764,6 +764,12 @@ inline std::uint8_t newSlotsOf(CodeBlock* c, const Shape* root) noexcept
     return root && root->base && root->base->slotHint > own ? root->base->slotHint : own;
 }
 
+/// A constructor (or a field initializer) that only stores arguments and constants into `this`, after calling the class's
+/// field initializer: by name, or as `this.#x = v` (the private name read from its variable right before). What it gives
+/// `this` shows in its text (`VM::newThis`), and the optimizing tier runs it in place of `new` itself (`ssaNewPlan`), as
+/// merging it would make its stores the long way.
+bool plainConstructor(const CodeBlock& code) noexcept;
+
 /// The same for `new f`, where the tree's hint comes from the text at first: of what `f` and the classes it extends give
 /// `this`, their fields with it.
 std::uint8_t newSlotsOf(VM& vm, struct JSFunction* f, Shape* root) noexcept;

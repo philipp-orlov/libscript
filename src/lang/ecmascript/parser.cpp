@@ -1118,7 +1118,7 @@ NodePtr Parser::parseMethodAt(std::uint32_t start, std::uint32_t line, std::size
 
 NodePtr Parser::statement()
 {
-    if (++depth_ > 400)
+    if (++depth_ > 400 || nativeStackLow())
         fail("source is nested too deeply");
     struct Pop
     {
@@ -1806,7 +1806,7 @@ NodePtr Parser::typeAnnotation()
 
 NodePtr Parser::typeExpr()
 {
-    if (++depth_ > 400)
+    if (++depth_ > 400 || nativeStackLow())
         fail("type is nested too deeply");
     struct Pop
     {
@@ -2240,7 +2240,8 @@ NodePtr Parser::bodyStatement(bool allowsFunction, bool labelBody)
 
 NodePtr Parser::bindingTarget()
 {
-    if (nativeStackLow())
+    NestingScope nest(exprDepth_);
+    if (nest.tooDeep())
         fail("expression is nested too deeply");
     if (identifierLike(cur_.type))
         checkReference();
@@ -2615,8 +2616,16 @@ NodePtr Parser::binary(int minPrecedence)
             fail("a unary operator needs parentheses before '**'");
         unaryLeft = false;
         advance();
-        // `**` is the only right-associative binary operator.
-        NodePtr right = binary(op == Tok::StarStar ? prec : prec + 1);
+        NodePtr right;
+        if (op == Tok::StarStar) {
+            // The only right-associative binary operator: `a ** b ** c ...` goes down at each.
+            NestingScope nest(exprDepth_);
+            if (nest.tooDeep())
+                fail("expression is nested too deeply");
+            right = binary(prec);
+        } else {
+            right = binary(prec + 1);
+        }
         const bool logical = op == Tok::AndAnd || op == Tok::OrOr || op == Tok::QuestionQuestion;
         // `??` does not mix with `&&` and `||` without parentheses.
         const auto mixes = [&](const Node& side) {
@@ -3673,6 +3682,8 @@ NodePtr Parser::templateLiteral(bool tagged)
     for (const std::string_view raw : text.exprs) {
         Parser sub(raw, name_);
         sub.noSourceRanges_ = true;
+        sub.depth_ = depth_;
+        sub.exprDepth_ = exprDepth_;
         sub.typescript_ = typescript_;
         sub.inGenerator_ = inGenerator_;
         sub.inAsync_ = inAsync_;
@@ -3791,7 +3802,8 @@ NodePtr Parser::primary()
                     noteModuleError("new.target is for a function");
                 return makeNode(NK::NewTarget, line);
             }
-            if (nativeStackLow())
+            NestingScope nest(exprDepth_);
+            if (nest.tooDeep())
                 fail("expression is nested too deeply");
             NodePtr n = makeNode(NK::NewExpr, line);
             if (at(Tok::Identifier) && cur_.text == u"import" && !cur_.escaped) {

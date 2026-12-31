@@ -507,7 +507,8 @@ void Lexer::readString(Token& t, char quote)
 
 void Lexer::skipSubstitution()
 {
-    if (nativeStackLow())
+    NestingScope nest(substitutions_);
+    if (nest.tooDeep())
         throwTooDeep("expression");
     const std::size_t start = pos_;
     // Scan to the matching brace, stepping over nested braces, strings, comments,

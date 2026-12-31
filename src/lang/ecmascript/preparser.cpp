@@ -520,7 +520,7 @@ void PreParser::parameters()
 /// The body of a function in braces, in the scope of its parameters.
 void PreParser::body()
 {
-    if (++depth_ > 400)
+    if (++depth_ > 400 || nativeStackLow())
         return fail();
     expect(Tok::LBrace);
     // (A directive with parameters that are not simple is an error.)
@@ -604,7 +604,7 @@ const FunctionSummary* PreParser::finish(Function& f, Name* name, bool namedExpr
 
 void PreParser::statement()
 {
-    if (++depth_ > 400)
+    if (++depth_ > 400 || nativeStackLow())
         return fail();
     struct Pop
     {

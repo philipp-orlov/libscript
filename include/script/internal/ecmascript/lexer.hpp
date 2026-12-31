@@ -279,6 +279,7 @@ private:
     void readTemplate(Token& t);
     /// Step over the code of a template substitution, from just after its `${` to its closing brace.
     void skipSubstitution();
+    std::size_t substitutions_ = 0;  ///< how many `skipSubstitution` is in, one inside the other
     /// Step over a template literal, from just after its opening backquote to its closing one.
     void skipTemplateText();
     void readIdentifier(Token& t);

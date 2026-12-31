@@ -1,41 +1,32 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-// Strings joined in the graph tier's code (part of baseline_x64.cpp; arm64 only): routines that all its code shares, and the
+// Strings joined in the graph tier's code (arm64 only): routines that all its code shares, and the
 // runtime's functions for what they leave.
 
-/// The joins of short strings, called with two strings in x14 and x15, whose cells they keep. x17: the string, or 0 when the
-/// routine has not done it. They use x0-x3, x8 and x16.
-struct TextStubs
-{
-    void* join = nullptr;    ///< `x14 + x15`
-    void* append = nullptr;  ///< the same for a register that builds a string (`Op::Append`): its own string may grow in place
-    void* order = nullptr;   ///< 1, 2 or 3 as `x14` comes before, is or comes behind `x15`
-    void* locale = nullptr;  ///< the same by `localeCompare` with ICU (`compareLetters`)
-    /// `[n]`: the text of the `n` strings at x1, `w2` of them empty and `x5` units in all, in one string, as `ropeStubs` answers: in
-    /// x8, or 0.
-    /// Uses x0, x2, x3 and x14-x17.
-    void* flat[kMostRope + 1] = {};
-    /// The `w2` pieces at x1, strings or small numbers, after the string in x8, a register's own with room for them: that string in x8,
-    /// or 0. Uses x0-x5 and x14-x17.
-    void* appendAll = nullptr;
-};
+#include "baseline_internal.hpp"
+
+#if defined(SCRIPT_VM_BASELINE) && defined(__aarch64__)
+
+namespace script {
+namespace internal {
+namespace vm {
 
 /// What `TextStubs::order` says of two strings, one of which is not in one piece of units.
-static std::uint64_t graphTextOrder(std::uint64_t x, std::uint64_t y) noexcept
+std::uint64_t graphTextOrder(std::uint64_t x, std::uint64_t y) noexcept
 {
     return std::uint64_t(2 + compareStrings(JSValue::raw(x), JSValue::raw(y)));
 }
 
 /// The same by `localeCompare`; 0 when a collator has to say.
-static std::uint64_t graphLocaleOrder(std::uint64_t x, std::uint64_t y) noexcept
+std::uint64_t graphLocaleOrder(std::uint64_t x, std::uint64_t y) noexcept
 {
     int order;
     return localeOrder(JSValue::raw(x), JSValue::raw(y), &order) ? std::uint64_t(2 + order) : 0;
 }
 
 /// `x + y` of two that are no objects; 0 when it throws (the baseline code does it again).
-static std::uint64_t graphJoin(VM* vm, std::uint64_t x, std::uint64_t y) noexcept
+std::uint64_t graphJoin(VM* vm, std::uint64_t x, std::uint64_t y) noexcept
 {
     try {
         const JSValue r = add(*vm, JSValue::raw(x), JSValue::raw(y));
@@ -46,7 +37,7 @@ static std::uint64_t graphJoin(VM* vm, std::uint64_t x, std::uint64_t y) noexcep
     }
     return 0;
 }
-static std::uint64_t graphJoinUnit(VM* vm, std::uint64_t x, std::uint64_t unit) noexcept
+std::uint64_t graphJoinUnit(VM* vm, std::uint64_t x, std::uint64_t unit) noexcept
 {
     const Char c = Char(unit);
     try {
@@ -55,7 +46,7 @@ static std::uint64_t graphJoinUnit(VM* vm, std::uint64_t x, std::uint64_t unit) 
         return 0;
     }
 }
-static std::uint64_t graphAppend(VM* vm, std::uint64_t x, std::uint64_t y) noexcept
+std::uint64_t graphAppend(VM* vm, std::uint64_t x, std::uint64_t y) noexcept
 {
     JSValue slot = JSValue::raw(x);
     try {
@@ -70,7 +61,7 @@ static std::uint64_t graphAppend(VM* vm, std::uint64_t x, std::uint64_t y) noexc
 }
 
 /// The same of a character by its code.
-static std::uint64_t graphAppendUnit(VM* vm, std::uint64_t x, std::uint64_t unit) noexcept
+std::uint64_t graphAppendUnit(VM* vm, std::uint64_t x, std::uint64_t unit) noexcept
 {
     const Char c = Char(unit);
     try {
@@ -84,7 +75,7 @@ static std::uint64_t graphAppendUnit(VM* vm, std::uint64_t x, std::uint64_t unit
 }
 
 /// A large string that grew in its register, and is held by more now (`Op::Unshare`).
-static void graphTrim(VM* vm, std::uint64_t s) noexcept { vm->ctx.trimString(asString(JSValue::raw(s))); }
+void graphTrim(VM* vm, std::uint64_t s) noexcept { vm->ctx.trimString(asString(JSValue::raw(s))); }
 
 const TextStubs& textStubs(VM& vm)
 {
@@ -831,3 +822,9 @@ const TextStubs& textStubs(VM& vm)
 
 void* flatStub(VM& vm, std::uint32_t n) { return textStubs(vm).flat[n]; }
 void* appendAllStub(VM& vm) { return textStubs(vm).appendAll; }
+
+}  // namespace vm
+}  // namespace internal
+}  // namespace script
+
+#endif

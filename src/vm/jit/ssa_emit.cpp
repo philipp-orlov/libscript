@@ -1,14 +1,21 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-// The SSA tier's code generator: a third mode of `Baseline` (included from baseline_x64.cpp inside its anonymous
-// namespace). See the design in the progress notes and in ssa.hpp.
+// The SSA tier's code generator: a second mode of `Baseline`. See the design in the progress notes and in ssa.hpp.
 //
 // Each frame register owns one count of what its slot physically holds, as in the interpreter, but this code writes a
 // register's slot only when something reads it there: a baseline template, a call, an exit. While it emits, `name_[r]` is
 // the SSA value register r holds and `frame_[r]` what its slot holds (kNone: not known). A value is safe when it cannot be
 // a cell or some slot holds it; any other value is borrowed and stays valid only until something may let go of a cell.
 // Before such an event `ssaSync` writes the slots that keep every live value safe.
+
+#include "baseline_internal.hpp"
+
+#if defined(SCRIPT_VM_BASELINE)
+
+namespace script {
+namespace internal {
+namespace vm {
 
 /// Value `v`, boxed, into `r` (a double is boxed through xmm1).
 void Baseline::loadValue(std::uint32_t v, Reg r)
@@ -3424,7 +3431,7 @@ void Baseline::ssaCondEdges(std::uint32_t b, Cond taken, bool last)
 }
 
 namespace {
-Cond invert(Cond c)
+static Cond invert(Cond c)
 {
     return Cond(std::uint8_t(c) ^ 1);
 }
@@ -8075,7 +8082,7 @@ void Baseline::ssaCharCode(std::uint32_t i, JSFunction* f)
         Label done;
         a_.mov32(RDI, RAX);
         a_.aluI32(4, RDI, 0xFC00);
-        a_.aluI32(7, RDI, 0xD800);
+        a_.aluI32(7, RDI, std::int32_t(base::kFirstSurrogate));
         a_.jcc(CNE, done);
         a_.mov32(RDI, RDX);
         a_.aluI32(0, RDI, 1);
@@ -8088,7 +8095,7 @@ void Baseline::ssaCharCode(std::uint32_t i, JSFunction* f)
         a_.jcc(CNE, done);
         a_.shiftI32(4, RAX, 10);
         a_.alu32(0, RAX, RDI);
-        a_.aluI32(0, RAX, 0x10000 - 0xDC00 - (0xD800 << 10));
+        a_.aluI32(0, RAX, std::int32_t(base::joinSurrogates(0, 0)));
         a_.bind(done);
     }
     }
@@ -13627,8 +13634,6 @@ bool Baseline::ssaSmall(std::uint32_t i, const ssa::Bits& liveAfter)
     }
 }
 
-}  // namespace
-
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaStrictEquals(std::uint64_t a, std::uint64_t b)
 {
     return strictEquals(JSValue::raw(a), JSValue::raw(b)) ? 1 : 0;
@@ -13646,8 +13651,6 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaLooseEquals(VM* vm, std::uint
         return 2;
     }
 }
-
-namespace {
 
 /// rax and rcx (boxed): rax becomes 1 when they are equal (`==` when `loose`, else `===`), else 0. Bits, int32s and
 /// objects are decided here; the rest by the runtime, the registers kept (it runs no script: a loose compare with an
@@ -14091,3 +14094,11 @@ bool Baseline::ssaTypeOf(std::uint32_t i)
     ssaDef(i, 0);
     return true;
 }
+
+#include "lir_build.inc"
+
+}  // namespace vm
+}  // namespace internal
+}  // namespace script
+
+#endif

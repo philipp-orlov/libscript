@@ -816,7 +816,7 @@ public:
     }
     /// The next instruction, an `adr`, waits for `l`.
     void waitHere(Label& l) { wait(l, here()); }
-    // ---- for code that names arm64's registers itself (graph_emit.inc): no flags are remembered, nothing is folded ----
+    // ---- for code that names arm64's registers itself (graph_emit_a64.cpp): no flags are remembered, nothing is folded ----
     void raw(std::uint32_t v)
     {
         ins(v);

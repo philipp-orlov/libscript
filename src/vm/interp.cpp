@@ -5356,10 +5356,12 @@ do_call: {
     }
     // (No helper is asked for a function that a tail call came to: a chain of those stays in the interpreter, below.)
     if (!c->tier1 && !c->tier1Failed && (tailCarry || fr->tail ? c->callsMature(vm.tier1Threshold) : c->callsNear(vm.tier1Threshold))) {
+#if SCRIPT_VM_TIERS
         CodeBlock* d = tierUpBlock(vm, f, c);
         if (d == c)
             compileTier1(vm, c, When::Calls);
         c = d;
+#endif
     }
     // A call of strict code whose result the function returns at once, with no handler around it (a tail call): the
     // function leaves first, and its caller makes the call in its place, so that a chain of such calls does not grow

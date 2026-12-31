@@ -1123,6 +1123,7 @@ std::uint64_t quickLook(const js::Context::QuickCall& call)
     return 0;
 }
 
+#if SCRIPT_VM_TIERS  // (only compiled code takes it)
 TEST(aFunctionWithAQuickWay)
 {
     js::Context ctx;
@@ -1161,6 +1162,7 @@ TEST(aFunctionWithAQuickWay)
     }
     CHECK(refused);
 }
+#endif
 
 // What `aFunctionThatFails` counts, and the int its C function sets.
 int gFailed = 0, gRuns = 0, gThrown = 0;

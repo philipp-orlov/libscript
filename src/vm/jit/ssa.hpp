@@ -4,7 +4,7 @@
 // The graph of the SSA tier: one value per (instruction, register it writes), per register at the function's entry and
 // per phi, and for each basic block the value each register holds where the block starts. Built in one pass over the
 // blocks in bytecode order (a loop header gets a phi for each register the loop writes); phis that turn out to join one
-// value only are then replaced by it. No code is made here: see ssa_emit.inc.
+// value only are then replaced by it. No code is made here: see ssa_emit.cpp.
 #pragma once
 
 #include <cstdint>

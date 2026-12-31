@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-// Part of baseline_x64.cpp: the lowered IR of a function the SSA tier compiles (lir.hpp), built after the representation
+// Part of ssa_emit.cpp: the lowered IR of a function the SSA tier compiles (lir.hpp), built after the representation
 // plan (`ssaPlan`), so that `sval_` says which values are constants and `native_` which instructions are done in place. An element access
 // in place is lowered; every other instruction is one `Generic` node for now.
 

@@ -269,9 +269,9 @@ if(SCRIPT_VM)
     set(SCRIPT_VM_TIER_MAX ${SCRIPT_VM_TIERS})
     list(APPEND SCRIPT_CORE_SOURCES src/vm/vm.cpp src/vm/language.cpp src/vm/cell.cpp src/vm/collect.cpp src/vm/shape.cpp src/vm/object.cpp src/vm/property.cpp
         src/vm/validity.cpp src/vm/convert.cpp src/vm/bytecode.cpp src/vm/operators.cpp src/vm/bigint_fast.cpp
-        src/vm/compiler.cpp src/vm/image.cpp src/vm/interp.cpp src/vm/builtins.cpp src/vm/builtins_symbol.cpp src/vm/builtins_more.cpp src/vm/builtins_collections.cpp src/vm/builtins_regexp.cpp src/vm/builtins_promise.cpp src/vm/builtins_date.cpp src/vm/typed.cpp src/vm/builtins_typed.cpp src/vm/builtins_proxy.cpp src/vm/builtins_shadowrealm.cpp src/vm/objmodel.cpp src/vm/builtins_direct.cpp src/vm/builtins_bytes.cpp src/vm/sort_keys.cpp src/vm/builtins_extra.cpp src/vm/builtins_script.cpp src/vm/builtins_dispose.cpp src/vm/builtins_iterator.cpp src/vm/builtins_atomics.cpp src/vm/builtins_array.cpp src/vm/builtins_typedarray.cpp src/vm/host.cpp src/vm/jit/baseline_x64.cpp src/vm/jit/opt_analysis.cpp src/vm/jit/self_inline.cpp src/vm/jit/regexp_jit.cpp)
+        src/vm/compiler.cpp src/vm/image.cpp src/vm/interp.cpp src/vm/builtins.cpp src/vm/builtins_symbol.cpp src/vm/builtins_more.cpp src/vm/builtins_collections.cpp src/vm/builtins_regexp.cpp src/vm/builtins_promise.cpp src/vm/builtins_date.cpp src/vm/typed.cpp src/vm/builtins_typed.cpp src/vm/builtins_proxy.cpp src/vm/builtins_shadowrealm.cpp src/vm/objmodel.cpp src/vm/builtins_direct.cpp src/vm/builtins_bytes.cpp src/vm/sort_keys.cpp src/vm/builtins_extra.cpp src/vm/builtins_script.cpp src/vm/builtins_dispose.cpp src/vm/builtins_iterator.cpp src/vm/builtins_atomics.cpp src/vm/builtins_array.cpp src/vm/builtins_typedarray.cpp src/vm/host.cpp src/vm/jit/baseline_x64.cpp src/vm/jit/opt_analysis.cpp src/vm/jit/regexp_jit.cpp)
     # SCRIPT_VM_TIERS=0 builds an interpreter only: baseline_x64.cpp and regexp_jit.cpp then compile their stand-ins, and
-    # the optimizing compiler is left out. (opt_analysis.cpp plans generators, self_inline.cpp works on bytecode.)
+    # the optimizing compiler is left out. (opt_analysis.cpp plans generators.)
     # Intl: the text of intl.js goes into the library as string literals.
     if(SCRIPT_INTL)
         set(SCRIPT_INTL_JS ${CMAKE_CURRENT_BINARY_DIR}/generated/intl_js.inc)
@@ -295,7 +295,8 @@ if(SCRIPT_VM)
     endif()
     if(SCRIPT_VM_TIERS GREATER 0)
         list(APPEND SCRIPT_CORE_SOURCES src/vm/jit/ssa_build.cpp src/vm/jit/graph_front.cpp src/vm/jit/graph_opt.cpp src/vm/jit/graph_sums.cpp src/vm/jit/graph_address.cpp src/vm/jit/graph_alloc.cpp src/vm/jit/lir.cpp src/vm/jit/lir_opt.cpp
-            src/vm/jit/merge_inline.cpp src/vm/jit/gen_step.cpp)
+            src/vm/jit/merge_inline.cpp src/vm/jit/self_inline.cpp src/vm/jit/gen_step.cpp src/vm/jit/site_stubs.cpp src/vm/jit/text_stubs.cpp src/vm/jit/ssa_emit.cpp
+            src/vm/jit/graph_lower.cpp src/vm/jit/graph_emit_a64.cpp)
     endif()
 else()
     set(SCRIPT_VM_TIER_MAX 0)

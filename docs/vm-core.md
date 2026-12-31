@@ -9,7 +9,7 @@ The execution core for JavaScript, TypeScript, Python and Lua (`src/vm`). This p
 | Interpreter | `interp.cpp` | always | computed-goto dispatch over register bytecode; writes the profiles (inline caches, `elemProf`, `callProf`, arithmetic) |
 | Baseline (tier 1) | `baseline_x64.cpp` | after 200 calls, or about 1,000 loop rounds | one template per instruction, on the interpreter's frame; generators and async functions too |
 | Graph tier | `graph_*.cpp`, `graph_*.inc` | arm64, after 2,000 more calls or loop rounds | the top tier: typed nodes, guards with ways out, compiled on helper threads |
-| SSA tier | `ssa_build.cpp`, `ssa_emit.inc` | what the graph tier refuses | a value graph with representations and a linear-scan allocator |
+| SSA tier | `ssa_build.cpp`, `ssa_emit.cpp` | what the graph tier refuses | a value graph with representations and a linear-scan allocator |
 | Regexp compiler | `regexp_jit.cpp` | arm64 and x86-64 | native matchers for regular expressions |
 
 Two bytecode-level inliners feed the compilers: merge inlining (`merge_inline.cpp`) and recursion in place
@@ -51,7 +51,7 @@ and Lua its own prelude (`src/vm/lua.cpp`).
 | `operators.hpp`, `convert.hpp`, `host.hpp` | the language's operators; `Value` conversion; what the public `Value` API does with a new-core object |
 | `src/vm/compiler.cpp` | AST to bytecode |
 | `src/vm/interp.cpp` | the interpreter: computed-goto dispatch, calls without C++ recursion, inline caches |
-| `src/vm/jit/`, `include/script/internal/vm/jit.hpp` | the compilers (x86-64 and arm64, Linux): `asm_x64.hpp` and `asm_a64.hpp` (two macro assemblers with one interface), `code_region.cpp` (dual-mapped code memory), `baseline_x64.cpp` (templates, calls, entry stubs, written once for both), `graph.hpp`, `graph_front.cpp`, `graph_lower.inc`, `graph_opt.cpp`, `graph_alloc.cpp`, `graph_emit.inc` (the graph tier), `ssa.hpp`, `ssa_build.cpp`, `ssa_emit.inc` (the SSA tier), `opt_analysis.*` (what an instruction reads and writes, for every tier), `merge_inline.cpp`, `self_inline.cpp` (the inliners), `regexp_jit.cpp` (regular expressions) |
+| `src/vm/jit/`, `include/script/internal/vm/jit.hpp` | the compilers (x86-64 and arm64, Linux): `asm_x64.hpp` and `asm_a64.hpp` (two macro assemblers with one interface), `code_region.cpp` (dual-mapped code memory), `baseline_internal.hpp` (`Baseline` and what the files below share), `baseline_x64.cpp` (templates, calls, entry stubs, written once for both), `base_job.inc` (baseline code from a helper thread), `site_stubs.cpp`, `text_stubs.cpp` (code that all functions share), `graph.hpp`, `graph_front.cpp`, `graph_lower.cpp`, `graph_opt.cpp`, `graph_alloc.cpp`, `graph_emit_a64.cpp` (the graph tier), `ssa.hpp`, `ssa_build.cpp`, `ssa_emit.cpp` (the SSA tier), `opt_analysis.*` (what an instruction reads and writes, for every tier), `merge_inline.cpp`, `self_inline.cpp` (the inliners), `regexp_jit.cpp` (regular expressions) |
 | `src/vm/builtins.cpp`, `builtins_*.cpp` | the built-in objects: Object/Function/Array/String/Number/Math/Error/JSON (`builtins.cpp`), Symbol, iterator families and generator prototypes (`_symbol`), the rest of Object, Reflect, Array/String/Number/Math and BigInt (`_more`), the Array methods that call back (`_array`), Map/Set/Weak\*/WeakRef/FinalizationRegistry (`_collections`), RegExp (`_regexp`: the spec's `exec`/species paths, a fast path for an untouched RegExp, the legacy `RegExp.$1` statics, `RegExp.escape`), Promise with capabilities and the combinators, async functions and generators (`_promise`), Date (`_date`), ArrayBuffer (resizable, shared), typed arrays and DataView (`_typed`, `_typedarray`), Atomics, iterator helpers, Proxy (`_proxy`: callable proxies) |
 | `src/vm/bigint_fast.cpp`, `limbs.hpp` | what compiled code calls for the operators on BigInts, and the arithmetic on runs of 64-bit limbs |
 | `src/vm/json_fast.inc` | the short way of `JSON.parse` and `JSON.stringify` |
@@ -128,7 +128,7 @@ nothing waits on with a value that is not an object in line. On arm64 (Cortex-X9
 thrown in such a body has no frame for the executor and the constructor. A loop's fresh binding of a captured variable
 (`CopyBox`) is made in line too: a closure made in a loop 22 to 13 ns.
 
-**Shared code of the baseline sites** (`site_stubs.inc`). Calls, `new`, element accesses, property reads and stores, global
+**Shared code of the baseline sites** (`site_stubs.cpp`). Calls, `new`, element accesses, property reads and stores, global
 reads, `typeof`, `instanceof`, comparisons, arithmetic on doubles and the helpers of the runtime are written once for all
 functions (`Site`, `VM::siteCode`). A place in a function has its common case in line at most (one shape, two int32s, a
 boolean) and a call of 24 to 40 bytes. Before, a call was 1.1 KB and an element access 1.5 KB. This is why:
@@ -372,10 +372,10 @@ Set `SCRIPT_VM_GRAPH=0` to turn it off in a build with `SCRIPT_JIT_ENV_OVERRIDE`
 |---|---|---|---|
 | Merge | `merge_inline.cpp` | makes a copy of the bytecode with calls in place | main |
 | Front | `graph_front.cpp` | SSA names over the bytecode, from one root: the entry, or the head of one loop | main |
-| Lowering | `graph_lower.inc` | typed nodes, with what the profile says as guards | main |
+| Lowering | `graph_lower.cpp` | typed nodes, with what the profile says as guards | main |
 | Passes | `graph_opt.cpp`, `graph_sums.cpp`, `graph_address.cpp` | see below | helper |
 | Registers | `graph_alloc.cpp` | a linear scan that splits intervals | helper |
-| Code | `graph_emit.inc`, `GraphEmit::write` | machine code | helper |
+| Code | `graph_emit_a64.cpp`, `GraphEmit::write` | machine code | helper |
 | End | `GraphEmit::finish` | the pieces that look at the VM, and the installation | main |
 
 **Nodes.** `Node` has an operation (`NOp`), a form (`Rep`), and a set of types (`ty`). The forms are a boxed value, an int32, a
@@ -588,7 +588,7 @@ These variables work in a build with `SCRIPT_JIT_ENV_OVERRIDE`:
 
 ## The SSA tier
 
-On arm64 the SSA tier (`ssa.hpp`, `ssa_build.cpp`, `ssa_emit.inc`) compiles the hot functions that the graph tier refuses. A
+On arm64 the SSA tier (`ssa.hpp`, `ssa_build.cpp`, `ssa_emit.cpp`) compiles the hot functions that the graph tier refuses. A
 function that the SSA tier refuses too (`with` scopes) stays in the baseline code.
 
 **Generators and async functions.** A `yield` or an `await` writes the frame and goes on in the baseline code at that
@@ -1074,7 +1074,7 @@ collector does not see counts, with `hold` and `unhold` (`script::Value` does it
 ### Allocating a cell
 
 `Baseline::allocCellHere(bytes, header, slow, shapeInR8)` is the only place in compiled code that knows how a cell of the vm core
-is made. The routines that join strings (text_stubs.inc) make string cells in the same way, with the words that
+is made. The routines that join strings (text_stubs.cpp) make string cells in the same way, with the words that
 `ContextImpl::newTraced` writes. The graph tier finds the size of `new Array(n)` with 7 to 58 elements when the code runs
 (`GraphEmit::newArr`). The routine of the megamorphic store makes the first buffer for properties outside an object. C++ code
 uses `VM::allocCell`. Compiled code does this:

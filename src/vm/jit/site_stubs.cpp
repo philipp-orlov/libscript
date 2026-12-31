@@ -1,8 +1,16 @@
 // Copyright (c) 2026 Philipp Orlov
 // SPDX-License-Identifier: Apache-2.0
 
-// The calls and the element accesses of the baseline code, once for all functions (part of baseline_x64.cpp). The code of such
+// The calls and the element accesses of the baseline code, once for all functions. The code of such
 // a site is more than a thousand bytes, which take longer to write than most sites run.
+
+#include "baseline_internal.hpp"
+
+#if defined(SCRIPT_VM_BASELINE)
+
+namespace script {
+namespace internal {
+namespace vm {
 
 /// The operations of `Site::Arith`.
 constexpr Op kArithSites[] = {Op::Add, Op::Sub, Op::Mul, Op::Div, Op::Mod, Op::BitAnd, Op::BitOr, Op::BitXor, Op::Shl, Op::Shr,
@@ -10,7 +18,7 @@ constexpr Op kArithSites[] = {Op::Add, Op::Sub, Op::Mul, Op::Div, Op::Mod, Op::B
                               Op::ShrI, Op::UShrI, Op::Inc, Op::Dec};
 static_assert(std::size(kArithSites) < 24);
 /// The first eleven of these as they are done, for each of them.
-constexpr unsigned arithKind(unsigned k) noexcept { return k < 11 ? k : k < 14 ? k - 11 : k < 21 ? k - 10 : 0; }
+static constexpr unsigned arithKind(unsigned k) noexcept { return k < 11 ? k : k < 14 ? k - 11 : k < 21 ? k - 10 : 0; }
 
 constexpr HelperFn kSiteHelpers[] = {
     &helperThunk<jitGetProp>, &helperThunk<jitPutProp>, &helperThunk<jitStartStopped>, &helperThunk<jitArith>,
@@ -61,7 +69,7 @@ void noteAhead(CodeBlock& code, std::size_t i, std::uint8_t note) noexcept
 }
 
 /// The comparison `i` has met `a` and `b`, not both of them numbers.
-void noteOrder(CodeBlock& code, std::size_t i, JSValue a, JSValue b) noexcept
+static void noteOrder(CodeBlock& code, std::size_t i, JSValue a, JSValue b) noexcept
 {
     noteAhead(code, i, graph::note::NotNum);
     if (i < code.prof.size())
@@ -74,7 +82,7 @@ void noteOrder(CodeBlock& code, std::size_t i, JSValue a, JSValue b) noexcept
 /// for it: 0 or 1; 2 for others, which the interpreter compares.
 /// `fr`, `index`: the instruction that asks. What optimized code would learn there by failing it is told ahead, or it would be
 /// made again for each such place after the other: at one in eight, as one odd value is not to make a place slow.
-SCRIPT_JIT_ABI std::uint64_t siteOrder(std::uint64_t x, std::uint64_t y, std::uint64_t k, Frame* fr, std::uint64_t index, VM* vm) noexcept
+static SCRIPT_JIT_ABI std::uint64_t siteOrder(std::uint64_t x, std::uint64_t y, std::uint64_t k, Frame* fr, std::uint64_t index, VM* vm) noexcept
 {
     const JSValue a = JSValue::raw(x), b = JSValue::raw(y);
     vm->orderSample = vm->orderSample * 1664525u + 1013904223u;
@@ -2909,3 +2917,9 @@ void Baseline::writeElemSites(std::int32_t* at, Label& helper, Label& helperRead
         runtime(&helperThunk<jitPutElem>, helper);
     }
 }
+
+}  // namespace vm
+}  // namespace internal
+}  // namespace script
+
+#endif

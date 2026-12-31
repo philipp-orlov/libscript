@@ -193,7 +193,7 @@ struct VM::Tracer
             for (const Tier2Code* made = c->tier2; made; made = made->older)
                 for (JSValue v : made->held)
                     value(v);
-#if defined(__aarch64__)
+#if SCRIPT_VM_TIERS && defined(__aarch64__)
             if (c->tier1 && c->tier1->graphJob)
                 for (JSValue v : graphJobHeld(c->tier1->graphJob))
                     value(v);

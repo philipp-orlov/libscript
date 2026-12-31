@@ -98,7 +98,7 @@ One host API, one job, six languages, wrong calls rejected before they run. The 
 | Language | Runs on | What you get | Reference |
 | --- | --- | --- | --- |
 | **C#** | typed engine + JIT | static checking, reified generics, records, patterns, tuples, ranges | [csharp.md](docs/languages/csharp.md) |
-| **TypeScript** | vm core + JIT | a structural type checker, then erased; generics, narrowing, `strict` mode | [typescript.md](docs/languages/typescript.md) |
+| **TypeScript** | vm core + JIT | the type checker of TypeScript 7.1, then erased | [typescript.md](docs/languages/typescript.md) |
 | **JavaScript** | vm core + JIT | ES2024 and more: classes, generators, async, regular expressions, `BigInt`, typed arrays, `Proxy`, `WeakMap`, `Intl`, `Temporal`, `ShadowRealm`; 99.9% of test262 | [javascript.md](docs/languages/javascript.md) |
 | **Python** | vm core + JIT | the everyday core of Python 3: functions, classes, dicts, lambdas | [python.md](docs/languages/python.md) |
 | **Lua** | vm core + JIT | Lua 5.4: metatables, closures, multiple results, `goto`, Lua patterns; numbers are doubles, no coroutines | [lua.md](docs/languages/lua.md) |
@@ -277,7 +277,7 @@ view to write and one to run, which the hardened runtime refuses. It leaves the 
 | `SCRIPT_LANG_LUA` | ON | the Lua front end and the vm core |
 | `SCRIPT_ENABLE_JIT` | ON | the arm64 and x86-64 code generators of the typed engine |
 | `SCRIPT_VM_TIERS` | 2 | the highest tier the vm core runs: 0 the interpreter only, 1 adds the baseline compiler, 2 adds the optimizing tier. With 0 the compilers and the regular-expression compiler are not built, so the vm core makes no machine code at run time and the binary is 1.2 MB to 1.5 MB smaller |
-| `SCRIPT_TYPECHECK` | ON | the type checker for TypeScript projects (`libscript typecheck`, `script/typecheck.hpp`), with TypeScript's library files: 4 MB of data. Needs `SCRIPT_LANG_TYPESCRIPT` |
+| `SCRIPT_TYPECHECK` | ON | the type checker of TypeScript, for scripts and for projects (`libscript typecheck`, `script/typecheck.hpp`), with TypeScript's library files: 4 MB of data. Needs `SCRIPT_LANG_TYPESCRIPT` |
 | `SCRIPT_UNICODE_PROPERTIES` | ON (OFF in Compact) | the 43 KB of tables behind `\p{...}` in regular expressions |
 | `SCRIPT_BUILD_TESTS` | ON | the test suites, one executable per suite |
 | `SCRIPT_BUILD_EXAMPLES` | ON | the examples |

@@ -137,7 +137,7 @@ JavaScriptCore on JetStream 3.
 | Language | Where | Pipeline |
 | --- | --- | --- |
 | C# | `src/lang/csharp/` | `Lexer` -> `Parser` -> `Checker` (name resolution, layout, generics by cloning, records, patterns lowered) -> the typed `Emitter` |
-| TypeScript | `src/lang/ecmascript/` + `src/lang/typescript/` | shared `Lexer` and `Parser` with the TypeScript syntax on -> `checkProgram` (structural types, narrowing) -> `erase` -> the vm compiler (or the dynamic one) |
+| TypeScript | `src/lang/ecmascript/` + `src/lang/typescript/` | shared `Lexer` and `Parser` with the TypeScript syntax on -> `tsc::checkSingleSource` (the checker of TypeScript 7.1) -> `erase` -> the vm compiler (or the dynamic one) |
 | JavaScript | `src/lang/ecmascript/` + `src/lang/javascript/` | the same `Lexer` and `Parser` with the TypeScript syntax off -> the vm compiler (or the dynamic one) |
 | Python | `src/lang/python/` | its own `Lexer` (indentation, f-strings) and `Parser`, which lowers straight to the ECMAScript AST -> the vm compiler; a `__py` helper object and a JavaScript prelude supply the built-ins ([languages/python.md](languages/python.md)) |
 | C | `src/lang/c/` | its own `Lexer` (with `#define`) and `Parser`, which tracks C types well enough to insert C's implicit conversions and produces the C#-shaped tree -> the shared `Checker` -> the typed `Emitter`; `libc` is a static class of natives ([languages/c.md](languages/c.md)) |

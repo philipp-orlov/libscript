@@ -26,7 +26,7 @@ TEST(objectStatics)
     CHECK_EQ(run("JSON.stringify(Object.assign({}, { a: 1 }, { b: 2 }))"),
              std::string("{\"a\":1,\"b\":2}"));
     CHECK_EQ(run("JSON.stringify(Object.fromEntries([['a', 1]]))"), std::string("{\"a\":1}"));
-    CHECK_EQ(run("const o = Object.freeze({ a: 1 }); o.a = 2; `${o.a}${Object.isFrozen(o)}`"),
+    CHECK_EQ(run("const o = Object.freeze({ a: 1 }); (o as any).a = 2; `${o.a}${Object.isFrozen(o)}`"),
              std::string("1true"));
     CHECK_EQ(run("({ a: 1 }).hasOwnProperty('a') + ' ' + ({}).hasOwnProperty('a')"),
              std::string("true false"));
@@ -40,7 +40,7 @@ TEST(arrayMethods)
     CHECK_EQ(run("[3,1,2].sort((a, b) => b - a).join('')"), std::string("321"));
     CHECK_EQ(run("[1,2,3].map(x => x * 2).filter(x => x > 2).join(',')"), std::string("4,6"));
     CHECK_EQ(run("[1,2,3,4].reduce((a, b) => a + b)"), std::string("10"));
-    CHECK_EQ(run("[1,2,3].reduceRight((a, b) => a + '' + b)"), std::string("321"));
+    CHECK_EQ(run("[1,2,3].reduceRight((a, b) => a + b, '')"), std::string("321"));
     CHECK_EQ(run("[1,2,3].find(x => x > 1) + ',' + [1,2,3].findIndex(x => x > 1)"),
              std::string("2,1"));
     CHECK_EQ(run("[1,2,3].some(x => x > 2) + ' ' + [1,2,3].every(x => x > 0)"),

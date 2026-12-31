@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "script/config.hpp"
 #include "script/error.hpp"
 #include "script/language.hpp"
 
@@ -57,7 +58,7 @@ struct CompileOptions
 /// code. JavaScript sources are never checked.
 struct CheckOptions
 {
-    bool enabled = true;
+    bool enabled = SCRIPT_TYPECHECK;  ///< a build without the checker refuses a script with this on
     bool strictNullChecks = false;
     bool noImplicitAny = false;
 

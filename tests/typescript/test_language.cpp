@@ -57,11 +57,11 @@ TEST(equalityAndTruthiness)
     CHECK_EQ(run("(1 as any) === '1'"), std::string("false"));
     CHECK_EQ(run("null == undefined"), std::string("true"));
     CHECK_EQ(run("(null as any) === undefined"), std::string("false"));
-    CHECK_EQ(run("NaN === NaN"), std::string("false"));
-    CHECK_EQ(run("0 ? 'y' : 'n'"), std::string("n"));
-    CHECK_EQ(run("'' || 'fallback'"), std::string("fallback"));
-    CHECK_EQ(run("0 ?? 'fallback'"), std::string("0"));
-    CHECK_EQ(run("null ?? 'fallback'"), std::string("fallback"));
+    CHECK_EQ(run("const n = NaN; n === n"), std::string("false"));
+    CHECK_EQ(run("const v: any = 0; v ? 'y' : 'n'"), std::string("n"));
+    CHECK_EQ(run("const v: any = ''; v || 'fallback'"), std::string("fallback"));
+    CHECK_EQ(run("const v: any = 0; v ?? 'fallback'"), std::string("0"));
+    CHECK_EQ(run("const v: any = null; v ?? 'fallback'"), std::string("fallback"));
 }
 
 TEST(closuresCaptureVariables)
@@ -164,7 +164,7 @@ TEST(exceptionsUnwindAndRunFinally)
     CHECK_EQ(run("let log = ''; for (let i = 0; i < 3; i++) { try { if (i === 1) continue; "
                  "log += i; } finally { log += '.'; } } log"),
              std::string("0..2."));
-    CHECK_EQ(run("try { null.x } catch (e) { e instanceof TypeError ? 'typeerror' : 'other' }"),
+    CHECK_EQ(run("try { (null as any).x } catch (e) { e instanceof TypeError ? 'typeerror' : 'other' }"),
              std::string("typeerror"));
 }
 

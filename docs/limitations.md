@@ -159,25 +159,13 @@ platform that will not give out executable pages. See [jit.md](jit.md).
 
 ## TypeScript
 
-This section is about the checker that runs before a script. The checker for whole projects (`libscript typecheck`,
-`script/typecheck.hpp`) has none of these limits, see
-[typescript.md](languages/typescript.md#checking-a-whole-project).
-
-### Not modelled in the type system
+The checker is the one of TypeScript 7.1, for a script and for a project ([typescript.md](languages/typescript.md#the-type-system)).
+Of a script that `Context::eval` or `compile` gets:
 
 | Missing | Why | What to do instead |
 |---|---|---|
-| **Conditional and mapped types, `infer`, template literal types** | Each is a small type-level language of its own, and together they are a larger body of code than the rest of the checker. | Write the concrete types out. `Record<K, T>` is provided as an approximation. |
-| **`Partial`, `Readonly`, `Required`, `Pick`, `Omit`** | All are mapped types. | Declare the variant you need as its own interface. |
-| **Overload signatures** | The declaration/implementation pairing rule is most of the work, and a union parameter covers the common case. | A single signature with a union or optional parameters. |
-| **Modules, `import`, `export`** | Module resolution is a host policy question, not an engine one. | Evaluate each file with `eval`; declarations land on the global object. `export` is accepted, and meaningful, inside a namespace. |
-| **Declaration merging** | Only `interface` into `interface` merges. | -- |
+| **Modules, `import`, `export`** | Module resolution is a host policy question, not an engine one. | `Context::compileModule`, or evaluate each file with `eval`: declarations land on the global object. |
 | **Types that outlive one evaluation** | A persistent type table grows for as long as the process runs, which is the one thing the engine is built not to do. | `Context::declare`, whose declarations do apply to every later evaluation; host bindings declare themselves. |
-
-These are parsed and erased rather than rejected, and resolve to `any`. Two
-known imprecisions: two type parameters with the same name and constraint in
-different declarations are the same type, and a destructuring parameter with
-no annotation is `any` rather than a shape inferred from the pattern.
 
 ### Approximations
 

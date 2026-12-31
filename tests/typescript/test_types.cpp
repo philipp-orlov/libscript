@@ -72,7 +72,7 @@ TEST(literalsWidenWhereTheyMust)
     wellTyped("let x = 1; x = 2;");
     wellTyped("const xs = [1, 2]; xs.push(3);");
     wellTyped("const o = { a: 1 }; o.a = 2;");
-    illTyped("const p = { a: 1 } as const; p.a = 2;", "not assignable");
+    illTyped("const p = { a: 1 } as const; p.a = 2;", "read-only property");
 }
 
 TEST(objectsAreComparedStructurally)
@@ -86,7 +86,8 @@ TEST(objectsAreComparedStructurally)
         "interface A { x: number } interface B extends A { y: number }\n"
         "const b: B = { x: 1, y: 2 }; const a: A = b;");
     illTyped("interface P { x: number } const p: P = { x: 1, z: 2 };", "does not exist in type");
-    illTyped("interface P { x: number } const p: P = {};", "not assignable");
+    illTyped("interface A extends { }", "list cannot be empty");
+    illTyped("interface P { x: number } const p: P = {};", "is missing in type");
     wellTyped("interface P { x?: number } const p: P = {};");
     wellTyped("const bag: { [key: string]: number } = { a: 1, b: 2 }; bag.c = 3;");
 }
@@ -100,12 +101,12 @@ TEST(functionsCheckTheirArgumentsAndReturns)
     wellTyped("function sum(...n: number[]): number { return n.length; } sum(1, 2, 3);");
 
     illTyped("function add(a: number, b: number): number { return a + b; } add(1);",
-             "expected 2 argument");
+             "Expected 2 arguments, but got 1");
     illTyped("function add(a: number, b: number): number { return a + b; } add(1, 2, 3);",
-             "at most 2 argument");
+             "Expected 2 arguments, but got 3");
     illTyped("function add(a: number, b: number): number { return a + b; } add(1, 'x');",
-             "argument 2");
-    illTyped("function f(): number { return 'x'; }", "return type mismatch");
+             "not assignable to parameter");
+    illTyped("function f(): number { return 'x'; }", "not assignable");
     illTyped("const n: number = 1; n();", "not callable");
 }
 
@@ -130,7 +131,7 @@ TEST(genericsInferFromArguments)
     wellTyped("const joined: string = ['a', 'b'].filter(s => s > 'a').join('');");
     illTyped("function id<T>(x: T): T { return x; } const s: string = id(1);", "not assignable");
     illTyped("function take<T extends string>(x: T): T { return x; } take(1);",
-             "type argument mismatch");
+             "not assignable to parameter");
 }
 
 TEST(narrowingFollowsControlFlow)
@@ -166,7 +167,7 @@ TEST(strictNullChecksAreOptional)
     // Off by default, exactly as `tsc` behaves without the flag.
     wellTyped("const s: string = null;");
     CHECK(!firstError("const s: string = null;", true).empty());
-    CHECK(firstError("const s: string | null = null; if (s) s.length;", true).empty());
+    CHECK(firstError("function f(s: string | null) { if (s) s.length; }", true).empty());
     CHECK(!firstError("function f(s: string | null) { return s.length; }", true).empty());
     CHECK(firstError("function f(s: string | null) { return s!.length; }", true).empty());
     CHECK(!firstError("function f(a) { return a; }", true).empty());
@@ -189,11 +190,11 @@ TEST(classesCheckTheirMembers)
         "class B extends A { extra(): number { return this.go() + 1; } }\n"
         "const n: number = new B().extra();");
     illTyped("class C { n = 0 } new C().missing;", "does not exist");
-    illTyped("class C { constructor(public n: number) {} } new C('x');", "argument 1");
+    illTyped("class C { constructor(public n: number) {} } new C('x');", "not assignable to parameter");
     illTyped(
         "interface Named { name(): string }\n"
         "class C implements Named { label(): string { return 'c'; } }",
-        "does not implement");
+        "incorrectly implements");
 }
 
 TEST(enumsAreTypesAndValues)
@@ -230,8 +231,8 @@ TEST(assertionsAndSatisfies)
 {
     wellTyped("const n = ('x' as unknown) as number;");
     wellTyped("const o = { a: 1 } satisfies { a: number };");
-    illTyped("const n = 'x' as number;", "can never hold");
-    illTyped("const o = { a: 1 } satisfies { b: number };", "does not satisfy");
+    illTyped("const n = 'x' as number;", "may be a mistake");
+    illTyped("const o = { a: 1 } satisfies { b: number };", "does not exist in type");
     // `satisfies` checks but does not change the type it reports.
     wellTyped("const o = { a: 1 } satisfies { a: number }; const n: number = o.a;");
 }
@@ -276,7 +277,7 @@ TEST(diagnosticsCarryFileAndLine)
     CHECK_EQ(diagnostics.size(), std::size_t(1));
     CHECK_EQ(diagnostics.front().line, 2u);
     CHECK_EQ(diagnostics.front().file, std::string("sample.ts"));
-    CHECK(diagnostics.front().toString().rfind("sample.ts(2)", 0) == 0);
+    CHECK(diagnostics.front().toString().rfind("sample.ts(2,7): error TS2322: ", 0) == 0);
 
     bool threw = false;
     try {
@@ -297,6 +298,31 @@ TEST(hostGlobalsAreVisibleToTheChecker)
     // it does exist, and using it is not an error.
     CHECK_EQ(ctx.eval("hostValue() + 1").toDouble(), 8.0);
     CHECK(!ctx.diagnose("notInstalled()").empty());
+}
+
+TEST(aScriptMayDeclareWhatAnEarlierOneDid)
+{
+    // What an earlier script declared is a name of the host to the next one: `any`, and free to be declared again.
+    ts::Context ctx;
+    ctx.eval("var count: number = 1; function next() { return count + 1; }");
+    CHECK_EQ(ctx.eval("next() + count").toDouble(), 3.0);
+    CHECK_EQ(ctx.eval("var count: string = 'a'; function next(by: string) { return count + by; } next('b')").toString(), std::string("ab"));
+}
+
+TEST(theTypesOfTypeScript7)
+{
+    wellTyped(
+        "type Getters<T> = { [K in keyof T as `get${Capitalize<string & K>}`]: () => T[K] };\n"
+        "const g: Getters<{ name: string }> = { getName: () => 'n' }; const s: string = g.getName();");
+    illTyped("type Flat<T> = T extends (infer U)[] ? U : T; const n: Flat<number[]> = 'x';", "not assignable");
+    CHECK_EQ(run("type Flat<T> = T extends (infer U)[] ? U : T; const n: Flat<number[]> = 3; n + 1"), std::string("4"));
+    ts::Context ctx;
+    ctx.global().set("pick", ctx.fn("pick", [] { return 5; }));
+    ctx.declare(
+        "type Optional<T> = { [K in keyof T]?: T[K] };\n"
+        "declare function pick(): number; declare function pick(from: Optional<{ a: string }>): string;");
+    CHECK_EQ(ctx.eval("pick().toFixed(1)").toString(), std::string("5.0"));
+    CHECK(!ctx.diagnose("pick({ a: 1 })").empty());
 }
 
 TEST(theCheckerSurvivesPathologicalInput)

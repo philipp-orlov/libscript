@@ -213,9 +213,6 @@ script_language(NAME csharp OPTION SCRIPT_LANG_CSHARP ENGINE TYPED
         src/lang/csharp/parser.cpp)
 script_language(NAME typescript OPTION SCRIPT_LANG_TYPESCRIPT ENGINE DYNAMIC
     SOURCES
-        src/lang/typescript/types.cpp
-        src/lang/typescript/lib.cpp
-        src/lang/typescript/checker.cpp
         src/lang/typescript/erase.cpp)
 script_language(NAME javascript OPTION SCRIPT_LANG_JAVASCRIPT ENGINE DYNAMIC
     SOURCES)
@@ -232,9 +229,8 @@ script_language(NAME lua OPTION SCRIPT_LANG_LUA ENGINE DYNAMIC
         src/lang/lua/lower.cpp
         src/lang/lua/prelude.cpp
         src/vm/lua.cpp)
-# The whole-program type checker: what "tsc --noEmit" does (script/typecheck.hpp). It stands on its own; the checker above is
-# the one that runs before a script.
-option(SCRIPT_TYPECHECK "The type checker for TypeScript projects, with TypeScript's library files: 4 MB of data" ON)
+# The type checker: what "tsc --noEmit" does, for a project (script/typecheck.hpp) and for a script before it runs.
+option(SCRIPT_TYPECHECK "The type checker of TypeScript, with TypeScript's library files: 4 MB of data" ON)
 # C and C++ share one front end: the lexer and parser carry a dialect flag,
 # the way the ECMAScript parser does for TypeScript and JavaScript. Each
 # language adds its registration; the shared sources are listed once.
@@ -372,6 +368,7 @@ if(SCRIPT_TYPECHECK)
         src/lang/typescript/tsc/report.cpp
         src/lang/typescript/tsc/resolver.cpp
         src/lang/typescript/tsc/scanner.cpp
+        src/lang/typescript/tsc/single.cpp
         src/lang/typescript/tsc/statements.cpp
         src/lang/typescript/tsc/statements2.cpp
         src/lang/typescript/tsc/symbols.cpp

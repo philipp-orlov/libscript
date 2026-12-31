@@ -91,11 +91,13 @@ TEST(hostSignaturesAreTypeCheckedInBothTypedLanguages)
     CHECK(!ctx.diagnose("Env.Twice(\"text\");", kCs).empty());
     CHECK(ctx.diagnose("Env.Twice(21);", kCs).empty());
     // TypeScript: the declaration was derived from the same C++ signature.
+#if SCRIPT_TYPECHECK
     CHECK(!ctx.diagnose("Env.Twice('text')", kTs).empty());
     CHECK(ctx.diagnose("Env.Twice(21)", kTs).empty());
     CHECK(!ctx.diagnose("Env.Missing()", kTs).empty());
     CHECK(ctx.diagnose("const n: number = Env.Twice(1)", kTs).empty());
     CHECK(!ctx.diagnose("const s: string = Env.Twice(1)", kTs).empty());
+#endif
     // JavaScript checks nothing and coerces at run time.
     CHECK_EQ(ctx.eval("Env.Twice('21')", kJs).toInt(), 42);
 }
@@ -120,8 +122,10 @@ TEST(oneClassBindingServesEveryLanguage)
     CHECK_EQ(ctx.eval("new Vec2(3, 4).Length()", kTs).toDouble(), 5.0);
     CHECK_EQ(ctx.eval("const v = new Vec2(1, 2); v.X = 10; v.X + v.Y", kTs).toDouble(), 12.0);
     CHECK_EQ(ctx.eval("Vec2.Unit().X + Vec2.Dimensions", kTs).toDouble(), 3.0);
+#if SCRIPT_TYPECHECK
     CHECK(!ctx.diagnose("new Vec2('a', 4)", kTs).empty());
     CHECK(!ctx.diagnose("const s: string = new Vec2(1, 2).Length()", kTs).empty());
+#endif
 
     CHECK_EQ(ctx.eval("const v = new Vec2(1, 2); v.Scale(3); v.Y", kJs).toDouble(), 6.0);
     CHECK_EQ(ctx.eval("new Vec2(0, 0) instanceof Vec2", kJs).toBool(), true);
@@ -242,7 +246,9 @@ TEST(errorsKeepTheirLanguagesShape)
     }
     // Compile-time failures share one exception type.
     CHECK_THROWS(ctx.eval("int x = \"s\";", kCs), script::ErrorCode::CompileError);
+#if SCRIPT_TYPECHECK
     CHECK_THROWS(ctx.eval("const x: number = 's'", kTs), script::ErrorCode::CompileError);
+#endif
     CHECK_THROWS(ctx.eval("let = ;", kJs), script::ErrorCode::SyntaxError);
     CHECK_THROWS(ctx.eval("class {", kCs), script::ErrorCode::SyntaxError);
 }

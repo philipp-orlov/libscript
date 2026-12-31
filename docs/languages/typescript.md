@@ -7,7 +7,7 @@ it has a test in `tests/typescript/test_parser.cpp`, `test_types.cpp`,
 host names with a `.ts` or `.mts` extension, passes with
 `Language::TypeScript`, or runs in a context whose `Options::language` says
 so. It goes through the shared ECMAScript lexer and parser with the TypeScript
-syntax on, then the structural checker, then the eraser, and what is left
+syntax on, then the type checker of TypeScript 7.1, then the eraser, and what is left
 runs on the vm core exactly as [JavaScript](javascript.md) does; the
 JavaScript page's syntax, library and semantics apply here unchanged. The
 second half of this page is what the type checker does with the type syntax.
@@ -74,107 +74,16 @@ For what is deliberately absent, see [../limitations.md](../limitations.md).
 
 ## The type system
 
-Every compile of a TypeScript source runs the program past the type checker
-before anything executes. This document says what it understands, what it reports, and where it
-deliberately stops.
+Every compile of a TypeScript source runs the program past the type checker before anything executes. The checker is the one
+of TypeScript 7.1, written in C++ (`src/lang/typescript/tsc`). It reports the errors that `tsc` reports, with the same text,
+codes and places. All of TypeScript's types are known to it.
 
-### What is checked
-
-```ts
-type Shape =
-    | { kind: 'circle'; radius: number }
-    | { kind: 'rect'; width: number; height: number };
-
-function area(s: Shape): number {
-    if (s.kind === 'circle') return Math.PI * s.radius ** 2;
-    return s.width * s.height;
-}
-
-const shapes: Shape[] = [{ kind: 'circle', radius: 2 }];
-const total = shapes.reduce((sum, s) => sum + area(s), 0);
-```
-
-* **Primitives and literals.** `number`, `string`, `boolean`, `symbol`, `void`,
-  `undefined`, `null`, `any`, `unknown`, `never`, and the literal types
-  `'a'`, `42`, `true`.
-* **Objects, interfaces and type aliases.** Compared structurally: a value fits
-  a type when it has the members the type asks for. `extends` on an interface
-  copies members in.
-* **Arrays and tuples.** `T[]`, `readonly T[]`, `[A, B]`, and index signatures
-  `{ [key: string]: T }`.
-* **Unions and intersections.** A union source must satisfy the target through
-  every constituent; a union target needs only one that fits. An intersection of
-  object types is the union of their members.
-* **Functions.** Arity, argument types, return types, optional parameters,
-  default parameters, rest parameters. A callback that ignores trailing
-  arguments still satisfies a signature that supplies them, which is what makes
-  `xs.map(x => x)` type.
-* **Generics.** Type parameters with constraints and defaults on functions,
-  classes, interfaces and aliases; inference from arguments at the call site;
-  explicit type arguments with `f<T>(x)`.
-* **Classes.** Fields, methods, getters and setters, `static`, `readonly`,
-  `abstract`, `public`/`private`/`protected`, `implements`, constructor
-  parameter properties, and inheritance.
-* **Enums and namespaces.** Both are types and values. A namespace's type is
-  built from what its body exports.
-* **Assertions.** `as`, which is rejected when the two types have no overlap;
-  `satisfies`, which checks without changing the reported type; `as const`,
-  which keeps literal types; and `!`, which removes `null` and `undefined`.
-
-### Narrowing
-
-The checker follows control flow through the forms that carry information:
-
-```ts
-function describe(v: string | number | null): string {
-    if (v === null) return 'nothing';           // v: string | number
-    if (typeof v === 'string') return v;        // v: string
-    return v.toFixed(2);                        // v: number
-}
-```
-
-* `typeof x === '...'`
-* `x === null`, `x !== undefined`, and comparison against any literal
-* truthiness, in `if`, `&&`, `||`, `?:` and `??`
-* `x instanceof C`
-* a discriminant: `s.kind === 'circle'` narrows `s`, not just `s.kind`
-* a user-defined guard: `function isFoo(x: unknown): x is Foo`
-* an early exit -- after `if (!ok) return;` the rest of the block knows `ok`
-
-### Widening
-
-A literal written in a mutable position widens, or nothing could be assigned to
-it afterwards:
-
-```ts
-let n = 1;                 // number, so `n = 2` is fine
-const xs = [1, 2];         // number[], so `xs.push(3)` is fine
-const o = { a: 1 };        // { a: number }, so `o.a = 2` is fine
-const p = { a: 1 } as const;   // { readonly a: 1 }, so `p.a = 2` is not
-```
-
-A contextual type stops the widening, which is how the literal members of a
-discriminated union survive:
-
-```ts
-const shapes: Shape[] = [{ kind: 'circle', radius: 2 }];   // 'circle' stays
-```
-
-### Excess properties
-
-An object literal written directly in a typed position is checked for properties
-the target does not have. Structural typing allows the extra ones, but a literal
-with nowhere else to go is almost always a typo:
-
-```ts
-interface Point { x: number; y: number }
-const p: Point = { x: 1, y: 2, z: 3 };   // 'z' does not exist in type 'Point'
-```
+The script is checked as a program of its own: a script, not a module, with the library `lib.esnext.d.ts`. The names of the
+DOM are not declared. The check of a small script takes about 2 ms.
 
 ### Strictness
 
-The defaults are `tsc`'s own, so a program with no annotations at all -- plain
-JavaScript -- type-checks:
+The options of `strict` are off, so most programs with no annotations -- plain JavaScript -- type-check:
 
 ```cpp
 script::Context::Options options;
@@ -185,7 +94,7 @@ script::Context ctx(options);
 
 | Option | Default | Effect |
 |---|---|---|
-| `enabled` | `true` | Run the checker at all |
+| `enabled` | `true` | Run the checker at all. A build with `SCRIPT_TYPECHECK=OFF` has no checker: the default is `false` there, and `true` gives `ErrorCode::NotSupported` |
 | `strictNullChecks` | `false` | `null` and `undefined` belong only to types that admit them |
 | `noImplicitAny` | `false` | A parameter whose type cannot be inferred is an error |
 
@@ -197,7 +106,7 @@ returns them instead:
 
 ```cpp
 for (const script::Diagnostic& d : ctx.diagnose(source, "rules.ts"))
-    std::fprintf(stderr, "%s\n", d.toString().c_str());   // rules.ts(12): error: ...
+    std::fprintf(stderr, "%s\n", d.toString().c_str());   // rules.ts(12,7): error TS2322: ...
 ```
 
 ### Telling the checker about the host
@@ -223,28 +132,12 @@ long as the process runs, which is the one thing the engine is built not to do.
 `declare` -- and the declarations the bindings derive -- is the supported way
 to make a type outlive one evaluation.
 
-The following are parsed and erased but not modelled; they resolve to `any`
-rather than being rejected:
-
-* conditional types, mapped types, `infer`, template literal types
-* `Partial`, `Readonly`, `Required` and the other mapped utility types
-  (`Record<K, T>` is provided as an approximation with an unchecked key type)
-* declaration merging beyond `interface` into `interface`
-* function and method overload signatures
-* modules, `import` and `export` (`export` is accepted inside a namespace)
-* `unique symbol`, and symbol-keyed members other than `[Symbol.iterator]`
-
-Two known imprecisions, both consequences of keeping the checker small:
-
-* two type parameters with the same name and the same constraint in different
-  declarations are the same type;
-* a destructuring parameter with no annotation is `any` rather than a shape
-  inferred from the pattern.
+What an earlier `eval` left on the global object is `any` to the next one, which may declare the name again.
 
 ## Modules and old decorators
 
 A TypeScript module (`Context::compileModule`, `script::transpile`) may use all of TypeScript's type syntax. Nothing
-checks its types. When the engine's parser does not know a piece of type syntax, the parser of the project checker reads
+checks its types. When the engine's parser does not know a piece of type syntax, the parser of the type checker reads
 the source, and the types become blanks. Lines and columns stay the same.
 
 An import whose names only types use is dropped, with the module it names. `import "x"` stays.
@@ -258,10 +151,8 @@ A decorated field is then assigned and not defined, after the other fields. A co
 
 ## Checking a whole project
 
-The checker above runs before a script and is small on purpose. For a project with modules and a `tsconfig.json` there
-is a second, separate checker: the one of TypeScript 7.1, written in C++ (`src/lang/typescript/tsc`). It reports the
-errors that `tsc` reports, with the same text, codes and places. It only checks: it writes no JavaScript and no
-`.d.ts` files. The two checkers share no state, and a script that runs in a `Context` never sees this one.
+The same checker checks a project with modules and a `tsconfig.json`. It only checks: it writes no JavaScript and no `.d.ts`
+files.
 
 ```
 $ libscript typecheck                        # the project of the nearest tsconfig.json

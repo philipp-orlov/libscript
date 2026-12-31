@@ -166,9 +166,7 @@ TEST(regularExpressionsWhereATypeCouldStand)
 TEST(typeSyntaxErrorsAreReported)
 {
     rejects("let a: = 1");
-    rejects("interface A { x }");
+    rejects("interface A { x: }");
     rejects("type = ;");
     rejects("enum { A }");
-    rejects("interface A extends { }");
-    rejects("type T = A extends B ? C : D;");
 }

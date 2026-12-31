@@ -14,9 +14,9 @@
 #include "script/config.hpp"
 #include "script/parsed_module.hpp"
 #if SCRIPT_LANG_TYPESCRIPT
-#include "script/internal/ecmascript/checker.hpp"
 #include "script/internal/ecmascript/erase.hpp"
 #include "script/internal/tsc/erase.hpp"
+#include "script/internal/tsc/single.hpp"
 #include "script/internal/context.hpp"
 #endif
 #include "../vm/builtins_util.hpp"
@@ -264,28 +264,36 @@ std::string hostDeclarationsOf(const ContextImpl& ctx)
     return out;
 }
 
+/// `compile(source)`, for TypeScript. The parser knows the common type syntax: a source with other type syntax, or with the old
+/// decorators, goes without its types.
+template <class F>
+auto withKnownTypes(std::string_view source, std::string_view name, F compile) -> decltype(compile(source))
+{
+#if SCRIPT_TYPECHECK
+    std::optional<std::string> plain;
+    if (tsc::legacyDecorators(source) && (plain = tsc::eraseTypes(source, name)))
+        return compile(std::string_view(*plain));
+    try {
+        return compile(source);
+    } catch (const Error& e) {
+        if (e.code() != ErrorCode::SyntaxError || !(plain = tsc::eraseTypes(source, name)))
+            throw;
+    }
+    return compile(std::string_view(*plain));
+#else
+    (void)name;
+    return compile(source);
+#endif
+}
+
 std::shared_ptr<CompiledUnit> compileTypeScriptModule(ContextImpl& ctx, std::string_view source, std::string_view name,
                                                       const std::vector<std::string>& scriptParams, ModuleInfo& info, bool lazy)
 {
-#if SCRIPT_TYPECHECK
-    // The parser knows the common type syntax. A source with other type syntax goes without its types.
     const ModuleInfo asked = info;
-    std::optional<std::string> decorated;
-    if (tsc::legacyDecorators(source) && (decorated = tsc::eraseTypes(source, name)))
-        source = *decorated;
-    try {
-        return compileModuleIn(ctx, source, name, scriptParams, info, true, lazy);
-    } catch (const Error& e) {
-        const std::optional<std::string> plain =
-            e.code() == ErrorCode::SyntaxError && !decorated ? tsc::eraseTypes(source, name) : std::nullopt;
-        if (!plain)
-            throw;
+    return withKnownTypes(source, name, [&](std::string_view text) {
         info = asked;
-        return compileModuleIn(ctx, *plain, name, scriptParams, info, true, lazy);
-    }
-#else
-    return compileModuleIn(ctx, source, name, scriptParams, info, true, lazy);
-#endif
+        return compileModuleIn(ctx, text, name, scriptParams, info, true, lazy);
+    });
 }
 #endif
 
@@ -567,14 +575,14 @@ JSValue VM::evalDirect(JSValue sourceValue)
 namespace {
 
 /// What the embedder installed on the global object is visible to a script, so the checker has to know it is there.
-std::vector<String> hostGlobals(VM& vm)
+std::vector<std::string> hostGlobals(VM& vm)
 {
     Vec<Handle> keys;
     bi::ownKeys(vm, vm.global, true, false, false, keys);
-    std::vector<String> names;
+    std::vector<std::string> names;
     for (const Handle& k : keys)
         if (isString(k.get()))
-            names.emplace_back(asString(k.get())->text());
+            names.push_back(toUtf8(asString(k.get())->text()));
     return names;
 }
 
@@ -583,33 +591,40 @@ std::shared_ptr<CompiledUnit> compileTypeScript(ContextImpl& ctx, std::string_vi
 {
     VM& vm = ctx.vm();
     host::syncHostClasses(ctx);
-    ecmascript::TreeMemory memory;
-    ecmascript::Parser parser(source, std::string(name), /*typescript=*/true);
-    ecmascript::NodePtr tree = parser.parseProgram();
-    if (ctx.options.check.enabled) {
-        diagnostics = ecmascript::checkProgram(*tree, std::string(name), ctx.options.check, hostGlobals(vm),
-                                        hostDeclarationsOf(ctx) + vm.ambient);
-        if (!diagnostics.empty())
-            return nullptr;
-    }
-    ecmascript::erase(*tree);
-    auto unit = std::make_shared<Program>();
-    unit->language = Language::TypeScript;
-    unit->name = std::string(name);
-    unit->context = &ctx;
-    unit->alive = ctx.alive;
-    unit->vm = &vm;
-    unit->code = compileProgram(vm, *tree, name, ownSource(source));
-    vm.addCodeRoot(&unit->code);
-    return unit;
+    return withKnownTypes(source, name, [&](std::string_view text) -> std::shared_ptr<CompiledUnit> {
+        ecmascript::TreeMemory memory;
+        ecmascript::Parser parser(text, std::string(name), /*typescript=*/true);
+        ecmascript::NodePtr tree = parser.parseProgram();
+        if (ctx.options.check.enabled) {
+#if SCRIPT_TYPECHECK
+            if (!tsc::checkSingleSource(source, name, ctx.options.check, hostGlobals(vm), hostDeclarationsOf(ctx) + vm.ambient, diagnostics))
+                return nullptr;
+#else
+            throw Error(ErrorCode::NotSupported, "TypeScript type checking requires SCRIPT_TYPECHECK=ON");
+#endif
+        }
+        ecmascript::erase(*tree);
+        auto unit = std::make_shared<Program>();
+        unit->language = Language::TypeScript;
+        unit->name = std::string(name);
+        unit->context = &ctx;
+        unit->alive = ctx.alive;
+        unit->vm = &vm;
+        unit->code = compileProgram(vm, *tree, name, ownSource(text));
+        vm.addCodeRoot(&unit->code);
+        return unit;
+    });
 }
 
 void declareTypeScript(ContextImpl& ctx, std::string_view declarations)
 {
     // Parsed here so a malformed declaration is reported where it was added.
-    ecmascript::TreeMemory memory;
-    ecmascript::Parser parser(declarations, "<declare>", /*typescript=*/true);
-    parser.parseProgram();
+    withKnownTypes(declarations, "<declare>.d.ts", [](std::string_view text) {
+        ecmascript::TreeMemory memory;
+        ecmascript::Parser parser(text, "<declare>", /*typescript=*/true);
+        parser.parseProgram();
+        return true;
+    });
     ctx.vm().ambient += std::string(declarations);
     ctx.vm().ambient += '\n';
 }

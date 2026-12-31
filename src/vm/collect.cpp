@@ -548,8 +548,11 @@ struct VM::Tracer
         for (detail::GCObject* c : ctx.largeTraced_)
             add(c, c->cellBytes, c);
         for (detail::GCObject* c : ctx.owners)
-            if (c->kind == CellKind::String)
+            if (c->kind == CellKind::String) {
                 static_cast<StringCell*>(c)->trace([](StringCell*) {}, [&](void* text, std::size_t bytes) { add(text, bytes, c); });
+                if (const ExternalText* of = static_cast<StringCell*>(c)->external())  // (a `StringView` of it keeps it too)
+                    add(of->data, of->charged, c);
+            }
         for (detail::GCObject* c : vm.finalizable_) {
             auto* o = reinterpret_cast<JSObject*>(c);
             if (o->slots && !o->slotsHeader()->pad)

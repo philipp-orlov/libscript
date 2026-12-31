@@ -641,6 +641,11 @@ public:
     /// the buffer is collected or detached (`transfer`). The bytes count toward `memoryLimit`. If this throws, the
     /// bytes stay the caller's.
     Value newArrayBuffer(void* data, std::size_t size, ReleaseBytes release, void* owner = nullptr);
+    /// A string over `length` units the host owns, with no copy: bytes that are each a unit below 256 (`Latin1`), or
+    /// UTF-16. The engine calls `release(data, owner)` once, when neither the string nor a part of it reads them any more.
+    /// The bytes count toward `memoryLimit`; they must not change. If this throws, they stay the caller's.
+    Value newExternalLatin1(const void* data, std::size_t length, ReleaseBytes release, void* owner = nullptr);
+    Value newExternalString(const char16_t* data, std::size_t length, ReleaseBytes release, void* owner = nullptr);
     /// A `SharedArrayBuffer` on memory that a SharedArrayBuffer of another context has (`Value::shareBytes`): the two
     /// buffers are one block of bytes. Each context runs on a thread of its own; `Atomics.wait` in one blocks its thread
     /// until `Atomics.notify` in another wakes it.

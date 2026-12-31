@@ -165,3 +165,48 @@ TEST(interruptAndLimitsAreSharedOptions)
     script::Context ctx(options);
     CHECK(ctx.stats().heapBytes < options.memoryLimit);
 }
+
+// A string over the host's memory reads it in place, and gives it back once neither it nor a slice of it is left.
+TEST(externalStringsReadTheHostsMemory)
+{
+    static int released;
+    static const auto release = [](void*, void*) { ++released; };
+    for (const std::size_t n : {std::size_t(128), std::size_t(64) << 10}) {
+        released = 0;
+        const std::string narrow(n, 'n');
+        const std::u16string wide(n, u'\u4e2d');
+        {
+            script::Context ctx;
+            ctx.eval("var keep = [];", "<e>", script::Language::JavaScript);
+            {
+                const script::Value a = ctx.newExternalLatin1(narrow.data(), n, release);
+                const script::Value b = ctx.newExternalString(wide.data(), n, release);
+                CHECK(a.latin1().data() == narrow.data());
+                CHECK(b.units().data() == wide.data());
+                ctx.global().set("a", a);
+                ctx.global().set("b", b);
+            }
+            ctx.eval("var h = (a.length >> 1) + 2; keep.push(a.slice(1, h), b.slice(1, h)); a.charCodeAt(0); a = b = undefined;", "<e>", script::Language::JavaScript);  // (more than half: shared)
+            ctx.collectGarbage();
+            CHECK_EQ(released, 0);
+            // (The bytes widen while a slice reads them.)
+            CHECK_EQ(ctx.eval("keep[0].charCodeAt(0) + keep[1].charCodeAt(63)", "<e>", script::Language::JavaScript).toInt(),
+                     int('n') + 0x4e2d);
+            ctx.eval("keep = undefined;", "<e>", script::Language::JavaScript);
+            ctx.collectGarbage();
+            ctx.collectGarbage();
+        }
+        CHECK_EQ(released, 2);
+    }
+}
+
+TEST(longTextOfOtherScriptsDecodesAsShortDoes)
+{
+    script::Context ctx;
+    std::string utf8;
+    for (int i = 0; i < 200; ++i)
+        utf8 += "a\xc3\xa9\xe4\xb8\xad\xf0\x9f\x98\x80";
+    CHECK_EQ(ctx.str(utf8).toString(), utf8);
+    CHECK_EQ(ctx.str(utf8).units().size(), std::size_t(200 * 5));
+    CHECK_EQ(ctx.str(utf8 + "\xff").units().size(), std::size_t(200 * 5 + 1));
+}

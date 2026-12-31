@@ -4,6 +4,8 @@
 // The heap: the cell pool, reference counting, cycle collection, the string
 // table, and the engine runtimes the context creates on demand.
 #include <cassert>
+#include "base/utf16.hpp"
+#include "base/utf8.hpp"
 #include "script/internal/context.hpp"
 #include "sys/proc.hpp"
 
@@ -234,9 +236,23 @@ void* StringCell::allocateText(std::size_t bytes)
 {
     if (!traced)
         return bytes <= payload_cache::kMaxBytes ? payload_cache::take(bytes) : payload_cache::takeLarge(bytes);
-    if (bytes > TraceHeap::kMaxSmall && !(textBytes() > TraceHeap::kMaxSmall))
+    if (bytes > TraceHeap::kMaxSmall && !(textBytes() > TraceHeap::kMaxSmall) && !external())
         rt->owners.push_back(this);
     return rt->allocateText(bytes);
+}
+
+void StringCell::releaseExternal(ContextImpl& context) noexcept
+{
+    ExternalText* const of = external();
+    if (!of)
+        return;
+    if (readsHost())
+        bits &= std::uint8_t(~(kLatin1 | kFlattened));  // (the cell no longer names them)
+    halves()[1] = nullptr;
+    context.heapBytes -= std::min<std::uint64_t>(context.heapBytes, of->charged);
+    if (of->release)
+        of->release(of->data, of->owner);
+    PoolAlloc<ExternalText>().deallocate(of, 1);
 }
 
 StringView StringCell::outOfLine() noexcept
@@ -266,8 +282,11 @@ StringView StringCell::outOfLine() noexcept
         auto* chars = static_cast<Char*>(allocateText(bytes));
         for (std::size_t i = 0; i < length; ++i)
             chars[i] = narrow[i];
-        if (bits & kAppendable)
-            halves()[1] = reinterpret_cast<StringCell*>(narrow);  // (`parkedBytes`: slices may read them)
+        // (Bytes slices may read stay: ours parked, the host's on their record.)
+        const bool hosts = external() != nullptr, sliced = bits & kAppendable;
+        if (hosts) {
+        } else if (sliced)
+            halves()[1] = reinterpret_cast<StringCell*>(narrow);  // (`parkedBytes`)
         else if (traced)
             rt->freeText(narrow, length);
         else if (length <= payload_cache::kMaxBytes)
@@ -276,6 +295,8 @@ StringView StringCell::outOfLine() noexcept
             payload_cache::giveLarge(narrow, length);
         buffer() = chars;
         bits = std::uint8_t((bits & ~kLatin1) | kFlattened);
+        if (hosts && !sliced)
+            releaseExternal(*rt);
         if (traced)
             return StringView(chars, length);
         const std::uint32_t was = gcBytes;
@@ -602,6 +623,7 @@ void ContextImpl::destroyCell(GCObject* cell) noexcept
 #endif
         case CellKind::String: {
             auto* text = static_cast<StringCell*>(cell);
+            text->releaseExternal(*this);
             if (std::uint8_t* parked = text->takeParked()) {
                 if (text->length <= payload_cache::kMaxBytes)
                     payload_cache::give(parked, text->length);
@@ -966,6 +988,7 @@ void ContextImpl::sweepTraced() noexcept
             continue;
         }
         auto* text = static_cast<StringCell*>(cell);
+        text->releaseExternal(*this);
         if (text->textBytes() > TraceHeap::kMaxSmall)  // (its small buffers go with the marks)
             text->trace([](StringCell*) {}, [&](void* buffer, std::size_t n) {
                 if (n > TraceHeap::kMaxSmall)
@@ -1250,11 +1273,40 @@ StringCell* ContextImpl::newStringUnset(std::size_t length)
     return cell;
 }
 
+namespace {
+
+/// What `base::appendUtf16FromUtf8` writes into: units that are there already, for a count known beforehand.
+struct UnitsThere
+{
+    using value_type = Char;
+    Char* at;
+    std::size_t n = 0;
+    std::size_t capacity() const noexcept { return ~std::size_t{0}; }
+    std::size_t size() const noexcept { return n; }
+    void reserve(std::size_t) const noexcept {}
+    void resize(std::size_t to) noexcept { n = to; }
+    void push_back(Char c) noexcept { at[n++] = c; }
+    Char& operator[](std::size_t i) noexcept { return at[i]; }
+};
+
+}  // namespace
+
 StringCell* ContextImpl::newText(std::string_view utf8)
 {
     for (const char c : utf8)
-        if (static_cast<unsigned char>(c) >= 0x80)
-            return newString(fromUtf8(utf8));
+        if (static_cast<unsigned char>(c) >= 0x80) {
+            if (!base::isValidUtf8(utf8))  // (what the replacements come to is the decoder's to say)
+                return newString(fromUtf8(utf8));
+            std::size_t units = 0;  // one for each character, two for one past U+FFFF
+            for (const char byte : utf8) {
+                const auto u = static_cast<unsigned char>(byte);
+                units += std::size_t((u & 0xC0) != 0x80) + std::size_t(u >= 0xF0);
+            }
+            StringCell* cell = newStringUnset(units);
+            UnitsThere out{cell->mutableChars()};
+            base::appendUtf16FromUtf8(utf8, out);
+            return cell;
+        }
     if (utf8.size() >= kLatin1Length) {
         StringCell* kept = newStringLatin1(utf8.size());
         std::memcpy(const_cast<std::uint8_t*>(kept->latin1()), utf8.data(), utf8.size());
@@ -1295,6 +1347,22 @@ StringCell* ContextImpl::newStringLatin1(std::size_t length)
     }
 }
 
+
+Value ContextImpl::externalString(const void* data, std::size_t length, bool narrow, void (*release)(void*, void*), void* owner)
+{
+    if (length > kMaxStringLength)
+        throw Error(ErrorCode::RangeError, "Invalid string length");
+    const std::size_t bytes = narrow ? length : length * sizeof(Char);
+    reserve(bytes);
+    StringCell* cell = newCellSized<StringCell>(StringCell::kRopeBytes, StringCell::Latin1{}, nullptr, 0u);
+    if (traced)
+        owners.push_back(cell);  // (of any length: the sweep gives the memory back)
+    ExternalText* const record = PoolAlloc<ExternalText>().allocate(1);
+    *record = ExternalText{release, const_cast<void*>(data), owner, bytes};
+    cell->setExternal(record, std::uint32_t(length), narrow);
+    charge(bytes);
+    return detail::Access::adopt(Type::String, cell);
+}
 
 void ContextImpl::trimString(StringCell* s) noexcept
 {

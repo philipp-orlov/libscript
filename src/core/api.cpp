@@ -2753,7 +2753,21 @@ Value Context::str(std::string_view utf8)
             return detail::Access::adopt(Type::String, cell);
         }
     }
+    if (utf8.size() > 3 * ContextImpl::kInternedLength)  // (too long to be interned, however it decodes)
+        return detail::Access::adopt(Type::String, impl_->newText(utf8));
     return impl_->str(fromUtf8(utf8));
+}
+
+Value Context::newExternalLatin1(const void* data, std::size_t length, ReleaseBytes release, void* owner)
+{
+    Lock lock(*this);
+    return impl_->externalString(data, length, true, release, owner);
+}
+
+Value Context::newExternalString(const char16_t* data, std::size_t length, ReleaseBytes release, void* owner)
+{
+    Lock lock(*this);
+    return impl_->externalString(data, length, false, release, owner);
 }
 
 Value Context::text(std::string_view utf8)

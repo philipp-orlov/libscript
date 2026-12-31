@@ -154,6 +154,15 @@ using detail::GcList;
 /// The first look at its characters copies them once into a buffer of its own
 /// and lets the halves go, which makes building a string piece by piece linear.
 /// Strings hold no objects, so the counts alone free a rope.
+/// The characters of a string that are the host's (`Context::newExternalString`), and how they go back to it.
+struct ExternalText
+{
+    void (*release)(void* data, void* owner);
+    void* data;
+    void* owner;
+    std::size_t charged;  ///< the bytes at `data`, counted in the heap while the record lives
+};
+
 struct StringCell : GCObject
 {
     enum Bits : std::uint8_t
@@ -264,6 +273,8 @@ struct StringCell : GCObject
     {
         if (bits & (kRope | kSlice))
             return cellBytes;
+        if (readsHost())
+            return cellBytes;  // (counted as `ExternalText::charged`)
         if (bits & kFlattened)
             return cellBytes + length * sizeof(Char) + (parkedBytes() ? length : 0);
         if (bits & kLatin1)
@@ -296,7 +307,8 @@ struct StringCell : GCObject
         } else if (bits & kSlice) {
             visit(halves()[1]);
         } else if (bits & (kFlattened | kLatin1)) {
-            text(static_cast<void*>(buffer()), textBytes());
+            if (!readsHost())  // (the host's memory is not the heap's to mark)
+                text(static_cast<void*>(buffer()), textBytes());
             if (std::uint8_t* const parked = parkedBytes())
                 text(static_cast<void*>(parked), std::size_t(length));
         }
@@ -304,14 +316,14 @@ struct StringCell : GCObject
     /// The bytes of a buffer of its own, and 0 for a string without one.
     std::size_t textBytes() const noexcept
     {
-        if (bits & kSlice)
+        if ((bits & kSlice) || readsHost())
             return 0;
         return bits & kFlattened ? std::size_t(length) * sizeof(Char) : bits & kLatin1 ? length : 0;
     }
     /// The bytes of a string that was widened while slices of it may read them (`kAppendable`): they stay until it dies.
     std::uint8_t* parkedBytes() const noexcept
     {
-        if ((bits & (kFlattened | kAppendable)) != (kFlattened | kAppendable))
+        if ((bits & (kFlattened | kAppendable)) != (kFlattened | kAppendable) || external())
             return nullptr;
         return *reinterpret_cast<std::uint8_t* const*>(reinterpret_cast<StringCell* const*>(this + 1) + 1);
     }
@@ -323,6 +335,30 @@ struct StringCell : GCObject
             halves()[1] = nullptr;
         return bytes;
     }
+    /// The record of a string over the host's memory, and of one widened from it while slices may read that memory.
+    ExternalText* external() const noexcept
+    {
+        if ((bits & (kRope | kSlice)) || !(bits & (kLatin1 | kFlattened)))
+            return nullptr;
+        const auto tagged = reinterpret_cast<std::uintptr_t>(reinterpret_cast<StringCell* const*>(this + 1)[1]);
+        return tagged & 1 ? reinterpret_cast<ExternalText*>(tagged - 1) : nullptr;
+    }
+    /// Whether the characters of this string are the host's.
+    bool readsHost() const noexcept
+    {
+        const ExternalText* const of = external();
+        return of && *reinterpret_cast<void* const*>(this + 1) == of->data;
+    }
+    /// Of a new string over no bytes: it reads `record`'s from now on, `count` units, bytes each when `narrow`.
+    void setExternal(ExternalText* record, std::uint32_t count, bool narrow) noexcept
+    {
+        bits = narrow ? kLatin1 : kFlattened;
+        length = count;
+        buffer() = static_cast<Char*>(record->data);
+        halves()[1] = reinterpret_cast<StringCell*>(reinterpret_cast<std::uintptr_t>(record) | 1);
+    }
+    /// Gives the host its memory back, if this has any of it.
+    void releaseExternal(ContextImpl& context) noexcept;
     /// The string a slice is part of; any other string is its own.
     StringCell* whole() noexcept { return bits & kSlice ? halves()[1] : this; }
     static constexpr std::size_t kRopeBytes = 2 * sizeof(void*);

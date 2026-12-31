@@ -5967,7 +5967,13 @@ throw_: {
 
 JSValue run(VM& vm)
 {
-    return runImpl<false>(vm, nullptr);
+    Frame* const fr = vm.frameTop - 1;
+    try {
+        return runImpl<false>(vm, nullptr);
+    } catch (...) {
+        vm.dropFrames(fr);
+        throw;
+    }
 }
 
 }  // namespace

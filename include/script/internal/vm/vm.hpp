@@ -2243,6 +2243,12 @@ private:
     static constexpr std::size_t kStackSlack = 1024;  ///< registers with memory past what is filled
     static constexpr std::size_t kStackStepBytes = std::size_t(256) << 10;
     void commitStack(JSValue* upTo) noexcept;
+
+public:
+    /// A C++ error (no memory, an interrupt) ended the calls from `from` on: their frames go.
+    void dropFrames(Frame* from) noexcept;
+
+private:
     void* stackRegionBase_ = nullptr;
     std::size_t stackRegionBytes_ = 0;
     Vec<CodeBlock**> codeRoots_;

@@ -8307,9 +8307,10 @@ std::atomic<const Stubs*> stubsMade{nullptr};
 
 namespace {
 /// What `Stubs::run` gave, for C++.
-inline JSValue leftTier1(std::uint64_t bits)
+inline JSValue leftTier1(VM& vm, Frame* fr, std::uint64_t bits)
 {
     if (BASE_UNLIKELY(bits == 0 && pendingException)) {
+        vm.dropFrames(fr);
         std::exception_ptr e = std::move(pendingException);
         pendingException = nullptr;
         std::rethrow_exception(e);
@@ -8338,7 +8339,7 @@ JSValue enterTier1(VM& vm, Tier1Code* code, std::uint32_t index)
     }
     const Stubs& st = *made;
     // `new` runs the baseline code: optimized code is made for calls only.
-    return leftTier1(index == 0 ? st.run(&vm, fr, nullptr, fr->construct ? code->ctorEntry : code->entry)
+    return leftTier1(vm, fr, index == 0 ? st.run(&vm, fr, nullptr, fr->construct ? code->ctorEntry : code->entry)
                                     : st.run(&vm, fr, code->startFor(index), st.osrEnter));
 }
 
@@ -8346,8 +8347,10 @@ std::uint64_t enterTier1Again(VM& vm, Frame* fr, const Tier1Code* code)
 {
     fr->code->codeAge = 0;
     const std::uint64_t bits = stubsMade.load(std::memory_order_relaxed)->run(&vm, fr, nullptr, code->entry);
-    if (BASE_UNLIKELY(bits == 0 && pendingException))
+    if (BASE_UNLIKELY(bits == 0 && pendingException)) {
+        vm.dropFrames(fr);
         std::rethrow_exception(std::exchange(pendingException, nullptr));
+    }
     return bits;
 }
 

@@ -545,6 +545,13 @@ TEST(memoryLimitHoldsForSizesAProgramChooses)
     CHECK(outcome(ctx, "Array.from({length: 1e9}).length", "big.js") == ErrorCode::OutOfMemory);
     CHECK(std::chrono::steady_clock::now() - begin < std::chrono::seconds(10));
 
+    // The frames that an error ended are gone, and what they referred to: many errors leave the room for as deep a recursion.
+    const char* const measure = "var depth = 0; function f() { depth++; f(); } try { f(); } catch (e) {} depth";
+    const int before = ctx.eval(measure, "deep.js").toInt();
+    for (int i = 0; i < 200; ++i)
+        CHECK(outcome(ctx, "(function g(n) { return n ? g(n - 1) + 1 : new Array(1.6e7).length; })(20)", "big.js") == ErrorCode::OutOfMemory);
+    CHECK(ctx.eval(measure, "deep.js").toInt() > before - before / 20);
+
     // The context is still usable afterwards, and ordinary work fits.
     CHECK_EQ(ctx.eval("var a = []; for (var i = 0; i < 1000; i++) a.push(i); a.length", "ok.js").toInt(), 1000);
 }

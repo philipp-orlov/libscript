@@ -509,6 +509,15 @@ void VM::trimAfterBurst() noexcept
     shrinkIdleBuffers();
 }
 
+void VM::dropFrames(Frame* from) noexcept
+{
+    frameTop = std::min(frameTop, from);
+    if (frameTop != frameBase)
+        return;
+    std::fill(stackBase, stackInit, JSValue::undefined());
+    stackTop = stackBase;
+}
+
 void VM::commitStack(JSValue* upTo) noexcept
 {
     // Twice what there is, so that a deep recursion asks the system a few times only.

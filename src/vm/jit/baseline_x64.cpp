@@ -877,8 +877,7 @@ constexpr std::int32_t kSsaExitSave = 8 * 48;
 /// for each slot: the register, where its value is (0 to 2: a general register holding a boxed value or an int32, a
 /// double register; 3 to 5: the same in the code's own slots; 6: a constant, in the next word), whether the value and
 /// what the slot held may be cells, and the register's number or the slot's offset. `block[0]` is the baseline code,
-/// `block[1]` is 1 for a deferred frame (its slots hold no counts). New values are counted first and the old contents
-/// let go of last, so nothing live is freed in between. Returns the step's result and where to go on (null: the tail).
+/// the records start at `block[1]`. Returns the step's result and where to go on (null: the tail).
 extern "C" SCRIPT_JIT_ABI CallResult scriptVmSsaExit(VM* vm, std::uint64_t at, const std::uint64_t* saved, const std::uint64_t* block)
 {
     const std::uint64_t* rec = block + at;
@@ -886,7 +885,6 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmSsaExit(VM* vm, std::uint64_t at, c
     const int kind = int((rec[0] >> 32) & 0xFF);
     const std::uint32_t count = std::uint32_t((rec[0] >> 40) & 0xFFFF);
     const std::uint64_t after = rec[1];
-    const bool deferred = (block[1] & 1) != 0;
     JSValue* const R = (vm->frameTop - 1)->R;
     const char* const sp = reinterpret_cast<const char*>(saved) + kSsaExitSave;
     // (The record's place is passed by value and stepped by `wordsOf`: one build read the register's number after a
@@ -931,29 +929,11 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmSsaExit(VM* vm, std::uint64_t at, c
     };
     const std::uint64_t* p = rec + 2;
     bool virtuals = false;
-    if (deferred) {
-        for (std::uint32_t k = 0; k < count; ++k, p += wordsOf(p))
-            if (isVirtual(p))
-                virtuals = true;
-            else
-                R[*p & 0xFFFF] = valueOf(p);
-    } else {
-        for (std::uint32_t k = 0; k < count; ++k, p += wordsOf(p))
-            if (!isVirtual(p) && ((*p >> 24) & 1))
-                retain(valueOf(p));
-        p = rec + 2;
-        for (std::uint32_t k = 0; k < count; ++k, p += wordsOf(p)) {
-            if (isVirtual(p)) {
-                virtuals = true;
-                continue;
-            }
-            const std::uint32_t r = std::uint32_t(*p & 0xFFFF);
-            const JSValue before = R[r];
-            R[r] = valueOf(p);
-            if ((*p >> 24) & 2)
-                release(before);
-        }
-    }
+    for (std::uint32_t k = 0; k < count; ++k, p += wordsOf(p))
+        if (isVirtual(p))
+            virtuals = true;
+        else
+            R[*p & 0xFFFF] = valueOf(p);
     if (virtuals) {
         // The objects the code never made, made now that every other value is in its slot (what they hold is no cell):
         // one per value, the first register it is in owning it, any other counted.
@@ -1024,32 +1004,18 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmSsaExit(VM* vm, std::uint64_t at, c
                 if (m < 0)
                     throw Error(ErrorCode::RangeError, "too many objects to make at once");
                 const JSValue ov = JSValue::cell(made[m]);
-                if (deferred) {
-                    R[r] = ov;
-                } else {
-                    if (!mine[m])
-                        retain(ov);
-                    mine[m] = false;
-                    const JSValue before = R[r];
-                    R[r] = ov;
-                    if ((*p >> 24) & 2)
-                        release(before);
-                }
+                R[r] = ov;
             }
         } catch (...) {
             pendingException = std::current_exception();
             for (std::uint32_t m = 0; m < nMade; ++m)
-                if (mine[m] && !deferred)
-                    release(JSValue::cell(made[m]));
-                else if (mine[m])
+                if (mine[m])
                     handOver(*vm, JSValue::cell(made[m]).bits);
             return CallResult{0, 0};
         }
         // What no register took over: let go of (a box its function holds lives on; a deferred frame's slots count nothing).
         for (std::uint32_t m = 0; m < nMade; ++m)
-            if (mine[m] && !deferred)
-                release(JSValue::cell(made[m]));
-            else if (mine[m])
+            if (mine[m])
                 handOver(*vm, JSValue::cell(made[m]).bits);
     }
     const std::uint64_t step = scriptVmOptExit(vm, index, kind);
@@ -2251,13 +2217,8 @@ CallResult callPrepareIn(VM& vm, std::uint32_t index, std::uint32_t& base, std::
         // All of the caller's registers above the arguments (as the compiled call sequence clears them): a call the new
         // frame makes in turn may reach past its end into them.
         // (A deferred frame: the parameters there is no argument for. The callee's code sees to its other registers.)
-        JSValue* callerEnd = R + code->nregs;
-        const std::uint32_t overlap = vm.deferred ? 1u + c->nparams : callerEnd > newR ? std::uint32_t(callerEnd - newR) : 0;
-        for (std::uint32_t i = keep; i < overlap; ++i)
+        for (std::uint32_t i = keep; i < 1u + c->nparams; ++i)
             clearRegister(vm, newR[i]);
-        if (!vm.deferred)
-            for (std::uint32_t i = std::max(keep, overlap); i < 1 + argc && i < c->nregs; ++i)
-                clearRegister(vm, newR[i]);
     }
     if (argsArray) {
         // In the register after the parameters, which the clearing above left empty.
@@ -3382,7 +3343,6 @@ public:
     Baseline(VM& vm, CodeBlock* code, CodeLook* look = nullptr)
         : vm_(vm), code_(code), look_(look), n_(std::uint32_t(code->code.size())), at_(n_ + 1)
     {
-        def_ = vm.deferred;
         // (Of a store of an element the bit says another thing: `opt::kProfAppends`.)
         for (std::size_t i = 0; i < code->prof.size(); ++i)
             big_ = big_ || ((profAt(i) & kProfBig) && !(i < n_ && code->code[i].opcode() == Op::PutElem));
@@ -3413,8 +3373,7 @@ public:
         bool readsThis = false;
         const std::vector<std::uint16_t> undefs = entryUndefs(*code_, &readsThis);
         for (std::uint16_t r : undefs)
-            if (def_)
-                a_.mov(R(r), std::int32_t(kUndefined));
+            a_.mov(R(r), std::int32_t(kUndefined));
         return readsThis;
     }
     /// The most instructions of a function whose code may load constants from behind it (a load reaches a megabyte).
@@ -3580,7 +3539,7 @@ private:
     VM& vm_;
     /// `VM::deferred`: frame registers hold values without counts, and so does this code in its machine registers. It
     /// counts only what it stores into cells; a value a call into the runtime hands it is one it does not own.
-    bool def_ = false;
+    static constexpr bool def_ = true;
     CodeBlock* code_;
     CodeLook* look_;  ///< on a helper: all it may know of the program
     std::uint32_t n_;
@@ -4754,15 +4713,7 @@ private:
                 regs.push_back(b.reg);
         return regs;
     }
-    void ownRegs(const std::vector<unsigned>& regs)
-    {
-        if (def_)
-            return;  // no frame holds a count
-        for (unsigned r : regs) {
-            a_.mov(RAX, R(r));
-            retain(RAX);
-        }
-    }
+    void ownRegs(const std::vector<unsigned>&) {}  // (no frame holds a count)
     Label& loopEntry(std::uint32_t h)
     {
         if (auto f = preLoopFull_.find(h); f != preLoopFull_.end())
@@ -5315,52 +5266,16 @@ private:
     {
         return std::int32_t(reinterpret_cast<const char*>(field) - reinterpret_cast<const char*>(&vm_));
     }
-    /// The count a frame register holds of the value in `r`, about to go there: none in a deferred frame (`def_`).
-    void retainF(Reg r)
-    {
-        if (!def_)
-            retain(r);
-    }
     /// R[dst] = the value in rax, not yet counted: counted, and the old value let go, unless the register holds the same
     /// value already (a read of what it read before), which then has its count. Clobbers rdx, rdi.
     void writeCounting(unsigned dst)
     {
-        if (def_) {
-            a_.mov(R(dst), RAX);
-            return;
-        }
-        if (fnBorrowed(dst)) {
-            write(dst, RAX);
-            return;
-        }
-        if (dst < plainRegs_.size() && plainRegs_[dst]) {
-            retain(RAX);
-            write(dst, RAX);
-            return;
-        }
-        Label same;
-        a_.mov(RDX, R(dst));
-        a_.cmp(RDX, RAX);
-        a_.jcc(CE, same);
-        retain(RAX);
         a_.mov(R(dst), RAX);
-        release(RDX);
-        a_.bind(same);
     }
     /// R[dst] = the value in `v`, whose count the caller has taken; the old value is let go. Clobbers rdx, rdi.
-    void write(unsigned dst, Reg v, bool oldIsNumber = false)
+    void write(unsigned dst, Reg v, bool = false)
     {
-        if (def_) {
-            a_.mov(R(dst), v);
-            return;
-        }
-        if (oldIsNumber || (dst < plainRegs_.size() && plainRegs_[dst]) || fnBorrowed(dst)) {
-            a_.mov(R(dst), v);
-            return;
-        }
-        a_.mov(RDX, R(dst));
         a_.mov(R(dst), v);
-        release(RDX);
     }
 
     // ---- value tests; a failed test jumps to `bad` ----
@@ -6097,28 +6012,6 @@ private:
             a_.alu(7, RDI, mem(R12, kVmStackInit));
             a_.jcc(CA, bad);
         }
-        if (!def_) {
-            // What the moved arguments land on, and the `this` the call had, let go (each left undefined, so the long way
-            // can still be taken). The bound function itself keeps its count in `base` till the end.
-            bool released = false;
-            for (unsigned j = 0; j < k; ++j) {
-                const unsigned reg = base + 2 + argc + j;
-                if (windowPlain(i, reg))
-                    continue;
-                a_.mov(RSI, R(reg));
-                a_.mov(R(reg), std::int32_t(kUndefined));
-                release(RSI);
-                released = true;
-            }
-            a_.mov(RSI, R(base + 1));
-            a_.mov(R(base + 1), std::int32_t(kUndefined));
-            release(RSI);
-            released = true;
-            if (released) {
-                a_.mov(RAX, R(base));
-                rare();
-            }
-        }
         for (unsigned j = argc; j-- > 0;) {
             a_.mov(RSI, R(base + 2 + j));
             a_.mov(R(base + 2 + k + j), RSI);
@@ -6128,21 +6021,13 @@ private:
             a_.mov(RDX, mem(RDX, kArrayElems));
             for (unsigned j = 0; j < k; ++j) {
                 a_.mov(RSI, mem(RDX, std::int32_t(8 * j)));
-                if (!def_)
-                    retain(RSI);
                 a_.mov(R(base + 2 + j), RSI);
             }
         }
         a_.mov(RSI, mem(RCX, kRareBoundThis));
-        if (!def_)
-            retain(RSI);
         a_.mov(R(base + 1), RSI);
         a_.mov(RSI, mem(RCX, kRareBoundTarget));
-        if (!def_)
-            retain(RSI);
         a_.mov(R(base), RSI);
-        if (!def_)
-            release(RAX);
     }
     bool windowPlain(std::uint32_t i, unsigned reg) const
     {
@@ -6169,13 +6054,7 @@ private:
     }
     void clearReg(unsigned r)
     {
-        if (def_ || (r < plainRegs_.size() && plainRegs_[r])) {
-            a_.mov(R(r), std::int32_t(kUndefined));  // never a cell here (`plainRegs_`)
-            return;
-        }
-        a_.mov(RDX, R(r));
-        a_.mov(R(r), std::int32_t(kUndefined));
-        release(RDX);
+        a_.mov(R(r), std::int32_t(kUndefined));  // never a cell here (`plainRegs_`)
     }
 
     void emit(std::uint32_t i);
@@ -7218,7 +7097,7 @@ void Baseline::emit(std::uint32_t i)
     }
     case Op::StrCat: {
         // (The optimizer has operands in registers that only a call the long way puts in the frame.)
-        if (!def_ || optimizing() || in.c > kMostRope || !ropeStubs(vm_)[in.c]) {
+        if (optimizing() || in.c > kMostRope || !ropeStubs(vm_)[in.c]) {
             helperOp(i, &helperThunk<jitStrCat>);
             return;
         }
@@ -7243,7 +7122,7 @@ void Baseline::emit(std::uint32_t i)
     }
     case Op::AppendAll: {
 #if defined(__aarch64__)
-        if (void* const stub = def_ && !optimizing() ? appendAllStub(vm_) : nullptr) {
+        if (void* const stub = !optimizing() ? appendAllStub(vm_) : nullptr) {
             Label& other = slow(i, &helperThunk<jitAppendAll>);
             if (!look_) {
                 vm_.siteHeap = vm_.ctx.traced;
@@ -7422,7 +7301,7 @@ void Baseline::emit(std::uint32_t i)
     }
     case Op::AsyncLeave: asyncLeft(); return;
     case Op::IterPair: {
-        if (!def_ || !tableLayout().ok) {
+        if (!tableLayout().ok) {
             helperOrStep(i, &helperThunk<jitIterPair>);
             return;
         }
@@ -7465,12 +7344,11 @@ void Baseline::emit(std::uint32_t i)
         Label& bad = slow(i, &helperThunk<jitIterNext>);
         Label end, done, gen;
         a_.mov(RCX, R(in.b + 1u));
-        const bool viaGen = def_;
-        needInt(RCX, viaGen ? gen : bad);
+        needInt(RCX, gen);
         a_.mov(RSI, R(in.b));
         needObject(RSI, bad);
         Label set, ended;
-        needBoxedArray(RSI, viaGen && tableLayout().ok ? set : bad);
+        needBoxedArray(RSI, tableLayout().ok ? set : bad);
         a_.mov32(RCX, RCX);
         a_.alu32(7, RCX, mem(RSI, kArrayLength));
         a_.jcc(CAE, end);
@@ -7481,7 +7359,6 @@ void Baseline::emit(std::uint32_t i)
         a_.aluI32(0, RCX, 1);
         a_.or_(RCX, R14);
         a_.mov(R(in.b + 1u), RCX);
-        retainF(RAX);
         write(in.a, RAX);
         a_.jmp(done);
         a_.bind(end);
@@ -7491,43 +7368,41 @@ void Baseline::emit(std::uint32_t i)
         }
         a_.movImm(RAX, in.c ? kUndefined : kHole);
         write(in.a, RAX);
-        if (viaGen) {
-            a_.jmp(done);
-            a_.bind(set);
-            a_.cmpI8(mem(RSI, kHdrCls), std::uint8_t(ObjClass::Set));
-            a_.jcc(CNE, bad);
-            noteTable(i);
-            tableWalkStep(ended, bad);
-            a_.mov(R(in.b + 1u), RCX);
-            a_.mov(RAX, mem(RDX, tableLayout().key));
+        a_.jmp(done);
+        a_.bind(set);
+        a_.cmpI8(mem(RSI, kHdrCls), std::uint8_t(ObjClass::Set));
+        a_.jcc(CNE, bad);
+        noteTable(i);
+        tableWalkStep(ended, bad);
+        a_.mov(R(in.b + 1u), RCX);
+        a_.mov(RAX, mem(RDX, tableLayout().key));
+        write(in.a, RAX);
+        a_.jmp(done);
+        a_.bind(ended);
+        a_.movImm(RAX, kUndefined);
+        a_.mov(R(in.b + 1u), RAX);
+        a_.movImm(RAX, in.c ? kUndefined : kHole);
+        write(in.a, RAX);
+        a_.jmp(done);
+        a_.bind(gen);
+        Label notGen, notNative;
+        if (iterStubs().value && i < code_->prof.size()) {
+            // (The first step is the runtime's, which notes what the place walks.)
+            a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&code_->prof[i]));
+            a_.testI8(mem(RAX, 0), opt::kProfFailed);
+            a_.jcc(CE, notNative);
+            a_.mov(RSI, R(in.b));
+            needObject(RSI, notNative);
+            a_.cmpI8(mem(RSI, kHdrCls), std::uint8_t(ObjClass::Iterator));
+            a_.jcc(CNE, notNative);
+            nativeStep(iterStubs().value, bad, ended);
             write(in.a, RAX);
             a_.jmp(done);
-            a_.bind(ended);
-            a_.movImm(RAX, kUndefined);
-            a_.mov(R(in.b + 1u), RAX);
-            a_.movImm(RAX, in.c ? kUndefined : kHole);
-            write(in.a, RAX);
-            a_.jmp(done);
-            a_.bind(gen);
-            Label notGen, notNative;
-            if (iterStubs().value && i < code_->prof.size()) {
-                // (The first step is the runtime's, which notes what the place walks.)
-                a_.movImm(RAX, reinterpret_cast<std::uint64_t>(&code_->prof[i]));
-                a_.testI8(mem(RAX, 0), opt::kProfFailed);
-                a_.jcc(CE, notNative);
-                a_.mov(RSI, R(in.b));
-                needObject(RSI, notNative);
-                a_.cmpI8(mem(RSI, kHdrCls), std::uint8_t(ObjClass::Iterator));
-                a_.jcc(CNE, notNative);
-                nativeStep(iterStubs().value, bad, ended);
-                write(in.a, RAX);
-                a_.jmp(done);
-            }
-            a_.bind(notNative);
-            genStep(i, in, notGen, done);
-            a_.bind(notGen);
-            a_.jmp(bad);
         }
+        a_.bind(notNative);
+        genStep(i, in, notGen, done);
+        a_.bind(notGen);
+        a_.jmp(bad);
         a_.bind(done);
         return;
     }
@@ -7544,8 +7419,7 @@ void Baseline::emit(std::uint32_t i)
     }
     case Op::AsyncGenNext: {
         Label other, done;
-        if (def_)
-            genStep(i, in, other, done);
+        genStep(i, in, other, done);
         a_.bind(other);
         helperOrStep(i, &helperThunk<jitAsyncGenNext>);
         a_.bind(done);
@@ -7553,13 +7427,11 @@ void Baseline::emit(std::uint32_t i)
     }
     case Op::DelegateCall: {
         Label other, done;
-        if (def_) {
-            a_.mov(RAX, R(in.c + 1u));
-            a_.movImm(RCX, JSValue::int32(0).bits);
-            a_.cmp(RAX, RCX);
-            a_.jcc(CNE, other);
-            genStep(i, in, other, done);
-        }
+        a_.mov(RAX, R(in.c + 1u));
+        a_.movImm(RCX, JSValue::int32(0).bits);
+        a_.cmp(RAX, RCX);
+        a_.jcc(CNE, other);
+        genStep(i, in, other, done);
         a_.bind(other);
         helperOrStep(i, &helperThunk<jitDelegateCall>);
         a_.bind(done);
@@ -7570,14 +7442,11 @@ void Baseline::emit(std::uint32_t i)
     case Op::IterBegin: helperOrStep(i, &helperThunk<jitIterBegin>); return;
     case Op::GetIteratorObj: {
         Label done, gen;
-        if (def_)
-            generatorIterates(in, gen);
+        generatorIterates(in, gen);
         helperOrStep(i, &helperThunk<jitGetIteratorObj>);
-        if (def_) {
-            a_.jmp(done);
-            a_.bind(gen);
-            noteElem(i, elemprof::kGenIter, RAX);
-        }
+        a_.jmp(done);
+        a_.bind(gen);
+        noteElem(i, elemprof::kGenIter, RAX);
         a_.bind(done);
         return;
     }
@@ -7614,13 +7483,12 @@ void Baseline::emit(std::uint32_t i)
             a_.cmp(RDX, mem(RCX, 0));
             a_.jcc(CNE, bad);
         }
-        retainF(RAX);
         write(in.a, RAX);  // (letting go of an old value keeps no register)
         a_.mov(RCX, R14);  // the int32 zero
         write(in.a + 1u, RCX);
         a_.jmp(done);
         a_.bind(bad);
-        if (def_ && i < code_->prof.size() && (profAt(i) & opt::kProfFailed)) {
+        if (i < code_->prof.size() && (profAt(i) & opt::kProfFailed)) {
             Label other;
             if (tableLayout().ok && i < code_->elemProf.size() && (elemProfAt(i) & elemprof::kTableIter)) {
                 a_.mov(RSI, R(in.b));
@@ -7670,7 +7538,6 @@ void Baseline::emit(std::uint32_t i)
         a_.mov(RAX, mem(RDX, std::int32_t(offsetof(VM::RegExpLiteral, shared))));
         a_.test(RAX, RAX);
         a_.jcc(CE, other);
-        retainF(RAX);
         write(in.a, RAX);
         return;
     }
@@ -7813,8 +7680,6 @@ void Baseline::emit(std::uint32_t i)
     }
     case Op::Append: append(i, in); return;
     case Op::Unshare: {
-        if (!def_)
-            return;
         Label done;
         a_.mov(RAX, R(in.a));
         needString(RAX, done);
@@ -8238,16 +8103,9 @@ void Baseline::append(std::uint32_t i, const Ins& in)
     Label& bad = slow(i, &helperThunk<jitAppend>);
     a_.mov(RAX, R(in.a));
     needString(RAX, bad);
-    if (def_) {
-        a_.testI8(mem(RAX, kStrBits), StringCell::kSole);
-        a_.jcc(CE, bad);
-    } else {
-        a_.testI8(mem(RAX, kStrBits), StringCell::kOutOfLine);
-        a_.jcc(CNE, bad);
-        a_.cmpI8(mem(RAX, kStrInterned), 0);
-        a_.jcc(CNE, bad);
-    }
-    a_.cmpI32(mem(RAX, std::int32_t(detail::kCellCountOffset)), def_ ? 0 : 1);
+    a_.testI8(mem(RAX, kStrBits), StringCell::kSole);
+    a_.jcc(CE, bad);
+    a_.cmpI32(mem(RAX, std::int32_t(detail::kCellCountOffset)), 0);
     a_.jcc(CNE, bad);
     a_.mov(RCX, R(in.b));
     needString(RCX, bad);
@@ -8273,7 +8131,7 @@ void Baseline::append(std::uint32_t i, const Ins& in)
 /// `done` with the result, and on when it had none; true when that is all the code of the instruction.
 bool Baseline::bigCall(std::uint32_t i, const Ins& in, Label& bad, Label& done)
 {
-    const BigEntry entry = def_ && !vm_.ctx.options.memoryLimit && i < code_->prof.size() && (profAt(i) & kProfBig) ? bigEntry(in.opcode()) : nullptr;
+    const BigEntry entry = !vm_.ctx.options.memoryLimit && i < code_->prof.size() && (profAt(i) & kProfBig) ? bigEntry(in.opcode()) : nullptr;
     if (!entry)
         return false;
     savePool(i);
@@ -8346,21 +8204,6 @@ void Baseline::arith(std::uint32_t i, const Ins& in)
         if (op != Op::Div)
             a_.jmp(done);
         a_.bind(dbl);
-        if (op == Op::Add && in.a == in.b && !def_) {
-            // `s += t` into a string only this register holds, with room: the characters copied in place.
-            Label notCell;
-            needString(RAX, notCell);  // (a BigInt, an object: not a string to append to)
-            savePool(i);
-            a_.lea(RDI, R(in.a));
-            a_.mov(RSI, RCX);
-            a_.callAbs(reinterpret_cast<const void*>(&scriptVmJitAppendInPlace));
-            restorePool(i);
-            a_.aluI32(4, RAX, 0xFF);  // a bool comes back in al alone
-            a_.jcc(CNE, done);
-            a_.mov(RAX, R(in.b));
-            a_.mov(RCX, R(in.c));
-            a_.bind(notCell);
-        }
         if (op == Op::Add) {
             // Two strings: joined by the runtime, called with them.
             Label notStrings;
@@ -8838,7 +8681,6 @@ void Baseline::typeOf(std::uint32_t i, const Ins& in)
         a_.jmp(done);
     }
     a_.bind(done);
-    retainF(RAX);
     write(in.a, RAX);
 }
 
@@ -9637,10 +9479,8 @@ void Baseline::keysOf(std::uint32_t i, const Ins& in)
     // The keys, the object, and its shape while every key is its own (`forInMark`); each read again after a write, which
     // may let go of what a register held.
     a_.mov(RAX, mem(RSI, keysAt));
-    retainF(RAX);
     write(in.a, RAX);
     a_.mov(RAX, R(in.b));
-    retainF(RAX);
     write(in.c, RAX);
     if (code_->flags & (CodeBlock::kGenerator | CodeBlock::kAsync)) {
         a_.movImm(RAX, kUndefined);
@@ -10555,7 +10395,7 @@ void Baseline::trapCall(std::uint32_t i, Label& join)
     const Ins& in = code_->code[i];
     const Op op = in.opcode();
     const bool set = op == Op::PutProp || op == Op::PutElem, elem = op == Op::GetElem || op == Op::PutElem, has = op == Op::In;
-    if (!def_ || !(optimizing() || ssa_ || graph_) || !(set || elem || has || op == Op::GetProp))
+    if (!(optimizing() || ssa_ || graph_) || !(set || elem || has || op == Op::GetProp))
         return;
     void* const stub = trapStub(set ? TrapSet::kSet : has ? TrapSet::kHas : TrapSet::kGet, elem || has);
     if (!stub)
@@ -10794,8 +10634,6 @@ void Baseline::accessorCall(std::uint32_t i, const Ins& in, const CodeLook::Prop
     a_.mov(mem(R9, 0), RDI);
     if (set) {
         a_.mov(RDI, R(in.c));
-        if (!def_)
-            retain(RDI);
         a_.mov(mem(R9, 8), RDI);
     }
     clearWindow(set ? 1 : 0);
@@ -10824,14 +10662,10 @@ void Baseline::accessorCall(std::uint32_t i, const Ins& in, const CodeLook::Prop
         a_.mov(mem(RBX, thisAt), RAX);
         a_.mov(RCX, mem(RBX, thisAt + 8));
         a_.mov(mem(RBX, thisAt + 8), std::int32_t(kUndefined));
-        if (!def_)
-            release(RCX);
         a_.mov(RAX, mem(RBX, thisAt));
         a_.mov(mem(RBX, thisAt), std::int32_t(kUndefined));
         a_.test(RAX, RAX);
         a_.jcc(CE, exc);
-        if (!def_)
-            release(RAX);
         restorePool(i);
         return;
     }
@@ -11629,17 +11463,10 @@ void Baseline::call(std::uint32_t i, const Ins& in)
     Label helper, enter, native, afterCall;
     savePool(i);
     const unsigned base = in.b, argc = in.c;
-    const unsigned window = code_->nregs > base + 1 ? code_->nregs - (base + 1) : 0;
-    // Caller registers past the arguments the callee's frame may cover: dead here (temporaries above a call's operands),
-    // a plain one overwritten without a look, one that may hold a cell looked at.
-    unsigned looked = 0;
-    for (unsigned r = 1 + argc; r < window; ++r)
-        looked += windowPlain(i, base + 1 + r) ? 0 : 1;
     // (A deferred frame's hold no counts: `clearWindow` leaves them, however many there are.)
-    const bool roomy = def_ || window <= 1 + argc + 6 || (looked <= 6 && window <= 1 + argc + 40);
     // `super(...)` is such a call too, as a construction: the frame says so, and its `new.target` is this frame's.
     const bool isSuper = in.opcode() == Op::SuperCall;
-    const bool fast = (in.opcode() == Op::Call || isSuper) && roomy;
+    const bool fast = in.opcode() == Op::Call || isSuper;
     // The natives done in place (`a.push(v)`, `s.charCodeAt(i)`, `String.fromCharCode(c)`, `Math.floor(x)`, a native
     // through `f.call(...)`) are for the callee a site most likely has: a method read by name just before the call, when
     // that name is such a native's on the built-in that has it, or a global that is one. A callee that came another way
@@ -11726,7 +11553,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             a_.movI8(mem(RCX, kCbAge), 0);
             // A callee with an `arguments` array or a rest parameter (in a deferred frame) goes out of the way, to the same
             // checks and then the array made (`captureArgs`): the one flags test covers it.
-            const bool capture = def_ && !isSuper;
+            const bool capture = !isSuper;
             const std::int32_t refused = (isSuper ? 0 : std::int32_t(CodeBlock::kClassConstructor)) | CodeBlock::kGenerator | CodeBlock::kAsync |
                                          CodeBlock::kAsyncGen;
             // (Tested after the checks, which are the same for it.)
@@ -11735,11 +11562,6 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             a_.jcc(CNE, miss);
             auto checks = [&] {
                 // (Arguments past the parameters: in a deferred frame they sit in registers the callee's code sees to.)
-                if (!def_) {
-                    a_.movzx16(RSI, mem(RCX, kCbNparams));
-                    a_.aluI32(7, RSI, std::int32_t(nargs));
-                    a_.jcc(CB, miss);
-                }
                 a_.mov32(RSI, mem(RCX, kCbNregs));
                 a_.lea(R9, R(calleeReg + 1));
                 // The frame and one past it filled: the stack is never filled closer than 8 to its end (`VM::fillStack`).
@@ -11993,8 +11815,6 @@ void Baseline::call(std::uint32_t i, const Ins& in)
         // one register on, for `f` with `that` and the rest.
         const bool viaCall = !isSuper && code_->tier1 && argc >= 1 && i < code_->callTargetAt.size() && code_->callTargetAt[i] &&
                              code_->callTargets[code_->callTargetAt[i] - 1].viaCall;
-        const unsigned window2 = window ? window - 1 : 0;
-        const bool roomy2 = def_ || window2 <= argc + 6;
         // A bound script function with the same number of bound arguments each time (only known when optimized code is
         // made): its target, `this` and arguments put in the window here, then the same sequence.
         const std::uint8_t vb = !isSuper && code_->tier1 && i < code_->callTargetAt.size() && code_->callTargetAt[i]
@@ -12002,7 +11822,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
                                     : 0;
         const unsigned bk = vb && vb <= 5 ? vb - 1u : 0;
         // (A counted frame: the moved arguments within its own registers, as `unwrapBound` keeps them.)
-        const bool viaBound = vb && vb <= 5 && (def_ || base + 2 + argc + bk <= code_->nregs);
+        const bool viaBound = vb && vb <= 5;
         Label shifted, bound;
         Label& notPlain = viaBound ? bound : helper;
         if (isSuper) {
@@ -12011,13 +11831,11 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             a_.cmp(RAX, mem(R12, vmOffset(&vm_.emptySupers[VM::superSlot(code_->uid, i)])));
             a_.jcc(CNE, some);
             a_.mov(RAX, R(base + 1));
-            if (!def_)
-                retain(RAX);
             a_.jmp(native);
             a_.bind(some);
         }
-        fastCall(base, argc, !isSuper, viaCall && roomy2 ? shifted : notPlain, helper);
-        if (viaCall && roomy2) {
+        fastCall(base, argc, !isSuper, viaCall ? shifted : notPlain, helper);
+        if (viaCall) {
             a_.bind(shifted);
             a_.mov(RCX, mem(RAX, kObjSlots));
             a_.mov(RCX, mem(RCX, -16));
@@ -12045,7 +11863,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             a_.jmp(enter);
         }
     }
-    if (in.opcode() == Op::New && roomy) {
+    if (in.opcode() == Op::New) {
         // `new f(...)` of an ordinary compiled function: `this` made by a call into the runtime, the frame pushed here.
         a_.mov(RAX, R(base));
         needObject(RAX, helper);
@@ -12080,14 +11898,9 @@ void Baseline::call(std::uint32_t i, const Ins& in)
         // (A class with no constructor of its own takes the long way, which runs the constructor it inherits, or makes
         // the typed array of a class over one, with none of the constructors that only pass their arguments on.)
         a_.testI32(mem(RCX, kCbFlags), CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen | CodeBlock::kImplicit |
-                                           (def_ ? 0 : capturing(argc)));
+                                           0);
         a_.jcc(CNE, helper);
         // (Arguments past the parameters: in a deferred frame they sit in registers the callee's code sees to.)
-        if (!def_) {
-            a_.movzx16(RSI, mem(RCX, kCbNparams));
-            a_.aluI32(7, RSI, std::int32_t(argc));
-            a_.jcc(CB, helper);
-        }
         a_.mov32(RSI, mem(RCX, kCbNregs));
         a_.lea(R9, R(base + 1));
         // The frame and one past it filled: the stack is never filled closer than 8 to its end (`VM::fillStack`).
@@ -12131,20 +11944,13 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             a_.jcc(CE, exc);
             a_.bind(made);
         }
-        if (def_) {
-            a_.mov(R(base + 1), RAX);
-        } else {
-            a_.mov(RDI, R(base + 1));
-            a_.mov(R(base + 1), RAX);
-            release(RDI);
-        }
+        a_.mov(R(base + 1), RAX);
         a_.mov(RAX, R(base));
         a_.mov(RCX, mem(RAX, kFnCode));
         a_.mov(RDX, mem(RCX, kCbTier1));
         a_.lea(R9, R(base + 1));
         Label cap, back;
-        if (def_)
-            captureTest(cap, back, argc);
+        captureTest(cap, back, argc);
         a_.dec32(mem(R12, kVmTicks));
         topFrame();
         a_.lea(RDI, mem(R11, std::int32_t(sizeof(Frame))));
@@ -12162,8 +11968,8 @@ void Baseline::call(std::uint32_t i, const Ins& in)
         a_.mov(RDI, R9);
         a_.mov(RDX, mem(RDX, kTierCtor));
         a_.jmp(enter);
-        if (def_)
-            { a_.bind(cap); captureArgs(i, base, argc, exc, back); }
+        a_.bind(cap);
+        captureArgs(i, base, argc, exc, back);
     }
     a_.bind(helper);
     Label genericCall, inPush, inChar, inFromChar, inMath, inCallOf;
@@ -12269,7 +12075,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             unpackAt(RSI, RCX);
         }
         write(in.a, RAX);
-        if (def_ && argc == 0)
+        if (argc == 0)
             release(RAX);  // the array's count of what it held: the frame holds it without one
         a_.jmp(afterCall);
         // An array of int32s or of doubles (never frozen, always extensible) takes and gives what it holds, by code all
@@ -12344,7 +12150,6 @@ void Baseline::call(std::uint32_t i, const Ins& in)
         a_.mov(RAX, mem(RCX, RDX, 8));
         a_.cmpI(RAX, std::int32_t(kUndefined));
         a_.jcc(CE, generic);
-        retainF(RAX);
         write(in.a, RAX);
         a_.jmp(afterCall);
         a_.bind(generic);
@@ -12550,7 +12355,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
 /// value (`DelegateCall`) and not an inner result object. Anything else goes on to what follows.
 void Baseline::yieldInLine(std::uint32_t i, const Ins& in)
 {
-    if (!def_ || optimizing() || ssa_ || graph_ || !code_->gen || code_->suspendMax > 24)
+    if (optimizing() || ssa_ || graph_ || !code_->gen || code_->suspendMax > 24)
         return;
     const std::uint16_t* live = code_->gen->liveAt(i + 1);
     const std::uint32_t n = code_->suspendMax;
@@ -13002,150 +12807,10 @@ void Baseline::returnCode(bool constructs, bool numberInRax)
 
 void Baseline::ret(std::uint32_t i, const Ins& in, bool numberInRax, const std::vector<std::uint64_t>* dirty)
 {
-    // Registers no path to here has written are undefined still: nothing to clear.
-    // (The arguments object is put in its register by the call, not by an instruction.)
-    const unsigned argsReg = (code_->flags & CodeBlock::kNeedsArgs) ? 1u + code_->nparams : ~0u;
-    auto needs = [&](unsigned r) {
-        return !dirty || r == argsReg || (r / 64 < dirty->size() && ((*dirty)[r / 64] >> (r % 64) & 1));
-    };
     // `numberInRax`: the result is a number the optimized code has boxed in rax already, which needs no count.
-    const unsigned first = 1 + code_->nparams;
-    // A result in a register this frame clears on its way out goes with that register's count (optimized code).
-    const bool taken = optimizing() && !numberInRax && in.a >= first && in.a < code_->nregs;
     // Optimized code that runs no frame `new` made returns what it returns.
-    const bool constructs = ssa_ ? ssaCtor_ && def_ : !optimizing() && (code_->constructor || (code_->flags & CodeBlock::kClassConstructor));
-    if (def_) {
-        retDeferred(i, in, numberInRax, constructs, dirty);
-        return;
-    }
-    Label have;
-    if (!numberInRax)
-        a_.mov(RAX, R(in.a));
-    if (taken && constructs) {
-        // A constructor's result that is not an object is `this`; the register's value is then let go.
-        Label useThis, counted;
-        a_.cmpI8(mem(R13, kFrameConstruct), 0);
-        a_.jcc(CE, counted);
-        a_.test(RAX, R15);
-        a_.jcc(CNE, useThis);
-        a_.cmpI8(mem(RAX, kHdrKind), kObjectKind);
-        a_.jcc(CE, counted);
-        a_.bind(useThis);
-        a_.mov(RDX, R(in.a));
-        a_.mov(R(in.a), std::int32_t(kUndefined));
-        release(RDX);
-        a_.mov(RAX, R(0));
-        retain(RAX);
-        a_.bind(counted);
-    } else if (taken) {
-    } else if (constructs) {
-        // A constructor's result that is not an object is `this`.
-        Label useThis;
-        a_.cmpI8(mem(R13, kFrameConstruct), 0);
-        a_.jcc(CE, have);
-        if (!numberInRax) {
-            a_.test(RAX, R15);
-            a_.jcc(CNE, useThis);
-            a_.cmpI8(mem(RAX, kHdrKind), kObjectKind);
-            a_.jcc(CE, have);
-        }
-        a_.bind(useThis);
-        a_.mov(RAX, R(0));
-        if (numberInRax) {
-            Label counted;
-            retain(RAX);
-            a_.jmp(counted);
-            a_.bind(have);
-            a_.bind(counted);
-        }
-    }
-    if (!numberInRax && !taken) {
-        a_.bind(have);
-        retain(RAX);
-    }
-    // Registers a call put its arguments in belong to the caller; those the call did not fill and everything above the
-    // parameters are this frame's to clear. When none can hold a cell, nothing here calls out and rax stays.
-    auto isPlain = [&](unsigned r) {
-        return (taken && r == in.a) || (r < plainRegs_.size() && plainRegs_[r]) || plainAt(i, r) || fnBorrowed(r) ||
-               (r < ssaPlain_.size() && ssaPlain_[r]);
-    };
-    unsigned cells = 0;
-    for (unsigned r = first; r < code_->nregs; ++r)
-        cells += isPlain(r) || !needs(r) ? 0 : 1;
-    // Inline: a dozen registers, or a few more when most need no look (two at a time).
-    const bool inlineClear = code_->nregs <= first || code_->nregs - first <= 12 ||
-                             (code_->nregs - first <= 40 && cells <= 8);
-    bool plain = inlineClear;
-    for (unsigned r = 1; r < code_->nregs && plain; ++r)
-        plain = isPlain(r) || !needs(r);
-    if (!plain)
-        a_.mov(mem(RSP, 0), RAX);
-    // A parameter the caller gave no argument for is this frame's, but undefined still unless the function writes it.
-    if (paramWritten_.empty()) {
-        paramWritten_.assign(code_->nparams + 1u, 0);
-        for (std::uint32_t j = 0; j < n_; j += length(j)) {
-            const opt::Effects e = opt::effectsOf(*code_, j);
-            if (!e.ok || (code_->flags & CodeBlock::kNeedsArgs))
-                std::fill(paramWritten_.begin(), paramWritten_.end(), std::uint8_t(1));
-            for (std::uint16_t r : e.wr)
-                if (r < paramWritten_.size())
-                    paramWritten_[r] = 1;
-        }
-        paramWritten_[0] = 1;
-    }
-    for (unsigned p = 1; p <= code_->nparams; ++p) {
-        if (!paramWritten_[p] || !needs(p))
-            continue;
-        Label skip;
-        a_.cmpI32(mem(R13, kFrameArgc), std::int32_t(p));
-        a_.jcc(CAE, skip);
-        clearReg(p);
-        a_.bind(skip);
-    }
-    if (code_->nregs > first) {
-        const unsigned count = code_->nregs - first;
-        if (inlineClear) {
-            // Two registers that never hold a cell at a time, from xmm0 (two undefineds); a release calls out (xmm0 goes).
-            bool pair = false;
-            for (unsigned r = first; r < code_->nregs;) {
-                if (!needs(r)) {
-                    r += 1;
-                    continue;
-                }
-                if (r + 1 < code_->nregs && isPlain(r) && isPlain(r + 1) && needs(r + 1)) {
-                    if (!pair) {
-                        a_.movImm(RDX, kUndefined);
-                        a_.movqToX(0, RDX);
-                        a_.punpcklqdq(0, 0);
-                        pair = true;
-                    }
-                    a_.movupsStore(R(r), 0);
-                    r += 2;
-                } else {
-                    pair = pair && isPlain(r);
-                    if (isPlain(r))
-                        a_.mov(R(r), std::int32_t(kUndefined));
-                    else
-                        clearReg(r);
-                    r += 1;
-                }
-            }
-        } else {
-            if (taken)
-                a_.mov(R(in.a), std::int32_t(kUndefined));  // its count went with the result
-            a_.lea(RDI, R(first));
-            a_.movImm(RSI, count);
-            a_.callAbs(reinterpret_cast<const void*>(&scriptVmJitClear));
-        }
-    }
-    // This frame is one past the top once it is gone.
-    a_.mov(mem(R12, kVmFrameTop), R13);
-    if (!plain)
-        a_.mov(RAX, mem(RSP, 0));
-    // The way out in place (as at exit_).
-    ssaKeptRestore();
-    a_.leave(RBX, R13, 8 + spill_);
-    a_.ret();
+    const bool constructs = ssa_ ? ssaCtor_ : !optimizing() && (code_->constructor || (code_->flags & CodeBlock::kClassConstructor));
+    retDeferred(i, in, numberInRax, constructs, dirty);
 }
 
 #include "opt_emit.inc"
@@ -13808,7 +13473,7 @@ inline JSValue leftTier1(VM& vm, std::uint64_t bits)
         std::rethrow_exception(e);
     }
     // Compiled code of a deferred frame returns what it does not own: C++ gets a count of its own.
-    if (vm.deferred && bits)
+    if (bits)
         retain(JSValue::raw(bits));
     return JSValue::raw(bits);
 }

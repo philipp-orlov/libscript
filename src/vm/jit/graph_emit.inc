@@ -8203,7 +8203,7 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
     }
     // (Of a generator only loops: it goes on in the baseline code after each stop.)
     const bool generator = code->flags & CodeBlock::kGenerator;
-    if (!vm.deferred || *vm.interruptSet || (generator && (frame.at == ~0u || !frame.at || ssa::stops(code->code[frame.at - 1].opcode())))) {
+    if (*vm.interruptSet || (generator && (frame.at == ~0u || !frame.at || ssa::stops(code->code[frame.at - 1].opcode())))) {
         *why = "mode";
         return nullptr;
     }

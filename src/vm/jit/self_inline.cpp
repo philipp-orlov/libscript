@@ -311,11 +311,8 @@ CodeBlock* selfInline(VM& vm, CodeBlock* c, JSFunction* f)
                 continue;
             }
             if (level > 0 && op == Op::Ret) {
-                // The value to the call's destination, the body's registers let go (as the frame of a call would have on
-                // its way out), then on after the call.
+                // The value to the call's destination, then on after the call.
                 put(Ins::make(Op::Mov, std::uint16_t(dst), std::uint16_t(in.a + off)), c->lines[k]);
-                for (unsigned r = 0; r < c->nregs; ++r)
-                    put(Ins::make(Op::LoadUndef, std::uint16_t(off + r)), c->lines[k]);
                 outs.push_back(put(Ins::make(Op::Jmp), c->lines[k]));
                 continue;
             }

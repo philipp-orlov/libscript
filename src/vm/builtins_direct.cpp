@@ -29,10 +29,8 @@ namespace {
     extern "C" SCRIPT_JIT_ABI std::uint64_t name([[maybe_unused]] VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
 
 /// A value the caller holds (the receiver itself) as an answer.
-inline std::uint64_t sameValue(VM& vm, JSValue v) noexcept
+inline std::uint64_t sameValue(JSValue v) noexcept
 {
-    if (!vm.deferred)
-        retain(v);
     return v.bits;
 }
 
@@ -171,7 +169,7 @@ template <Char Lo>
     if (all >= 0x80)
         return 0;
     if (!letters)
-        return sameValue(vm, a[0]);
+        return sameValue(a[0]);
     try {
         if (s.size() == 1)
             return directResult(vm, partOf(vm, a[0], StringView(to, 2), 0, 1));
@@ -503,7 +501,7 @@ DIRECT(scriptVmArrayAt)
     if (at < 0 || at >= n)
         return JSValue::undefined().bits;
     const JSValue v = a->get(std::uint32_t(at));
-    return v.isHole() ? 0 : sameValue(*vm, v);
+    return v.isHole() ? 0 : sameValue(v);
 }
 
 /// `text.at(i)`.
@@ -590,7 +588,7 @@ DIRECT(scriptVmArrayReverse)
         a->packed = 0;
         a->repack();
     }
-    return sameValue(*vm, thisAndArgs[0]);
+    return sameValue(thisAndArgs[0]);
 }
 
 /// `fill(v)` of the whole array, whose kind goes by `v` when it holds no cells.
@@ -607,7 +605,7 @@ DIRECT(scriptVmArrayFill)
             return 0;
     }
     if (!n)
-        return sameValue(*vm, thisAndArgs[0]);
+        return sameValue(thisAndArgs[0]);
     if (!fits(a, v)) {
         a->h.cls = std::uint8_t(v.isNumber() ? ObjClass::NumArray : ObjClass::Array);
         vm->noteKindChange(a, v.isNumber() ? elemprof::kNumArray : elemprof::kArray);
@@ -617,7 +615,7 @@ DIRECT(scriptVmArrayFill)
     std::fill_n(a->store, n, a->nums() ? JSArray::rawOf(v) : v);
     if (a->boxed())
         a->packed = v.isNumber() ? n : 0;
-    return sameValue(*vm, thisAndArgs[0]);
+    return sameValue(thisAndArgs[0]);
 }
 
 // ----------------------------------------------------------------- numbers ---
@@ -685,7 +683,7 @@ DIRECT(scriptVmHasOwnProperty)
 /// `Object.keys(o)` of a plain object whose names are all in its shape.
 DIRECT(scriptVmObjectKeys)
 {
-    if (!argc || !isObject(thisAndArgs[1]) || !vm->deferred)
+    if (!argc || !isObject(thisAndArgs[1]))
         return 0;
     JSObject* const o = asObject(thisAndArgs[1]);
     const std::uint32_t shape = o->h.shape;
@@ -749,8 +747,6 @@ DIRECT(scriptVmOwnNames)
 /// `Object.prototype.toString`.
 DIRECT(scriptVmObjectToString)
 {
-    if (!vm->deferred)
-        return 0;
     try {
         const JSValue text = objectText(*vm, thisAndArgs[0]);
         return text.isHole() ? 0 : text.bits;
@@ -909,7 +905,7 @@ bool defineNew(VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
 
 DIRECT(scriptVmDefineProperty)
 {
-    return defineNew(vm, thisAndArgs, argc) ? sameValue(*vm, thisAndArgs[1]) : 0;
+    return defineNew(vm, thisAndArgs, argc) ? sameValue(thisAndArgs[1]) : 0;
 }
 DIRECT(scriptVmReflectDefineProperty) { return defineNew(vm, thisAndArgs, argc) ? JSValue::boolean(true).bits : 0; }
 
@@ -940,7 +936,7 @@ DIRECT(scriptVmFunctionBind)
 
 DIRECT(scriptVmFunctionToString)
 {
-    return isObject(thisAndArgs[0]) && asObject(thisAndArgs[0]) == vm->textFunction ? sameValue(*vm, vm->functionText) : 0;
+    return isObject(thisAndArgs[0]) && asObject(thisAndArgs[0]) == vm->textFunction ? sameValue(vm->functionText) : 0;
 }
 
 }  // namespace

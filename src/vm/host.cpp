@@ -2349,7 +2349,7 @@ static JSValue swapAsyncContext(VM& vm, const JSValue* args, unsigned argc)
 
 static std::uint64_t SCRIPT_JIT_ABI swapAsyncContextDirect(VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
 {
-    if (!vm->deferred || (argc && !vm->asyncContextUsed))
+    if (argc && !vm->asyncContextUsed)
         return 0;
     return swapAsyncContext(*vm, thisAndArgs + 1, argc).bits;
 }

@@ -365,7 +365,6 @@ bool Baseline::inlineDeliver(InlineCtx& cx, const IVal& v, unsigned dst)
     if (emit) {
         inlineBoxed(v);
         if (v.kind == IVal::Box || (v.kind == IVal::Const && v.c.isCell()))
-            retainF(RAX);
         write(dst, RAX);
     }
     return true;
@@ -2805,7 +2804,6 @@ bool Baseline::inlineNew(std::uint32_t i, bool decideOnly)
                 continue;
             inlineBoxed(v);
             if (v.kind == IVal::Box || (v.kind == IVal::Const && v.c.isCell()))
-                retainF(RAX);
             write(base + unsigned(k), RAX);
         }
     }

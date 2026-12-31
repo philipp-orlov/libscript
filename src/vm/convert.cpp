@@ -505,7 +505,7 @@ JSValue concatAll(VM& vm, const JSValue* v, std::uint32_t n, CodeBlock* code, st
 JSValue appendAll(VM& vm, JSValue& slot, const JSValue* v, std::uint32_t n)
 {
     Pieces pieces;
-    if (vm.deferred && isString(slot) && pieces.look(v, n)) {
+    if (isString(slot) && pieces.look(v, n)) {
         // As `appendInPlace` with a register that owns its string: written after its text, or after a copy with room.
         pieces.reach(v);
         if (Char* const to = roomAtEnd(vm, slot, pieces.total)) {

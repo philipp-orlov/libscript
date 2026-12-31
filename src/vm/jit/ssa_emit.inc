@@ -200,30 +200,13 @@ void Baseline::ssaSyncEmit(const std::vector<unsigned>& set)
     for (unsigned r : set)
         if (frame_[r] != name_[r])
             todo.push_back(r);
-    if (def_) {
-        // A deferred frame: the slots hold their values without counts.
-        for (unsigned r : todo) {
-            loadValue(name_[r], RAX);
-            a_.mov(R(r), RAX);
-            frame_[r] = name_[r];
-        }
-        return;
-    }
-    for (unsigned r : todo)
-        if (mayBeCell(name_[r])) {
-            loadValue(name_[r], RAX);
-            retain(RAX);
-        }
+    // A deferred frame: the slots hold their values without counts.
     for (unsigned r : todo) {
         loadValue(name_[r], RAX);
-        const bool old = frame_[r] == ssa::kNone || mayBeCell(frame_[r]);
-        if (old)
-            a_.mov(RDX, R(r));
         a_.mov(R(r), RAX);
-        if (old)
-            release(RDX);
         frame_[r] = name_[r];
     }
+    return;
 }
 
 /// Write the slots of `regs`, and of every other live register whose value would otherwise have no owner once the slots
@@ -437,7 +420,7 @@ void Baseline::ssaGeneric(std::uint32_t i, const ssa::Bits& liveAfter)
     if (CodeBlock* C = ssaDirectCallee(i)) {
         Label slow;
         ssaDirectCall(i, C, slow);
-        a_.jmp(def_ ? haveResult : at_[i + length(i)]);
+        a_.jmp(haveResult);
         a_.bind(slow);
     }
     emit(i);
@@ -455,7 +438,7 @@ void Baseline::ssaGeneric(std::uint32_t i, const ssa::Bits& liveAfter)
             frame_[r] = v;
             if (hasLoc(v)) {
                 a_.mov(RAX, R(r));
-                if (k == 0 && def_) {
+                if (k == 0) {
                     a_.bind(haveResult);
                     joined = true;
                 }
@@ -1759,26 +1742,24 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
     // caller's store. That way in falls through to the code; this one jumps over it.
     std::uint32_t argsAt = 0;
     Label argsToBase;
-    if (def_) {
-        Label common;
-        for (unsigned r = 0; r < 3 && r < nregs; ++r)
-            if (ssa::bitTest(g.blocks[1].liveIn, r) && hasLoc(r))
-                entryValue(r);
-        a_.jmp(common);
-        argsAt = std::uint32_t(a_.here());
-        a_.enter(RBX, R13, 8 + spill_);
-        ssaKeptSave();
-        a_.mov(R13, RSI);
-        a_.mov(RBX, RDI);
-        static constexpr Reg kArgs[3] = {RAX, RCX, RDX};
-        for (unsigned r = 0; r < 3 && r < nregs; ++r)
-            if (ssa::bitTest(g.blocks[1].liveIn, r) && hasLoc(r))
-                storeTagged(r, kArgs[r]);
-        if (limitNeed_)
-            ssaEntryLimits(RBX, R13, 0, argsToBase);
-        a_.bind(common);
-    }
-    for (unsigned r = def_ ? 3 : 0; r < nregs; ++r)
+    Label common;
+    for (unsigned r = 0; r < 3 && r < nregs; ++r)
+        if (ssa::bitTest(g.blocks[1].liveIn, r) && hasLoc(r))
+            entryValue(r);
+    a_.jmp(common);
+    argsAt = std::uint32_t(a_.here());
+    a_.enter(RBX, R13, 8 + spill_);
+    ssaKeptSave();
+    a_.mov(R13, RSI);
+    a_.mov(RBX, RDI);
+    static constexpr Reg kArgs[3] = {RAX, RCX, RDX};
+    for (unsigned r = 0; r < 3 && r < nregs; ++r)
+        if (ssa::bitTest(g.blocks[1].liveIn, r) && hasLoc(r))
+            storeTagged(r, kArgs[r]);
+    if (limitNeed_)
+        ssaEntryLimits(RBX, R13, 0, argsToBase);
+    a_.bind(common);
+    for (unsigned r = 3; r < nregs; ++r)
         if (ssa::bitTest(g.blocks[1].liveIn, r) && hasLoc(r))
             entryValue(r);
     {
@@ -1786,9 +1767,8 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
         for (unsigned r = 0; r < nregs; ++r)
             st[r] = r;  // the slots hold the entry values
         name_ = st;
-        if (def_)
-            for (unsigned r = firstLocal(); r < nregs; ++r)
-                st[r] = ssa::kNone;  // anything
+        for (unsigned r = firstLocal(); r < nregs; ++r)
+            st[r] = ssa::kNone;  // anything
         frame_ = st;
         liveBefore_ = g.blocks[1].liveIn;
         ssaResetFacts();
@@ -2290,13 +2270,8 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
         // A slot the code takes to hold no cell, dead here: what the baseline code left there goes.
         for (unsigned r = 0; r < nregs; ++r)
             if (neverCell_[r] && !ssa::bitTest(bl.liveIn, r)) {
-                if (def_) {
-                    a_.mov(R(r), std::int32_t(kUndefined));
-                    continue;
-                }
-                a_.mov(RDX, R(r));
                 a_.mov(R(r), std::int32_t(kUndefined));
-                release(RDX);
+                continue;
             }
         std::vector<std::uint8_t> done(g.values.size(), 0);
         Label& bad = *entryBad.emplace_back(std::make_unique<Label>());
@@ -2558,7 +2533,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
         a_.movImm(RAX, reinterpret_cast<std::uint64_t>(base_->addressFor(bl.start)));
         a_.jmp(RAX);
     }
-    if (def_ && limitNeed_) {
+    if (limitNeed_) {
         // The limits failed on the way in with arguments in registers: out of this frame, and on in the baseline code.
         if (!epochSites_.empty() && epochSites_.back().first == a_.here())
             a_.nop();  // (the place of an epoch check is not this code's)
@@ -2602,7 +2577,7 @@ Tier2Code* Baseline::compileSsa(ssa::Graph& g, Tier1Code* base)
     t->rx = span.rx;
     t->bytes = span.bytes;
     t->entry = t->rx;
-    t->argsEntry = def_ ? t->rx + argsAt : nullptr;
+    t->argsEntry = t->rx + argsAt;
     t->osr.assign(osr.begin(), osr.end()); osr.clear();
     t->ctor = ssaCtor_;
     t->patched = Asm::kPatches;
@@ -2635,7 +2610,7 @@ void Baseline::emitSsaTails()
     // no guard failed (kind 3) is code of its own, as it is part of the function's usual path.
     std::vector<std::uint64_t> recs;
     recs.push_back(reinterpret_cast<std::uint64_t>(base_));
-    recs.push_back(def_ ? 1 : 0);
+    recs.push_back(1);
     bool lazy = false;
     for (SsaExit& e : ssaExits_) {
         a_.bind(e.label);
@@ -3074,8 +3049,7 @@ bool Baseline::ssaLoadElim(ssa::Graph& g)
                     }
                 }
             } else if (!quiet || op == Op::New || op == Op::IterInit || op == Op::IterNext || op == Op::IterPair || op == Op::IterClose ||
-                (op == Op::Call && leafOf_[i] && !host::numberEntry(leafOf_[i]) && leafOf_[i]->rare()->native == regexpTestNative()) ||
-                (!def_ && (op == Op::PutProp || op == Op::PutUpval || op == Op::PutBox || op == Op::PutElem)))
+                (op == Op::Call && leafOf_[i] && !host::numberEntry(leafOf_[i]) && leafOf_[i]->rare()->native == regexpTestNative()))
                 k.clear();  // (a RegExp's `test` writes its `lastIndex`)
             // An element: of a plain array (`kElem`), of a typed array of a kind (`kElem` less one, less the kind). A store
             // into a typed array, or through a view, may change an element of any typed array (they share buffers); a new
@@ -5518,13 +5492,7 @@ void Baseline::ssaMakeVirtual(std::uint32_t from, std::uint32_t v, unsigned r)
         loadValue(f.value, RCX);
         a_.mov(slot, RCX);
     }
-    if (def_) {
-        a_.mov(R(r), RAX);
-    } else {
-        a_.mov(RDI, R(r));
-        a_.mov(R(r), RAX);
-        release(RDI);
-    }
+    a_.mov(R(r), RAX);
     a_.jmp(after);
     a_.bind(slowAlloc);
     {
@@ -5936,13 +5904,7 @@ bool Baseline::ssaNew(std::uint32_t i, const ssa::Bits& liveAfter)
         a_.mov(slot, RCX);
     }
     // Into the result's slot, which owns it (a deferred one holds it without a count, as the table does).
-    if (def_) {
-        a_.mov(R(in.a), RAX);
-    } else {
-        a_.mov(RDI, R(in.a));
-        a_.mov(R(in.a), RAX);
-        release(RDI);
-    }
+    a_.mov(R(in.a), RAX);
     a_.mov(RAX, R(in.a));
     a_.jmp(after);
     a_.bind(slowAlloc);
@@ -6076,13 +6038,7 @@ void Baseline::ssaNewArray(std::uint32_t i, const ssa::Bits& liveAfter)
     a_.jcc(CE, failed);
     a_.bind(made);
     // Into the result's slot, which owns it (a deferred one holds it without a count).
-    if (def_) {
-        a_.mov(R(in.a), RAX);
-    } else {
-        a_.mov(RDI, R(in.a));
-        a_.mov(R(in.a), RAX);
-        release(RDI);
-    }
+    a_.mov(R(in.a), RAX);
     a_.mov(RAX, R(in.a));
     // That it is an array of values is known here, but is no fact of the value's definition (`vDef_`): the kind an
     // array is made of follows what its place has learned (`VM::newFreshArray`), so an array made at this place by
@@ -7033,11 +6989,11 @@ JSFunction* Baseline::ssaViewCallee(std::uint32_t i)
         auto* f = static_cast<JSFunction*>(asObject(fv));
         if (!(f->flags & JSFunction::kNative) || otherRealm(vm_, f) || !f->rare())
             return nullptr;
-        if (def_ && f->rare()->native == promiseResolveNative())
+        if (f->rare()->native == promiseResolveNative())
             return in.c == 1 ? f : nullptr;  // `Promise.resolve(v)`: `ssaPromiseCall`
         if (own)  // only `ssaHasOwnCall` checks the callee it is given against the one read
             return f->rare()->native == objectHasOwnNative() && in.c == 2 ? f : nullptr;
-        if (def_ && (f->rare()->native == promiseThenNative() || f->rare()->native == promiseCatchNative()))
+        if (f->rare()->native == promiseThenNative() || f->rare()->native == promiseCatchNative())
             return in.c <= (f->rare()->native == promiseThenNative() ? 2 : 1) ? f : nullptr;
         if (f->rare()->native == typedArraySetNative())
             return in.c <= 2 ? f : nullptr;  // `to.set(from)`, `to.set(from, at)`: `ssaTypedSetCall`
@@ -7045,7 +7001,7 @@ JSFunction* Baseline::ssaViewCallee(std::uint32_t i)
             // `map.get(k)`, `map.has(k)`, `set.has(k)`, and the same of the weak ones: `ssaTableCall`.
             return in.c == 1 ? f : nullptr;
         }
-        if (def_ && (f->rare()->native == tableSetNative() || f->rare()->native == tableDeleteNative())) {
+        if (f->rare()->native == tableSetNative() || f->rare()->native == tableDeleteNative()) {
             // `map.set(k, v)`, `set.add(k)`, `map.delete(k)`: `ssaTablePutCall`.
             const ObjClass cls = tableClassOf(f->rare()->nativeData);
             const bool pair = f->rare()->native == tableSetNative() && (cls == ObjClass::Map || cls == ObjClass::WeakMap);
@@ -8491,7 +8447,7 @@ CodeBlock* Baseline::ssaDirectCallee(std::uint32_t i, bool arrays) const
         (code_->flags & CodeBlock::kBuiltin))
         return nullptr;
     CodeBlock* C = vm_.codeByUid(code_->callProf[i]);
-    return C && (def_ || in.c <= C->nparams) && callsPlainly(C, in.c, arrays) ? C : nullptr;
+    return C && callsPlainly(C, in.c, arrays) ? C : nullptr;
 }
 
 /// Whether a call of `C` with `argc` arguments asks for a frame only (`arrays`: or for an array of few of them too).
@@ -8677,7 +8633,7 @@ void Baseline::ssaDirectCall(std::uint32_t i, CodeBlock* C, Label& slow)
         a_.cmp(RDX, mem(RCX, kCbUid));
         a_.jcc(CNE, slow);
     }
-    a_.mov(RDX, mem(RCX, def_ ? kCbArgsEntry : kCbTier1));
+    a_.mov(RDX, mem(RCX, kCbArgsEntry));
     a_.test(RDX, RDX);
     a_.jcc(CE, slow);
     a_.movI8(mem(RCX, kCbAge), 0);
@@ -8715,24 +8671,9 @@ void Baseline::ssaDirectCall(std::uint32_t i, CodeBlock* C, Label& slow)
         a_.jcc(CBE, slow);
         a_.mov32(mem(R12, kVmTicks), RAX);
     }
-    // Caller registers the callee's frame covers past the arguments: a plain one is overwritten, a cell goes the long way.
-    const unsigned window = code_->nregs > base + 1 ? code_->nregs - (base + 1) : 0;
-    // (A deferred frame has nothing to let go of there. Past the callee's registers, a call it makes may reach them.)
     // (A deferred frame: the parameters there is no argument for. The callee's code sees to its other registers.)
-    if (def_)
-        for (unsigned r = 1 + argc; r <= C->nparams; ++r)
-            a_.mov(mem(RDI, std::int32_t(8 * r)), std::int32_t(kUndefined));
-    for (unsigned r = 1 + argc; !def_ && r < window; ++r) {
-        const std::uint32_t at = frame_[base + 1 + r];
-        if (at != ssa::kNone && sval_[at].isConst && sval_[at].bits == kUndefined)
-            continue;  // as it is
-        if (!def_ && !windowPlain(i, base + 1 + r)) {
-            a_.mov(RAX, mem(RDI, std::int32_t(8 * r)));
-            a_.test(RAX, R15);
-            a_.jcc(CE, slow);
-        }
+    for (unsigned r = 1 + argc; r <= C->nparams; ++r)
         a_.mov(mem(RDI, std::int32_t(8 * r)), std::int32_t(kUndefined));
-    }
     const std::uint32_t vt = name_[base + 1];
     const bool thisFixed = !(C->flags & (CodeBlock::kStrict | CodeBlock::kArrow | CodeBlock::kNoThis)) && !(vt != ssa::kNone && known(vt, kVObj));
     if (thisFixed) {
@@ -8768,37 +8709,32 @@ void Baseline::ssaDirectCall(std::uint32_t i, CodeBlock* C, Label& slow)
         a_.mov(mem(RSI, kFrameNewTarget), std::int32_t(kUndefined));
         a_.mov(mem(RSI, kFrameGen), std::int32_t(kUndefined));
     }
-    if (def_) {
-        // `this` and the first two arguments in registers too (`CodeBlock::argsEntry`): from where the values are, not
-        // from the slots just written (a read of those would wait for the stores). A value with no place of its own is
-        // in its frame slot only. The way in goes through r9: the second argument is read after that.
-        auto placed = [&](std::uint32_t v, bool last) {
-            if (v == ssa::kNone || sval_[v].isConst)
-                return v != ssa::kNone;
-            return hasLoc(v) && !(sval_[v].reg == R10 && !limitNeed_) && !(last && sval_[v].reg == R9);
-        };
-        if (!thisFixed && placed(vt, false))
-            loadValue(vt, RAX);
-        else
-            a_.mov(RAX, R(base + 1));
-        if (argc < 1)
-            a_.movImm(RCX, kUndefined);
-        else if (placed(name_[base + 2], false))
-            loadValue(name_[base + 2], RCX);
-        else
-            a_.mov(RCX, R(base + 2));
-        a_.mov(R9, RDX);
-        if (argc < 2)
-            a_.movImm(RDX, kUndefined);
-        else if (placed(name_[base + 3], true))
-            loadValue(name_[base + 3], RDX);
-        else
-            a_.mov(RDX, R(base + 3));
-        a_.callReg(R9);
-    } else {
-        a_.mov(RDX, mem(RDX, kTierEntry));
-        a_.callReg(RDX);
-    }
+    // `this` and the first two arguments in registers too (`CodeBlock::argsEntry`): from where the values are, not
+    // from the slots just written (a read of those would wait for the stores). A value with no place of its own is
+    // in its frame slot only. The way in goes through r9: the second argument is read after that.
+    auto placed = [&](std::uint32_t v, bool last) {
+        if (v == ssa::kNone || sval_[v].isConst)
+            return v != ssa::kNone;
+        return hasLoc(v) && !(sval_[v].reg == R10 && !limitNeed_) && !(last && sval_[v].reg == R9);
+    };
+    if (!thisFixed && placed(vt, false))
+        loadValue(vt, RAX);
+    else
+        a_.mov(RAX, R(base + 1));
+    if (argc < 1)
+        a_.movImm(RCX, kUndefined);
+    else if (placed(name_[base + 2], false))
+        loadValue(name_[base + 2], RCX);
+    else
+        a_.mov(RCX, R(base + 2));
+    a_.mov(R9, RDX);
+    if (argc < 2)
+        a_.movImm(RDX, kUndefined);
+    else if (placed(name_[base + 3], true))
+        loadValue(name_[base + 3], RDX);
+    else
+        a_.mov(RDX, R(base + 3));
+    a_.callReg(R9);
     a_.test(RAX, RAX);
     a_.jcc(CE, exc);
     write(in.a, RAX);
@@ -12036,40 +11972,12 @@ void Baseline::ssaRet(std::uint32_t i)
     const std::uint32_t v = name_[in.a];
     if (ssaCtor_ && frame_[0] != name_[0]) {
         // What a construction gives back when the result is no object (counted, in a frame that counts).
-        if (def_) {
-            loadValue(name_[0], RAX);
-            a_.mov(R(0), RAX);
-            frame_[0] = name_[0];
-        } else {
-            ssaSyncEmit({0u});
-        }
+        loadValue(name_[0], RAX);
+        a_.mov(R(0), RAX);
+        frame_[0] = name_[0];
     }
     loadValue(v, RAX);
     int movedFrom = -1;
-    if (mayBeCell(v) && !def_) {  // a deferred frame returns its result without a count
-        for (unsigned r = firstLocal(); r < nregs && movedFrom < 0; ++r)
-            if (frame_[r] == v) {
-                a_.mov(R(r), std::int32_t(kUndefined));
-                movedFrom = int(r);
-            }
-        if (movedFrom < 0)
-            retain(RAX);
-    }
-    if (ssaCtor_ && !def_) {
-        // A frame `new` made: a result that is no object gives way to `this` (its count let go, `this` counted).
-        Label keep, useThis;
-        a_.cmpI8(mem(R13, kFrameConstruct), 0);
-        a_.jcc(CE, keep);
-        a_.test(RAX, R15);
-        a_.jcc(CNE, useThis);
-        a_.cmpI8(mem(RAX, kHdrKind), kObjectKind);
-        a_.jcc(CE, keep);
-        a_.bind(useThis);
-        release(RAX);
-        a_.mov(RAX, R(0));
-        retain(RAX);
-        a_.bind(keep);
-    }
     std::vector<std::uint64_t> dirty((nregs + 63) / 64, 0);
     ssaPlain_.assign(nregs, 0);
     for (unsigned r = 0; r < nregs; ++r) {

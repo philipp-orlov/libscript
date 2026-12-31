@@ -122,54 +122,33 @@ constexpr std::uint32_t kOsrAfter = 1000;
     return strictEquals(a, b);
 }
 
-// Registers and counts. `Def` is `VM::deferred`: a register holds its value without a count, and what no register holds
+// Registers and counts: a register holds its value without a count, and what no register holds
 // any more waits for the next scan of the frames.
 
-/// A register = `value`, whose count the caller has taken: the register keeps it (`Def`: lets go of it).
-template <bool Def>
+/// A register = `value`.
 [[gnu::always_inline]] inline void setReg(VM& vm, JSValue& slot, JSValue value) noexcept
 {
-    if constexpr (Def) {
-        (void)vm;
-        slot = value;
-    } else {
-        (void)vm;
-        const JSValue old = slot;
-        slot = value;
-        release(old);
-    }
+    (void)vm;
+    slot = value;
 }
 
 /// A register = `value`, which the caller holds.
-template <bool Def>
 [[gnu::always_inline]] inline void copyReg(JSValue& slot, JSValue value) noexcept
 {
-    if constexpr (Def) {
-        slot = value;
-    } else {
-        retain(value);
-        const JSValue old = slot;
-        slot = value;
-        release(old);
-    }
+    slot = value;
 }
 
 /// Let go of what a register holds and leave undefined in it.
-template <bool Def>
 [[gnu::always_inline]] inline void clearReg(JSValue& slot) noexcept
 {
-    const JSValue v = slot;
     slot = JSValue::undefined();
-    if constexpr (!Def)
-        release(v);
 }
 
 /// `clearReg` of registers [from, to).
-template <bool Def>
 inline void clearRegs(JSValue* R, std::uint32_t from, std::uint32_t to) noexcept
 {
     for (std::uint32_t i = from; i < to; ++i)
-        clearReg<Def>(R[i]);
+        clearReg(R[i]);
 }
 
 /// Whether a handler of `code` covers instruction `at`.
@@ -179,31 +158,6 @@ inline bool handlerAround(const CodeBlock* code, std::uint32_t at) noexcept
         if (h.start <= at && at < h.end)
             return true;
     return false;
-}
-
-/// The count a register of the mode holds: none in a deferred frame.
-inline void retainReg(VM& vm, JSValue v) noexcept
-{
-    if (!vm.deferred)
-        retain(v);
-}
-
-// The same, for code that runs in either mode.
-inline void setReg(VM& vm, JSValue& slot, JSValue value) noexcept
-{
-    setReg<true>(vm, slot, value);
-}
-inline void copyReg(VM&, JSValue& slot, JSValue value) noexcept
-{
-    copyReg<true>(slot, value);
-}
-inline void clearReg(VM&, JSValue& slot) noexcept
-{
-    clearReg<true>(slot);
-}
-inline void clearRegs(VM&, JSValue* R, std::uint32_t from, std::uint32_t to) noexcept
-{
-    clearRegs<true>(R, from, to);
 }
 
 /// `Op::ToConcat`: `v` as `+` with a string beside it takes it, a string, or a number whose text `StrCat` writes. Owned.
@@ -2040,7 +1994,6 @@ void spreadOverWindow(VM& vm, JSValue* window, JSArray* list, std::uint32_t n)
 /// arguments first: the bound function's place in the window is taken by them, as often as it is bound again, and the
 /// call's own arguments move up past the bound ones (the window may reach past the frame's registers, as a spread call's
 /// does). `new` and the rest go through the native, and so do more than 16 arguments in all or a window that would not fit.
-template <bool Def>
 void unwrapBound(VM& vm, JSValue* R, std::uint32_t base, std::uint32_t* argc) noexcept
 {
     for (;;) {
@@ -2075,23 +2028,15 @@ void unwrapBound(VM& vm, JSValue* R, std::uint32_t base, std::uint32_t* argc) no
             // A counted caller: the registers past its own hold undefined (a call that reaches past its end relies on
             // that), and a callee leaves the registers of its arguments as they are when it returns. The moved arguments
             // stay within the caller's registers, or the bound function is called as a native one (`boundCall`).
-            if constexpr (!Def)
-                if (window + n + k > R + (vm.frameTop - 1)->code->nregs)
-                    return;
             vm.fillStack(window + n + k + 1);
             // The top k registers get the last k values; what they held goes (moved values are not counted twice).
             JSValue moved[16];
             for (std::uint32_t i = 0; i < n; ++i)
                 moved[i] = window[i];
             const JSValue* bound = r->boundArgs->vals();
-            if constexpr (!Def)
-                for (std::uint32_t i = 0; i < k; ++i)
-                    release(window[n + i]);
             for (std::uint32_t i = 0; i < n; ++i)
                 window[k + i] = moved[i];
             for (std::uint32_t i = 0; i < k; ++i) {
-                if constexpr (!Def)
-                    retain(bound[i]);
                 window[i] = bound[i];
             }
             *argc = n + k;
@@ -2100,18 +2045,8 @@ void unwrapBound(VM& vm, JSValue* R, std::uint32_t base, std::uint32_t* argc) no
         }
         const JSValue target = r->boundTarget, thisValue = r->boundThis;
         // The bound function's place may hold its last count: all is read from it already, and counted first.
-        if constexpr (Def) {
-            R[base] = target;
-            R[base + 1] = thisValue;
-        } else {
-            retain(target);
-            retain(thisValue);
-            const JSValue oldCallee = R[base], oldThis = R[base + 1];
-            R[base] = target;
-            R[base + 1] = thisValue;
-            release(oldCallee);
-            release(oldThis);
-        }
+        R[base] = target;
+        R[base + 1] = thisValue;
     }
 }
 
@@ -2205,7 +2140,7 @@ bool restList(VM& vm, Frame* fr, const Ins* ins)
             fr->argc = fr->code->nparams;
             vm.argsHigh = std::max(vm.argsHigh, &own + 1);  // (as an argument its caller lets go of)
         }
-        copyReg(vm, R[ins->b], own);
+        copyReg(R[ins->b], own);
         return true;
     }
     const bool plain = arrayIterationProtosIntact(vm);
@@ -2532,7 +2467,6 @@ struct GenState : NativeState
     }
     static void operator delete(void* p, std::uint32_t) noexcept { operator delete(p); }
     /// Keep the live registers `R` of the frame, which stops before instruction `pc` of `code`; the registers are undefined then.
-    template <bool Def>
     void suspend(CodeBlock* code, JSValue* R, std::uint32_t pc) noexcept
     {
         const std::uint16_t* live = code->gen->liveAt(pc);
@@ -2544,24 +2478,14 @@ struct GenState : NativeState
             JSValue v = JSValue::undefined();
             if (live[k] != GenPlan::kDead) {
                 v = R[live[k]];
-                if constexpr (!Def)
-                    R[live[k]] = JSValue::undefined();
             }
             kept[k] = v;
-            if constexpr (Def) {
-                if (v == old)
-                    continue;
-                retain(v);
-            }
+            if (v == old)
+                continue;
+            retain(v);
             release(old);
         }
         resumeCode = code;
-        if constexpr (!Def)  // (a deferred frame's registers stay as they are)
-            for (std::uint32_t r = 0; r < code->nregs; ++r) {
-                const JSValue old = R[r];
-                R[r] = JSValue::undefined();
-                release(old);
-            }
         pcIndex = pc;
     }
     /// The first values a new generator keeps: the `n` from `values`, for instruction `pc` where it goes on.
@@ -2775,18 +2699,16 @@ bool awaitedHere(VM& vm, const Frame* fr, JSValue awaited, JSValue* result)
     return fr == vm.jobFrame && vm.jobs.empty() && !vm.asyncContextUsed && bi::awaitedAtOnce(vm, awaited, result);
 }
 
-template <bool Def>
 bool awaitInPlace(VM& vm, Frame* fr, const Ins* ins)
 {
     JSValue v;
     if (!awaitedHere(vm, fr, fr->R[ins->b], &v))
         return false;
-    copyReg<Def>(fr->R[ins->a], v);
+    copyReg(fr->R[ins->a], v);
     return true;
 }
 
 /// `yield` and `await`: the frame `fr` stops after `ins`, and what it yields (owned) goes to whoever resumed it.
-template <bool Def>
 JSValue suspendFrame(VM& vm, Frame* fr, const Ins* ins)
 {
     vm.suspendedOnAwait = ins->opcode() == Op::Await;
@@ -2800,7 +2722,7 @@ JSValue suspendFrame(VM& vm, Frame* fr, const Ins* ins)
     retain(out);
     g->resumeDst = ins->a;
     g->state = GenState::Suspended;
-    g->suspend<Def>(fr->code, fr->R, std::uint32_t(ins + 1 - fr->code->code.data()));
+    g->suspend(fr->code, fr->R, std::uint32_t(ins + 1 - fr->code->code.data()));
     --vm.frameTop;
     return out;
 }
@@ -3299,7 +3221,7 @@ inline void metElems(CodeBlock* code, std::size_t at, const JSObject* o)
 
 /// The interpreter. With `Step`, it runs the top frame's one instruction (and whatever that calls) and then returns
 /// `kStepFall` or `kStepJump` instead of going on; see jit.hpp.
-template <bool Step, bool Def>
+template <bool Step>
 JSValue runImpl(VM& vm, const Ins* stepFall)
 {
     static const void* const kLabels[] = {
@@ -3402,21 +3324,21 @@ Frame* fr = vm.frameTop - 1;
         if (o_ < 0)               \
             LOOP_TICK();          \
     } while (0)
-#define SET(r, v) setReg<Def>(vm, R[r], v)
+#define SET(r, v) setReg(vm, R[r], v)
 /// SET and COPY that also note what kind of value the instruction made (the baseline compiler's type feedback).
 #define SETP(r, v)                                                         \
     do {                                                                    \
         const JSValue pv_ = (v);                                            \
         code->prof[std::size_t(ins - codeStart)] |= profBit(pv_);           \
-        setReg<Def>(vm, R[r], pv_);                                             \
+        setReg(vm, R[r], pv_);                                             \
     } while (0)
 #define COPYP(r, v)                                                         \
     do {                                                                    \
         const JSValue pv_ = (v);                                            \
         code->prof[std::size_t(ins - codeStart)] |= profBit(pv_);           \
-        copyReg<Def>(R[r], pv_);                                            \
+        copyReg(R[r], pv_);                                            \
     } while (0)
-#define COPY(r, v) copyReg<Def>(R[r], v)
+#define COPY(r, v) copyReg(R[r], v)
 #define FAIL()  \
     do {         \
         fr->pc = pc; \
@@ -4938,14 +4860,14 @@ L_IterRest: {
     if (!R[it + 1].isInt32()) {
         fr->pc = pc;
         if (nextMissing(vm, R[it + 1])) {
-            clearReg<Def>(R[it + 1]);
+            clearReg(R[it + 1]);
             FAIL();
         }
         while (isFunction(R[it + 1])) {
             JSValue value;
             const int step = iteratorStep(vm, R[it], R[it + 1], &value);
             if (step <= 0) {
-                clearReg<Def>(R[it + 1]);
+                clearReg(R[it + 1]);
                 if (step < 0)
                     FAIL();
                 break;
@@ -5176,8 +5098,8 @@ L_GetIteratorObj: {
     JSValue iterator, next;
     if (!iteratorOf(vm, R[ins->b], &iterator, &next))
         FAIL();
-    setReg<Def>(vm, R[ins->a + 1], next);
-    setReg<Def>(vm, R[ins->a], iterator);
+    setReg(vm, R[ins->a + 1], next);
+    setReg(vm, R[ins->a], iterator);
     NEXT();
 }
 L_DelegateCallAsync:
@@ -5198,7 +5120,7 @@ L_GenStart: {
         NEXT();
     g->prologue = false;
     g->state = GenState::Start;
-    g->suspend<Def>(code, R, std::uint32_t(pc - codeStart));
+    g->suspend(code, R, std::uint32_t(pc - codeStart));
     --vm.frameTop;
     return JSValue::undefined();
 }
@@ -5244,7 +5166,7 @@ L_CheckUnbound:
 L_FreshThisIfBound:
     // A second `super()` still runs the parent constructor, on an object of its own, before it fails.
     if (R[ins->b] == JSValue::boolean(true)) [[unlikely]]
-        setReg<Def>(vm, R[ins->a], toJSValue(vm.newObject(vm.protos.object)));
+        setReg(vm, R[ins->a], toJSValue(vm.newObject(vm.protos.object)));
     NEXT();
 L_CheckDerivedRet:
     if (!isObject(R[ins->a])) {
@@ -5319,7 +5241,7 @@ L_SuperCall:
 do_call: {
     const bool isNew = callMode == 1, isSuper = callMode == 2;
     if (!isNew && !isSuper)
-        unwrapBound<Def>(vm, R, callBase, &callArgc);
+        unwrapBound(vm, R, callBase, &callArgc);
     const std::uint32_t base = callBase, argc = callArgc;
     const JSValue callee = R[base];
     fr->pc = pc;
@@ -5381,7 +5303,7 @@ do_call: {
             made = (f->flags & JSFunction::kNative) ? newNativeThis(vm, f, root) : vm.newThis(f, root);
             release(protoValue);
         }
-        setReg<Def>(vm, R[base + 1], made ? toJSValue(made) : JSValue::undefined());
+        setReg(vm, R[base + 1], made ? toJSValue(made) : JSValue::undefined());
     }
     if (f->flags & JSFunction::kNative) {
         Rare* r = f->rare();
@@ -5453,13 +5375,13 @@ do_call: {
                 if (tailCarry >= 16)
                     c->tier1Failed = true;
                 for (std::uint32_t i = 0; i <= argc; ++i) {
-                    clearReg<Def>(R[i]);
+                    clearReg(R[i]);
                     R[i] = R[base + 1 + i];
                     R[base + 1 + i] = JSValue::undefined();
                 }
                 if (argc + 1 < code->nregs)
-                    clearRegs<Def>(R, argc + 1, code->nregs);
-                copyReg<Def>(R[-1], callee);  // (the last use of this function: its code may go with it)
+                    clearRegs(R, argc + 1, code->nregs);
+                copyReg(R[-1], callee);  // (the last use of this function: its code may go with it)
                 callBase = std::uint32_t(R - up->R) - 1;
                 callArgc = argc;
                 --vm.frameTop;
@@ -5488,9 +5410,9 @@ do_call: {
     }
     if (!(c->flags & (CodeBlock::kStrict | CodeBlock::kArrow)) && !isObject(newR[0])) {
         if (newR[0].isNullish())
-            copyReg<Def>(newR[0], toJSValue(vm.global));
+            copyReg(newR[0], toJSValue(vm.global));
         else
-            setReg<Def>(vm, newR[0], toObject(vm, newR[0]));  // a primitive `this`: an object of it
+            setReg(vm, newR[0], toObject(vm, newR[0]));  // a primitive `this`: an object of it
     }
     const std::uint32_t keep = 1 + (argc < c->nparams ? argc : c->nparams);
     JSArray* argsArray = capturesArgs(c, argc) ? captureArgumentsFor(vm, c, newR + 1, argc, toJSValue(f)) : nullptr;
@@ -5503,21 +5425,13 @@ do_call: {
         // makes in turn may reach past its end, and must find undefined there, not a dead temporary of this caller.
         // (A deferred frame: its own, as what is above it is not known to be undefined; a scan frees nothing a stale
         // register names.)
-        JSValue* callerEnd = R + code->nregs;
-        const std::uint32_t overlap = Def ? c->nregs : callerEnd > newR ? std::uint32_t(callerEnd - newR) : 0;
-        for (std::uint32_t i = keep; i < overlap; ++i) {
-            clearReg<Def>(newR[i]);
-        }
-        // Arguments past the parameters, if they sit beyond the caller's own registers.
-        for (std::uint32_t i = std::max(keep, overlap); i < 1 + argc && i < c->nregs; ++i) {
-            clearReg<Def>(newR[i]);
-        }
+        clearRegs(newR, keep, c->nregs);
     }
     if (argsArray) {
         // The array goes in the register after the parameters, which the clearing above left empty.
         if (newR + 1 + c->nparams >= vm.stackInit)
             vm.fillStack(newR + 2 + c->nparams);
-        setReg<Def>(vm, newR[capturedAt(c)], toJSValue(argsArray));
+        setReg(vm, newR[capturedAt(c)], toJSValue(argsArray));
     }
     *vm.frameTop++ = Frame{c, f, nullptr, newR, std::uint16_t(ins->a), 0, argc, isNew || isSuper, false, tailCarry,
                                           isNew ? callee : isSuper ? fr->newTarget : JSValue::undefined()};
@@ -5547,7 +5461,7 @@ L_Ret: {
         retain(result);
     }
     const std::uint32_t keep = 1 + (fr->argc < code->nparams ? fr->argc : code->nparams);
-    clearRegs<Def>(R, keep, code->nregs);
+    clearRegs(R, keep, code->nregs);
     const bool entry = fr->entry;
     const std::uint16_t dst = fr->retDst;
     JSValue* calleeR = R;
@@ -5613,22 +5527,22 @@ L_IterInit: {
         if (bi::tableWalk(vm, src, &next)) {
             retain(src);
             iterator = src;
-            setReg<Def>(vm, R[ins->a + 1], next);
-            setReg<Def>(vm, R[ins->a], iterator);
+            setReg(vm, R[ins->a + 1], next);
+            setReg(vm, R[ins->a], iterator);
             NEXT();
         }
         if (!iteratorOf(vm, src, &iterator, &next))
             FAIL();
         // Registers a and a+1: the iterator and its `next`; the pair is an index for an array, a typed array or a string.
-        setReg<Def>(vm, R[ins->a + 1], keptNext(vm, next));
-        setReg<Def>(vm, R[ins->a], iterator);
+        setReg(vm, R[ins->a + 1], keptNext(vm, next));
+        setReg(vm, R[ins->a], iterator);
         NEXT();
     }
     // Registers a and a+1: the sequence and the next index.
     const JSValue keep = src;
     retain(keep);
-    setReg<Def>(vm, R[ins->a + 1], JSValue::int32(0));
-    setReg<Def>(vm, R[ins->a], keep);
+    setReg(vm, R[ins->a + 1], JSValue::int32(0));
+    setReg(vm, R[ins->a], keep);
     NEXT();
 }
 L_NewThis: {
@@ -5637,7 +5551,7 @@ L_NewThis: {
     JSValue made = jitNewThisValue(vm, R[ins->b]);
     if (made.isException())
         FAIL();
-    setReg<Def>(vm, R[ins->a], made);
+    setReg(vm, R[ins->a], made);
     NEXT();
 }
 L_JNotPairs: {
@@ -5664,16 +5578,16 @@ L_AsyncLeave:
     NEXT();
 L_GenNew: L_AsyncStop:
     fr->pc = pc;
-    setReg<Def>(vm, R[ins->a], startStopped(vm, code, R, *ins));
+    setReg(vm, R[ins->a], startStopped(vm, code, R, *ins));
     NEXT();
 L_AsyncRet: L_AsyncFail:
     fr->pc = pc;
-    setReg<Def>(vm, R[ins->a], asyncEnd(vm, *ins, R[ins->b]));
+    setReg(vm, R[ins->a], asyncEnd(vm, *ins, R[ins->b]));
     NEXT();
 L_AwaitVal: {
     JSValue v;
     bi::awaitedAtOnce(vm, R[ins->b], &v);
-    copyReg<Def>(R[ins->a], v);
+    copyReg(R[ins->a], v);
     NEXT();
 }
 L_IterPair:
@@ -5696,7 +5610,7 @@ L_IterNext: {
     if (!R[it + 1].isInt32()) [[unlikely]] {
         fr->pc = pc;
         if (nextMissing(vm, R[it + 1])) {
-            clearReg<Def>(R[it + 1]);
+            clearReg(R[it + 1]);
             FAIL();
         }
         if (!isFunction(R[it + 1])) {
@@ -5708,7 +5622,7 @@ L_IterNext: {
         const int step = iteratorStep(vm, R[it], R[it + 1], &value);
         if (step <= 0) {
             // Done, or `next` itself failed: either way the iterator is not closed afterwards.
-            clearReg<Def>(R[it + 1]);
+            clearReg(R[it + 1]);
             if (step < 0)
                 FAIL();
             COPY(ins->a, ins->c ? JSValue::undefined() : JSValue::hole());
@@ -5954,8 +5868,8 @@ L_AsyncIterInit: {
             FAIL();
         }
     }
-    setReg<Def>(vm, R[ins->a + 1], next);
-    setReg<Def>(vm, R[ins->a], iterator);
+    setReg(vm, R[ins->a + 1], next);
+    setReg(vm, R[ins->a], iterator);
     NEXT();
 }
 L_CheckObject:
@@ -5983,7 +5897,7 @@ L_IterClose: {
     }
     const bool quiet = ins->b != 0;
     {
-        clearReg<Def>(R[it + 1]);
+        clearReg(R[it + 1]);
     }
     fr->pc = pc;
     if (!closeIterator(vm, iterator)) {
@@ -5994,11 +5908,11 @@ L_IterClose: {
     NEXT();
 }
 L_Await:
-    if (awaitInPlace<Def>(vm, fr, ins))
+    if (awaitInPlace(vm, fr, ins))
         NEXT();
 L_YieldDelegate:
 L_Yield:
-    return suspendFrame<Def>(vm, fr, ins);
+    return suspendFrame(vm, fr, ins);
 
 throw_: {
     // Unwind: the innermost handler that covers the instruction that threw, in this frame or the callers'.
@@ -6014,12 +5928,12 @@ throw_: {
             const JSValue thrown = vm.exception;
             vm.exception = JSValue::undefined();
             vm.exceptionCode = ErrorCode::Ok;
-            setReg<Def>(vm, R[found->reg], thrown);
+            setReg(vm, R[found->reg], thrown);
             pc = codeStart + found->target;
             NEXT();
         }
         const std::uint32_t keep = 1 + (fr->argc < code->nparams ? fr->argc : code->nparams);
-        clearRegs<Def>(R, keep, code->nregs);
+        clearRegs(R, keep, code->nregs);
         const bool entry = fr->entry;
         --vm.frameTop;
         if (entry)
@@ -6051,7 +5965,7 @@ throw_: {
 
 JSValue run(VM& vm)
 {
-    return runImpl<false, true>(vm, nullptr);
+    return runImpl<false>(vm, nullptr);
 }
 
 }  // namespace
@@ -6099,7 +6013,7 @@ std::uint64_t stepInstruction(VM& vm, std::uint32_t index)
 #endif
     fr->pc = at;
     // (Nothing follows a `throw`: what comes next in the code may be its own handler, which a generator's step begins right there.)
-    return runImpl<true, true>(vm, op == Op::Throw || op == Op::ThrowError ? nullptr : fall).bits;
+    return runImpl<true>(vm, op == Op::Throw || op == Op::ThrowError ? nullptr : fall).bits;
 }
 
 
@@ -6259,7 +6173,7 @@ int jitGetGlobal(VM& vm, std::uint32_t index)
             }
         }
         noteGlobalSlot(vm, c.code, index, slot);
-        copyReg(vm, c.R[ins->a], *slot);
+        copyReg(c.R[ins->a], *slot);
         return 1;
     }
     if (own != key) {
@@ -6313,7 +6227,7 @@ int jitGetSuperProp(VM& vm, std::uint32_t index)
                 if (sc.validity)
                     vm.releaseValidity(sc.validity);
                 sc = SuperCache{home, slot, cell};
-                copyReg(vm, c.R[ins->a], *slot);
+                copyReg(c.R[ins->a], *slot);
                 return 1;
             }
             break;
@@ -6894,11 +6808,11 @@ int jitGetProp(VM& vm, std::uint32_t index)
         JSObject* o = asObject(base);
         if (o->h.shape == ic.shape) {
             if (!ic.holder) {
-                copyReg(vm, R[ins->a], *o->slotAt(ic.index));
+                copyReg(R[ins->a], *o->slotAt(ic.index));
                 return 1;
             }
             if (ic.validity->valid) {
-                copyReg(vm, R[ins->a], *ic.holder->slotAt(ic.index));
+                copyReg(R[ins->a], *ic.holder->slotAt(ic.index));
                 return 1;
             }
         }
@@ -6914,7 +6828,7 @@ int jitGetProp(VM& vm, std::uint32_t index)
         }
         // (Compiled code asks the table for the other names itself.)
         if (JSValue found; key == vm.atoms.length && (ic.flags & InlineCache::kMegaSite) && megaGet(vm, o, key, &found)) {
-            copyReg(vm, R[ins->a], found);
+            copyReg(R[ins->a], found);
             return 1;
         }
         // A getter may let go of the object (writing the register it came from): it is held until it is learned from.
@@ -6965,19 +6879,19 @@ int jitGetProp(VM& vm, std::uint32_t index)
         return 1;
     } else if (isString(base) && c.cacheId != kNoCache) {
         if (JSValue* slot = stringMethodRead(vm, ic, key)) {
-            copyReg(vm, R[ins->a], *slot);
+            copyReg(R[ins->a], *slot);
             return 1;
         }
         // (A site of strings and objects, or a name that no string has: the table answers compiled code from now on.)
         if (double numeric; vm.megaTable() && !canonicalNumericIndex(key, &numeric))
             megaLearnRead(vm, vm.protos.string, key);
     } else if (JSValue found; (base.isNumber() || base.isBool()) && megaGet(vm, base.isNumber() ? vm.protos.number : vm.protos.boolean, key, &found)) {
-        copyReg(vm, R[ins->a], found);
+        copyReg(R[ins->a], found);
         return 1;
     } else if (base.isNumber() && c.cacheId != kNoCache) {
         // (`n.toString()`, `n.toFixed(2)`: the method from `Number.prototype` through the site's cache, as for a string.)
         if (JSValue* slot = primitiveMethodRead(vm, vm.protos.number, ic, key)) {
-            copyReg(vm, R[ins->a], *slot);
+            copyReg(R[ins->a], *slot);
             return 1;
         }
     }
@@ -7259,9 +7173,9 @@ JSValue jitSuspend(VM& vm, std::uint32_t index)
 {
     Frame* fr = vm.frameTop - 1;
     const Ins* ins = fr->code->code.data() + index;
-    if (ins->opcode() == Op::Await && awaitInPlace<true>(vm, fr, ins))
+    if (ins->opcode() == Op::Await && awaitInPlace(vm, fr, ins))
         return JSValue::raw(kStepFall);
-    return suspendFrame<true>(vm, fr, ins);
+    return suspendFrame(vm, fr, ins);
 }
 
 int jitArith(VM& vm, std::uint32_t index)
@@ -7420,7 +7334,7 @@ int jitAppend(VM& vm, std::uint32_t index)
     Frame* const fr = vm.frameTop - 1;
     const Ins& in = fr->code->code[index];
     const JSValue to = fr->R[in.a], tail = fr->R[in.b];
-    if (vm.deferred && isString(to) && isString(tail) && to != tail) {
+    if (isString(to) && isString(tail) && to != tail) {
         // The register's own string, with room for a text that is there already: nothing to allocate.
         StringCell *const s = asString(to), *const t = asString(tail);
         const std::size_t length = std::size_t(s->length) + t->length;
@@ -7451,7 +7365,7 @@ int jitToNumber(VM& vm, std::uint32_t index)
     JitCtx c = jitCtx(vm, index, false);
     const JSValue a = c.R[c.ins->b];
     if (a.isNumber()) {
-        copyReg(vm, c.R[c.ins->a], a);
+        copyReg(c.R[c.ins->a], a);
         return 1;
     }
     double d;
@@ -7689,8 +7603,8 @@ int jitKeysOf(VM& vm, std::uint32_t index)
     if (keys.isException())
         return 0;
     setReg(vm, c.R[c.ins->a], keys);
-    copyReg(vm, c.R[c.ins->c], c.R[c.ins->b]);
-    copyReg(vm, c.R[c.ins->c + 1], forInMark(vm, c.code, c.R[c.ins->b], own));
+    copyReg(c.R[c.ins->c], c.R[c.ins->b]);
+    copyReg(c.R[c.ins->c + 1], forInMark(vm, c.code, c.R[c.ins->b], own));
     return 1;
 }
 
@@ -7751,7 +7665,7 @@ int jitGetSuperCtor(VM& vm, std::uint32_t index)
         setReg(vm, c.R[c.ins->a], noSuperConstructor(vm));
         return 1;
     }
-    copyReg(vm, c.R[c.ins->a], toJSValue(p));
+    copyReg(c.R[c.ins->a], toJSValue(p));
     return 1;
 }
 
@@ -7769,7 +7683,7 @@ int jitFreshThisIfBound(VM& vm, std::uint32_t index)
 [[gnu::noinline]] void jitDropArgsPast(VM& vm, JSValue* end) noexcept
 {
     for (JSValue* p = end; p < vm.argsHigh; ++p)
-        clearReg(vm, *p);
+        clearReg(*p);
     vm.argsHigh = end;
 }
 
@@ -7839,7 +7753,7 @@ JSValue jitNewThisValue(VM& vm, JSValue callee)
 int jitProxyPart(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
-    copyReg(vm, c.R[c.ins->a], proxyPart(vm, c.R[c.ins->b], c.ins->c));
+    copyReg(c.R[c.ins->a], proxyPart(vm, c.R[c.ins->b], c.ins->c));
     return 1;
 }
 
@@ -7991,7 +7905,7 @@ int jitArgLoad(VM& vm, std::uint32_t index)
     const JSValue own = c.R[c.ins->a];
     const JSValue v = argLoad(vm, c.R[c.ins->b], c.ins->c, own);
     if (v != own)
-        copyReg(vm, c.R[c.ins->a], v);
+        copyReg(c.R[c.ins->a], v);
     return 1;
 }
 
@@ -8071,11 +7985,11 @@ int jitIterNext(VM& vm, std::uint32_t index)
     }
     if (!R[it + 1].isInt32()) {
         if (nextMissing(vm, R[it + 1])) {
-            clearReg(vm, R[it + 1]);
+            clearReg(R[it + 1]);
             return 0;
         }
         if (!isFunction(R[it + 1])) {
-            copyReg(vm, R[ins->a], ins->c ? JSValue::undefined() : JSValue::hole());
+            copyReg(R[ins->a], ins->c ? JSValue::undefined() : JSValue::hole());
             return 1;
         }
         const JSObject* o = isObject(R[it]) ? asObject(R[it]) : nullptr;
@@ -8091,10 +8005,10 @@ int jitIterNext(VM& vm, std::uint32_t index)
         JSValue value;
         const int step = iteratorStep(vm, R[it], R[it + 1], &value);
         if (step <= 0) {
-            clearReg(vm, R[it + 1]);
+            clearReg(R[it + 1]);
             if (step < 0)
                 return 0;
-            copyReg(vm, R[ins->a], ins->c ? JSValue::undefined() : JSValue::hole());
+            copyReg(R[ins->a], ins->c ? JSValue::undefined() : JSValue::hole());
         } else {
             setReg(vm, R[ins->a], value);
         }
@@ -8148,7 +8062,7 @@ int jitIterNext(VM& vm, std::uint32_t index)
     if (owned)
         setReg(vm, R[ins->a], out);
     else
-        copyReg(vm, R[ins->a], out);
+        copyReg(R[ins->a], out);
     return 1;
 }
 
@@ -8246,11 +8160,11 @@ int jitGenLeave(VM& vm, std::uint32_t index, std::uint64_t bits)
         return 1;
     }
     if (!bits) {
-        clearReg(vm, R[ins->b + 1u]);
+        clearReg(R[ins->b + 1u]);
         return 0;
     }
     if (finished) {
-        clearReg(vm, R[ins->b + 1u]);
+        clearReg(R[ins->b + 1u]);
         R[ins->a] = ins->c ? JSValue::undefined() : JSValue::hole();
         return 1;
     }
@@ -8264,7 +8178,7 @@ int jitGenLeave(VM& vm, std::uint32_t index, std::uint64_t bits)
     JSValue value;
     const int step = bi::iterResultStep(vm, res.get(), &value);
     if (step <= 0) {
-        clearReg(vm, R[ins->b + 1u]);
+        clearReg(R[ins->b + 1u]);
         if (step < 0)
             return 0;
         R[ins->a] = ins->c ? JSValue::undefined() : JSValue::hole();
@@ -8311,10 +8225,7 @@ bool jitUnwrapCall(VM& vm, JSValue* R, std::uint32_t* base, std::uint32_t* argc)
 
 void jitUnwrapBound(VM& vm, JSValue* R, std::uint32_t base, std::uint32_t* argc)
 {
-    if (vm.deferred)
-        unwrapBound<true>(vm, R, base, argc);
-    else
-        unwrapBound<false>(vm, R, base, argc);
+    unwrapBound(vm, R, base, argc);
 }
 
 /// A call of a block with `kRestRegs` that has no compiled code yet: each `JNotRest` expects this call's count from now on, and
@@ -8747,7 +8658,7 @@ int jitGetElem(VM& vm, std::uint32_t index)
         bool known;
         if (const JSValue* const slot = asObject(base)->intSlot(std::uint32_t(k.asInt32()), &known)) {
             noteElem(c.code, index, base);
-            copyReg(vm, R[ins->a], *slot);
+            copyReg(R[ins->a], *slot);
             return 1;
         }
         if (!known)
@@ -8772,7 +8683,7 @@ int jitGetElem(VM& vm, std::uint32_t index)
             auto* a = static_cast<JSArray*>(asObject(base));
             const std::uint32_t i = std::uint32_t(k.asInt32());
             if (i < a->length && !a->holeAt(i)) {
-                copyReg(vm, R[ins->a], a->get(i));
+                copyReg(R[ins->a], a->get(i));
                 return 1;
             }
             if (plainHoleRead(vm, a)) {
@@ -8810,7 +8721,7 @@ int jitGetElem(VM& vm, std::uint32_t index)
         const Key name = chunk ? chunk[std::size_t(n) % VM::kSmallIndexKeys] : nullptr;
         std::uint8_t attrs = 0;
         if (JSValue* slot = name ? asObject(base)->findOwn(vm, name, &attrs) : nullptr; slot && !(attrs & attr::kAccessor)) {
-            copyReg(vm, R[ins->a], *slot);
+            copyReg(R[ins->a], *slot);
             return 1;
         }
     }
@@ -8832,7 +8743,7 @@ int jitGetElem(VM& vm, std::uint32_t index)
         const std::int32_t n = k.asInt32();
         VM::PlainIndexRead& e = vm.plainIndexReadOf(o->h.shape, n);
         if (e.shape == o->h.shape && e.n == n) {
-            copyReg(vm, R[ins->a], *o->slotAt(e.slot));
+            copyReg(R[ins->a], *o->slotAt(e.slot));
             return 1;
         }
         if (!o->isDictionary(vm) && !(o->h.flags & cellflags::kHasRare)) {
@@ -8844,7 +8755,7 @@ int jitGetElem(VM& vm, std::uint32_t index)
                 e.shape = o->h.shape;
                 e.n = n;
                 e.slot = std::uint32_t(at);
-                copyReg(vm, R[ins->a], *o->slotAt(e.slot));
+                copyReg(R[ins->a], *o->slotAt(e.slot));
                 return 1;
             }
         }
@@ -8856,7 +8767,7 @@ int jitGetElem(VM& vm, std::uint32_t index)
     if (isPrivateKey(k)) {
         PrivateCache* pc = privateCacheAt(c.code, index);
         if (JSValue* slot = privateCached(pc, base, k)) {
-            copyReg(vm, R[ins->a], *slot);
+            copyReg(R[ins->a], *slot);
             return 1;
         }
         const JSValue v = privateGet(vm, base, k);
@@ -8874,14 +8785,14 @@ int jitGetElem(VM& vm, std::uint32_t index)
         if (JSObject* o = asObject(base); o->cls() == ObjClass::Plain && o->isDictionary(vm)) {
             std::uint8_t attrs = 0;
             if (JSValue* slot = o->findOwn(vm, k.asCell(), &attrs); slot && !(attrs & attr::kAccessor)) {
-                copyReg(vm, R[ins->a], *slot);
+                copyReg(R[ins->a], *slot);
                 return 1;
             }
         }
         bool getter = false;
         if (JSValue* slot = elemCached(c.code, index, asObject(base), k.asCell(), &getter)) {
             if (!getter) {
-                copyReg(vm, R[ins->a], *slot);
+                copyReg(R[ins->a], *slot);
                 // The compiled code looks in the megamorphic table first (`getElem`): there it finds the name next time.
                 megaLearnRead(vm, asObject(base), k.asCell());
                 return 1;
@@ -8917,18 +8828,18 @@ int jitGetElem(VM& vm, std::uint32_t index)
         if (JSObject* o = asObject(base); o->cls() == ObjClass::Plain && o->isDictionary(vm)) {
             std::uint8_t attrs = 0;  // (a dictionary: the name's slot at once, as above)
             if (JSValue* slot = o->findOwn(vm, key, &attrs); slot && !(attrs & attr::kAccessor)) {
-                copyReg(vm, R[ins->a], *slot);
+                copyReg(R[ins->a], *slot);
                 release(JSValue::cell(key));
                 return 1;
             }
         }
         if (JSValue* slot = elemCached(c.code, index, asObject(base), key)) {
-            copyReg(vm, R[ins->a], *slot);
+            copyReg(R[ins->a], *slot);
             release(JSValue::cell(key));
             return 1;
         }
         if (megaGet(vm, asObject(base), key, &found)) {
-            copyReg(vm, R[ins->a], found);
+            copyReg(R[ins->a], found);
             release(JSValue::cell(key));
             return 1;
         }
@@ -9131,12 +9042,10 @@ int jitClosure(VM& vm, std::uint32_t index)
 int jitNewBox(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
-    if (vm.deferred)
-        retain(c.R[c.ins->a]);  // the box's own count, where the register held none
+    retain(c.R[c.ins->a]);  // the box's own count, where the register held none
     Box* box = vm.newBox(c.R[c.ins->a]);  // takes the register's count
     c.R[c.ins->a] = JSValue::cell(reinterpret_cast<CellPtr>(box));
-    if (vm.deferred)
-        release(c.R[c.ins->a]);
+    release(c.R[c.ins->a]);
     return 1;
 }
 
@@ -9146,7 +9055,7 @@ std::uint64_t stepThrow(VM& vm, std::uint32_t index)
     const Ins* at = fr->code->code.data() + index;
     fr->pc = at + ((index + 1 < fr->code->code.size() && at[1].opcode() == Op::Cache) ? 2 : 1);
     vm.resumeThrow = true;
-    return runImpl<true, true>(vm, nullptr).bits;
+    return runImpl<true>(vm, nullptr).bits;
 }
 
 // ----------------------------------------------------------------- calling ---
@@ -9162,7 +9071,7 @@ JSValue VM::callLight(JSValue callee, JSValue thisValue, const JSValue* args, st
         auto* f = static_cast<JSFunction*>(asObject(callee));
         CodeBlock* c = f->code;
         JSValue* R = stackTop;
-        if (deferred && !(f->flags & JSFunction::kNative) && c && c->tier1 && !otherRealm(*this, f) && frameTop < frameLimit &&
+        if (!(f->flags & JSFunction::kNative) && c && c->tier1 && !otherRealm(*this, f) && frameTop < frameLimit &&
             R + c->nregs + 8 <= stackEnd &&
             ((c->flags & (CodeBlock::kArrow | CodeBlock::kStrict | CodeBlock::kNoThis)) || isObject(thisValue)) &&
             !(c->flags & (CodeBlock::kClassConstructor | CodeBlock::kGenerator | CodeBlock::kAsync | CodeBlock::kAsyncGen)) &&
@@ -9245,17 +9154,15 @@ JSValue VM::callRepeated(const RepeatedCall& rc, const JSValue* args, std::uint3
     R[0] = self;
     for (std::uint32_t i = 0; i < n; ++i)
         R[1 + i] = args[i];
-    for (std::uint32_t i = 0; i <= n; ++i)
-        retainReg(*this, R[i]);
-    const std::uint32_t end = deferred ? 1u + c->nparams : c->nregs;
+    const std::uint32_t end = 1u + c->nparams;
     for (std::uint32_t i = 1 + n; i < end; ++i)
         if (!R[i].isUndefined()) [[unlikely]]
-            clearReg(*this, R[i]);
+            clearReg(R[i]);
     *frameTop++ = Frame{c, rc.fn, nullptr, R, 0, 0, argc, false, true, 0, JSValue::undefined()};
     const JSValue result = enterTier1(*this, c->tier1, 0);
     stackTop = R;
-    clearRegs(*this, R, 0, 1 + n);
-    if (deferred && !isObject(boxed.get())) {
+    clearRegs(R, 0, 1 + n);
+    if (!isObject(boxed.get())) {
         rc.bound = self;
         rc.fit = c->tier1;
     }
@@ -9309,17 +9216,15 @@ JSValue VM::callInternal(JSValue callee, JSValue thisValue, const JSValue* args,
             R[0] = self;
             for (std::uint32_t i = 0; i < n; ++i)
                 R[1 + i] = args[i];
-            for (std::uint32_t i = 0; i <= n; ++i)
-                retainReg(*this, R[i]);
             // (A deferred frame: the parameters there is no argument for. The callee's code sees to its other registers.)
-            const std::uint32_t end = deferred ? 1u + c->nparams : c->nregs;
+            const std::uint32_t end = 1u + c->nparams;
             for (std::uint32_t i = 1 + n; i < end; ++i)
                 if (!R[i].isUndefined()) [[unlikely]]
-                    clearReg(*this, R[i]);
+                    clearReg(R[i]);
             *frameTop++ = Frame{c, f, nullptr, R, 0, 0, argc, false, true, 0, JSValue::undefined()};
             const JSValue result = enterTier1(*this, c->tier1, 0);
             stackTop = R;
-            clearRegs(*this, R, 0, 1 + n);
+            clearRegs(R, 0, 1 + n);
             if (frameTop == frameBase)
                 atHost();
             return result;
@@ -9341,8 +9246,6 @@ JSValue VM::callInternal(JSValue callee, JSValue thisValue, const JSValue* args,
     R[0] = self;
     for (std::uint32_t i = 0; i < argc; ++i)
         R[1 + i] = args[i];
-    for (std::uint32_t i = 0; i <= argc; ++i)
-        retainReg(*this, R[i]);
     const std::uint32_t keep = 1 + (argc < c->nparams ? argc : c->nparams);
     JSArray* argsArray = nullptr;
     if (capturesArgs(c, argc)) {
@@ -9355,7 +9258,7 @@ JSValue VM::callInternal(JSValue callee, JSValue thisValue, const JSValue* args,
     // whose own frame began inside its caller's).
     for (std::uint32_t i = keep; i < c->nregs; ++i)
         if (!R[i].isUndefined())
-            clearReg(*this, R[i]);
+            clearReg(R[i]);
     if (argsArray)
         setReg(*this, R[capturedAt(c)], toJSValue(argsArray));
     if ((c->flags & CodeBlock::kRestRegs) && !c->tier1)
@@ -9368,7 +9271,7 @@ JSValue VM::callInternal(JSValue callee, JSValue thisValue, const JSValue* args,
     const JSValue result = c->tier1 ? enterTier1(*this, c->tier1, 0) : run(*this);
     stackTop = savedTop;
     // The frame let go of its own registers; `this` and the arguments are ours.
-    clearRegs(*this, R, 0, 1 + argc);
+    clearRegs(R, 0, 1 + argc);
     // Back to the host: what the program left behind goes now, while no frame is there to scan.
     if (frameTop == frameBase)
         atHost();
@@ -9486,7 +9389,7 @@ JSValue VM::makeGenerator(JSFunction* f, JSValue thisValue, const JSValue* args,
 {
     CodeBlock* c = f->code;
 #if SCRIPT_VM_TIERS
-    if (c->gen && c->gen->start ? true : deferred && !(c->gen && c->gen->startTried) && c->callsMature(tier1Threshold))
+    if (c->gen && c->gen->start ? true : !(c->gen && c->gen->startTried) && c->callsMature(tier1Threshold))
         if (CodeBlock* d = startBlock(*this, c)) {
             // Its functions run the block that starts it from now on, as an ordinary function.
             if (c->only == f)
@@ -9581,7 +9484,7 @@ JSValue VM::startAsync(JSFunction* f, JSValue thisValue, const JSValue* args, st
     JSArray* argsArray = (c->flags & CodeBlock::kNeedsArgs) ? captureArgumentsFor(*this, c, args, argc, toJSValue(f)) : nullptr;
     const std::uint32_t n = argc < c->nparams ? argc : c->nparams;
     for (std::uint32_t i = 0; i < c->nregs; ++i)
-        copyReg(*this, R[i], i == 0 ? self : i <= n ? args[i - 1] : JSValue::undefined());
+        copyReg(R[i], i == 0 ? self : i <= n ? args[i - 1] : JSValue::undefined());
     if (argsArray)
         setReg(*this, R[1 + c->nparams], toJSValue(argsArray));
     *frameTop++ = Frame{c, f, nullptr, R, 0, 0, argc, false, true, 0, JSValue::undefined()};
@@ -9589,7 +9492,7 @@ JSValue VM::startAsync(JSFunction* f, JSValue thisValue, const JSValue* args, st
         compileTier1(*this, c, When::Calls);
     const JSValue result = c->tier1 ? enterTier1(*this, c->tier1, 0) : run(*this);
     stackTop = R;
-    clearRegs(*this, R, 0, 1 + n);
+    clearRegs(R, 0, 1 + n);
     if (frameTop == frameBase)
         atHost();
     const JSValue generator = becameGenerator;
@@ -9680,7 +9583,7 @@ bool stepGenerator(VM& vm, JSValue generator, GenState* g, CodeBlock* step, JSVa
 std::size_t VM::runAwaits()
 {
     std::size_t ran = 0;
-    if (frameTop != frameBase || !deferred)
+    if (frameTop != frameBase)
         return 0;
     struct JobFrame
     {
@@ -9791,24 +9694,15 @@ bool VM::resumeRaw(JSValue generator, int mode, JSValue sent, JSValue* out, bool
         marker = newBox(sent);
     }
     // (A deferred frame that goes on: only what is live there is read.)
-    if (!deferred || !g->pcIndex)
-        for (std::uint32_t i = 0; i < c->nregs; ++i) {
-            const JSValue old = R[i];
-            R[i] = JSValue::undefined();
-            if (!deferred)
-                release(old);
-        }
+    if (!g->pcIndex)
+        clearRegs(R, 0, c->nregs);
     {
         // A deferred register has no count: the generator keeps the value with its own (`GenState::suspend`).
         const std::uint16_t* live = g->pcIndex ? c->gen->liveAt(g->pcIndex) : nullptr;
         for (std::uint32_t k = 0; k < g->count; ++k) {
             if (const std::uint32_t r = live ? live[k] : k; r != GenPlan::kDead)
                 R[r] = g->regs()[k];
-            if (!deferred)
-                g->regs()[k] = JSValue::undefined();
         }
-        if (!deferred)
-            g->count = 0;
     }
     const bool returning = g->state == GenState::Returning || (mode == 2 && g->state == GenState::Suspended);
     if (g->state != GenState::Start && g->delegating) {
@@ -9850,7 +9744,7 @@ bool VM::resumeRaw(JSValue generator, int mode, JSValue sent, JSValue* out, bool
     if (finished) {
         g->state = GenState::Done;
         g->clear_();
-        clearRegs(*this, R, 0, 1);
+        clearRegs(R, 0, 1);
     } else if (returning) {
         g->state = GenState::Returning;
     }

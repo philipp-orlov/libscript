@@ -1466,7 +1466,7 @@ NATIVE(functionToString)
         if (start < name.size() && name[start] != '[' && !std::all_of(name.begin() + std::ptrdiff_t(start), name.end(), inIdentifier))
             name = name.substr(0, start) + "[\"" + name.substr(start) + "\"]";
         const JSValue text = str(vm, "function " + name + "() { [native code] }");
-        if (vm.deferred && !text.isException()) {
+        if (!text.isException()) {
             vm.functionText = text;
             vm.textFunction = f;
         }
@@ -1554,7 +1554,7 @@ NATIVE(functionBind)
     std::uint32_t length = 0;
     // A function whose properties nobody has touched: its `name` and `length` as they would be made.
     Key given = nullptr;
-    if (vm.deferred && (target->flags & JSFunction::kLazyProps) && !proxyOf(target)) {
+    if ((target->flags & JSFunction::kLazyProps) && !proxyOf(target)) {
         const Rare* const r = target->rare();
         const bool native = (target->flags & JSFunction::kNative) != 0;
         if (!native)

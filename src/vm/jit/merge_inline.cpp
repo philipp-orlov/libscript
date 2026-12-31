@@ -2323,9 +2323,6 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                         d->callProf[at] = static_cast<JSFunction*>(asObject(init))->code->uid;
                     }
                     put(Ins::make(Op::Mov, in.a, std::uint16_t(given)), cl, *C, ~0u);
-                    for (unsigned r = 0; r < 2 * argc + 3; ++r)
-                        if (given + r != in.a)
-                            put(Ins::make(Op::LoadUndef, std::uint16_t(given + r)), cl, *C, ~0u);
                     outs.push_back(put(Ins::make(Op::Jmp), cl, *C, ~0u));
                     d->inlineSites.push_back(InlineSite{body, std::uint32_t(d->code.size()), guard, C});
                     ++C->refs;
@@ -2378,7 +2375,6 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                     put(Ins::make(Op::Mov, std::uint16_t(inner + restReg), restAt), line, *c, n);
                     put(Ins::make(Op::LoadUndef, restAt), line, *c, n);
                 }
-                const unsigned used = std::max(C->nregs, 1u + argc);  // (more arguments than it takes lie past its registers)
                 const std::uint32_t body = std::uint32_t(d->code.size());
                 const std::uint32_t cn = std::uint32_t(C->code.size());
                 std::vector<std::uint32_t> cmoved(cn + 1, 0);
@@ -2424,12 +2420,6 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                         }
                     }
                 }
-                // (The elements' registers let go with the callee's.)
-                auto releaseSaved = [&](std::uint32_t m) {
-                    if (inPlace)
-                        for (unsigned q = 0; q <= argc; ++q)
-                            put(Ins::make(Op::LoadUndef, std::uint16_t(given + q)), C->lines[m], *C, m);
-                };
                 const bool stand = regs && restCallsStand(C);
                 const bool awaited = in.opcode() == Op::Call && k + len < n && awaitsResult(&c->code[k + len], in.a);
                 bool lengthRead = false;
@@ -2659,19 +2649,13 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                         continue;
                     }
                     if (op == Op::Ret) {
-                        // The value to the call's destination, the registers let go as the frame of a call would have on its
-                        // way out, then on after the call.
+                        // The value to the call's destination, then on after the call.
                         // (A trap's answer is checked first: the proxy is in the caller's register, which the result may
                         // take. A register past the window would not do: a call that the trap makes has its frame there.)
                         if (site->trap)
                             put(Ins::make(Op::TrapResult, std::uint16_t(ci.a + inner), proxy, trapName), C->lines[m], *C, m);
                         if (!site->setter)
                             put(Ins::make(Op::Mov, in.a, std::uint16_t((site->construct ? 0 : ci.a) + inner)), C->lines[m], *C, m);
-                        for (unsigned r = 0; r < used; ++r)
-                            put(Ins::make(Op::LoadUndef, std::uint16_t(inner + r)), C->lines[m], *C, m);
-                        releaseSaved(m);
-                        if (site->trap)
-                            put(Ins::make(Op::LoadUndef, in.b), C->lines[m], *C, m);
                         if (!tested) {
                             outs.push_back(put(Ins::make(Op::Jmp), C->lines[m], *C, m));
                             continue;
@@ -2689,9 +2673,6 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
                                 put(Ins::make(truthy ? Op::LoadTrue : Op::LoadFalse, in.a), C->lines[m], *C, m);
                             else
                                 put(Ins::make(Op::Mov, in.a, std::uint16_t(C->code[j].a + inner)), C->lines[m], *C, m);
-                            for (unsigned r = 0; r < used; ++r)
-                                put(Ins::make(Op::LoadUndef, std::uint16_t(inner + r)), C->lines[m], *C, m);
-                            releaseSaved(m);
                             const bool taken = truthy == (c->code[testAt].opcode() == Op::JTrue);
                             ownJumps.emplace_back(put(Ins::make(Op::Jmp), C->lines[m], *C, m), taken ? testTaken : testNext);
                         }

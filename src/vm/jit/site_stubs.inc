@@ -94,8 +94,6 @@ SCRIPT_JIT_ABI std::uint64_t siteOrder(std::uint64_t x, std::uint64_t y, std::ui
 /// Whether the sites of the code made here call the shared code; with what that needs of the VM made.
 bool Baseline::sitesReady(VM& vm, CodeBlock* code)
 {
-    if (!vm.deferred)
-        return false;
     if (!vm.siteCode[0]) {
         void* const* t = siteTable(vm, code);
         if (!t[0] || reinterpret_cast<const char*>(&vm.siteCode[unsigned(Site::Count)]) - reinterpret_cast<const char*>(&vm) > 32000 || !vm.megaTable())

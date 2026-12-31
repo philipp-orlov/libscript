@@ -1448,8 +1448,6 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmTypedFill(VM* vm, const JSValue*
         std::fill_n(reinterpret_cast<std::uint16_t*>(t->data) + from, count, std::uint16_t(v));
     else
         std::fill_n(reinterpret_cast<std::uint32_t*>(t->data) + from, count, v);
-    if (!vm->deferred)
-        retain(thisAndArgs[0]);
     return thisAndArgs[0].bits;
 }
 

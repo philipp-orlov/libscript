@@ -1884,8 +1884,6 @@ JSValue fastReplace(VM& vm, JSValue self, RegExpData* d, JSValue textValue, JSVa
     const bool global = flags & regex::kGlobal;
     int found = 1;
     const auto same = [&] {
-        if (!vm.deferred)
-            retain(input);
         return input.bits;
     };
     // What stays: the pieces between the matches. Each is noted, then all are written at once.
@@ -2024,8 +2022,6 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmStringReplace(VM* vm, const JSVa
                              with = asString(thisAndArgs[2])->text();
             const std::size_t at = findUnits(s, sub, 0);
             if (at == StringView::npos) {
-                if (!vm->deferred)
-                    retain(thisAndArgs[0]);
                 return thisAndArgs[0].bits;
             }
             const std::size_t rest = at + sub.size(), total = s.size() - sub.size() + with.size();

@@ -783,7 +783,7 @@ CodeBlock* stepBlock(VM& vm, CodeBlock* c)
     if (!c->suspendMax)
         opt::planSuspends(*c);
     GenPlan& plan = *c->gen;
-    if (plan.step || plan.stepTried || !vm.deferred)
+    if (plan.step || plan.stepTried)
         return plan.step;
     plan.stepTried = true;
     const VM::NoCollect noCollect(vm.ctx);

@@ -1953,7 +1953,7 @@ inline void fulfillOwned(VM& vm, JSValue promise, JSValue value)
 std::size_t VM::runThens()
 {
     std::size_t ran = 0;
-    if (frameTop != frameBase || !deferred || nativeStackLow())
+    if (frameTop != frameBase || nativeStackLow())
         return 0;
     JSValue* const R = stackTop;
     bool entered = false;  // compiled code has run from here

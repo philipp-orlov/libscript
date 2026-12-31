@@ -1793,23 +1793,6 @@ void promiseSettleFirst(VM& vm, JSValue promise, JSValue value, bool reject)
         resolvePromise(vm, promise, value);
 }
 
-JSValue promiseCallQuick(VM& vm, FastNative f, JSValue self, JSValue a, JSValue b)
-{
-    if (f == promiseResolveStatic) {
-        if (self.bits != vm.promiseCtor.bits)
-            return JSValue::hole();
-        if (fulfillsAsItIs(vm, a))
-            return newFulfilled(vm, a);
-        if (!promisePristine(vm, a))
-            return JSValue::hole();
-        retain(a);
-        return a;
-    }
-    if (!promisePristine(vm, self))
-        return JSValue::hole();
-    return f == promiseCatch ? promiseThenInPlace(vm, self, JSValue::undefined(), a) : promiseThenInPlace(vm, self, a, b);
-}
-
 JSValue promiseThenInPlace(VM& vm, JSValue promise, JSValue onFulfilled, JSValue onRejected)
 {
     JSValue derived = newPromiseObject(vm);

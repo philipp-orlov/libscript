@@ -463,14 +463,13 @@ struct CodeHead
     struct Tries
     {
         bool noHelper : 1;        ///< no helper thread writes its baseline code (`BaseJob::give`)
-        bool loopShapesVary : 1;  ///< a loop of its optimized code was refused an object for its shape
         bool mixedStrict : 1;     ///< a function run in place is strict and this one is not, or the other way round (`strictAt`)
         // Of a block that is no copy of another: whether a function was made of it, of its copies or of what starts it, whether
         // more than one was, and whether optimized code relies on that there was one only (`VM::sharedBox`).
         bool born : 1;
         bool bornMore : 1;
         bool bornAssumed : 1;
-    } tries{false, false, false, false, false, false};
+    } tries{false, false, false, false, false};
     struct Merges
     {
         std::uint8_t again : 4;  ///< how often merging took in a callee found hot later (`noteHot`)

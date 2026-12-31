@@ -922,7 +922,7 @@ void JSObject::growSlots(VM& vm, std::uint32_t capacity)
     slots = fresh;
     if (isProto())
         vm.invalidateChain(this);  // (the megamorphic table has addresses in the old buffer: `MegaPlace::where`)
-    // Compiled code finds an out-of-line slot of the global object through `slots` each time (`Baseline::globalSlot`):
+    // Compiled code finds an out-of-line slot of the global object through `slots` each time:
     // a move of the buffer changes no index, so it does not count in `globalEpoch`.
 }
 
@@ -1096,7 +1096,7 @@ void VM::functionMade(CodeBlock* code, JSFunction* f) noexcept
             epochMoved(code);  // (the code of its step too, whichever of them)
             return;
         }
-        // Only this block's SSA code takes its function's variables for constants (`ssaUpvalConst`), and that code checks
+        // Only this block's optimized code takes its function's variables for constants (`ssaUpvalConst`), and that code checks
         // them at epoch sites, written over with jumps here.
         for (Tier2Code* t = code->tier2; t; t = t->older) {
             if (!t->listed)

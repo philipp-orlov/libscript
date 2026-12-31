@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // What the files of the compilers share: the offsets of fields that compiled code reads, the routines it calls, and `Baseline`, which
-// writes the code of tier 1 (baseline_x64.cpp, site_stubs.cpp) and of the SSA tier (ssa_emit.cpp), and helps the graph tier
-// (graph_lower.cpp, graph_emit.cpp, text_stubs.cpp).
+// writes the code of tier 1 (baseline_x64.cpp, site_stubs.cpp) and helps the graph tier (site_facts.cpp, graph_lower.cpp,
+// graph_emit.cpp, text_stubs.cpp).
 #pragma once
 
 #include "script/internal/ecmascript/datecalc.hpp"
@@ -50,7 +50,6 @@
 #include "script/internal/vm/typed.hpp"
 #include "script/internal/vm/operators.hpp"
 #include "opt_analysis.hpp"
-#include "lir.hpp"
 #include "graph.hpp"
 #include "ssa.hpp"
 #include "../builtins_util.hpp"
@@ -126,7 +125,6 @@ inline std::uint64_t handOverStep(VM& vm, std::uint64_t r) noexcept
 }
 
 int compareJump(VM& vm, Op op, JSValue a, JSValue b);
-extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaCompareJump(VM* vm, std::uint64_t a, std::uint64_t b, std::uint32_t op);
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitStep(VM* vm, std::uint32_t index);
 extern "C" SCRIPT_JIT_ABI double scriptVmJitPower(double x, double y) noexcept;
 extern "C" SCRIPT_JIT_ABI double scriptVmJitMod(double x, double y) noexcept;
@@ -164,12 +162,6 @@ struct CallResult
 {
     std::uint64_t a, b;
 };
-
-/// Bytes the SSA code's exit routine saves below its stack pointer: 24 general registers by number, then 24 doubles.
-constexpr std::int32_t kSsaExitSave = 8 * 48;
-
-extern "C" SCRIPT_JIT_ABI CallResult scriptVmSsaExit(VM* vm, std::uint64_t at, const std::uint64_t* saved, const std::uint64_t* block);
-extern "C" SCRIPT_JIT_ABI void scriptVmOptLoopEntryFail(VM* vm, std::uint32_t header);
 
 /// The frame that waits for optimized code: its registers, and the loop head it is at (~0u: at the function's entry, with
 /// `args` arguments given). The compiler may read what is live there, for a guess that its code checks.
@@ -297,9 +289,6 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmJitCallWith(VM* vm, std::uint32_t i
 extern "C" SCRIPT_JIT_ABI CallResult scriptVmJitCallSpread(VM* vm, std::uint32_t index);
 extern "C" SCRIPT_JIT_ABI void scriptVmJitArgsDone(VM* vm, JSValue* end) noexcept;
 extern "C" SCRIPT_JIT_ABI CallResult scriptVmJitCall(VM* vm, std::uint32_t index);
-extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaCompareStrings(std::uint64_t a, std::uint64_t b);
-extern "C" SCRIPT_JIT_ABI void scriptVmSsaFlatten(StringCell* s);
-extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaRegexpTest(VM* vm, std::uint64_t self, std::uint64_t s) noexcept;
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaParseInt(VM* vm, std::uint64_t s, std::uint64_t radix) noexcept;
 
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaSearch(VM* vm, std::uint64_t self, std::uint64_t needle, std::uint64_t from,
@@ -314,10 +303,8 @@ extern "C" SCRIPT_JIT_ABI JSObject* scriptVmGraphNewTable(VM* vm, JSFunction* f,
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmGraphNewProxy(VM* vm, std::uint64_t target, std::uint64_t handler) noexcept;
 extern "C" SCRIPT_JIT_ABI JSObject* scriptVmGraphNewDate(VM* vm, std::uint64_t y, std::uint64_t m, std::uint64_t d, std::uint32_t argc);
 extern "C" SCRIPT_JIT_ABI JSObject* scriptVmSsaNewNative(VM* vm, JSFunction* f, std::uint64_t arg, std::uint32_t argc);
-extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaPromiseCall(VM* vm, JSFunction* f, std::uint64_t self, std::uint64_t a, std::uint64_t b);
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaDateTime(std::uint64_t self) noexcept;
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaDatePart(std::uint64_t self, std::uint64_t part) noexcept;
-extern "C" SCRIPT_JIT_ABI int scriptVmSsaMadeAs(VM* vm, std::uint64_t bits, std::uint64_t what);
 extern "C" SCRIPT_JIT_ABI JSObject* scriptVmSsaNewObject(VM* vm, std::uint32_t shape, std::uint32_t aux);
 constexpr std::int32_t kFrameFn = std::int32_t(offsetof(Frame, fn));
 /// Whether `new` may be applied to `f` (`isConstructorFn` of the interpreter).
@@ -359,7 +346,6 @@ constexpr std::int32_t kCbTier1 = std::int32_t(offsetof(CodeBlock, tier1));
 constexpr std::int32_t kCbAge = std::int32_t(offsetof(CodeBlock, codeAge));  // 0 on each call (`VM::dropColdCode`)
 constexpr std::int32_t kCbGen = std::int32_t(offsetof(CodeBlock, gen));
 constexpr std::int32_t kCbUid = std::int32_t(offsetof(CodeBlock, uid));
-constexpr std::int32_t kCbRootUid = std::int32_t(offsetof(CodeBlock, rootUid));
 constexpr std::int32_t kCbConstructor = std::int32_t(offsetof(CodeBlock, constructor));
 constexpr std::int32_t kCbThisSlots = std::int32_t(offsetof(CodeBlock, thisSlots));
 constexpr std::int32_t kCbFlags = std::int32_t(offsetof(CodeBlock, flags));
@@ -381,8 +367,6 @@ constexpr std::int32_t kVmAsyncContextUsed = std::int32_t(offsetof(VM, asyncCont
 constexpr std::int32_t kVmNoThenEpoch = std::int32_t(offsetof(VM, noThenEpoch));
 constexpr std::int32_t kVmJobFrame = std::int32_t(offsetof(VM, jobFrame));
 constexpr std::int32_t kVmTicks = std::int32_t(offsetof(VM, ticks));
-constexpr std::int32_t kVmEntryBlame = std::int32_t(offsetof(VM, entryBlame));
-constexpr std::int32_t kVmInterruptSet = std::int32_t(offsetof(VM, interruptSet));
 constexpr std::int32_t kVmFrameTop = std::int32_t(offsetof(VM, frameTop));
 constexpr std::int32_t kVmFrameLimit = std::int32_t(offsetof(VM, frameLimit));
 constexpr std::int32_t kArrayElems = std::int32_t(offsetof(JSArray, store));
@@ -392,8 +376,6 @@ constexpr std::int32_t kArrayPacked = std::int32_t(offsetof(JSArray, packed));
 constexpr std::int32_t kTypedData = std::int32_t(offsetof(JSTypedArray, data));
 constexpr std::int32_t kTypedLength = std::int32_t(offsetof(JSTypedArray, length));
 constexpr std::int32_t kTypedKind = std::int32_t(offsetof(JSTypedArray, kind));
-constexpr std::int32_t kTypedBuffer = std::int32_t(offsetof(JSTypedArray, buffer));
-constexpr std::int32_t kTypedByteOffset = std::int32_t(offsetof(JSTypedArray, byteOffset));
 constexpr std::int32_t kRareNative = std::int32_t(offsetof(Rare, native));
 constexpr std::int32_t kProxyTarget = std::int32_t(sizeof(JSObject) + offsetof(ProxyState, target));  // (of a `JSProxy`)
 constexpr std::int32_t kProxyHandler = std::int32_t(sizeof(JSObject) + offsetof(ProxyState, handler));
@@ -429,11 +411,9 @@ constexpr std::int32_t kViewTracking = std::int32_t(offsetof(ViewState, tracking
 constexpr std::int32_t kBufferData = std::int32_t(offsetof(BufferState, data));
 constexpr std::int32_t kBufferSize = std::int32_t(offsetof(BufferState, size));
 constexpr std::int32_t kBufferDetached = std::int32_t(offsetof(BufferState, detached));
-constexpr std::int32_t kBufferShared = std::int32_t(offsetof(BufferState, shared));
 constexpr std::int32_t kShapeId = std::int32_t(offsetof(Shape, id));
 constexpr std::int32_t kShapeAuxIds = std::int32_t(offsetof(Shape, auxIds));
 constexpr std::int32_t kShapeSlotHint = std::int32_t(offsetof(Shape, slotHint));
-constexpr std::int32_t kShapeMarks = std::int32_t(offsetof(Shape, marks));
 constexpr std::int32_t kShapeFlags = std::int32_t(offsetof(Shape, flags));
 constexpr std::int32_t kShapeCount = std::int32_t(offsetof(Shape, count));
 constexpr std::int32_t kShapeProto = std::int32_t(offsetof(Shape, proto));
@@ -621,7 +601,6 @@ public:
         return readsThis;
     }
     /// The most instructions of a function whose code may load constants from behind it (a load reaches a megabyte).
-    static constexpr std::uint32_t kPoolCode = 4000;
     /// A function whose code would be larger (tens of thousands of instructions of straight-line code, as a generated
     /// table builder has, at a few hundred bytes each) is left to the interpreter: it runs rarely for its size, and
     /// megabytes of code would stay mapped and in the caches for as long as the function lives.
@@ -1526,21 +1505,6 @@ private:
         a_.mov(dst, mem(s, kStrChars));
         a_.bind(done);
     }
-    /// The address of slot `index` of the global object, into rdx: its inline slots never change in number, so only a
-    /// slot outside them needs a load (of where they are now).
-    void globalSlot(std::uint32_t index)
-    {
-        JSObject* g = vm_.global;
-        if (index < g->h.aux) {
-            a_.movImm(RDX, reinterpret_cast<std::uint64_t>(&g->inl()[index]));
-        } else {
-            // The buffer moves when it grows: where it is now is read each time.
-            a_.movImm(RDX, reinterpret_cast<std::uint64_t>(&g->slots));
-            a_.mov(RDX, mem(RDX, 0));
-            if (index != g->h.aux)
-                a_.lea(RDX, mem(RDX, std::int32_t(8 * (index - g->h.aux))));
-        }
-    }
     /// The compiled code reads this cell: it must outlive the code, whatever the inline cache does next.
     void hold(ValidityCell* cell)
     {
@@ -1576,8 +1540,6 @@ private:
         Label back;
     };
     LazyDeque<CounterStub> counterStubs_;
-    Label lazyExit_;                              ///< the SSA code's one routine for its ways out (`emitSsaTails`)
-    Vec<std::uint64_t> exitBlock_;  ///< their records, the code's once it is made (moved: the buffer stays where it is)
     /// What a read site has found, of the kinds compiled code answers from: data properties, and (`absent`) no property.
     struct ReadEntry
     {
@@ -1601,23 +1563,14 @@ private:
     /// of the entry's shape have: the property's index. The accessor is watched then.
     bool ssaGetterRead(const PolyEntry& pe, std::uint32_t* index) const;
     std::vector<ReadEntry> ssaReadEntries(std::uint32_t i, bool failedToo = false) const;
-    bool ssaColdRead(std::uint32_t i) const;
-    static constexpr std::uint32_t kColdReadMisses = 256;
     /// The value of the global `GetGlobal` `i` reads, when it is taken for a constant (and watched from now on).
     bool ssaGlobalConst(std::uint32_t i, std::uint64_t* bits);
     /// The method `GetProp` `i` always finds on a prototype, when it is taken for a constant (and watched from now on).
     bool ssaMethodConst(std::uint32_t i, std::uint64_t* bits);
     /// The same of a captured variable, in the code of one function only.
     bool ssaUpvalConst(std::uint32_t i, std::uint64_t* bits);
-    /// What this code takes for constant still is, at instruction `i`: one look between two things that could change it.
-    void ssaAddHeld(std::uint32_t i, std::vector<unsigned>& regs) const;
-    void ssaEpochCheck(std::uint32_t i);
-    void ssaEpochSite(Label& bad);
     std::vector<std::pair<std::int32_t, Label*>> epochSites_;
     std::vector<std::pair<std::int32_t, Label*>> pollSites_;  ///< `Tier2Code::pollSites`, as they are made
-    bool epochSeen_ = false;
-    /// The typed array that value `v` is known to be, of kind `kind`, whose memory stays where it is; null when not known.
-    JSTypedArray* ssaKnownTyped(std::uint32_t v, ElemKind kind) const;
     void deliverInt(unsigned dst)
     {
         a_.or_(RAX, R14);
@@ -1949,12 +1902,6 @@ private:
         a_.cmp(RAX, RDX);
         a_.jcc(CNE, no);
     }
-    void needArray(Reg v, Label& bad)
-    {
-        needObject(v, bad);
-        a_.cmpI8(mem(v, kHdrCls), std::uint8_t(ObjClass::Array));
-        a_.jcc(CNE, bad);
-    }
     /// The shape with that id, if there is one now.
     const Shape* liveShape(std::uint32_t id) const
     {
@@ -2044,46 +1991,6 @@ private:
         a_.movqToX(x, tmp);
         a_.bind(done);
     }
-    /// The number in `v` as a double in xmm`x`, else `bad` (null: known to be a number). A double falls straight through;
-    /// an int32 is converted out of line. `tmp` (not `v`) is clobbered.
-    struct ColdInt
-    {
-        Label entry, back;
-        int x;
-        Reg v;
-    };
-    LazyDeque<ColdInt> coldInts_;
-    /// As `unboxDouble`, with `v` itself clobbered: an int32 is told from its bits first (the cold way converts them), then
-    /// the offset taken off in place.
-    void unboxDoubleInPlace(int x, Reg v, Label* bad)
-    {
-        a_.cmp(v, R14);
-        coldInts_.emplace_back();
-        ColdInt& c = coldInts_.back();
-        c.x = x;
-        c.v = v;
-        a_.jcc(CAE, c.entry);
-        a_.sub(v, RBP);
-        if (bad)
-            a_.jcc(CB, *bad);  // below the first double: not a number
-        a_.movqToX(x, v);
-        a_.bind(c.back);
-    }
-    void unboxDouble(int x, Reg v, Reg tmp, Label* bad)
-    {
-        a_.mov(tmp, v);
-        a_.sub(tmp, RBP);
-        if (bad)
-            a_.jcc(CB, *bad);  // below the first double: not a number
-        a_.cmp(v, R14);
-        coldInts_.emplace_back();
-        ColdInt& c = coldInts_.back();
-        c.x = x;
-        c.v = v;
-        a_.jcc(CAE, c.entry);
-        a_.movqToX(x, tmp);
-        a_.bind(c.back);
-    }
     /// The int32 a number in `src` converts to, into `dst`: a plain int32, or a double that truncates without going out of
     /// range (NaN and the rest go to `bad`). Clobbers rdx and xmm0.
     void int32From(Reg dst, Reg src, Label& bad)
@@ -2161,16 +2068,6 @@ private:
     }
     /// xmm0 as a boxed double in rax; every NaN becomes the canonical one.
     void boxDouble0() { boxDouble(0); }
-    /// Whether double arithmetic takes three operands.
-    static bool hasAvx()
-    {
-#if defined(__x86_64__)
-        static const bool avx = __builtin_cpu_supports("avx");
-        return avx;
-#else
-        return true;
-#endif
-    }
     /// xmm`x` as a boxed double in rax; every NaN becomes the canonical one.
     void boxDouble(int x) { boxDoubleTo(RAX, x); }
     void boxDoubleTo(Reg dst, int x, bool tame = false)
@@ -2381,7 +2278,6 @@ private:
     bool megaTable();
     void megaFind(Label& bad);
     void wordName();
-    void slotLoad();
     void cachedWrite(std::uint32_t i, const Ins& in, const InlineCache* ic, Label& done, Label& bad);
     void megaPut(std::uint32_t i, const Ins& in, Label& bad);
     void trapCall(std::uint32_t i, Label& join);
@@ -2448,7 +2344,6 @@ private:
     void writeCallSite(std::int32_t* at, Label& interpreter, bool spread, bool apply = false);
     void writeElemSites(std::int32_t* at, Label& helper, Label& helperRead);
     friend void* const* siteTable(VM& vm, CodeBlock* code);
-    void ssaGenOp(std::uint32_t i);
     static Mem genField(Reg obj, std::int32_t field);
     void yieldInLine(std::uint32_t i, const Ins& in);
     void awaitedValue(Reg v);
@@ -2461,24 +2356,6 @@ private:
     void putGlobal(std::uint32_t i, const Ins& in);
     void initProp(std::uint32_t i, const Ins& in);
 
-    // ---- the SSA tier (ssa_emit.cpp); `ssa_` is null otherwise ----
-public:
-    Tier2Code* compileSsa(ssa::Graph& g, Tier1Code* base);
-    void lirBuild(const ssa::Graph& g, lir::Func& f);
-    void lirPlan(const ssa::Graph& g);
-    bool ssaQuietStore(std::uint32_t i, std::uint32_t vx) const;
-    std::vector<std::uint8_t> lirGone_;     ///< per element access in place: its checks are not needed (`lir::checkElim`)
-    std::vector<std::uint8_t> lirChecked_;  ///< per plain element read: a later access relies on its checks
-    bool ssaSpecLoad(std::uint32_t i);
-    bool ssaSpecCall(std::uint32_t i);
-    bool ssaElemQuiet(std::uint32_t i) const;
-    bool ssaElemMixed(std::uint32_t i) const;
-    const char* ssaWhy_ = "";
-    WaitingFrame waiting_;
-    int ssaOn_ = 2;  ///< SCRIPT_VM_SSA: 1 every instruction through the frame, 2 the fast paths too
-
-private:
-    const ssa::Graph* ssa_ = nullptr;
     /// The graph tier (graph_emit.cpp): a template that runs in its code, and where its long way comes back (an instruction
     /// may be there more than once).
     friend struct GraphLower;
@@ -2489,138 +2366,15 @@ private:
     Label* back_ = nullptr;
     Label* way_ = nullptr;  ///< where the jump being emitted goes, for the graph tier (null: `at_` of its target)
     bool ssaCtor_ = false;  ///< made for frames `new` makes too
-    /// Registers from the frame's first to past the largest frame a direct call pushes (`ssaDirectCall`); 0 for none.
+    /// Registers from the frame's first to past the largest frame a direct call pushes; 0 for none.
     /// The ways in check the stack limits for that once, and the calls do not.
     std::uint32_t limitNeed_ = 0;
     void ssaEntryLimits(Reg regs, Reg frame, std::int32_t drop, Label& out);
-    /// Per instruction: a read whose value is known from one before it (`ssaLoadElim`), which is its value then.
-    std::vector<std::uint8_t> elim_;
-    /// Per value, where it is first and last needed, and per instruction, where its operands are read (the plan's numbering).
-    std::vector<std::int32_t> firstPos_, lastPos_, usePos_;
-    /// What a loop's head is aligned to (0: not).
-    std::int32_t loopAlign_ = []() {
-#if defined(SCRIPT_JIT_ENV_OVERRIDE)
-        if (const char* e = std::getenv("SSA_LOOPALIGN"))
-            return std::int32_t(std::atoi(e));
-#endif
-        return std::int32_t(16);  // (32 and 64 measured no better over the micro suite)
-    }();
-    /// A value that lives in a slot is in a register too, for instructions of one block that clobber none: from the
-    /// instruction that makes it (`def`) or first reads it there to the last that reads it.
-    struct Keep
-    {
-        std::uint32_t v;
-        std::int32_t from, to;
-        bool def;
-        int reg;
-    };
-    std::vector<Keep> keeps_;          ///< by `from`
-    std::size_t keepNext_ = 0;
-    std::vector<std::size_t> keepOn_;  ///< those in their registers here
-    std::vector<std::int32_t> blockEnd_;
-    void ssaPlanKeeps(const ssa::Graph& g, const std::vector<std::int32_t>& first, const std::vector<std::int32_t>& last,
-                      const std::vector<std::int32_t>& clob, const std::vector<std::pair<std::int32_t, std::int32_t>>& blockPos,
-                      const std::vector<std::vector<std::int32_t>>& uses);
-    void ssaKeepsDrop(std::int32_t pos);
-    void ssaKeepsAt(std::int32_t pos);
-    void ssaKeepsDefined(std::int32_t pos);
-    void ssaKeepsEnd();
-    std::uint32_t curIns_ = 0;  ///< the instruction being emitted
-    /// A compare whose boolean only the jump that ends its block tests (`ssaFusedJump`): the jump (none: `~0u`), and the
-    /// condition the flags hold for true. No code between the two changes the flags.
-    std::uint32_t fusedAt_ = ~0u;
-    Cond fusedCond_ = CE;
-    std::uint32_t ssaFusedJump(std::uint32_t i) const;
-    /// Finds those reads, given what `ssaPlan` decided, and makes the earlier values theirs in the graph; false when none.
-    bool ssaLoadElim(ssa::Graph& g);
-    /// Where an SSA value is: a constant (no code makes it), or a stack slot of this code's frame.
-    struct SVal
-    {
-        std::int32_t slot = -1;
-        bool isConst = false;
-        std::uint64_t bits = 0;
-        std::uint8_t rep = 0;   ///< kRepTagged, kRepI32 or kRepF64
-        std::int8_t reg = -1;   ///< its register for its whole life (a Reg, or an xmm number for a double), or -1
-    };
-    static constexpr std::uint8_t kRepTagged = 0, kRepI32 = 1, kRepF64 = 2;
-    std::int32_t moveRoom_ = 0;  ///< bytes pushed below the slots while a parallel move holds its values there
-    std::vector<std::uint8_t> native_;   ///< per instruction: done in place (nothing is clobbered), as planned
-    std::vector<std::uint8_t> intArith_, dblArith_;  ///< per instruction: planned int32 / double arithmetic
-    /// Per register: its slot can never hold a cell (every value of it is a number, it is no call's argument; an OSR entry
-    /// clears an old cell there). A return or a call window overwrites it without a look.
-    std::vector<std::uint8_t> neverCell_;
-    std::vector<std::uint8_t> nonNeg_;  ///< per value: an int32 that is never below zero (no -0 to make, no sign to check)
-    std::vector<std::uint8_t> wrapOk_;  ///< per value: an int32 add whose every use truncates to int32 (it may wrap)
-    /// Per value: an int32 step by one (`i++`, `i--`) that cannot overflow, as the loop's test bounds its operand
-    /// (`i < n` with `n` an int32 on every way to the loop's head, or on the only way to the step).
-    std::vector<std::uint8_t> noOvf_;
-    std::vector<std::uint8_t> noBound_;  ///< per element read in place: the loop's test has put its index below the length
-    /// (value, shape, slot) of objects whose slot holds a number now: read as one or stored into in this block, with
-    /// nothing since that could store a cell there (`ssaForgetShapes`, a store of a value that may be one).
-    std::vector<std::array<std::uint32_t, 3>> slotNum_;
-    /// Per phi such a step relies on: 1 it is below the largest int32, 2 above the smallest. The ways in from other code
-    /// at its loop's head test that (the ways from this code are the tests themselves).
-    std::vector<std::uint8_t> ovfGuard_;
-    std::vector<std::uint8_t> zeroOk_;  ///< per value: an int32 product no use of which tells a negative zero from zero
-    bool hasLoc(std::uint32_t v) const { return sval_[v].slot >= 0 || sval_[v].reg >= 0; }
-    void storeTagged(std::uint32_t v, Reg src);
-    void loadI32(std::uint32_t v, Reg dst, Label* bad);
-    void loadF64(std::uint32_t v, int x, Label* bad);
-    /// An overflow of an add made over its first operand: the operand is put back before the exit.
-    struct Undo
-    {
-        Label label;
-        Label* bad;
-        bool add;
-        Reg to;
-        int from;  ///< a register, or -1: `imm`
-        std::int32_t imm;
-    };
-    LazyDeque<Undo> undos_;
-    void ssaDefI32(std::uint32_t i, Reg from = RAX);
-    Reg defI32Reg(std::uint32_t i) const;
-    int defF64Reg(std::uint32_t i) const;
-    void ssaDefF64(std::uint32_t i, int x, bool tame = false);
-    bool ssaArithF64(std::uint32_t i);
-    bool ssaNative(std::uint32_t i);
     bool ssaPutFast(std::uint32_t i) const;
     bool ssaGlobalFast(std::uint32_t i) const;
-    bool ssaPlan(const std::vector<std::vector<ssa::Bits>>& liveAfter);
-    int ssaElemPlan(std::uint32_t i, bool put, ElemKind* kind);
-    std::uint8_t ssaElemKinds(std::uint32_t i) const;
-    void ssaKindReads(std::uint32_t i, std::uint32_t vb, Reg o, Reg index, std::uint8_t kinds, Label& bad, Label& missing,
-                      Label& other, Label& done);
-    LazyDeque<std::function<void()>> ssaStubs_;  ///< short ways that seldom run, emitted after the function's code
-    bool ssaGetElem(std::uint32_t i);
-    bool ssaArrayIterPristine();
-    void ssaIter(std::uint32_t i);
-    Mem ssaIndexed(Reg base, Reg index, std::uint8_t scale) const;
-    Reg ssaIndex(std::uint32_t v, Label& bad);
-    void ssaNeedTyped(std::uint32_t v, Reg r, ElemKind kind, Label& bad);
-    Mem ssaTypedPlace(std::uint32_t i, std::uint32_t vb, std::uint32_t vi, ElemKind kind, Label& bad);
-    bool ssaPutElem(std::uint32_t i, const ssa::Bits& liveAfter);
-    void ssaNeedArray(std::uint32_t v, Reg r, ObjClass cls, Label& bad);
-    void ssaIn(std::uint32_t i);
-    void loadToInt32(std::uint32_t v, Reg dst, Label& bad);
-    std::vector<std::vector<std::pair<std::uint32_t, int>>> loopCache_;  ///< per loop header: (value, register)
-    std::vector<std::uint32_t> loopLast_;                                ///< per cached loop header: its last block
-    std::vector<std::pair<std::uint32_t, std::int8_t>> cacheSaved_;
-    /// Per loop header with `LoopGuards::nums`: (boxed value, the xmm that holds it as a double from the head to the
-    /// loop's last block); `numOn_`: those of the loop being made.
-    std::vector<std::uint64_t> hoistedIs_;  ///< per value: the bits a read on the way into its loop checked it to be (0: none)
-    std::vector<std::vector<std::pair<std::uint32_t, int>>> ssaLoopNums_;
-    std::vector<std::pair<std::uint32_t, int>> numOn_;
-    int numRegOf(std::uint32_t v) const
-    {
-        for (const auto& [n, x] : numOn_)
-            if (n == v)
-                return x;
-        return -1;
-    }
-    std::uint32_t cacheEnd_ = 0;
-    /// The SSA code keeps values in R21 and R22 (arm64 x25, x26), which the code that called it may keep its own in
+    /// Optimized code keeps values in R21 and R22 (arm64 x25, x26), which the code that called it may keep its own in
     /// across the call: saved in two slots (from `keptSlot_`) where the code is entered, and put back on each way out. No
-    /// other code writes them, so a value there stays across calls, helpers and templates (`ssaPlan`).
+    /// other code writes them, so a value there stays across calls, helpers and templates.
     bool usesKept_ = false;
     std::int32_t keptSlot_ = 0;
     bool usesX29_ = false;  ///< the same of x29, which only the graph tier's code has values in
@@ -2646,353 +2400,7 @@ private:
             a_.rawMem(A64::At::LdrX, 29, 28, 24 + 8 * keptSlot_);
 #endif
     }
-    void ssaLoadLoopCache(std::uint32_t h, Label* bad = nullptr);
-    /// Per loop header: checks on each way in from before the loop, whose facts hold in all of it (an SSA value's kind
-    /// never changes). `ints`: phis made int32 whose input from before the loop is checked; `arrays`, `typed`: values the
-    /// loop does not write that it reads elements of.
-    using KindGuard = std::pair<std::uint32_t, std::uint8_t>;  ///< a value and `kVIntArr` or `kVNumArr`
-    struct LoopGuards
-    {
-        std::vector<std::uint32_t> ints, arrays, typed;
-        std::vector<std::uint32_t> intParams;  ///< parameters the loop reads and does not write, profiled int32 only
-        /// Boxed values from before the loop, in registers it does not write, that its sums and products read as doubles:
-        /// checked to be numbers on the way in and unboxed there once, into a register the loop keeps (`ssaLoopNums_`).
-        std::vector<std::uint32_t> nums;
-        std::vector<std::uint32_t> globals;    ///< `GetGlobal`s of the loop read once, on the way in (`ssaHoisted_`)
-        /// Values the loop does not write that its string reads take for strings (`s[i]`, `s.charCodeAt(i)`): checked
-        /// once on the way in, and the reads in the loop (and `s.length`) check nothing (`ssaStrKnown`).
-        std::vector<std::uint32_t> strs;
-        /// In a loop that changes no shape (`ssaLoopKeepsShapes`): the slots of String.prototype its method reads read,
-        /// with what they hold now, checked once on the way in (the prototype's shape, then each slot); the reads in the
-        /// loop are those values (`protoKnown_`).
-        std::vector<std::pair<std::uint32_t, std::uint64_t>> protoSlots;
-        /// Arrays of int32s or of doubles whose kind is checked on the way in. The loop's code reaches the runtime by its
-        /// cold paths only, and each checks them again after its call (`emitColdPaths`).
-        std::vector<KindGuard> kinds;
-        /// Objects the loop reads a property of in one shape and does not replace, in a loop that changes no shape
-        /// (`ssaLoopKeepsShapes`): the shape is checked once on the way in, and the reads in the loop check nothing.
-        std::vector<std::pair<std::uint32_t, std::uint32_t>> shapes;
-        /// In such a loop too: own data properties of those objects the loop reads (it stores none), read once on the way
-        /// in after the shape (`ssaHoisted_`); the reads in the loop are those values.
-        /// As `Prop::index`: not a slot but the `length` of an array (`Prop::shape` is 0), read on the way in when the loop
-        /// stores nothing and so changes no array.
-        static constexpr std::uint32_t kLenIndex = 0xFFFFFFFFu;
-        struct Prop
-        {
-            std::uint32_t at, obj, shape, index;
-            /// A number slot the loop stores too, by one store of its head block after this read, of this object
-            /// (`o.x = o.x + d`): the value stored, which is what the slot holds on each way back, so the read's value
-            /// takes it there (as a phi would) and the slot is read on the way in only. The store stays where it is.
-            std::uint32_t carry = ssa::kNone;
-            /// The function the slot is checked to hold on the way in (0: none): the callee of a Math call the loop makes
-            /// in place, which then compares nothing (`hoistedIs_`).
-            std::uint64_t expect = 0;
-        };
-        std::vector<Prop> props;
-        /// The `JNotCode`s of the loop that test such a value and leave the code when they fail: tested on the way in
-        /// instead (`codeKnown_`).
-        std::vector<std::uint32_t> codes;
-        /// The `New`s made in place of a constant constructor in such a loop: their tests made on the way in (`newKnown_`).
-        std::vector<std::uint32_t> news;
-        /// The box the loop keeps in `kPromX` (`promBox_`): read there on the way in, checked unwatched and holding no cell.
-        std::uint32_t box = ssa::kNone;
-        /// In such a loop too: a value the loop does not replace and the `JNotGetter` that tests it (a prototype getter run
-        /// in place). The test is made once on the way in (shape, validity, the holder's slot); the site tests nothing
-        /// (`getterKnown_`).
-        std::vector<std::pair<std::uint32_t, std::uint32_t>> getters;
-        /// The instructions of the miss paths of the tested `JNotGetter`s in the loop (their own and an enclosing loop's), as
-        /// [from, to): not run in the loop, so its scans pass over them (`ssaLoopNext`).
-        std::vector<std::pair<std::uint32_t, std::uint32_t>> miss;
-        /// The global object's epoch, checked once on the way in: the loop stores no global and runs only its own code
-        /// (its cold paths check it again after their call), so its reads of constant globals check nothing.
-        bool epoch = false;
-    };
-    /// The instructions of the loops whose epoch is checked on the way in (`LoopGuards::epoch`), as [start, end).
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> epochLoops_;
-    bool ssaEpochKnownAt(std::uint32_t i) const
-    {
-        for (const auto& [from, to] : epochLoops_)
-            if (from <= i && i < to)
-                return true;
-        return false;
-    }
-    std::vector<std::uint8_t> ssaHoisted_;  ///< per instruction: a `GetGlobal` or `GetProp` read before its loop
-    std::vector<std::uint8_t> slotCarried_;  ///< per value: that of a read with `LoopGuards::Prop::carry`
-    /// The other stores of a loop into a carried slot, through another value than the carried read's object, each with
-    /// that object: the store leaves the code when the two are one object (`ssaNotSame`), so the register stays right.
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> aliasChecks_;
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> notSame_;  ///< pairs of values checked in this block
-    void ssaNotSame(std::uint32_t i, std::uint32_t v);
-    /// A constant object (a global that stays, a function's own object) is a value of its own wherever it is read. Per
-    /// instruction of a loop whose way in checks such an object's shape (`LoopGuards::shapes`, under the first value of
-    /// the object the loop reads through): that value and the shape, which the read or store here takes as known.
-    /// Per value: the value of its object that the checks and `slotNum_` go by.
-    std::vector<std::uint32_t> constSiteRep_, constSiteShape_, constRep_;
-    void ssaConstShape(std::uint32_t i, std::uint32_t v);
-    std::uint32_t slotObj(std::uint32_t v) const { return v < constRep_.size() && constRep_[v] != ssa::kNone ? constRep_[v] : v; }
-    std::vector<std::uint32_t> strLoops_;   ///< the loop headers that have `LoopGuards::strs`
-    void ssaHoistedProp(const LoopGuards::Prop& p, Label& bad, bool checkShape);
-    std::vector<std::uint8_t> codeKnown_;  ///< per instruction: a `JNotCode` tested on the way into its loop
-    std::vector<std::uint8_t> newKnown_;   ///< per instruction: a `New` tested on the way into its loop
-    void ssaCodeIs(std::uint32_t vf, CodeBlock* callee, std::uint64_t uid, Label& no);
-    void ssaCodeTest(std::uint32_t j, Label& no);
-    std::vector<std::uint8_t> protoKnown_;  ///< per instruction: a String.prototype method read of `LoopGuards::protoSlots`
-    std::vector<std::uint8_t> getterKnown_;  ///< per instruction: a `JNotGetter` of `LoopGuards::getters`
-    void ssaGetterGuard(std::uint32_t v, std::uint32_t i, Label& bad);
-    bool ssaSureCodeTest(std::uint32_t p) const;
-    bool ssaGetterMiss(std::uint32_t i, std::uint32_t& from, std::uint32_t& to) const;
-    /// The instruction after `i` in a scan of loop `h`, past the miss paths its tests on the way in rule out.
-    std::uint32_t ssaLoopNext(std::uint32_t h, std::uint32_t i) const
-    {
-        i = opt::nextOf(*code_, i);
-        for (bool moved = true; moved;) {
-            moved = false;
-            for (const auto& [from, to] : loopGuards_[h].miss)
-                if (i == from) {
-                    i = to;
-                    moved = true;
-                }
-        }
-        return i;
-    }
-    void ssaProtoGuards(const LoopGuards& lg, Label& bad);
-    bool ssaCalleeKnown(std::uint32_t v, JSFunction* f) const;
-    /// Whether `v` is a string at the instruction being emitted: a loop around it checked that on the way in. (A string is
-    /// a string for its life; joining a rope or widening its bytes changes the cell in place, not what it is.)
-    bool ssaStrKnown(std::uint32_t v) const
-    {
-        for (std::uint32_t h : strLoops_) {
-            const ssa::Block& hb = ssa_->blocks[h];
-            if (hb.start <= curIns_ && curIns_ < hb.loopEnd &&
-                std::find(loopGuards_[h].strs.begin(), loopGuards_[h].strs.end(), v) != loopGuards_[h].strs.end())
-                return true;
-        }
-        return false;
-    }
-    /// `needString` of value `v` in `r`, unless `ssaStrKnown`.
-    void needStringV(std::uint32_t v, Reg r, Label& bad)
-    {
-        if (!ssaStrKnown(v))
-            needString(r, bad);
-    }
-    /// The value register `r` holds right before instruction `j` (kNone when that is not one value).
-    std::uint32_t ssaValueBefore(std::uint32_t j, unsigned r) const;
-    void ssaPlanStrings();
-    /// The read of global `i` into its value's place; `bad` when the global object has changed (`ssaGetGlobal`).
-    void ssaGlobalRead(std::uint32_t i, Label& bad);
-    std::vector<LoopGuards> loopGuards_;
-    void ssaLoopGuards(std::uint32_t from, std::uint32_t to);
-    bool ssaSmall(std::uint32_t i, const ssa::Bits& liveAfter);
-    void ssaEqualsCore(std::uint32_t i, bool loose, Label& bad, Label& eq, Label& ne);
-    void ssaEqualsInt(std::uint32_t i, Reg x, std::int32_t k, bool loose, Label& bad, Label& eq, Label& ne);
-    template <class Emit>
-    void ssaEqualEdges(std::uint32_t b, bool eqTaken, Emit emit);
-    bool intConst(std::uint32_t v) const { return sval_[v].isConst && JSValue::raw(sval_[v].bits).isInt32(); }
-    bool ssaTypeOf(std::uint32_t i);
-    bool ssaTypeofNumber(std::uint32_t i);
-    /// Per `typeof`: whether this compile takes it for "number" (1) or not (2), decided once; 0: not asked yet.
-    std::vector<std::uint8_t> typeofTaken_;
-    /// Per block: the one way its conditional jump takes, decided before the code runs (`ssa::build`); -1: either.
-    std::vector<std::int8_t> ssaWay_;
-    /// The blocks whose way a guard stands for: where it fails, the baseline code may take the other one (`ssaDecide`).
-    std::vector<std::uint8_t> ssaGuessed_;
-    bool ssaDecide(const ssa::Graph& g);
-    bool ssaMadeObject(const ssa::Graph& g, std::uint32_t v) const;
-    std::uint64_t ssaMadeAs(std::uint32_t v) const;
-    bool ssaAbsentConst(const ssa::Graph& g, std::uint32_t i, std::uint64_t* bits);
-    void ssaTypeofGuard(std::uint32_t i);
-    bool ssaConstStrings(std::uint32_t va, std::uint32_t vb, bool* same) const;
-    bool ssaStringConst(std::uint32_t v) const;
-    void ssaEqualsString(std::uint32_t i, JSValue k, Label& eq, Label& ne, std::uint32_t other = ssa::kNone);
-    bool ssaTypeofConst(std::uint32_t va, std::uint32_t vb, std::uint32_t* v, std::uint64_t* bits);
-    template <typename Then>
-    void ssaRelation(std::uint32_t i, std::uint32_t va, std::uint32_t vb, std::int32_t imm, bool isImm, Label& bad,
-                     Then then);
-    void ssaSaveRegs();
-    void ssaRestoreRegs();
-    std::vector<int> ssaLiveRegs() const;
-    std::int32_t ssaSaveRegs(const std::vector<int>& regs);
-    void ssaRestoreRegs(const std::vector<int>& regs);
-    std::vector<SVal> sval_;
-    /// While emitting: the value each register holds (`name_`) and what its frame slot holds (`frame_`, kNone: not known).
-    std::vector<std::uint32_t> name_, frame_;
-    struct Fact
-    {
-        std::uint32_t v;
-        std::uint8_t bits;
-        std::uint32_t shape;
-    };
-    struct EdgeState
-    {
-        std::vector<std::uint32_t> frame;
-        std::vector<Fact> facts;  ///< what is known of values as the edge leaves, by value
-    };
-    std::vector<Fact> ssaFacts();
-    std::vector<std::vector<Fact>> headerFacts_;  ///< per loop header: what its code takes as known (OSR checks it)
-    std::vector<std::vector<EdgeState>> edgeIn_;     ///< per block: the frame state of each forward edge into it
-    std::vector<std::vector<std::uint32_t>> headerFrame_;  ///< per loop header: the frame state its code takes as given
-    std::vector<Label> blockLabel_;
-    bool ssaFailed_ = false;
-    Mem slotOf(std::uint32_t v) const
-    {
-        if (v < virt_.size() && virt_[v])
-            virtRead_ = true;  // (an object never made has no place: the code is not taken, `ssaPlanVirtual`)
-        return mem(RSP, moveRoom_ + 8 + 8 * sval_[v].slot);
-    }
-    /// Per value: an object `new` makes in place that nothing reads but what it stored, in its block, and that no allocation
-    /// or call meets alive (`ssaPlanVirtual`). It is never made; an exit that finds it live makes it (`scriptVmSsaExit`).
-    std::vector<std::uint8_t> virt_;
-    struct VirtField
-    {
-        std::uint32_t index, value;  ///< the slot, and the value stored (none: `bits`, a constant)
-        std::uint64_t bits;
-    };
-    struct VirtObject
-    {
-        std::uint32_t at, shape, aux;
-        std::vector<VirtField> fields;
-        /// 0 an object; 1 a box (`fields[0]` what it holds); 2 a function of `child` (`boxes` the values of its variables'
-        /// boxes, each a box never made, `fields` what they hold).
-        std::uint8_t kind = 0;
-        CodeBlock* child = nullptr;
-        std::vector<std::uint32_t> boxes = {};
-    };
-    std::vector<VirtObject> virtObjs_;
-    std::vector<std::uint32_t> virtOf_;  ///< per value: its `virtObjs_` entry
-    mutable bool virtRead_ = false;
-    bool ssaPlanVirtual(const ssa::Graph& g, const std::vector<std::vector<ssa::Bits>>& liveAfter);
-    /// The arrays the block being made began to walk (`IterInit` of a plain array, anything else left the code), with no
-    /// instruction since that could change one: `state` is the int32 `index`, the next element of `array` to give.
-    struct IterFact
-    {
-        std::uint32_t state, array, index;
-    };
-    std::vector<IterFact> iterFacts_;
-    bool ssaPlanVirtualClosures(const ssa::Graph& g, const std::vector<std::vector<ssa::Bits>>& liveAfter);
-    /// A loop's head phi of objects never made (`ssaPlanLoopVirtual`): one of a shape made in place before the loop, one
-    /// made in place in it. Its fields are phis; what reads it reads them; an exit makes it, the edge out of the loop too.
-    bool ssaPlanLoopVirtual(ssa::Graph& g);
-    /// Per value: the values an object made before such a loop stored, alive where it is (its fields' phis take them).
-    std::vector<std::vector<std::uint32_t>> virtFeeds_;
-    /// A phi of a block after the loop that takes an object never made: made on that edge (`ssaEdge`) into the slot of
-    /// the phi's register, then moved.
-    void ssaMakeVirtual(std::uint32_t from, std::uint32_t v, unsigned r);
-    /// A box an innermost loop writes and reads, kept in `kPromX` (its raw bits) through the loop (`ssaPlanPromBox`):
-    /// its reads there are that register, its writes store to it and to the box (the box always holds what it holds, so
-    /// an exit needs nothing). No loop: kNone.
-    static constexpr int kPromX = 15;
-    /// The box a loop from `h` could keep in `kPromX` (`promBox_`), by what it reads and writes alone; kNone.
-    std::uint32_t ssaPromCandidate(const ssa::Graph& g, std::uint32_t h);
-    std::uint32_t promBox_ = ssa::kNone, promHead_ = 0, promFrom_ = 0, promTo_ = 0;
-    std::vector<std::uint8_t> boxProm_;  ///< per instruction: a GetBox or PutBox of `promBox_` in its loop
-    std::vector<std::uint8_t> boxF64_;   ///< per GetBox: read as a double (one of a box such a loop may keep; checked)
-    void ssaPromBoxLoad(Label& bad);
-    bool mayBeCell(std::uint32_t v) const
-    {
-        return !(vDef_[v] & (kVNotCell | kVInt | kVBool));
-    }
-    void loadValue(std::uint32_t v, Reg r);
-    void ssaSync(std::vector<unsigned> regs, const ssa::Bits& live, const std::vector<std::uint8_t>& clobber);
-    std::vector<unsigned> ssaSyncSet(std::vector<unsigned> regs, const ssa::Bits& live,
-                                     const std::vector<std::uint8_t>& clobber);
-    void ssaSyncEmit(const std::vector<unsigned>& set);
-    struct ColdPath
-    {
-        std::uint32_t i;
-        HelperFn helper;
-        std::vector<std::uint32_t> name, frame;
-        std::vector<unsigned> set;
-        std::uint32_t def;
-        unsigned dst;
-        Label* entry;
-        Label* join;
-        ssa::Bits liveAfter;
-        std::int8_t defReg;  ///< the register `def` is in here (`Keep`)
-        struct More
-        {
-            std::uint32_t def;
-            unsigned dst;
-            std::int8_t reg;
-        };
-        std::vector<More> more;  ///< the values of the further registers the helper writes (boxed), as `def`, `dst` and `defReg`
-        std::vector<KindGuard> kinds;  ///< what the loops around it take as known (`LoopGuards::kinds`)
-        bool epoch = false;             ///< a loop around it takes the epoch as checked (`LoopGuards::epoch`)
-        bool promBox = false;           ///< in the loop whose box is kept in a register (`promBox_`): read again after
-    };
-    std::vector<std::uint8_t> elemNum_;  ///< per GetElem: the elements are taken as int32s (1) or numbers (2)
-    LazyDeque<ColdPath> coldPaths_;
-    void ssaPairsTest(std::uint32_t i, Label& no);
-    void ssaTableIter(Reg iterator, Reg next, std::uint8_t how, Label& other);
-    void ssaTableStep(Reg state, Label& cold);
-    void ssaIterPair(std::uint32_t i);
-    void ssaAsyncRet(std::uint32_t i);
-    void ssaColdCall(std::uint32_t i, HelperFn helper, const ssa::Bits& liveAfter, Label& entry, Label& join);
-    void emitColdPaths();
-    void ssaGeneric(std::uint32_t i, const ssa::Bits& liveAfter);
-    void ssaStepJump(std::uint32_t b, std::uint32_t i);
-    void ssaEdge(std::uint32_t from, std::uint32_t to, bool last = false);
-    bool ssaPlainEdge(std::uint32_t from, std::uint32_t to) const;
-    bool ssaPlainBackEdge(std::uint32_t from, std::uint32_t to) const;
-    /// `stores`: a store into a property its object has is let be (shapes hold; what such slots hold may change).
-    bool ssaLoopKeepsShapes(std::uint32_t h, bool stores = false) const;
-    bool ssaPollAtHead() const noexcept { return Asm::kPollAtHead && Asm::kPatchesPoll && !*vm_.interruptSet; }
-    void ssaTakePlainEdge(std::uint32_t to);
-    bool ssaNextBlock(std::uint32_t from, std::uint32_t to) const;
-    void ssaEdgeMoves(std::uint32_t from, std::uint32_t to);
-    bool ssaWildCarry(std::uint32_t to, const LoopGuards::Prop& c) const;
-    void ssaTameCarries(std::uint32_t to);
-    void ssaEnterBlock(std::uint32_t b);
-    void emitSsaTails();
-    // M2: what is known of values, exits, and the instructions done in place.
-    /// Per value: the kind of the typed array it is where `kVTyped` is known of it (0xFF: no such place).
-    std::vector<std::uint8_t> typedKind_;
-    static constexpr std::uint8_t kVInt = 1, kVObj = 2, kVBool = 4, kVNotCell = 8, kVArray = 16, kVTyped = 32;
-    /// An array of int32s, of doubles: true only until the runtime runs, which can change the kind (`ssaForgetShapes`).
-    static constexpr std::uint8_t kVIntArr = 64, kVNumArr = 128, kVKinds = kVIntArr | kVNumArr;
-    std::vector<KindGuard> ssaKindGuardsAt(std::uint32_t i) const;
-    std::vector<std::uint32_t> kindLoops_;  ///< the loop headers that have `LoopGuards::kinds`
-    /// Per element access of a constant array whose kind its loop checks on the way in (`LoopGuards::kinds`, under the
-    /// first value met for the array): that value and the kind, which the access takes as known (`ssaConstKind`).
-    std::vector<std::uint32_t> constKindRep_;
-    std::vector<std::uint8_t> constKindBit_;
-    void ssaConstKind(std::uint32_t i, std::uint32_t v);
-    std::uint8_t ssaKindsOf(std::uint32_t i, std::uint32_t v) const;
-    std::vector<std::uint8_t> vDef_;     ///< per value: what its definition proves
-    /// Per value that is a double in a register or a slot: 1 when its NaN, if it is one, is one that is boxed by adding
-    /// the offset with no test (`boxDoubleTo`): the canonical NaN, and on x86-64 the processor's own as well (0xFFF8...,
-    /// what an invalid operation makes there), each with either sign; none of them runs into the tags. So: a number read from a boxed value, an int32 made a double, and what sums,
-    /// differences, products, quotients and square roots make of such values. 2: not so on some way that makes the
-    /// value (a double out of a typed array or a C function can be any NaN).
-#if defined(__aarch64__)
-    static constexpr bool kTameEitherSign = false;  // (a canonical NaN negated is not the canonical one)
-#else
-    static constexpr bool kTameEitherSign = true;
-#endif
-    std::vector<std::uint8_t> vTame_;
-    bool tameIn(std::uint32_t v) const
-    {
-        return v == ssa::kNone || sval_[v].isConst || sval_[v].rep != kRepF64 || vTame_[v] == 1;
-    }
-    std::vector<std::uint8_t> vKnown_;   ///< per value: what is known of it here (forgotten at block heads)
-    std::vector<std::uint32_t> vShape_;  ///< per value: its object's shape, known here (0: not known)
-    std::vector<std::uint32_t> touched_; ///< values with something in vKnown_ or vShape_ beyond vDef_
-    struct SsaExit
-    {
-        std::uint32_t i;
-        std::vector<std::uint32_t> name, frame;
-        ssa::Bits live;
-        Label label;
-        int kind = 0;  ///< 0: before instruction i (it runs in the interpreter); 1: after it (it has run); 2: the code makes way for a new compile; 3: on in the baseline code at i; 4: as 2, a value speculation failed; 7, 8: as 0 and 1, an array of another kind than a loop took as known
-    };
-    LazyDeque<SsaExit> ssaExits_;
-    std::int64_t exitAt_ = -1;
-    Label* exitLabel_ = nullptr;
-    ssa::Bits liveBefore_;  ///< registers live before the instruction being emitted
-    ssa::Bits curLiveAfter_;  ///< and after it
-    Label& ssaExit(std::uint32_t i);
-    Label& ssaGoOn(std::uint32_t i);
-    void ssaImmature(std::uint32_t i);
-    /// `new` made in place by the SSA tier: a plain constructor that only stores its arguments and constants into new
+    /// `new` made in place by the optimizing compiler: a plain constructor that only stores its arguments and constants into new
     /// properties of `this`.
     struct SsaNew
     {
@@ -3012,44 +2420,18 @@ private:
         std::vector<std::pair<const Box*, std::uint64_t>> keyBoxes;  ///< upvalues that must hold these private names
     };
     bool ssaNewPlan(std::uint32_t i, SsaNew* out, JSFunction* of = nullptr);
-    bool ssaNew(std::uint32_t i, const ssa::Bits& liveAfter);
-    void ssaNewGuards(std::uint32_t vf, SsaNew& p, Label& bad);
     JSValue ssaNewArrayPlan(std::uint32_t i);
-    void ssaNewArray(std::uint32_t i, const ssa::Bits& liveAfter);
-    /// `o.#x` (a `GetElem` whose site has found the private name): the name and the shape checked, the slot read.
-    bool ssaPrivateSite(std::uint32_t i) const;
-    bool ssaStringSite(std::uint32_t i) const;
-    void ssaStringRead(std::uint32_t i);
     void ssaSmallStrings();
-    /// Per instruction: a call of `Math.sqrt` and its kind (`mathOp`), the function the callee is, or was read as from a
-    /// global object's own data property; null when the site is not one.
-    std::vector<JSFunction*> mathOf_;
-    /// Per instruction: a call of a `DataView` method done in place (`ssaViewCall`), the method.
-    std::vector<JSFunction*> viewOf_;
-    std::vector<JSFunction*> pushOf_;  ///< per Call: `Array.prototype.push` with one argument, or `pop` (`ssaArrayCall`)
-    /// Per instruction: a call of a leaf native (`JSFunction::kLeaf`) the SSA code calls itself (`ssaLeafCall`).
-    std::vector<JSFunction*> leafOf_;
-    JSFunction* ssaLeafCallee(std::uint32_t i, std::uint32_t callee);
-    void ssaLeafCall(std::uint32_t i, JSFunction* f);
+    JSFunction* ssaLeafCallee(std::uint32_t i);
     JSFunction* ssaViewCallee(std::uint32_t i);
-    void ssaViewCall(std::uint32_t i, JSFunction* f);
-    void ssaTableCall(std::uint32_t i, JSFunction* f);
-    bool ssaTablePut(std::uint32_t i) const;
-    void ssaTablePutCall(std::uint32_t i, JSFunction* f);
-    bool ssaPromiseSite(std::uint32_t i) const;
-    void ssaPromiseCall(std::uint32_t i, JSFunction* f, const ssa::Bits& liveAfter);
     void tableProbe(bool has, ObjClass cls, Label& call, Label& done);
     void arrayPushPop(std::uint32_t i, bool push, Label& cold);
-    void ssaHasOwnCall(std::uint32_t i, JSFunction* f);
     JSFunction* ssaArrayCallee(std::uint32_t i);
-    void ssaArrayCall(std::uint32_t i, JSFunction* f, const ssa::Bits& liveAfter);
-    void ssaTypedSetCall(std::uint32_t i, JSFunction* f);
     /// The most arguments of a Math.min or Math.max that is done in place.
     static constexpr std::uint32_t kMostMinMax = 8;
-    /// The most arguments of a leaf native the SSA code calls itself.
+    /// The most arguments of a leaf native that optimized code calls itself.
     static constexpr std::uint32_t kMostLeafArgs = 4;
-    void ssaNumberCall(std::uint32_t i, const Context::NumberEntry& entry, Label& bad);
-    JSFunction* ssaMathCallee(std::uint32_t i, std::uint32_t callee);
+    JSFunction* ssaMathCallee(std::uint32_t i);
     /// `x.length` with an empty cache: of a string or an array, read here.
     bool ssaLengthSite(std::uint32_t i) const;
     /// The prototype a method read at `i` goes to when its base is no object: `Number.prototype` where the site's cache
@@ -3058,33 +2440,13 @@ private:
     /// `s.name` of a string or a number, `name` a data property of that prototype (a method): its index there; -1 when
     /// not one.
     std::int32_t ssaStringProtoIndex(std::uint32_t i) const;
-    void ssaStringProtoRead(std::uint32_t i, std::uint32_t index);
-    void ssaLength(std::uint32_t i);
     /// `s.charCodeAt(i)`: the function `String.prototype.charCodeAt` is now (`stringCharNative`); null when not one.
     JSFunction* ssaCharCodeCallee(std::uint32_t i);
-    void ssaCharCode(std::uint32_t i, JSFunction* f);
-    JSFunction* ssaStrTestCallee(std::uint32_t i);
-    bool ssaStrTestConst(std::uint32_t i);
-    void ssaStrTest(std::uint32_t i, JSFunction* f);
-    /// `s.slice(a, b)` or `s.substring(a, b)` (the built-in ones) whose answer only a strict compare with a short constant
-    /// string reads (`ssaPlan`): the call answers whether they are equal, and the compare reads that.
-    JSFunction* ssaSubEqCallee(std::uint32_t i);
-    void ssaSubEq(std::uint32_t i, JSFunction* f);
-    std::vector<std::uint32_t> subEqOf_;  ///< per Call: the compare (+1) that alone reads its answer
-    std::vector<std::uint32_t> subEqBy_;  ///< per compare: the call (+1) whose answer is whether the two are equal
-    std::vector<std::uint64_t> subEqK_;   ///< per such call: the constant it is compared with
-    void ssaMathCall(std::uint32_t i, JSFunction* f);
-    void ssaPower(std::uint32_t va, std::uint32_t vb, Label& bad);
     /// A property added in place (`PutProp`, `InitProp`): the cache saw the transition, into an inline slot.
     bool ssaAddFast(std::uint32_t i) const;
-    void ssaPutAdd(std::uint32_t i);
-    void ssaPrivateRead(std::uint32_t i);
     /// The callee a `Call` has always called, by its code's uid (`callProf`), when its frame can be pushed from constants.
     CodeBlock* ssaDirectCallee(std::uint32_t i, bool arrays = false) const;
     static bool callsPlainly(const CodeBlock* C, std::uint32_t argc, bool arrays = false);
-    void ssaDirectCall(std::uint32_t i, CodeBlock* C, Label& slow);
-    JSObject* ssaInstanceProto(std::uint32_t i) const;
-    void ssaInstanceOf(std::uint32_t i, JSObject* want);
     /// The `prototype` of the function in rcx, in slot 2, in place or past the inline slots: to rdx. Clobbers rsi.
     void prototypeSlot()
     {
@@ -3101,27 +2463,6 @@ private:
         a_.mov(RDX, mem(RCX, kObjInline + 16));
         a_.bind(have);
     }
-    void ssaArrayPush(std::uint32_t i);
-    void ssaKnow(std::uint32_t v, std::uint8_t bits, std::uint32_t shape = 0);
-    void ssaForgetShapes();
-    void ssaResetFacts();
-    bool known(std::uint32_t v, std::uint8_t bits) const { return (vKnown_[v] & bits) == bits; }
-    void needObjV(std::uint32_t v, Reg r, Label& bad);
-    void needCellV(std::uint32_t v, Reg r, Label& bad);
-    Reg valueReg(std::uint32_t v);
-    Reg i32Reg(std::uint32_t v, Reg tmp, Label* bad = nullptr);
-    Reg defReg(std::uint32_t i) const;
-    void ssaDefIn(std::uint32_t i, Reg d, std::uint8_t bits);
-    void ssaDef(std::uint32_t i, std::uint8_t bits);
-    void ssaCondEdges(std::uint32_t b, Cond taken, bool last = true);
-    bool ssaBranch(std::uint32_t b, std::uint32_t i);
-    bool ssaGetProp(std::uint32_t i);
-    bool ssaPutProp(std::uint32_t i, const ssa::Bits& liveAfter);
-    bool ssaArith(std::uint32_t i);
-    bool ssaEquals(std::uint32_t i);
-    bool ssaGetGlobal(std::uint32_t i);
-    void ssaRet(std::uint32_t i);
-
 };
 
 /// How a relation reads off the flags: after `cmp` of two int32, condition `ic`; after `ucomisd` (with the operands

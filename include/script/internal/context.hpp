@@ -613,7 +613,7 @@ struct ContextImpl
 
     std::function<bool()> interrupt;
     /// Nonzero while `interrupt` is set: what optimized loops look at on every back edge (a load, where counting down to
-    /// the next look at the handler would be a load and a store each time round). A loop of the vm core's SSA code
+    /// the next look at the handler would be a load and a store each time round). A loop of the vm core's optimized code
     /// made while it was zero does not look; `interruptArmed` makes such loops leave.
     std::uint32_t interruptSet = 0;
     /// Whether the handler says to stop. So does its having come into the context for anything but a look: running code has

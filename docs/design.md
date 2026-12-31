@@ -125,9 +125,8 @@ frames and the machine stack, hold no counts; only holders outside, such as a
 
 On arm64 and x86-64 Linux, a function that keeps running is compiled by a baseline
 compiler that works on the interpreter's frame, instruction by instruction. Then an
-optimizing compiler compiles it again: the SSA tier, and a template tier for what the
-SSA tier refuses. Both keep int32 and double values in
-machine registers and guard what they assumed, so that a failed guard goes back to the
+optimizing compiler compiles it again, the graph tier. It keeps int32 and double values in
+machine registers and guards what it assumed, so that a failed guard goes back to the
 baseline code at that instruction. Hot regular expressions get native
 matchers. [vm-core.md](vm-core.md) is the full account, with the speed against
 JavaScriptCore on JetStream 3.

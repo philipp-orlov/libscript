@@ -24,15 +24,11 @@ inline constexpr std::uint8_t kProfFailed = 16;
 inline constexpr std::uint8_t kProfAppends = 4;
 /// In `prof`, of a `PutElem`: a hole of an array of numbers was filled there.
 inline constexpr std::uint8_t kProfFills = 8;
-/// Set when a value SSA code took for an int32 or a double from what the instruction had made (a load) was something
+/// Set when a value optimized code took for an int32 or a double from what the instruction had made (a load) was something
 /// else: the next compile keeps that value boxed (the instruction itself has not failed).
 inline constexpr std::uint8_t kProfNoSpec = 32;
 /// Set on a load taken for an int32 that was a double there: it is taken for a number from then on.
 inline constexpr std::uint8_t kProfWidened = 64;
-/// Set on a loop's header when a check made before the loop (of what the loop does not write) failed: the next compile
-/// hoists nothing out of it. (An exit there for another reason, such as one run again from the start of a call that
-/// begins the loop, marks the header failed only.)
-inline constexpr std::uint8_t kProfLoopGuard = 128;
 
 /// The registers an instruction reads and writes. `ok` is false for an instruction the optimizing compiler does not model:
 /// a function with one is left to the baseline compiler.
@@ -338,7 +334,6 @@ inline std::int64_t jumpTarget(const CodeBlock& code, std::uint32_t i)
     const std::uint8_t kind = kJumpKinds.of[std::size_t(in.opcode())];
     return kind == 0 ? -1 : std::int64_t(i) + 1 + (kind == 1 ? in.jump() : std::int32_t(in.jump16()));
 }
-bool isConditionalJump(Op op);
 
 }  // namespace opt
 }  // namespace vm

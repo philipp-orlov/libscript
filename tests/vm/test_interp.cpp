@@ -934,7 +934,7 @@ TEST(functionsRunInPlaceInAGeneratorKeepTheirFramesTheirVariablesAndTheirStrictn
 }
 
 // A name that goes from String.prototype moves the slots behind it, which the object's shape does not say once it is a dictionary:
-// a method read on a string is still the one of its name. (In the code of the SSA tier, which x86-64 runs.)
+// a method read on a string is still the one of its name.
 TEST(aMethodOfAStringIsFoundAfterOthersWentFromItsPrototype)
 {
     const char* program =

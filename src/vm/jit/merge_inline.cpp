@@ -36,10 +36,10 @@ constexpr std::uint32_t kMergeMaxCallee = 80;
 constexpr std::uint32_t kMergeMaxAdded = 600;
 constexpr std::uint32_t kMergeMaxLoop = 160;  ///< the loop of an array method (`arrayLoopAt`), whether it has run yet or not
 constexpr unsigned kMergeMaxSites = 8;
-constexpr unsigned kMergeMaxLevels = 3;  ///< with the SSA tier: calls in functions run in place, run in place
+constexpr unsigned kMergeMaxLevels = 3;  ///< with the graph tier: calls in functions run in place, run in place
 constexpr std::size_t kMergeMaxTotal = 1500;
 constexpr std::uint32_t kMergeMaxLooping = 1000;
-constexpr std::uint32_t kMergeTinyCallee = 28;    ///< with the SSA tier: a callee this small is taken in at more sites
+constexpr std::uint32_t kMergeTinyCallee = 28;    ///< with the graph tier: a callee this small is taken in at more sites
 constexpr unsigned kMergeMaxTinySites = 64;
 constexpr std::uint32_t kMergeMaxTinyAdded = 2000;
 constexpr std::size_t kMergeMaxTotalSsa = 8000;
@@ -162,7 +162,7 @@ bool stepMergeable(const CodeBlock* C)
     return true;
 }
 
-/// The share of `C` that runs, as far as its profile tells (with the SSA tier): its size scaled by how many of its
+/// The share of `C` that runs, as far as its profile tells (with the graph tier): its size scaled by how many of its
 /// instructions that make a value have run. A large function whose calls take a short path (a check, then the common case)
 /// counts as that short path, up to `kMergeMaxRunScale` times the limit; the copy takes the whole function, cold parts
 /// included, and the budget of the caller counts all of it.
@@ -170,7 +170,7 @@ constexpr std::uint32_t kMergeMaxRunScale = 4;
 std::uint32_t runSize(const CodeBlock* C)
 {
     const std::uint32_t n = std::uint32_t(C->code.size());
-    if (n <= kMergeMaxCallee || n > kMergeMaxCallee * kMergeMaxRunScale || ssaTierMode() < 2 || C->prof.size() < n)
+    if (n <= kMergeMaxCallee || n > kMergeMaxCallee * kMergeMaxRunScale || !hasGraphTier() || C->prof.size() < n)
         return n;
     std::uint32_t makers = 0, ran = 0;
     for (std::uint32_t q = 0; q < n; q = opt::nextOf(*C, q)) {
@@ -508,8 +508,8 @@ bool mergeable(VM& vm, const CodeBlock* C, unsigned argc, bool extraArgs = false
                     return false;
         }
         const std::int64_t t = opt::jumpTarget(*C, j);
-        // (Without the SSA tier a loop is no small method: its own optimized code runs it better than a copy in each caller.)
-        if (t > std::int64_t(n) || (t >= 0 && t <= std::int64_t(j) && ssaTierMode() < 2))
+        // (Without the graph tier a loop is no small method: its own optimized code runs it better than a copy in each caller.)
+        if (t > std::int64_t(n) || (t >= 0 && t <= std::int64_t(j) && !hasGraphTier()))
             return false;
     }
     return C->code[n - 1].opcode() == Op::Ret || C->code[n - 1].opcode() == Op::Throw;
@@ -783,7 +783,7 @@ std::vector<CodeBlock*> calleesAt(VM& vm, const CodeBlock& c, std::uint32_t at)
         if (CodeBlock* C = blockNow(vm, uid))
             addMet(out, C);
     };
-    if (ssaTierMode() >= 2 && at < c.callTargetAt.size() && c.callTargetAt[at]) {
+    if (hasGraphTier() && at < c.callTargetAt.size() && c.callTargetAt[at]) {
         const CodeBlock::CallTargets& t = c.callTargets[c.callTargetAt[at] - 1];
         if (t.more)
             return out;
@@ -1314,7 +1314,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
     const std::uint32_t n = std::uint32_t(c->code.size());
     // (A block with no call has no call profile yet; its reads of getters may still be taken in. Compiled code holds the
     // address of a profile only once it is made, so making it now moves nothing.)
-    if (n && c->callProf.empty() && ssaTierMode() >= 2)
+    if (n && c->callProf.empty() && hasGraphTier())
         c->callProf.assign(n, 0);
     if (!n || c->callProf.size() != n || c->prof.empty() || c->lines.size() != n || !c->evalScopes.empty() ||
         c->inlinedFrom || (!hot && !more && (c->mergedFrom || (deeper && c->inlineSites.empty()))))
@@ -1378,8 +1378,8 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
     std::uint32_t added = 0, addedTiny = 0;
     unsigned normal = 0;
     LiveRegs live;
-    // With the SSA tier, which inlines nothing itself, a tiny callee (`uint` in compiled C) is taken in at many more sites.
-    const bool ssaTier = ssaTierMode() >= 2;
+    // With the graph tier, which inlines nothing itself, a tiny callee (`uint` in compiled C) is taken in at many more sites.
+    const bool ssaTier = hasGraphTier();
     auto tiny = [&](const CodeBlock* C) { return ssaTier && copySize(C) <= kMergeTinyCallee; };
     // A callee left out for the size of the copy is not to come in later, when it is found hot (`noteHot`).
     auto leftOut = [&](std::uint32_t at, const CodeBlock* C) {
@@ -1781,7 +1781,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
     if (onlyMark || sites.empty() || (n > kMergeLarge && (added + addedTiny) < n / 16 && !worth))
         return nullptr;
     if (loop != ~0u) {
-        // A large function that loops is copied and compiled again for little: only small ones, or (with the SSA tier)
+        // A large function that loops is copied and compiled again for little: only small ones, or (with the graph tier)
         // only its calls of tiny callees.
         if (n > kMergeMaxLooping) {
             if (!ssaTier)
@@ -2996,7 +2996,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
 /// `d`, a copy of `c` with calls run in place, with the calls in those run in place too, or null for null.
 CodeBlock* mergeLevels(VM& vm, CodeBlock* c, CodeBlock* d)
 {
-    for (unsigned level = 1; d && level < kMergeMaxLevels && ssaTierMode() >= 2; ++level) {
+    for (unsigned level = 1; d && level < kMergeMaxLevels && hasGraphTier(); ++level) {
         CodeBlock* e = mergeOnce(vm, d, ~0u, true);
         if (!e)
             break;
@@ -3004,7 +3004,7 @@ CodeBlock* mergeLevels(VM& vm, CodeBlock* c, CodeBlock* d)
         d = e;
     }
     // (The calls that one more level would take in: each when it is found hot.)
-    if (d && ssaTierMode() >= 2)
+    if (d && hasGraphTier())
         mergeOnce(vm, d, ~0u, true, false, false, nullptr, true);
     if (d) {
         d->mergedFrom = c;

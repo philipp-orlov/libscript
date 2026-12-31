@@ -3936,7 +3936,7 @@ struct GraphLower
     {
         using namespace graph;
         const Ins& in = code.code[i_];
-        JSFunction* f = noted(i_, note::Shape | note::NotNum) ? nullptr : B.ssaMathCallee(i_, ssa::kNone);
+        JSFunction* f = noted(i_, note::Shape | note::NotNum) ? nullptr : B.ssaMathCallee(i_);
         if (!f && in.c && in.c <= 3 && !noted(i_, note::Shape | note::NotNum)) {
             f = nativeGuess();
             const MathOp m = f ? mathOp(f->rare()->native, f->rare()->nativeData) : MathOp::None;
@@ -4291,7 +4291,7 @@ struct GraphLower
         using namespace graph;
         constexpr std::int64_t kVm = CCallee::kVm, kImm = CCallee::kImm;
         const Ins& in = code.code[i_];
-        if (JSFunction* const f = noted(i_, note::Shape) ? nullptr : B.ssaLeafCallee(i_, ssa::kNone))
+        if (JSFunction* const f = noted(i_, note::Shape) ? nullptr : B.ssaLeafCallee(i_))
             if (const Context::NumberEntry* const entry = host::numberEntry(f))
                 return numberCall(f, *entry);
         if (noted(i_, note::Shape | note::Miss) || in.c > 4)
@@ -4633,7 +4633,7 @@ struct GraphLower
                 return true;
             }
         }
-        JSFunction* f = B.ssaLeafCallee(i_, ssa::kNone);
+        JSFunction* f = B.ssaLeafCallee(i_);
         if (JSFunction* const g = f || !in.c ? nullptr : nativeGuess(); g && g->rare()->native == arrayIsArrayNative())
             f = g;  // (`list.some(Array.isArray)`)
         if (!f)

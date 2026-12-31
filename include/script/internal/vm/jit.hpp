@@ -115,7 +115,7 @@ FastNative mathHypotNative() noexcept;
 SCRIPT_JIT_ABI double mathAtan2Of(double y, double x) noexcept;
 /// `Math.hypot` of two doubles, for compiled code.
 SCRIPT_JIT_ABI double mathHypotOf(double x, double y) noexcept;
-/// The functions of `Math` the SSA tier does itself (`Unary`: any other of one double).
+/// The functions of `Math` the graph tier does itself (`Unary`: any other of one double).
 enum class MathOp : std::uint8_t { None, Unary, Floor, Ceil, Trunc, Round, Sqrt, Abs, Fround, Clz32, Min, Max, Imul };
 MathOp mathOp(FastNative native, const void* data) noexcept;
 /// `String.prototype.charAt`, and with data 1 `charCodeAt`: compiled code reads a character itself.
@@ -248,20 +248,12 @@ FastNative tableHasNative() noexcept;
 FastNative tableSetNative() noexcept;
 FastNative tableDeleteNative() noexcept;
 ObjClass tableClassOf(void* data) noexcept;
-/// For optimized code, which calls it with the registers it keeps saved: `self.get(key)` (bit 0 of `clsAndHas`: `has`,
-/// true or false) where self is a Map or Set of class `clsAndHas >> 1`; the value is borrowed from the table. Nothing is
-/// made or let go of. The bits of `JSValue::exception()` when that cannot be answered so.
-extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaTableFind(std::uint64_t self, std::uint64_t key, std::uint64_t clsAndHas);
 /// Where the entry of `key` ends in the table `self`, an object: 0 for none, 1 where the native has to look (`scriptVmSsaTableFind`).
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmTableEntry(std::uint64_t self, std::uint64_t key, std::uint64_t cls) noexcept;
 /// The walk of the cell `self` (`bi::tableWalk`): its state as a number below 2^31, or all ones where it is not one of those.
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmTableWalk(VM* vm, std::uint64_t self) noexcept;
 /// Where the entry ends that comes after number `state` in a Map or a Set, 0 without one, 1 when its number is no int32.
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmTableStep(std::uint64_t self, std::uint64_t state) noexcept;
-/// The same for `self.set(key, value)` or `self.add(key)` (what it returns: self), and with bit 0 of `clsAndDelete` for
-/// `self.delete(key)`. No script runs and no cell is made; a key or a table for which one would be is not answered.
-extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaTablePut(std::uint64_t self, std::uint64_t key, std::uint64_t value,
-                                                            std::uint64_t clsAndDelete);
 /// The same with any key, for code that may make cells here: self, the boolean, or 0 (nothing has happened).
 /// The elements of the array `list` from `from` on, as `[a, ...rest] = list` has them, in an array; 0 for what is no array, and where there
 /// is a hole.
@@ -386,13 +378,11 @@ struct Tier2Code
     Vec<std::pair<std::uint32_t, std::uint32_t>> osr;     ///< (loop header, offset from `rx` of the way in)
     Vec<ValidityCell*> validities;
     internal::Vec<JSValue> held;                                    ///< values the code compares against, each counted
-    Vec<std::uint8_t> siteExits;                          ///< exits so far at each instruction; 128 more: it has noted a kind this code does not know
     bool ctor = false;                                            ///< a frame `new` made may run it
     bool retired = false;                                         ///< taken out of use (`retireTier2`): made again when next asked for
     bool frameless = false;  ///< retired as the one frame of its block left it: none can be in it (none enters retired code)
-    std::uint16_t leaving = 0;  ///< exits of it that run an instruction: the way out goes back through it (`scriptVmOptExit`)
+    std::uint16_t leaving = 0;  ///< exits of it that run an instruction: the way out goes back through it (`scriptVmGraphExit`)
     Tier2Code* older = nullptr;                                   ///< a version it replaced, kept while frames may be in it
-    Vec<std::uint64_t> exitRecs;                                  ///< the SSA tier's ways out of it (`scriptVmSsaExit`)
     void* graph = nullptr;                                        ///< the graph tier's ways out of it (`GraphExits`), owned
     void* osrAddress(std::uint32_t header) const noexcept
     {
@@ -452,9 +442,6 @@ constexpr std::uint32_t kMergeLarge = 1000;
 /// A copy of `code` with the code of the functions its calls have reached (by the uid each `Call` last saw) in place, each
 /// behind a guard on that uid, the call the long way after it. Null when no call qualifies. The copy has the profile of
 /// what it was made from, and no count of its own. See merge_inline.cpp.
-/// The SSA tier's mode: 0 off, 1 every instruction through the baseline templates, 2
-/// with its own fast paths. `SCRIPT_VM_SSA` sets it; by default it is 2 on every target.
-int ssaTierMode() noexcept;
 /// Whether the graph tier compiles here: it takes a variable that all functions of a code share for a constant.
 bool hasGraphTier() noexcept;
 /// From a loop that turned hot (`loop`, its header): only when a call in that loop is one to take in.
@@ -590,8 +577,6 @@ int jitCallSpread(VM& vm, std::uint32_t index);
 constexpr std::uint8_t kPairsSeen = 1, kOthersSeen = 2;
 /// The test of `JNotPairs` on the iterator and its `next`.
 SCRIPT_JIT_ABI int jitIsPairs(VM* vm, JSValue iterator, JSValue next) noexcept;
-/// Whether arrays iterate as made, which moves `VM::arrayIterationEpoch` on.
-int jitArraysIterate(VM* vm) noexcept;
 int jitIterPair(VM& vm, std::uint32_t index);
 /// Whether the walk of the Map or Set `src` has to be closed when it ends early (`bi::tableWalkIterator`).
 int jitWalkCloses(VM* vm, JSValue src) noexcept;

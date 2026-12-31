@@ -13,8 +13,8 @@
 //   xmm0-7 v0-v7, xmm8-15 v16-v23 (none kept by a call, as the templates expect)
 //   xmm23-30 v8-v15: kept by a call into the runtime (whose convention keeps their low halves, all a double has); values
 //   the optimizing compiler reads once and keeps (`kKeptXmm`), saved around compiled code by `abiEnter`
-//   r16-r20 x6 x7 x11 x12 x13 (not kept by a call), r21 r22 x25 x26 (kept: the SSA tier's only, which saves them where
-//   its code is entered), r23 x18 (not kept; the SSA tier's only),
+//   r16-r20 x6 x7 x11 x12 x13 (not kept by a call), r21 r22 x25 x26 (kept: the graph tier's only, which saves them where
+//   its code is entered), r23 x18 (not kept; the graph tier's only),
 //   xmm16-22 v24-v30 (not kept): registers past the interface's, for the optimizing compiler's variables.
 //   x14-x17 and v31 are the assembler's own, within one operation.
 //
@@ -50,7 +50,7 @@ enum Reg : std::uint8_t
     RAX = 0, RCX, RDX, RBX, RSP, RBP, RSI, RDI, R8, R9, R10, R11, R12, R13, R14, R15,
     // Registers the interface does not have and no template names: the optimizing compiler's, for its variables.
     R16, R17, R18, R19, R20, R21, R22,
-    R23  ///< the SSA tier's variables only (arm64 x18; `kExtraGpr` does not count it)
+    R23  ///< the graph tier's variables only (arm64 x18; `kExtraGpr` does not count it)
 };
 
 enum Cond : std::uint8_t
@@ -66,7 +66,6 @@ struct Mem
     std::int32_t disp = 0;
     int index = -1;  ///< a Reg, or -1 for none
     std::uint8_t scale = 1;
-    bool low = false;  ///< only the low half of the index counts (`kLowIndex`)
 };
 inline Mem mem(Reg base, std::int32_t disp = 0) { return Mem{base, disp, -1, 1}; }
 inline Mem mem(Reg base, Reg index, std::uint8_t scale, std::int32_t disp = 0) { return Mem{base, disp, index, scale}; }
@@ -403,7 +402,7 @@ private:
     /// An address one access of `1 << size` bytes can use as it stands; what `m` needs beyond that is worked out into x16.
     Ea ea(const Mem& m, int size)
     {
-        Ea a{X(m.base), m.index >= 0 ? X(Reg(m.index)) : -1, log2Of(m.scale), m.disp, m.low};
+        Ea a{X(m.base), m.index >= 0 ? X(Reg(m.index)) : -1, log2Of(m.scale), m.disp};
         if (a.index >= 0) {
             if (a.disp == 0 && (a.shift == 0 || a.shift == size))
                 return a;
@@ -477,7 +476,7 @@ private:
     void loadVal(std::uint32_t unscaled, int size, const Mem& m)
     {
         const bool same = valAt_ == buf.size() && valOp_ == unscaled && valMem_.base == m.base && valMem_.disp == m.disp &&
-                          valMem_.index == m.index && valMem_.scale == m.scale && valMem_.low == m.low;
+                          valMem_.index == m.index && valMem_.scale == m.scale;
         if (!same)
             access(unscaled, size, kVal, m);
         valOp_ = unscaled;
@@ -958,7 +957,6 @@ public:
     void movzx8(Reg d, const Mem& m) { access(kLdrB, 0, X(d), m); }
     void movzx16(Reg d, const Mem& m) { access(kLdrH, 1, X(d), m); }
     void movzx8(Reg d, Reg s) { ins(0x12001C00u | (std::uint32_t(X(s)) << 5) | std::uint32_t(X(d))); }
-    void movsx32(Reg d, Reg s) { ins(0x93407C00u | (std::uint32_t(X(s)) << 5) | std::uint32_t(X(d))); }
     void movsx8(Reg d, const Mem& m) { access(kLdrSB, 0, X(d), m); }
     void movsx16(Reg d, const Mem& m) { access(kLdrSH, 1, X(d), m); }
     /// Store a sign-extended 32-bit immediate as 64 bits.
@@ -991,7 +989,7 @@ public:
     {
         const int rd = X(d);
         if (m.index >= 0) {
-            ins((m.low ? 0x8B204000u : 0x8B000000u) | (std::uint32_t(X(Reg(m.index))) << 16) | (std::uint32_t(log2Of(m.scale)) << 10) |
+            ins(0x8B000000u | (std::uint32_t(X(Reg(m.index))) << 16) | (std::uint32_t(log2Of(m.scale)) << 10) |
                 (std::uint32_t(X(m.base)) << 5) | std::uint32_t(rd));
             addImm(rd, rd, m.disp);
         } else {
@@ -1101,7 +1099,6 @@ public:
     void sub(Reg d, Reg s) { alu(5, d, s); }
     void and_(Reg d, Reg s) { alu(4, d, s); }
     void or_(Reg d, Reg s) { alu(1, d, s); }
-    void xor_(Reg d, Reg s) { alu(6, d, s); }
     void cmp(Reg d, Reg s) { alu(7, d, s); }
     void cmp(Reg d, const Mem& m) { alu(7, d, m); }
     void cmp(const Mem& m, Reg s) { alu(7, m, s); }
@@ -1184,20 +1181,6 @@ public:
         pendingTest(kTmp, true);
         pendingMul_ = 1;
     }
-    /// d = d * s, the low 32 bits, no flags.
-    void mulWrap32(Reg d, Reg s)
-    {
-        int n = X(d), m = X(s);
-        fold(X(d), &n, &m, false);
-        ins(0x1B007C00u | (std::uint32_t(m) << 16) | (std::uint32_t(n) << 5) | std::uint32_t(X(d)));  // mul wd, wn, wm
-        flags_ = Flags::None;
-    }
-    /// d = d * s, the low 64 bits, no flags.
-    void mul64(Reg d, Reg s)
-    {
-        ins(0x9B007C00u | (std::uint32_t(X(s)) << 16) | (std::uint32_t(X(d)) << 5) | std::uint32_t(X(d)));  // mul
-        flags_ = Flags::None;
-    }
     void imul64(Reg d, Reg s)
     {
         ins(0x9B407C00u | (std::uint32_t(X(s)) << 16) | (std::uint32_t(X(d)) << 5) | kTmp);              // smulh x14
@@ -1238,7 +1221,7 @@ public:
 #if defined(__APPLE__)
     static constexpr bool kSsaGpr23 = false;  ///< macOS keeps x18 for itself
 #else
-    static constexpr bool kSsaGpr23 = true;  ///< `R23` exists for the SSA tier
+    static constexpr bool kSsaGpr23 = true;  ///< `R23` exists for the graph tier
 #endif
     /// `d = a op v` on 32 bits, with the flags of the two-operand form.
     void op32I(int op, Reg d, Reg a, std::int32_t v) { aluRRI(op, false, X(d), X(a), v); }
@@ -1424,13 +1407,9 @@ public:
             std::memcpy(&buf[std::size_t(at)], &v, 4);
         }
     }
-    static constexpr bool kPatchesPoll = true;
-    static constexpr bool kPollAtHead = false;
     /// The place a jump may be written over: the instruction that comes next.
     std::int32_t patchSite() const noexcept { return here(); }
     void padForPatchSite() noexcept {}  // (a place is one instruction, aligned already)
-    /// An index register may hold anything in its high half (`Mem::low`).
-    static constexpr bool kLowIndex = true;
     static constexpr bool kStubs = true;
     /// A call of a stub, through no register code has.
     void callStub(const void* stub)
@@ -1527,13 +1506,6 @@ public:
         ins(0xAA0803E0u);  // mov x0, x8
         ret();
     }
-    /// Nops up to a boundary of `to` bytes (a loop's head: where the way round it starts in its line does not then depend
-    /// on the length of what is before it; the nops run once, on the way in).
-    void alignCode(std::int32_t to)
-    {
-        while (here() & (to - 1))
-            nop();
-    }
     void int3() { ins(0xD4200000u); }
     /// What a function called from C++ does first and last: the registers the assembler itself relies on, and the stack as
     /// the templates expect it on entry (as if a return address had been pushed).
@@ -1621,7 +1593,6 @@ public:
         setFlags(Flags::Fcmp);
     }
     void cvtsi2sd32(int x, Reg r) { ins(0x1E620000u | (std::uint32_t(X(r)) << 5) | std::uint32_t(V(x))); }
-    void cvtsi2sd64(int x, Reg r) { ins(0x9E620000u | (std::uint32_t(X(r)) << 5) | std::uint32_t(V(x))); }
     /// Truncation as x86-64 does it: a value that does not fit, and a NaN, give the smallest integer.
     void cvttsd2si32(Reg r, int x)
     {
@@ -1664,24 +1635,8 @@ public:
     }
     /// Whether the machine rounds, and takes the less or the greater of two doubles, as JavaScript does.
     static constexpr bool fpMath() noexcept { return true; }
-    /// The low `bytes` (2, 4 or 8) of `r` in the other order; above them, zero (2, 4) .
-    void bswap(Reg r, int bytes)
-    {
-        const std::uint32_t x = std::uint32_t(X(r));
-        ins((bytes == 8 ? 0xDAC00C00u : bytes == 4 ? 0x5AC00800u : 0x5AC00400u) | (x << 5) | x);
-        if (bytes == 2)
-            ins(0x12003C00u | (x << 5) | x);  // and w, w, #0xffff
-    }
     void sext16(Reg r) { ins(0x13003C00u | (std::uint32_t(X(r)) << 5) | std::uint32_t(X(r))); }
     void sext8(Reg r) { ins(0x13001C00u | (std::uint32_t(X(r)) << 5) | std::uint32_t(X(r))); }
-    void movdToX(int x, Reg r) { ins(0x1E270000u | (std::uint32_t(X(r)) << 5) | std::uint32_t(V(x))); }
-    void movdFromX(Reg r, int x) { ins(0x1E260000u | (std::uint32_t(V(x)) << 5) | std::uint32_t(X(r))); }
-    void floorsd(int x, int y) { ins(0x1E654000u | (std::uint32_t(V(y)) << 5) | std::uint32_t(V(x))); }
-    void ceilsd(int x, int y) { ins(0x1E64C000u | (std::uint32_t(V(y)) << 5) | std::uint32_t(V(x))); }
-    void truncsd(int x, int y) { ins(0x1E65C000u | (std::uint32_t(V(y)) << 5) | std::uint32_t(V(x))); }
-    void abssd(int x, int y) { ins(0x1E60C000u | (std::uint32_t(V(y)) << 5) | std::uint32_t(V(x))); }
-    void minsd(int x, int y) { fp2(0x1E605800u, x, y); }
-    void maxsd(int x, int y) { fp2(0x1E604800u, x, y); }
     /// `remainderOf` in place: xmm0 = xmm0 % xmm1. To `slow` with both as they were (but for the sign of xmm1, which does
     /// not count) when the quotient is too large, or one is no finite number.
     void modsd(Label& slow)
@@ -1746,19 +1701,6 @@ public:
         ins(0x4EA01C00u | (std::uint32_t(V(y)) << 16) | (std::uint32_t(V(y)) << 5) | std::uint32_t(V(x)));
         if (x != y)
             noteMove(V(x), V(y), true, true);
-    }
-    void sqrtsd(int x, int y) { ins(0x1E61C000u | (std::uint32_t(V(y)) << 5) | std::uint32_t(V(x))); }
-    /// `d = a op b` (op: 0x58 add, 0x5C sub, 0x59 mul, 0x5E div), and with 0x51 `d = sqrt(b)`.
-    void vsd(std::uint8_t op, int d, int a, int bx)
-    {
-        switch (op) {
-            case 0x58: fp3(0x1E602800u, d, a, bx); break;
-            case 0x5C: fp3(0x1E603800u, d, a, bx); break;
-            case 0x59: fp3(0x1E600800u, d, a, bx); break;
-            case 0x5E: fp3(0x1E601800u, d, a, bx); break;
-            case 0x51: sqrtsd(d, bx); break;
-            default: fail("a double operation the assembler does not have");
-        }
     }
     void cvtsd2ss(int x, int y) { ins(0x1E624000u | (std::uint32_t(V(y)) << 5) | std::uint32_t(V(x))); }
     void cvtss2sd(int x, int y) { ins(0x1E22C000u | (std::uint32_t(V(y)) << 5) | std::uint32_t(V(x))); }

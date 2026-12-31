@@ -1288,7 +1288,7 @@ struct VM : EngineRuntime, RealmState
     /// What the optimized code of the blocks that merging made block `of` from had learned (`Tier1Code::graphNotes`), until `of` has
     /// baseline code to keep it.
     struct { std::uint64_t of = 0; LeanVec<std::uint8_t> notes; } copyNotes;
-    /// Whether the SSA tier takes a `typeof` that has met numbers only for "number", with one check of its operand.
+    /// Whether the graph tier takes a `typeof` that has met numbers only for "number", with one check of its operand.
     /// 2 (testing): every such place, whatever it has met, until its check fails.
     std::uint8_t typeofNumbers = 1;
     /// Whether a RegExp literal that is the argument of the original `String.prototype.match` is the one object of its
@@ -2098,9 +2098,6 @@ struct VM : EngineRuntime, RealmState
     JobQueue jobs;
     /// Counts the jobs: the target of a WeakRef made or read in the job that runs is held until the job ends.
     std::uint64_t keptEpoch = 1;
-    /// Which value a way into a loop of the optimized code did not take: its register plus one, written by that code
-    /// right before `scriptVmOptLoopEntryFail` reads it (0: none).
-    std::uint64_t entryBlame = 0;
     /// Promises rejected while no reaction was on them, each counted: `runJobs` reports those still unhandled to the host
     /// once the queue is empty.
     internal::Vec<JSValue> rejectedUnhandled;

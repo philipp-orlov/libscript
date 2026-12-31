@@ -205,17 +205,6 @@ constexpr std::uint8_t kTakenByOrder[8] = {1, 3, 4, 6, 6, 4, 3, 1};
 static_assert(int(Op::JLe) == int(Op::JLt) + 1 && int(Op::JGt) == int(Op::JLt) + 2 && int(Op::JGe) == int(Op::JLt) + 3 &&
               int(Op::JNotLt) == int(Op::JLt) + 4 && int(Op::JNotGe) == int(Op::JLt) + 7 && int(Op::JNotGeI) == int(Op::JLtI) + 7 &&
               int(Op::JNotGe) < int(Op::JStrictEq) && int(Op::JNotGe) < int(Op::JStrictNe));
-/// `compareJump` for the SSA tier: `kStepJump`, `kStepFall`, or 0.
-extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaCompareJump(VM* vm, std::uint64_t a, std::uint64_t b, std::uint32_t op)
-{
-    if (isString(JSValue::raw(a)) && isString(JSValue::raw(b)) && Op(op) >= Op::JLt && Op(op) <= Op::JNotGe) {
-        const int c = compareStrings(JSValue::raw(a), JSValue::raw(b));
-        const std::uint64_t taken = kTakenByOrder[op - std::uint32_t(Op::JLt)] >> (c + 1) & 1u;  // (`c` is -1, 0 or 1)
-        return kStepFall ^ ((kStepFall ^ kStepJump) & (0 - taken));
-    }
-    const int taken = compareJump(*vm, Op(op), JSValue::raw(a), JSValue::raw(b));
-    return taken < 0 ? 0 : taken ? kStepJump : kStepFall;
-}
 
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitStep(VM* vm, std::uint32_t index)
 {
@@ -370,607 +359,6 @@ void retireTier2(VM& vm, CodeBlock* code) noexcept
     if (code->tier2Tries < 255)
         ++code->tier2Tries;
     code->tier2Counter = tier2Backoff(vm, code);
-}
-
-/// How often optimized code of `code` may leave at one instruction before it makes way for a new compile. An exit costs a
-/// microsecond or a few, a compile about one for each instruction: a large function leaves more often first, and what its
-/// baseline code learns in the meantime goes into the same compile.
-static unsigned exitsAllowed(const CodeBlock& code) noexcept
-{
-    return unsigned(std::min<std::size_t>(120, std::max<std::size_t>(3, code.code.size() / 64)));
-}
-
-/// The back edges the baseline code runs after such an exit, before a loop goes back into the optimized code.
-static std::int32_t exitWait(const CodeBlock& code) noexcept
-{
-    return std::max<std::int32_t>(20, std::int32_t(900 / exitsAllowed(code)));
-}
-
-/// Counts an exit of the code in use at `index`. Whether it was the last one allowed there; else the code stays.
-static bool lastExitAt(CodeBlock* code, std::uint32_t index)
-{
-    Tier2Code* t = code->tier2;
-    if (!t)
-        return false;
-    if (t->siteExits.size() < code->code.size())
-        t->siteExits.resize(code->code.size(), 0);
-    if (index < t->siteExits.size() && (t->siteExits[index] & 127) < 127 && (++t->siteExits[index] & 127) >= exitsAllowed(*code))
-        return true;
-    if (code->tier2Counter > exitWait(*code))
-        code->tier2Counter = exitWait(*code);
-    return false;
-}
-
-/// The shapes a read site's cache holds (its inline cache and its four more), when all four more are taken; 0 otherwise.
-static unsigned fullReadShapes(const CodeBlock& code, std::uint32_t j, std::uint32_t (&out)[5]) noexcept
-{
-    if (code.code[j].opcode() != Op::GetProp || j + 1 >= code.code.size() || code.code[j + 1].opcode() != Op::Cache)
-        return 0;
-    const std::uint16_t id = code.code[j + 1].a;
-    if (id == kNoCache || id >= code.caches.size())
-        return 0;
-    const InlineCache& ic = code.caches[id];
-    if (!ic.pad || ic.pad > code.poly.size() || code.poly[ic.pad - 1].n < 4)
-        return 0;
-    const PolyCache& pc = code.poly[ic.pad - 1];
-    out[0] = ic.shape;
-    for (unsigned k = 0; k < 4; ++k)
-        out[1 + k] = pc.e[k].shape;
-    return 5;
-}
-
-/// A read with a full cache keeps leaving for a shape it has not got: the other reads with full caches that share a shape
-/// with it read the same objects, and would leave for that shape too, each after its own compile. They are made to fail
-/// now, so that the next compile reads them through the runtime as well.
-static void failFullReads(CodeBlock& code, std::uint32_t index, const JSValue* R) noexcept
-{
-    std::uint32_t mine[5], theirs[5];
-    if (!fullReadShapes(code, index, mine) || !isObject(R[code.code[index].b]))
-        return;
-    const std::uint32_t met = asObject(R[code.code[index].b])->h.shape;
-    for (std::uint32_t j = 0; j < code.code.size() && j < code.prof.size(); j = opt::nextOf(code, j)) {
-        if (j == index || (code.prof[j] & opt::kProfFailed) ||
-            !fullReadShapes(code, j, theirs))
-            continue;
-        bool shares = false, has = false;
-        for (std::uint32_t s : theirs) {
-            has = has || s == met;
-            for (std::uint32_t t : mine)
-                shares = shares || (s != 0 && s == t);
-        }
-        if (shares && !has)
-            code.prof[j] |= opt::kProfFailed;
-    }
-}
-
-/// The element read at `index` learned that its result can be of kind `bits` (`profBit`). When three reads through the same
-/// register have, the others through it learn it as well: each would leave for it after a compile of its own.
-static void spreadElemKind(CodeBlock& code, std::uint32_t index, std::uint8_t bits) noexcept
-{
-    auto each = [&](auto&& f) {
-        for (std::uint32_t j = 0; j < code.code.size() && j < code.prof.size(); j = opt::nextOf(code, j))
-            if (code.code[j].opcode() == Op::GetElem && code.code[j].b == code.code[index].b)
-                f(code.prof[j]);
-    };
-    unsigned have = 0;
-    each([&](std::uint8_t p) { have += (p & bits) == bits; });
-    if (have >= 3)
-        each([&](std::uint8_t& p) { p |= p & 11 ? bits : 0; });  // (not where nothing has run)
-}
-
-/// A guard of optimized code failed at instruction `index` (kind 0: it has not run, kind 1: it has). Records that, so that
-/// the next compile does not guess there, and (kind 0) runs it in the interpreter.
-extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmOptExit(VM* vm, std::uint32_t index, int kind)
-{
-    try {
-        Frame* fr = vm->frameTop - 1;
-        CodeBlock* code = fr->code;
-        const LeavingTier2 leaving(code);
-#if defined(SCRIPT_JIT_ENV_OVERRIDE)
-        if (kind != 0 && std::getenv("T2EXITS"))
-            std::fprintf(stderr, "tier2 leave %s @%u %s kind %d prof %d elem %d (n=%zu tries %d)\n",
-                         code->name ? toUtf8(asStringCell(code->name)->text()).c_str() : "anon", index, opName(code->code[index].opcode()),
-                         kind, index < code->prof.size() ? int(code->prof[index]) : -1, index < code->elemKinds.size() ? int(code->elemKinds[index]) : -1,
-                         code->code.size(), int(code->tier2Tries));
-#endif
-        // An element access the code was made for before the site had run, guessing an array, meets something else: the
-        // site now knows what it indexes, and a new compile will (no failure, as below).
-        // The same when it meets a plain array of a kind the site had not met (`JSArray`).
-        if (kind == 0 && index < code->elemProf.size()) {
-            const Ins& at = code->code[index];
-            if (at.opcode() == Op::GetElem || at.opcode() == Op::PutElem) {
-                const std::uint16_t before = code->elemProf[index];
-                const JSValue base = fr->R[at.opcode() == Op::GetElem ? at.b : at.a];
-                if (before == 0 || (isObject(base) && asObject(base)->cls() == ObjClass::Array)) {
-                    noteElemBase(code, index, base);
-                    if (before == 0 || code->elemProf[index] != before)
-                        kind = 2;
-                }
-            }
-        }
-        if (kind == 7 || kind == 8) {
-            // An array is of another kind than a loop of this code checked for on its way in (7), or the runtime has
-            // changed the kind of one under such a loop (8: the instruction is done). No site has failed: the places
-            // that read the array note its kind in the baseline code, for the next compile.
-            if (tier2Current(code))
-                retireTier2(*vm, code);
-            if (kind == 8)
-                return kStepFall;
-            return handOverStep(*vm, stepInstruction(*vm, index));
-        }
-        if (kind == 6) {
-            // A call's result was not what its profile said (no failure): the result is in its register; the code goes on
-            // after the call in the baseline code, and the next compile takes such a result for a number, or boxed.
-            if (index < code->prof.size()) {
-                if ((code->prof[index] & 11) == 1)
-                    code->prof[index] |= 2 | opt::kProfWidened;
-                else
-                    code->prof[index] |= opt::kProfNoSpec;
-            }
-            if (tier2Current(code))
-                retireTier2(*vm, code);
-            return kStepFall;
-        }
-        if (kind == 4 && code->code[index].opcode() == Op::GetElem && index < code->prof.size() && !(code->prof[index] & 8)) {
-            // An element read whose code took a number met a hole, the end or another value: it notes that, and the next
-            // compile keeps the result boxed. When it learns nothing new, that calls the runtime instead (below).
-            retireTier2(*vm, code);
-            if (code->tier2Tries)
-                --code->tier2Tries;
-            const std::uint8_t before = code->prof[index];
-            const std::uint64_t r = stepInstruction(*vm, index);
-            const std::uint8_t found = r == kStepFall ? profBit(fr->R[code->code[index].a]) : before;
-            if (before & found) {
-                code->prof[index] |= opt::kProfNoSpec;
-            } else {
-                code->prof[index] |= found;
-                spreadElemKind(*code, index, found);
-            }
-            return handOverStep(*vm, r);
-        }
-        if (kind == 4) {
-            // A loaded value was not what its profile said (no failure). The step below notes what it is, so a value taken
-            // for an int32 is taken for a number next; one taken for a number is kept boxed.
-            if (index < code->prof.size() && ((code->prof[index] & 11) != 1 || code->code[index].opcode() == Op::GetElem)) {
-                code->prof[index] |= opt::kProfNoSpec;  // (an element read: calls the runtime on a miss next)
-            } else if (index < code->prof.size()) {
-                // Taken for a number next. When the loads of this function keep doing that (their notes are older than
-                // their values), the rest of those noted as int32s only stay boxed, so that they do not leave one at a time.
-                code->prof[index] |= opt::kProfWidened;
-                unsigned widened = 0;
-                for (std::uint32_t j = 0; j < code->code.size() && j < code->prof.size(); j = opt::nextOf(*code, j))
-                    widened += (code->prof[j] & opt::kProfWidened) ? 1 : 0;
-                if (widened >= 3)
-                    for (std::uint32_t j = 0; j < code->code.size() && j < code->prof.size(); j = opt::nextOf(*code, j)) {
-                        const Op o = code->code[j].opcode();
-                        if ((o == Op::GetProp || o == Op::GetUpval || o == Op::GetBox || o == Op::GetGlobal) && (code->prof[j] & 11) == 1 &&
-                            !(code->prof[j] & opt::kProfWidened))
-                            code->prof[j] |= opt::kProfNoSpec;
-                    }
-            }
-            kind = 2;
-        }
-        if (kind == 0 && code->tier2 && code->tier2->outdated()) {
-            // Something it took for constant has changed: no site is to blame, and the next compile takes it in.
-            retireTier2(*vm, code);
-            return handOverStep(*vm, stepInstruction(*vm, index));
-        }
-        if (kind == 2) {
-            // Sites this code knew nothing of have run long enough: a new compile will know them (not a failure: no try
-            // is used up).
-            retireTier2(*vm, code);
-            if (code->tier2Tries)
-                --code->tier2Tries;
-            return handOverStep(*vm, stepInstruction(*vm, index));
-        }
-        // A global read or write leaves when the global object has changed since the code was made, which the next compile
-        // takes in; it is marked as one that cannot be guarded only when that keeps happening.
-        const bool globalAccess = code->code[index].opcode() == Op::GetGlobal || code->code[index].opcode() == Op::GetGlobalOrUndef ||
-                                  code->code[index].opcode() == Op::PutGlobal;
-        // (A remainder that has failed before is one whose code for numbers has left now: the template from here on.)
-        if (index < code->prof.size() && code->code[index].opcode() == Op::Mod && (code->prof[index] & opt::kProfFailed))
-            code->prof[index] |= opt::kProfNoSpec;
-        // (Nor one whose value of a kind new to it has been noted, below: the code in use does not know it yet.)
-        const bool learned = code->tier2 && index < code->tier2->siteExits.size() && (code->tier2->siteExits[index] & 128);
-        if (index < code->prof.size() && (!globalAccess || code->tier2Tries >= 2) && !learned)
-            code->prof[index] |= opt::kProfFailed;
-#if defined(SCRIPT_JIT_ENV_OVERRIDE)
-        if (std::getenv("T2EXITS"))
-        {
-            std::string what;
-            const Ins& at = code->code[index];
-            if (at.opcode() == Op::GetProp && index + 1 < code->code.size() && code->code[index + 1].a != kNoCache) {
-                const JSValue o = fr->R[at.b];
-                const InlineCache& ic = code->caches[code->code[index + 1].a];
-                char buf[160];
-                std::snprintf(buf, sizeof buf, " recv %s shape %u aux %d; ic shape %u aux %d holder %d poly %d",
-                              isObject(o) ? "obj" : "other", isObject(o) ? asObject(o)->h.shape : 0u,
-                              isObject(o) ? int(asObject(o)->h.aux) : -1, ic.shape, int(ic.aux) - 1, ic.holder != nullptr,
-                              ic.pad ? int(code->poly[ic.pad - 1].n) : 0);
-                what = buf;
-            } else if (at.opcode() == Op::GetElem || at.opcode() == Op::PutElem) {
-                const JSValue o = fr->R[at.opcode() == Op::GetElem ? at.b : at.a];
-                const JSValue x = fr->R[at.opcode() == Op::GetElem ? at.c : at.b];
-                char buf[160];
-                std::snprintf(buf, sizeof buf, " base %s cls %d index %s %lld ep %d kinds %d", isObject(o) ? "obj" : o.isUndefined() ? "undef" : "other",
-                              isObject(o) ? int(asObject(o)->cls()) : -1, x.isInt32() ? "int" : x.isDouble() ? "dbl" : "other",
-                              x.isInt32() ? (long long)x.asInt32() : x.isDouble() ? (long long)x.asDouble() : 0LL,
-                              index < code->elemProf.size() ? int(code->elemProf[index]) : -1,
-                              index < code->elemKinds.size() ? int(code->elemKinds[index]) : -1);
-                what = buf;
-                if (fr > vm->frameBase && fr[-1].code && fr[-1].pc) {
-                    const Frame& up = fr[-1];
-                    std::snprintf(buf, sizeof buf, " from %s @%ld",
-                                  up.code->name ? toUtf8(asStringCell(up.code->name)->text()).c_str() : "anon",
-                                  long(up.pc - up.code->code.data()));
-                    what += buf;
-                }
-            } else if (at.opcode() == Op::Call) {
-                const JSValue f = fr->R[at.b];
-                if (isFunction(f)) {
-                    const JSValue name = getProperty(*vm, f, vm->atoms.name);
-                    what = " of " + (isString(name) ? toUtf8(asString(name)->text()) : std::string("?")) +
-                           ((static_cast<JSFunction*>(asObject(f))->flags & JSFunction::kNative) ? " (native)" : "");
-                    release(name);
-                }
-                for (unsigned k = 0; k < at.c; ++k) {
-                    char buf[24];
-                    std::snprintf(buf, sizeof buf, " %016llx", static_cast<unsigned long long>(fr->R[at.b + 2u + k].bits));
-                    what += buf;
-                }
-            } else {
-                const JSValue x = fr->R[at.b], y = fr->R[at.c < code->nregs ? at.c : 0];
-                char buf[96];
-                std::snprintf(buf, sizeof buf, " b %s %g c %s %g", x.isInt32() ? "int" : x.isDouble() ? "dbl" : "other",
-                              x.isNumber() ? x.asNumber() : 0.0, y.isInt32() ? "int" : y.isDouble() ? "dbl" : "other",
-                              y.isNumber() ? y.asNumber() : 0.0);
-                what = buf;
-            }
-            std::fprintf(stderr, "tier2 exit %s @%u %s kind %d (n=%zu tries %d)%s\n", code->name ? toUtf8(asStringCell(code->name)->text()).c_str() : "anon", index,
-                         opName(code->code[index].opcode()), kind, code->code.size(), int(code->tier2Tries), what.c_str());
-        }
-#endif
-        SCRIPT_VM_CENSUS(Tier2Exit);
-        // A guard that keeps failing in one place: the code was made for something that no longer happens there.
-        const bool again = lastExitAt(code, index);
-        // Only while the code is still the function's entry: frames still in code already taken out of use (a loop that
-        // keeps running there) do not take it out again, and use up no more tries.
-        const bool active = tier2Current(code);
-        if (again && active && !learned) {
-            failFullReads(*code, index, fr->R);
-        }
-        if ((++code->optExits > std::max(40u, 2 * exitsAllowed(*code)) || again) && active) {
-            retireTier2(*vm, code);
-            if (learned && code->tier2Tries)
-                --code->tier2Tries;
-        }
-        if (kind == 1)
-            return kStepFall;
-        // A value of a kind the site had not made before (an int32 field that now holds a double): the profile has
-        // learned it, and the code is made again with it now (no try is used up), not after more exits at each such site.
-        // A chain of reads (`a.b.c`) leaves from its first read whichever link failed: the reads after it run in the
-        // interpreter as well, so that the one that failed learns what it found.
-        bool widened = false;
-        std::uint64_t r = 0;
-        const std::uint32_t firstIndex = index;
-        for (int steps = 0;; ++steps) {
-            const std::uint8_t before = index < code->prof.size() ? code->prof[index] : 0;
-            r = stepInstruction(*vm, index);
-            if (index < code->prof.size() && (code->prof[index] & ~before & ~opt::kProfFailed)) {
-                // What the site made is of a kind new to it: that, not a guard that keeps failing, made the code leave.
-                widened = true;
-                code->prof[index] &= std::uint8_t(~opt::kProfFailed);
-                if (code->tier2 && index < code->tier2->siteExits.size())
-                    code->tier2->siteExits[index] |= 128;
-            }
-            if (r != kStepFall || vm->frameTop - 1 != fr || steps >= 3)
-                break;
-            const std::uint32_t next = opt::nextOf(*code, index);
-            if (next >= code->code.size() || code->code[next].opcode() != Op::GetProp)
-                break;
-            index = next;
-            fr->pc = code->code.data() + index;
-        }
-        if (r == kStepFall && fr->pc != code->code.data() + opt::nextOf(*code, firstIndex))
-            r = kStepJump;  // more than one ran: the frame's pc is where to go on
-        // (A large one after as many exits as it is allowed. A remainder that leaves twice is taken for one that cannot be
-        // done in place.)
-        if (widened && tier2Current(code) && (exitsAllowed(*code) <= 3 || code->code[firstIndex].opcode() == Op::Mod)) {
-            retireTier2(*vm, code);
-            if (code->tier2Tries)
-                --code->tier2Tries;
-        }
-        return handOverStep(*vm, r);
-    } catch (...) {
-        pendingException = std::current_exception();
-        return 0;
-    }
-}
-
-/// A guard of SSA code failed: writes the frame as the record at `block + at` says, then `scriptVmOptExit`. A record is
-/// a word (the instruction, the kind, how many slots), the address of the baseline code after the instruction, and a word
-/// for each slot: the register, where its value is (0 to 2: a general register holding a boxed value or an int32, a
-/// double register; 3 to 5: the same in the code's own slots; 6: a constant, in the next word), whether the value and
-/// what the slot held may be cells, and the register's number or the slot's offset. `block[0]` is the baseline code,
-/// the records start at `block[1]`. Returns the step's result and where to go on (null: the tail).
-extern "C" SCRIPT_JIT_ABI CallResult scriptVmSsaExit(VM* vm, std::uint64_t at, const std::uint64_t* saved, const std::uint64_t* block)
-{
-    const std::uint64_t* rec = block + at;
-    const std::uint32_t index = std::uint32_t(rec[0]);
-    const int kind = int((rec[0] >> 32) & 0xFF);
-    const std::uint32_t count = std::uint32_t((rec[0] >> 40) & 0xFFFF);
-    const std::uint64_t after = rec[1];
-    JSValue* const R = (vm->frameTop - 1)->R;
-    const char* const sp = reinterpret_cast<const char*>(saved) + kSsaExitSave;
-    // (The record's place is passed by value and stepped by `wordsOf`: one build read the register's number after a
-    // helper that stepped the place itself, and wrote the value to another register.)
-    auto wordsOf = [](const std::uint64_t* p) noexcept {
-        const unsigned where = unsigned((*p >> 16) & 0xFF);
-        if (where < 7)
-            return where >= 6 ? 2u : 1u;
-        // An object never made (7): its shape and size, its site and value, then a word (two for a constant) per slot.
-        // A box (8): its value, then what it holds. A function (9): its code, its value, then for each variable the
-        // value of its box and what that holds.
-        const std::uint32_t n = std::uint32_t(*p >> 32);
-        const std::uint64_t* q = p + (where == 8 ? 2 : 3);
-        for (std::uint32_t k = 0; k < n; ++k) {
-            q += where == 9 ? 1 : 0;
-            q += ((*q >> 16) & 0xFF) >= 6 ? 2 : 1;
-        }
-        return std::uint32_t(q - p);
-    };
-    auto isVirtual = [](const std::uint64_t* p) noexcept { return ((*p >> 16) & 0xFF) >= 7; };
-    auto valueOf = [&](const std::uint64_t* p) noexcept {
-        const std::uint64_t w = *p;
-        const std::uint32_t loc = std::uint32_t(w >> 32);
-        std::uint64_t bits = 0;
-        switch ((w >> 16) & 0xFF) {
-        case 0: return JSValue::raw(saved[loc]);
-        case 1: return JSValue::int32(std::int32_t(std::uint32_t(saved[loc])));
-        case 2: bits = saved[24 + loc]; break;
-        case 3: std::memcpy(&bits, sp + loc, 8); return JSValue::raw(bits);
-        case 4: {
-            std::uint32_t low;
-            std::memcpy(&low, sp + loc, 4);
-            return JSValue::int32(std::int32_t(low));
-        }
-        case 5: std::memcpy(&bits, sp + loc, 8); break;
-        default: return JSValue::raw(p[1]);
-        }
-        // A double: every NaN becomes the canonical one.
-        double d;
-        std::memcpy(&d, &bits, 8);
-        return JSValue::raw((d != d ? kCanonicalNaN : bits) + kDoubleOffset);
-    };
-    const std::uint64_t* p = rec + 2;
-    bool virtuals = false;
-    for (std::uint32_t k = 0; k < count; ++k, p += wordsOf(p))
-        if (isVirtual(p))
-            virtuals = true;
-        else
-            R[*p & 0xFFFF] = valueOf(p);
-    if (virtuals) {
-        // The objects the code never made, made now that every other value is in its slot (what they hold is no cell):
-        // one per value, the first register it is in owning it, any other counted.
-        // (A box is owned by the function that took it, else by the first register it is in.)
-        constexpr std::uint32_t kMost = 16;
-        std::uint32_t madeOf[kMost];
-        CellPtr made[kMost];
-        bool mine[kMost];  // the count it was made with is still this routine's
-        std::uint32_t nMade = 0;
-        auto madeAt = [&](std::uint32_t value) noexcept {
-            for (std::uint32_t m = 0; m < nMade; ++m)
-                if (madeOf[m] == value)
-                    return int(m);
-            return -1;
-        };
-        auto note = [&](std::uint32_t value, CellPtr c) noexcept {
-            if (nMade == kMost)
-                return -1;
-            madeOf[nMade] = value;
-            made[nMade] = c;
-            mine[nMade] = true;
-            return int(nMade++);
-        };
-        auto boxOf = [&](std::uint32_t value, const std::uint64_t* held) {
-            int m = madeAt(value);
-            if (m < 0)
-                m = note(value, reinterpret_cast<CellPtr>(vm->newBox(valueOf(held))));  // (what it holds is no cell)
-            return m;
-        };
-        p = rec + 2;
-        try {
-            for (std::uint32_t k = 0; k < count; ++k, p += wordsOf(p)) {
-                if (!isVirtual(p))
-                    continue;
-                const unsigned where = unsigned((*p >> 16) & 0xFF);
-                const std::uint32_t r = std::uint32_t(*p & 0xFFFF);
-                const std::uint32_t value = std::uint32_t(where == 8 ? p[1] : where == 9 ? p[2] : p[2] >> 32);
-                int m = madeAt(value);
-                if (m < 0 && where == 8) {
-                    m = boxOf(value, p + 2);
-                } else if (m < 0 && where == 9) {
-                    const std::uint32_t n = std::uint32_t(*p >> 32);
-                    Box* boxes[8];
-                    const std::uint64_t* q = p + 3;
-                    for (std::uint32_t u = 0; u < n; ++u) {
-                        const int bm = boxOf(std::uint32_t(*q), q + 1);
-                        if (bm < 0 || u >= 8)
-                            throw Error(ErrorCode::RangeError, "a closure captures too many variables");
-                        boxes[u] = reinterpret_cast<Box*>(made[bm]);
-                        q += 1 + wordsOf(q + 1);
-                    }
-                    m = note(value, reinterpret_cast<CellPtr>(vm->newFunction(vm->protos.function, reinterpret_cast<CodeBlock*>(p[1]), boxes, n)));
-                } else if (m < 0) {
-                    const std::uint32_t aux = std::uint32_t(p[1] >> 32);
-                    auto* o = static_cast<JSObject*>(vm->allocCell(JSObject::bytesFor(std::uint8_t(aux)), Kind::Object, ObjClass::Plain,
-                                                                   std::uint8_t(aux)));
-                    o->h.shape = std::uint32_t(p[1]);
-                    o->slots = nullptr;
-                    JSValue* inl = o->inl();
-                    for (std::uint32_t s = 0; s < aux; ++s)
-                        inl[s] = JSValue::undefined();
-                    const std::uint32_t n = std::uint32_t(*p >> 32);
-                    const std::uint64_t* q = p + 3;
-                    for (std::uint32_t f = 0; f < n; ++f, q += wordsOf(q))
-                        inl[*q & 0xFFFF] = valueOf(q);
-                    m = note(value, reinterpret_cast<CellPtr>(o));
-                }
-                if (m < 0)
-                    throw Error(ErrorCode::RangeError, "too many objects to make at once");
-                const JSValue ov = JSValue::cell(made[m]);
-                R[r] = ov;
-            }
-        } catch (...) {
-            pendingException = std::current_exception();
-            for (std::uint32_t m = 0; m < nMade; ++m)
-                if (mine[m])
-                    handOver(*vm, JSValue::cell(made[m]).bits);
-            return CallResult{0, 0};
-        }
-        // What no register took over: let go of (a box its function holds lives on; a deferred frame's slots count nothing).
-        for (std::uint32_t m = 0; m < nMade; ++m)
-            if (mine[m])
-                handOver(*vm, JSValue::cell(made[m]).bits);
-    }
-    const std::uint64_t step = scriptVmOptExit(vm, index, kind);
-    return CallResult{step, step == kStepFall ? after : 0};
-}
-
-/// Register `r` held a value of kind `bit` (`profBit`) at loop head `h` that the optimized code did not take there: the
-/// instructions that write it take the kind into their profile (the baseline code writes none, so a value that changed
-/// kind while it ran, a sum that left int32, is learned only here). Those in the loop, else those before it; a copy
-/// stands for what wrote its source last before it. True when a profile changed.
-static bool blameWriters(CodeBlock& code, std::uint32_t h, unsigned r, std::uint8_t bit)
-{
-    const std::uint32_t n = std::uint32_t(std::min(code.code.size(), code.prof.size()));
-    if (h >= n)
-        return false;
-    std::vector<std::uint32_t> at;
-    std::uint32_t last = h;
-    for (std::uint32_t i = 0; i < n; i = opt::nextOf(code, i)) {
-        at.push_back(i);
-        if (i >= h && opt::jumpTarget(code, i) == std::int64_t(h))
-            last = i;
-    }
-    auto writes = [&](std::uint32_t i, unsigned reg) {
-        return opt::writesReg(code, i, reg);
-    };
-    bool changed = false;
-    auto note = [&](std::size_t k) {
-        // Through copies, a few deep: the instruction that made the value.
-        for (unsigned depth = 0; depth < 4 && code.code[at[k]].opcode() == Op::Mov; ++depth) {
-            const unsigned src = code.code[at[k]].b;
-            std::size_t j = k;
-            while (j > 0 && !writes(at[j - 1], src))
-                --j;
-            if (j == 0)
-                return;
-            k = j - 1;
-        }
-        const std::uint32_t i = at[k];
-        if (code.code[i].opcode() != Op::Mov && (code.prof[i] & bit) != bit) {
-            code.prof[i] = std::uint8_t(code.prof[i] | bit);
-            changed = true;
-        }
-    };
-    bool inLoop = false;
-    for (std::size_t k = 0; k < at.size(); ++k)
-        if (at[k] >= h && at[k] <= last && writes(at[k], r)) {
-            inLoop = true;
-            note(k);
-        }
-    if (!inLoop)
-        for (std::size_t k = 0; k < at.size() && at[k] < h; ++k)
-            if (writes(at[k], r))
-                note(k);
-    return changed;
-}
-
-/// The same for an array: the loop at `h` took register `r` for an array of one kind (`LoopGuards::kinds`), and `v` is of
-/// another. The loop's accesses through that register have not noted it, so they do now; those before the loop that have
-/// noted nothing do too (what they are taken to have met holds in the loop). True when one was new.
-static bool noteLoopElems(CodeBlock* code, std::uint32_t h, unsigned r, JSValue v)
-{
-    if (!isObject(v) || asObject(v)->cls() != ObjClass::Array)
-        return false;
-    const std::uint32_t n = std::uint32_t(std::min(code->code.size(), code->elemProf.size()));
-    std::uint32_t last = h;
-    for (std::uint32_t i = h; i < n; i = opt::nextOf(*code, i))
-        if (opt::jumpTarget(*code, i) == std::int64_t(h))
-            last = i;
-    bool changed = false;
-    for (std::uint32_t i = 0; i < n && i <= last; i = opt::nextOf(*code, i)) {
-        const Ins& in = code->code[i];
-        if ((in.opcode() != Op::GetElem || in.b != r) && (in.opcode() != Op::PutElem || in.a != r))
-            continue;
-        if (i < h && code->elemProf[i])
-            continue;
-        // (Nothing noted is taken for an array of values, `Baseline::ssaElemKinds`.)
-        const std::uint16_t before = code->elemProf[i];
-        noteElemBase(code, i, v);
-        changed = changed || code->elemProf[i] != before;
-    }
-    return changed;
-}
-
-/// The optimized code was entered (from a call, or into a loop) with a value of a kind it was not made for. The profile of
-/// the parameters is written only while there is no baseline code, and that of the instructions not by the baseline code
-/// at all, so this is where it learns: with a kind new to it, the code is taken out of use to be made again (no try is
-/// used up); with nothing new, it counts as an exit. `header` is the loop head's instruction when the way in was into a
-/// loop and `VM::entryBlame` names the register that was not taken (`blameWriters`), else 0xFFFFFFFF.
-static void optEntryFail(VM* vm, std::uint32_t header)
-{
-    Frame* fr = vm->frameTop - 1;
-    CodeBlock* code = fr->code;
-    bool widened = false;
-    const std::size_t at = code->code.size();
-    if (code->prof.size() >= at + code->nparams)
-        for (std::uint32_t k = 0; k < code->nparams; ++k) {
-            const std::uint8_t bit = profBit(fr->R[1 + k]);
-            if ((code->prof[at + k] & bit) != bit) {
-                code->prof[at + k] = std::uint8_t(code->prof[at + k] | bit);
-                widened = true;
-            }
-        }
-    const std::uint64_t blame = vm->entryBlame;
-    vm->entryBlame = 0;
-    // A value the profile already knows of that kind (the baseline code noted a call's result): the code is older than
-    // what the profile says, and is made again now, which uses up a try.
-    bool stale = false;
-    if (blame && header != 0xFFFFFFFFu && blame - 1 < code->nregs) {
-        try {
-            const bool learned = blameWriters(*code, header, unsigned(blame - 1), profBit(fr->R[blame - 1])) |
-                                 noteLoopElems(code, header, unsigned(blame - 1), fr->R[blame - 1]);
-            // Every kind was known: the object is of another shape than the loop's code takes as checked. From now on this
-            // function's loops check shapes where they use them.
-            const bool shapes = !learned && !code->tries.loopShapesVary && isObject(fr->R[blame - 1]);
-            code->tries.loopShapesVary = code->tries.loopShapesVary || shapes;
-            widened = widened || learned || shapes;
-            stale = !learned && !shapes;
-        } catch (...) {
-        }
-    }
-    SCRIPT_VM_CENSUS(Tier2Exit);
-#if defined(SCRIPT_JIT_ENV_OVERRIDE)
-    if (std::getenv("T2EXITS"))
-        std::fprintf(stderr, "tier2 entry fail %s pc %ld header %d reg %d widened %d exits %u\n",
-                     code->name ? toUtf8(asStringCell(code->name)->text()).c_str() : "anon",
-                     fr->pc ? long(fr->pc - code->code.data()) : -1L, int(header), int(blame) - 1, int(widened),
-                     unsigned(code->optExits));
-#endif
-    if (widened) {
-        retireTier2(*vm, code);
-        if (code->tier2Tries)
-            --code->tier2Tries;
-    } else if (++code->optExits > 40 || (stale && tier2Current(code))) {
-        retireTier2(*vm, code);
-    }
-}
-
-extern "C" SCRIPT_JIT_ABI void scriptVmOptLoopEntryFail(VM* vm, std::uint32_t header)
-{
-    optEntryFail(vm, header);
 }
 
 Tier2Code* compileOptimizedCode(VM& vm, CodeBlock* code, const WaitingFrame& frame);
@@ -1474,7 +862,7 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
         // A loop that turns hot when its block was looked at already, for another loop or before the calls in it had run: its
         // own calls are taken in.
         if (!active && vm->mergeInlining && header != 0xFFFFFFFFu && code->mergeTried && !code->mergedCopy && code->merges.again < kMergeAgain && !code->tier1->graphJob &&
-            ssaTierMode() >= 2 && !fr->construct && owner && *owner == code && !(code->flags & CodeBlock::kGenerator))
+            hasGraphTier() && !fr->construct && owner && *owner == code && !(code->flags & CodeBlock::kGenerator))
             if (CodeBlock* d = mergeAgain(*vm, code, header)) {
                 if (copyLater(*vm, code, d))
                     return nullptr;
@@ -1483,7 +871,7 @@ extern "C" SCRIPT_JIT_ABI void* scriptVmJitTier2(VM* vm, std::uint32_t header)
         // An async function that many calls run at once turns hot from one `await` to the next: the step of its generator takes
         // in the calls that have run since, each time its code is made again.
         if (!active && vm->mergeInlining && header == 0xFFFFFFFFu && code->mergeTried && !code->mergedCopy && code->tier2Matured &&
-            code->gen && code->gen->of && code->merges.again < kMergeSteps && ssaTierMode() >= 2 && owner && *owner == code)
+            code->gen && code->gen->of && code->merges.again < kMergeSteps && hasGraphTier() && owner && *owner == code)
             if (CodeBlock* d = mergeAgain(*vm, code, ~0u, true); d && runCopy(*vm, fr, code, owner, d)) {
                 if (vm->tier2Threshold > 0)
                     d->tier2Counter = vm->tier2Threshold / 8 + 1;
@@ -1974,34 +1362,6 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitConcat(VM* vm, std::uint32_t 
     }
 }
 
-extern "C" SCRIPT_JIT_ABI bool scriptVmJitAppendInPlace(JSValue* slot, std::uint64_t yBits) noexcept
-{
-    const JSValue y{yBits};
-    if (!isString(*slot) || !isString(y) || *slot == y)
-        return false;
-    StringCell* s = asString(*slot);
-    StringCell* t = asString(y);
-    if (s->traced())
-        return false;  // no count says who holds it
-    if (s->interned || s->rc != 1 || (s->bits & StringCell::kOutOfLine) || (t->bits & StringCell::kOutOfLine))
-        return false;
-    const std::size_t length = std::size_t(s->length) + t->length;
-    if (s->capacity() < length)
-        return false;
-    // Mostly a character or a few: copied here rather than by the library.
-    Char* to = s->mutableChars() + s->length;
-    const Char* from = t->mutableChars();
-    if (t->length <= 8) {
-        for (std::uint32_t k = 0; k < t->length; ++k)
-            to[k] = from[k];
-    } else {
-        std::memcpy(to, from, std::size_t(t->length) * sizeof(Char));
-    }
-    s->length = std::uint32_t(length);
-    s->hash_ = 0;
-    return true;
-}
-
 /// A native function called from compiled code, the frame's `pc` and the stack top already set. Owned result, or 0 with
 /// the exception pending (a C++ one parked).
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmJitNative(VM* vm, JSFunction* f, JSValue* thisAndArgs, std::uint32_t argc)
@@ -2255,33 +1615,7 @@ extern "C" SCRIPT_JIT_ABI CallResult scriptVmJitCall(VM* vm, std::uint32_t index
     }
 }
 
-/// The SSA tier's `new` made in place, when the heap's current block has no room or a collection is due: the object as
-/// `VM::newObject` makes it, with the shape the constructor gives it (its slots are filled by the caller). Null when the
-/// runtime refused.
-/// -1, 0 or 1 (as an int32 in the low half) for two strings by `localeCompare` (a rope is joined for it); 2 when a collator has
-/// to say.
-extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaCompareStrings(std::uint64_t a, std::uint64_t b)
-{
-    int order;
-    return localeOrder(JSValue::raw(a), JSValue::raw(b), &order) ? std::uint32_t(order) : 2;
-}
-
-/// A rope's characters joined into a buffer of its own (`StringCell::text`), for the SSA tier: nothing is collected.
-extern "C" SCRIPT_JIT_ABI void scriptVmSsaFlatten(StringCell* s) { (void)s->text(); }
-
-/// `re.test(s)` for the SSA tier: true or false of `regexpTestQuick`, or 0 when it is not that case (or the matcher
-/// failed): the instruction runs again in the interpreter.
-extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaRegexpTest(VM* vm, std::uint64_t self, std::uint64_t s) noexcept
-{
-    try {
-        const int r = regexpTestQuick(*vm, JSValue::raw(self), JSValue::raw(s));
-        return r < 0 ? 0 : JSValue::boolean(r != 0).bits;
-    } catch (...) {
-        return 0;
-    }
-}
-
-/// `parseInt(s, radix)` for the SSA tier, `s` no object and `radix` an int32 or undefined: a number (no script runs and no
+/// `parseInt(s, radix)` for the graph tier, `s` no object and `radix` an int32 or undefined: a number (no script runs and no
 /// cell is made for that; only a rope may be joined), or 0 when that failed (out of memory, or a value whose text would have
 /// to be made: the instruction runs again).
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaParseInt(VM* vm, std::uint64_t s, std::uint64_t radix) noexcept
@@ -2302,7 +1636,7 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaParseInt(VM* vm, std::uint64_
     }
 }
 
-/// `s.includes(k, from)` and its family (`how`: their data) for the SSA tier, of strings and a `from` that is an int32 or
+/// `s.includes(k, from)` and its family (`how`: their data) for the graph tier, of strings and a `from` that is an int32 or
 /// undefined, or `a.includes(v, from)` and `a.indexOf` (`how` 16 and 17): the answer, no cell, or 0 when it is not that case.
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaSearch(VM* vm, std::uint64_t self, std::uint64_t needle, std::uint64_t from,
                                                           std::uintptr_t how) noexcept
@@ -2322,7 +1656,7 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaSearch(VM* vm, std::uint64_t 
     }
 }
 
-/// `Op::ProxyPart` and `Op::TrapResult` for the SSA tier: a borrowed value; whether the trap's answer stands as it is.
+/// `Op::ProxyPart` and `Op::TrapResult` for the graph tier: a borrowed value; whether the trap's answer stands as it is.
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaProxyPart(VM* vm, std::uint64_t v, std::uint32_t which) noexcept
 {
     return proxyPart(*vm, JSValue::raw(v), which).bits;
@@ -2332,7 +1666,7 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaTrapOpen(VM* vm, std::uint64_
     return trapAnswersFreely(*vm, JSValue::raw(proxy), key);
 }
 
-/// `s.charAt(i)` for the SSA tier: the string the VM keeps for a unit below 256 (borrowed), or 0 when it is not that case.
+/// `s.charAt(i)` for the graph tier: the string the VM keeps for a unit below 256 (borrowed), or 0 when it is not that case.
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaCharAt(VM* vm, StringCell* s, std::uint32_t at) noexcept
 {
     try {
@@ -2346,7 +1680,7 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaCharAt(VM* vm, StringCell* s,
     }
 }
 
-/// `new Array(n)` for the SSA tier: owned, or null (out of memory; the instruction runs again in the interpreter).
+/// `new Array(n)` for the graph tier: owned, or null (out of memory; the instruction runs again in the interpreter).
 extern "C" SCRIPT_JIT_ABI JSArray* scriptVmSsaNewArray(VM* vm, std::uint32_t n, CodeBlock* code, std::uint32_t index)
 {
     try {
@@ -2358,7 +1692,7 @@ extern "C" SCRIPT_JIT_ABI JSArray* scriptVmSsaNewArray(VM* vm, std::uint32_t n, 
     }
 }
 
-/// `new Map()` (or `Set`, `WeakMap`, `WeakSet`, by the constructor `f`) for the SSA tier: owned, or null.
+/// `new Map()` (or `Set`, `WeakMap`, `WeakSet`, by the constructor `f`) for the graph tier: owned, or null.
 extern "C" SCRIPT_JIT_ABI JSObject* scriptVmSsaNewTable(VM* vm, JSFunction* f)
 {
     try {
@@ -2410,7 +1744,7 @@ extern "C" SCRIPT_JIT_ABI JSObject* scriptVmGraphNewDate(VM* vm, std::uint64_t y
     }
 }
 
-/// `new Date()`, `new Date(number)` or `new Uint8Array(length)` (and the other kinds), by the constructor `f`, for the SSA
+/// `new Date()`, `new Date(number)` or `new Uint8Array(length)` (and the other kinds), by the constructor `f`, for the graph
 /// tier: owned, or null for another argument and when it cannot be made (the instruction runs again in the interpreter).
 extern "C" SCRIPT_JIT_ABI JSObject* scriptVmSsaNewNative(VM* vm, JSFunction* f, std::uint64_t arg, std::uint32_t argc)
 {
@@ -2436,19 +1770,7 @@ extern "C" SCRIPT_JIT_ABI JSObject* scriptVmSsaNewNative(VM* vm, JSFunction* f, 
     }
 }
 
-/// `self.then(a, b)`, `self.catch(a)` or `Promise.resolve(a)`, by the native of `f`, for the SSA tier (`bi::promiseCallQuick`):
-/// the promise, or 0 with nothing done.
-extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaPromiseCall(VM* vm, JSFunction* f, std::uint64_t self, std::uint64_t a, std::uint64_t b)
-{
-    try {
-        const JSValue made = bi::promiseCallQuick(*vm, f->rare()->native, JSValue::raw(self), JSValue::raw(a), JSValue::raw(b));
-        return made.isHole() ? 0 : handOver(*vm, made.bits);
-    } catch (...) {
-        return 0;
-    }
-}
-
-/// `date.getTime()` for the SSA tier: a number, or 0 when `self` is no Date.
+/// `date.getTime()` for the graph tier: a number, or 0 when `self` is no Date.
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaDateTime(std::uint64_t self) noexcept
 {
     JSValue out;
@@ -2462,29 +1784,6 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaDatePart(std::uint64_t self, 
     return datePartQuick(JSValue::raw(self), std::uintptr_t(part), &out) ? out.bits : 0;
 }
 
-/// Whether a value that comes into a loop from the baseline code is what the code there takes it for (`Baseline::ssaMadeAs`).
-extern "C" SCRIPT_JIT_ABI int scriptVmSsaMadeAs(VM* vm, std::uint64_t bits, std::uint64_t what)
-{
-    const JSValue v = JSValue::raw(bits);
-    if (what == 1) {
-        bool one = false;
-        for (unsigned w = 0; w < 8 && !one; ++w) {
-            const JSValue n = vm->typeofName(w);
-            one = n.bits == bits;
-            vm::release(n);
-        }
-        return one;
-    }
-    if (what == 2) {
-        if (!isString(v) || asString(v)->length != 1)
-            return 1;
-        const char16_t unit = asString(v)->text()[0];
-        return unit >= 256 || vm->smallStrings[unit].bits == bits;
-    }
-    return isFunction(v) && static_cast<JSFunction*>(asObject(v))->code &&
-           static_cast<JSFunction*>(asObject(v))->code->uid == reinterpret_cast<const CodeBlock*>(what)->uid;
-}
-
 extern "C" SCRIPT_JIT_ABI JSObject* scriptVmSsaNewObject(VM* vm, std::uint32_t shape, std::uint32_t aux)
 {
     try {
@@ -2495,23 +1794,6 @@ extern "C" SCRIPT_JIT_ABI JSObject* scriptVmSsaNewObject(VM* vm, std::uint32_t s
         return o;
     } catch (...) {
         return nullptr;
-    }
-}
-
-/// Undefined in `count` registers from `first`, which hold no count (a deferred frame).
-extern "C" SCRIPT_JIT_ABI void scriptVmJitClearPlain(JSValue* first, std::uint32_t count)
-{
-    for (std::uint32_t i = 0; i < count; ++i)
-        first[i] = JSValue::undefined();
-}
-
-/// Let go of `count` registers from `first` and leave undefined in them.
-extern "C" SCRIPT_JIT_ABI void scriptVmJitClear(JSValue* first, std::uint32_t count)
-{
-    for (std::uint32_t i = 0; i < count; ++i) {
-        const JSValue v = first[i];
-        first[i] = JSValue::undefined();
-        release(v);
     }
 }
 
@@ -2790,15 +2072,6 @@ void Baseline::emitTails()
         a_.jmp(s.back ? *s.back : at_[s.index + length(s.index)]);
     }
     emitLeft();
-    if (ssa_)
-        emitSsaTails();
-    for (auto& stub : ssaStubs_)
-        stub();
-    for (ColdInt& c : coldInts_) {
-        a_.bind(c.entry);
-        a_.cvtsi2sd32(c.x, c.v);
-        a_.jmp(c.back);
-    }
     for (auto& t : throws_) {
         a_.bind(t.second);
         a_.movImm(RSI, t.first);
@@ -2829,7 +2102,7 @@ void Baseline::emitTails()
     shared(throw_, &scriptVmJitThrow);
     shared(tier2_, &scriptVmJitTier2);
     shared(tick_, &scriptVmJitTick);
-    if (ssa_ || graph_) {
+    if (graph_) {
         // Leaving for the interpreter or the caller: back to the baseline frame first.
         Label dispatch;
         a_.bind(tail_);
@@ -3511,7 +2784,7 @@ void Baseline::emit(std::uint32_t i)
         a_.xorps(0, 1);
         boxDouble0();
         write(in.a, RAX, in.a == in.b);
-        if (!ssa_ && !graph_ && i < code_->prof.size() && !(profAt(i) & 2)) {
+        if (!graph_ && i < code_->prof.size() && !(profAt(i) & 2)) {
             a_.movImm(RDX, reinterpret_cast<std::uint64_t>(&code_->prof[i]));
             a_.orI8(mem(RDX, 0), 2);  // (as `Site::Arith` notes it)
         }
@@ -4489,7 +3762,7 @@ void Baseline::typeOf(std::uint32_t i, const Ins& in)
     a_.jmp(bad);
     const std::pair<Label*, unsigned> cases[] = {{&undef, 0}, {&object, 1}, {&boolean, 2}, {&number, 3}, {&string, 4},
                                                  {&function, 7}};
-    // What the place was asked of goes to its profile (`profBit`): the SSA tier takes one that has met numbers only for
+    // What the place was asked of goes to its profile (`profBit`): the graph tier takes one that has met numbers only for
     // "number".
     const bool noted = i < code_->prof.size();
     for (const auto& [l, k] : cases) {
@@ -5603,27 +4876,6 @@ void Baseline::wordName()
     a_.bind(not_);
 }
 
-/// What the slot of a trap in rdx, with its holder in rdi (null: the object in rax), has: into rax. Uses rdx, rsi, rdi.
-void Baseline::slotLoad()
-{
-    Label own, out, have;
-    a_.mov32(RSI, mem(RDX, kMegaIndex));
-    a_.test(RDI, RDI);
-    a_.jcc(CE, own);
-    a_.mov(RAX, RDI);
-    a_.bind(own);
-    a_.movzx8(RDI, mem(RAX, kHdrAux));
-    a_.alu32(7, RSI, RDI);
-    a_.jcc(CAE, out);
-    a_.mov(RAX, mem(RAX, RSI, 8, kObjInline));
-    a_.jmp(have);
-    a_.bind(out);
-    a_.alu32(5, RSI, RDI);
-    a_.mov(RDX, mem(RAX, kObjSlots));
-    a_.mov(RAX, mem(RDX, RSI, 8));
-    a_.bind(have);
-}
-
 const ReadStubs& readStubs()
 {
     static ReadStubs result = [] {
@@ -6145,7 +5397,7 @@ void Baseline::trapCall(std::uint32_t i, Label& join)
     const Ins& in = code_->code[i];
     const Op op = in.opcode();
     const bool set = op == Op::PutProp || op == Op::PutElem, elem = op == Op::GetElem || op == Op::PutElem, has = op == Op::In;
-    if (!(ssa_ || graph_) || !(set || elem || has || op == Op::GetProp))
+    if (!graph_ || !(set || elem || has || op == Op::GetProp))
         return;
     void* const stub = trapStub(set ? TrapSet::kSet : has ? TrapSet::kHas : TrapSet::kGet, elem || has);
     if (!stub)
@@ -7201,7 +6453,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
     }
     // (`f(x)` of a variable: where optimized code is made with no script function met yet, a function of `Math` is worth its few
     // instructions.)
-    mathInPlace |= in.opcode() == Op::Call && argc == 1 && (ssa_ || graph_) && i < code_->callProf.size() && !code_->callProf[i];
+    mathInPlace |= in.opcode() == Op::Call && argc == 1 && graph_ && i < code_->callProf.size() && !code_->callProf[i];
     // The sequence for a callee in `calleeReg` with `nargs` arguments; a native callee goes to `isNative`. `note`: the callee is
     // noted in the site's profile.
     auto fastCall = [&](unsigned calleeReg, unsigned nargs, bool note, Label& isNative, Label& miss) {
@@ -7217,7 +6469,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             // Optimized code at a site that has called more than one function already: what it calls next changes nothing
             // (a stub call on each change of callee, every call at a site that alternates).
             // (The newer compilers go on until there is no room for another: merging takes in up to four.)
-            if (note && (ssa_ || graph_) && i < code_->callTargetAt.size() && code_->callTargetAt[i]) {
+            if (note && graph_ && i < code_->callTargetAt.size() && code_->callTargetAt[i]) {
                 const CodeBlock::CallTargets& t = code_->callTargets[code_->callTargetAt[i] - 1];
                 note = !t.more;
             }
@@ -7327,7 +6579,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             a_.movImm(R8, reinterpret_cast<std::uint64_t>(fn));
         a_.callC(R8);
     };
-    if (in.opcode() == Op::Call && (ssa_ || graph_)) {
+    if (in.opcode() == Op::Call && graph_) {
         // The native function the callee most likely is (a constant, or the method of that name of a built-in
         // prototype), when nothing is done in place for it: one compare, then its call. Any other callee goes on below.
         // (What a register most likely holds, read back through the instructions: wrong is harmless, the callee is compared.)
@@ -8014,7 +7266,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
     a_.bind(native);
     a_.test(RAX, RAX);
     a_.jcc(CE, exc);
-    if (!ssa_ && !graph_ && in.opcode() == Op::Call && i < code_->prof.size()) {
+    if (!graph_ && in.opcode() == Op::Call && i < code_->prof.size()) {
         // What the call made goes to its profile (`profBit`), as the interpreter notes it: the optimized code takes a
         // result that has been numbers only for one, and a loop that runs here for long would else never say that a
         // result has turned from an int32 into a double.
@@ -8029,7 +7281,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
 /// value (`DelegateCall`) and not an inner result object. Anything else goes on to what follows.
 void Baseline::yieldInLine(std::uint32_t i, const Ins& in)
 {
-    if (ssa_ || graph_ || !code_->gen || code_->suspendMax > 24)
+    if (graph_ || !code_->gen || code_->suspendMax > 24)
         return;
     const std::uint16_t* live = code_->gen->liveAt(i + 1);
     const std::uint32_t n = code_->suspendMax;
@@ -8225,7 +7477,7 @@ void Baseline::genOp(std::uint32_t i, const Ins& in)
     case Op::GenGet:
         a_.mov(RSI, R(in.b));
         a_.mov(RAX, genField(RSI, L.regs + std::int32_t(8 * in.c)));
-        if (!ssa_ && i < code_->prof.size())
+        if (i < code_->prof.size())
             noteMade(i);
         write(in.a, RAX);
         return;
@@ -8455,7 +7707,7 @@ void Baseline::returnCode(bool constructs, bool numberInRax)
         Label have, useThis;
         a_.cmpI8(mem(R13, kFrameConstruct), 0);
         a_.jcc(CE, have);
-        if (!numberInRax || ssa_) {
+        if (!numberInRax) {
             a_.test(RAX, R15);
             a_.jcc(CNE, useThis);
             a_.cmpI8(mem(RAX, kHdrKind), kObjectKind);
@@ -8475,7 +7727,7 @@ void Baseline::ret(std::uint32_t i, const Ins& in, bool numberInRax)
 {
     // `numberInRax`: the result is a number the optimized code has boxed in rax already, which needs no count.
     // Optimized code that runs no frame `new` made returns what it returns.
-    const bool constructs = ssa_ ? ssaCtor_ : (code_->constructor || (code_->flags & CodeBlock::kClassConstructor));
+    const bool constructs = (code_->constructor || (code_->flags & CodeBlock::kClassConstructor));
     retDeferred(i, in, numberInRax, constructs);
 }
 
@@ -8546,39 +7798,6 @@ Tier2Code* compileOptimizedCode(VM& vm, CodeBlock* code, const WaitingFrame& fra
 #endif
     }
 #endif
-    // A read that has filled its cache will meet yet another shape: the runtime reads that one, and nothing leaves there.
-    // (The graph tier has the table for those.)
-    for (std::uint32_t j = 0, out[5]; j < code->code.size() && j < code->prof.size(); j = opt::nextOf(*code, j))
-        if (fullReadShapes(*code, j, out))
-            code->prof[j] |= opt::kProfFailed;
-    if (ssaTierMode() != 0) {
-        ssa::Graph g = ssa::build(*code);
-        const char* why = g.why;
-        if (g.ok) {
-#if defined(SCRIPT_JIT_ENV_OVERRIDE)
-            if (std::getenv("SSA_DUMP"))
-                std::fprintf(stderr, "== ssa %s\n%s", code->name ? toUtf8(asStringCell(code->name)->text()).c_str() : "anon",
-                             dump(*code).c_str());
-#endif
-            // A very large function: every branch long, as its baseline code has them (`compileTier1`).
-            Asm::longBranchDefault() = code->code.size() > 4000;
-            Baseline compiler(vm, code);
-            Asm::longBranchDefault() = false;
-            compiler.ssaOn_ = ssaTierMode();
-            compiler.waiting_ = frame;
-            if (Tier2Code* t = compiler.compileSsa(g, code->tier1))
-                return t;
-            why = compiler.ssaWhy_;
-        }
-#if defined(SCRIPT_JIT_ENV_OVERRIDE)
-        if (std::getenv("SSA_REFUSED"))
-            std::fprintf(stderr, "ssa refused %s line %u: %s %s\n",
-                         code->name ? toUtf8(asStringCell(code->name)->text()).c_str() : "anon",
-                         code->lines.empty() ? 0u : unsigned(positionLine(code->lines[0])), why,
-                         g.whyAt < code->code.size() ? opName(code->code[g.whyAt].opcode()) : "");
-#endif
-        (void)why;
-    }
     return nullptr;
 }
 
@@ -9164,16 +8383,6 @@ CodeBlock::~CodeBlock()
     if (tier1)
         releaseTier1(tier1, nullptr);
     delete gen;
-}
-
-int ssaTierMode() noexcept
-{
-    static const int mode = [] {
-        if (const char* e = std::getenv("SCRIPT_VM_SSA"); e && *e >= '0' && *e <= '2')
-            return *e - '0';
-        return 2;
-    }();
-    return mode;
 }
 
 bool hasGraphTier() noexcept

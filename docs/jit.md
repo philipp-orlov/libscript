@@ -2,7 +2,7 @@
 
 The typed engine -- the machine C#, C and C++ run on -- compiles to machine code by default once a method gets hot, on arm64
 and on x86-64 with the System V convention. JavaScript, TypeScript, Python and Lua run on the vm core, whose own compilers
-(a baseline compiler, the SSA tier on arm64, a template tier, native regular-expression matchers on arm64)
+(a baseline compiler, the graph tier, native regular-expression matchers)
 are described in [vm-core.md](vm-core.md). The tables below were measured on arm64. The x86-64 back end has only been run
 under qemu here, where it passes the same tests and the same fuzzing; its speed has not been measured.
 

@@ -34,7 +34,6 @@ struct Mem
     std::int32_t disp = 0;
     int index = -1;  ///< a Reg, or -1 for none
     std::uint8_t scale = 1;
-    bool low = false;  ///< only the low half of the index counts (`kLowIndex`)
 };
 inline Mem mem(Reg base, std::int32_t disp = 0) { return Mem{base, disp, -1, 1}; }
 inline Mem mem(Reg base, Reg index, std::uint8_t scale, std::int32_t disp = 0) { return Mem{base, disp, index, scale}; }
@@ -260,7 +259,6 @@ public:
         b(0xB6);
         modrmReg(d, s);
     }
-    void movsx32(Reg d, Reg s) { opReg(true, 0x63, d, s); }
     /// Store a sign-extended 32-bit immediate as 64 bits.
     void mov(const Mem& m, std::int32_t imm)
     {
@@ -344,7 +342,6 @@ public:
     void sub(Reg d, Reg s) { alu(5, d, s); }
     void and_(Reg d, Reg s) { alu(4, d, s); }
     void or_(Reg d, Reg s) { alu(1, d, s); }
-    void xor_(Reg d, Reg s) { alu(6, d, s); }
     void cmp(Reg d, Reg s) { alu(7, d, s); }
     void cmp(Reg d, const Mem& m) { alu(7, d, m); }
     void cmp(const Mem& m, Reg s) { alu(7, m, s); }
@@ -422,8 +419,6 @@ public:
     }
     void imul32(Reg d, Reg s) { opReg(false, 0x0F, d, s, 0xAF); }
     void imul64(Reg d, Reg s) { opReg(true, 0x0F, d, s, 0xAF); }
-    void mulWrap32(Reg d, Reg s) { imul32(d, s); }  ///< the low 32 bits; flags not to be read
-    void mul64(Reg d, Reg s) { imul64(d, s); }  ///< the low 64 bits; flags not to be read
     void neg32(Reg r) { opReg(false, 0xF7, 3, r); }
     void not32(Reg r) { opReg(false, 0xF7, 2, r); }
     void inc32(const Mem& m) { opMem(false, 0xFF, 0, m); }
@@ -467,35 +462,6 @@ public:
         pop(a);
     }
     void nop() {}
-    /// Whether a look at the host's interrupt flag may be left out until the host sets a handler, a jump then written over
-    /// the place (`VM::interruptArmed`): yes.
-    static constexpr bool kPatchesPoll = true;
-    /// Where a loop's place for that jump is: at its head, so that a way round the loop that moves nothing is one jump
-    /// back (the nop is not a jump of its own, as arm64's place is).
-    static constexpr bool kPollAtHead = true;
-    /// Multi-byte nops up to a boundary of `to` bytes (a loop's head: where the way round it starts is where the front end
-    /// fetches whole; the nops run once, on the way in).
-    void alignCode(std::int32_t to)
-    {
-        static const std::uint8_t kNops[9][9] = {
-            {0x90},
-            {0x66, 0x90},
-            {0x0F, 0x1F, 0x00},
-            {0x0F, 0x1F, 0x40, 0x00},
-            {0x0F, 0x1F, 0x44, 0x00, 0x00},
-            {0x66, 0x0F, 0x1F, 0x44, 0x00, 0x00},
-            {0x0F, 0x1F, 0x80, 0x00, 0x00, 0x00, 0x00},
-            {0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00},
-            {0x66, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00},
-        };
-        std::int32_t left = (to - (here() & (to - 1))) & (to - 1);
-        while (left > 0) {
-            const std::int32_t n = left > 9 ? 9 : left;
-            for (std::int32_t k = 0; k < n; ++k)
-                b(kNops[n - 1][k]);
-            left -= n;
-        }
-    }
     /// What `patchSite` needs before its five bytes to have them in one aligned word.
     void padForPatchSite()
     {
@@ -515,7 +481,6 @@ public:
         b(0x00);
         return at;
     }
-    static constexpr bool kLowIndex = false;
     /// A call of a stub that gives its answer in rdx (`KindStubs`): through rdx, the one register free at such a call.
     void callStub(const void* stub)
     {
@@ -583,14 +548,6 @@ public:
     void floorsd(int x, int y) { roundTo(x, y, 9); }
     void ceilsd(int x, int y) { roundTo(x, y, 10); }
     void truncsd(int x, int y) { roundTo(x, y, 11); }
-    /// The magnitude: all bits but the sign. `x` is not `y`.
-    void abssd(int x, int y)
-    {
-        opReg(false, 0x0F, x, x, 0x76, 0x66);  // pcmpeqd x, x
-        opReg(false, 0x0F, 2, x, 0x73, 0x66);  // psrlq x, 1
-        b(1);
-        opReg(false, 0x0F, x, y, 0x54, 0x66);  // andpd x, y
-    }
     /// `Math.min` and `Math.max` of two doubles: a NaN for a NaN, and of the two zeros the negative one is the less. The
     /// processor's own instruction gives its second operand for either. `x` is not `y`.
     void minsd(int x, int y) { lessOrGreater(x, y, 0x5D, 0x56); }
@@ -795,21 +752,6 @@ public:
         opReg(true, 0x0F, x, r, 0x2A, 0xF2);
     }
     void sqrtsd(int x, int y) { sse(0x51, x, y); }
-    /// AVX scalar double `d = a op b` (op: 0x58 add, 0x5C sub, 0x59 mul, 0x5E div), VEX.128.F2.0F: no copy of `a` first.
-    void vsd(std::uint8_t op, int d, int a, int bx)
-    {
-        const unsigned R = (d >> 3) & 1, B = (bx >> 3) & 1, vvvv = unsigned(~a) & 15;
-        if (!B) {
-            b(0xC5);
-            b(std::uint8_t(((R ^ 1) << 7) | (vvvv << 3) | 3));
-        } else {
-            b(0xC4);
-            b(std::uint8_t(((R ^ 1) << 7) | (1 << 6) | ((B ^ 1) << 5) | 1));
-            b(std::uint8_t((vvvv << 3) | 3));
-        }
-        b(op);
-        b(std::uint8_t(0xC0 | ((d & 7) << 3) | (bx & 7)));
-    }
     void cvtsd2ss(int x, int y) { opReg(false, 0x0F, x, y, 0x5A, 0xF2); }
     void cvtss2sd(int x, int y) { opReg(false, 0x0F, x, y, 0x5A, 0xF3); }
     void movsdLoad(int x, const Mem& m)

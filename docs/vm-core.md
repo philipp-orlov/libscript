@@ -8,8 +8,7 @@ The execution core for JavaScript, TypeScript, Python and Lua (`src/vm`). This p
 |---|---|---|---|
 | Interpreter | `interp.cpp` | always | computed-goto dispatch over register bytecode; writes the profiles (inline caches, `elemProf`, `callProf`, arithmetic) |
 | Baseline (tier 1) | `baseline_x64.cpp` | after 200 calls, or about 1,000 loop rounds | one template per instruction, on the interpreter's frame; generators and async functions too |
-| Graph tier | `graph_*.cpp`, `graph_*.inc` | arm64, after 2,000 more calls or loop rounds | the top tier: typed nodes, guards with ways out, compiled on helper threads |
-| SSA tier | `ssa_build.cpp`, `ssa_emit.cpp` | what the graph tier refuses | a value graph with representations and a linear-scan allocator |
+| Graph tier | `graph_*.cpp`, `graph_*.inc` | after 2,000 more calls or loop rounds | the top tier: typed nodes, guards with ways out, compiled on helper threads |
 | Regexp compiler | `regexp_jit.cpp` | arm64 and x86-64 | native matchers for regular expressions |
 
 Two bytecode-level inliners feed the compilers: merge inlining (`merge_inline.cpp`) and recursion in place
@@ -51,7 +50,7 @@ and Lua its own prelude (`src/vm/lua.cpp`).
 | `operators.hpp`, `convert.hpp`, `host.hpp` | the language's operators; `Value` conversion; what the public `Value` API does with a new-core object |
 | `src/vm/compiler.cpp` | AST to bytecode |
 | `src/vm/interp.cpp` | the interpreter: computed-goto dispatch, calls without C++ recursion, inline caches |
-| `src/vm/jit/`, `include/script/internal/vm/jit.hpp` | the compilers (x86-64 and arm64, Linux): `asm_x64.hpp` and `asm_a64.hpp` (two macro assemblers with one interface), `code_region.cpp` (dual-mapped code memory), `baseline_internal.hpp` (`Baseline` and what the files below share), `baseline_x64.cpp` (templates, calls, entry stubs, written once for both), `base_job.inc` (baseline code from a helper thread), `site_stubs.cpp`, `text_stubs.cpp` (code that all functions share), `graph.hpp`, `graph_front.cpp`, `graph_lower.cpp`, `graph_opt.cpp`, `graph_alloc.cpp`, `graph_emit.cpp` (the graph tier), `ssa.hpp`, `ssa_build.cpp`, `ssa_emit.cpp` (the SSA tier), `opt_analysis.*` (what an instruction reads and writes, for every tier), `merge_inline.cpp`, `self_inline.cpp` (the inliners), `regexp_jit.cpp` (regular expressions) |
+| `src/vm/jit/`, `include/script/internal/vm/jit.hpp` | the compilers (x86-64 and arm64, Linux): `asm_x64.hpp` and `asm_a64.hpp` (two macro assemblers with one interface), `code_region.cpp` (dual-mapped code memory), `baseline_internal.hpp` (`Baseline` and what the files below share), `baseline_x64.cpp` (templates, calls, entry stubs, written once for both), `base_job.inc` (baseline code from a helper thread), `site_stubs.cpp`, `text_stubs.cpp` (code that all functions share), `graph.hpp`, `graph_front.cpp`, `graph_lower.cpp`, `graph_opt.cpp`, `graph_alloc.cpp`, `graph_emit.cpp` (the graph tier), `raw_x64.cpp` (its arm64 instructions as x86-64 ones), `site_facts.cpp` (what may be taken for certain at an instruction), `ssa.hpp`, `ssa_build.cpp` (what an instruction reads and writes, for the inliners and the graph tier), `opt_analysis.*` (what an instruction reads and writes, for every tier), `merge_inline.cpp`, `self_inline.cpp` (the inliners), `regexp_jit.cpp` (regular expressions) |
 | `src/vm/builtins.cpp`, `builtins_*.cpp` | the built-in objects: Object/Function/Array/String/Number/Math/Error/JSON (`builtins.cpp`), Symbol, iterator families and generator prototypes (`_symbol`), the rest of Object, Reflect, Array/String/Number/Math and BigInt (`_more`), the Array methods that call back (`_array`), Map/Set/Weak\*/WeakRef/FinalizationRegistry (`_collections`), RegExp (`_regexp`: the spec's `exec`/species paths, a fast path for an untouched RegExp, the legacy `RegExp.$1` statics, `RegExp.escape`), Promise with capabilities and the combinators, async functions and generators (`_promise`), Date (`_date`), ArrayBuffer (resizable, shared), typed arrays and DataView (`_typed`, `_typedarray`), Atomics, iterator helpers, Proxy (`_proxy`: callable proxies) |
 | `src/vm/bigint_fast.cpp`, `limbs.hpp` | what compiled code calls for the operators on BigInts, and the arithmetic on runs of 64-bit limbs |
 | `src/vm/json_fast.inc` | the short way of `JSON.parse` and `JSON.stringify` |
@@ -266,9 +265,9 @@ Both compilers are written against the interface of `asm_x64.hpp`. On arm64 the 
 
 ## The optimizing tiers
 
-The graph tier and the SSA tier recompile a function that stays hot in tier 1. They keep values in registers. A guard that
-fails leaves for the interpreter at that instruction (an "exit"), and the next compile does not guess there. When both refuse
-a function, it stays in tier 1 and is asked for again more and more rarely (`tier2Backoff`). What they do besides arithmetic:
+The graph tier recompiles a function that stays hot in tier 1. It keeps values in registers. A guard that
+fails leaves for the interpreter at that instruction (an "exit"), and the next compile does not guess there. When it refuses
+a function, that stays in tier 1 and is asked for again more and more rarely (`tier2Backoff`). What it does besides arithmetic:
 
 - Property reads and writes against the inline cache with the slot address fixed at compile time; array and typed-array
   elements of the one kind a site has seen (`CodeBlock::elemProf`).
@@ -302,7 +301,7 @@ a function, it stays in tier 1 and is asked for again more and more rarely (`tie
   `trim`, `toFixed`) reads nothing a program can change. Optimized code calls it from a node with no effect (`Op::PureC`): two
   calls with the same values are one, and a call whose values a loop does not change goes before the loop.
 - `slice`, `substring` and `substr` with whole numbers go to one C function (`bi::sliceOf`). `s.slice(i, j) === "text"` compares
-  the units where they are (`GraphLower::partIs`) and makes no string.
+  the units where they are and makes no string.
 - `Object.keys(o).length` of a plain object, where nothing else reads the array, is a call that gives the number (`graphKeyCount`).
 - A read or a store by a symbol (`this[kState] += 1`), or by a name that is a constant, uses what the place learned
   (`ElemCache`, `GraphLower::keyedSite`): a check of the shape, then the slot, as for `o.name`. A place that has met several
@@ -343,8 +342,6 @@ a function, it stays in tier 1 and is asked for again more and more rarely (`tie
   it; stack traces show each call run in place (`CodeBlock::inlineSites`). The name is a
   global, a variable of an enclosing function whose box holds the function when it turns hot (a module's or a CommonJS
   wrapper's), or the name of a function expression (`LoadCallee`, a copy in the copied body).
-- Double arithmetic takes three operands with AVX (`vaddsd` and kin); a 32-bit load of the stack slot just stored from the
-  same register is only a zero-extension.
 - Number reads: a double falls straight through (one subtraction of the offset tests that it is a number), an int32
   converts out of line; the number test is left out where the slot is known to hold one.
 - Optimized code runs calls only: a frame `new` made enters the baseline code (the interpreter, `scriptVmJitCall`, the
@@ -365,7 +362,10 @@ decimals in `Number.prototype.toString` have fast paths; `MulI` wraps when its r
 
 ## The graph tier
 
-On arm64 the graph tier compiles a hot function first. The SSA tier compiles what it refuses. x86-64 does not have it.
+The graph tier is the one optimizing tier, on arm64 and on x86-64. Both have one emitter (`graph_emit.cpp`). It names arm64's
+registers and instructions; on x86-64 the assembler writes each of them as x86-64 code (`raw_x64.cpp`). An instruction that has no
+such form refuses the function, which then stays in the baseline code. x86-64 has five general registers for values and needs SSE4.1
+(`Asm::fpMath`); without it there is no optimizing tier.
 Set `SCRIPT_VM_GRAPH=0` to turn it off in a build with `SCRIPT_JIT_ENV_OVERRIDE`.
 
 | Step | Where | What it does | Thread |
@@ -586,23 +586,20 @@ These variables work in a build with `SCRIPT_JIT_ENV_OVERRIDE`:
 | `GRAPH_REFUSED=1` | prints what the tier refuses, and why |
 | `T2INL=1` | prints what merges put in place |
 
-## The SSA tier
+## What optimized code does in place
 
-On arm64 the SSA tier (`ssa.hpp`, `ssa_build.cpp`, `ssa_emit.cpp`) compiles the hot functions that the graph tier refuses. A
-function that the SSA tier refuses too (`with` scopes) stays in the baseline code.
+A function that the graph tier refuses (one with a `with` scope) stays in the baseline code. The inliners run first: the graph tier
+inlines nothing itself.
 
 **Generators and async functions.** A `yield` or an `await` writes the frame and goes on in the baseline code at that
 instruction (exit kind 3), which makes the stop. The instruction after a stop starts a block of its own (`Block::resume`)
 that the baseline code enters: a stub for each stop reads the address from `Tier1Code::resumes`, and goes on in the baseline
-code when it is null. A way in reads every value from the frame, so no register, fact or loaded value is kept across a
-stop. The frame may come from a handler, which this code does not have. So a register that a handler writes, or that a `try`
-writes and its handler finds, gets a phi of its own at each way in (`outside` in `ssa::build`). A stop is a barrier for every loop analysis. A function whose way in would need a register that the stop does not
-keep is refused. `Tier1Code::starts` holds the addresses a resumption jumps to. An exit goes to the plain address of its
+code when it is null. `Tier1Code::starts` holds the addresses a resumption jumps to. An exit goes to the plain address of its
 instruction, so a guard that fails right after a way in cannot come back to the same way in. A merged copy of a generator
 does not serve the generators that began before it: each goes on in the block it stopped in (`GenState::resumeCode`).
 The graph tier compiles the loops of such a function in which nothing stops, neither in them nor in a loop around them. Its
 code has ways in at these loops only. It leaves for the baseline code where the generator stops (`Facts::stops`), which
-counts as no failure. For other loops the SSA tier makes the code.
+counts as no failure. Other loops stay in the baseline code; the steps below are compiled.
 
 **Steps of a generator.** After 200 resumptions `stepBlock` (gen_step.cpp) makes one step of a generator into an ordinary
 function of the generator and the value sent (`GenPlan::step`). It begins with a search for the stop, reads the live slots,
@@ -620,7 +617,7 @@ with one frame, and a step that awaits a plain value puts its own next job in th
 `VM::runThens` is the same loop for the reactions of `then`: a compiled handler is called with no layer between, and its
 result goes into the promise. Both loops prefetch the cells of a job a few turns away: when many functions wait at once,
 those cells have left the caches. In optimized code `p.then(f, r)`, `p.catch(r)` and `Promise.resolve(v)` are one
-C call (`ssaPromiseCall`), which answers only while nothing the program changed could be seen (`promisePristine`).
+C call, which answers only while nothing the program changed could be seen (`promisePristine`).
 
 A promise is a cell of 48 bytes (`JSPromise`): its state is in the header, and its result, once it is settled, is where its
 first reaction was. More reactions are on the side (`PromiseMore`). Once a host sets an async context, a reaction keeps it in
@@ -635,9 +632,6 @@ promise of a result, or the result itself where the caller awaits it next. A han
 (`AsyncFail`). `mergeInline` runs a start in place as any other function: an async function that never waits, called and
 awaited in a loop, costs no promise, no generator and no job. `AsyncEnter` and `AsyncLeave` make the frame of a call the job's
 frame when the job's frame awaits its result.
-
-`SCRIPT_VM_SSA` sets the mode: 0 off, 1 every instruction through the baseline templates, 2 (the
-default) with its own fast paths.
 
 **What code rests on.** Optimized code takes a global, a variable of a closure or a method for a constant while it stays as
 it is. Each such thing it used is in `Tier2Code::rests` (`VM::restOn`: the watch byte of a global's slot, a `Box`, the
@@ -670,30 +664,7 @@ Each new way to write a slot, or to change a shape, must call one of these befor
 The merger finds the callee of a call through such constants too (`calleesNow`), where the call has met many functions.
 
 **When code is made again.** An exit teaches its site what it did not know, and the code is retired to be compiled with that
-(`scriptVmOptExit`). A large function has many such sites, and a compile for each would cost more than the exits do. So a
-function may leave some times first (`exitsAllowed`, by its length), and one compile then knows all of the sites that left.
-A site whose inline cache is full is read as a cold read from the first compile (`fullReadShapes`), and a callee test that
-failed in the baseline code keeps its long way (`ssa::guardExits`).
-
-**The graph.** One value per instruction and register it writes, per register at the entry, and per phi. A `Mov` is a second
-name for a value. A loop head has a phi for each register the loop writes; phis that join one value only are removed.
-
-**The planner** (`ssaPlan`) gives each value a representation: int32, double or boxed. An arithmetic site takes it from its
-profile. A site with an empty profile (code that only tier 1 has run: only the interpreter writes profiles) takes it from its
-operands. A double operand widens an int32-profiled site to a double, and once an add or product of a function has failed, its
-other int32 sites are decided by their operands; without these rules, each site would leave in turn, with a compile each. An
-int32 add whose every use truncates to int32 has no overflow check.
-
-**Registers.** A linear scan gives each value one register or one slot. A value across an instruction that the code does not do
-in place (a template: it clobbers registers) lives in a slot. When no register is free, the value needed longest gives up its
-register. A loop that clobbers nothing keeps the values it reads from before it in registers (the loop register cache).
-The value a back edge gives a phi takes the phi's register when the phi is needed no more where that value is made
-(`i = i + 1`, `s += x`), so the way round the loop has no move for it; until then that register goes only to a value
-that is done before, or to one that finds no other.
-
-**Frame slots.** `ssaSync` writes the live values to their frame slots before a call that may read the frame. The collector
-does not need that (see "What the collector sees"). An exit writes the live values into the frame and goes on in the baseline
-code at that instruction.
+(`scriptVmGraphExit`). A callee test that failed in the baseline code keeps its long way (`ssa::guardExits`).
 
 **In place:** int32 and double arithmetic and comparisons, property reads (one shape or several, own or on a prototype), property
 writes and adds, element reads and writes of arrays (holes as well, when `plainHoleGuard` holds) and of typed arrays, private
@@ -709,11 +680,8 @@ stored.
 **Methods that name private fields** (`#x`) are merged into their callers like other small methods: the copy has the
 `PrivateCache` of each instruction it takes over.
 
-**It inlines nothing itself.** With the SSA tier, merge inlining (`mergeInline`) also takes a callee of up to 12 instructions at
-up to 64 sites.
-
 **A callee's size is the part of it that runs.** The limit of 80 instructions for a callee merged at a call applies to
-what its profile has seen run: with the SSA tier, a callee of up to four times that whose value-making instructions have
+what its profile has seen run: with the graph tier, a callee of up to four times that whose value-making instructions have
 run in a share that scales its size to 80 or fewer is taken (`runSize`); the copy holds the whole callee, cold parts
 included, and the caller's budget (600 instructions, 8 sites) counts all of it. A check-then-common-case function of
 160 instructions called in a loop: 5.3 -> 3.0 ns per call (Node 3.3). `T2INL=1` names each callee refused for its size
@@ -774,10 +742,7 @@ is left, and why it stays a call:
 
 **Also in place:** `Math.sqrt` and the other one-double natives, `s.charCodeAt(i)`, `String.prototype` methods of a string,
 `.length` of strings and arrays, `ModI` (a multiply by a magic number), and a global read that a loop which clobbers nothing
-reads once on the way in. Values known never to be below zero (`nonNeg_`) need no sign or -0 checks; a sum or a product
-that may wrap (`wrapOk_`) is not one of them.
-A product has no -0 check when no use tells a negative zero from zero (`zeroOk_`): int32 sums with a value that is no
-such product, an int32 difference it is taken from, relations, and uses that truncate.
+reads once on the way in.
 
 **`next()` of an async generator** whose result is awaited at once (`for await`, `await g.next()`, a step of `yield*`) resumes
 the generator in the call (`bi::asyncGenNextAwaited`). A native knows such a call by the frame's `pc` and by where its
@@ -793,41 +758,25 @@ at an `await`. A step of `for await` took 57 ns and takes 8 ns.
 
 **`a.pop()` of a cell** takes the cell out in place. A push and a pop of an object took 20.2 ns and take 3.9 ns.
 
-**Direct calls.** A call between functions of SSA code checks the stack (frames, registers, `stackInit`) once, at the
+**Direct calls.** A call between functions of optimized code checks the stack (frames, registers, `stackInit`) once, at the
 function's entry and at its OSR entries, for the largest window any of its direct calls needs (`limitNeed_`). It does not
 check `this` when the value is known to be an object. The tick (the interrupt check) stays at each call: a recursion with
 no loop asks the host only there.
 
 A direct call also passes `this` and the first two arguments in registers (rax, rcx, rdx), beside
-their frame slots. The callee's SSA code has a second way in for that (`CodeBlock::argsEntry`): a read of the slot would
+their frame slots. The callee's optimized code has a second way in for that (`CodeBlock::argsEntry`): a read of the slot would
 wait for the caller's store. Baseline code has the same address for both ways in and ignores the registers. The result
 comes back in rax and in the caller's frame slot, and the caller goes on from rax. One call and return is about 90
 instructions; most of them write the frame record and check the callee.
 
-**A property read with more shapes than its cache.** A read whose code has left for a shape the cache does not hold
-is not given up to the template: the shapes of the cache are tested in place and anything else calls the runtime out
-of line (`ssaColdRead`). The misses are counted (in `CodeBlock::callProf`, which holds nothing else for a read); at
-256 the code makes way for a compile that takes the template there, which calls the runtime with less around the
-call. delta-blue's `c.execute()` over constraints of many shapes is the case that gains.
-
-**A property store under several shapes.** A store of a number whose cache holds writes to own data properties of
-up to five shapes compares the shapes in turn and stores into the slot of the one it finds (`ssaPutProp`); before,
-only a store with one shape was done in place. Load reuse forgets the slot of each of the shapes. A value that may be
-a cell still runs as the template there: in place it needs every live value owned first.
-
 **An element of an array literal** (`ArrayPush`) is stored in place behind the last while the array has room; a
 literal is made with room for its elements. A spread that needs more leaves the code.
 
-**Arithmetic that had not run.** A function is often compiled while it runs its first loop. A sum, difference,
-product or quotient further on that has no profile yet, and whose operands say nothing, runs as the template and
-counts down (`ssaImmature`, as a property read with an empty cache does); then the code makes way for a compile that
-knows it. Before, such code stayed with the template for good (the second loop of navier-stokes' `project`).
-
 **Sums whose uses truncate.** An int32 add or subtract whose every use truncates (`| 0`, `&`, a shift, another such
-add) wraps with no overflow check (`wrapOk_`). This also holds for a sum that the profile made a double (its place
+add) wraps with no overflow check. This also holds for a sum that the profile made a double (its place
 has made a number past int32) when its operands are int32s or such sums: `(a + b + c) | 0` is three int32 adds, where
 it was three double adds with a conversion for each term.
-A sum or a product `v` wraps for the sum `v + o` only when `o` is a whole number on every way (`goesWith`): an `Exit` between the
+A sum or a product `v` wraps for the sum `v + o` only when `o` is a whole number on every way: an `Exit` between the
 two hands on the wrapped `v`, and the baseline code then makes the sum. So `o` must be a constant, a value made and tested
 before `v`, or the result of an operation that gives whole numbers only. `h * 31 + s.charCodeAt(i) | 0` wraps.
 `h * 31 + o.x | 0` does not: `o.x` may be 0.5 in the next round.
@@ -845,13 +794,8 @@ into a double. Before, it ran as the template and called the runtime.
 compares bits. A `switch` over such constants (Air's opcodes, 321 cases) is then two instructions and a constant for
 each case, where the general comparison was 412 bytes of code for each.
 
-**An element access that meets arrays and other objects.** A place that has met arrays of values and also other
-objects (a typed array of a kind the template does not do in place, a string, any object) reads and stores the array
-in place and calls the runtime out of line for the rest (`ssaElemMixed`). Before, such a place ran as the template.
-Not with typed arrays of doubles, int32s or bytes, which the template does in place.
-
 **`instanceof` in place.** `a instanceof F` with `F` a constant ordinary constructor whose `prototype` is an object in
-its usual slot is a walk up the prototypes of `a` by their shapes (`ssaInstanceOf`). The code checks that `F` has the
+its usual slot is a test in place. The code checks that `F` has the
 shape and the `prototype` it was found with. It relies on no object having a `Symbol.hasInstance` and no proxy being a
 prototype: the first of either makes all optimized code leave. A left operand that is a proxy or a function leaves the code.
 `F` may be one of the runtime's constructors (`Uint8Array`, `Array`, `Error`, `Map`): their `prototype` is in slot 2 as
@@ -861,88 +805,34 @@ function made by `bind` (`JSFunction::kBound`) asks what it is bound to, in the 
 The graph tier asks a table by the shape and the number of the prototype (`VM::instances`, `VM::instanceNumber`), so that the
 answer takes no walk. The table is emptied when a prototype gets another one (`JSObject::setProto`) and at each collection.
 
-**A loop entered with a value of another kind.** An entry stub in the middle of a loop (OSR) checks each value against
-what the code was made for. One that fails names the register it could not take (`VM::entryBlame`) and calls
-`scriptVmOptLoopEntryFail` with the loop's header: the instructions of the loop that write that register (through `Mov`s,
-up to four deep) get the kind in their profile (`blameWriters`), and the code is made again. Before, nothing was learned:
-an int32 sum through a call that turned into a double stayed with the template for good (9.4 ns a round, now 2.6).
-Baseline code notes the kind of a call's result in the profile as the interpreter does. A tier-2 block that was retired
-says so (`Tier2Code::retired`), so a block with a merged copy is made again too.
-
-**A loop entered from a way that the code does not have.** The graph of the SSA tier leaves out the ways that a constant or the
-profile rules out. The baseline code may have run such a way before: `if (o === null) x = 2;`, where `o` is a constant by the time
-the code is made. So the way in also tests what the code takes from how a value is made: a constant, two registers of one
-value, a boolean, an object, the code of a closure, a name that `typeof` gives, a character (`ssaMadeAs`). A value that fails
-teaches the profile nothing. It counts as an exit, and the frame goes on in the baseline code.
-
-**The interrupt check in loops.** A back edge of SSA code looks at the host's flag only when the code was made while the
+**The interrupt check in loops.** A back edge of optimized code looks at the host's flag only when the code was made while the
 host had an interrupt handler. Code made without one has no check there: each back edge is a poll site
 (`Tier2Code::pollSites`). When the host sets a handler, `VM::interruptArmed` writes a jump over the instruction at each
 site; the loop then leaves for the baseline code at its head (exit kind 7), which counts down to the handler, and the
 next compile makes code that looks. A direct call is such a site too: it counts no ticks down while the host has
-no handler. This takes four instructions and two loads out of each round of a loop. Code
-that cannot be patched (x86-64) always looks.
-
-**A value across calls.** Every instruction the SSA tier does through a template or a call clobbers its registers, so
-a value needed across one lives in a stack slot. The exception is R21 (arm64 x25): R21 and R22 come back from every
-call, helper and template as they went in (SSA code that uses them saves them where it is entered and puts them back on
-each way out; no other code writes them). `ssaPlan` gives R21 to the values needed across such instructions that loops
-read most, one at a time. Only one of the two registers is used this way: a callee saves and puts back both as a pair,
-so a value in one waits for the value in the other across each call.
+no handler. This takes four instructions and two loads out of each round of a loop.
 
 **A merged callee whose result is tested.** When the caller tests the result of a call at once (`if (o.m())`), each
 return of the merged callee gets its own copy of the test (`mergeInline`), and a return reached from a test of the same
-register (`return a || b`) jumps straight to where the caller's test would go. In the SSA code a compare whose boolean
-only the jump at the end of its block reads makes no boolean (`ssaFusedJump`).
-
-**Load reuse.** `ssaLoadElim` gives a second read of the same slot, box, upvalue or array element (plain or typed, the
-same index value) the value of the first, while nothing between can have written it.
-
-**The new back end (in progress).** `lir.hpp` is a lowered IR under the SSA graph: one block per SSA block, nodes in
-SSA form with effects as heap regions, and the node that makes each SSA value. `lir_build.inc` builds it after the
-representation plan (`SSA_LIR=dump` prints it, `SSA_LIR=off` turns its passes off). An element access in place is
-lowered to its checks (`CheckBounds`, `CheckHole`) and a `LoadElem` or `StoreElem`; `ToNumeric` of a number is the
-number itself; every other instruction is one `Generic` node, which writes the region `kWorld` when it can reach the
-runtime. The emitter still makes the code one bytecode instruction at a time, and reads what the passes found.
-
-*Check elimination* (`lir::checkElim`, lir_opt.cpp) is a forward data flow over the blocks: a check of an array and an
-index holds after a node that made it, on every way, until a node writes `kWorld`. The head of a loop the baseline
-code can enter starts with nothing. What the emitter does with the result:
-
-- A store into a plain array, of an element that a read before it found (`a[i] = a[i] + x`, `w[j++] = l` after a read of
-  `w[j]`): an int32 into an array of int32s, or a number into an array of doubles, is stored with no bounds check, no
-  hole check and no path to the runtime. Such a store writes no `kWorld`, so load reuse and shape facts hold across
-  it. A NaN or an array of another kind leaves the code.
-- A typed array access after an access of the same element: no bounds check.
-- A plain element read that a later access relies on leaves the code on a miss also when its result is boxed
-  (`lirChecked_`).
-
-Not done yet: property access and arithmetic as nodes, loop-invariant motion, range analysis, code from the LIR.
+register (`return a || b`) jumps straight to where the caller's test would go.
 
 **What leaves for the runtime.** An instruction the code does not do in place runs as the baseline template, or as one
-step of the interpreter (`scriptVmJitStep`, counted by `SCRIPT_VM_STEPS`). A relational or truth jump whose site failed is
-decided by `ssaStepJump`: two strings by `compareStrings`, any other value by `truth`, with the live registers saved.
+step of the interpreter (`scriptVmJitStep`, counted by `SCRIPT_VM_STEPS`).
 The baseline code orders two strings, and values that are numbers without a string being read, by `siteOrder`; the graph
-tier does so with `graphStringOrder` and `graphPlainNumber` where a comparison has met something that is no number.
+tier does so with `graphPlainNumber` where a comparison has met something that is no number.
 A long part cut out of a long rope joins nothing (`cutRope`): it is a piece of one part, or a rope of what it takes of each
-part, once for a rope. `charCodeAt` and `codePointAt` of a rope join it by a call (`scriptVmSsaFlatten`). In the graph tier `charAt` is `text[i]` until it
+part, once for a rope. `charCodeAt` and `codePointAt` of a rope join it by a call. In the graph tier `charAt` is `text[i]` until it
 has met an index that has no character: a comparison with a constant of one unit makes no string. `+` of two strings calls
 `scriptVmJitConcat` from the template directly.
 
-**Built-ins called straight** (`ssaLeafCall`, `ssaNewArray`): no call sequence, the live registers saved around one C call.
+**Built-ins called straight** (`ssaLeafCallee`): no call sequence, the live registers saved around one C call.
 They are `parseInt`, `re.test`, `charAt`, `indexOf` and its family of strings, `includes` and `indexOf` of arrays, `getTime`,
 `new Date` and `new` of a typed array. The C function answers only where no script can run. It gives 0 for the rest, and
 the instruction runs again in the interpreter.
 
-**Objects that are never made** (`ssaPlanVirtual`). A literal or a `new` whose object is read in place only, and is dead
-before the way through the code parts, is not made. An exit that finds it alive makes it. Two things help this:
-
-- `ssaDecide` decides a test of an object made here against undefined and null when the code is made. The other way is not
-  compiled, so `function f({ c = 3 } = {})` makes no object for the default.
-- A read of a name that a literal made here does not have is the constant undefined (`ssaAbsentConst`), while the
-  prototype chain is as it was.
-
-The graph tier does so for objects (`Pass::objects`). A closure moves to the place where all its uses begin, when not every
+**Objects that are never made** (`Pass::objects`). A literal or a `new` whose object is read in place only, and is dead
+before the way through the code parts, is not made. An exit that finds it alive makes it.
+A closure moves to the place where all its uses begin, when not every
 way goes there (`Pass::closures`); an exit before that place makes it. A closure of up to 59 variables is made in place.
 
 **Strings built piece by piece.** `Op::Append` writes into the cell that its register owns (`StringCell::kSole`), up to the
@@ -994,10 +884,7 @@ changed nothing then. The first step at a place is the runtime's, which notes wh
 The entries of a plain array (`for (const [i, x] of a.entries())`) the graph tier steps itself (`alongEntries`): it reads the
 array and the index from the iterator, takes the element, and writes the index back. No pair is made.
 
-**`Map`, `Set` and the weak ones** (`ssaTableCall`): `get` and `has` with an int32, an object or an atom look in the table in
-compiled code. Another key, or an entry whose key could be equal with other bits, goes to `scriptVmSsaTableFind`. `set`, `add`
-and `delete` are plain C calls (`scriptVmSsaTablePut`), with the registers kept.
-The graph tier splits a lookup in two nodes. `TabFind` gives the end of the entry, or 0; `TabVal` reads the value. `has` is a
+**`Map`, `Set` and the weak ones.** The graph tier splits a lookup in two nodes. `TabFind` gives the end of the entry, or 0; `TabVal` reads the value. `has` is a
 comparison of the first with 0, so `has(k)` and a `get(k)` after it search once, as long as nothing between them can change a
 table (`mm::Glob` in `readsOf` and `writesOf`). An int32 or an object is looked for in place. So is a key that a check before
 has found to be an int32 (`kFIntKey`): the code tests its tag again, so a pass may move the node. Other keys go to a shared routine
@@ -1059,9 +946,7 @@ pieces as written: a later argument with the same number must be stored again.
 
 **Numbers.** `x ** 2`, `x ** 0.5` and `Math.clz32` are done in place.
 
-**Switches** (builds with `SCRIPT_JIT_ENV_OVERRIDE`): `SSA_DUMP` (bytecode and graph), `SSA_REPS` (representations),
-`SSA_REFUSED`, `SSA_GENERIC` (each instruction compiled through a template, with its cache state), `SSA_SYNCALL`,
-`SSA_NOREGS`, `SSA_NOEVICT`, `SSA_NONEW`, `CALLDBG` (calls that reach `callPrepare`, per site).
+**Switches** (builds with `SCRIPT_JIT_ENV_OVERRIDE`), besides those of "Debugging": `CALLDBG` (calls that reach `callPrepare`, per site).
 `T2EXITS` names the exits of the optimized code, with the opcode and, for element exits, the caller.
 
 ## Memory in the core and in compiled code
@@ -1106,7 +991,7 @@ necessary, it goes here:
 - `storeSlot()`: a property slot of the object in `rax`.
 - `storeBox()`: the value of a box.
 - `retain(reg)` and `release(reg)`: they make no code. They stand at the other stores of a reference, in the baseline
-  and SSA code. A new tier does not need to call them.
+  code. A new tier does not need to call them.
 - C++: `retain(JSValue)` and `release(JSValue)` do nothing. `Handle` and `JSValue` are the same to the collector.
 
 ### What the collector sees
@@ -1242,12 +1127,8 @@ Compiled code:
 - The element profile (`CodeBlock::elemProf`) has a bit for each kind a place has met.
 - Baseline code reads and stores an element of an array of int32s in place. An array of doubles, and `push` and `pop`
   of both kinds, go to four stubs that all functions share (`KindStubs`): a place costs about ten instructions of code.
-- The SSA tier makes code for the kinds the place has met. A read of an array of doubles for a double result is the
+- The graph tier makes code for the kinds the place has met. A read of an array of doubles for a double result is the
   length test, the load and a NaN test (a NaN is a hole or a number; which, is found out of line).
-- A loop whose instructions are all made by the SSA tier checks the kind once on the way in (`LoopGuards::kinds`), for an
-  array that the loop does not replace and whose places met one kind only. Only the runtime changes a kind, and such a
-  loop reaches the runtime by cold paths only. Each cold path checks the kinds again after its call, and leaves the
-  code after the instruction when one has changed (exit kind 8).
 - Another kind than the code was made for is no failure of the place: the profile gets the bit, and the code is made
   again (exit kinds 7 and 8, and kind 0 at an element access).
 
@@ -1599,7 +1480,7 @@ SpiderMonkey for behavior that the language does not ask for or that a test of t
 limits that `docs/languages/javascript.md` lists.
 
 `tools/hot_test262.py` runs each test 30 times in one realm, compiled at once, and compares the ends with the interpreter's. It
-takes 9 minutes on 14 cores. Run it after each change to an optimizing tier, also with `GRAPH_MAX=0` (the SSA tier) and with
+takes 9 minutes on 14 cores. Run it after each change to an optimizing tier, also with
 `T1=1 T2=3`. Its first runs, on 2026-12-28, found nine faults that the fuzzers and the suites had missed: two crashes, an
 array made with a wrong length, `x++` of a text, a key made twice, and others. These differences stay: 34 `tco`
 tests (compiled code makes no tail calls), and `reduceRight/15.4.4.22-9-9` of `Array`.
@@ -1713,20 +1594,17 @@ to 10% in the first iteration.
 
 ## Known limits
 
-- Tier 1 (the baseline compiler) compiles a function after 200 calls; the optimizing tier (the graph tier on arm64, the SSA tier
-  for what it refuses, and on x86-64) takes over after 2,000 more calls or loop iterations (`SCRIPT_VM_TIER1`, `SCRIPT_VM_TIER2` override in
+- Tier 1 (the baseline compiler) compiles a function after 200 calls; the optimizing tier (the graph tier) takes over after 2,000 more calls or loop iterations (`SCRIPT_VM_TIER1`, `SCRIPT_VM_TIER2` override in
   builds with `SCRIPT_JIT_ENV_OVERRIDE`; 0 turns a tier off). They run on x86-64 and on arm64 (Linux).
 - Speed: see "Speed against JavaScriptCore" above.
-- x86-64 runs every tier arm64 does. Its code is not patched: the SSA tier checks the epoch where
-  arm64 has a place to write a jump over, and checks the host's interrupt flag on back edges and calls. What arm64's SSA
-  code does in place it does too, on a processor with SSE4.1 (`Asm::fpMath`; any since 2008): `Math.floor`, `ceil`,
+- x86-64 runs every tier arm64 does. What arm64's optimized code does in place it does too, on a processor with SSE4.1 (`Asm::fpMath`; any since 2008): `Math.floor`, `ceil`,
   `trunc`, `round` and `abs`, `Math.min` and `Math.max` of two numbers (a NaN and the two zeros as the language has
   them, which `minsd` alone does not), `Math.imul`, the reads and writes of a DataView in both byte orders, and the
   getters of typed arrays, DataViews, ArrayBuffers, Maps and Sets. Its baseline code reads, stores, pushes and pops
   arrays of int32s and of doubles through the code all functions share (`KindStubs`, called through rdx). Measured on
   a Xeon at 2.1 GHz (2026-12-06, ns a call before and now): `Math.max(a, b)` 12.7 and 1.1, `dv.getUint32` 20.5 and
   4.8, `Math.floor` 4.1 and 2.4, `Math.round` 5.7 and 3.1; `bench/micro/array_push.js` 138 ms and 58 ms. It has fewer
-  registers for values than arm64 (r8 to r11 in SSA code), and no `fjcvtzs`.
+  registers for values than arm64 (see "The graph tier"), and no `fjcvtzs`.
 - Calls are counted, not measured in stack: a call deeper than `Options::stackLimit` frames (512 by default) is a
   `RangeError`. Recursion run in place can take one frame for up to three levels.
 - Not compiled by tier 1: functions of more than 20,000 instructions.

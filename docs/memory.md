@@ -144,7 +144,7 @@ collector frees it.
 
 - Gain: most garbage goes when it dies. The peak is probably near that of the first row. This was not measured.
 - Cost: each store of a reference into a cell changes counts, in the interpreter and in the code of each tier.
-- Work: the graph tier and the SSA tier are written for cells without counts. Each store, copy, call and way out needs its counts
+- Work: the graph tier is written for cells without counts. Each store, copy, call and way out needs its counts
   again. So does each built-in function in C++. An error there frees a cell in use.
 - First step: count the cells that die young in real programs, and measure one tier with counts on a branch.
 

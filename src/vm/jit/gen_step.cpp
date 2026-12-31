@@ -13,7 +13,7 @@
 // Layout: the jump to the stop (`GenAt`, comparisons), for each stop the loads of its registers, then the code. A stop in a
 // loop would be a second way into that loop. So the way from each stop to the loop's next round is a copy of its own, for
 // each loop around it, inner ones first; the code of the outermost loop is entered at its head only. A jump into any of
-// these goes forward, as the SSA tier wants.
+// these goes forward, as the graph tier wants.
 
 #include "opt_analysis.hpp"
 #include "script/internal/vm/bytecode.hpp"

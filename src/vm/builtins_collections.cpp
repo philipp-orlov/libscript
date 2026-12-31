@@ -2071,24 +2071,6 @@ extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmTableStep(std::uint64_t self, st
     return !e ? 0 : at.isInt32() ? reinterpret_cast<std::uint64_t>(e + 1) : 1;
 }
 
-extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaTableFind(std::uint64_t self, std::uint64_t key, std::uint64_t clsAndHas)
-{
-    const JSValue o = JSValue::raw(self), k = JSValue::raw(key);
-    const auto cls = ObjClass(clsAndHas >> 1);
-    if (!isObject(o) || asObject(o)->cls() != cls)
-        return JSValue::exception().bits;
-    bi::TableState* t = bi::tableOf(asObject(o));
-    // A string key is hashed here: one whose characters are still to be joined or widened would make something, which this
-    // call may not; and -0, which is 0 here, is left to the native.
-    if (!t || (isString(k) && !asString(k)->hash_ && (asString(k)->bits & StringCell::kRope)) ||
-        (k.isDouble() && k.asDouble() == 0))
-        return JSValue::exception().bits;
-    const bi::Entry_* e = t->find(k);
-    if (clsAndHas & 1)
-        return JSValue::boolean(e != nullptr).bits;
-    return e ? e->value.bits : JSValue::undefined().bits;  // (borrowed: the table holds it)
-}
-
 void tableStorage(NativeState* table, void (*visit)(void* context, const void* at, std::size_t bytes), void* context) noexcept
 {
     const auto* t = static_cast<const bi::TableState*>(table);
@@ -2097,27 +2079,6 @@ void tableStorage(NativeState* table, void (*visit)(void* context, const void* a
         each(t->entries.own, bi::TableState::kFirstBytes);
     t->entries.storage(each);
     t->index.slots.storage(each);
-}
-
-extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmSsaTablePut(std::uint64_t self, std::uint64_t key, std::uint64_t value,
-                                                            std::uint64_t clsAndDelete)
-{
-    const JSValue o = JSValue::raw(self), k = JSValue::raw(key);
-    const auto cls = ObjClass(clsAndDelete >> 1);
-    if (!isObject(o) || asObject(o)->cls() != cls)
-        return JSValue::exception().bits;
-    bi::TableState* t = bi::tableOf(asObject(o));
-    // (A string that is no atom may have to be made one, and a weak table takes objects only.)
-    if (!t || (isString(k) && !asString(k)->interned) || (t->weak && !isObject(k)))
-        return JSValue::exception().bits;
-    if (clsAndDelete & 1)
-        return JSValue::boolean(t->remove(k)).bits;
-    try {
-        t->set(k, JSValue::raw(value));
-    } catch (...) {
-        return JSValue::exception().bits;
-    }
-    return self;
 }
 
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmTablePut(VM* vm, std::uint64_t self, std::uint64_t key, std::uint64_t value,

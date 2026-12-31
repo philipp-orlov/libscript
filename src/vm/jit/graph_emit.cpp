@@ -148,6 +148,7 @@ static SCRIPT_JIT_ABI JSFunction* graphClosure(VM* vm, CodeBlock* code, std::uin
 
 extern "C" SCRIPT_JIT_ABI CallResult scriptVmGraphExit(VM* vm, GraphExits* table, std::uint32_t at, std::uint64_t* saved)
 {
+    SCRIPT_VM_CENSUS(Tier2Exit);
     GraphExit& x = table->exits[at];
     Frame* fr = vm->frameTop - 1;
     CodeBlock* const code = table->code;
@@ -8382,8 +8383,6 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
     code->tier1->graphWait = 0;
     GraphJobPtr job(new GraphJob(vm, code), {vm.ctx.options.helperThreads != 0});
     Baseline& B = job->B;
-    B.ssaOn_ = 2;
-    B.waiting_ = frame;
     B.base_ = code->tier1;
     B.graph_ = true;
     B.ssaCtor_ = ssa::constructs(*code);
@@ -8429,7 +8428,6 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
         job->pieces.push_back(std::move(p));
     }
     look(vm, *job);
-    B.waiting_ = {};  // (its frame may be gone when the code is written)
     job->single = code->singleAssumed;
     bool later = vm.ctx.options.helperThreads && vm.tier1Threshold > 1 && code->tier1->graphDrops < 2;
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)

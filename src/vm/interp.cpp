@@ -4105,7 +4105,7 @@ L_BitNot: {
     NEXT();
 }
 L_TypeOf: {
-    // (What it was asked of: the SSA tier takes a place that has met numbers only for "number".)
+    // (What it was asked of: the graph tier takes a place that has met numbers only for "number".)
     code->prof[std::size_t(ins - codeStart)] |= profBit(R[ins->b]);
     const JSValue r = typeOf(vm, R[ins->b]);
     SET(ins->a, r);
@@ -5513,7 +5513,7 @@ L_ForInHas: {
             NEXT();
     fr->pc = pc;
     if (!code->prof.empty())
-        code->prof[std::size_t(pc - codeStart) - 1] |= opt::kProfFailed;  // not the SSA tier's way here
+        code->prof[std::size_t(pc - codeStart) - 1] |= opt::kProfFailed;  // not the graph tier's way here
     const int r = forInStill(vm, R[ins->b], R[ins->a]);
     if (r < 0)
         FAIL();
@@ -7728,11 +7728,6 @@ SCRIPT_JIT_ABI int jitAwaited(VM* vm, JSValue v) noexcept
 {
     JSValue result;
     return bi::awaitedAtOnce(*vm, v, &result);
-}
-
-int jitArraysIterate(VM* vm) noexcept
-{
-    return arrayIterationProtosIntact(*vm);
 }
 
 JSValue jitNewThisValue(VM& vm, JSValue callee)

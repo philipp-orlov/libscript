@@ -198,6 +198,33 @@ void PoolMemory::giveBlock(Block block) noexcept
     compilePool().release(block);
 }
 
+PoolMemory::Use::Use(PoolMemory* memory) noexcept : before_(thread_)
+{
+#if !defined(SCRIPT_TSC_NO_POOL)
+    if (memory && memory != before_.memory) {
+        const std::lock_guard<std::mutex> lock(memory->mutex_);
+        if (!memory->idleThreads_.empty()) {
+            thread_ = memory->idleThreads_.back();
+            memory->idleThreads_.pop_back();
+            return;
+        }
+    }
+#endif
+    thread_ = Thread{memory, 0, 0, 0, 0, {}};
+}
+
+PoolMemory::Use::~Use()
+{
+#if !defined(SCRIPT_TSC_NO_POOL)
+    if (PoolMemory* const memory = thread_.memory; memory && memory != before_.memory) {
+        const std::lock_guard<std::mutex> lock(memory->mutex_);
+        if (memory->idleThreads_.size() < 16)
+            memory->idleThreads_.push_back(thread_);
+    }
+#endif
+    thread_ = before_;
+}
+
 void* PoolMemory::more(std::size_t bytes, std::size_t c)
 {
     PoolMemory* const memory = thread_.memory;
@@ -264,7 +291,7 @@ void* Arena::more(std::size_t size, std::size_t align)
     // Small for a small file.
     const std::size_t least = sizeof(Block) + size + align;
     const bool pooled = total_ && least <= PoolMemory::kBlock;
-    const PoolMemory::Block raw = pooled ? PoolMemory::takeBlock() : compilePool().acquire(std::max<std::size_t>(least, 64 * 1024));
+    const PoolMemory::Block raw = pooled ? PoolMemory::takeBlock() : compilePool().acquire(std::max<std::size_t>(least, total_ ? std::size_t(64 * 1024) : firstBlock_));
     block_ = ::new (raw.data) Block{block_, raw.capacity, pooled};
     total_ += raw.capacity;
     const std::uintptr_t start = (reinterpret_cast<std::uintptr_t>(block_ + 1) + align - 1) & ~std::uintptr_t(align - 1);

@@ -63,7 +63,7 @@ inline JSValue partOf(VM& vm, JSValue whole, StringView s, std::size_t from, std
         retain(whole);
         return whole;
     }
-    if (count <= ContextImpl::kInternedLength)
+    if (count <= 8)
         return textOnce(vm, StringView(units, count));
     return makeSubstring(vm, whole, from, count);
 }

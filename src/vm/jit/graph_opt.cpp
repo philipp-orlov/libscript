@@ -1549,7 +1549,7 @@ struct Pass
                         a.good = a.good && k == 0 &&
                                  (in ? n.op == NOp::LdElem
                                      : (n.op == NOp::CkType && (n.aux & ty::Obj)) || (n.op == NOp::CkShape && n.imm == g.arrayShape) ||
-                                           (n.op == NOp::CkCls && n.aux == g.nodes[a.made].aux) || n.op == NOp::LdLen || n.op == NOp::LdLenAny ||
+                                           (n.op == NOp::CkCls && (n.aux == g.nodes[a.made].aux || ((n.aux & 256) && (n.aux & 0x1F) == (g.nodes[a.made].aux & 0x1F)))) || n.op == NOp::LdLen || n.op == NOp::LdLenAny ||
                                            n.op == NOp::LdElems || n.op == NOp::LdElemAny);
                     }
                 }

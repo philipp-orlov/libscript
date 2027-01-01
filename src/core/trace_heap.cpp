@@ -122,8 +122,24 @@ bool TraceHeap::nextRun(Class& c) noexcept
     Block* const b = c.current;
     const std::size_t slot = b->slotBytes;
     char* p = c.room.end;
-    while (p != b->limit && bitAt(marksOf(b), p))
-        p += slot;
+    if (p == b->limit)
+        return false;
+    if (slot == kGranule) {
+        std::size_t at = std::size_t(p - b->base) / kGranule;
+        const std::size_t limitAt = std::size_t(b->limit - b->base) / kGranule;
+        while (at < limitAt) {
+            const std::uint64_t freeMask = (~marksOf(b)[at / 64]) & (~std::uint64_t(0) << (at % 64));
+            if (freeMask) {
+                at = (at / 64) * 64 + unsigned(base::countTrailingZeros(freeMask));
+                break;
+            }
+            at = (at / 64 + 1) * 64;
+        }
+        p = at < limitAt ? b->base + at * kGranule : b->limit;
+    } else {
+        while (p != b->limit && bitAt(marksOf(b), p))
+            p += slot;
+    }
     if (p == b->limit)
         return false;
     // Only the start of a slot has a mark, so the next bit that is set is where the run ends.

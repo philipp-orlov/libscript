@@ -387,7 +387,7 @@ private:
     void addDeclarationToSymbol(Symbol* symbol, Node* node, std::uint32_t flags)
     {
         node->symbol = symbol;
-        if (flags & (SymbolFlags::Class | SymbolFlags::Enum | SymbolFlags::Module | SymbolFlags::Variable))
+        if (flags & (SymbolFlags::Class | SymbolFlags::Enum | SymbolFlags::Module))
             exportsOf(symbol);
         if (flags & (SymbolFlags::Class | SymbolFlags::Interface | SymbolFlags::TypeLiteral | SymbolFlags::ObjectLiteral))
             membersOf(symbol);

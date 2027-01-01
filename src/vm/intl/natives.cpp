@@ -41,6 +41,7 @@
 #include <cstring>
 #include <ctime>
 #include <memory>
+#include <mutex>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -728,6 +729,40 @@ std::string decimalText(const Value& v)
     return v.toString();
 }
 
+template <class F>
+bool withPatternGenerator(const std::string& id, F&& fn, UErrorCode* openErr = nullptr)
+{
+    struct Entry
+    {
+        std::string id;
+        UDateTimePatternGenerator* gen = nullptr;
+    };
+    static std::mutex mu;
+    static Entry cache[4];
+    static std::size_t nextSlot = 0;
+    const std::lock_guard<std::mutex> lock(mu);
+    for (Entry& e : cache) {
+        if (e.gen && e.id == id) {
+            fn(e.gen);
+            return true;
+        }
+    }
+    UErrorCode st = U_ZERO_ERROR;
+    UDateTimePatternGenerator* g = ICU(udatpg_open)(id.c_str(), &st);
+    if (failed(st) || !g) {
+        if (openErr)
+            *openErr = st;
+        return false;
+    }
+    Entry& slot = cache[nextSlot++ % 4];
+    if (slot.gen)
+        ICU(udatpg_close)(slot.gen);
+    slot.id = id;
+    slot.gen = g;
+    fn(g);
+    return true;
+}
+
 }  // namespace
 
 Value intlNatives(script::Context& context)
@@ -850,11 +885,11 @@ Value intlNatives(script::Context& context)
         script::Context& ctx = ci.context();
         const std::string id = localeId(argText(ci, 0));
         UErrorCode st = U_ZERO_ERROR;
-        UDateTimePatternGenerator* g = ICU(udatpg_open)(id.c_str(), &st);
-        if (failed(st))
+        int hc = -1;
+        if (!withPatternGenerator(id, [&](UDateTimePatternGenerator* g) {
+                hc = ICU(udatpg_getDefaultHourCycle)(g, &st);
+            }))
             return ctx.str("h23");
-        const int hc = ICU(udatpg_getDefaultHourCycle)(g, &st);
-        ICU(udatpg_close)(g);
         static const char* const names[] = {"h11", "h12", "h23", "h24"};
         return ctx.str(!failed(st) && hc >= 0 && hc < 4 ? names[hc] : "h23");
     }, 1);
@@ -1014,14 +1049,14 @@ Value intlNatives(script::Context& context)
         const std::string id = localeId(argText(ci, 0));
         const Value arg = ci.arg(1);
         const std::u16string_view skeleton = arg.units();
-        UErrorCode st = U_ZERO_ERROR;
-        UDateTimePatternGenerator* g = ICU(udatpg_open)(id.c_str(), &st);
-        if (failed(st))
-            fail(ci, st, "udatpg_open");
-        const std::u16string pattern = units16([&](UChar* b, std::int32_t cap, UErrorCode* s) {
-            return ICU(udatpg_getBestPatternWithOptions)(g, p16(skeleton), std::int32_t(skeleton.size()), UDATPG_MATCH_HOUR_FIELD_LENGTH, b, cap, s);
-        });
-        ICU(udatpg_close)(g);
+        std::u16string pattern;
+        UErrorCode openErr = U_ZERO_ERROR;
+        if (!withPatternGenerator(id, [&](UDateTimePatternGenerator* g) {
+                pattern = units16([&](UChar* b, std::int32_t cap, UErrorCode* s) {
+                    return ICU(udatpg_getBestPatternWithOptions)(g, p16(skeleton), std::int32_t(skeleton.size()), UDATPG_MATCH_HOUR_FIELD_LENGTH, b, cap, s);
+                });
+            }, &openErr))
+            fail(ci, openErr, "udatpg_open");
         return str16(ctx, pattern);
     }, 2);
     def(context, n, "stylePattern", [](CallInfo& ci) -> Value {

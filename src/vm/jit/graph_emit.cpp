@@ -1552,7 +1552,7 @@ struct GraphEmit
         // (An array walked is not of values, has a hole, or in a pattern no element there: `GraphLower::walked`.)
         case NOp::CkCls: case NOp::CkBound: case NOp::CkNotBits: {
             const Op op = n.bc < g.code->code.size() ? g.code->code[n.bc].opcode() : Op::Mov;
-            return (op == Op::IterInit || op == Op::IterNext) && !(n.op == NOp::CkCls && n.aux != std::uint32_t(ObjClass::Array)) ? note::Ran
+            return (op == Op::IterInit || op == Op::IterNext) && !(n.op == NOp::CkCls && (n.aux & 255) != std::uint32_t(ObjClass::Array)) ? note::Ran
                    : n.op == NOp::CkCls                                                                                           ? note::Shape
                                                                                                                                   : note::Miss;
         }
@@ -2624,7 +2624,11 @@ struct GraphEmit
         }
         case NOp::CkCls:
             ld(At::LdrB, kT3, gpr(n.in[0], kT0), kHdrCls);
-            cmpWI(kT3, std::int32_t(n.aux));
+            if (n.aux & 256) {
+                static_assert(kClassMask == 0x1F, "");
+                a.raw(0x12001000u | unsigned(kT3) << 5 | unsigned(kT3));  // and w17, w17, #0x1f
+            }
+            cmpWI(kT3, std::int32_t(n.aux & 255));
             cond(NE, out(v));
             return;
         case NOp::CkOther:

@@ -37,6 +37,7 @@ class Parser
 {
 public:
     Parser(SourceFile& file, const CompilerOptions& options);
+    ~Parser();
     using RunParts = std::function<void(std::vector<std::function<void()>>&)>;
     void parseSourceFile(const RunParts* parts = nullptr);
 
@@ -455,6 +456,7 @@ private:
         Atom atom = nullptr;
     };
     std::vector<CachedAtom> atoms_;
+    static thread_local std::vector<CachedAtom> spareAtoms_;
     std::size_t atomCount_ = 0;
 };
 

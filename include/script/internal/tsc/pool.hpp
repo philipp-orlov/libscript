@@ -121,8 +121,8 @@ public:
     class Use
     {
     public:
-        explicit Use(PoolMemory* memory) noexcept : before_(thread_) { thread_ = Thread{memory, 0, 0, 0, 0, {}}; }
-        ~Use() { thread_ = before_; }
+        explicit Use(PoolMemory* memory) noexcept;
+        ~Use();
         Use(const Use&) = delete;
         Use& operator=(const Use&) = delete;
 
@@ -134,6 +134,7 @@ private:
     std::mutex mutex_;
     std::vector<Block> blocks_, large_;  ///< large: not of "kBlock" bytes
     std::vector<Block> spare_;           ///< blocks that nobody uses
+    std::vector<Thread> idleThreads_;    ///< saved worker bump tails/freelists for reuse across parallelFor phases
     PoolMemory* const outer_;            ///< the one of the thread that made this one: it gets the blocks at the end
     PoolMemory* const root_;             ///< the outermost one, this one if it has no outer
     std::vector<Block> nameBlocks_;      ///< of the outermost: the lists of the names, and then the names

@@ -585,7 +585,7 @@ struct GraphLower
         G.blocks[b_].code.push_back(v);
         return v;
     }
-    Id make(NOp op, std::uint16_t type, Id a = kNo, Id b = kNo, Id c = kNo)
+    Id make(NOp op, std::uint16_t type, Id a = kNo, Id b = kNo, Id c = kNo, Id d = kNo)
     {
         Node n;
         n.op = op;
@@ -593,6 +593,7 @@ struct GraphLower
         n.in[0] = a;
         n.in[1] = b;
         n.in[2] = c;
+        n.in[3] = d;
         if (graph::kOps[std::size_t(op)].flags & graph::nf::Guard)
             n.state = here();
         return put(n);
@@ -964,6 +965,7 @@ struct GraphLower
         return pad && pad <= code.poly.size() && code.poly[pad - 1].n == sizeof(PolyCache::e) / sizeof(PolyEntry);
     }
     Id ckCls(Id o, ObjClass cls) { return make1(NOp::CkCls, 0, o, 0, std::uint32_t(cls), cls == ObjClass::Plain ? ckObj(o) : ckCell(o)); }
+    Id ckClsMask(Id o, ObjClass cls) { return make1(NOp::CkCls, 0, o, 0, 256 | std::uint32_t(cls), ckCell(o)); }
     Id ckBits(Id v, std::uint64_t bits) { return make1(NOp::CkBits, 0, v, bits); }
     Id ckEpoch() { return make(NOp::CkEpoch, 0); }
     /// Before a `PutElem` past the end or into a hole: the code rests on the prototypes of a plain array as they are, and
@@ -4115,18 +4117,18 @@ struct GraphLower
         def(entry.result == Entry::None ? konst(JSValue::undefined()) : v);
         return true;
     }
-    Id callC(std::uint16_t type, std::uint64_t fn, graph::List<std::int64_t> args, Id a, Id b = kNo, Id c = kNo)
+    Id callC(std::uint16_t type, std::uint64_t fn, graph::List<std::int64_t> args, Id a, Id b = kNo, Id c = kNo, Id d = kNo)
     {
         using namespace graph;
-        const Id v = make(NOp::CallC, type, a, b, c);
+        const Id v = make(NOp::CallC, type, a, b, c, d);
         at(v).aux = std::uint32_t(G.callees.size());
         G.callees.push_back(CCallee{fn, std::move(args)});
         return v;
     }
     /// The same of a function that reads and changes nothing a program can change (`Op::PureC`): one call for all that are given the same.
-    Id pureC(std::uint16_t type, std::uint64_t fn, graph::List<std::int64_t> args, Id a, Id b = kNo, Id c = kNo)
+    Id pureC(std::uint16_t type, std::uint64_t fn, graph::List<std::int64_t> args, Id a, Id b = kNo, Id c = kNo, Id d = kNo)
     {
-        const Id v = make(graph::NOp::PureC, type, a, b, c);
+        const Id v = make(graph::NOp::PureC, type, a, b, c, d);
         const auto same = std::find_if(G.callees.begin(), G.callees.end(), [&](const graph::CCallee& x) { return x.fn == fn && x.args == args; });
         at(v).aux = std::uint32_t(same - G.callees.begin());
         if (same == G.callees.end())
@@ -4385,7 +4387,7 @@ struct GraphLower
                         const Id o = arg(1);
                         ckEpoch();
                         ckShape(o, B.vm_.arraySpeciesShape);
-                        n = make(NOp::NonNeg, ty::Int, make(NOp::LdLen, ty::Int, o, ckCls(o, ObjClass::Array)));
+                        n = make(NOp::NonNeg, ty::Int, make(NOp::LdLen, ty::Int, o, ckClsMask(o, ObjClass::Array)));
                     }
                     const Id v = make(NOp::NewArr, ty::Obj, n);
                     at(v).aux = std::uint32_t(ObjClass::Array);
@@ -6157,14 +6159,46 @@ struct GraphLower
                 ckType(v, ty::Str);
                 return def(v);
             }
-            // (More pieces, and a rope by what the place has seen, are `ropeStubs`'.)
-            const std::uint16_t x = in.c == 2 ? think(in.b) : 0, y = in.c == 2 ? think(in.b + 1u) : 0;
-            if (noted(i_, note::Shape) || !(within(x, ty::Str) ? within(y, ty::Num) : within(x, ty::Num) && within(y, ty::Str)))
-                return quiet(ty::Str);
-            const Id v = asTag(reg(in.b)), w = asTag(reg(in.b + 1u));
-            ckType(v, x);
-            ckType(w, y);
-            return def(make(NOp::Join, ty::Str, v, w));
+            if (!noted(i_, note::Shape) && in.c == 2) {
+                const std::uint16_t x = think(in.b), y = think(in.b + 1u);
+                if (within(x, ty::Str | ty::Num) && within(y, ty::Str | ty::Num) && (within(x, ty::Str) || within(y, ty::Str))) {
+                    const Id v = asTag(reg(in.b)), w = asTag(reg(in.b + 1u));
+                    ckType(v, x);
+                    ckType(w, y);
+                    return def(make(NOp::Join, ty::Str, v, w));
+                }
+            }
+            if (!noted(i_, note::Shape) && in.c >= 3 && in.c <= 8) {
+                bool ok = within(think(in.b), ty::Str) || within(think(in.b + 1u), ty::Str);
+                for (std::uint32_t k = 0; ok && k < in.c; ++k)
+                    ok = within(think(in.b + k), ty::Str | ty::Num);
+                if (ok) {
+                    Id p[8];
+                    for (std::uint32_t k = 0; k < in.c; ++k) {
+                        p[k] = asTag(reg(in.b + k));
+                        ckType(p[k], think(in.b + k));
+                    }
+                    const auto cat3 = [&](Id a, Id b, Id c) {
+                        return pureC(ty::Str, reinterpret_cast<std::uint64_t>(&graphStrCat3), {CCallee::kVm, 0, 1, 2}, a, b, c);
+                    };
+                    const auto cat4 = [&](Id a, Id b, Id c, Id d) {
+                        return pureC(ty::Str, reinterpret_cast<std::uint64_t>(&graphStrCat4), {CCallee::kVm, 0, 1, 2, 3}, a, b, c, d);
+                    };
+                    if (in.c == 3)
+                        return def(cat3(p[0], p[1], p[2]));
+                    Id acc = cat4(p[0], p[1], p[2], p[3]);
+                    if (in.c == 5)
+                        acc = make(NOp::Join, ty::Str, acc, p[4]);
+                    else if (in.c == 6)
+                        acc = cat3(acc, p[4], p[5]);
+                    else if (in.c == 7)
+                        acc = cat4(acc, p[4], p[5], p[6]);
+                    else if (in.c == 8)
+                        acc = make(NOp::Join, ty::Str, cat4(acc, p[4], p[5], p[6]), p[7]);
+                    return def(acc);
+                }
+            }
+            return quiet(ty::Str);
         }
         case Op::NewRegExp: case Op::SharedRegExp: return literalRegExp() ? void() : quiet(ty::Obj);
         case Op::InstanceOf:

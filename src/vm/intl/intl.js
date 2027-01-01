@@ -1370,16 +1370,19 @@ function finishDateFormat(s, r, opt, explicit, hour12, dateStyle, timeStyle, req
     const icuLocale = icuLocaleOf(r.dataLocale, s.numberingSystem, s.calendar);
     s.icuLocale = icuLocale;
     // The hour cycle asked for, if any: hour12 takes the locale's own cycle of 12 or 24 hours.
+    // Computed lazily only when an hour field or timeStyle is actually formatted (avoids an ICU udatpg_open on date-only formats).
     let hc = r.hc;
-    if (hour12 === true) hc = hourCycleOfLocale(icuLocale, true);
-    else if (hour12 === false) hc = hourCycleOfLocale(icuLocale, false);
     s.opt = opt;
-    s.hc = hc;
     let pattern;
     if (dateStyle !== undefined || timeStyle !== undefined) {
         if (explicit) throw new TypeError('dateStyle and timeStyle may not be used with other DateTimeFormat options');
         if (required === 'date' && timeStyle !== undefined) throw new TypeError('timeStyle is not allowed in toLocaleDateString');
         if (required === 'time' && dateStyle !== undefined) throw new TypeError('dateStyle is not allowed in toLocaleTimeString');
+        if (timeStyle !== undefined) {
+            if (hour12 === true) hc = hourCycleOfLocale(icuLocale, true);
+            else if (hour12 === false) hc = hourCycleOfLocale(icuLocale, false);
+        }
+        s.hc = hc;
         s.dateStyle = dateStyle;
         s.timeStyle = timeStyle;
         pattern = N.stylePattern(icuLocale, dateStyle === undefined ? -1 : styleNumbers[dateStyle], timeStyle === undefined ? -1 : styleNumbers[timeStyle], icuZone(s.timeZone));
@@ -1390,6 +1393,11 @@ function finishDateFormat(s, r, opt, explicit, hour12, dateStyle, timeStyle, req
         }
     } else {
         opt = fieldOptions(opt, required, defaults, false);
+        if (opt.hour !== undefined) {
+            if (hour12 === true) hc = hourCycleOfLocale(icuLocale, true);
+            else if (hour12 === false) hc = hourCycleOfLocale(icuLocale, false);
+        }
+        s.hc = hc;
         pattern = fieldsPattern(icuLocale, opt, hc);
     }
     s.pattern = pattern;

@@ -13,14 +13,30 @@ namespace script {
 namespace internal {
 namespace tsc {
 
+thread_local std::vector<Parser::CachedAtom> Parser::spareAtoms_;
+
 Parser::Parser(SourceFile& file, const CompilerOptions& options)
-    : file_(file), options_(options), arena_(file.arena), text_(file.text), scanner_(file.text, file.arena, onScanError, this),
-      atoms_(1024)
+    : file_(file), options_(options), arena_(file.arena), text_(file.text), scanner_(file.text, file.arena, onScanError, this)
 {
+    // Right-size the file's initial arena block from its text size (avoids 64 KiB floor on tiny lib.*.d.ts files).
+    const std::size_t est = std::clamp<std::size_t>(file.text.size() * 12 + 1024, 4 * 1024, 64 * 1024);
+    file.arena.setFirstBlock((est + 4095) & ~std::size_t(4095));
+    if (spareAtoms_.empty()) {
+        atoms_.assign(1024, CachedAtom{});
+    } else {
+        atoms_.swap(spareAtoms_);
+        std::fill(atoms_.begin(), atoms_.end(), CachedAtom{});
+    }
     stack_.reserve(1024);
     SourceFile::spareNodes.assign(1, nullptr);
     file_.nodes.swap(SourceFile::spareNodes);
     file_.nodes.reserve(file.text.size() / 8);
+}
+
+Parser::~Parser()
+{
+    if (atoms_.capacity() <= 16384)
+        spareAtoms_.swap(atoms_);
 }
 
 // ------------------------------------------------------------------ tokens ---

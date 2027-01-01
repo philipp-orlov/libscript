@@ -46,6 +46,30 @@ SCRIPT_JIT_ABI std::uint64_t graphJoinUnit(VM* vm, std::uint64_t x, std::uint64_
         return 0;
     }
 }
+SCRIPT_JIT_ABI std::uint64_t graphStrCat3(VM* vm, std::uint64_t a, std::uint64_t b, std::uint64_t c) noexcept
+{
+    const JSValue vals[3] = {JSValue::raw(a), JSValue::raw(b), JSValue::raw(c)};
+    try {
+        const JSValue r = concatAll(*vm, vals, 3);
+        if (!r.isException())
+            return r.bits;
+        vm->clearException();
+    } catch (...) {
+    }
+    return 0;
+}
+SCRIPT_JIT_ABI std::uint64_t graphStrCat4(VM* vm, std::uint64_t a, std::uint64_t b, std::uint64_t c, std::uint64_t d) noexcept
+{
+    const JSValue vals[4] = {JSValue::raw(a), JSValue::raw(b), JSValue::raw(c), JSValue::raw(d)};
+    try {
+        const JSValue r = concatAll(*vm, vals, 4);
+        if (!r.isException())
+            return r.bits;
+        vm->clearException();
+    } catch (...) {
+    }
+    return 0;
+}
 SCRIPT_JIT_ABI std::uint64_t graphAppend(VM* vm, std::uint64_t x, std::uint64_t y) noexcept
 {
     JSValue slot = JSValue::raw(x);

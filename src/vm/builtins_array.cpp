@@ -1625,7 +1625,7 @@ const ArrayHelper* arrayHelperOf(FastNative native) noexcept
         const JSValue v = JSValue::raw(a);
         try {
             // (The usual array first, with nothing to call.)
-            if (BASE_LIKELY(isObject(v) && vm->arraySpeciesEpoch == vm->globalEpoch && asObject(v)->h.shape == vm->arraySpeciesShape && asObject(v)->cls() == ObjClass::Array))
+            if (BASE_LIKELY(isArray(v) && vm->arraySpeciesEpoch == vm->globalEpoch && asObject(v)->h.shape == vm->arraySpeciesShape))
                 return zeros(*vm, static_cast<JSArray*>(asObject(v))->length).bits;
         } catch (...) {
             return 0;
@@ -2603,7 +2603,7 @@ int scriptLoopMode()
 
 bool worthScript(VM& vm, double length)
 {
-    constexpr std::uint32_t kScriptFrom = 8, kScriptAfter = 4096;
+    constexpr std::uint32_t kScriptFrom = 4, kScriptAfter = 4096;
     if (scriptLoopMode() != 1)
         return scriptLoopMode() == 2;
     if (vm.callbackElements < kScriptAfter) {
@@ -2651,7 +2651,7 @@ NATIVE(arrayIterate)
     const std::intptr_t kind = reinterpret_cast<std::intptr_t>(data);
     if (kind <= 6 && (argc < 2 || args[1].isUndefined()) && takesProxy(vm, self, args, argc))
         return vm.call(scriptCallback(vm, kOfProxy + std::size_t(kind)), self, args, 1);
-    if (argc && isArray(self) && asObject(self)->cls() == ObjClass::Array && !static_cast<JSArray*>(asObject(self))->length && isFunction(args[0]) &&
+    if (argc && isArray(self) && !static_cast<JSArray*>(asObject(self))->length && isFunction(args[0]) &&
         ((kind != 1 && kind != 2) || arraySpeciesPristine(vm, self))) {  // (no elements: often the list of what is seldom there)
         const JSValue none[9] = {JSValue::undefined(), JSValue::undefined(), JSValue::undefined(), JSValue::boolean(false), JSValue::boolean(true),
                                  JSValue::undefined(), JSValue::int32(-1),   JSValue::undefined(), JSValue::int32(-1)};

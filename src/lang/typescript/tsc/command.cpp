@@ -12,6 +12,11 @@
 #include <map>
 #include <thread>
 
+#if defined(_WIN32)
+#include <windows.h>
+#elif defined(__linux__)
+#include <sched.h>
+#endif
 #include "script/internal/tsc/loader.hpp"
 #include "script/internal/tsc/utilities.hpp"
 #include "sys/fs.hpp"
@@ -44,6 +49,29 @@ std::string duration(double ms)
 double msSince(Clock::time_point start)
 {
     return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+}
+
+unsigned usableThreads() noexcept
+{
+#if defined(__linux__)
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    if (::sched_getaffinity(0, sizeof set, &set) == 0) {
+        const int n = CPU_COUNT(&set);
+        if (n > 0)
+            return unsigned(n);
+    }
+#elif defined(_WIN32)
+    DWORD_PTR proc = 0, sys = 0;
+    if (::GetProcessAffinityMask(::GetCurrentProcess(), &proc, &sys) && proc) {
+        unsigned n = 0;
+        for (; proc; proc &= proc - 1)
+            ++n;
+        if (n > 0)
+            return n;
+    }
+#endif
+    return std::max(1u, std::thread::hardware_concurrency());
 }
 
 /// The compiler options of a directory without a tsconfig.json: those that "bun init" writes.
@@ -166,7 +194,7 @@ public:
         if (directory_.empty())
             sys::fs::realPath(".", directory_);
         directory_ = normalizePath(normalizeSlashes(directory_));
-        threads_ = host.threads ? host.threads : std::max(1u, std::thread::hardware_concurrency());
+        threads_ = host.threads ? host.threads : usableThreads();
     }
 
     int command(const std::vector<std::string>& args)

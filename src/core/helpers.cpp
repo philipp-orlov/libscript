@@ -60,6 +60,7 @@ void helper(Pool& p) noexcept
 {
     std::unique_lock<std::mutex> lock(p.mutex);
     bool dirty = false;  // work has run since this thread last gave its cached blocks back
+    std::uint64_t turn = 0;
     for (std::uint64_t seen = 0;;) {
         const auto ready = [&] { return (p.places && p.job != seen) || p.asked || !p.given.empty() || !p.soon.empty(); };
         if (dirty && !ready()) {
@@ -72,7 +73,8 @@ void helper(Pool& p) noexcept
         p.wake.wait(lock, ready);
         dirty = true;
         if ((!p.places || p.job == seen) && !p.asked) {
-            const bool soon = !p.soon.empty();
+            // Alternate `p.soon` and `p.given` when both are non-empty so baseline pre-compiles cannot starve Graph-tier jobs.
+            const bool soon = !p.soon.empty() && (p.given.empty() || (++turn & 1));
             auto& from = soon ? p.soon : p.given;
             const auto [work, context] = from.front();
             from.pop_front();

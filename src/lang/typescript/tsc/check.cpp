@@ -758,7 +758,10 @@ CheckResult checkProgram(Program& program, const CheckOptions& options)
     std::size_t size = 0;
     for (std::size_t i = 0; i < count; ++i)
         size += check[i] ? program.files[i]->text.size() + 1 : 0;
-    const std::size_t share = std::clamp<std::size_t>(size / options.threads, 8 * 1024, 48 * 1024);  // bytes of source
+    // Cap concurrent Checker workers (avoids 20x PoolMemory retention on affinity-limited machines) while keeping
+    // per-Checker batches small enough (<= 48 KiB of source) that each batch's PoolMemory is recycled promptly.
+    const unsigned checkerThreads = std::min<unsigned>(std::max(1u, options.threads), 8u);
+    const std::size_t share = std::clamp<std::size_t>(size / checkerThreads, 8 * 1024, 48 * 1024);  // bytes of source
     std::vector<unsigned> checkerOf(count);
     std::vector<std::size_t> shareSize;
     for (std::size_t i = 0; i < count; ++i)
@@ -805,7 +808,7 @@ CheckResult checkProgram(Program& program, const CheckOptions& options)
         std::vector<std::vector<std::pair<std::size_t, std::vector<Diagnostic>>>> found(busy.size());  // for each checker: by file
         PoolVector<char> foundShared(busy.size());
         std::atomic<bool> stopped{false};  // no file is checked when a global type is missing
-        parallelFor(busy.size(), options.threads, [&](std::size_t k, unsigned) {
+        parallelFor(busy.size(), checkerThreads, [&](std::size_t k, unsigned) {
             const unsigned t = busy[k];
             // What a checker makes goes with it, unless it is asked for declarations too.
             const std::unique_ptr<PoolMemory> own = emitsDeclarations ? nullptr : std::make_unique<PoolMemory>();

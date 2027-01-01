@@ -96,12 +96,14 @@ public:
     template <class T>
     static constexpr bool needsNoDestructor(long) { return false; }
     void onEnd(void* p, void (*destroy)(void*));
+    void setFirstBlock(std::size_t bytes) noexcept { firstBlock_ = bytes; }
     std::size_t used() const noexcept { return total_; }
 
 private:
     void* more(std::size_t size, std::size_t align);
     std::uintptr_t at_ = 0, end_ = 0;
     std::size_t total_ = 0;
+    std::size_t firstBlock_ = 64 * 1024;
     /// At the start of each block, of which the pool gave `capacity` bytes. `pooled`: one of `PoolMemory::takeBlock`.
     struct Block
     {

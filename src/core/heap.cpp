@@ -833,8 +833,11 @@ void ContextImpl::paceBudget(std::uint64_t took, std::uint64_t ran) noexcept
         --paceRest_;
     // (The first time with the new budget takes new memory from the system: the second one counts.)
     if (paceTrial_ && --paceTrial_ == 0 && rate < rateBefore_ - rateBefore_ / 3 && budgetShare_ > 1) {
-        budgetShare_ /= 2;
-        paceRest_ = kPaceRest;
+        // Legitimate live-heap growth (e.g. building an AST) is not cache thrashing on ephemeral garbage.
+        if (heapBytes <= heapBeforeTrial_ + heapBeforeTrial_ / 2) {
+            budgetShare_ /= 2;
+            paceRest_ = kPaceRest;
+        }
         return;
     }
     const std::uint64_t most = std::max<std::uint64_t>(
@@ -845,6 +848,7 @@ void ContextImpl::paceBudget(std::uint64_t took, std::uint64_t ran) noexcept
         // costs nothing there.)
         paceTrial_ = options.gcThreshold * budgetShare_ < kWholeBudget && heapBytes < kWholeBudget ? 2 : 0;
         rateBefore_ = rate;
+        heapBeforeTrial_ = heapBytes;
         budgetShare_ *= 2;
     } else if (took * kDearShare * 4 < ran && budgetShare_ > 1)
         budgetShare_ /= 2;
@@ -864,12 +868,15 @@ void ContextImpl::armBudgets() noexcept
     if (traced)
         baseBytes *= options.cycles == Context::Options::Cycles::Manual ? kManualShare : budgetShare_;
     // What survived is walked each time, so a small heap waits for a fixed growth: twice a small number comes too soon.
+    recentPeakBytes_ = std::max(heapBytes, recentPeakBytes_ - recentPeakBytes_ / 4);
     std::uint64_t growth = heapBytes;
     if (traced) {
         // The large buffers may be bytes that no collection walks. While the budget is small they count for a part: a program
         // that makes and drops large ones then keeps few of them, and one whose collections are dear has a large budget.
         const std::uint64_t buffers = heapBytes - std::min(heapBytes, tracedBytes_);
         growth -= buffers - buffers / kWholeBudget * std::min(baseBytes, kWholeBudget);
+        if (budgetShare_ > 1)
+            growth = std::max(growth, recentPeakBytes_ / 2);
         if (largeBudget() && options.gcThreshold * budgetShare_ > kLargeBudget)
             growth += growth / 2;  // (a heap whose budget has grown very far may grow by one and a half times its size)
     }
@@ -1068,9 +1075,11 @@ void ContextImpl::collectCycles(bool minor, bool paced)
                 trimBuffers();
                 if (heap_)
                     heap_->trim();
-                payloadPool().trim();
-                compilePool().trim();
+                payloadPool().trim(!paced);
+                compilePool().trim(!paced);
             }
+            if (!paced)
+                recentPeakBytes_ = heapBytes;
             armBudgets();
             return;
         }
@@ -1228,8 +1237,10 @@ void ContextImpl::collectCycles(bool minor, bool paced)
     trimBuffers();
     if (trimsNow && heap_)
         heap_->trim();
-    payloadPool().trim();
-    compilePool().trim();
+    payloadPool().trim(!paced);
+    compilePool().trim(!paced);
+    if (!paced)
+        recentPeakBytes_ = heapBytes;
     armBudgets();
 }
 

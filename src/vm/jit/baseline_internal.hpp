@@ -2522,6 +2522,8 @@ struct TextStubs
 SCRIPT_JIT_ABI std::uint64_t graphTextOrder(std::uint64_t x, std::uint64_t y) noexcept;
 SCRIPT_JIT_ABI std::uint64_t graphLocaleOrder(std::uint64_t x, std::uint64_t y) noexcept;
 SCRIPT_JIT_ABI std::uint64_t graphJoin(VM* vm, std::uint64_t x, std::uint64_t y) noexcept;
+SCRIPT_JIT_ABI std::uint64_t graphStrCat3(VM* vm, std::uint64_t a, std::uint64_t b, std::uint64_t c) noexcept;
+SCRIPT_JIT_ABI std::uint64_t graphStrCat4(VM* vm, std::uint64_t a, std::uint64_t b, std::uint64_t c, std::uint64_t d) noexcept;
 SCRIPT_JIT_ABI std::uint64_t graphJoinUnit(VM* vm, std::uint64_t x, std::uint64_t unit) noexcept;
 SCRIPT_JIT_ABI std::uint64_t graphAppend(VM* vm, std::uint64_t x, std::uint64_t y) noexcept;
 SCRIPT_JIT_ABI std::uint64_t graphAppendUnit(VM* vm, std::uint64_t x, std::uint64_t unit) noexcept;

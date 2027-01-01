@@ -746,9 +746,14 @@ JSObject* VM::newThis(JSFunction* f, Shape* root)
             base->hintSlots(0);
             base->hintTried = false;
             const std::uint8_t aux = newSlotsOf(*this, f, base);
-            base->settled = 1;
-            base->hintSlots(aux > 3 ? aux : 0);
-            return newObject(rootShapeFor(base->proto, aux), aux);
+            // ES6 class constructors usually initialize every field inside the body/fieldInit. Classic ES5 function
+            // constructors often assign only a few base fields and attach the rest in helpers right after `new`, so
+            // let small non-class constructors go through FirstMade trial settling.
+            if ((f->code && (f->code->flags & CodeBlock::kClassConstructor)) || aux >= 16) {
+                base->settled = 1;
+                base->hintSlots(aux > 3 ? aux : 0);
+                return newObject(rootShapeFor(base->proto, aux), aux);
+            }
         }
     }
     Shape::FirstMade* first = settlingOf(base);
@@ -757,7 +762,7 @@ JSObject* VM::newThis(JSFunction* f, Shape* root)
         first = &settling_.back().second;
     }
     if (!first->root) {
-        const std::uint8_t aux = std::max<std::uint8_t>(13, newSlotsOf(*this, f, base));
+        const std::uint8_t aux = std::max<std::uint8_t>(25, newSlotsOf(*this, f, base));
         Shape* const t = newShape();
         first = settlingOf(base);  // (a collection moves the entries)
         first->root = t;

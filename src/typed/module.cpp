@@ -4,6 +4,7 @@
 #include "script/internal/typed/module.hpp"
 
 #include <cstring>
+#include <deque>
 #include <new>
 #include <stdexcept>
 #include <unordered_map>
@@ -48,20 +49,21 @@ public:
     /// once and every use of it is four bytes.
     std::uint32_t intern(StringView text)
     {
-        const std::string utf8 = toUtf8(text);
-        const auto it = pool.find(utf8);
+        const auto it = pool.find(text);
         if (it != pool.end())
             return it->second;
         const std::uint32_t index = std::uint32_t(strings.size());
-        strings.push_back(utf8);
-        pool.emplace(utf8, index);
+        strings.push_back(toUtf8(text));
+        ownedKeys.push_back(String(text));
+        pool.emplace(StringView(ownedKeys.back()), index);
         return index;
     }
     std::uint32_t intern(const std::string& utf8) { return intern(fromUtf8(utf8)); }
 
     std::vector<std::uint8_t> bytes;
     std::vector<std::string> strings;
-    std::unordered_map<std::string, std::uint32_t> pool;
+    std::deque<String, PoolAlloc<String>> ownedKeys;
+    PoolMap<StringView, std::uint32_t> pool;
 };
 
 class Reader
@@ -578,7 +580,7 @@ std::shared_ptr<AssemblyImpl> readImageChecked(Runtime& rt, const void* data, st
     const std::uint32_t bodySize = outer.u32();
     const std::uint8_t* const bodyData = outer.skip(bodySize);
 
-    auto assembly = std::make_shared<AssemblyImpl>();
+    auto assembly = std::allocate_shared<AssemblyImpl>(PoolAlloc<AssemblyImpl>());
     assembly->rt = &rt;
     Reader body(bodyData, bodySize);
     ImageReader r(rt, body, strings, *assembly);
@@ -738,7 +740,7 @@ std::shared_ptr<AssemblyImpl> readImageChecked(Runtime& rt, const void* data, st
     for (std::uint32_t i = 0; i < initializerCount; ++i)
         assembly->initializers.push_back(r.methodRef());
     assembly->name = toUtf8(r.name());
-    assembly->sourceName = std::make_shared<const std::string>(toUtf8(r.name()));
+    assembly->sourceName = std::allocate_shared<const std::string>(PoolAlloc<std::string>(), assembly->name);
     return assembly;
 }
 

@@ -152,7 +152,7 @@ void Dictionary::rebuild()
     if (scan)
         table.clear();
     else
-        table.reset(entries.size() + 1);
+        table.reset(std::max<std::size_t>(entries.size() + 1, entries.capacity()));
     keyBits = 0;
     for (std::uint32_t i = 0; i < entries.size(); ++i)
         if (const Key key = entries[i].key) {
@@ -462,6 +462,7 @@ Shape* VM::newShape()
     }
     s->id = id;
     shapeTable_[id & kShapeIndexMask] = s;
+    noteYoungShape(id);
     ctx.hastenCollection(sizeof(Shape));  // (it goes with its prototype)
     return s;
 }

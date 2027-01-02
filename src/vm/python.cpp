@@ -329,22 +329,6 @@ void installPrelude(VM& vm)
     release(r);
 }
 
-struct Program : CompiledUnit
-{
-    CodeBlock* code = nullptr;
-    VM* vm = nullptr;
-
-    ~Program() override
-    {
-        if (!vm || alive.expired())
-            return;
-        vm->removeCodeRoot(&code);
-        if (code)
-            vm->releaseCode(code);
-    }
-    std::size_t imageSize() const noexcept override { return code ? code->code.size() * sizeof(Ins) : 0; }
-};
-
 std::shared_ptr<CompiledUnit> compilePython(ContextImpl& ctx, std::string_view source, std::string_view name,
                                             std::vector<Diagnostic>&)
 {
@@ -356,21 +340,19 @@ std::shared_ptr<CompiledUnit> compilePython(ContextImpl& ctx, std::string_view s
     const std::string sourceName(name);
     python::Parser parser(source, sourceName);
     ecmascript::NodePtr tree = parser.parseModule();
-    auto unit = std::make_shared<Program>();
-    unit->language = Language::Python;
-    unit->name = sourceName;
-    unit->context = &ctx;
-    unit->alive = ctx.alive;
-    unit->vm = &vm;
-    unit->code = compileProgram(vm, *tree, name, ownSource(source));
-    vm.addCodeRoot(&unit->code);
-    return unit;
+    if (ctx.diagnosing) {
+        CodeBlock* code = compileProgram(
+            vm, *tree, name, std::allocate_shared<const std::string_view>(PoolAlloc<std::string_view>(), source));
+        vm.releaseCode(code);
+        return nullptr;
+    }
+    return VmProgram::make(ctx, vm, Language::Python, name, compileProgram(vm, *tree, name, ownSource(source)));
 }
 
 Value runPython(ContextImpl& ctx, CompiledUnit& unit, const std::vector<Value>&)
 {
     VM& vm = ctx.vm();
-    auto& program = static_cast<Program&>(unit);
+    auto& program = static_cast<VmProgram&>(unit);
     if (!program.code)
         throw Error(ErrorCode::InvalidOperation, "the program's context has ended");
     ContextImpl::ActiveEngine active(ctx, EngineKind::Vm);

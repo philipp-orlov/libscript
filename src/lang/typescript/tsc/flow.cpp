@@ -1331,7 +1331,7 @@ FlowType FlowState::getTypeAtFlowLoopLabel(FlowNode* flow)
     if (cacheKey.empty())
         return {declaredType, false};
     // The maps do not move, so this one can be kept while others are made.
-    std::unordered_map<std::string, Type*>& cache = c.flowLoopCaches[flow->id];
+    auto& cache = c.flowLoopCaches[flow->id];
     const auto cachedType = [&]() -> Type* {
         const auto found = cache.find(cacheKey);
         return found == cache.end() ? nullptr : found->second;

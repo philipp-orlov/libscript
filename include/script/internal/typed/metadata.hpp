@@ -319,6 +319,10 @@ struct MethodInfo
     }
     /// `Type.Method`.
     std::string qualifiedName() const;
+
+    static void* operator new(std::size_t bytes) { return PoolAlloc<char>().allocate(bytes); }
+    static void* operator new(std::size_t, void* p) noexcept { return p; }
+    static void operator delete(void* p, std::size_t bytes) noexcept { PoolAlloc<char>().deallocate(static_cast<char*>(p), bytes); }
 };
 
 // ----------------------------------------------------------------- type ---
@@ -377,6 +381,10 @@ struct TypeInfo
     const PropertyInfo* findProperty(StringView propName) const noexcept;
     /// Every method of that name, this type first, then bases.
     void collectMethods(StringView methodName, Vec<MethodInfo*>& out) const;
+
+    static void* operator new(std::size_t bytes) { return PoolAlloc<char>().allocate(bytes); }
+    static void* operator new(std::size_t, void* p) noexcept { return p; }
+    static void operator delete(void* p, std::size_t bytes) noexcept { PoolAlloc<char>().deallocate(static_cast<char*>(p), bytes); }
 };
 
 // ------------------------------------------------------------- assembly ---

@@ -57,6 +57,9 @@ struct Frame
     void begin(const MethodInfo* target);
     /// Release everything the call referenced, keeping the buffers themselves.
     void end() noexcept;
+
+    static void* operator new(std::size_t bytes) { return PoolAlloc<char>().allocate(bytes); }
+    static void operator delete(void* p, std::size_t bytes) noexcept { PoolAlloc<char>().deallocate(static_cast<char*>(p), bytes); }
 };
 
 // ------------------------------------------------------- error raising ---

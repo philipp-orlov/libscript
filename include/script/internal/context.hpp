@@ -133,6 +133,7 @@ struct ContextImpl
     std::uint64_t liveObjects = 0;
     std::uint64_t liveStrings = 0;
     std::uint64_t gcRuns = 0;
+    std::uint64_t minorGcRuns = 0;
     std::uint64_t gcFreed = 0;
     /// Next collection fires when either budget is passed; both are reset from
     /// the post-collection size, so a program that legitimately grows is not
@@ -188,6 +189,7 @@ struct ContextImpl
         NoCollectScope& operator=(const NoCollectScope&) = delete;
     };
     bool askedByHost = false;    ///< `Context::collectGarbage` collects, with no other call of the API under way
+    bool diagnosing = false;     ///< `Context::diagnose` without `Assembly* out`: front ends check and discard without loading
     std::uint32_t apiDepth = 0;  ///< how many calls of the public API are under way (`EngineStack`)
     std::uint32_t gcStress = 0;  ///< testing (`SCRIPT_GC_STRESS`): a collection each time this many runs of cells are used up
     std::uint32_t stressed = 0;
@@ -231,7 +233,7 @@ struct ContextImpl
         cell->rc = 0;
         cell->cellBytes = std::uint32_t(bytes);
         if constexpr (std::is_same_v<T, StringCell>) {
-            cell->setFlag(StringCell::kInTraced);
+            cell->setFlag(StringCell::kInTraced | StringCell::kLogged);
         } else {
             cell->traced = 1;
             cell->young = 0;
@@ -252,10 +254,20 @@ struct ContextImpl
     }
     /// The ends of a collection for what this class keeps: strings nothing names leave the table (before `endMark`), large
     /// cells and buffers go back.
-    void sweepTraced() noexcept;
+    void sweepTraced(bool minor = false) noexcept;
+    void unmarkOldLargeTraced() noexcept;
+    void writeBarrier(const void* cell) noexcept;
+    void collectNursery() noexcept;
+    void armNurseryBudget() noexcept;
     /// Puts a string that is not in the table there, its hash known: an atom from here on.
     void enterAtom(StringCell* cell);
     Vec<StringCell*> largeAtoms_;  ///< those outside `traced`, which notes the others
+    std::size_t largeTracedOld_ = 0;
+    std::size_t ownersOld_ = 0;
+    std::size_t largeAtomsOld_ = 0;
+    std::uint64_t madeAtNursery_ = 0;
+    std::uint64_t nurseryBudget_ = 0;
+    unsigned nurseryShift_ = 0;
     /// What the heap weighs, to the byte: `heapBytes` counts room for cells when it is taken, a run at a time.
     std::uint64_t usedBytes() const noexcept { return traced ? heapBytes - (tracedBytes_ - traced->liveBytes()) : heapBytes; }
     std::uint64_t tracedBytes_ = 0;  ///< the part of `heapBytes` that is room taken in `traced`
@@ -267,8 +279,10 @@ struct ContextImpl
         explicit Staying(ContextImpl& c) noexcept : ctx(c), bytes(c.heapBytes), runs(c.gcRuns) {}
         ~Staying()
         {
-            if (ctx.gcRuns == runs && ctx.heapBytes > bytes)
+            if (ctx.gcRuns == runs && ctx.heapBytes > bytes) {
                 ctx.nextGcBytes += ctx.heapBytes - bytes;
+                ctx.madeAtNursery_ = ctx.totalAllocated;
+            }
         }
         Staying(const Staying&) = delete;
         Staying& operator=(const Staying&) = delete;
@@ -440,8 +454,23 @@ struct ContextImpl
             return;
         collectIfDue();
     }
+    std::uint64_t effectiveGcThreshold() const noexcept
+    {
+        if (options.memory == Context::Options::Memory::Counted &&
+            options.gcThreshold == (std::size_t(16) << 20))
+            return std::uint64_t(2) << 20;
+        return options.gcThreshold ? options.gcThreshold : (std::uint64_t(1) << 20);
+    }
+    std::uint64_t effectiveMaxGcThreshold() const noexcept
+    {
+        if (options.maxGcThreshold)
+            return std::max<std::uint64_t>(options.maxGcThreshold, 64u << 10);
+        if (options.memory == Context::Options::Memory::Counted)
+            return std::max<std::uint64_t>(effectiveGcThreshold() * 2, std::uint64_t(4) << 20);
+        return 0;
+    }
     /// The cells that may be made between two cycle collections, however small the heap (`Options::gcThreshold`).
-    std::uint64_t gcCellRoom() const noexcept { return options.gcThreshold / 64; }
+    std::uint64_t gcCellRoom() const noexcept { return effectiveGcThreshold() / 64; }
     void collectIfDue();
     void armBudgets() noexcept;
     void paceBudget(std::uint64_t took, std::uint64_t ran) noexcept;

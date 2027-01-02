@@ -157,6 +157,14 @@ public:
         std::memcpy(static_cast<void*>(begin_), from.begin_, from.size() * sizeof(T));
         end_ = begin_ + from.size();
     }
+    /// Release any out-of-line buffer immediately (`clear()`).
+    void clearStorage(VM& vm) noexcept
+    {
+        if (begin_ && begin_ != own)
+            vm.freeStorage(begin_, room_ * sizeof(T));
+        begin_ = end_ = nullptr;
+        room_ = 0;
+    }
     /// The first `n`, no more than there are.
     void cut(std::size_t n) noexcept { end_ = begin_ + n; }
     /// `n` zeros.
@@ -405,6 +413,8 @@ struct TableState : NativeState
     {
         if (key.isDouble() && key.asDouble() == 0)
             key = JSValue::int32(0);
+        if (owner && (key.isCell() || value.isCell()))
+            vmOf(owner).writeBarrier(owner);
         if (!entries.begin()) {
             // The first of a new table: nothing to look for, and the block is as `KeyIndex::rebuild` would leave it.
             takeFirst();
@@ -447,6 +457,8 @@ struct TableState : NativeState
     /// back in other sizes than it was written in, which costs 12 cycles.)
     void add(JSValue key, JSValue value)
     {
+        if (owner && (key.isCell() || value.isCell()))
+            vmOf(owner).writeBarrier(owner);
         Entry_& e = entries.push(owner);
         e.key = key;
         e.value = value;
@@ -507,17 +519,18 @@ struct TableState : NativeState
             ++front;
         return true;
     }
-    void removeAll()
+    void removeAll() noexcept
     {
-        for (Entry_& e : entries)
+        VM& vm = vmOf(owner);
+        for (const Entry_& e : entries)
             if (e.live) {
                 release(e.key);
                 release(e.value);
-                e.live = false;
-                e.key = e.value = JSValue::undefined();
-                ++dead;
             }
-        compact();
+        entries.clearStorage(vm);
+        index.slots.clearStorage(vm);
+        index.used = 0;
+        dead = last = front = 0;
     }
     // Sequence numbers stay in order, which is all an iterator in the middle of the table relies on.
     void compact()
@@ -1622,6 +1635,8 @@ struct RegistryState : NativeState
     }
     void add(JSValue target, JSValue held, JSValue token)
     {
+        if (vm && isObject(self))
+            vm->writeBarrier(asObject(self));
         if (cells.size() >= byToken.size()) {
             byToken.resize(std::max<std::size_t>(16, byToken.size() * 2));
             tidy();

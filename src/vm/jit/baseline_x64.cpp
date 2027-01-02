@@ -95,11 +95,60 @@ const Stubs& stubs()
         for (int k = 9; k-- > 0;)
             a.pop(kept[k]);
         a.ret();
+        a.align(16);
+        const std::int32_t logAt = a.here();
+        {
+            static_assert(offsetof(VM, remBump) < 32760 && offsetof(VM, remEnd) < 32760 && offsetof(VM, loggedCell) < 32760,
+                          "remembered-set pointers reachable in one load");
+            Label isStr, tagged, grow;
+            a.push(RAX);
+            a.push(RCX);
+            a.mov(RAX, mem(R12, std::int32_t(offsetof(VM, loggedCell))));
+            a.testI8(mem(RAX, kHdrKind), 0x80);
+            a.jcc(CE, isStr);
+            a.orI8(mem(RAX, kHdrGc), kLoggedGc);
+            a.jmp(tagged);
+            a.bind(isStr);
+            a.orI8(mem(RAX, std::int32_t(offsetof(StringCell, gcFlags))), StringCell::kLogged);
+            a.bind(tagged);
+            a.mov(RCX, mem(R12, std::int32_t(offsetof(VM, remBump))));
+            a.cmp(RCX, mem(R12, std::int32_t(offsetof(VM, remEnd))));
+            a.jcc(CAE, grow);
+            a.mov(mem(RCX, 0), RAX);
+            a.aluI(0, RCX, 8);
+            a.mov(mem(R12, std::int32_t(offsetof(VM, remBump))), RCX);
+            a.pop(RCX);
+            a.pop(RAX);
+            a.ret();
+            a.bind(grow);
+            a.pop(RCX);
+            a.pop(RAX);
+            for (Reg r : kept)
+                a.push(r);
+            for (int k = 0; k < Asm::kExtraGpr + int(Asm::kSsaGpr23); ++k)
+                a.push(Reg(16 + k));
+            a.aluI(5, RSP, room);
+            for (int k = 0; k < doubles; ++k)
+                a.movsdStore(mem(RSP, 8 * k), k);
+            a.mov(RDI, R12);
+            a.mov(RSI, mem(R12, std::int32_t(offsetof(VM, loggedCell))));
+            a.movImm(RAX, reinterpret_cast<std::uint64_t>(&scriptVmRememberGrow));
+            a.callC(RAX);
+            for (int k = 0; k < doubles; ++k)
+                a.movsdLoad(k, mem(RSP, 8 * k));
+            a.aluI(0, RSP, room);
+            for (int k = Asm::kExtraGpr + int(Asm::kSsaGpr23); k-- > 0;)
+                a.pop(Reg(16 + k));
+            for (int k = 9; k-- > 0;)
+                a.pop(kept[k]);
+            a.ret();
+        }
         CodeSpan span = allocateCode(a.buf.size());
         if (!span)
             return st;
         commitCode(span, a.buf.data(), a.buf.size());
         st.boxMoved = span.rx + moved;
+        st.logCell = span.rx + logAt;
         st.run = reinterpret_cast<Stub>(span.rx);
         st.osrEnter = span.rx + osr;
         st.noteCallee = span.rx + note;
@@ -485,6 +534,7 @@ bool installTier2(VM* vm, CodeBlock* code, const WaitingFrame& frame, bool* late
         code->tier2->frameless = true;
     t->older = code->tier2;
     code->tier2 = t;
+    vm->dirtyCode(code);
     if (t->older)
         vm->noteRetiredCode(code);
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
@@ -2368,6 +2418,7 @@ void Baseline::emit(std::uint32_t i)
         a_.aluI32(1, RDX, 0x10000 | std::int32_t(JSPromise::Fulfilled) << 8);
         a_.mov(mem(RAX, std::int32_t(offsetof(JSPromise, first))), RCX);
         a_.mov32(mem(RAX, word), RDX);
+        writeBarrier(RAX);
         a_.bind(done);
         return;
     }
@@ -3131,6 +3182,10 @@ void Baseline::emit(std::uint32_t i)
         return;
     }
     case Op::NewObject: {
+        if (in.c) {
+            helperOp(i, &helperThunk<jitNewObject>);
+            return;
+        }
         Label& bad = slow(i, &helperThunk<jitNewObject>);
         if (!allocObject(std::uint32_t(*wordsAt(i)), std::uint8_t(in.b), bad)) {
             a_.jmp(bad);
@@ -3204,6 +3259,7 @@ void Baseline::emit(std::uint32_t i)
         a_.mov(RSI, mem(RAX, kArrayElems));
         a_.mov(mem(RSI, RCX, 8), RDX);
         a_.inc32(mem(RAX, kArrayLength));
+        writeBarrier(RAX);
         break;
     }
         return;
@@ -4703,7 +4759,8 @@ void* const* ropeStubs(VM& vm)
         std::array<void*, kMostRope + 1> st{};
         // The bytes after its size of a rope's cell, as `ContextImpl::newTraced` leaves them.
         static_assert(offsetof(StringCell, cellBytes) == 0 && kStrBits == 4 && offsetof(StringCell, rc) == 8 && kStrLength == 12);
-        constexpr std::uint32_t kRopeFlags = StringCell::kRope | std::uint32_t(StringCell::kTag | StringCell::kInTraced) << 24;
+        constexpr std::uint32_t kRopeFlags =
+            StringCell::kRope | std::uint32_t(StringCell::kTag | StringCell::kInTraced | StringCell::kLogged) << 24;
         std::int32_t at[kMostRope + 2] = {};
         Asm a;
         for (std::uint32_t n = 2; n <= kMostRope; ++n) {
@@ -5004,6 +5061,14 @@ void* storeStub()
         a.mov32(R8, mem(R8, std::int32_t(offsetof(MegaStore, next))));
         a.mov32(mem(RAX, 0), R8);
         a.mov(mem(RDX, 0), RCX);
+        {
+            Label logged;
+            a.testI8(mem(RAX, kHdrGc), kLoggedGc);
+            a.jcc(CNE, logged);
+            a.mov(mem(R12, std::int32_t(offsetof(VM, loggedCell))), RAX);
+            a.callBoxMoved(stubs().logCell);
+            a.bind(logged);
+        }
         a.movImm(RDX, 1);
         a.ret();
         a.bind(write);
@@ -5015,6 +5080,14 @@ void* storeStub()
         a.lea(RDX, mem(RDX, RSI, 8));
         a.bind(out);
         a.mov(mem(RDX, 0), RCX);
+        {
+            Label logged;
+            a.testI8(mem(RAX, kHdrGc), kLoggedGc);
+            a.jcc(CNE, logged);
+            a.mov(mem(R12, std::int32_t(offsetof(VM, loggedCell))), RAX);
+            a.callBoxMoved(stubs().logCell);
+            a.bind(logged);
+        }
         a.movImm(RDX, 1);
         a.ret();
         a.bind(miss);
@@ -5845,6 +5918,7 @@ void Baseline::putPropKnown(const Ins& in, std::uint32_t shape, std::uint32_t in
     a_.mov(RCX, R(in.c));
     a_.mov(mem(RDX, 0), RCX);
     a_.mov32(mem(RAX, 0), std::int32_t(next));
+    writeBarrier(RAX);
 }
 
 /// The address of the slot a property added to the object in rax, of shape `shape`, gets, in rdx: in place, or in the buffer
@@ -6116,6 +6190,7 @@ void Baseline::defPrivate(std::uint32_t i, const Ins& in)
     a_.mov(mem(RAX, RSI, 8, kObjInline), RCX);
     a_.mov32(RSI, mem(RDX, kPrivNext));
     a_.mov32(mem(RAX, 0), RSI);
+    writeBarrier(RAX);
 }
 
 void Baseline::putElem(std::uint32_t i, const Ins& in)
@@ -6160,6 +6235,7 @@ void Baseline::putElem(std::uint32_t i, const Ins& in)
     a_.mov(RDI, mem(RDX, 0));
     a_.mov(mem(RDX, 0), RSI);
     release(RDI);
+    writeBarrier(RAX);
     a_.jmp(done);
 
     // A hole of a plain array (no properties of its own, the usual prototype chain, which has not changed since): nothing
@@ -6178,6 +6254,7 @@ void Baseline::putElem(std::uint32_t i, const Ins& in)
             packAt(RAX, RCX);
             a_.bind(stored);
             a_.mov(mem(RDX, 0), RSI);
+            writeBarrier(RAX);
             a_.jmp(done);
         }
     }
@@ -6311,6 +6388,7 @@ void Baseline::initProp(std::uint32_t i, const Ins& in)
         a_.movImm(RSI, reinterpret_cast<std::uint64_t>(ic));
         a_.mov32(RCX, mem(RSI, std::int32_t(offsetof(InlineCache, next))));
         a_.mov32(mem(RAX, 0), RCX);
+        writeBarrier(RAX);
         return;
     }
     Label& bad = slow(i, &helperThunk<jitInitProp>);
@@ -6322,6 +6400,7 @@ void Baseline::initProp(std::uint32_t i, const Ins& in)
     a_.mov(RCX, R(in.c));
     a_.mov(mem(RDX, 0), RCX);
     a_.mov32(mem(RAX, 0), std::int32_t(p.next));
+    writeBarrier(RAX);
 }
 
 /// The address of the global object's property the record of instruction `i` names, into rdx; `bad` when the record is
@@ -6375,6 +6454,8 @@ void Baseline::getGlobal(std::uint32_t i, const Ins& in)
 
 void Baseline::putGlobal(std::uint32_t i, const Ins& in)
 {
+    const std::uint64_t* const seen = look_ ? wordsAt(i) : nullptr;
+    const std::uint64_t globalPtr = seen ? (seen[0] << 16 >> 16) : reinterpret_cast<std::uint64_t>(vm_.global);
     Label& stale = slow(i, &helperThunk<jitPutGlobal>);
     globalRecSlot(i, stale, true);
     a_.mov(RCX, R(in.b));
@@ -6382,6 +6463,8 @@ void Baseline::putGlobal(std::uint32_t i, const Ins& in)
     a_.mov(RSI, mem(RDX, 0));
     a_.mov(mem(RDX, 0), RCX);
     release(RSI);
+    a_.movImm(RAX, globalPtr);
+    writeBarrier(RAX);
     return;
 }
 
@@ -6974,6 +7057,7 @@ void Baseline::call(std::uint32_t i, const Ins& in)
             a_.mov(mem(RDX, RCX, 8), RAX);
             a_.aluI32(0, RCX, 1);
             a_.mov32(mem(RSI, kArrayLength), RCX);
+            writeBarrier(RSI);
             a_.mov32(RAX, RCX);
             a_.or_(RAX, R14);
         } else {
@@ -7292,6 +7376,7 @@ void Baseline::yieldInLine(std::uint32_t i, const Ins& in)
     a_.jcc(CNE, other);
     a_.testI8(mem(RSI, kHdrFlags), cellflags::kHasRare);
     a_.jcc(CNE, other);
+    writeBarrier(RSI);
     // The state, in rsi: after the generator's slots.
     a_.movzx8(RCX, mem(RSI, kHdrAux));
     a_.lea(RSI, mem(RSI, RCX, 8, std::int32_t(JSObject::kHeaderBytes)));
@@ -7490,6 +7575,7 @@ void Baseline::genOp(std::uint32_t i, const Ins& in)
         a_.mov(RSI, R(in.a));
         a_.mov(RAX, R(in.c));
         a_.mov(genField(RSI, L.regs + std::int32_t(8 * in.b)), RAX);
+        writeBarrier(RSI);
         return;
     case Op::GenRun:
         a_.mov(RSI, R(in.a));

@@ -137,7 +137,7 @@ const char* operatorText(UnaryOp op) noexcept
 bool Checker::check(CompilationUnit* unit, std::vector<Diagnostic>& diagnostics)
 {
     sourceName_ = unit->sourceName;
-    assembly_.sourceName = std::make_shared<const std::string>(unit->sourceName);
+    assembly_.sourceName = std::allocate_shared<const std::string>(PoolAlloc<std::string>(), unit->sourceName);
     usings_ = unit->usings;
     // The namespaces every program gets for free, plus the ones this unit
     // declares types in: a type can always be named from inside its own

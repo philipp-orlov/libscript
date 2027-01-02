@@ -36,7 +36,7 @@ struct Pool
     std::uint64_t job = 0;  ///< one more for each `runWithHelpers`
     unsigned places = 0;    ///< helpers that may still start on the job
     unsigned running = 0;
-    unsigned threads = 0;
+    std::atomic<unsigned> threads{0};
     void (*work)(void*, bool) = nullptr;
     void* context = nullptr;
     void (*asked)() = nullptr;  ///< `askHelper`: not started yet
@@ -164,9 +164,9 @@ bool askHelper(void (*work)()) noexcept
     Pool& p = pool();
     {
         std::lock_guard<std::mutex> lock(p.mutex);
-        if (!p.threads && startHelper(p))
-            ++p.threads;
-        if (!p.threads)
+        if (!p.threads.load(std::memory_order_relaxed) && startHelper(p))
+            p.threads.fetch_add(1, std::memory_order_relaxed);
+        if (!p.threads.load(std::memory_order_relaxed))
             return false;
         p.asked = work;
     }
@@ -185,7 +185,7 @@ static constexpr std::size_t kMostSoon = 16;
 
 /// When the program of the process began (`programBegins`; 0: not yet), and how long after that the first thread is worth it.
 static std::atomic<std::uint64_t> began{0};
-static constexpr std::uint64_t kStartNs = 2000000;
+static constexpr std::uint64_t kStartNs = 500000;
 
 void programBegins(bool again) noexcept
 {
@@ -196,9 +196,12 @@ void programBegins(bool again) noexcept
 
 bool helperTakes() noexcept
 {
+    if (!most())
+        return false;
     Pool& p = pool();
-    std::lock_guard<std::mutex> lock(p.mutex);
-    return most() && p.soon.size() < kMostSoon && (p.threads || sys::monotonicNs() - began.load(std::memory_order_relaxed) >= kStartNs);
+    if (!p.threads.load(std::memory_order_relaxed) && sys::monotonicNs() - began.load(std::memory_order_relaxed) < kStartNs)
+        return false;
+    return p.soonWaits.load(std::memory_order_relaxed) < kMostSoon;
 }
 
 bool giveHelper(void (*work)(void* context), void* context, bool soon) noexcept
@@ -211,9 +214,10 @@ bool giveHelper(void (*work)(void* context), void* context, bool soon) noexcept
         std::lock_guard<std::mutex> lock(p.mutex);
         if (soon && p.soon.size() >= kMostSoon)
             return false;
-        while (p.threads < at && p.threads <= p.given.size() + p.soon.size() + p.atGiven && startHelper(p))
-            ++p.threads;
-        if (!p.threads)
+        unsigned live = p.threads.load(std::memory_order_relaxed);
+        while (live < at && live <= p.given.size() + p.soon.size() + p.atGiven && startHelper(p))
+            live = p.threads.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (!live)
             return false;
         try {
             (soon ? p.soon : p.given).emplace_back(work, context);
@@ -253,11 +257,12 @@ void runWithHelpers(unsigned helpers, void (*work)(void* context, bool first), v
     }
     {
         std::lock_guard<std::mutex> lock(p.mutex);
-        while (p.threads < helpers && startHelper(p))
-            ++p.threads;
+        unsigned live = p.threads.load(std::memory_order_relaxed);
+        while (live < helpers && startHelper(p))
+            live = p.threads.fetch_add(1, std::memory_order_relaxed) + 1;
         p.work = work;
         p.context = context;
-        p.places = helpers < p.threads ? helpers : p.threads;
+        p.places = helpers < live ? helpers : live;
         ++p.job;
     }
     p.wake.notify_all();

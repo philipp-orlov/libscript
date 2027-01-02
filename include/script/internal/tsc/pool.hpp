@@ -16,6 +16,7 @@
 #include <string_view>
 #include <type_traits>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -156,6 +157,11 @@ template <class T, class U>
 bool operator==(const PoolAllocator<T>&, const PoolAllocator<U>&) noexcept { return true; }
 template <class T, class U>
 bool operator!=(const PoolAllocator<T>&, const PoolAllocator<U>&) noexcept { return false; }
+
+template <class K, class V, class H = std::hash<K>, class E = std::equal_to<K>>
+using PoolHashMap = std::unordered_map<K, V, H, E, PoolAllocator<std::pair<const K, V>>>;
+template <class K, class H = std::hash<K>, class E = std::equal_to<K>>
+using PoolHashSet = std::unordered_set<K, H, E, PoolAllocator<K>>;
 
 /// As std::vector, in one pointer: the count is in front of the elements. Most lists of a type or a symbol are empty.
 template <class T>

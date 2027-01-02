@@ -500,11 +500,16 @@ TEST(namesOutliveACollectionThatTakesAFewOrManyOthers)
     // Those that go leave the table of interned strings one by one, or it is made again: every other is found after.
     js::Context ctx;
     ctx.eval("var o = {}; for (let i = 0; i < 6000; i++) o['name' + i] = i;");
+    const std::uint64_t baseline = ctx.stats().strings;
     for (const int gone : {400, 20000}) {  // (a shape keeps the names of its first 128 children)
+        const std::uint64_t runsBefore = ctx.stats().gcRuns;
         ctx.eval(("for (let i = 0; i < " + std::to_string(gone) + "; i++) { const t = {}; t['other' + i] = i; t[String(70000 + i)] = i; }").c_str());
         const std::uint64_t before = ctx.stats().strings;
+        const bool collectedInLoop = ctx.stats().gcRuns != runsBefore;
         ctx.collectGarbage();
-        CHECK(ctx.stats().strings + std::uint64_t(gone) / 2 < before);
+        if (!collectedInLoop)
+            CHECK(ctx.stats().strings + std::uint64_t(gone) / 2 < before);
+        CHECK(ctx.stats().strings < baseline + 512);
         CHECK_EQ(ctx.eval("var bad = 0; for (let i = 0; i < 6000; i++) if (o['na' + 'me' + i] !== i) bad++; Object.keys(o).length + ',' + bad").toString(),
                  std::string("6000,0"));
         CHECK_EQ(ctx.eval("var t = {}; for (let i = 0; i < 60; i++) t['other' + i] = i; t.other59 + ',' + ('other60' in t)").toString(), std::string("59,false"));
@@ -581,4 +586,281 @@ TEST(survivorsAmongDiscardedPagesStayWhole)
         CHECK_EQ(ctx.eval("wrong()").toInt(), 0);
     }
     CHECK_EQ(ctx.eval("keep.length").toInt(), 303);
+}
+
+TEST(truncatingArraysAndClearingTablesReclaimsBuffersImmediately)
+{
+    js::Context::Options options;
+    options.cycles = js::Context::Options::Cycles::Manual;
+    options.memory = js::Context::Options::Memory::Counted;
+    options.gcThreshold = 64u << 20;
+    js::Context ctx(options);
+    ctx.eval("var arr = [], sp = [], m = new Map(), s = new Set();");
+    ctx.collectGarbage();
+    const auto base = ctx.stats().heapBytes;
+
+    // 1. `arr.length = 0` after `shift()` (`kFronted`) reclaims out-of-line element storage with no GC.
+    ctx.eval("for (var i = 0; i < 100000; i++) arr.push(i); arr.shift();");
+    CHECK(ctx.stats().heapBytes > base + (512u << 10));
+    ctx.eval("arr.length = 0;");
+    CHECK(ctx.stats().heapBytes < base + (128u << 10));
+    CHECK_EQ(ctx.eval("arr.push(42); arr[0] + ':' + arr.length").toString(), std::string("42:1"));
+
+    // 2. `sp.splice(0)` reclaims `sp`'s 1 MiB out-of-line element storage immediately (offsetting the 800 KiB return array),
+    // and truncating that return array frees its 800 KiB storage immediately too — all with no GC.
+    ctx.eval("for (var i = 0; i < 100000; i++) sp.push({ i });");
+    const auto beforeSplice = ctx.stats().heapBytes;
+    ctx.eval("var spliced = sp.splice(0);");
+    CHECK(ctx.stats().heapBytes + (200u << 10) < beforeSplice);
+    ctx.eval("spliced.length = 0;");
+    CHECK(ctx.stats().heapBytes + (900u << 10) < beforeSplice);
+
+    // 3. RegExp match array (`pad == 2` embedded slots) keeps its `index` and `input` intact across growth & `length = 0`.
+    CHECK_EQ(ctx.eval("var mr = /(a)(b)/.exec('xxabyy'); for (var i = 0; i < 200; i++) mr.push(i); "
+                      "mr.length = 0; mr.push('ok'); mr[0] + ':' + mr.index + ':' + mr.input").toString(),
+             std::string("ok:2:xxabyy"));
+
+    // 4. `Map.clear()` and `Set.clear()` free backing buffers immediately and remain spec-faithful during iteration.
+    const auto beforeTables = ctx.stats().heapBytes;
+    ctx.eval("for (var i = 0; i < 50000; i++) { m.set(i, i + 1); s.add(i); }");
+    CHECK(ctx.stats().heapBytes > beforeTables + (2u << 20));
+    ctx.eval("m.clear(); s.clear();");
+    CHECK(ctx.stats().heapBytes < beforeTables + (128u << 10));
+    CHECK_EQ(ctx.eval("var seen = []; m.set('a', 1); for (const [k, v] of m) { seen.push(k + v); if (k === 'a') { m.clear(); m.set('b', 2); } } seen.join(',')").toString(),
+             std::string("a1,b2"));
+}
+
+TEST(maxGcThresholdAndCountedMemoryProfileBoundHeapGrowth)
+{
+    script::Context::Options compact;
+    compact.language = script::Language::JavaScript;
+    compact.memory = script::Context::Options::Memory::Counted;
+    script::Context countedCtx(compact);
+
+    script::Context::Options capped;
+    capped.language = script::Language::JavaScript;
+    capped.gcThreshold = 1u << 20;
+    capped.maxGcThreshold = 2u << 20;
+    script::Context cappedCtx(capped);
+
+    const char* churn =
+        "var acc = 0; for (var i = 0; i < 300000; i++) { var o = { a: i, b: [i, i + 1] }; acc += o.b[1]; } acc";
+    CHECK(countedCtx.eval(churn).toDouble() > 0);
+    CHECK(cappedCtx.eval(churn).toDouble() > 0);
+    CHECK(countedCtx.stats().gcRuns >= 3);
+    CHECK(cappedCtx.stats().gcRuns >= 5);
+    CHECK(countedCtx.stats().heapBytes < (6u << 20));
+    CHECK(cappedCtx.stats().heapBytes < (4u << 20));
+}
+
+TEST(nurseryMicroSweepsReclaimEphemeralChurnBelowFullThreshold)
+{
+    js::Context::Options options;
+    options.gcThreshold = 64u << 20;  // full GC threshold far above the workload; nursery micro-sweeps do the work
+    js::Context ctx(options);
+    const char* src = R"(
+        var total = 0;
+        for (var i = 0; i < 200000; i++) {
+            var a = { x: i, y: [i, i + 1, i + 2] };
+            var b = { a: a, f: function () { return a.x; } };
+            a.b = b;
+            if ((i & 255) === 0) {
+                var big = 'z'.repeat(12000) + i;
+                var buf = new Uint8Array(12000);
+                buf[0] = big.charCodeAt(0);
+                total += buf[0];
+            }
+            total += b.f() + a.y[2];
+        }
+        total
+    )";
+    const double expected = 200000.0 * 199999.0 + 200000.0 * 2.0 + std::ceil(200000.0 / 256.0) * 122.0;
+    CHECK_EQ(ctx.eval(src).toDouble(), expected);
+    CHECK(ctx.stats().gcRuns >= 4);
+    CHECK(ctx.stats().heapBytes < (10u << 20));
+}
+
+TEST(oldToYoungWriteBarriersHoldAcrossInterpreterBaselineAndGraphJit)
+{
+    js::Context::Options options;
+    options.gcThreshold = 64u << 20;  // keep collections on the sticky nursery path
+    js::Context ctx(options);
+
+    ctx.eval(R"(
+        var oldFixed = { v: null };
+        var oldGrow = { a: 1 };
+        var oldPoly = [{ k1: 1, v: null }, { k2: 2, v: null }, { k3: 3, v: null }];
+        var oldArr = [null, null, null, null];
+        var oldPush = [];
+        var oldSparse = [];
+        var oldMap = new Map();
+        var oldSet = new Set();
+        var oldTyped = new Uint8Array(32);
+        var oldRope = 'prefix_' + '0123456789abcdef'.repeat(4);
+        var globalYoung = null;
+        var setBox, getBox;
+        (function () {
+            var captured = null;
+            setBox = function (v) { captured = v; };
+            getBox = function () { return captured; };
+        })();
+        function* makeGen() {
+            var cur = yield 'ready';
+            while (true) cur = yield cur;
+        }
+        var oldGen = makeGen();
+        oldGen.next();
+        var oldResolve, settledOut = '';
+        var oldProm = new Promise(function (r) { oldResolve = r; });
+        oldProm.then(function (v) { settledOut = v.tag + ':' + v.n; });
+
+        function storeSlotHot(o, v) { o.v = v; }
+        function storePolyHot(o, v) { o.v = v; }
+        function storeElemHot(a, idx, v) { a[idx] = v; }
+        function pushHot(a, v) { a.push(v); }
+        function boxHot(v) { setBox(v); }
+
+        // Warm all mutators before promoting the old containers so baseline and graph tiers compile.
+        for (var w = 0; w < 2600; w++) {
+            storeSlotHot(oldFixed, w);
+            storePolyHot(oldPoly[w % 3], w);
+            storeElemHot(oldArr, w & 3, w);
+            boxHot(w);
+        }
+    )");
+    // Promote every container above to StickyOld (`marksOf == 1`, `kLogged` cleared).
+    ctx.collectGarbage();
+
+    const std::uint64_t runsBefore = ctx.stats().gcRuns;
+    const std::string res = ctx.eval(R"(
+        for (var i = 1; i <= 3000; i++) {
+            storeSlotHot(oldFixed, { tag: 'fixed_' + i, n: i });
+            storePolyHot(oldPoly[i % 3], { tag: 'poly_' + i, n: i });
+            storeElemHot(oldArr, i & 3, { tag: 'elem_' + i, n: i });
+            boxHot({ tag: 'box_' + i, n: i });
+            if (i > 2990) {
+                pushHot(oldPush, { tag: 'push_' + i, n: i });
+                oldMap.set('mk_' + i, { tag: 'map_' + i, n: i });
+                oldSet.add({ tag: 'set_' + i, n: i });
+            }
+            // Churn ephemeral nursery cells so minor micro-sweeps run mid-loop without a full GC.
+            for (var c = 0; c < 40; c++) {
+                var scratch = { a: c, b: [c, c + 1] };
+            }
+        }
+        oldGrow.added = { tag: 'added_prop', n: 777 };
+        oldSparse[12] = { tag: 'sparse_12', n: 12 };
+        globalYoung = { tag: 'global_young', n: 999 };
+        oldRope += '_young_' + (3000 + 1);
+        var bufObj = oldTyped.buffer;
+        bufObj.extra = { tag: 'lazy_buf', n: 32 };
+        var genEcho = oldGen.next({ tag: 'gen_val', n: 55 }).value;
+        oldResolve({ tag: 'prom_ok', n: 88 });
+
+        // Force one more wave of nursery micro-sweeps after all writes into StickyOld holders.
+        var sink = 0;
+        for (var k = 0; k < 120000; k++) {
+            var tmp = { k: k, arr: [k, k + 1] };
+            sink += tmp.arr[1];
+        }
+
+        [
+            oldFixed.v.tag,
+            oldPoly[0].v.tag,
+            oldPoly[1].v.tag,
+            oldPoly[2].v.tag,
+            oldArr[3000 & 3].tag,
+            getBox().tag,
+            oldPush.length + ':' + oldPush[oldPush.length - 1].tag,
+            oldMap.get('mk_3000').tag,
+            oldSet.size,
+            oldGrow.added.tag,
+            oldSparse[12].tag,
+            globalYoung.tag,
+            oldRope.endsWith('_young_3001'),
+            oldTyped.buffer.extra.tag,
+            genEcho.tag,
+            sink > 0
+        ].join('|')
+    )").toString();
+
+    // Drain Promise reactions via `runJobs`, churn the nursery once more, and verify `settledOut`.
+    ctx.runJobs();
+    const std::string promRes = ctx.eval(R"(
+        var s2 = 0;
+        for (var k = 0; k < 80000; k++) s2 += ({ a: k }).a;
+        settledOut + '|' + (s2 > 0)
+    )").toString();
+
+    CHECK(ctx.stats().gcRuns > runsBefore);
+    CHECK_EQ(res, std::string("fixed_3000|poly_3000|poly_2998|poly_2999|elem_3000|box_3000|10:push_3000|map_3000|10|"
+                              "added_prop|sparse_12|global_young|true|lazy_buf|gen_val|true"));
+    CHECK_EQ(promRes, std::string("prom_ok:88|true"));
+}
+
+TEST(weakTablesWeakRefsAndFinalizersWorkAcrossMinorCollections)
+{
+    js::Context::Options options;
+    options.gcThreshold = 64u << 20;
+    js::Context ctx(options);
+
+    ctx.eval(R"(
+        var wm = new WeakMap();
+        var ws = new WeakSet();
+        var finalized = [];
+        var reg = new FinalizationRegistry(function (held) { finalized.push(held); });
+        var keptOld = { id: 'old' };
+        wm.set(keptOld, { payload: 'old_ok' });
+        ws.add(keptOld);
+        var oldRef = new WeakRef(keptOld);
+        var keptYoung = null;
+        var liveYoungRef = null;
+        var deadRefs = [];
+    )");
+    ctx.collectGarbage();  // promote weak containers and `keptOld` to StickyOld
+
+    // Turn 1 creates young WeakRef/FinalizationRegistry targets; `runJobs` ends the job (ClearKeptObjects).
+    ctx.eval(R"(
+        keptYoung = { id: 'young_kept' };
+        wm.set(keptYoung, { payload: 'young_ok' });
+        ws.add(keptYoung);
+        liveYoungRef = new WeakRef(keptYoung);
+        for (var i = 0; i < 64; i++) {
+            var ephemeral = { dead: i };
+            wm.set(ephemeral, { big: 'v' + i });
+            ws.add(ephemeral);
+            reg.register(ephemeral, 'fin_' + i);
+            if (i < 8) deadRefs.push(new WeakRef(ephemeral));
+        }
+    )");
+    ctx.runJobs();
+
+    // Turn 2 triggers nursery micro-sweeps (far below the 64 MiB full-GC threshold).
+    const std::uint64_t runsBefore = ctx.stats().gcRuns;
+    const std::string res = ctx.eval(R"(
+        var acc = 0;
+        for (var i = 0; i < 200000; i++) {
+            var t = { a: i, b: [i, i + 1] };
+            acc += t.b[0];
+        }
+        var deadAlive = 0;
+        for (var r of deadRefs) if (r.deref() !== undefined) deadAlive++;
+        [
+            wm.get(keptOld).payload,
+            ws.has(keptOld),
+            oldRef.deref().id,
+            wm.get(keptYoung).payload,
+            ws.has(keptYoung),
+            liveYoungRef.deref().id,
+            deadAlive,
+            acc > 0
+        ].join('|')
+    )").toString();
+
+    // `runJobs` runs queued FinalizationRegistry cleanup callbacks.
+    ctx.runJobs();
+    const int finCount = ctx.eval("finalized.length").toInt();
+    CHECK(ctx.stats().gcRuns > runsBefore);
+    CHECK_EQ(res, std::string("old_ok|true|old|young_ok|true|young_kept|0|true"));
+    CHECK(finCount >= 32);
 }

@@ -537,16 +537,24 @@ struct RealmState
     /// The global object: `globalThis`. Owned.
     JSObject* global = nullptr;
     /// What is known of the global object's slots (`VM::kWatchable`).
-    std::unique_ptr<std::uint8_t[]> globalWatch;
+    struct WatchDeleter
+    {
+        void operator()(std::uint8_t* p) const noexcept
+        {
+            if (p)
+                PoolAlloc<std::uint8_t>().deallocate(p, 8192);
+        }
+    };
+    std::unique_ptr<std::uint8_t[], WatchDeleter> globalWatch;
     Intrinsics protos;
     /// The `let`, `const` and `class` bindings of the top level of scripts. They are no properties of the global object to
     /// the program: each is a property of that object under a private symbol, which no reflection sees, so that the caches
     /// and the compiled code of a global variable serve it as they are. Before its declaration has run the property is
     /// marked an accessor, and a read or a store throws. Here: the name of each one declared, and its symbol.
-    std::unordered_map<Key, Key> lexicalKeys;
+    PoolMap<Key, Key> lexicalKeys;
     /// The host's own copies of global variables, for its code and the engine's (`VM::keepHostGlobals`): each a property of
     /// the global object under a private symbol, as a lexical binding is. Here: the name of each one, and its symbol.
-    std::unordered_map<Key, Key> hostKeys;
+    PoolMap<Key, Key> hostKeys;
     /// The script side of each host class (`Class<T>`): its constructor (or the object of a static class) and its prototype,
     /// each holding a count. Keyed by the class record.
     struct HostBinding
@@ -555,7 +563,7 @@ struct RealmState
         JSObject* second = nullptr;
         std::size_t installed = 0;  ///< how many of the class's members this realm has
     };
-    std::unordered_map<const void*, HostBinding> hostBindings;
+    PoolMap<const void*, HostBinding> hostBindings;
     /// The `prototype` of each built-in constructor made by `bi::constructor`, in the order made, which is the same in
     /// every realm: `VM::protoInRealmOf` finds by its place what an object is in another realm. Each counted.
     internal::Vec<JSObject*> ctorProtos;
@@ -638,7 +646,7 @@ struct RealmState
         std::uint32_t index;
     };
     static constexpr std::uint32_t kNoShape = ~std::uint32_t(0);
-    std::vector<RegExpSlot> regexpSlots;
+    internal::Vec<RegExpSlot> regexpSlots;
     /// Where `globalEpoch` was when all of them were found as they were made, and watched; nothing has changed while it stands
     /// there.
     std::uint32_t regexpEpoch = ~0u;
@@ -720,13 +728,15 @@ struct RealmState
         JSValue shared = JSValue::raw(0);  ///< the one RegExp of a site that `Op::SharedRegExp` reads (counted), or none
     };
     /// 512 entries: a program with many literals (a lexer, an assembler's parser) keeps them all. Out of the VM, whose
-    /// other fields keep their places.
-    std::vector<RegExpLiteral> regexpLiterals = std::vector<RegExpLiteral>(512);
+    /// other fields keep their places; allocated on first RegExp literal use.
+    internal::Vec<RegExpLiteral> regexpLiterals;
     /// The entry of a literal, or the one it would take: its own place, the first free one of the seven next to that, or its
     /// own again. (Two literals of one place would each make what they share anew in every round, and what is known of a
     /// pattern goes by that: `RegExpText::id`.) All bits of the addresses count: large texts lie at multiples of their size.
-    RegExpLiteral& regexpLiteral(JSValue pattern, JSValue flags) noexcept
+    RegExpLiteral& regexpLiteral(JSValue pattern, JSValue flags)
     {
+        if (BASE_UNLIKELY(regexpLiterals.empty()))
+            regexpLiterals.resize(512);
         const std::size_t own = ((pattern.bits ^ (flags.bits << 9)) * base::kGoldenRatio64) >> 55;
         RegExpLiteral* free = nullptr;
         for (std::size_t k = 0; k < 8; ++k) {
@@ -817,8 +827,10 @@ struct VM : EngineRuntime, RealmState
             memory = allocCellSlow(bytes);
         // (The second word at once: compiled code that looks at a new object reads all of it, and would wait for bytes stored one by one.)
         const std::uint8_t second[4] = {aux, 0, std::uint8_t(cls), std::uint8_t(0x80 | std::uint8_t(kind))};
+        const std::uint8_t fourth[4] = {kLoggedGc, 0, 0, 0};
         std::uint32_t words[4] = {kNoShape, 0, 0, 0};
         std::memcpy(&words[1], second, 4);
+        std::memcpy(&words[3], fourth, 4);
         std::memcpy(memory, words, sizeof(CellHeader));
         SCRIPT_VM_CENSUS(OldCells);
         return memory;
@@ -849,9 +861,44 @@ struct VM : EngineRuntime, RealmState
     void holdForeign(detail::GCObject* cell);
     /// Find what is in use and free the rest. `paced`: brought by allocation, not asked for.
     void collect(bool paced) noexcept;
+    /// Reclaim unreachable young cells in dirty blocks using the sticky mark bitmap and remembered set.
+    void collectMinor() noexcept;
+    /// Coalesced owner-logging write barrier for mutations of existing traced cells.
+    BASE_ALWAYS_INLINE void writeBarrier(const void* owner) noexcept
+    {
+        if (!owner)
+            return;
+        auto* const cell = static_cast<detail::GCObject*>(const_cast<void*>(owner));
+        if (BASE_LIKELY(isVmCell(cell))) {
+            CellHeader* const h = headerOf(cell);
+            if (BASE_LIKELY((__atomic_load_n(&h->gc, __ATOMIC_RELAXED) & kLoggedGc) != 0))
+                return;
+            __atomic_fetch_or(&h->gc, kLoggedGc, __ATOMIC_RELAXED);
+        } else if (isStringCell(cell)) {
+            StringCell* const s = asStringCell(cell);
+            const std::uint8_t flags = __atomic_load_n(&s->gcFlags, __ATOMIC_RELAXED);
+            if (BASE_LIKELY((flags & (StringCell::kInTraced | StringCell::kLogged)) != StringCell::kInTraced))
+                return;
+            s->setFlag(StringCell::kLogged, true);
+        } else {
+            return;
+        }
+        if (BASE_LIKELY(remBump < remEnd)) {
+            *remBump++ = cell;
+            return;
+        }
+        rememberSlow(cell);
+    }
+    [[gnu::noinline]] void rememberSlow(detail::GCObject* cell) noexcept;
+    void resetRemembered() noexcept
+    {
+        remBump = remembered_.data();
+        remEnd = remBump + remembered_.size();
+        remOverflow = false;
+    }
+    void dirtyCode(CodeBlock* code) noexcept;
+    void noteYoungShape(std::uint32_t id) noexcept;
     using NoCollect = ContextImpl::NoCollectScope;
-    /// Frames, cells and everything else here hold values without counting them.
-    static constexpr bool deferred = true;
     /// Back at the host with no frame left: what no frame can be in any more goes (retired optimized code).
     void atHost() noexcept
     {
@@ -934,7 +981,7 @@ struct VM : EngineRuntime, RealmState
     /// which no program sees. A collection takes out what was not asked for since the one before. A RegExp is named by `RegExpText::id`.
     struct SplitHit
     {
-        JSValue text = JSValue::undefined(), separator = JSValue::undefined();
+        JSValue text = JSValue::raw(0), separator = JSValue::raw(0);
         JSArray* pieces = nullptr;  ///< null: they came once
         bool again = false;
     };
@@ -1029,6 +1076,7 @@ struct VM : EngineRuntime, RealmState
     /// A plain object with `aux` inline slots, with the shapes of `root`.
     JSObject* newObject(Shape* root, std::uint8_t aux = 3);
     JSObject* newObject(JSObject* proto, std::uint8_t aux = 3);
+    JSObject* newDictionaryObject(JSObject* proto, std::uint8_t aux, std::uint32_t capacity);
     /// The inline slots `Object.create(proto)` gives: what the objects of its shapes were seen to have use for.
     std::uint8_t createSlots(JSObject* proto);
     /// What `Object.create(proto)` makes: with as many slots in place as objects of that prototype were seen to want.
@@ -1200,7 +1248,7 @@ struct VM : EngineRuntime, RealmState
     MegaStore* storeTable() noexcept
     {
         if (!megaStores)
-            megaStores = static_cast<MegaStore*>(std::calloc(kMegaPlaces, sizeof(MegaStore)));
+            megaStores = static_cast<MegaStore*>(sys::tryVmMap(kMegaPlaces * sizeof(MegaStore)).base);
         return megaStores;
     }
     /// The entry that says what a store of `key` does on objects of shape `shape`, or null. (`next` may need its `validity`.)
@@ -1418,6 +1466,7 @@ struct VM : EngineRuntime, RealmState
     /// A write of a slot of `o`, about to be done or just done, wherever the runtime does one.
     void slotWritten(const JSObject* o, const JSValue* slot) noexcept
     {
+        writeBarrier(o);
         if (BASE_UNLIKELY(o == global && globalWatch))
             globalWritten(slot);
         else if (BASE_UNLIKELY(reinterpret_cast<const CellHeader*>(o)->flags & cellflags::kIsProto))
@@ -1689,7 +1738,7 @@ struct VM : EngineRuntime, RealmState
     /// collection. Made with the first number.
     static constexpr unsigned kInstanceBits = 10;
     std::uint64_t* instances = nullptr;
-    std::unordered_map<const JSObject*, std::uint32_t> instanceNumbers;  ///< a number is of one object for good; not counted
+    PoolMap<const JSObject*, std::uint32_t> instanceNumbers;  ///< a number is of one object for good; not counted
     std::uint32_t instancesMade = 0;
     /// The number of a prototype, 1 to 65535; 0 when there is none left, or no memory.
     std::uint32_t instanceNumber(const JSObject* proto);
@@ -1724,10 +1773,10 @@ struct VM : EngineRuntime, RealmState
         std::uint32_t get, put;
         std::uint32_t id;
     };
-    std::unordered_map<const CodeBlock*, std::vector<KeyPair>> keyPairs;
+    PoolMap<const CodeBlock*, internal::Vec<KeyPair>> keyPairs;
     std::uint32_t lastKeyPair = 0;
     /// The pairs of `from`, whose instruction `k` a copy has at `moved[k]`, for that copy.
-    void copyKeyPairs(const CodeBlock* from, const std::vector<std::uint32_t>& movedTo, std::vector<KeyPair>& to) const
+    void copyKeyPairs(const CodeBlock* from, const std::vector<std::uint32_t>& movedTo, internal::Vec<KeyPair>& to) const
     {
         const auto pairs = keyPairs.find(from);
         if (pairs != keyPairs.end())
@@ -1742,7 +1791,7 @@ struct VM : EngineRuntime, RealmState
         JSValue from;  ///< the object that was the key (not counted: only compared)
         Key key;
     };
-    std::vector<KeyOnce> keyOnce;
+    internal::Vec<KeyOnce> keyOnce;
     /// The key of the lexical binding `name`, if a script has declared one; else null.
     Key lexicalKeyOf(Key name) const noexcept
     {
@@ -1830,7 +1879,7 @@ struct VM : EngineRuntime, RealmState
         std::uint32_t index;
         JSValue value;  ///< counted
     };
-    std::vector<SavedArg> savedArgs_;
+    internal::Vec<SavedArg> savedArgs_;
     std::uint32_t evalEnvSerial = 0;             ///< numbers the hidden variables that hold eval objects, so no two share a name
     bool overflowing = false;                    ///< raising a stack overflow right now
     std::string ambient;                         ///< TypeScript declarations the embedder added with `Context::declare`
@@ -1879,23 +1928,23 @@ struct VM : EngineRuntime, RealmState
     };
     static constexpr std::size_t kKeptFunctions = 128;
     static constexpr std::uint64_t kEvalText = std::uint64_t(1) << 32;  ///< (above the length of any text that is kept)
-    std::vector<KeptFunction> keptFunctions;
+    internal::Vec<KeptFunction> keptFunctions;
     std::size_t keptNext = 0;  ///< the one to go when there is no room
     /// The program kept for such a text, or null. Its place in `keptFunctions` goes to `place` for `keepText`: past the end for a
-    /// text that has not come before, `kNotKept` for one that is not kept (it is long, or has a template, whose object is one for
+    /// text that is not come before, `kNotKept` for one that is not kept (it is long, or has a template, whose object is one for
     /// each text that is compiled).
     static constexpr std::size_t kNotKept = ~std::size_t(0);
     CodeBlock* keptText(std::string_view text, std::uint64_t sort, std::size_t* place);
     void keepText(std::string_view text, std::uint64_t sort, std::size_t place, CodeBlock* code);
     /// Empty arrays for the code of the functions being compiled, with the memory of those before them (`Compiler::beginCode`).
     struct CodeArrays;
-    std::shared_ptr<std::vector<CodeArrays>> spareArrays;
+    std::shared_ptr<internal::Vec<CodeArrays>> spareArrays;
     std::uint32_t lazyLineNext = 0;  ///< the entry of `lazyLines` written next
     /// Image bytes that stubs read at their first call (`readImage` with `lazy`) and that the VM keeps; bytes the host
     /// keeps for as long as the VM lives are not here.
-    std::vector<std::shared_ptr<const void>> imageBytes;
+    internal::Vec<std::shared_ptr<const void>> imageBytes;
     std::shared_ptr<struct BigModuli> bigModuli;  ///< made at the first remainder that wants it (bigint_fast.cpp)
-    std::vector<struct ImageStrings*> imageStrings;  ///< of the images read with `lazy`; freed with the VM (`releaseImageStrings`)
+    internal::Vec<struct ImageStrings*> imageStrings;  ///< of the images read with `lazy`; freed with the VM (`releaseImageStrings`)
     /// The built-in function `Op::JNotBuiltin` names by `which`.
     JSValue builtinFor(std::uint32_t which) const noexcept
     {
@@ -1993,9 +2042,12 @@ struct VM : EngineRuntime, RealmState
         };
         Vec<Name> written;        ///< when `bytewise`
         Vec<std::uint8_t> bytes;  ///< with 16 bytes of room at the end
+
+        static void* operator new(std::size_t n) { return PoolAlloc<char>().allocate(n); }
+        static void operator delete(void* p, std::size_t n) noexcept { PoolAlloc<char>().deallocate(static_cast<char*>(p), n); }
     };
-    static constexpr std::size_t kJsonShapes = 512;  ///< the most entries: past them a new shape takes the place of another
-    std::vector<std::unique_ptr<JsonShapeKeys>> jsonShapes;
+    static constexpr std::size_t kJsonShapes = 4096;  ///< the most entries: past them a new shape takes the place of another
+    internal::Vec<std::unique_ptr<JsonShapeKeys>> jsonShapes;
     JsonShapeKeys jsonNoKeys[2];  ///< of every root (`{}`), which has no names: the second when it is `clean`
     std::uint32_t jsonShapeTurn = 0;  ///< whose place the next one takes, modulo `kJsonShapes`
     /// JSON.parse's steps from the shape of a plain object to the next: the name added (counted) and the shape after
@@ -2046,11 +2098,11 @@ struct VM : EngineRuntime, RealmState
         detail::GCObject* text = nullptr;
     };
     static constexpr std::size_t kNumberTexts = 32;
-    std::vector<NumberText> numberTexts = std::vector<NumberText>(kNumberTexts);
+    NumberText numberTexts[kNumberTexts];
     /// The property names of the numbers from `kIndexKeys` on that named something last (an object used as a map by hashes), as
     /// `numberTexts`: made at the first one.
     static constexpr std::size_t kNumberNames = 1024;
-    std::vector<NumberText> numberNames;
+    internal::Vec<NumberText> numberNames;
     NumberText& numberNameOf(JSValue v) noexcept { return numberNames[(v.bits * base::kGoldenRatio64) >> 54]; }
     std::uint32_t smallNumberTexts = 0;  ///< texts made of numbers below `kSmallIndexKeys`
     /// The shapes `JSObject::takeAllFrom` made last in other trees: the ids of the source's shape, of the empty one and of the
@@ -2128,7 +2180,7 @@ struct VM : EngineRuntime, RealmState
     Frame* jobFrame = nullptr;
     /// The values of a host call with more than eight arguments (`ArgList`, host.cpp): one buffer per nesting level, kept
     /// between calls, so such a call makes no heap call once warm. Buffers above the level in use go after a collection.
-    std::vector<std::unique_ptr<internal::Vec<JSValue>>> hostArgs;
+    internal::Vec<std::unique_ptr<internal::Vec<JSValue>>> hostArgs;
     std::uint32_t hostArgDepth = 0;
 
 private:
@@ -2161,8 +2213,13 @@ private:
     void destroyShape(Shape* shape) noexcept;
 
     GcList finalizable_;  ///< `needsFinalizer`
+    std::size_t finalizableOld_ = 0;
     GcList viewed_;       ///< the ArrayBuffers with typed arrays in `BufferState::views`
     GcList foreign_;      ///< `holdForeign`
+    std::size_t foreignOld_ = 0;
+    internal::Vec<detail::GCObject*> remembered_;
+    internal::Vec<std::uint64_t> dirtyCodeUids_;
+    internal::Vec<std::uint32_t> youngShapes_;
     internal::Vec<std::pair<Shape*, Shape::FirstMade>> settling_;  ///< by first root; few at a time
     Shape::FirstMade* settlingOf(const Shape* base) noexcept;      ///< null: not being settled
     internal::Vec<Shape*> deadRoots_;         ///< of prototypes that a collection found dead: their trees go at its end
@@ -2207,7 +2264,12 @@ private:
     void trimStack() noexcept;
 
 public:
-    std::vector<struct BaseJob*> baseJobs;  ///< blocks whose baseline code helpers write (`compileTier1`)
+    detail::GCObject** remBump = nullptr;  ///< next free slot in `remembered_` (reached in one instruction by JIT write barrier)
+    detail::GCObject** remEnd = nullptr;   ///< end of `remembered_`
+    detail::GCObject* loggedCell = nullptr;  ///< scratch slot for `Stubs::logCell`
+    bool remOverflow = false;
+    bool megaDirty_ = false;
+    internal::Vec<struct BaseJob*> baseJobs;  ///< blocks whose baseline code helpers write (`compileTier1`)
     struct CodeWork
     {
         VM& vm;
@@ -2344,6 +2406,7 @@ std::size_t cellBytesOf(const detail::GCObject* cell) noexcept;
 void finalize(VM& vm, JSObject* o) noexcept;
 /// Bytes the cell and its out-of-line storage hold.
 std::size_t heapSizeOf(const detail::GCObject* cell) noexcept;
+extern "C" SCRIPT_JIT_ABI void scriptVmRememberGrow(VM* vm, detail::GCObject* cell) noexcept;
 
 }  // namespace vm
 }  // namespace internal

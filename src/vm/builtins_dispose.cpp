@@ -31,6 +31,7 @@ struct DisposeState final : NativeState
         bool async;
     };
     Vec<Resource> list;
+    JSObject* owner = nullptr;
     JSValue error = JSValue::undefined();
     Kind kind = kBlock;
     bool disposed = false;
@@ -102,12 +103,16 @@ bool addValue(VM& vm, DisposeState* s, JSValue value, bool async)
     if (method.isUndefined())
         return bi::typeError(vm, async ? "The value has no [Symbol.asyncDispose] or [Symbol.dispose] method" : "The value has no [Symbol.dispose] method"), false;
     retain(value);
+    if (s->owner)
+        vm.writeBarrier(s->owner);
     s->list.push_back({value, method, mode, async});
     return true;
 }
 
 void fail(VM& vm, DisposeState* s, JSValue error)
 {
+    if (s->owner)
+        vm.writeBarrier(s->owner);
     retain(error);
     if (!s->hasError) {
         s->hasError = true;
@@ -199,6 +204,7 @@ JSValue stackCtor(VM& vm, JSValue self, bool async)
     if (vm.newTarget.isUndefined() || !isObject(self))
         return bi::typeError(vm, async ? "Constructor AsyncDisposableStack requires 'new'" : "Constructor DisposableStack requires 'new'");
     auto* s = new DisposeState();
+    s->owner = asObject(self);
     s->kind = async ? DisposeState::kAsyncStack : DisposeState::kStack;
     Rare& rare = asObject(self)->rareOf(vm);
     delete rare.ext;
@@ -236,6 +242,8 @@ NATIVE(stackAdopt)
         return bi::typeError(vm, "The second argument of adopt must be a function");
     retain(value);
     retain(onDispose);
+    if (s->owner)
+        vm.writeBarrier(s->owner);
     s->list.push_back({value, onDispose, DisposeState::kAdopt, data != nullptr});
     retain(value);
     return value;
@@ -250,6 +258,8 @@ NATIVE(stackDefer)
     if (!isFunction(onDispose))
         return bi::typeError(vm, "The argument of defer must be a function");
     retain(onDispose);
+    if (s->owner)
+        vm.writeBarrier(s->owner);
     s->list.push_back({JSValue::undefined(), onDispose, DisposeState::kMethod, data != nullptr});
     return JSValue::undefined();
 }
@@ -262,6 +272,7 @@ NATIVE(stackMove)
         return JSValue::exception();
     JSObject* o = vm.newObject(data ? vm.protos.asyncDisposableStack : vm.protos.disposableStack);
     auto* to = new DisposeState();
+    to->owner = o;
     to->kind = s->kind;
     to->list.swap(s->list);
     o->rareOf(vm).ext = to;
@@ -337,7 +348,9 @@ NATIVE(iteratorDispose)
 JSValue newDisposeScope(VM& vm)
 {
     JSObject* o = vm.newObject(static_cast<JSObject*>(nullptr));
-    o->rareOf(vm).ext = new DisposeState();
+    auto* s = new DisposeState();
+    s->owner = o;
+    o->rareOf(vm).ext = s;
     return toJSValue(o);
 }
 

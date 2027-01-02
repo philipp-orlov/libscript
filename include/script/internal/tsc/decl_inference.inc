@@ -26,7 +26,7 @@ struct ReverseMappedKeyHash
         return ((std::size_t(k.source) * 0x9E3779B97F4A7C15ull) ^ k.target) * 0x9E3779B97F4A7C15ull ^ k.constraint;
     }
 };
-std::unordered_map<ReverseMappedKey, Type*, ReverseMappedKeyHash> reverseHomomorphicMappedCache, reverseMappedCache;
+PoolHashMap<ReverseMappedKey, Type*, ReverseMappedKeyHash> reverseHomomorphicMappedCache, reverseMappedCache;
 TypeVec reverseMappedSourceStack, reverseMappedTargetStack;
 unsigned reverseExpandingFlags = 0;  ///< 1: the source grows without end, 2: the target does
 bool isPartiallyInferableType(Type* type);
@@ -43,8 +43,8 @@ TypeMapper* makeNonFixingMapperForContext(InferenceContext* context);
 TypeVec* inferFromLiteralPartsToTemplateLiteral(const PoolVector<Atom>& sourceTexts, const TypeVec& sourceTypes, TemplateLiteralType* target);
 
 // ---- widening ----
-std::unordered_map<std::uint32_t, Type*> baseTypesOfLiteralUnions;  ///< getBaseTypeOfLiteralType, by the id of the union
-std::unordered_map<Atom, Symbol*> undefinedProperties;
+PoolHashMap<std::uint32_t, Type*> baseTypesOfLiteralUnions;  ///< getBaseTypeOfLiteralType, by the id of the union
+PoolHashMap<Atom, Symbol*> undefinedProperties;
 Symbol* deferredGlobalNonNullableTypeAlias = nullptr;
 Symbol* createSymbolWithType(Symbol* source, Type* type);
 Type* getWidenedTypeOfObjectLiteral(Type* type, WideningContext* context);

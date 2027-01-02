@@ -32,7 +32,7 @@ void addUndefinedToGlobalsOrErrorOnRedeclaration();
 
 // ---- errors ----
 /// They live in the arena: addDiagnostic gives their addresses away. The key null is for errors about no file.
-std::unordered_map<const SourceFile*, std::vector<Diagnostic*>> diagnosticsOfFile_;
+PoolHashMap<const SourceFile*, std::vector<Diagnostic*>> diagnosticsOfFile_;
 const SourceFile* checkedFile_ = nullptr;
 Diagnostic suggestion_;                ///< where errorOrSuggestion lets the caller write what nobody reads
 std::vector<std::function<void()>> deferredDiagnosticsCallbacks_;
@@ -52,7 +52,7 @@ void recordMergedSymbol(Symbol* target, Symbol* source);
 void reportMergeSymbolError(Symbol* target, Symbol* source);
 void addDuplicateDeclarationErrorsForSymbols(Symbol* target, const Message& message, const std::string& symbolName, Symbol* source);
 void addDuplicateDeclarationError(Node* node, const Message& message, const std::string& symbolName, const PoolVector<Node*>& relatedNodes);
-std::unordered_map<const Node*, std::uint32_t> syntheticIds_;
+PoolHashMap<const Node*, std::uint32_t> syntheticIds_;
 std::uint32_t nextSyntheticId_ = 0;
 
 // ---- names ----
@@ -107,13 +107,13 @@ struct PatternAmbientModule
     Symbol* symbol = nullptr;
 };
 std::vector<PatternAmbientModule> patternAmbientModules_;
-std::unordered_map<std::string, Symbol*> patternAmbientModuleAugmentations_;
+PoolHashMap<std::string, Symbol*> patternAmbientModuleAugmentations_;
 void mergePatternAmbientModules();
 Type* getImportAttributesTypeOfSpecifier(const Node* specifier);
 const PatternAmbientModule* findPatternAmbientModule(std::string_view moduleReference, Type* attributesType);
-std::unordered_map<const Symbol*, Node*> originatingImports_;
+PoolHashMap<const Symbol*, Node*> originatingImports_;
 /// "defaultOnlyType" and "syntheticType" of TypeScript's SyntheticDefaultModuleType, by the type of the module.
-std::unordered_map<const Type*, Type*> defaultOnlyTypes_, syntheticDefaultTypes_;
+PoolHashMap<const Type*, Type*> defaultOnlyTypes_, syntheticDefaultTypes_;
 void errorOnImplicitAnyModule(bool isError, Node* errorNode, const ResolvedModule& resolvedModule, std::string_view moduleReference);
 DiagnosticMessageChain* createModuleNotFoundChain(const ResolvedModule& resolvedModule, std::string_view moduleReference, const std::string& packageName);
 DiagnosticMessageChain* createModeMismatchDetails(const SourceFile* file);

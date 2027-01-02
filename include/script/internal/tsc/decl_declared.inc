@@ -7,9 +7,9 @@
 PoolVector<Node*> contextualBindingPatterns;
 
 /// getApparentTypeOfIntersectionType by the numbers of the type and of its "this" argument.
-std::unordered_map<std::uint64_t, Type*> apparentIntersectionTypes;
+PoolHashMap<std::uint64_t, Type*> apparentIntersectionTypes;
 /// Signatures of a union of members of differently typed arrays (getSignaturesOfType).
-std::unordered_map<const Type*, const SignatureVec*> unionArrayFallbackSignatures;
+PoolHashMap<const Type*, const SignatureVec*> unionArrayFallbackSignatures;
 const SymbolVec noSymbols;
 const SignatureVec noSignatures;
 const IndexInfoVec noIndexInfos;

@@ -460,6 +460,7 @@ struct LoadOptions
     std::function<void(std::string_view)> traceOutput;
     std::unordered_map<std::string, ScriptKind> loaders;   ///< ".js" as TypeScript: "--loader"
     std::shared_ptr<ContentMappers> mappers;
+    std::unique_ptr<SourceFile>* preloaded = nullptr;      ///< optional pre-initialized/pre-parsed root file
     const std::atomic<bool>* cancel = nullptr;
 };
 

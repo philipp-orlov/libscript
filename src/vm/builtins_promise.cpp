@@ -101,12 +101,14 @@ void addReaction(VM& vm, JSPromise* p, Reaction r)
         p->onFulfilled = r.onFulfilled;
         p->onRejected = r.onRejected;
         p->h.own8 |= std::uint8_t(JSPromise::kReaction | r.job << JSPromise::kJobShift);
+        vm.writeBarrier(p);
         return;
     }
     Rare& rare = p->rareOf(vm);
     if (!rare.ext)
         rare.ext = new PromiseMore();
     static_cast<PromiseMore*>(rare.ext)->list.push_back(r);
+    vm.writeBarrier(p);
 }
 
 /// What `addReaction` was given as `derived`; the context goes to `context` (undefined for none).
@@ -1803,6 +1805,7 @@ JSValue promiseThenInPlace(VM& vm, JSValue promise, JSValue onFulfilled, JSValue
         p->onFulfilled = isFunction(onFulfilled) ? onFulfilled : JSValue::undefined();
         p->onRejected = isFunction(onRejected) ? onRejected : JSValue::undefined();
         p->h.own8 |= JSPromise::kHandled | JSPromise::kReaction;
+        vm.writeBarrier(p);
         return derived;
     }
     performThen(vm, promise, onFulfilled, onRejected, derived);

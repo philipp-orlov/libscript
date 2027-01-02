@@ -92,6 +92,7 @@ void setFunctionName(VM& vm, JSValue fnv, Key key, const char* prefix)
     if (slot && !(attrs & (attr::kAccessor | attr::kWritable)) && isString(*slot) && asString(*slot)->length == 0) {
         const JSValue old = *slot;
         *slot = JSValue::cell(name);
+        vm.writeBarrier(f);
         release(old);
         return;
     }
@@ -339,6 +340,8 @@ void addOwn(VM& vm, JSObject* o, Key key, JSValue v, std::uint8_t attrs)
     o->reserveSlot(vm, s->count);
     *o->slotAt(s->count) = v;
     o->h.shape = next->id;
+    if (v.isCell())
+        vm.writeBarrier(o);
 }
 
 /// The box that a function made at `in` (a `Closure`) takes for `d`, in a frame of `fn`.
@@ -433,6 +436,7 @@ bool makeClass(VM& vm, CodeBlock* code, JSFunction* fn, JSValue* R, const Ins* i
         *f->slotAt(2) = toJSValue(proto);
         f->h.shape = ctor->classShape;
         f->flags &= ~JSFunction::kLazyProps;
+        vm.writeBarrier(f);
         retain(keep.get());
         addOwn(vm, proto, vm.atoms.constructor, keep.get(), kCtorAttrs);
         setHome(vm, f, toJSValue(proto));
@@ -572,6 +576,8 @@ bool privatePut(VM& vm, JSValue base, JSValue symbol, JSValue value)
     }
     const JSValue old = *slot;
     *slot = value;
+    if (value.isCell())
+        vm.writeBarrier(asObject(base));
     retain(value);
     release(old);
     return true;
@@ -1498,6 +1504,7 @@ void learnElem(VM& vm, CodeBlock* code, std::size_t at, JSObject* o, Key key)
         getter = true;
     }
     placeElem(vm, ways, key, found, getter);
+    vm.dirtyCode(code);
 }
 
 /// Whether typed array `o` reads `length` from its cell: no names of its own, and `length` found on the way up as
@@ -1544,14 +1551,18 @@ JSValue* stringMethodRead(VM& vm, InlineCache& ic, Key key)
 
 /// The slot a cached add stores into: one in place, or an out-of-line one (the buffer is made or grown to hold it).
 /// `*slot = v` for a slot of `o`.
-inline void storeSlot(JSObject*, JSValue* slot, JSValue v) noexcept
+inline void storeSlot(JSObject* o, JSValue* slot, JSValue v) noexcept
 {
     *slot = v;
+    if (v.isCell())
+        vmOf(o).writeBarrier(o);
 }
 /// `*slot = v` for a new slot of `o`.
-inline void storeNewSlot(JSObject*, JSValue* slot, JSValue v) noexcept
+inline void storeNewSlot(JSObject* o, JSValue* slot, JSValue v) noexcept
 {
     *slot = v;
+    if (v.isCell())
+        vmOf(o).writeBarrier(o);
 }
 inline JSValue* roomForAdd(VM& vm, JSObject* o, std::uint32_t index)
 {
@@ -1877,6 +1888,7 @@ void learnElemStore(VM& vm, CodeBlock* code, std::size_t at, JSObject* o, std::u
         return;
     }
     placeElem(vm, ways, key, found, false);
+    vm.dirtyCode(code);
 }
 
 /// The array of what `src` iterates, for `f(...src)`: owned, or the exception sentinel.
@@ -2318,6 +2330,8 @@ void argStore(VM& vm, JSValue args, std::uint32_t index, JSValue value)
             const JSValue old = *slot;
             retain(value);
             *slot = value;
+            if (value.isCell())
+                vm.writeBarrier(a);
             release(old);
             return;
         }
@@ -2723,6 +2737,7 @@ JSValue suspendFrame(VM& vm, Frame* fr, const Ins* ins)
     g->resumeDst = ins->a;
     g->state = GenState::Suspended;
     g->suspend(fr->code, fr->R, std::uint32_t(ins + 1 - fr->code->code.data()));
+    vm.writeBarrier(asObject(fr->gen));
     --vm.frameTop;
     return out;
 }
@@ -3009,7 +3024,11 @@ void genOp(JSValue* R, const Ins& in)
     case Op::GenAt: R[in.a] = JSValue::int32(std::int32_t(g->pcIndex)); break;
     case Op::GenGet: R[in.a] = g->regs()[in.c]; break;
     case Op::GenFn: R[in.a] = g->callee; break;
-    case Op::GenPut: g->regs()[in.b] = R[in.c]; break;
+    case Op::GenPut:
+        g->regs()[in.b] = R[in.c];
+        if (R[in.c].isCell())
+            vmOf(asObject(R[in.a])).writeBarrier(asObject(R[in.a]));
+        break;
     case Op::GenRun: g->state = GenState::Running; break;
     case Op::GenRaw: g->raw = R[in.b].bits == JSValue::int32(2).bits; break;
     case Op::GenStop:
@@ -3603,10 +3622,13 @@ L_EnvGet: {
     NEXT();
 }
 L_EnvSet: {
-    JSValue* slot = asObject(R[ins->a])->findOwn(vm, atoms[ins->b]);
+    JSObject* env = asObject(R[ins->a]);
+    JSValue* slot = env->findOwn(vm, atoms[ins->b]);
     if (slot) {
         const JSValue old = *slot;
         *slot = R[ins->c];
+        if (slot->isCell())
+            vm.writeBarrier(env);
         retain(*slot);
         release(old);
     }
@@ -3625,6 +3647,8 @@ L_DefEnv: {
     if (slot) {
         const JSValue old = *slot;
         *slot = R[ins->c];
+        if (slot->isCell())
+            vm.writeBarrier(env);
         release(old);
     } else {
         env->putOwn(vm, atoms[ins->b], R[ins->c], attr::kDefault);
@@ -4712,7 +4736,8 @@ L_DelElem: {
 
 // ---- literals ----
 L_NewObject: {
-    JSObject* o = vm.newObject(vm.protos.object, std::uint8_t(ins->b));
+    JSObject* o = ins->c ? vm.newDictionaryObject(vm.protos.object, std::uint8_t(ins->b), ins->c)
+                         : vm.newObject(vm.protos.object, std::uint8_t(ins->b));
     SET(ins->a, toJSValue(o));
     // `SET` released the previous value; the new object's creation count is the register's.
     NEXT();
@@ -4760,25 +4785,35 @@ L_InitProp: {
 L_InitElem: {
     JSObject* o = asObject(R[ins->a]);
     fr->pc = pc;
-    JSValue prim = toPrimitive(vm, R[ins->b], true);
-    if (prim.isException())
-        FAIL();
-    Key key = toPropertyKey(vm, prim);
-    release(prim);
-    if (!key)
-        FAIL();
+    Key key = nullptr;
+    bool dropKey = false;
+    if (isString(R[ins->b]) && asString(R[ins->b])->interned) {
+        key = asCell(asString(R[ins->b]));
+    } else {
+        JSValue prim = toPrimitive(vm, R[ins->b], true);
+        if (prim.isException())
+            FAIL();
+        key = toPropertyKey(vm, prim);
+        release(prim);
+        if (!key)
+            FAIL();
+        dropKey = true;
+    }
     bool done;
     if (BASE_UNLIKELY(initRefused(vm, o, key, R[ins->c], &done))) {
-        release(JSValue::cell(key));
+        if (dropKey)
+            release(JSValue::cell(key));
         FAIL();
     }
     if (BASE_UNLIKELY(done)) {
-        release(JSValue::cell(key));
+        if (dropKey)
+            release(JSValue::cell(key));
         NEXT();
     }
     retain(R[ins->c]);
     o->putOwn(vm, key, R[ins->c], attr::kDefault);
-    release(JSValue::cell(key));
+    if (dropKey)
+        release(JSValue::cell(key));
     NEXT();
 }
 L_InitGetter:
@@ -5121,6 +5156,7 @@ L_GenStart: {
     g->prologue = false;
     g->state = GenState::Start;
     g->suspend(code, R, std::uint32_t(pc - codeStart));
+    vm.writeBarrier(asObject(fr->gen));
     --vm.frameTop;
     return JSValue::undefined();
 }
@@ -6623,6 +6659,8 @@ bool megaPutRun(VM& vm, JSObject* o, Key key, const Key* names, std::uint32_t n,
         if (const MegaStore* const known = vm.storeOf(o->h.shape, key); known && (!known->validity || known->validity->valid) && !(o->h.flags & cellflags::kNotExtensible)) {
             o->inl()[first] = v;
             o->h.shape = known->next;
+            if (v.isCell())
+                vm.writeBarrier(o);
             return true;
         }
         for (std::uint32_t k = 0; k < n; ++k)
@@ -6639,6 +6677,8 @@ bool megaPutRun(VM& vm, JSObject* o, Key key, const Key* names, std::uint32_t n,
         megaKeepPut(vm, vm.storePlace(o->h.shape, key), MegaStore{o->h.shape, first, key, s->id, 0, cell});
         o->inl()[first] = v;
         o->h.shape = s->id;
+        if (v.isCell())
+            vm.writeBarrier(o);
         return true;
     } catch (...) {
         return false;  // (no memory: nothing was stored)
@@ -7051,7 +7091,8 @@ int jitInitProp(VM& vm, std::uint32_t index)
 int jitNewObject(VM& vm, std::uint32_t index)
 {
     JitCtx c = jitCtx(vm, index, false);
-    JSObject* o = vm.newObject(vm.protos.object, std::uint8_t(c.ins->b));
+    JSObject* o = c.ins->c ? vm.newDictionaryObject(vm.protos.object, std::uint8_t(c.ins->b), c.ins->c)
+                           : vm.newObject(vm.protos.object, std::uint8_t(c.ins->b));
     setReg(vm, c.R[c.ins->a], toJSValue(o));
     return 1;
 }

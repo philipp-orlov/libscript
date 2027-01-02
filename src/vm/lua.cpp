@@ -82,22 +82,6 @@ void installPrelude(VM& vm)
     release(r);
 }
 
-struct Program : CompiledUnit
-{
-    CodeBlock* code = nullptr;
-    VM* vm = nullptr;
-
-    ~Program() override
-    {
-        if (!vm || alive.expired())
-            return;
-        vm->removeCodeRoot(&code);
-        if (code)
-            vm->releaseCode(code);
-    }
-    std::size_t imageSize() const noexcept override { return code ? code->code.size() * sizeof(Ins) : 0; }
-};
-
 std::shared_ptr<CompiledUnit> compileLua(ContextImpl& ctx, std::string_view source, std::string_view name,
                                          std::vector<Diagnostic>&)
 {
@@ -107,21 +91,19 @@ std::shared_ptr<CompiledUnit> compileLua(ContextImpl& ctx, std::string_view sour
     ecmascript::TreeMemory memory;
     memory.column = 1;  // (these trees know lines only)
     ecmascript::NodePtr tree = lua::compile(source, std::string(name));
-    auto unit = std::make_shared<Program>();
-    unit->language = Language::Lua;
-    unit->name = std::string(name);
-    unit->context = &ctx;
-    unit->alive = ctx.alive;
-    unit->vm = &vm;
-    unit->code = compileProgram(vm, *tree, name, ownSource(source));
-    vm.addCodeRoot(&unit->code);
-    return unit;
+    if (ctx.diagnosing) {
+        CodeBlock* code = compileProgram(
+            vm, *tree, name, std::allocate_shared<const std::string_view>(PoolAlloc<std::string_view>(), source));
+        vm.releaseCode(code);
+        return nullptr;
+    }
+    return VmProgram::make(ctx, vm, Language::Lua, name, compileProgram(vm, *tree, name, ownSource(source)));
 }
 
 Value runLua(ContextImpl& ctx, CompiledUnit& unit, const std::vector<Value>&)
 {
     VM& vm = ctx.vm();
-    auto& program = static_cast<Program&>(unit);
+    auto& program = static_cast<VmProgram&>(unit);
     if (!program.code)
         throw Error(ErrorCode::InvalidOperation, "the program's context has ended");
     ContextImpl::ActiveEngine active(ctx, EngineKind::Vm);

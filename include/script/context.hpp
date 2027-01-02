@@ -269,6 +269,7 @@ public:
         std::size_t memoryLimit = 0;         ///< bytes; 0 means unbounded
         std::size_t stackLimit = 512;        ///< maximum call depth
         std::size_t gcThreshold = 16u << 20;  ///< heap growth between collections (C#: or a cell for each 64 bytes of it)
+        std::size_t maxGcThreshold = 0;       ///< hard ceiling on auto-paced collection growth (0 means auto-paced)
         bool threadSafe = true;              ///< take the lock on every entry point
         /// The language of a source whose name has no telling extension.
         /// `Auto` means the first language this build contains, in the order
@@ -295,7 +296,9 @@ public:
         /// `Error.prototype`, as the proposal has it, whose setter takes strings only: an error has no `stack` of its
         /// own until one is assigned.
         bool ownErrorStack = false;
-        /// Accepted, and without effect: the vm core's values are traced, not counted (docs/memory.md).
+        /// Runtime memory pacing profile for the traced heap (docs/memory.md).
+        /// `Counted` selects the compact low-memory profile (2 MiB default growth threshold, 4 MiB ceiling, and tight
+        /// nursery micro-sweeps); `Deferred` selects the throughput profile (16 MiB default base, auto-paced).
         enum class Memory : std::uint8_t
         {
             Counted,

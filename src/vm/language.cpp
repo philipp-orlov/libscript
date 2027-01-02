@@ -34,24 +34,36 @@ namespace vm {
 
 std::shared_ptr<CompiledUnit> compileParsedModule(ContextImpl& ctx, ParsedModule& module, ModuleInfo& info);
 
-namespace {
-
-struct Program : CompiledUnit
+VmProgram::~VmProgram()
 {
-    CodeBlock* code = nullptr;
-    VM* vm = nullptr;
+    if (!vm || alive.expired())
+        return;
+    vm->removeCodeRoot(&code);
+    if (code)
+        vm->releaseCode(code);
+}
 
-    ~Program() override
-    {
-        if (!vm || alive.expired())
-            return;
-        vm->removeCodeRoot(&code);
-        if (code)
-            vm->releaseCode(code);
-    }
-    std::size_t imageSize() const noexcept override { return code ? code->code.size() * sizeof(Ins) : 0; }
-    bool writeImage(std::vector<std::uint8_t>& out) const override { return code && vm::writeImage(*vm, *code, out); }
-};
+bool VmProgram::writeImage(std::vector<std::uint8_t>& out) const
+{
+    return supportsImage && code && vm::writeImage(*vm, *code, out);
+}
+
+std::shared_ptr<VmProgram> VmProgram::make(ContextImpl& ctx, VM& vm, Language lang, std::string_view unitName,
+                                           CodeBlock* block, bool withImage)
+{
+    auto unit = std::allocate_shared<VmProgram>(PoolAlloc<VmProgram>());
+    unit->language = lang;
+    unit->name = std::string(unitName);
+    unit->context = &ctx;
+    unit->alive = ctx.alive;
+    unit->vm = &vm;
+    unit->code = block;
+    unit->supportsImage = withImage;
+    vm.addCodeRoot(&unit->code);
+    return unit;
+}
+
+namespace {
 
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
 /// SCRIPT_VM_IMAGE=1: every program that has an image runs from it (written and read back at once), so the test suites
@@ -85,20 +97,21 @@ std::shared_ptr<CompiledUnit> compileJavaScript(ContextImpl& ctx, std::string_vi
     parser.useNumberRuns();
     notes.watch(parser);
     ecmascript::NodePtr tree = parser.parseProgram();
-    auto unit = std::make_shared<Program>();
-    unit->language = Language::JavaScript;
-    unit->name = std::string(name);
-    unit->context = &ctx;
-    unit->alive = ctx.alive;
-    unit->vm = &vm;
-    unit->code = compileProgram(vm, *tree, name, ownSource(source), /*lazy=*/true, false, false, notes.functions());
+    if (ctx.diagnosing) {
+        CodeBlock* code = compileProgram(
+            vm, *tree, name,
+            std::allocate_shared<const std::string_view>(PoolAlloc<std::string_view>(), source),
+            /*lazy=*/true, false, false, notes.functions());
+        vm.releaseCode(code);
+        return nullptr;
+    }
+    CodeBlock* code = compileProgram(vm, *tree, name, ownSource(source), /*lazy=*/true, false, false, notes.functions());
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
-    throughImage(vm, unit->code, name);
+    throughImage(vm, code, name);
     if (std::getenv("SCRIPT_VM_DUMP"))
-        std::fputs(dump(*unit->code).c_str(), stderr);
+        std::fputs(dump(*code).c_str(), stderr);
 #endif
-    vm.addCodeRoot(&unit->code);
-    return unit;
+    return VmProgram::make(ctx, vm, Language::JavaScript, name, code, /*withImage=*/true);
 }
 
 /// The tree of a module, which takes no context.
@@ -166,19 +179,12 @@ std::shared_ptr<CompiledUnit> compileModuleTree(ContextImpl& ctx, ModuleTree& mo
     info.starExports.assign(syntax.stars.begin(), syntax.stars.end());
     info.isModule = syntax.hasModuleSyntax;
     info.isAsync = syntax.topLevelAwait;
-    auto unit = std::make_shared<Program>();
-    unit->language = typescript ? Language::TypeScript : Language::JavaScript;
-    unit->name = std::string(name);
-    unit->context = &ctx;
-    unit->alive = ctx.alive;
-    unit->vm = &vm;
-    unit->code = compileProgram(vm, *tree, name, std::move(text), lazy, typescript, info.hostScope,
-                                module.notes ? module.notes->functions() : nullptr);
+    CodeBlock* code = compileProgram(vm, *tree, name, std::move(text), lazy, typescript, info.hostScope,
+                                     module.notes ? module.notes->functions() : nullptr);
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
-    throughImage(vm, unit->code, name);
+    throughImage(vm, code, name);
 #endif
-    vm.addCodeRoot(&unit->code);
-    return unit;
+    return VmProgram::make(ctx, vm, typescript ? Language::TypeScript : Language::JavaScript, name, code, /*withImage=*/true);
 }
 
 std::shared_ptr<CompiledUnit> compileModuleIn(ContextImpl& ctx, std::string_view source, std::string_view name,
@@ -304,24 +310,18 @@ std::shared_ptr<CompiledUnit> loadJavaScriptImage(ContextImpl& ctx, const void* 
     VM& vm = ctx.vm();
     // A host that keeps the image keeps the source with it: no copy.
     CodeBlock* code = readImage(vm, static_cast<const std::uint8_t*>(data), bytes, name,
-                                bytesStay ? std::make_shared<const std::string_view>(source) : ownSource(source), bytesStay);
+                                bytesStay ? std::allocate_shared<const std::string_view>(PoolAlloc<std::string_view>(), source)
+                                          : ownSource(source),
+                                bytesStay);
     if (!code)
         return nullptr;
-    auto unit = std::make_shared<Program>();
-    unit->language = Language::JavaScript;
-    unit->name = std::string(name);
-    unit->context = &ctx;
-    unit->alive = ctx.alive;
-    unit->vm = &vm;
-    unit->code = code;
-    vm.addCodeRoot(&unit->code);
-    return unit;
+    return VmProgram::make(ctx, vm, Language::JavaScript, name, code, /*withImage=*/true);
 }
 
 Value runProgram(ContextImpl& ctx, CompiledUnit& unit, const std::vector<Value>&)
 {
     VM& vm = ctx.vm();
-    auto& program = static_cast<Program&>(unit);
+    auto& program = static_cast<VmProgram&>(unit);
     if (!program.code)
         throw Error(ErrorCode::InvalidOperation, "the program's context has ended");
     ContextImpl::ActiveEngine active(ctx, EngineKind::Vm);
@@ -604,15 +604,14 @@ std::shared_ptr<CompiledUnit> compileTypeScript(ContextImpl& ctx, std::string_vi
 #endif
         }
         ecmascript::erase(*tree);
-        auto unit = std::make_shared<Program>();
-        unit->language = Language::TypeScript;
-        unit->name = std::string(name);
-        unit->context = &ctx;
-        unit->alive = ctx.alive;
-        unit->vm = &vm;
-        unit->code = compileProgram(vm, *tree, name, ownSource(text));
-        vm.addCodeRoot(&unit->code);
-        return unit;
+        if (ctx.diagnosing) {
+            CodeBlock* code = compileProgram(
+                vm, *tree, name, std::allocate_shared<const std::string_view>(PoolAlloc<std::string_view>(), text));
+            vm.releaseCode(code);
+            return nullptr;
+        }
+        return VmProgram::make(ctx, vm, Language::TypeScript, name, compileProgram(vm, *tree, name, ownSource(text)),
+                               /*withImage=*/true);
     });
 }
 

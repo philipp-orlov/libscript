@@ -20,13 +20,8 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
-#include <deque>
-#include <map>
-#include <set>
 #include <string_view>
 #include <tuple>
-#include <unordered_map>
-#include <unordered_set>
 
 #include "script/internal/vm/convert.hpp"
 #include "script/internal/vm/object.hpp"
@@ -1241,22 +1236,30 @@ bool isPure(const Node& n) noexcept
     }
 }
 
-/// Whether the body of an arrow function may be compiled as a block of the function around it: nothing in it declares a
-/// name for the whole function (`var`, a function declaration) and no direct `eval` looks at its scope.
-bool executorFits(const Node& n)
+/// Whether the body of an arrow or anonymous function expression may be compiled as a block of the function around it:
+/// nothing in it declares a name for the whole function (`var`, a function declaration), no direct `eval` looks at its
+/// scope, and a non-arrow function does not use its own `this`, `super`, `new.target` or `arguments`.
+bool executorFits(const Node& n, bool isArrow = true)
 {
     checkNativeStack();
     if (n.kind == NK::FunctionDecl || (n.kind == NK::VarDecl && n.varKind == VarKind::Var))
         return false;
     if (n.kind == NK::Call && n.a && n.a->kind == NK::Identifier && n.a->text == u"eval")
         return false;
-    if (isFunctionNode(n) || n.kind == NK::FieldDef || n.kind == NK::StaticBlock)
+    if (!isArrow) {
+        if (n.kind == NK::ThisExpr || n.kind == NK::SuperExpr || n.kind == NK::NewTarget ||
+            (n.kind == NK::Identifier && n.text == u"arguments"))
+            return false;
+        if (n.kind == NK::FunctionExpr || n.kind == NK::FieldDef || n.kind == NK::StaticBlock)
+            return true;
+    } else if (isFunctionNode(n) || n.kind == NK::FieldDef || n.kind == NK::StaticBlock) {
         return true;
+    }
     for (const ecmascript::NodePtr* child : {&n.a, &n.b, &n.c, &n.d})
-        if (*child && !executorFits(**child))
+        if (*child && !executorFits(**child, isArrow))
             return false;
     for (const ecmascript::NodePtr& child : n.list)
-        if (child && !executorFits(*child))
+        if (child && !executorFits(*child, isArrow))
             return false;
     return true;
 }
@@ -1366,7 +1369,7 @@ std::size_t skimProgramBytes(std::size_t bytes) noexcept
 /// The table for the functions of a program.
 std::shared_ptr<ecmascript::ProgramFunctions> programFunctions()
 {
-    auto functions = std::make_shared<ecmascript::ProgramFunctions>();
+    auto functions = std::allocate_shared<ecmascript::ProgramFunctions>(PoolAlloc<ecmascript::ProgramFunctions>());
     functions->least = ecmascript::FunctionTexts::kFunctionBytes;
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     if (const char* t = std::getenv("SCRIPT_VM_LAZY"); t && (*t == '1' || *t == '2'))
@@ -1398,7 +1401,7 @@ class Compiler
 public:
     Compiler(VM& vm, std::string_view file, std::shared_ptr<const std::string_view> source, bool lazy = false, bool typescript = false,
              bool hostScope = false, std::shared_ptr<ecmascript::ProgramFunctions> functions = nullptr)
-        : vm_(vm), ctx_(vm.ctx), file_(std::make_shared<const String>(fromUtf8(file))), source_(std::move(source)), lazy_(lazy), typescript_(typescript), hostScope_(hostScope),
+        : vm_(vm), ctx_(vm.ctx), file_(std::allocate_shared<const String>(PoolAlloc<String>(), fromUtf8(file))), source_(std::move(source)), lazy_(lazy), typescript_(typescript), hostScope_(hostScope),
           functions_(functions ? std::move(functions) : programFunctions())
     {
     }
@@ -1468,7 +1471,7 @@ private:
     void beginCode(CodeBlock* block)
     {
         if (!vm_.spareArrays)
-            vm_.spareArrays = std::make_shared<std::vector<VM::CodeArrays>>();
+            vm_.spareArrays = std::allocate_shared<internal::Vec<VM::CodeArrays>>(PoolAlloc<internal::Vec<VM::CodeArrays>>());
         if (vm_.spareArrays->empty())
             return;
         swapArrays(block, vm_.spareArrays->back());
@@ -1480,7 +1483,7 @@ private:
         constexpr std::uint32_t kLook = 4000, kSome = 7, kMost = kMostInPlace;  // (instructions; names, where some may not be given; names)
         std::size_t left = 40000;  // (looks at instructions, in a function of many literals)
         for (std::size_t at = 0; at < block.code.size(); ++at) {
-            if (block.code[at].opcode() != Op::NewObject)
+            if (block.code[at].opcode() != Op::NewObject || block.code[at].c != 0)
                 continue;
             std::uint32_t in[2] = {block.code[at].a, block.code[at].a}, n = 0, most = kMost;
             std::uint16_t names[kMost];
@@ -1674,6 +1677,7 @@ private:
             throw Error(ErrorCode::NotSupported, "vm core: too many names in one function");
         fn_->block->atoms.push_back(key);
         fn_->atomIndex[key] = std::uint16_t(index);
+        vm_.dirtyCode(fn_->block);
         return std::uint16_t(index);
     }
     /// The index of a constant in the block's table: up to 2^32 for LoadK (`emitLoadK`), up to 65535 for the
@@ -1690,6 +1694,8 @@ private:
             throw Error(ErrorCode::NotSupported, "vm core: too many constants in one function");
         fn_->block->consts.push_back(owned);
         fn_->constIndex[owned.bits] = std::uint32_t(index);
+        if (owned.isCell())
+            vm_.dirtyCode(fn_->block);
         return std::uint32_t(index);
     }
     std::uint16_t constant(JSValue owned)
@@ -3156,8 +3162,10 @@ std::uint16_t Compiler::objectLit(const Node& n, int dst)
             inlineSlots = std::max<std::uint32_t>(inlineSlots, 7);
             break;
         }
-    inlineSlots = std::min<std::uint32_t>(inlineSlots | 1u, kMostInPlace);
-    emit(Op::NewObject, t, inlineSlots);
+    const std::uint32_t dictHint =
+        n.list.size() > kMaxFastProperties ? std::uint32_t(std::min<std::size_t>(n.list.size(), 0xFFFF)) : 0;
+    inlineSlots = dictHint ? 3u : std::min<std::uint32_t>(inlineSlots | 1u, kMostInPlace);
+    emit(Op::NewObject, t, inlineSlots, dictHint);
     for (const ecmascript::NodePtr& p : n.list) {
         const std::uint16_t inner = fn_->top;
         line_ = p->line ? p->line : line_;
@@ -3213,7 +3221,12 @@ std::uint16_t Compiler::objectLit(const Node& n, int dst)
                 const std::uint16_t v = temp();
                 exprNamed(*p->b, v, name);
                 homeFor(*p->b, v, t);
-                emitCached(Op::InitProp, t, atom(name), v);
+                if (dictHint) {
+                    emit(Op::InitProp, t, atom(name), v);
+                    emit(Op::Cache, kNoCache);
+                } else {
+                    emitCached(Op::InitProp, t, atom(name), v);
+                }
             }
         }
         fn_->top = inner;
@@ -5143,7 +5156,9 @@ bool Compiler::promiseInPlaceFits(const Node& n)
     if (n.optional || n.list.size() != 1 || !n.a || n.a->kind != NK::Identifier || n.a->text != u"Promise" || openWiths_)
         return false;
     const Node& f = *n.list[0];
-    if (f.kind != NK::ArrowExpr || f.isAsync || !f.d || f.list.size() > 2 || f.srcEnd - f.srcStart > 4096)
+    const bool isArrow = f.kind == NK::ArrowExpr;
+    if ((!isArrow && (f.kind != NK::FunctionExpr || !f.text.empty() || f.isGenerator)) ||
+        f.isAsync || !f.d || f.list.size() > 2 || f.srcEnd - f.srcStart > 4096)
         return false;
     for (const ecmascript::NodePtr& p : f.list)
         if (!p || p->kind != NK::Identifier || p->text == u"arguments" || p->text == u"eval")
@@ -5152,7 +5167,7 @@ bool Compiler::promiseInPlaceFits(const Node& n)
         return false;
     if (!fn_->strict && (hasUseStrict(*f.d) || classDepth_ > 0))
         return false;
-    return resolve(Id(u"Promise")).kind == Ref::Global && executorFits(*f.d);
+    return resolve(Id(u"Promise")).kind == Ref::Global && executorFits(*f.d, isArrow);
 }
 
 const Compiler::Settler* Compiler::settlerFor(const Node& n)
@@ -7493,6 +7508,7 @@ void Compiler::resume(const Node& n, CodeBlock* stub)
         stub->nparams = made->nparams;
         stub->flags |= made->flags;
         stub->flags &= ~std::uint32_t(CodeBlock::kLazy);
+        vm_.dirtyCode(stub);
         vm_.releaseCode(made);
         delete stub->lazy;
         stub->lazy = nullptr;
@@ -8178,7 +8194,7 @@ CodeBlock* Compiler::programOnce(const Node& program)
                 consts.insert(names.begin(), names.end());
             }
         if (!consts.empty())
-            globalConsts_ = std::make_shared<const PoolSet<String>>(std::move(consts));
+            globalConsts_ = std::allocate_shared<const PoolSet<String>>(PoolAlloc<PoolSet<String>>(), std::move(consts));
         // Declarations of the top level are properties of the global object.
         Ids vars;
         collectVars(program, vars);
@@ -8206,7 +8222,7 @@ CodeBlock* Compiler::programOnce(const Node& program)
             if (s->kind == NK::FunctionDecl)
                 declared.insert(s->text);
         if (!declared.empty())
-            globalDeclared_ = std::make_shared<const PoolSet<String>>(std::move(declared));
+            globalDeclared_ = std::allocate_shared<const PoolSet<String>>(PoolAlloc<PoolSet<String>>(), std::move(declared));
         // Every name is checked before one is declared: a script that cannot declare all of its names declares none.
         for (const Id v : lexical)
             emit(Op::CheckGlobal, atom(v), 0);
@@ -8371,7 +8387,7 @@ CodeBlock* lazyBuiltin(VM& vm, std::string_view text, std::shared_ptr<const Stri
     detail::decRef(nameKey);  // `newCodeBlock` took its own count
     block->flags |= CodeBlock::kLazy | CodeBlock::kBuiltin | CodeBlock::kStrict;
     block->file = std::move(file);
-    block->source = std::make_shared<const std::string_view>(text);
+    block->source = std::allocate_shared<const std::string_view>(PoolAlloc<std::string_view>(), text);
     block->srcStart = 0;
     block->srcEnd = std::uint32_t(text.size());
     block->nparams = nparams;

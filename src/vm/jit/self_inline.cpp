@@ -270,7 +270,7 @@ CodeBlock* selfInline(VM& vm, CodeBlock* c, JSFunction* f)
     // The function's instructions with registers moved up by `off`; at a level below the top a return goes to the
     // instruction after the copy with the value in `dst` (its jumps are left in `outs`).
     // `callee`: below the top, the register that holds the function (the site's callee, checked by its guard).
-    std::vector<VM::KeyPair> keyPairs;
+    internal::Vec<VM::KeyPair> keyPairs;
     auto emitCopy = [&](auto& self, int level, unsigned off, unsigned dst, unsigned callee, std::vector<std::uint32_t>& outs) -> void {
         std::vector<std::uint32_t> moved(n + 1, 0);
         std::vector<std::pair<std::uint32_t, std::uint32_t>> ownJumps;  // (new index, old target)

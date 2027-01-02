@@ -116,9 +116,19 @@ void unused([[maybe_unused]] char* from, [[maybe_unused]] char* to) noexcept
 }  // namespace
 
 TreeMemory::TreeMemory(NameTable* names)
-    : own_(names ? nullptr : std::make_unique<NameTable>()), names_(names ? names : own_.get()), outer_(newest())
+    : names_(names), outer_(newest())
 {
+    if (!names_) {
+        own_.emplace();
+        names_ = &*own_;
+    }
     newest() = this;
+}
+
+void flushThreadCompileSpare() noexcept
+{
+    while (t_spare.count)
+        compilePool().release(t_spare.blocks[--t_spare.count]);
 }
 
 TreeMemory::~TreeMemory()

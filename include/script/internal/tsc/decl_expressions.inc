@@ -3,19 +3,19 @@
 // Members of Checker that only expressions.cpp, access.cpp and jsx.cpp use.
 
 /// The array types that array literals have, by the number of the type they are a copy of (createArrayLiteralType).
-std::unordered_map<std::uint32_t, Type*> arrayLiteralTypes;
+PoolHashMap<std::uint32_t, Type*> arrayLiteralTypes;
 /// "typeof x": the union of the strings it can be. Made when it is first needed.
 Type* typeofResultType = nullptr;
 /// The names and types that reportNonexistentProperty has reported already.
-std::unordered_map<const Node*, std::unordered_set<std::uint32_t>> nonExistentPropCheckCache;
+PoolHashMap<const Node*, PoolHashSet<std::uint32_t>> nonExistentPropCheckCache;
 /// The module of the automatic JSX runtime of each file; null: there is none.
-std::unordered_map<const SourceFile*, Symbol*> jsxImplicitImportContainers;
+PoolHashMap<const SourceFile*, Symbol*> jsxImplicitImportContainers;
 /// The JSX namespace at each JSX node; null: the global one.
-std::unordered_map<const Node*, Symbol*> jsxNamespaces;
+PoolHashMap<const Node*, Symbol*> jsxNamespaces;
 /// The type of the fragment factory of each file.
-std::unordered_map<const SourceFile*, Type*> jsxFragmentTypes;
+PoolHashMap<const SourceFile*, Type*> jsxFragmentTypes;
 /// The entity name of the JSX factory of each file, as nodes of the checker's own.
-std::unordered_map<const SourceFile*, Node*> jsxFactoryEntities;
+PoolHashMap<const SourceFile*, Node*> jsxFactoryEntities;
 
 // expressions.cpp
 Type* checkExpressionWorker(Node* node, std::uint32_t checkMode, bool forceTuple);

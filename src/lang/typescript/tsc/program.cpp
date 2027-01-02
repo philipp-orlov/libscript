@@ -716,7 +716,8 @@ private:
                     if (!queue_.empty())
                         changed_.notify_all();
                     lock.unlock();
-                    bindSourceFile(*t->file, *t->info.options);
+                    if (!t->file->isBound)
+                        bindSourceFile(*t->file, *t->info.options);
                     numberNodes(*program_, *t->file);
                     lock.lock();
                 }
@@ -816,29 +817,33 @@ private:
     void process(Task& t)
     {
         if (!t.prepared) {
-            t.file = std::make_unique<SourceFile>();
-            SourceFile& f = *t.file;
-            if (startsWith(t.fileName, "bundled:///libs/")) {
-                const std::string_view lib = std::string_view(t.fileName).substr(16);
-                if (load_.libFile)
-                    f.text = f.ownedText = load_.libFile(lib);
-                else if (load_.bundledLibs)
-                    f.text = typecheckLibraryView(lib);
-                t.missing = f.text.empty();
+            if (load_.preloaded && *load_.preloaded && t.fileName == (*load_.preloaded)->fileName) {
+                t.file = std::move(*load_.preloaded);
             } else {
-                t.missing = !fs_.readFile(t.fileName, f.ownedText);
-                if (startsWith(f.ownedText, "\xEF\xBB\xBF"))
-                    f.ownedText.erase(0, 3);
-            }
-            f.scriptKind = kindOf(t.fileName);
-            if (!load_.loaders.empty() && t.fileName.find("/node_modules/") == std::string::npos && !isDeclarationFileName(t.fileName)) {
-                const std::string_view name = getBaseFileName(t.fileName);
-                const std::size_t dot = name.rfind('.');
-                const auto it = load_.loaders.find(dot == std::string_view::npos || dot == 0 ? std::string() : std::string(name.substr(dot)));
-                if (it != load_.loaders.end())
-                    f.scriptKind = it->second;
-                else if (tryGetExtensionFromPath(t.fileName).empty() && load_.loaders.count(""))
-                    f.scriptKind = load_.loaders.at("");
+                t.file = std::make_unique<SourceFile>();
+                SourceFile& f = *t.file;
+                if (startsWith(t.fileName, "bundled:///libs/")) {
+                    const std::string_view lib = std::string_view(t.fileName).substr(16);
+                    if (load_.libFile)
+                        f.text = f.ownedText = load_.libFile(lib);
+                    else if (load_.bundledLibs)
+                        f.text = typecheckLibraryView(lib);
+                    t.missing = f.text.empty();
+                } else {
+                    t.missing = !fs_.readFile(t.fileName, f.ownedText);
+                    if (startsWith(f.ownedText, "\xEF\xBB\xBF"))
+                        f.ownedText.erase(0, 3);
+                }
+                f.scriptKind = kindOf(t.fileName);
+                if (!load_.loaders.empty() && t.fileName.find("/node_modules/") == std::string::npos && !isDeclarationFileName(t.fileName)) {
+                    const std::string_view name = getBaseFileName(t.fileName);
+                    const std::size_t dot = name.rfind('.');
+                    const auto it = load_.loaders.find(dot == std::string_view::npos || dot == 0 ? std::string() : std::string(name.substr(dot)));
+                    if (it != load_.loaders.end())
+                        f.scriptKind = it->second;
+                    else if (tryGetExtensionFromPath(t.fileName).empty() && load_.loaders.count(""))
+                        f.scriptKind = load_.loaders.at("");
+                }
             }
         }
         if (t.missing || !t.file)
@@ -876,10 +881,12 @@ private:
             }
             f.impliedNodeFormat = getImpliedNodeFormat(name, scope, applicable);
         }
-        if (t.isLib && f.text.size() > kLargeLibrary && startsWith(t.fileName, "bundled:///libs/"))
-            parseLibraryFile(f, options, [this](std::vector<std::function<void()>>& parts) { runParts(parts); });
-        else
-            parseSourceFile(f, options);
+        if (!f.node) {
+            if (t.isLib && f.text.size() > kLargeLibrary && startsWith(t.fileName, "bundled:///libs/"))
+                parseLibraryFile(f, options, [this](std::vector<std::function<void()>>& parts) { runParts(parts); });
+            else
+                parseSourceFile(f, options);
+        }
         if (isJsonSourceFile(&f))
             checkJsonGrammar(f);
         f.isFromNodeModules = t.fileName.find("/node_modules/") != std::string::npos;
@@ -1258,9 +1265,12 @@ std::unique_ptr<Program> loadProgram(const std::shared_ptr<FileSystem>& fs, cons
 void bindProgram(Program& program, unsigned threads)
 {
     std::vector<SourceFile*> files;  // the others were bound when they were read
-    for (const auto& f : program.files)
+    for (const auto& f : program.files) {
         if (!f->isBound)
             files.push_back(f.get());
+        else if (!f->nodes.empty())
+            numberNodes(program, *f);
+    }
     // The largest files first: they take the longest.
     std::stable_sort(files.begin(), files.end(), [](const SourceFile* a, const SourceFile* b) { return a->text.size() > b->text.size(); });
     parallelFor(files.size(), threads, [&](std::size_t i, unsigned) {

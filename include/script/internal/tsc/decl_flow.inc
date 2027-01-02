@@ -11,7 +11,7 @@ int flowInvocationCount = 0;
 /// "flowLoopStart = flowLoopCount" and "flowTypeCache = nullptr" while it runs, and puts both back.
 int flowLoopStart = 0, flowLoopCount = 0;
 /// Types that getTypeOfExpression found while a flow was analyzed; null: none yet.
-std::shared_ptr<std::unordered_map<const Node*, Type*>> flowTypeCache;
+std::shared_ptr<PoolHashMap<const Node*, Type*>> flowTypeCache;
 
 // ---- flow.cpp only ----
 
@@ -32,7 +32,7 @@ struct FlowLoop
 };
 std::vector<FlowLoop> flowLoops;
 /// The finished types of loops: by flow node id, then by the key of the reference.
-std::unordered_map<std::uint32_t, std::unordered_map<std::string, Type*>> flowLoopCaches;
+PoolHashMap<std::uint32_t, PoolHashMap<std::string, Type*>> flowLoopCaches;
 
 /// By flow node id: 0 unknown, 1 true, -1 false.
 PoolVector<signed char> flowNodeReachable, flowNodePostSuper;
@@ -42,12 +42,12 @@ FlowNode* lastFlowNode = nullptr;
 bool lastFlowNodeReachable = false;
 
 /// Evolving array types by the id of their element type.
-std::unordered_map<std::uint32_t, Type*> evolvingArrayTypes;
+PoolHashMap<std::uint32_t, Type*> evolvingArrayTypes;
 /// By the ids of the declared and the assigned type.
-std::unordered_map<std::uint64_t, Type*> assignmentReducedTypes;
+PoolHashMap<std::uint64_t, Type*> assignmentReducedTypes;
 /// By the ids of the type and the candidate; one map for each pair of "assumeTrue" (1) and "checkDerived" (2).
-std::unordered_map<std::uint64_t, Type*> narrowedTypes[4];
+PoolHashMap<std::uint64_t, Type*> narrowedTypes[4];
 /// The results of getSwitchClauseTypeOfWitnesses; null: a clause is no string.
-std::unordered_map<const Node*, PoolVector<Atom>*> switchClauseWitnesses;
+PoolHashMap<const Node*, PoolVector<Atom>*> switchClauseWitnesses;
 
 Node* createThisPropertyReference(Symbol* symbol, Node* container);

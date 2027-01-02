@@ -295,6 +295,7 @@ struct JsonFastReader
             cell = vm.ctx.newStringUnset(n);
             widen(cell->mutableChars(), from, n);
         }
+        cell->bits |= StringCell::kPlainJson;
         const JSValue v = made(cell);
         bucket[1] = bucket[0];
         bucket[0] = VM::JsonText{first, last, from, std::uint32_t(n), vm.jsonTurn, v};
@@ -888,12 +889,13 @@ struct JsonFastWriter
         if constexpr (sizeof(U) == 2) {
             const auto* at = reinterpret_cast<const std::uint16_t*>(s);
             if (n >= 8) {
-                uint8x16_t odd = vdupq_n_u8(0);
+                [[maybe_unused]] uint8x16_t odd = vdupq_n_u8(0);
                 std::size_t i = 0;
                 for (; i + 16 <= n; i += 16) {
                     const uint16x8_t a = vld1q_u16(at + i), b = vld1q_u16(at + i + 8);
                     vst1q_u8(p + 1 + i, bytesOf(a, b));
-                    odd = vorrq_u8(odd, oddUnits(a, b));
+                    if constexpr (!kKnown)
+                        odd = vorrq_u8(odd, oddUnits(a, b));
                 }
                 if (i < n) {
                     // Fewer than 16: eight from where the blocks end, and the eight that end the text.
@@ -901,34 +903,48 @@ struct JsonFastWriter
                     const uint16x8_t a = vld1q_u16(at + k), b = vld1q_u16(at + n - 8);
                     vst1_u8(p + 1 + k, vget_low_u8(bytesOf(a, b)));
                     vst1_u8(p + 1 + n - 8, vget_high_u8(bytesOf(a, b)));
-                    odd = vorrq_u8(odd, oddUnits(a, b));
+                    if constexpr (!kKnown)
+                        odd = vorrq_u8(odd, oddUnits(a, b));
                 }
-                clean = kKnown || !vmaxvq_u32(vreinterpretq_u32_u8(odd));
+                if constexpr (!kKnown)
+                    clean = !vmaxvq_u32(vreinterpretq_u32_u8(odd));
             } else {
                 const uint16x8_t a = eightAt(at, n);
                 vst1_u8(p + 1, vmovn_u16(a));
-                const uint16x8_t odd = vorrq_u16(vorrq_u16(vcgtq_u16(vsubq_u16(a, vdupq_n_u16(0x20)), vdupq_n_u16(0xDF)), vceqq_u16(a, vdupq_n_u16('"'))),
-                                                 vceqq_u16(a, vdupq_n_u16('\\')));
-                const std::uint64_t each = vget_lane_u64(vreinterpret_u64_u8(vmovn_u16(odd)), 0);
-                clean = kKnown || !(each & ((std::uint64_t(1) << n * 8) - 1));
+                if constexpr (!kKnown) {
+                    const uint16x8_t odd = vorrq_u16(vorrq_u16(vcgtq_u16(vsubq_u16(a, vdupq_n_u16(0x20)), vdupq_n_u16(0xDF)), vceqq_u16(a, vdupq_n_u16('"'))),
+                                                     vceqq_u16(a, vdupq_n_u16('\\')));
+                    const std::uint64_t each = vget_lane_u64(vreinterpret_u64_u8(vmovn_u16(odd)), 0);
+                    clean = !(each & ((std::uint64_t(1) << n * 8) - 1));
+                }
             }
+        } else if constexpr (kKnown) {
+            std::memcpy(p + 1, s, n);
         } else if (n >= 16) {
+            uint8x16_t odd = vdupq_n_u8(0);
             for (std::size_t i = 0;; i = std::min(i + 16, n - 16)) {
                 const uint8x16_t c = vld1q_u8(s + i);
                 vst1q_u8(p + 1 + i, c);
-                clean = clean && !vmaxvq_u8(oddBytes(c));
+                odd = vorrq_u8(odd, oddBytes(c));
                 if (i == n - 16)
                     break;
             }
+            clean = !vmaxvq_u32(vreinterpretq_u32_u8(odd));
         } else {
             clean = copy(p + 1, s, n);
         }
 #else
-        const bool clean = copy(p + 1, s, n);
+        bool clean = true;
+        if constexpr (sizeof(U) == 1 && kKnown)
+            std::memcpy(p + 1, s, n);
+        else
+            clean = copy(p + 1, s, n);
 #endif
         if (BASE_UNLIKELY(!clean))
             return escaped(p, s, n);
-        if (BASE_UNLIKELY(!kKnown && cell->traced() && !(cell->bits & ~StringCell::kInSource)))
+        if (BASE_UNLIKELY(!kKnown && cell->traced() &&
+                          !(cell->bits & (StringCell::kRope | StringCell::kSlice | StringCell::kAppendable | StringCell::kSole)) &&
+                          !cell->readsHost()))
             cell->bits |= StringCell::kPlainJson;
         p[n + 1] = '"';
         return p + n + 2;
@@ -974,7 +990,7 @@ struct JsonFastWriter
             const Char* units = reinterpret_cast<const Char*>(cell + 1);
             if (BASE_UNLIKELY(cell->bits & StringCell::kOutOfLine)) {
                 if (const std::uint8_t* bytes = cell->latin1())
-                    return quote(p, cell, bytes);
+                    return (cell->bits & StringCell::kPlainJson) ? quote<true>(p, cell, bytes) : quote(p, cell, bytes);
                 units = cell->text().data();
             }
             if (cell->bits & StringCell::kPlainJson)
@@ -1138,6 +1154,28 @@ struct JsonFastWriter
         std::memcpy(const_cast<std::uint8_t*>(cell->latin1()), data, n);
         return fromValue(vm, detail::Access::adopt(Type::String, asCell(cell)));
     }
+    /// Write what was serialized directly to `sink` as UTF-8 without allocating a `StringCell`.
+    JSValue toSink(VM::JsonSink& sink)
+    {
+        const std::size_t n = std::size_t(to - data);
+        vm.jsonRoom = n >= 4096 && n <= (std::size_t(16) << 20) ? payload_cache::blockBytes(n + kSlack) - kSlack : 0;
+        if (!n)
+            return JSValue::undefined();
+        std::size_t start = 0;
+        for (std::size_t k = 0; k < n; ++k) {
+            const std::uint8_t u = data[k];
+            if (BASE_LIKELY(u < 0x80))
+                continue;
+            if (k > start)
+                sink.write(sink.context, reinterpret_cast<const char*>(data + start), k - start);
+            const char utf8[2] = {char(0xC0 | (u >> 6)), char(0x80 | (u & 0x3F))};
+            sink.write(sink.context, utf8, 2);
+            start = k + 1;
+        }
+        if (start < n)
+            sink.write(sink.context, reinterpret_cast<const char*>(data + start), n - start);
+        return JSValue::undefined();
+    }
 };
 
 JSValue jsonStringifyFast(VM& vm, JSValue v)
@@ -1148,7 +1186,11 @@ JSValue jsonStringifyFast(VM& vm, JSValue v)
         return JSValue::hole();
     JsonFastWriter writer{vm, vm.jsonToJson};
     try {
-        return writer.write(v) ? writer.text() : JSValue::hole();
+        if (!writer.write(v))
+            return JSValue::hole();
+        if (VM::JsonSink* const sink = std::exchange(vm.jsonSink, nullptr))
+            return writer.toSink(*sink);
+        return writer.text();
     } catch (const JsonTooLong&) {
         return vm.throwError(ErrorCode::RangeError, "Invalid string length");
     }

@@ -1925,7 +1925,7 @@ struct GraphLower
         at(v).aux = std::uint32_t(same - G.gets.begin());
         if (same == G.gets.end())
             G.gets.push_back(std::move(gets));
-        if (B.megaTable()) {
+        if ((mega || others || noted(i_, note::Shape) || failedBeside(note::Shape)) && B.megaTable()) {
             at(v).flag |= mega ? kFTable | kFMega : kFTable;
             at(v).imm = reinterpret_cast<std::uint64_t>(code.atoms[in.c]);
         }
@@ -2266,6 +2266,19 @@ struct GraphLower
             at(s).in[3] = out;
             at(s).imm = es[0].index;
             at(s).aux = es[0].aux;
+            return true;
+        }
+        if (many && !noted(i_, note::Other) && !noted(i_, note::Shape) && !cacheFull(i_) && !(ic.flags & InlineCache::kMegaSite) &&
+            std::none_of(es.begin(), es.end(), [](const PutEntry& e) { return e.next != 0; })) {
+            const Id tok = ckShapes(o, es);
+            at(tok).flag |= kFFirst;
+            const Id v = make(NOp::StPoly, 0, o, asTag(reg(code.code[i_].c)), tok);
+            at(v).aux = std::uint32_t(G.puts.size());
+            at(v).cond = 0;
+            at(v).flag = kFAll;
+            at(v).imm = reinterpret_cast<std::uint64_t>(code.atoms[code.code[i_].b]);
+            at(v).state = here();
+            G.puts.push_back(std::move(es));
             return true;
         }
         // (An add to objects of one shape, all that is known: the table is for those. Of another shape, the place is to learn
@@ -6014,7 +6027,7 @@ struct GraphLower
                 generic();
             return;
         case Op::NewObject:
-            if (!inPlace())
+            if (in.c || !inPlace())
                 return quiet(ty::Obj);
             newObject(B.vm_.rootShapeFor(B.vm_.protos.object, std::uint8_t(in.b))->id, in.b | 0xFFFFFFu << 8);
             return;

@@ -6,6 +6,7 @@
 
 #include "script/internal/ecmascript/ast.hpp"
 #include "script/internal/ecmascript/function_texts.hpp"
+#include "script/internal/language.hpp"
 #include "script/internal/vm/bytecode.hpp"
 
 namespace script {
@@ -74,6 +75,21 @@ CodeBlock* compileEval(VM& vm, const ecmascript::Node& program, std::string_view
                        const Vec<std::uint16_t>& depths = {}, const Vec<String>& params = {},
                        const Vec<std::uint8_t>& flags = {}, bool lazy = false, const Vec<EvalMapped>& mapped = {},
                        std::shared_ptr<ecmascript::ProgramFunctions> functions = nullptr);
+
+/// Compiled program unit shared by JavaScript, TypeScript, Python and Lua.
+struct VmProgram : CompiledUnit
+{
+    CodeBlock* code = nullptr;
+    VM* vm = nullptr;
+    bool supportsImage = false;
+
+    ~VmProgram() override;
+    std::size_t imageSize() const noexcept override { return code ? code->code.size() * sizeof(Ins) : 0; }
+    bool writeImage(std::vector<std::uint8_t>& out) const override;
+
+    static std::shared_ptr<VmProgram> make(ContextImpl& ctx, VM& vm, Language lang, std::string_view unitName,
+                                           CodeBlock* block, bool withImage = false);
+};
 
 }  // namespace vm
 }  // namespace internal

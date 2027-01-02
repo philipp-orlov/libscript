@@ -110,20 +110,20 @@ Type* mergeUnionOfObjectAndEmptyObject(Type* type, bool readonly);  ///< TypeScr
 IndexInfoVec getUnionSpreadIndexInfos(Type* left, Type* right);
 
 // The types that are there already, by what they are made of.
-std::unordered_map<Atom, LiteralType*> stringLiteralTypes_, bigIntLiteralTypes_;
-std::unordered_map<std::uint64_t, LiteralType*> numberLiteralTypes_;  ///< by the bits of the number
-std::unordered_map<std::string, LiteralType*> enumLiteralTypes_;
+PoolHashMap<Atom, LiteralType*> stringLiteralTypes_, bigIntLiteralTypes_;
+PoolHashMap<std::uint64_t, LiteralType*> numberLiteralTypes_;  ///< by the bits of the number
+PoolHashMap<std::string, LiteralType*> enumLiteralTypes_;
 IdMap<Type*> unionTypes_, unionOfUnionTypes_, intersectionTypes_, indexedAccessTypes_, templateLiteralTypes_, errorTypes_;
-std::unordered_map<std::uint64_t, Type*> stringMappingTypes_, substitutionTypes_;  ///< by two ids
-std::unordered_map<std::string, TupleType*> tupleTypes_;
-std::unordered_map<std::string, Symbol*> unresolvedSymbolsByPath_;  ///< "a.b" for a name that was not found
-std::unordered_map<std::uint32_t, bool> stringIndexSignatureOnlyTypes_;
+PoolHashMap<std::uint64_t, Type*> stringMappingTypes_, substitutionTypes_;  ///< by two ids
+PoolHashMap<std::string, TupleType*> tupleTypes_;
+PoolHashMap<std::string, Symbol*> unresolvedSymbolsByPath_;  ///< "a.b" for a name that was not found
+PoolHashMap<std::uint32_t, bool> stringIndexSignatureOnlyTypes_;
 TypeVec activeInstantiations_;  ///< the types that are being instantiated, the outermost first
 /// What an active mapper made of a type, by the type's id; with an alias by the id and the alias.
 struct ActiveMapper
 {
     TypeMapper* mapper = nullptr;
-    std::unordered_map<std::uint32_t, Type*> results;
+    PoolHashMap<std::uint32_t, Type*> results;
     IdMap<Type*> aliasedResults;
 };
 std::vector<ActiveMapper> activeMappers_;  ///< the first activeMappersCount_ are in use, the others keep their memory

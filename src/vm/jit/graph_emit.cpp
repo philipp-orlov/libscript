@@ -529,6 +529,36 @@ static const GraphStubs& graphStubs()
             a.ret();
         };
 #endif
+        const auto logObj = [&] {
+            Label logged, full;
+            a.rawMem(At::LdrB, 1, kObj, kHdrGc);
+            std::uint32_t f = 0;
+            A64::rawLogical(kLoggedGc, false, &f);
+            a.raw(0x72000000u | f | 1u << 5 | 31u);
+            a.rawCond(NE, logged);
+            a.raw(0x32000000u | f | 1u << 5 | 1u);
+            a.rawMem(At::StrB, 1, kObj, kHdrGc);
+            a.rawMem(At::LdrX, kP, kVm, std::int32_t(offsetof(VM, remBump)));
+            a.rawMem(At::LdrX, 1, kVm, std::int32_t(offsetof(VM, remEnd)));
+            rrr(0xEB000000u, 31, kP, 1);
+            a.rawCond(HS, full);
+            a.rawMem(At::StrX, kObj, kP, 0);
+            a.rawAdd(kP, kP, 8);
+            a.rawMem(At::StrX, kP, kVm, std::int32_t(offsetof(VM, remBump)));
+            a.rawBranch(logged);
+            a.bind(full);
+            a.rawMem(At::StrX, kObj, kVm, std::int32_t(offsetof(VM, loggedCell)));
+#if defined(__x86_64__)
+            a.callBoxMoved(stubs().logCell);
+#else
+            a.raw(0xD10043FFu);  // sub sp, sp, #16
+            a.raw(0xA93F3F8Eu);  // stp x14, x15, [x28, #-16]
+            a.callBoxMoved(stubs().logCell);
+            a.raw(0xA97F3F8Eu);  // ldp x14, x15, [x28, #-16]
+            a.raw(0x910043FFu);  // add sp, sp, #16
+#endif
+            a.bind(logged);
+        };
         // The entry for the shape in `shape`, in x12; `t` is free too.
         const auto entry = [&](int shape, int t, std::int32_t table, int log2, Label& miss) {
             a.rawImm(kP, 0x9E3779B1u);
@@ -573,6 +603,7 @@ static const GraphStubs& graphStubs()
             a.rawMemAt(At::StrX, kVal, kP, kQ);
             a.bind(done);
             a.rawMem(At::StrW, kOut, kObj, 0);
+            logObj();
             a.rawImm(kOut, 1);
             leave();
             a.bind(out);
@@ -613,10 +644,14 @@ static const GraphStubs& graphStubs()
             Label far;
             a.rawCond(HS, far);
             a.rawMemAt(At::StrX, kVal, kP, kQ);
+            logObj();
+            a.rawImm(kOut, 1);
             leave();
             a.bind(far);
             a.rawMem(At::LdrX, kP, kObj, kObjSlots);
             a.rawMemAt(At::StrX, kVal, kP, 1);
+            logObj();
+            a.rawImm(kOut, 1);
             leave();
             a.bind(miss);
             a.rawImm(kOut, 0);
@@ -1013,6 +1048,7 @@ static const GraphStubs& graphStubs()
             a.rawZero(false, true, kOut, append);
             a.rawMem(At::StrX, 12, kOut, l.value - 32);
             a.bind(done);
+            logObj();
             a.rawImm(kOut, 1);
             leave();
             // `TableState::set`: x8 has the entries, x3 the index, x1 the bytes to the slot the search ended at, x2 those to its last.
@@ -3052,9 +3088,11 @@ struct GraphEmit
                 place_ = was;
                 a.rawBranch(back);
             });
-            const int x = gpr(n.in[2], kT2);
+            const int x = gpr(n.in[2], kT2), arr = gpr(n.in[3], kT0);
             elem(At::StrX, x, n);
-            packed(gpr(n.in[3], kT0), gpr(n.in[1], kT1), x, nd(n.in[2]).type);
+            packed(arr, gpr(n.in[1], kT1), x, nd(n.in[2]).type);
+            if (!nd(n.in[2]).type || (nd(n.in[2]).type & ty::Cell))
+                writeBarrier(arr);
             return;
         }
         case NOp::StElemF: {
@@ -3185,6 +3223,8 @@ struct GraphEmit
             if (dbl)
                 boxTo(kVT, n.in[1], n.in[2]);
             ld(dbl ? At::StrD : At::StrX, x, base, outside ? std::int32_t(8 * (index - n.aux)) : kObjInline + std::int32_t(8 * index));
+            if (!dbl && (!nd(n.in[1]).type || (nd(n.in[1]).type & ty::Cell)))
+                writeBarrier(o);
             return;
         }
         case NOp::StPoly: {
@@ -3253,21 +3293,26 @@ struct GraphEmit
             a.bind(found);
             const int x = value(n.in[1], kT2);
             ld(At::StrX, x, 1, 0);
+            if (!nd(n.in[1]).type || (nd(n.in[1]).type & ty::Cell))
+                writeBarrier(o);
             a.bind(end);
-            Label& slow = labels.emplace_back();
-            later.push_back([this, o, in1 = n.in[1], key = putKey(n), place = place_, &other, &slow, &end] {
-                a.bind(other);
-                const std::uint32_t was = place_;
-                place_ = place;
-                const int from = value(in1, kT2);  // (before anything moves)
-                place_ = was;
-                movX(kT2, from);
-                movX(kT0, o);
-                a.rawImm(kT1, key);
-                tableCall(graphStubs().store, slow);
-                a.rawBranch(end);
-            });
-            putSlow(v, slow, end);
+            const bool grows = std::any_of(es.begin(), es.end(), [](const graph::PutEntry& e) { return e.next != 0; });
+            if (!(n.flag & graph::kFAll) || grows) {
+                Label& slow = labels.emplace_back();
+                later.push_back([this, o, in1 = n.in[1], key = putKey(n), place = place_, &other, &slow, &end] {
+                    a.bind(other);
+                    const std::uint32_t was = place_;
+                    place_ = place;
+                    const int from = value(in1, kT2);  // (before anything moves)
+                    place_ = was;
+                    movX(kT2, from);
+                    movX(kT0, o);
+                    a.rawImm(kT1, key);
+                    tableCall(graphStubs().store, slow);
+                    a.rawBranch(end);
+                });
+                putSlow(v, slow, end);
+            }
             return;
         }
         case NOp::StAdd: {
@@ -3275,6 +3320,8 @@ struct GraphEmit
             ld(At::StrX, x, o, kObjInline + std::int32_t(8 * std::uint32_t(n.imm)));
             a.rawImm(kT3, n.aux);
             ld(At::StrW, kT3, o, 0);
+            if (!nd(n.in[1]).type || (nd(n.in[1]).type & ty::Cell))
+                writeBarrier(o);
             return;
         }
         case NOp::StGen: {  // (`cond`: how many bytes)
@@ -3286,6 +3333,8 @@ struct GraphEmit
             else
                 a.rawImm(kT2, n.imm);
             ld(n.cond == 1 ? At::StrB : n.cond == 4 ? At::StrW : At::StrX, x, o, field);
+            if (n.cond == 8 && n.in[1] != kNo && (!nd(n.in[1]).type || (nd(n.in[1]).type & ty::Cell)))
+                writeBarrier(o);
             return;
         }
         case NOp::StBox: {
@@ -3318,6 +3367,8 @@ struct GraphEmit
             if (dbl)
                 boxTo(kVT, n.in[1], n.in[2]);
             ld(dbl ? At::StrD : At::StrX, x, box, kBoxValue);
+            if (!dbl && (!nd(n.in[1]).type || (nd(n.in[1]).type & ty::Cell)))
+                writeBarrier(box);
             return;
         }
         case NOp::NewObj: newObj(v); break;
@@ -3447,6 +3498,41 @@ struct GraphEmit
         for (int r = 0; r < 63; ++r)
             if (all >> r & 1)
                 a.rawMem(r >= 32 ? out ? At::StrD : At::LdrD : out ? At::StrX : At::LdrX, r & 31, kSp, 8 * k++);
+    }
+
+    void writeBarrier(int owner)
+    {
+        Label& cold = labels.emplace_back();
+        Label& back = labels.emplace_back();
+        ld(At::LdrB, kT3, owner, kHdrGc);
+        std::uint32_t f = 0;
+        A64::rawLogical(kLoggedGc, false, &f);
+        a.raw(0x72000000u | f | unsigned(kT3) << 5 | 31u);
+        cond(graph::EQ, cold);
+        a.bind(back);
+        later.push_back([this, owner, f, &cold, &back] {
+            Label full;
+            a.bind(cold);
+            ld(At::LdrB, kT3, owner, kHdrGc);
+            a.raw(0x32000000u | f | unsigned(kT3) << 5 | unsigned(kT3));
+            ld(At::StrB, kT3, owner, kHdrGc);
+            ld(At::LdrX, kT3, kVm, std::int32_t(offsetof(VM, remBump)));
+            ld(At::LdrX, kT2, kVm, std::int32_t(offsetof(VM, remEnd)));
+            cmpX(kT3, kT2);
+            cond(graph::HS, full);
+            ld(At::StrX, owner, kT3, 0);
+            a.rawAdd(kT3, kT3, 8);
+            ld(At::StrX, kT3, kVm, std::int32_t(offsetof(VM, remBump)));
+            a.rawBranch(back);
+            a.bind(full);
+            ld(At::StrX, owner, kVm, std::int32_t(offsetof(VM, loggedCell)));
+            a.reserveStack(8 * 48);
+            saveCaller(true);
+            a.callBoxMoved(stubs().logCell);
+            saveCaller(false);
+            a.aluI(0, RSP, 8 * 48);
+            a.rawBranch(back);
+        });
     }
 
     // ---- tests ----
@@ -4934,7 +5020,8 @@ struct GraphEmit
                 std::memcpy(&word, &h, sizeof word);
                 a.rawImm(kT3, word);
                 ld(At::StrX, kT3, 8, 0);
-                ld(At::StrX, kZ, 8, 8);
+                a.rawImm(kT3, std::uint64_t(kLoggedGc) << 32);
+                ld(At::StrX, kT3, 8, 8);
                 ld(At::StrX, kZ, 8, kObjSlots);
                 a.rawAdd(3, 8, std::int64_t(offsetof(JSArray, small)));
                 ld(At::StrX, 3, 8, kArrayElems);
@@ -5096,6 +5183,8 @@ struct GraphEmit
         a.rawMemAt(At::StrX, x, 2, 1);
         a.raw(0x11000400u | 1u << 5 | kT3);  // add kT3, w1, 1
         ld(At::StrW, kT3, o, kArrayLength);
+        if (!nd(n.in[1]).type || (nd(n.in[1]).type & graph::ty::Cell))
+            writeBarrier(o);
         const std::uint32_t place = place_;
         later.push_back([this, v, place, &again, &full, &bad] {
             a.bind(full);
@@ -5148,6 +5237,8 @@ struct GraphEmit
             a.bind(no);
         }
         ld(At::StrX, x, store, first + std::int32_t(8 * k));
+        if (!t || (t & ty::Cell))
+            writeBarrier(o);
         if (n.imm & 2)
             return;
         a.rawImm(kT3, k + 1);
@@ -5610,15 +5701,19 @@ struct GraphEmit
             a.raw(0x11000400u | unsigned(i) << 5 | kT3);  // add w17, w, 1
             ld(At::StrW, kT3, o, kArrayLength);
         };
+        Label& stored = labels.emplace_back();
         ld(At::LdrW, kT3, o, kArrayLength);
         cmpW(i, kT3);
         cond(appends ? LO : HS, append);
         appends ? past() : inside();
+        a.bind(stored);
+        if (values && !dbl && (!type || (type & graph::ty::Cell)))
+            writeBarrier(o);
         a.bind(done);
         const std::uint64_t live = A.across[place_];
         const std::uint32_t place = place_;
         const bool stays = !n.aux;
-        later.push_back([this, v, o, i, x, d, stays, rests, appends, values, dbl, flt, num, type, live, place, bc, inside, past, &again, &bad, &cold, &hole, &append, &done, &full, &far] {
+        later.push_back([this, v, o, i, x, d, stays, rests, appends, values, dbl, flt, num, type, live, place, bc, inside, past, &again, &bad, &cold, &hole, &append, &stored, &done, &full, &far] {
             a.bind(hole);
             holes(o, bc, bad, rests);
             if (values) {
@@ -5628,11 +5723,11 @@ struct GraphEmit
                 ld(At::StrD, d, 2, 0);
             else
                 ld(At::StrX, x, 2, 0);
-            a.rawBranch(done);
+            a.rawBranch(stored);
             a.bind(append);
             a.rawCompared();
             appends ? inside() : past();
-            a.rawBranch(done);
+            a.rawBranch(stored);
             const std::uint32_t was = place_;
             place_ = place;
             a.bind(full);
@@ -6581,6 +6676,7 @@ struct GraphEmit
         Label& leave = out(v);
         Label& other = labels.emplace_back();
         Label& call = labels.emplace_back();
+        Label& stored = labels.emplace_back();
         Label& end = labels.emplace_back();
         // (A store to a prototype may be watched.)
         ld(At::LdrB, kT3, o, kHdrFlags);
@@ -6592,14 +6688,17 @@ struct GraphEmit
         ld(At::LdrX, 2, o, kObjSlots);
         rrr(0x8B000C00u, kT3, 2, kT2);
         ld(At::StrX, x, kT3, -8);
+        a.bind(stored);
+        if (!nd(n.in[2]).type || (nd(n.in[2]).type & graph::ty::Cell))
+            writeBarrier(o);
         a.bind(end);
-        later.push_back([this, r, o, i, x, &leave, &other, &call, &end] {
+        later.push_back([this, r, o, i, x, &leave, &other, &call, &stored, &end] {
             a.bind(other);
             a.rawCompared();
             cond(EQ, call);
             intInside(o);
             ld(At::StrX, x, kT3, kObjInline);
-            a.rawBranch(end);
+            a.rawBranch(stored);
             a.bind(call);
             movX(kT1, i);
             movX(kT0, o);
@@ -6998,6 +7097,9 @@ struct GraphEmit
             }
             a.raw(0x11000400u | 1u << 5 | 3u);  // add w3, w1, 1
             ld(At::StrW, 3, o, kArrayLength);
+            if ((!nd(n.in[1]).type || (nd(n.in[1]).type & ty::Cell)) ||
+                (two && (!nd(n.in[3]).type || (nd(n.in[3]).type & ty::Cell))))
+                writeBarrier(o);
             rrr(0xAA000000u, d, 3, kTag);
             if (!two)
                 later.push_back([this, any, &other, &back] {
@@ -8446,6 +8548,7 @@ Tier2Code* GraphEmit::compile(VM& vm, CodeBlock* code, const WaitingFrame& frame
         job->givenAt = std::chrono::steady_clock::now();
         if (giveHelper(&GraphJob::run, job.get())) {
             code->tier1->graphJob = job.release();
+            vm.dirtyCode(code);
             return kCompileLater;
         }
         job->ends(vm);

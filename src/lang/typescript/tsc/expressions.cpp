@@ -577,7 +577,7 @@ Type* Checker::getTypeOfExpression(Node* node)
     Type* type = checkExpression(node, CheckMode::TypeOnly);
     if (flowInvocationCount != startInvocationCount) {
         if (!flowTypeCache)
-            flowTypeCache = std::make_shared<std::unordered_map<const Node*, Type*>>();
+            flowTypeCache = std::allocate_shared<PoolHashMap<const Node*, Type*>>(PoolAllocator<PoolHashMap<const Node*, Type*>>());
         (*flowTypeCache)[node] = type;
     }
     return type;

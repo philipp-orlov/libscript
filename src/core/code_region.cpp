@@ -392,18 +392,19 @@ void releaseCode(const CodeSpan& span) noexcept
     r.insert(std::uint32_t(start), std::uint32_t(length));
 }
 
-#if defined(__linux__)
+#if defined(__linux__) || (defined(__APPLE__) && defined(__aarch64__))
 namespace {
 
 /// A helper's part of `prepareCode`. (A kernel before 5.14 knows neither advice: the pages come at their first touch.)
 void touchCodePages()
 {
-    constexpr int kPopulateRead = 22, kPopulateWrite = 23;
     Region& r = region();
     std::unique_lock<std::mutex> guard(r.lock);
     const std::size_t from = r.prepared, to = r.wanted;
     r.prepared = to;
     guard.unlock();
+#if defined(__linux__)
+    constexpr int kPopulateRead = 22, kPopulateWrite = 23;
     static std::atomic<bool> populates{true};
     if (from < to && populates.load(std::memory_order_relaxed)) {
         if (madvise(r.rw + from, to - from, kPopulateWrite) == 0)
@@ -411,6 +412,14 @@ void touchCodePages()
         else if (errno == EINVAL)
             populates.store(false, std::memory_order_relaxed);
     }
+#elif defined(__APPLE__) && defined(__aarch64__)
+    if (from < to) {
+        const std::size_t page = std::size_t(sysconf(_SC_PAGESIZE));
+        const JitWriteScope writing(r);
+        for (std::size_t at = from; at < to; at += page)
+            __atomic_fetch_or(reinterpret_cast<std::uint32_t*>(r.rw + at), 0u, __ATOMIC_RELAXED);
+    }
+#endif
 }
 
 }  // namespace
@@ -435,6 +444,40 @@ void prepareCode() noexcept
 void prepareCode() noexcept {}
 #endif
 
+namespace {
+
+void flushCodeCache([[maybe_unused]] std::uint8_t* rw, [[maybe_unused]] std::uint8_t* rx, [[maybe_unused]] std::size_t bytes) noexcept
+{
+#if defined(__APPLE__)
+    // macOS does not let a program read CTR_EL0: the system's call does the work of the code below.
+    sys_icache_invalidate(rx, bytes);
+#elif defined(__aarch64__)
+    // The data cache is written back through the view the bytes went in by, and the instruction cache forgets what it
+    // had for the view they run from. CTR_EL0 says which of the two this processor needs (IDC, DIC) and the line sizes.
+    std::uint64_t ctr;
+    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+    if (!(ctr & (std::uint64_t(1) << 28))) {
+        const std::uintptr_t line = std::uintptr_t(4) << ((ctr >> 16) & 15);
+        const std::uintptr_t end = reinterpret_cast<std::uintptr_t>(rw) + bytes;
+        for (std::uintptr_t p = reinterpret_cast<std::uintptr_t>(rw) & ~(line - 1); p < end; p += line)
+            __asm__ volatile("dc cvau, %0" : : "r"(p) : "memory");
+        __asm__ volatile("dsb ish" : : : "memory");
+    } else {
+        __asm__ volatile("dsb ishst" : : : "memory");  // (the bytes are there for the fetches that follow)
+    }
+    if (!(ctr & (std::uint64_t(1) << 29))) {
+        const std::uintptr_t line = std::uintptr_t(4) << (ctr & 15);
+        const std::uintptr_t end = reinterpret_cast<std::uintptr_t>(rx) + bytes;
+        for (std::uintptr_t p = reinterpret_cast<std::uintptr_t>(rx) & ~(line - 1); p < end; p += line)
+            __asm__ volatile("ic ivau, %0" : : "r"(p) : "memory");
+        __asm__ volatile("dsb ish" : : : "memory");
+    }
+    __asm__ volatile("isb" : : : "memory");
+#endif
+}
+
+}  // namespace
+
 void commitCode(const CodeSpan& span, const void* code, std::size_t bytes) noexcept
 {
 #if defined(__APPLE__)
@@ -445,32 +488,7 @@ void commitCode(const CodeSpan& span, const void* code, std::size_t bytes) noexc
 #else
     std::memcpy(span.rw, code, bytes);
 #endif
-#if defined(__APPLE__)
-    // macOS does not let a program read CTR_EL0: the system's call does the work of the code below.
-    sys_icache_invalidate(span.rx, bytes);
-#elif defined(__aarch64__)
-    // The data cache is written back through the view the bytes went in by, and the instruction cache forgets what it
-    // had for the view they run from. CTR_EL0 says which of the two this processor needs (IDC, DIC) and the line sizes.
-    std::uint64_t ctr;
-    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
-    if (!(ctr & (std::uint64_t(1) << 28))) {
-        const std::uintptr_t line = std::uintptr_t(4) << ((ctr >> 16) & 15);
-        const std::uintptr_t end = reinterpret_cast<std::uintptr_t>(span.rw) + bytes;
-        for (std::uintptr_t p = reinterpret_cast<std::uintptr_t>(span.rw) & ~(line - 1); p < end; p += line)
-            __asm__ volatile("dc cvau, %0" : : "r"(p) : "memory");
-        __asm__ volatile("dsb ish" : : : "memory");
-    } else {
-        __asm__ volatile("dsb ishst" : : : "memory");  // (the bytes are there for the fetches that follow)
-    }
-    if (!(ctr & (std::uint64_t(1) << 29))) {
-        const std::uintptr_t line = std::uintptr_t(4) << (ctr & 15);
-        const std::uintptr_t end = reinterpret_cast<std::uintptr_t>(span.rx) + bytes;
-        for (std::uintptr_t p = reinterpret_cast<std::uintptr_t>(span.rx) & ~(line - 1); p < end; p += line)
-            __asm__ volatile("ic ivau, %0" : : "r"(p) : "memory");
-        __asm__ volatile("dsb ish" : : : "memory");
-    }
-    __asm__ volatile("isb" : : : "memory");
-#endif
+    flushCodeCache(span.rw, span.rx, bytes);
 }
 
 void patchCode(std::uint8_t* rx, std::uint32_t word) noexcept
@@ -501,6 +519,32 @@ void patchJump(std::uint8_t* at, const std::uint8_t* to) noexcept
 #endif
 }
 
+void patchJumps(std::uint8_t* rx, const std::pair<std::uint32_t, std::uint32_t>* sites, std::size_t count) noexcept
+{
+    if (!count)
+        return;
+#if defined(__aarch64__)
+    Region& r = region();
+    std::uint8_t* const rw = r.rw + (rx - r.rx);
+    std::uint32_t minAt = sites[0].first, maxAt = sites[0].first;
+    {
+        const JitWriteScope writing(r);
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto [at, to] = sites[i];
+            minAt = std::min(minAt, at);
+            maxAt = std::max(maxAt, at);
+            const std::uint32_t word =
+                0x14000000u | ((std::uint32_t(std::int32_t(to) - std::int32_t(at)) >> 2) & 0x03FFFFFFu);
+            __atomic_store_n(reinterpret_cast<std::uint32_t*>(rw + at), word, __ATOMIC_RELEASE);
+        }
+    }
+    flushCodeCache(rw + minAt, rx + minAt, std::size_t(maxAt - minAt) + 4);
+#else
+    for (std::size_t i = 0; i < count; ++i)
+        patchJump(rx + sites[i].first, rx + sites[i].second);
+#endif
+}
+
 std::size_t codeInUse() noexcept
 {
     Region& r = region();
@@ -524,6 +568,7 @@ void prepareCode() noexcept {}
 void commitCode(const CodeSpan&, const void*, std::size_t) noexcept {}
 void patchCode(std::uint8_t*, std::uint32_t) noexcept {}
 void patchJump(std::uint8_t*, const std::uint8_t*) noexcept {}
+void patchJumps(std::uint8_t*, const std::pair<std::uint32_t, std::uint32_t>*, std::size_t) noexcept {}
 std::size_t codeInUse() noexcept { return 0; }
 CodeRegionStats codeRegionStats() noexcept { return {}; }
 

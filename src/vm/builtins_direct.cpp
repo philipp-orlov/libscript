@@ -459,6 +459,8 @@ DIRECT(scriptVmArraySplice)
     if (a->boxed()) {
         a->packed = packed;
         a->repack(packed);
+        if (inserted)
+            vm->writeBarrier(a);
     }
     if (inserted < count)
         a->shrinkIfIdle(*vm, std::uint32_t(n));
@@ -484,6 +486,8 @@ DIRECT(scriptVmArrayShift)
         a->length = old - 1;
     } else {
         a->closeGap(*vm, 0, 1);
+        if (!a->length)
+            a->shrinkIfIdle(*vm);
     }
     if (a->packed)
         --a->packed;
@@ -539,6 +543,8 @@ DIRECT(scriptVmArrayUnshift)
         a->store[0] = stored(a, thisAndArgs[1]);
         a->length = n + 1;
         a->packed = a->boxed() && thisAndArgs[1].isNumber() ? a->packed + 1 : 0;
+        if (thisAndArgs[1].isCell())
+            vm->writeBarrier(a);
         return JSValue::int32(std::int32_t(n + 1)).bits;
     }
     try {
@@ -548,8 +554,11 @@ DIRECT(scriptVmArrayUnshift)
     }
     for (std::uint32_t i = 0; i < argc; ++i)
         a->store[i] = stored(a, thisAndArgs[1 + i]);
-    if (a->boxed())
+    if (a->boxed()) {
         a->repack();
+        if (a->packed < a->length)
+            vm->writeBarrier(a);
+    }
     return JSValue::int32(std::int32_t(a->length)).bits;
 }
 
@@ -609,8 +618,10 @@ DIRECT(scriptVmArrayFill)
         a->h.cls = std::uint8_t(v.isNumber() ? ObjClass::NumArray : ObjClass::Array);
         vm->noteKindChange(a, v.isNumber() ? elemprof::kNumArray : elemprof::kArray);
     }
-    if (v.isCell())
+    if (v.isCell()) {
         detail::cellCount(v.asCell()) += n;
+        vm->writeBarrier(a);
+    }
     std::fill_n(a->store, n, a->nums() ? JSArray::rawOf(v) : v);
     if (a->boxed())
         a->packed = v.isNumber() ? n : 0;
@@ -891,6 +902,8 @@ bool defineNew(VM* vm, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
         if (const Shape* const next = known(); next && next->attrs == attrs && next->count <= o->h.aux) {
             *o->slotAt(next->count - 1) = value;
             o->h.shape = hit;
+            if (value.isCell())
+                vm->writeBarrier(o);
             return true;
         }
         o->addProperty(*vm, key, value, attrs);

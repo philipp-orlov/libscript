@@ -32,6 +32,7 @@ mem::SizeClassPool& payloadPool()
         // A string built by appending passes through sizes up to this, and a mapping for each is a system call and fresh pages.
         options.smallLimit = kSmallLimit;
         options.slabBytes = std::size_t{2} << 20;
+        options.retainLargeBytes = std::size_t{96} << 20;
         options.maxSlabsPerClass = std::size_t{1} << 16;
         options.maxLargeBlocks = std::size_t{1} << 16;
         options.threadCacheBlocks = 32;

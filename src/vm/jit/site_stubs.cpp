@@ -453,6 +453,7 @@ bool Baseline::shortElem(std::uint32_t i, const Ins& in)
         packAt(RAX, RDI);
         a_.bind(stored);
         a_.mov(mem(RDX, 0), R8);
+        writeBarrier(RAX);
     } else {
         if (fraction) {
             needNumber(R8, other);
@@ -497,8 +498,10 @@ bool Baseline::shortPrivate(std::uint32_t i, const Ins& in)
     privateSlot(i, other);
     if (get)
         a_.mov(RAX, mem(RDX, 0));
-    else
+    else {
         a_.mov(mem(RDX, 0), R8);
+        writeBarrier(RAX);
+    }
     a_.bind(done);
     if (get)
         result(in.a);
@@ -1252,6 +1255,14 @@ void Baseline::writeSites(void** table)
         a.lea(RDI, mem(RDI, R8, 8));
         a.bind(write);
         a.mov(mem(RDI, 0), RCX);
+        {
+            Label logged;
+            a.testI8(mem(RAX, kHdrGc), kLoggedGc);
+            a.jcc(CNE, logged);
+            a.mov(mem(R12, std::int32_t(offsetof(VM, loggedCell))), RAX);
+            a.callBoxMoved(stubs().logCell);
+            a.bind(logged);
+        }
         finished();
         // An add: the prototypes as they were, an object that may grow, a slot it has.
         a.bind(add);
@@ -1276,6 +1287,14 @@ void Baseline::writeSites(void** table)
         a.bind(room);
         a.mov(mem(RDI, 0), RCX);
         a.mov32(mem(RAX, 0), R9);
+        {
+            Label logged;
+            a.testI8(mem(RAX, kHdrGc), kLoggedGc);
+            a.jcc(CNE, logged);
+            a.mov(mem(R12, std::int32_t(offsetof(VM, loggedCell))), RAX);
+            a.callBoxMoved(stubs().logCell);
+            a.bind(logged);
+        }
         finished();
         a.bind(poly);
         polyOf(miss);
@@ -2277,6 +2296,14 @@ void Baseline::writeCallSite(std::int32_t* at, Label& interpreter, bool spread, 
                 a.mov(mem(RDX, RCX, 8), R11);
                 a.aluI32(0, RCX, 1);
                 a.mov32(mem(R8, kArrayLength), RCX);
+                {
+                    Label logged;
+                    a.testI8(mem(R8, kHdrGc), kLoggedGc);
+                    a.jcc(CNE, logged);
+                    a.mov(mem(R12, std::int32_t(offsetof(VM, loggedCell))), R8);
+                    a.callBoxMoved(stubs().logCell);
+                    a.bind(logged);
+                }
                 a.mov32(RAX, RCX);
                 a.or_(RAX, R14);
             } else {
@@ -2757,7 +2784,7 @@ void Baseline::writeElemSites(std::int32_t* at, Label& helper, Label& helperRead
         runtime(&helperThunk<jitGetElem>, helperRead);
     }
     {
-        Label bad, isNumber, typed, hole, done, stored, append, kinds;
+        Label bad, isNumber, typed, hole, arrayDone, done, stored, append, kinds;
         a.align(16);
         at[unsigned(Site::PutElem)] = a.here();
         a.siteEnter();
@@ -2785,6 +2812,15 @@ void Baseline::writeElemSites(std::int32_t* at, Label& helper, Label& helperRead
         a.bind(stored);
         a.mov(mem(RDX, 0), R8);
         a.movImm(RDI, kArray);
+        a.bind(arrayDone);
+        {
+            Label logged;
+            a.testI8(mem(RAX, kHdrGc), kLoggedGc);
+            a.jcc(CNE, logged);
+            a.mov(mem(R12, std::int32_t(offsetof(VM, loggedCell))), RAX);
+            a.callBoxMoved(stubs().logCell);
+            a.bind(logged);
+        }
         a.bind(done);
         note();
         a.movImm(RDX, 0);
@@ -2799,7 +2835,7 @@ void Baseline::writeElemSites(std::int32_t* at, Label& helper, Label& helperRead
             a.bind(noNumber);
             a.mov(mem(RDX, 0), R8);
             a.movImm(RDI, kArray);
-            a.jmp(done);
+            a.jmp(arrayDone);
         }
         a.bind(append);
         {
@@ -2816,7 +2852,7 @@ void Baseline::writeElemSites(std::int32_t* at, Label& helper, Label& helperRead
             a.mov(mem(RDX, RCX, 8), R8);
             a.inc32(mem(RAX, kArrayLength));
             a.movImm(RDI, kArray);
-            a.jmp(done);
+            a.jmp(arrayDone);
         }
         a.bind(typed);
         a.movzx8(RDX, mem(RAX, kHdrCls));

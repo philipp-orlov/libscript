@@ -80,12 +80,20 @@ struct VM::Tracer
 
     /// Which code is in use is found out by one collection in eight. For the others all is: what it holds is then read in the order
     /// of its table, with nothing followed from block to block, and by several threads at once when there is much.
+    const bool minor;
     const bool codeStays;
     bool together = false;            ///< the roots too are read with helpers at work
     const void* stackFrom = nullptr;  ///< then: where the scan of the machine stack begins (null: none)
     std::atomic<std::size_t> codeAt{0};
 
-    Tracer(VM& v, bool accurate) noexcept : vm(v), ctx(v.ctx), heap(*v.ctx.traced), epoch(v.nextMarkEpoch()), codeStays(!accurate && v.collections % 8) {}
+    Tracer(VM& v, bool accurate, bool isMinor = false) noexcept
+        : vm(v),
+          ctx(v.ctx),
+          heap(*v.ctx.traced),
+          epoch(isMinor ? v.markEpoch_ : v.nextMarkEpoch()),
+          minor(isMinor),
+          codeStays(!isMinor && !accurate && v.collections % 8)
+    {}
 
     /// One thread's part. `Shared`: others mark at the same time.
     template <bool Shared>
@@ -110,6 +118,8 @@ struct VM::Tracer
         {
             if (BASE_UNLIKELY(!TraceHeap::holds(c))) {
                 // Too large for the traced heap (a long string, which refers to nothing), or a cell that is not traced.
+                if (isStringCell(c))
+                    asStringCell(c)->setFlag(StringCell::kLogged, false);
                 if (!cellMarked(c))
                     setCellMarked(c, true);
                 return;
@@ -346,11 +356,15 @@ struct VM::Tracer
         BASE_ALWAYS_INLINE void look(detail::GCObject* c)
         {
             if (!isVmCell(c)) {
-                if (cellKind(c) == CellKind::String)
-                    asStringCell(c)->trace([this](StringCell* part) { cell(asCell(part)); },
-                                                       [this](void* text, std::size_t bytes) { storage(text, bytes); });
+                if (cellKind(c) == CellKind::String) {
+                    StringCell* const s = asStringCell(c);
+                    s->setFlag(StringCell::kLogged, false);
+                    s->trace([this](StringCell* part) { cell(asCell(part)); },
+                             [this](void* text, std::size_t bytes) { storage(text, bytes); });
+                }
                 return;
             }
+            __atomic_fetch_and(&headerOf(c)->gc, std::uint8_t(~kLoggedGc), __ATOMIC_RELAXED);
             switch (kindOf(c)) {
                 case Kind::Object: object(reinterpret_cast<JSObject*>(c)); break;
                 case Kind::Box: value(reinterpret_cast<Box*>(c)->value); break;
@@ -495,6 +509,15 @@ struct VM::Tracer
     }
 
     static bool dead(void*, JSValue v) { return v.isCell() && !ContextImpl::markedCell(v.asCell()); }
+    static bool deadMinor(void*, JSValue v)
+    {
+        if (!v.isCell())
+            return false;
+        detail::GCObject* const c = v.asCell();
+        if (TraceHeap::holds(c))
+            return !TraceHeap::marked(c);
+        return ContextImpl::isTracedCell(c) && !cellMarked(c);
+    }
 
     // ---- roots ----
 
@@ -545,15 +568,23 @@ struct VM::Tracer
             if (p && bytes > TraceHeap::kMaxSmall)
                 outside.push_back(Outside{at, at + bytes, owner});
         };
-        for (detail::GCObject* c : ctx.largeTraced_)
+        const std::size_t largeFrom = minor ? std::min(ctx.largeTracedOld_, ctx.largeTraced_.size()) : 0;
+        for (std::size_t i = largeFrom; i < ctx.largeTraced_.size(); ++i) {
+            detail::GCObject* const c = ctx.largeTraced_[i];
             add(c, ContextImpl::cellBytesOf(c), c);
-        for (detail::GCObject* c : ctx.owners)
+        }
+        const std::size_t ownersFrom = minor ? std::min(ctx.ownersOld_, ctx.owners.size()) : 0;
+        for (std::size_t i = ownersFrom; i < ctx.owners.size(); ++i) {
+            detail::GCObject* const c = ctx.owners[i];
             if (cellKind(c) == CellKind::String) {
                 asStringCell(c)->trace([](StringCell*) {}, [&](void* text, std::size_t bytes) { add(text, bytes, c); });
                 if (const ExternalText* of = asStringCell(c)->external())  // (a `StringView` of it keeps it too)
                     add(of->data, of->charged, c);
             }
-        for (detail::GCObject* c : vm.finalizable_) {
+        }
+        const std::size_t finFrom = minor ? std::min(vm.finalizableOld_, vm.finalizable_.size()) : 0;
+        for (std::size_t i = finFrom; i < vm.finalizable_.size(); ++i) {
+            detail::GCObject* const c = vm.finalizable_[i];
             auto* o = reinterpret_cast<JSObject*>(c);
             if (o->slots && !o->slotsHeader()->pad)
                 add(o->slotsHeader(), sizeof(SlotsHeader) + 8u * std::size_t(o->slotsHeader()->capacity), c);
@@ -701,9 +732,13 @@ struct VM::Tracer
 
         // The VM itself: whatever it keeps in a field of its own.
         std::fill(std::begin(vm.rootHits_), std::end(vm.rootHits_), RootHit{});
-        for (TrapSet& s : vm.trapSets)
-            vm.clearTrapSet(s);
-        vm.forgetAccessors();
+        vm.textFunction = nullptr;
+        vm.functionText = JSValue::undefined();
+        for (TextPlan& p : vm.textPlans) {
+            if (p.validity)
+                vm.releaseValidity(p.validity);
+            p = TextPlan{};
+        }
         vm.forgetSupers();
         vm.forgetInstances();
         vm.instanceNumbers.clear();
@@ -714,6 +749,8 @@ struct VM::Tracer
         std::fill(std::begin(vm.joinsSeen), std::end(vm.joinsSeen), VM::JoinSeen{});
         std::size_t split = 0;  // (units of the texts that were split: 1 MB at most)
         for (VM::SplitHit& hit : vm.splitHits) {
+            if (!hit.text.bits)
+                continue;
             if (!std::exchange(hit.again, false)) {
                 hit = {};
                 continue;
@@ -744,8 +781,12 @@ struct VM::Tracer
             // Compiled code does not write these for a function that reads neither: they may be of a frame that is gone.
             static_assert(offsetof(Frame, gen) == offsetof(Frame, newTarget) + sizeof(JSValue), "");
             m.words(&f->newTarget, 2 * sizeof(JSValue));
-            if (f->code)
-                m.code(f->code);
+            if (f->code) {
+                if (minor)
+                    m.holds(f->code);
+                else
+                    m.code(f->code);
+            }
         }
 
         std::size_t kept = 0;  // (units of results: 1 MB at most)
@@ -792,12 +833,40 @@ struct VM::Tracer
         for (const ImageStrings* s : vm.imageStrings)
             for (Key k : s->keys)
                 m.pointer(k);
-        if (vm.megaRead)
-            for (std::uint32_t i = 0; i < VM::kMegaPlaces; ++i)
-                m.pointer(vm.megaRead->entry[i].key);
-        if (vm.megaStores)
-            for (std::uint32_t i = 0; i < VM::kMegaPlaces; ++i)
-                m.pointer(vm.megaStores[i].key);
+        if (!minor || vm.megaDirty_) {
+            if (vm.megaRead)
+                for (std::uint32_t i = 0; i < VM::kMegaPlaces; ++i)
+                    m.pointer(vm.megaRead->entry[i].key);
+            if (vm.megaStores)
+                for (std::uint32_t i = 0; i < VM::kMegaPlaces; ++i)
+                    m.pointer(vm.megaStores[i].key);
+            vm.megaDirty_ = false;
+        }
+
+        if (minor) {
+            for (const std::uint32_t id : vm.youngShapes_) {
+                const std::uint32_t idx = id & kShapeIndexMask;
+                if (idx < vm.shapeCount_)
+                    if (const Shape* const s = vm.shapeTable_[idx]; s && !(s->flags & Shape::kRoot))
+                        m.pointer(s->key);
+            }
+            vm.youngShapes_.clear();
+            for (const std::uint64_t uid : vm.dirtyCodeUids_) {
+                if (CodeBlock* const c = vm.codeByUid(uid)) {
+                    c->tries.codeDirty = false;
+                    m.holds(c);
+                    for (CodeBlock* const child : c->children)
+                        if (child->flags & CodeBlock::kSmall)
+                            m.holds(child);
+                }
+            }
+            return;
+        }
+        vm.youngShapes_.clear();
+        for (const std::uint64_t uid : vm.dirtyCodeUids_)
+            if (CodeBlock* const c = vm.codeByUid(uid))
+                c->tries.codeDirty = false;
+        vm.dirtyCodeUids_.clear();
 
         for (std::uint32_t id = 1; id < vm.shapeCount_; ++id) {
             if (id + 64 < vm.shapeCount_)
@@ -831,8 +900,9 @@ struct VM::Tracer
             for (std::size_t i = 0; i < tables.size(); ++i) {
                 held.clear();
                 stateOf(tables[i])->values(held);
+                const auto isDead = minor ? &deadMinor : &dead;
                 for (std::size_t k = 0; k + 1 < held.size(); k += 2)
-                    if (!dead(nullptr, held[k]))
+                    if (!isDead(nullptr, held[k]))
                         m.value(held[k + 1]);
             }
             for (const SavedArg& s : vm.savedArgs_)
@@ -851,9 +921,28 @@ struct VM::Tracer
 
     // ---- the whole ----
 
+    SCRIPT_NO_ASAN BASE_NOINLINE void markMinor(bool stack, const void* here)
+    {
+        listOutside();
+        heap.beginMinorMark();
+        Marker<false> m(*this);
+        detail::GCObject** const remBegin = vm.remembered_.data();
+        detail::GCObject** const remStop = vm.remBump;
+        for (detail::GCObject** p = remBegin; p < remStop; ++p)
+            m.look(*p);
+        vm.resetRemembered();
+        roots(m);
+        if (stack)
+            machineStack(m, here);
+        m.drain();
+        weak(m);
+    }
+
     /// here: where the scan of the machine stack begins; what lies below it is the collector's own.
     SCRIPT_NO_ASAN BASE_NOINLINE void mark(bool stack, const void* here)
     {
+        vm.resetRemembered();
+        ctx.unmarkOldLargeTraced();
         listOutside();
         heap.beginMark();
         Marker<false> m(*this);
@@ -938,14 +1027,40 @@ struct VM::Tracer
             }
         if (vm.unitCount.whole && !ContextImpl::markedCell(vm.unitCount.whole))
             vm.unitCount = {};
+        for (VM::StackSeen& s : vm.stacksSeen)
+            if (s.text.isCell() && !ContextImpl::markedCell(s.text.asCell()))
+                s = {};
+        for (TrapSet& s : vm.trapSets) {
+            if (!s.shape)
+                continue;
+            for (TrapSet::Slot& t : s.slot)
+                if (t.known && ((t.holder && !TraceHeap::marked(t.holder)) || (t.validity && !t.validity->valid))) {
+                    if (t.validity)
+                        vm.releaseValidity(t.validity);
+                    t = {};
+                }
+        }
+        for (AccessorEntry& e : vm.accessors) {
+            if (!e.shape)
+                continue;
+            if ((e.key && !ContextImpl::markedCell(e.key)) || (e.holder && !TraceHeap::marked(e.holder)) ||
+                (e.validity && !e.validity->valid)) {
+                if (e.validity)
+                    vm.releaseValidity(e.validity);
+                if (e.key)
+                    detail::decRef(e.key);
+                e = {};
+            }
+        }
     }
 
     /// With the marks made: whatever names a cell that has none forgets it, and what such cells own goes.
     void sweep() noexcept
     {
         sweepCaches();
+        const auto isDead = minor ? &deadMinor : &dead;
         for (detail::GCObject* c : tables)
-            stateOf(c)->dropEntries(&dead, nullptr);
+            stateOf(c)->dropEntries(isDead, nullptr);
         for (std::size_t k = 0; k < vm.savedArgs_.size();) {
             if (TraceHeap::marked(vm.savedArgs_[k].args)) {
                 ++k;
@@ -957,19 +1072,30 @@ struct VM::Tracer
         for (std::size_t k = 0; vm.replaceHits && k < kReplaceHits; ++k) {
             ReplaceHit& hit = vm.replaceHits[k];
             for (const std::uint64_t cell : {hit.text, hit.with, hit.result})
-                if (hit.text && dead(nullptr, JSValue::raw(cell)))
+                if (hit.text && isDead(nullptr, JSValue::raw(cell)))
                     hit = {};
         }
         const auto forget = [](CodeBlock* c) {
             if (c->only && !TraceHeap::marked(c->only))
                 c->only = nullptr;
         };
-        vm.codeByUid_.forEach([&](std::uint64_t, CodeBlock* c) {
-            forget(c);
-            for (CodeBlock* child : c->children)
-                if (child->flags & CodeBlock::kSmall)
-                    forget(child);
-        });
+        if (minor) {
+            for (const std::uint64_t uid : vm.dirtyCodeUids_)
+                if (CodeBlock* const c = vm.codeByUid(uid)) {
+                    forget(c);
+                    for (CodeBlock* const child : c->children)
+                        if (child->flags & CodeBlock::kSmall)
+                            forget(child);
+                }
+            vm.dirtyCodeUids_.clear();
+        } else {
+            vm.codeByUid_.forEach([&](std::uint64_t, CodeBlock* c) {
+                forget(c);
+                for (CodeBlock* child : c->children)
+                    if (child->flags & CodeBlock::kSmall)
+                        forget(child);
+            });
+        }
         for (CodeBlock* c : vm.orphanCode_)
             forget(c);
 
@@ -994,8 +1120,9 @@ struct VM::Tracer
                     vm.viewed_[viewed++] = c;
         vm.viewed_.resize(viewed);
 
-        std::size_t kept = 0;
-        for (detail::GCObject* c : vm.finalizable_) {
+        std::size_t kept = minor ? std::min(vm.finalizableOld_, vm.finalizable_.size()) : 0;
+        for (std::size_t i = kept; i < vm.finalizable_.size(); ++i) {
+            detail::GCObject* const c = vm.finalizable_[i];
             if (TraceHeap::marked(c)) {
                 vm.finalizable_[kept++] = c;
                 continue;
@@ -1003,11 +1130,36 @@ struct VM::Tracer
             finalize(vm, reinterpret_cast<JSObject*>(c));
         }
         vm.finalizable_.resize(kept);
+        vm.finalizableOld_ = kept;
         vm.sweepSymbolRegistry();
-        ctx.sweepTraced();
-        vm.freeDeadCode(vm.deadCode_.size());
-        vm.freeOrphanCode(false);
+        ctx.sweepTraced(minor);
+        if (!minor) {
+            vm.freeDeadCode(vm.deadCode_.size());
+            vm.freeOrphanCode(false);
+        }
+        const bool hadDeadRoots = !vm.deadRoots_.empty();
         vm.retireDeadShapes();
+        if (!minor || hadDeadRoots) {
+            for (TrapSet& s : vm.trapSets) {
+                if (!s.shape)
+                    continue;
+                const Shape* const sh = vm.shapeById(s.shape);
+                if (!sh || sh->id != s.shape)
+                    vm.clearTrapSet(s);
+            }
+            for (AccessorEntry& e : vm.accessors) {
+                if (!e.shape)
+                    continue;
+                const Shape* const sh = vm.shapeById(e.shape);
+                if (!sh || sh->id != e.shape) {
+                    if (e.validity)
+                        vm.releaseValidity(e.validity);
+                    if (e.key)
+                        detail::decRef(e.key);
+                    e = {};
+                }
+            }
+        }
     }
 };
 
@@ -1039,10 +1191,96 @@ void VM::releaseDeadStates() noexcept
     }
 }
 
+void VM::rememberSlow(detail::GCObject* cell) noexcept
+{
+    const std::size_t used = std::size_t(remBump - remembered_.data());
+    const std::size_t nextCap = remembered_.empty() ? 1024 : remembered_.size() * 2;
+    try {
+        remembered_.resize(nextCap);
+        remembered_[used] = cell;
+        remBump = remembered_.data() + used + 1;
+        remEnd = remembered_.data() + remembered_.size();
+    } catch (...) {
+        remOverflow = true;
+    }
+}
+
+extern "C" SCRIPT_JIT_ABI void scriptVmRememberGrow(VM* vm, detail::GCObject* cell) noexcept
+{
+    vm->rememberSlow(cell);
+}
+
+void VM::dirtyCode(CodeBlock* code) noexcept
+{
+    if (!code)
+        return;
+    while ((code->flags & CodeBlock::kSmall) && code->parent)
+        code = code->parent;
+    if (code->tries.codeDirty)
+        return;
+    try {
+        dirtyCodeUids_.push_back(code->uid);
+        code->tries.codeDirty = true;
+    } catch (...) {
+        remOverflow = true;
+    }
+}
+
+void VM::noteYoungShape(std::uint32_t id) noexcept
+{
+    try {
+        youngShapes_.push_back(id);
+    } catch (...) {
+        remOverflow = true;
+    }
+}
+
+void VM::collectMinor() noexcept
+{
+    if (tearingDown || ctx.noCollect)
+        return;
+    if (remOverflow || ctx.traced->cantMinor()) {
+        collect(true);
+        return;
+    }
+    ++collections;
+    lastCollectMinor_ = true;
+    const ContextImpl::NoCollectScope only(ctx);
+    const bool stack = !ctx.askedByHost || frameTop != frameBase || ctx.callDepth || runningJobs_ ||
+                       ctx.activeEngine != EngineKind::None;
+    if (stack)
+        releaseRetiredCodeOffStack();
+    else
+        releaseRetiredCode();
+    {
+        Tracer t(*this, false, true);
+        std::jmp_buf registers{};
+        setjmp(registers);
+        t.markMinor(stack, &registers);
+#if defined(__GNUC__)
+        __asm__ volatile("" : : "r"(&registers), "r"(__builtin_frame_address(0)) : "memory");
+#endif
+        t.sweep();
+#if defined(SCRIPT_JIT_ENV_OVERRIDE)
+        if (ctx.gcStress)
+            ctx.traced->scribbleMinor();
+#endif
+        const std::uint64_t before = ctx.tracedBytes_;
+        ctx.traced->endMinorMark();
+        ctx.gcFreed += ctx.traced->freedCells();
+        ctx.tracedBytes_ = ctx.traced->liveBytes();
+        ctx.heapBytes = ctx.heapBytes - before + ctx.tracedBytes_;
+    }
+    releaseDeadStates();
+    afterCollect();
+    lastCollectMinor_ = false;
+}
+
 void VM::collect(bool paced) noexcept
 {
     if (tearingDown || ctx.noCollect)
         return;
+    lastCollectMinor_ = false;
     ++collections;
     const ContextImpl::NoCollectScope only(ctx);
     // Brought by the growth of the heap, not by the time that passed: what the program fills it fills again soon.

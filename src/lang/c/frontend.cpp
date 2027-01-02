@@ -108,7 +108,7 @@ std::shared_ptr<CompiledUnit> compileCFamily(ContextImpl& ctx, std::string_view 
                      language == Language::Cpp ? c::Dialect::Cpp : c::Dialect::C);
     CompilationUnit* unit = parser.parseUnit();
 
-    auto assembly = std::make_shared<AssemblyImpl>();
+    auto assembly = std::allocate_shared<AssemblyImpl>(PoolAlloc<AssemblyImpl>());
     assembly->language = language;
     // Every function and global lands in one synthesized class, which no other unit can see.
     assembly->declaresNames = false;
@@ -126,6 +126,8 @@ std::shared_ptr<CompiledUnit> compileCFamily(ContextImpl& ctx, std::string_view 
         }
         return nullptr;
     }
+    if (ctx.diagnosing)
+        return nullptr;
 
     Emitter emitter(rt, *assembly, ctx.options.compile);
     emitter.emitUnit(unit);

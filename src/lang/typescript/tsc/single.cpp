@@ -17,22 +17,6 @@ namespace tsc {
 
 namespace {
 
-/// The names that a script declares outside of functions and blocks.
-std::unordered_set<std::string> declaredNames(std::string_view source, const CompilerOptions& options)
-{
-    SourceFile file;
-    file.fileName = "/source.ts";
-    file.text = source;
-    file.scriptKind = ScriptKind::TS;
-    parseSourceFile(file, options);
-    bindSourceFile(file, options);
-    std::unordered_set<std::string> names;
-    if (const SymbolTable* const locals = file.node->locals)
-        for (const auto& entry : *locals)
-            names.emplace(str(entry.first));
-    return names;
-}
-
 bool isPlainName(std::string_view name)
 {
     return !name.empty() && !(name[0] >= '0' && name[0] <= '9') && std::all_of(name.begin(), name.end(), [](char c) {
@@ -47,7 +31,7 @@ bool checkSingleSource(std::string_view source, std::string_view fileName, const
                        std::vector<script::Diagnostic>& diagnostics)
 {
     PoolMemory memory;
-    const auto config = std::make_shared<ParsedConfig>();
+    const auto config = std::allocate_shared<ParsedConfig>(PoolAllocator<ParsedConfig>());
     CompilerOptions& o = config->options;
     o.target = ScriptTarget::ESNext;
     o.module = ModuleKind::ESNext;
@@ -66,20 +50,33 @@ bool checkSingleSource(std::string_view source, std::string_view fileName, const
     const std::string directory = "/__libscript__", script = directory + "/source.ts";
     config->directory = directory;
     config->fileNames = {directory + "/host.d.ts", directory + "/globals.d.ts", script};
-    const std::unordered_set<std::string> declared = declaredNames(source, o);
+    auto preloaded = std::make_unique<SourceFile>();
+    preloaded->fileName = script;
+    preloaded->text = source;
+    preloaded->scriptKind = ScriptKind::TS;
     std::string globals;
-    for (const std::string& name : hostGlobals)
-        if (isPlainName(name) && !declared.count(name))
-            globals += "declare var " + name + ": any;\n";
-    const auto fs = std::make_shared<FileSystem>(directory);
+    if (!hostGlobals.empty()) {
+        parseSourceFile(*preloaded, o);
+        bindSourceFile(*preloaded, o);
+        PoolHashSet<std::string_view> declared;
+        if (const SymbolTable* const locals = preloaded->node->locals)
+            for (const auto& entry : *locals)
+                declared.emplace(str(entry.first));
+        for (const std::string& name : hostGlobals)
+            if (isPlainName(name) && !declared.count(name))
+                globals += "declare var " + name + ": any;\n";
+    }
+    const auto fs = std::allocate_shared<FileSystem>(PoolAllocator<FileSystem>(), directory);
     fs->addFile(config->fileNames[0], std::string(ambientDeclarations));
     fs->addFile(config->fileNames[1], std::move(globals));
-    fs->addFile(script, std::string(source));
+    fs->addFile(script, std::string());
 
     LoadOptions load;
     load.config = config;
     load.bundledLibs = true;
-    const std::unique_ptr<Program> program = loadProgram(fs, std::make_shared<Resolver>(*fs), load);
+    load.preloaded = &preloaded;
+    const std::unique_ptr<Program> program =
+        loadProgram(fs, std::allocate_shared<Resolver>(PoolAllocator<Resolver>(), *fs), load);
     CheckOptions check;
     check.only = true;
     check.onlyFiles = {fs->key(script)};

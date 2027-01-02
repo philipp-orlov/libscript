@@ -146,7 +146,10 @@ using detail::GcList;
 
 // A string is a cell with a header of its own (`StringCell`), not a `GCObject`: byte 7, which says it is one, is the top
 // byte of the table of virtual functions of a `GCObject` (zero) and has the top bit in a cell of the vm core.
-inline bool isStringCell(const GCObject* c) noexcept { return (reinterpret_cast<const std::uint8_t*>(c)[7] & 0x40) != 0; }
+inline bool isStringCell(const GCObject* c) noexcept
+{
+    return (__atomic_load_n(reinterpret_cast<const std::uint8_t*>(c) + 7, __ATOMIC_RELAXED) & 0x40) != 0;
+}
 inline StringCell* asStringCell(GCObject* c) noexcept { return reinterpret_cast<StringCell*>(c); }
 inline const StringCell* asStringCell(const GCObject* c) noexcept { return reinterpret_cast<const StringCell*>(c); }
 /// What a cell that is not one of the vm core's is.
@@ -196,7 +199,7 @@ struct StringCell
         kOutOfLine = kRope | kFlattened | kSlice | kLatin1,  ///< the characters are not after the cell: what native code tests
     };
     /// `gcFlags`: `kTag` always, and what `GCObject` keeps in its bits.
-    enum : std::uint8_t { kInTraced = 1, kListed = 2, kMarked = 4, kTag = 0x40 };
+    enum : std::uint8_t { kInTraced = 1, kListed = 2, kMarked = 4, kLogged = 8, kTag = 0x40 };
     /// The bytes of its slot or allocation, stored with the top bit set, so that the first word of a string is no shape's
     /// id: compiled code guards on the first word of a cell before it knows that it is an object.
     struct Bytes
@@ -220,10 +223,16 @@ struct StringCell
 
     static constexpr bool kTraced = true;  ///< (of the kind: taken from the traced heap where there is one)
     static constexpr bool kLeaf = false;
-    bool traced() const noexcept { return gcFlags & kInTraced; }  ///< (of this cell: it is in the traced heap)
-    bool listed() const noexcept { return gcFlags & kListed; }
-    bool marked() const noexcept { return gcFlags & kMarked; }
-    void setFlag(std::uint8_t flag, bool on = true) noexcept { gcFlags = std::uint8_t(on ? gcFlags | flag : gcFlags & ~flag); }
+    bool traced() const noexcept { return (__atomic_load_n(&gcFlags, __ATOMIC_RELAXED) & kInTraced) != 0; }  ///< (of this cell: it is in the traced heap)
+    bool listed() const noexcept { return (__atomic_load_n(&gcFlags, __ATOMIC_RELAXED) & kListed) != 0; }
+    bool marked() const noexcept { return (__atomic_load_n(&gcFlags, __ATOMIC_RELAXED) & kMarked) != 0; }
+    void setFlag(std::uint8_t flag, bool on = true) noexcept
+    {
+        if (on)
+            __atomic_fetch_or(&gcFlags, flag, __ATOMIC_RELAXED);
+        else
+            __atomic_fetch_and(&gcFlags, std::uint8_t(~flag), __ATOMIC_RELAXED);
+    }
     StringCell(const StringCell&) = delete;
     StringCell& operator=(const StringCell&) = delete;
 

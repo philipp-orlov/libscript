@@ -20,18 +20,18 @@ void checkTypeReferenceNode(Node* node);
 ModuleFormat getResolutionModeOverride(Node* attributes, bool reportErrors);
 
 // ---- state ----
-std::unordered_map<const SourceFile*, PoolVector<Node*>> deferredNodes, allPotentiallyUnusedIdentifiers;
-std::unordered_set<const Node*> reportedUnreachableNodes, containsClassWithPrivateIdentifiers;
+PoolHashMap<const SourceFile*, PoolVector<Node*>> deferredNodes, allPotentiallyUnusedIdentifiers;
+PoolHashSet<const Node*> reportedUnreachableNodes, containsClassWithPrivateIdentifiers;
 PoolVector<Node*> potentialWeakMapSetCollisions, potentialReflectCollisions, potentialUnusedRenamedBindingElementsInTypes;
 std::vector<const Node*> metadataTypesReported;
-std::unordered_set<const Symbol*> typeParametersChecked, exportsChecked;
+PoolHashSet<const Symbol*> typeParametersChecked, exportsChecked;
 PoolVector<std::uint32_t> awaitedTypeStack;
-std::unordered_map<std::uint32_t, Type*> awaitedTypeOfType, promisedTypeOfPromise;  ///< by the number of the type
+PoolHashMap<std::uint32_t, Type*> awaitedTypeOfType, promisedTypeOfPromise;  ///< by the number of the type
 IterationTypes noIterationTypes;                       ///< only its address counts: "cannot be iterated over"
 IterationTypes* anyIterationTypes = nullptr;
 IterationTypes* silentNeverIterationTypes = nullptr;
-std::unordered_map<std::uint64_t, IterationTypes*> iterationTypesOfIterable;        ///< by the number of the type and the use
-std::unordered_map<std::uint32_t, IterationTypes*> iterationTypesOfIteratorResult;  ///< by the number of the type
+PoolHashMap<std::uint64_t, IterationTypes*> iterationTypesOfIterable;        ///< by the number of the type and the use
+PoolHashMap<std::uint32_t, IterationTypes*> iterationTypesOfIteratorResult;  ///< by the number of the type
 
 /// What the emit of a file with "importHelpers" needs from "tslib": bits, each reported once for a file.
 struct EmitHelpers
@@ -47,7 +47,7 @@ struct EmitHelpers
     Symbol* module = nullptr;  ///< unknownSymbol when it is not there
     std::uint32_t requested = 0;
 };
-std::unordered_map<const SourceFile*, EmitHelpers> emitHelpersOfFile;
+PoolHashMap<const SourceFile*, EmitHelpers> emitHelpersOfFile;
 void checkExternalEmitHelpers(Node* location, std::uint32_t helpers);
 void checkVariableDeclarationList(Node* node);
 Node* getFirstTransformableStaticClassElement(Node* node);

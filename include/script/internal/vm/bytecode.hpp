@@ -294,6 +294,9 @@ struct LazyInfo
     bool isMethod = false;
     bool strictOuter = false;
     bool typescript = false;  ///< the text is TypeScript: parsed again as such, and its types erased
+
+    static void* operator new(std::size_t bytes) { return PoolAlloc<char>().allocate(bytes); }
+    static void operator delete(void* p, std::size_t bytes) noexcept { PoolAlloc<char>().deallocate(static_cast<char*>(p), bytes); }
 };
 
 /// A source line and column (1-based; 0 unknown) in one word, as `CodeBlock::lines` holds them: no more memory than a
@@ -312,19 +315,18 @@ inline std::uint32_t positionLine(std::uint32_t p) noexcept { return p & 0x80000
 inline std::uint32_t positionColumn(std::uint32_t p) noexcept { return p & 0x80000000u ? (p >> 11) & 0xFFFFFu : (p >> 19) & 0xFFFu; }
 
 /// A program's text as its code blocks hold it (`CodeBlock::source`): it lives while a block names it.
-inline std::shared_ptr<const std::string_view> ownSource(std::string&& text)
+inline std::shared_ptr<const std::string_view> ownSource(std::string_view text)
 {
     struct Own
     {
-        std::string text;
+        internal::Vec<char> text;
         std::string_view view;
     };
-    auto own = std::make_shared<Own>();
-    own->text = std::move(text);
-    own->view = own->text;
+    auto own = std::allocate_shared<Own>(PoolAlloc<Own>());
+    own->text.assign(text.data(), text.data() + text.size());
+    own->view = std::string_view(own->text.data(), own->text.size());
     return std::shared_ptr<const std::string_view>(own, &own->view);
 }
-inline std::shared_ptr<const std::string_view> ownSource(std::string_view text) { return ownSource(std::string(text)); }
 
 struct CodeBlock;
 
@@ -469,7 +471,8 @@ struct CodeHead
         bool born : 1;
         bool bornMore : 1;
         bool bornAssumed : 1;
-    } tries{false, false, false, false, false};
+        bool codeDirty : 1;       ///< in `VM::dirtyCodeUids_` for the next minor collection
+    } tries{false, false, false, false, false, false};
     struct Merges
     {
         std::uint8_t again : 4;  ///< how often merging took in a callee found hot later (`noteHot`)
@@ -503,6 +506,9 @@ struct GenPlan
     CodeBlock* starts = nullptr;
     bool startTried = false;
     const std::uint16_t* liveAt(std::uint32_t pc) const noexcept { return regs.data() + at[pc]; }
+
+    static void* operator new(std::size_t bytes) { return PoolAlloc<char>().allocate(bytes); }
+    static void operator delete(void* p, std::size_t bytes) noexcept { PoolAlloc<char>().deallocate(static_cast<char*>(p), bytes); }
 };
 
 /// The positions of a block's instructions. Those of a block from an image that stays are read at the first use: an error's
@@ -660,7 +666,8 @@ struct CodeBlock : CodeHead
     bool callsNear(std::uint32_t threshold) noexcept
     {
         const bool due = callsMature(threshold);
-        return due || (!tries.noHelper && threshold >= kHelperFrom && hotness >= threshold / 8);
+        return due || (!tries.noHelper && threshold >= kHelperFrom && hotness >= threshold / 8 &&
+                       ((hotness - threshold / 8) & 15u) == 0);
     }
     static constexpr std::uint32_t kHelperFrom = 64;  ///< the least threshold with that
     /// The block this one was made from by `selfInline`, which runs the function's calls of itself in place one level deep;

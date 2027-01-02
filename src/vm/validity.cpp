@@ -53,6 +53,7 @@ void VM::releaseValidity(ValidityCell* cell) noexcept
 // A list names an entry `i` by `2 * i + 1`, or `2 * i + 2` as the one whose `absent` the cell is.
 void VM::megaLink(std::uint32_t i) noexcept
 {
+    megaDirty_ = true;
     MegaEntry& e = megaRead->entry[i];
     for (std::uint32_t k = 0; k < 2; ++k) {
         ValidityCell* const cell = k ? e.absent : e.validity;
@@ -85,6 +86,8 @@ void VM::megaUnlink(std::uint32_t i) noexcept
 void VM::megaDrop(std::uint32_t i) noexcept
 {
     MegaEntry& e = megaRead->entry[i];
+    if (!megaRead->place[i].tag && !e.validity && !e.absent && !e.key && !e.missed)
+        return;
     megaUnlink(i);
     megaRead->place[i].tag = 0;
     if (e.validity)
@@ -135,6 +138,7 @@ MegaStore* VM::storeOf(std::uint32_t shape, const void* key) noexcept
 
 MegaStore& VM::storePlace(std::uint32_t shape, const void* key) noexcept
 {
+    megaDirty_ = true;
     const std::uint32_t i = megaSlot(shape, key);
     MegaStore& first = megaStores[i];
     return !first.shape || (first.shape == shape && first.key == key) || (first.validity && !first.validity->valid) ? first : megaStores[megaSecond(i)];

@@ -271,7 +271,14 @@ struct JSArray : JSObject
     JSValue small[kSmall];
     static constexpr std::size_t bytesFor(std::uint32_t places) noexcept { return offsetof(JSArray, small) + 8u * std::size_t(places); }
     /// For how many elements the cell has room.
-    std::uint32_t cellPlaces() const noexcept { return std::uint32_t((TraceHeap::slotBytesAt(this) - bytesFor(0)) / 8); }
+    std::uint32_t cellPlaces() const noexcept
+    {
+        const std::size_t end = slots && const_cast<JSArray*>(this)->slotsHeader()->pad == 2
+                                    ? std::size_t(reinterpret_cast<const char*>(const_cast<JSArray*>(this)->slotsHeader()) -
+                                                  reinterpret_cast<const char*>(this))
+                                    : TraceHeap::slotBytesAt(this);
+        return std::min<std::uint32_t>(std::uint32_t((end - bytesFor(0)) / 8), kMostSmall);
+    }
 
     /// A hole among doubles: a NaN that no store leaves there (`rawOf` makes every NaN the canonical one).
     static constexpr std::uint64_t kNumHole = 0x7FF8000000000001ull;
@@ -322,8 +329,12 @@ struct JSArray : JSObject
     {
         if (v.isNumber())
             packed += index == packed && !(h.flags & cellflags::kFrozen);
-        else if (index < packed)
-            packed = index;
+        else {
+            if (index < packed)
+                packed = index;
+            if (v.isCell())
+                vmOf(this).writeBarrier(this);
+        }
     }
     /// After elements of an array of values from `from` on were moved or replaced: what follows the numbers still
     /// known is looked at.
@@ -530,6 +541,8 @@ struct JSPromise : JSObject
         first = v;
         onFulfilled = onRejected = JSValue::undefined();
         h.own8 = std::uint8_t((h.own8 & kHandled) | s);
+        if (v.isCell())
+            vmOf(this).writeBarrier(this);
     }
 };
 static_assert(sizeof(JSPromise) == 48, "a promise is as small as a size class");

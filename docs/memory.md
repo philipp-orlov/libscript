@@ -65,25 +65,30 @@ not written again, can keep a dead object for one more collection.
 `Context::collectGarbage()` with no script running does not look at the machine
 stack, so nothing stale keeps an object then.
 
+### Sticky mark-bitmap nursery micro-sweeps
+
+Cells do not move, and old mark bits stay set across minor collections:
+
+- **Old vs young without copying.** After any collection finishes, every surviving cell's bit in `Block::marks` remains `1` (`StickyOld`) and its `kLogged` header flag (`CellHeader::gc & kLoggedGc`, `StringCell::gcFlags & kLogged`) is cleared. Every newly allocated cell starts unmarked (`marks == 0`) with `kLogged` pre-set at birth, and its 64 KiB `Block` is linked once onto `TraceHeap::dirtyBlocks_`.
+- **Write barrier.** Storing a reference into `dst` tests `kLogged` on `dst`. Because every young cell is born with `kLogged` set, young-to-young stores never take the slow path. Only the first store into an old container logs `dst` into `VM::remBump` (`VM::remembered_`) and sets `kLogged` so repeat stores into the same old container stay O(1) with a single byte test. In the graph tier (`GraphEmit`), SSA type facts omit the barrier altogether whenever the stored value cannot be a heap cell (`!(type & ty::Cell)`).
+- **Minor trace and sweep.** A nursery micro-sweep (`ContextImpl::collectNursery` / `VM::collectMinor`) keeps all existing mark bits intact, traces roots, `VM::remembered_` old containers, dirty code blocks (`dirtyCodeUids_`), young shapes (`youngShapes_`), and conservative stack pointers (`slotAt`), and naturally stops wherever `mark()` encounters an already-marked `StickyOld` cell. Sweeping visits only `dirtyBlocks_`, dead young atoms (`takeDeadAtomsMinor`), and the young suffixes of `largeTraced_`, `owners_`, `largeAtoms_`, and `finalizable_`.
+
+### Immediate buffer reclamation
+
+Two common high-water patterns free their out-of-line `payload_cache` slabs immediately without waiting for any collection:
+
+- Truncating an owning `JSArray` to empty (`arr.length = 0`, `arr.splice(0)`, or emptying via `shift()` / `pop()`) releases its out-of-line element storage back to `payload_cache` at once in `Options::Memory::Counted` and whenever the array was already mostly idle (`used * 4 <= capacity`, so a queue filled and cleared round after round in `Options::Memory::Deferred` reuses its buffer until a short round ends the burst; `JSArray::shrinkIfIdle`).
+- `Map.prototype.clear()` and `Set.prototype.clear()` release their hash buckets and entry vector storage back to `payload_cache` at once (`TableState::removeAll`), while preserving live active iterators.
+
 ### When a collection runs
 
-A collection runs in an allocation, when one of these is true:
+Collections run on two budgets inside allocation slow paths:
 
-- The heap grew by `Options::gcThreshold` (16 MiB by default) since the last
-  collection, and it doubled if it was larger than that. If collections take more
-  than a twentieth of the time, the first is twice as much: 32 MiB at most, or
-  twice the option if that is more. At that limit the heap grows to three times
-  its size. Both go back when collections take less than an eightieth. The first
-  also goes back when the program made a third less in the same time with it, the
-  collections not counted: what it makes no longer fits in the caches. It is tried
-  again after 32 collections. A heap of 16 MiB or more fits in no cache: there it
-  does not go back for that. A large
-  buffer that crosses the limit makes the next cell ask for the collection
-  (`TraceHeap::cutRuns`).
-- A smaller `gcThreshold` (pechka: 4 MiB) keeps a small program small: its budget
-  is doubled up to the same 32 MiB when its collections are dear. While the budget
-  is below 16 MiB, large buffers count for that part of "the heap doubled" only:
-  no collection walks them, so a program that drops them has few of them left.
+- **Nursery micro-sweeps (`nurseryBudget_`).** In `Options::Cycles::Auto`, a sticky nursery micro-sweep runs every 512 KiB–1 MiB of allocation in `Options::Memory::Counted` (1–4 MiB base in `Options::Memory::Deferred`), scaling adaptively up (up to `8x`, capped at 16 MiB) when most young cells survive (such as tree-building workloads like `splay`) and scaling back down when young mortality exceeds 50%.
+- **Full collections (`Options::gcThreshold` and `Options::maxGcThreshold`).** A full mark-sweep clears all sticky marks and collects unreachable old cycles when the live heap crosses `nextGcBytes`:
+  - `Options::Memory::Deferred` (default) starts from `Options::gcThreshold` (16 MiB by default) and auto-paces upward when full collections exceed 5% of run time, backing off when collections fall below 1/80th of run time or cache locality drops.
+  - `Options::Memory::Counted` selects the compact low-memory profile: when `gcThreshold` is left at its 16 MiB default, it uses a 2 MiB base growth threshold and a 4 MiB ceiling.
+  - `Options::maxGcThreshold` (when non-zero) puts a hard cap on auto-paced full-collection growth (`paceBudget`, `largeBudget`, and `armBudgets`) for embedded hosts with strict RSS envelopes.
 - A second has passed since the last collection, and the last collection took
   less than a thirty-second part of that time. So a program that makes little
   still lets go of its garbage.
@@ -111,13 +116,9 @@ gives idle blocks back. It keeps the largest of these: 1 MiB, a quarter of the
 blocks in use, and, when the growth of the heap brought the collection, as many
 blocks as the program filled since the last one.
 
-### Why not generations
+### Generations without moving cells
 
-A collector that looks mostly at new cells needs a barrier at each store of a
-reference. It was not built. In splay, which spends the most on marking, nearly
-all new cells live on, so there is nothing to win. In the other programs it could
-win about 2%. The place for a barrier is prepared
-([vm-core.md](vm-core.md), "Storing a reference").
+Copying generations were not built because conservative machine-stack roots and direct C++ pointers require non-moving cells. Instead, the traced heap uses sticky mark-bitmap nursery micro-sweeps (above): `Block::marks` keeps old marks set (`1`) across minor runs, `dirtyBlocks_` tracks the 64 KiB blocks touched since the last collection, and young cells are born with `kLogged` set so only old-to-young mutations enter `VM::remembered_`. When survival is high (as in `splay`), `nurseryShift_` widens the nursery budget automatically so minor sweeps step out of the way.
 
 ### The way back to counts
 

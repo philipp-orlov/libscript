@@ -14,7 +14,7 @@ Type* reportUnreliableMarkers(Type* t);
 /// noteWrittenReference(type, lastTypeId) for what createTypeReference and createNormalizedTypeReference gave them, with
 /// "typeCount" from before that call: only a new type counts. Without it, isDeeplyNestedType gives up one level earlier
 /// than TypeScript 7.1 does.
-std::unordered_set<std::uint32_t> writtenReferences;
+PoolHashSet<std::uint32_t> writtenReferences;
 void noteWrittenReference(Type* type, std::uint32_t lastTypeId)
 {
     if (type->id > lastTypeId)
@@ -29,7 +29,7 @@ Type* checkExpressionForMutableDeclarationWithContextualType(Node* next, Type* s
 bool isMarkerType(Type* type) { return type && markerTypes.count(type->id) != 0; }
 
 // ---- relations.cpp ----
-std::unordered_set<std::uint32_t> markerTypes;
+PoolHashSet<std::uint32_t> markerTypes;
 struct VarianceStackEntry
 {
     Symbol* symbol;

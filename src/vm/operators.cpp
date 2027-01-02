@@ -1202,8 +1202,11 @@ static StringCell* endFor(VM& vm, JSValue& slot, std::size_t count, bool* link)
         return last;
     if (last->bits & StringCell::kOutOfLine)
         return nullptr;
-    if (last->length < kLinkedLength && length <= kOwnUnits)
-        return last = ownString(vm, last->text(), ownRoom(length));
+    if (last->length < kLinkedLength && length <= kOwnUnits) {
+        StringCell* const next = ownString(vm, last->text(), ownRoom(length));
+        vm.writeBarrier(s);
+        return last = next;
+    }
     if (last->bits & StringCell::kSole && count <= kOwnUnits) {
         // One that grew to its full size: the next.
         StringCell* const next = ownString(vm, StringView(), std::max(std::min((s->length + count) / 4, kOwnUnits), count));

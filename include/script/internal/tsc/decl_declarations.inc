@@ -3,7 +3,7 @@
 // Members of Checker for the errors of declaration files (declarations.cpp).
 
 /// Which declarations a declaration file shows. What messages have asked before that ("isVisible") is not used for it.
-std::unordered_map<const Node*, int> declaredVisibility;
+PoolHashMap<const Node*, int> declaredVisibility;
 bool usesDeclaredVisibility = false;
 void markLinkedAliases(Node* node);
 bool isInheritedThisProperty(Symbol* symbol);

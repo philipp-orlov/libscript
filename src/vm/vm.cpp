@@ -86,8 +86,13 @@ VM::VM(ContextImpl& context) : ctx(context)
     // that can have the one object that is none of these makes no native code.
     if (ctx.options.htmlDDA)
         tier1Threshold = tier2Threshold = 0;
-    if (tier2Threshold > 0)
-        globalWatch.reset(new std::uint8_t[kWatchable]());
+    remembered_.resize(1024);
+    resetRemembered();
+    if (tier2Threshold > 0) {
+        std::uint8_t* w = PoolAlloc<std::uint8_t>().allocate(kWatchable);
+        std::memset(w, 0, kWatchable);
+        globalWatch.reset(w);
+    }
     selfInlining = tier2Threshold > 0 ? 2 : 0;
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
     if (const char* t = std::getenv("SCRIPT_VM_SELFINLINE"))
@@ -283,8 +288,11 @@ std::uint32_t VM::createRealm()
     const bool watch = globalWatch != nullptr;
     enterRealm(id);
     RealmBack back{*this, from};
-    if (watch)
-        globalWatch.reset(new std::uint8_t[kWatchable]());
+    if (watch) {
+        std::uint8_t* w = PoolAlloc<std::uint8_t>().allocate(kWatchable);
+        std::memset(w, 0, kWatchable);
+        globalWatch.reset(w);
+    }
     installBuiltins();
     global->h.flags |= cellflags::kIsProto;
     return id;
@@ -442,8 +450,15 @@ void VM::forgetAccessors() noexcept
 
 std::uint32_t VM::instanceNumber(const JSObject* proto)
 {
-    if (!instances && !(instances = static_cast<std::uint64_t*>(std::calloc(std::size_t(1) << kInstanceBits, sizeof(std::uint64_t)))))
-        return 0;
+    if (!instances) {
+        constexpr std::size_t kWords = std::size_t(1) << kInstanceBits;
+        try {
+            instances = PoolAlloc<std::uint64_t>().allocate(kWords);
+        } catch (...) {
+            return 0;
+        }
+        std::memset(instances, 0, kWords * sizeof(std::uint64_t));
+    }
     if (const auto it = instanceNumbers.find(proto); it != instanceNumbers.end())
         return it->second;
     if (instancesMade == 0xFFFF)
@@ -457,6 +472,8 @@ void VM::megaClear() noexcept
     forgetAccessors();
     for (std::uint32_t i = 0; megaStores && i < kMegaPlaces; ++i) {
         MegaStore& e = megaStores[i];
+        if (!e.shape && !e.validity && !e.key && !e.missed)
+            continue;
         if (e.validity)
             releaseValidity(e.validity);
         if (e.key)
@@ -484,8 +501,10 @@ VM::~VM()
         freePayload(frameBase, sizeof(Frame) * frameCapacity);
     if (megaRead)
         sys::vmUnmap(megaRead, sys::roundUpToPage(sizeof(MegaTable)));
-    std::free(megaStores);
-    std::free(instances);
+    if (megaStores)
+        sys::vmUnmap(megaStores, sys::roundUpToPage(kMegaPlaces * sizeof(MegaStore)));
+    if (instances)
+        PoolAlloc<std::uint64_t>().deallocate(instances, std::size_t(1) << kInstanceBits);
     for (void* block : {resolverShared[0], resolverShared[1], proxyShared})
         if (block) {
             auto* r = reinterpret_cast<Rare*>(static_cast<char*>(block) + sizeof(SlotsHeader));
@@ -500,8 +519,10 @@ void VM::afterCollect() noexcept
     JSValue* const peak = std::max(stackInit, stackPeak_);
     if (BASE_UNLIKELY(std::size_t(peak - stackBase) * sizeof(JSValue) > 2 * kStackKeepBytes))
         stackTrimDue_ = true;
-    ageCode();
-    shrinkIdleBuffers();
+    if (!lastCollectMinor_) {
+        ageCode();
+        shrinkIdleBuffers();
+    }
 }
 
 void VM::trimAfterBurst() noexcept
@@ -576,6 +597,14 @@ void VM::shrinkIdleBuffers() noexcept
         if (hostArgs[i]->capacity() > 256)
             internal::Vec<JSValue>().swap(*hostArgs[i]);
     shrinkIfIdle(finalizable_, 64);
+    if (remembered_.capacity() > 4096 && std::size_t(remBump - remembered_.data()) == 0) {
+        try {
+            internal::Vec<detail::GCObject*> fresh(1024);
+            remembered_.swap(fresh);
+            resetRemembered();
+        } catch (...) {
+        }
+    }
     shrinkIfIdle(viewed_, 64);
     shrinkIfIdle(ctx.held, 64);
     shrinkIfIdle(arraySitesFree_, 64);

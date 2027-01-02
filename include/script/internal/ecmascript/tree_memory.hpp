@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <memory>
 #include <new>
+#include <optional>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -144,13 +145,16 @@ private:
     char* end_ = nullptr;
     Block* block_ = nullptr;
     Owned* owned_ = nullptr;
-    std::unique_ptr<NameTable> own_;
+    std::optional<NameTable> own_;
     NameTable* names_;
     TreeMemory* outer_;
     std::size_t blockBytes_ = kBlockBytes;  ///< of the next block
     bool large_ = false;
     bool away_ = false;  ///< `leave`
 };
+
+/// Release thread-local cached tree blocks back to `compilePool()`.
+void flushThreadCompileSpare() noexcept;
 
 /// A list in the memory of a tree, of values that need no destructor. A copy shares the values.
 template <class T>

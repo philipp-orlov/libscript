@@ -17,6 +17,7 @@
 #include "script/internal/typed/runtime.hpp"
 #endif
 #if SCRIPT_VM
+#include "script/internal/ecmascript/tree_memory.hpp"
 #include "script/internal/vm/bytecode.hpp"
 #include "script/internal/vm/vm.hpp"
 #endif
@@ -124,9 +125,9 @@ void noteHeld(GCObject* cell) noexcept
 #if SCRIPT_VM
     if (internal::vm::isVmCell(cell)) {
         internal::vm::CellHeader* h = internal::vm::headerOf(cell);
-        if (h->gc)
+        if (h->gc & internal::vm::kHeldGc)
             return;
-        h->gc = internal::vm::kHeldGc;
+        h->gc |= internal::vm::kHeldGc;
         rt = static_cast<internal::ContextImpl*>(internal::TraceHeap::contextOf(cell));
     } else
 #endif
@@ -165,7 +166,7 @@ void ContextImpl::dropHeld() noexcept
         }
 #if SCRIPT_VM
         if (vm::isVmCell(c)) {
-            vm::headerOf(c)->gc = 0;
+            vm::headerOf(c)->gc &= std::uint8_t(~vm::kHeldGc);
             continue;
         }
 #endif
@@ -252,9 +253,13 @@ void* StringCell::allocateText(std::size_t bytes)
     if (!traced())
         return bytes <= payload_cache::kMaxBytes ? payload_cache::take(bytes) : payload_cache::takeLarge(bytes);
     ContextImpl* const rt = ContextImpl::of(this);
-    if (bytes > TraceHeap::kMaxSmall && !(textBytes() > TraceHeap::kMaxSmall) && !external())
+    const bool addOwner = bytes > TraceHeap::kMaxSmall && !(textBytes() > TraceHeap::kMaxSmall) && !external();
+    void* const p = rt->allocateText(bytes);
+    if (addOwner)
         rt->owners.push_back(asCell(this));
-    return rt->allocateText(bytes);
+    else if (bytes <= TraceHeap::kMaxSmall)
+        rt->writeBarrier(asCell(this));
+    return p;
 }
 
 void StringCell::releaseExternal(ContextImpl& context) noexcept
@@ -551,7 +556,7 @@ std::uint64_t computedNs() noexcept { return std::uint64_t(std::clock()) * (1000
 ContextImpl::ContextImpl(Context& ownerContext, const Context::Options& opts)
     : owner(&ownerContext), options(opts)
 {
-    nextGcBytes = std::max<std::uint64_t>(options.gcThreshold, 1u << 20);
+    nextGcBytes = std::max<std::uint64_t>(effectiveGcThreshold(), 1u << 20);
     if (options.cycles == Context::Options::Cycles::Manual)
         nextGcBytes *= kManualShare;
     nextGcCells = kMinCellBudget;
@@ -747,7 +752,7 @@ void ContextImpl::charge(std::size_t bytes) noexcept
     totalAllocated += bytes;
     nextGcBytes += std::min<std::uint64_t>(bytes, std::exchange(collectedFor_, 0));
     // A collection is asked for where a cell is made, and a few cells can own a lot: the next one asks.
-    if (traced && heapBytes >= nextGcBytes) {
+    if (traced && (heapBytes >= nextGcBytes || (nurseryBudget_ && totalAllocated - madeAtNursery_ >= nurseryBudget_))) {
         const std::size_t cut = traced->cutRuns();
         heapBytes -= cut;
         tracedBytes_ -= cut;
@@ -840,13 +845,15 @@ void ContextImpl::paceBudget(std::uint64_t took, std::uint64_t ran) noexcept
         }
         return;
     }
-    const std::uint64_t most = std::max<std::uint64_t>(
+    const std::uint64_t cap = effectiveMaxGcThreshold();
+    const std::uint64_t base = effectiveGcThreshold();
+    const std::uint64_t most = cap ? cap : std::max<std::uint64_t>(
         kLeastMostBudget, kMostBudget / std::max<std::uint32_t>(1, g_tracedContexts.load(std::memory_order_relaxed)));
-    const bool room = options.gcThreshold * budgetShare_ * 2 <= most;
+    const bool room = base * budgetShare_ * 2 <= most;
     if (took * (largeBudget() ? kDearShare / 2 : kDearShare) > ran && room && !paceTrial_ && !paceRest_) {
         // (What is made between two collections with 16 MiB and more, or in a heap of that size, fits in no cache: more of it
         // costs nothing there.)
-        paceTrial_ = options.gcThreshold * budgetShare_ < kWholeBudget && heapBytes < kWholeBudget ? 2 : 0;
+        paceTrial_ = base * budgetShare_ < kWholeBudget && heapBytes < kWholeBudget ? 2 : 0;
         rateBefore_ = rate;
         heapBeforeTrial_ = heapBytes;
         budgetShare_ *= 2;
@@ -857,16 +864,23 @@ void ContextImpl::paceBudget(std::uint64_t took, std::uint64_t ran) noexcept
 /// Whether the budget has grown far: then collections may take a smaller part of the time before it grows more.
 bool ContextImpl::largeBudget() const noexcept
 {
-    return budgetShare_ > 1 && options.gcThreshold * budgetShare_ * 2 > kLargeBudget;
+    return budgetShare_ > 1 && effectiveGcThreshold() * budgetShare_ * 2 > kLargeBudget;
 }
 
 /// Both budgets are re-armed from the size that survived, so a program that legitimately grows is not punished with ever
 /// more frequent collections. After each collection, whoever asked for it: an engine has a budget of its own.
 void ContextImpl::armBudgets() noexcept
 {
-    std::uint64_t baseBytes = options.gcThreshold ? options.gcThreshold : (1u << 20);
-    if (traced)
-        baseBytes *= options.cycles == Context::Options::Cycles::Manual ? kManualShare : budgetShare_;
+    std::uint64_t baseBytes = effectiveGcThreshold();
+    if (traced) {
+        if (options.cycles == Context::Options::Cycles::Manual) {
+            baseBytes *= kManualShare;
+        } else {
+            baseBytes *= budgetShare_;
+            if (const std::uint64_t cap = effectiveMaxGcThreshold())
+                baseBytes = std::min(baseBytes, cap);
+        }
+    }
     // What survived is walked each time, so a small heap waits for a fixed growth: twice a small number comes too soon.
     recentPeakBytes_ = std::max(heapBytes, recentPeakBytes_ - recentPeakBytes_ / 4);
     std::uint64_t growth = heapBytes;
@@ -877,8 +891,12 @@ void ContextImpl::armBudgets() noexcept
         growth -= buffers - buffers / kWholeBudget * std::min(baseBytes, kWholeBudget);
         if (budgetShare_ > 1)
             growth = std::max(growth, recentPeakBytes_ / 2);
-        if (largeBudget() && options.gcThreshold * budgetShare_ > kLargeBudget)
+        if (largeBudget() && effectiveGcThreshold() * budgetShare_ >= kLargeBudget)
             growth += growth / 2;  // (a heap whose budget has grown very far may grow by one and a half times its size)
+        else if (options.memory != Context::Options::Memory::Counted && !options.maxGcThreshold &&
+                 traced->liveBytes() > (std::uint64_t(8) << 20) && heapBytes < (std::uint64_t(128) << 20) &&
+                 traced->freedCells() * 8 < traced->countCells(TraceHeap::Space::Cells))
+            growth += growth / 2;
     }
     nextGcBytes = heapBytes + std::max(baseBytes, growth);
     const std::uint64_t living = liveObjects + liveStrings;
@@ -886,6 +904,60 @@ void ContextImpl::armBudgets() noexcept
     lowGcBytes = heapBytes * 2 >= kBurstBytes ? heapBytes / 8 : 0;
     burstCheckAt_ = lowGcBytes ? totalAllocated + kBurstCheckBytes : ~std::uint64_t{0};
     burstLowSinceNs_ = 0;
+    nurseryShift_ = 0;
+    armNurseryBudget();
+}
+
+void ContextImpl::armNurseryBudget() noexcept
+{
+    if (!traced || options.cycles == Context::Options::Cycles::Manual) {
+        nurseryBudget_ = 0;
+        madeAtNursery_ = totalAllocated;
+        return;
+    }
+    const std::uint64_t thresh = effectiveGcThreshold();
+    std::uint64_t base = options.memory == Context::Options::Memory::Counted
+                             ? std::clamp<std::uint64_t>(thresh / 2, 512u << 10, 1u << 20)
+                             : std::clamp<std::uint64_t>(thresh / 4, 1u << 20, 4u << 20);
+    if (const std::uint64_t cap = effectiveMaxGcThreshold())
+        base = std::min<std::uint64_t>(base, std::max<std::uint64_t>(cap / 2, 256u << 10));
+    nurseryBudget_ = std::min<std::uint64_t>(base << nurseryShift_, 16u << 20);
+    madeAtNursery_ = totalAllocated;
+}
+
+void ContextImpl::writeBarrier(const void* cell) noexcept
+{
+#if SCRIPT_VM
+    if (vm::VM* const v = vmPointer())
+        v->writeBarrier(cell);
+#else
+    (void)cell;
+#endif
+}
+
+void ContextImpl::collectNursery() noexcept
+{
+#if SCRIPT_VM
+    vm::VM* const v = vmPointer();
+    if (!v || !traced || traced->cantMinor() || v->remOverflow) {
+        collectCycles(false, true);
+        return;
+    }
+    const std::uint64_t made = std::max<std::uint64_t>(totalAllocated - madeAtNursery_, 1);
+    const std::uint64_t before = heapBytes;
+    ++gcRuns;
+    ++minorGcRuns;
+    v->collectMinor();
+    const std::uint64_t reclaimed = before > heapBytes ? before - heapBytes : 0;
+    if (reclaimed * 4 < made) {
+        if (nurseryShift_ < 3)
+            ++nurseryShift_;
+    } else if (reclaimed * 2 >= made) {
+        if (nurseryShift_ > 0)
+            --nurseryShift_;
+    }
+    armNurseryBudget();
+#endif
 }
 
 // ------------------------------------------------------ the traced heap ---
@@ -902,6 +974,7 @@ void ContextImpl::useTracedHeap()
     tracedHeap->context = this;
     traced = tracedHeap.get();
     g_tracedContexts.fetch_add(1, std::memory_order_relaxed);
+    armNurseryBudget();
 }
 
 #if defined(__GNUC__)
@@ -935,10 +1008,20 @@ void ContextImpl::collectTracedIfDue()
               now - lastCollectNs_ >= std::max(kCollectIntervalNs, lastCollectTook_ * kCollectShare);
     }
 #if defined(SCRIPT_JIT_ENV_OVERRIDE)
-    due = due || (gcStress && ++stressed % gcStress == 0);
+    if (!due && options.cycles == Context::Options::Cycles::Auto && gcStress && ++stressed % gcStress == 0) {
+        if ((stressed / gcStress) & 1) {
+            collectNursery();
+            return;
+        }
+        due = true;
+    }
 #endif
-    if (due)
+    if (due) {
         collectCycles(false, true);
+        return;
+    }
+    if (nurseryBudget_ && totalAllocated - madeAtNursery_ >= nurseryBudget_)
+        collectNursery();
 }
 
 void* ContextImpl::allocateTracedSlow(TraceHeap::Space space, std::size_t bytes)
@@ -996,29 +1079,46 @@ void ContextImpl::freeText(void* p, std::size_t bytes) noexcept
     heapBytes -= bytes;
 }
 
-void ContextImpl::sweepTraced() noexcept
+void ContextImpl::unmarkOldLargeTraced() noexcept
+{
+    const std::size_t n = std::min(largeTracedOld_, largeTraced_.size());
+    for (std::size_t i = 0; i < n; ++i)
+        setCellMarked(largeTraced_[i], false);
+}
+
+void ContextImpl::sweepTraced(bool minor) noexcept
 {
     if (!traced)
         return;
     std::fill(std::begin(recentAtoms_), std::end(recentAtoms_), nullptr);
     const bool all = tearingDown;
+    if (all)
+        minor = false;
     if (!all) {
         Vec<StringCell*> gone;
-        traced->takeDeadAtoms([&](void* cell) { gone.push_back(static_cast<StringCell*>(cell)); });
-        std::size_t n = 0;
-        for (StringCell* text : largeAtoms_) {
+        if (minor)
+            traced->takeDeadAtomsMinor([&](void* cell) { gone.push_back(static_cast<StringCell*>(cell)); });
+        else
+            traced->takeDeadAtoms([&](void* cell) { gone.push_back(static_cast<StringCell*>(cell)); });
+        std::size_t n = minor ? std::min(largeAtomsOld_, largeAtoms_.size()) : 0;
+        for (std::size_t i = n; i < largeAtoms_.size(); ++i) {
+            StringCell* const text = largeAtoms_[i];
             if (markedCell(text))
                 largeAtoms_[n++] = text;
             else
                 gone.push_back(text);
         }
         largeAtoms_.resize(n);
+        largeAtomsOld_ = n;
         // (The mark first: it is not in the cell, which the look at a live string then leaves alone.)
         stringTable.remove(gone, [](StringCell* text) { return !markedCell(text) && text->traced(); },
                            [](StringCell* text) { text->interned = false; });
+    } else {
+        largeAtomsOld_ = 0;
     }
-    std::size_t kept = 0;
-    for (GCObject* cell : owners) {
+    std::size_t kept = minor ? std::min(ownersOld_, owners.size()) : 0;
+    for (std::size_t i = kept; i < owners.size(); ++i) {
+        GCObject* const cell = owners[i];
         if (!all && markedCell(cell)) {
             owners[kept++] = cell;
             continue;
@@ -1036,11 +1136,12 @@ void ContextImpl::sweepTraced() noexcept
             });
     }
     owners.resize(kept);
+    ownersOld_ = kept;
     // (A large cell may be in `owners` as well, so after them.)
-    kept = 0;
-    for (GCObject* cell : largeTraced_) {
+    kept = minor ? std::min(largeTracedOld_, largeTraced_.size()) : 0;
+    for (std::size_t i = kept; i < largeTraced_.size(); ++i) {
+        GCObject* const cell = largeTraced_[i];
         if (!all && cellMarked(cell)) {
-            setCellMarked(cell, false);
             largeTraced_[kept++] = cell;
             continue;
         }
@@ -1048,6 +1149,7 @@ void ContextImpl::sweepTraced() noexcept
         freeTracedLarge(cell);
     }
     largeTraced_.resize(kept);
+    largeTracedOld_ = kept;
 }
 
 void ContextImpl::collectCycles(bool minor, bool paced)
@@ -1075,7 +1177,8 @@ void ContextImpl::collectCycles(bool minor, bool paced)
                 trimBuffers();
                 if (heap_)
                     heap_->trim();
-                payloadPool().trim(!paced);
+                if (!paced || heapBytes * 2 < recentPeakBytes_)
+                    payloadPool().trim(!paced);
                 compilePool().trim(!paced);
             }
             if (!paced)
@@ -1237,7 +1340,8 @@ void ContextImpl::collectCycles(bool minor, bool paced)
     trimBuffers();
     if (trimsNow && heap_)
         heap_->trim();
-    payloadPool().trim(!paced);
+    if (!paced || heapBytes * 2 < recentPeakBytes_)
+        payloadPool().trim(!paced);
     compilePool().trim(!paced);
     if (!paced)
         recentPeakBytes_ = heapBytes;
@@ -1655,10 +1759,14 @@ void ContextImpl::shrinkAfterBurst() noexcept
     for (std::size_t i = 0; i < runtimeCount_; ++i)
         runtimes_[i]->trimAfterBurst();
     trimBuffers();
+    payload_cache::flushThisThread();
+#if SCRIPT_VM
+    ecmascript::flushThreadCompileSpare();
+#endif
     if (heap_)
         heap_->trim();
-    payloadPool().trim();
-    compilePool().trim();
+    payloadPool().trim(true);
+    compilePool().trim(true);
 }
 
 void ContextImpl::trimBuffers() noexcept

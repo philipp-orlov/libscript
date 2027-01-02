@@ -36,6 +36,16 @@ JSObject* VM::newObject(JSObject* proto, std::uint8_t aux)
     return newObject(rootShapeFor(proto, aux), aux);
 }
 
+JSObject* VM::newDictionaryObject(JSObject* proto, std::uint8_t aux, std::uint32_t capacity)
+{
+    JSObject* const o = newObject(proto, aux);
+    o->toDictionary(*this);
+    if (capacity > aux)
+        o->reserveSlot(*this, capacity - 1);
+    o->rare()->dict->entries.reserve(capacity);
+    return o;
+}
+
 std::uint8_t VM::createSlots(JSObject* proto)
 {
     // (Objects under none and plain ones are of too many kinds for one of them to tell of the next.)
@@ -114,7 +124,7 @@ JSObject* VM::newArrayBuffer(std::size_t bytes, std::size_t maxBytes, bool resiz
     JSObject* o = newEmptyArrayBuffer();
     auto* state = static_cast<BufferState*>(o->rare()->ext);
     try {
-        state->data = static_cast<std::uint8_t*>(allocStorage(nullptr, capacity ? capacity : 1));
+        state->data = static_cast<std::uint8_t*>(allocStorage(o, capacity ? capacity : 1));
     } catch (const std::bad_alloc&) {
         throwError(ErrorCode::RangeError, "Array buffer allocation failed");
         return nullptr;
@@ -223,6 +233,7 @@ JSObject* VM::bufferOfTyped(JSTypedArray* t)
     o->h.cls = std::uint8_t(ObjClass::ArrayBuffer);
     o->rareOf(*this).ext = state;
     t->buffer = toJSValue(o);
+    writeBarrier(t);
     listView(o, t);
     return o;
 }
@@ -276,8 +287,10 @@ CodeBlock* VM::newCodeBlock(Key name, std::uint32_t length, bool constructor, bo
     if (name)
         detail::incRef(name);
     code->rootUid = code->uid = nextCodeUid_++;
-    if (listed)
+    if (listed) {
         codeByUid_.insert(code->uid, code);
+        dirtyCode(code);
+    }
     ctx.hastenCollection(sizeof(CodeBlock));
     return code;
 }
@@ -365,6 +378,7 @@ CodeBlock* VM::fullCode(CodeBlock* code)
 void VM::listCode(CodeBlock* code)
 {
     codeByUid_.insert(code->uid, code);
+    dirtyCode(code);
 }
 
 void VM::releaseCode(CodeBlock* code) noexcept
@@ -952,6 +966,7 @@ Rare& JSObject::leafRareOf(VM& vm)
     if (h.flags & cellflags::kHasRare) {
         if (BASE_UNLIKELY(slotsHeader()->pad))
             growSlots(vm, slotCapacity());  // a shared header and `Rare` (a promise's resolver): its own from now on
+        vm.writeBarrier(this);
         return *slotsHeader()->rare;
     }
     if (!slots || slotsHeader()->pad)
@@ -959,6 +974,7 @@ Rare& JSObject::leafRareOf(VM& vm)
     auto* r = ::new (vm.allocStorage(this, sizeof(Rare))) Rare();
     slotsHeader()->rare = r;
     h.flags |= cellflags::kHasRare;
+    vm.writeBarrier(this);
     return *r;
 }
 
@@ -994,6 +1010,7 @@ void VM::globalWritten(const JSValue* slot) noexcept
 
 void VM::boxWritten(Box* box) noexcept
 {
+    writeBarrier(box);
     std::uint8_t& w = box->h.aux;
     if (w & Box::kWatched) {
         w = std::uint8_t((w & ~Box::kWatched) | Box::kNotConstant);
@@ -1008,8 +1025,7 @@ namespace {
 /// Writes, over each of `sites` in the code at `rx`, a jump to its exit.
 void patchSites(std::uint8_t* rx, const Vec<std::pair<std::uint32_t, std::uint32_t>>& sites) noexcept
 {
-    for (const auto& [at, to] : sites)
-        jit::patchJump(rx + at, rx + to);
+    jit::patchJumps(rx, sites.data(), sites.size());
 }
 
 void patchEpochSites(Tier2Code* t) noexcept
@@ -1093,6 +1109,7 @@ void VM::functionMade(CodeBlock* code, JSFunction* f) noexcept
     if (code->made == 0) {
         code->made = 1;
         code->only = f;
+        dirtyCode(code);
         return;
     }
     if (code->made == 2 && !code->only && !code->singleAssumed)
@@ -1298,8 +1315,10 @@ void JSObject::setProto(VM& vm, JSObject* next)
             h.shape = t->id;
         }
     }
-    if (next)
+    if (next) {
         next->h.flags |= cellflags::kIsProto;
+        vm.writeBarrier(this);
+    }
     if (isProto()) {
         vm.noteProtoChain(next);
         if (vm.hasInstanceSeen && vm.inheritsHasInstance(next))
@@ -1393,6 +1412,8 @@ void JSObject::addProperty(VM& vm, Key key, JSValue value, std::uint8_t attrs)
         *slotAt(s->count) = value;
         h.shape = next->id;
     }
+    if (value.isCell() || s->isDictionary())
+        vm.writeBarrier(this);
     if (isProto())
         vm.invalidateChain(this);
 }
@@ -1408,6 +1429,7 @@ void JSObject::addInt(VM& vm, Key key, std::uint32_t n, JSValue value)
     d.addInt(key, n);
     detail::incRef(key);
     *slotAt(index) = value;
+    vm.writeBarrier(this);
 }
 
 bool JSObject::takeAllFrom(VM& vm, JSObject* from, const JSArray* but)
@@ -1477,6 +1499,7 @@ bool JSObject::takeAllFrom(VM& vm, JSObject* from, const JSArray* but)
     }
     if (count > h.aux)
         reserveSlot(vm, count - 1);
+    vm.writeBarrier(this);
     for (std::uint32_t i = 0; i < count; ++i)
         *slotAt(i) = *from->slotAt(but ? places[i] : i);
     h.shape = last->id;
@@ -1500,6 +1523,7 @@ bool JSObject::mergeFrom(VM& vm, JSObject* from)
             wantsRoom(vm, to->parent);
             reserveSlot(vm, to->count - 1);
         }
+        vm.writeBarrier(this);
         for (std::uint32_t k = 0; k < count; ++k) {
             *slotAt(pair.places[k]) = *from->slotAt(k);
             if (pair.places[k] < mine->count)
@@ -1531,6 +1555,7 @@ bool JSObject::mergeFrom(VM& vm, JSObject* from)
     }
     if (last != mine)
         reserveSlot(vm, last->count - 1);
+    vm.writeBarrier(this);
     for (std::uint32_t k = 0; k < count; ++k) {
         *slotAt(places[k]) = *from->slotAt(k);
         if (places[k] < mine->count)
@@ -1823,6 +1848,7 @@ void JSObject::materialize(VM& vm)
     VM::FunctionShapes& shapes = vm.functionShapes[generator || constructs];
     const std::uint32_t from = h.shape;
     reserveSlot(vm, 2);  // (first: a collection there may let go of the shape)
+    vm.writeBarrier(this);
     const bool known = from == shapes.from && !isProto();
     if (known) {
         *slotAt(0) = JSValue::int32(std::int32_t(length));
@@ -1834,9 +1860,10 @@ void JSObject::materialize(VM& vm)
         putOwn(vm, vm.atoms.name, JSValue::cell(text), kReadOnlyConfigurable);
     }
     const auto putPrototype = [&](JSValue prototype) {
-        if (known)
+        if (known) {
             *slotAt(2) = prototype;
-        else
+            vm.writeBarrier(this);
+        } else
             putOwn(vm, vm.atoms.prototype, prototype, attr::kWritable);
     };
     if (generator) {
@@ -2134,6 +2161,8 @@ void JSArray::appendAll(VM& vm, const JSValue* values, std::uint32_t n)
             retain(values[i]);
     length += n;
     repack(length - n);
+    if (packed < length)
+        vm.writeBarrier(this);
 }
 
 void JSArray::appendRange(VM& vm, const JSArray* from, std::uint32_t start, std::uint32_t n)
@@ -2229,12 +2258,23 @@ void JSArray::resize(VM& vm, std::uint32_t newLength)
 
 void JSArray::shrinkIfIdle(VM& vm, std::uint32_t used) noexcept
 {
-    // A quarter or less in use of a buffer of 64 slots or more (a burst that is over): twice what was held. A quarter, not
-    // a half, so that `push` and `pop` around one size do not move the elements back and forth. What was held, not what
-    // is left: a buffer freed at each clear and grown again by doubling leaves its steps between the objects made
-    // meanwhile, and the heap grows round after round.
     if (used < length)
         used = length;
+    if (length == 0 && ownsElems() &&
+        (vm.ctx.options.memory == Context::Options::Memory::Counted || std::uint64_t(used) * 4 <= capacity)) {
+        const StoreBlock b = storeBlock();
+        if (b.bytes > 8u * 17) {
+            vm.freeStorage(b.at, b.bytes);
+            store = small;
+            capacity = cellPlaces();
+            packed = 0;
+            if (h.cls != std::uint8_t(ObjClass::Arguments))
+                site &= ~kFronted;
+        }
+        return;
+    }
+    // A quarter or less in use of a buffer of 64 slots or more (a burst that is over): twice what was held. A quarter, not
+    // a half, so that `push` and `pop` around one size do not move the elements back and forth.
     if (!ownsElems() || capacity < 64 || std::uint64_t(used) * 4 > capacity || front())
         return;
     const std::uint32_t slots = used * 2 > kSmall ? used * 2 : kSmall;

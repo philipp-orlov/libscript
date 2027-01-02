@@ -48,11 +48,17 @@ void VM::freePayload(void* p, std::size_t bytes) noexcept
 
 void* VM::allocStorage(JSObject* owner, std::size_t bytes)
 {
-    if (bytes <= TraceHeap::kMaxSmall)
-        return ctx.allocateBuffer(bytes);
+    if (bytes <= TraceHeap::kMaxSmall) {
+        void* const p = ctx.allocateBuffer(bytes);
+        if (owner)
+            writeBarrier(owner);
+        return p;
+    }
     void* p = allocPayload(bytes);
-    if (owner)
+    if (owner) {
+        writeBarrier(owner);
         needsFinalizer(owner);
+    }
     return p;
 }
 
@@ -313,6 +319,10 @@ void VM::releaseRoots() noexcept
     for (CellPtr c : finalizable_)
         finalize(*this, reinterpret_cast<JSObject*>(c));
     finalizable_.clear();
+    finalizableOld_ = 0;
+    resetRemembered();
+    dirtyCodeUids_.clear();
+    youngShapes_.clear();
     bi::forgetRegExps(*this);
     deadRoots_.clear();
     settling_.clear();
@@ -329,6 +339,7 @@ void VM::releaseRoots() noexcept
         ::script::detail::decRef(c);
     }
     foreign_.clear();
+    foreignOld_ = 0;
 }
 
 }  // namespace vm

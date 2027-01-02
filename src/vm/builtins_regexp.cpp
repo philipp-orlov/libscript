@@ -520,6 +520,7 @@ void noteMatchProperties(VM& vm, JSArray* a, std::int32_t index, JSValue input, 
         a->slots[1] = input;
         a->slots[2] = groups;
         a->h.shape = vm.matchShape;
+        vm.writeBarrier(a);
         return;
     }
     a->putOwn(vm, vm.atoms.index, JSValue::int32(index), attr::kDefault);
@@ -551,6 +552,7 @@ void noteMatchProperties(VM& vm, JSArray* a, std::int32_t index, JSValue input, 
         for (std::uint32_t k = 0; k < n; ++k)
             retain(*g->slotAt(k) = valueOf(names[k]));
         g->h.shape = known.shape;
+        vm.writeBarrier(g);
     } else {
         for (const regex::NamedGroup& ng : names) {
             const JSValue v = valueOf(ng);
@@ -565,9 +567,10 @@ void noteMatchProperties(VM& vm, JSArray* a, std::int32_t index, JSValue input, 
         }
     }
     retain(keep.get());
-    if (a->h.shape == vm.matchShape)
+    if (a->h.shape == vm.matchShape) {
         a->slots[2] = keep.get();
-    else
+        vm.writeBarrier(a);
+    } else
         a->putOwn(vm, vm.atoms.groups, keep.get(), attr::kDefault);
 }
 
@@ -634,6 +637,7 @@ JSValue matchArrayPlain(VM& vm, const RegExpText& text, JSValue input, StringVie
     a->slots[1] = input;
     a->slots[2] = a->slots[3] = JSValue::undefined();
     a->h.shape = vm.matchShape;
+    vm.writeBarrier(a);
     retain(input);
     if (!text.program->names.empty()) {
         const Handle keep = Handle::adopt(toJSValue(a));

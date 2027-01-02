@@ -2108,7 +2108,7 @@ CodeBlock* mergeOnce(VM& vm, CodeBlock* c, std::uint32_t loop, bool deeper, bool
 
     // The caller's instruction `k` (and its cache word) as it was, its registers, names and constants its own.
     std::vector<std::uint32_t> moved(n + 1, 0);
-    std::vector<VM::KeyPair> keyPairs;
+    internal::Vec<VM::KeyPair> keyPairs;
     std::vector<std::pair<std::uint32_t, std::uint32_t>> ownJumps;  // (new index, old target)
     std::vector<Handler> handlers;  // (of what runs in place: before the caller's)
     std::map<std::string_view, std::uint16_t> nameOf;

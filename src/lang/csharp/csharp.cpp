@@ -29,7 +29,7 @@ std::shared_ptr<CompiledUnit> compileCSharp(ContextImpl& ctx, std::string_view s
     Parser parser(source, std::string(name), arena);
     CompilationUnit* unit = parser.parseUnit();
 
-    auto assembly = std::make_shared<AssemblyImpl>();
+    auto assembly = std::allocate_shared<AssemblyImpl>(PoolAlloc<AssemblyImpl>());
     assembly->language = Language::CSharp;
     assembly->name = std::string(name);
     assembly->rt = &rt;
@@ -37,6 +37,8 @@ std::shared_ptr<CompiledUnit> compileCSharp(ContextImpl& ctx, std::string_view s
 
     Checker checker(rt, arena, ctx.options.compile, *assembly);
     if (!checker.check(unit, diagnostics))
+        return nullptr;
+    if (ctx.diagnosing)
         return nullptr;
 
     Emitter emitter(rt, *assembly, ctx.options.compile);

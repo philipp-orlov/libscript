@@ -718,6 +718,7 @@ bool placeBody(VM& vm, Reader& r, CodeBlock* b, const std::shared_ptr<const Stri
         notAStub(b);
         return r.ok = false;
     }
+    vm.dirtyCode(b);
     return true;
 }
 
@@ -986,6 +987,10 @@ void readImageName(VM& vm, CodeBlock* stub)
     if (Key name = keyAt(vm, r, r.var())) {
         detail::incRef(name);
         stub->name = name;
+        if (!(stub->flags & CodeBlock::kSmall))
+            vm.dirtyCode(stub);
+        else if (stub->parent)
+            vm.dirtyCode(stub->parent);
     }
 }
 

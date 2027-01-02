@@ -319,7 +319,7 @@ namespace {
         for (int i = 0; i < 4; ++i)
             (void)ctx.diagnose(source);
         calls = scope.calls();
-        if (calls <= 4 * 8)
+        if (calls <= 4 * 2)
             return;
     }
     ::tst::fail(__FILE__, __LINE__, "heap calls per compile: " + std::to_string(double(calls) / 4));
@@ -367,5 +367,23 @@ TEST(cCompilesWithFewHeapCalls)
     expectFewCallsPerCompile(Language::C, "struct item# { int first; double second; };\nint work#(int first, int second) { int list[10]; int sum = 0; for (int i = "
                                           "0; i < 10; i++) { list[i] = first * i; sum += list[i]; } printf(\"%d\\n\", second); return sum; }\n",
                              "int main() { return work0(1, 2); }\n");
+}
+#endif
+
+#if SCRIPT_LANG_CSHARP
+TEST(diagnoseDoesNotLeakAssembliesOrTypes)
+{
+    Context ctx;
+    for (int i = 0; i < 40; ++i) {
+        const auto diags = ctx.diagnose(
+            "class Transient" + std::to_string(i) + " { public Transient" + std::to_string(i) + "[] Items; }\n"
+            "int x = 1;",
+            "check.cs", nullptr, Language::CSharp);
+        CHECK(diags.empty());
+    }
+    CHECK_EQ(ctx.stats().assemblies, 0u);
+    // The transient diagnosed types must not remain visible in the context's TypeTable.
+    const auto after = ctx.diagnose("Transient0 t = null;", "after.cs", nullptr, Language::CSharp);
+    CHECK(!after.empty());
 }
 #endif

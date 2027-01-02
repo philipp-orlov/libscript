@@ -35,7 +35,7 @@
 #include "script/internal/typed/runtime.hpp"
 #include "script/internal/typed/vm.hpp"
 #endif
-#if SCRIPT_ENGINE_DYNAMIC
+#if SCRIPT_VM
 #include "script/internal/ecmascript/numconv.hpp"
 #endif
 
@@ -288,7 +288,7 @@ std::int64_t toInt64(double d) noexcept
 
 double stringToDouble(StringView text)
 {
-#if SCRIPT_ENGINE_DYNAMIC
+#if SCRIPT_VM
     return ecmascript::stringToNumber(text);
 #elif SCRIPT_ENGINE_TYPED
     double out = 0;
@@ -2440,6 +2440,14 @@ std::vector<Diagnostic> Context::diagnose(std::string_view source, std::string_v
     Guard guard(impl_.get());
     const LanguageInfo& front = frontEndFor(*impl_, name, language);
     impl_->lastEngine = front.engine;
+    const bool wasDiagnosing = impl_->diagnosing;
+    impl_->diagnosing = (out == nullptr);
+    struct ResetDiagnosing
+    {
+        bool& flag;
+        bool saved;
+        ~ResetDiagnosing() { flag = saved; }
+    } resetDiagnosing{impl_->diagnosing, wasDiagnosing};
     std::vector<Diagnostic> diagnostics;
     std::shared_ptr<CompiledUnit> unit = front.compile(*impl_, source, name, diagnostics);
     if (unit) {
@@ -2913,7 +2921,7 @@ Value Context::array(const std::vector<Value>& items)
     // While the typed engine is running -- a host method it called is
     // returning a std::vector -- it wants a T[] (object[] for a mix), not a
     // JavaScript array. Without the vm core that is the only choice.
-    if (impl_->lastEngine == EngineKind::Typed || !SCRIPT_ENGINE_DYNAMIC) {
+    if (impl_->lastEngine == EngineKind::Typed || !SCRIPT_VM) {
         Type element = items.empty() ? Type::Object : items.front().type();
         for (const Value& v : items) {
             if (v.type() != element)

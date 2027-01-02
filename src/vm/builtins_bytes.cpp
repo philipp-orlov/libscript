@@ -43,14 +43,6 @@ inline bool allBelow(const T* from, std::size_t n, std::uint32_t most) noexcept
     return all < most;
 }
 
-/// The characters of `v`, a string of up to `kFew` that has them after its cell; null data for any other value.
-inline StringView fewChars(JSValue v) noexcept
-{
-    if (!isString(v) || (asString(v)->bits & StringCell::kOutOfLine) || asString(v)->length > kFew)
-        return StringView();
-    return asString(v)->text();
-}
-
 /// `v` as a `Uint8Array` whose length does not follow its buffer; null for any other value.
 inline JSTypedArray* bytesOf(JSValue v) noexcept
 {
@@ -158,35 +150,25 @@ struct Chars
 /// encode(text, prototype): the bytes of ASCII text.
 JSValue encodeText(VM& vm, const JSValue* a)
 {
-    if (const StringView in = fewChars(a[0]); in.data()) {
+    const Chars in(a[0]);
+    if (!in || in.size > kMuch)
+        return JSValue::undefined();
+    if (in.size <= kFew && !in.bytes) {
         std::uint8_t room[kFew];
-        if (!narrow(in, room))
+        if (!narrow(StringView(in.units, in.size), room))
             return JSValue::undefined();
-        const JSValue made[2] = {JSValue::int32(std::int32_t(in.size())), a[1]};
+        const JSValue made[2] = {JSValue::int32(std::int32_t(in.size)), a[1]};
         const JSValue out = makeBytes(vm, made, false);
         if (isObject(out))
-            std::memcpy(static_cast<JSTypedArray*>(asObject(out))->data, room, in.size());
+            std::memcpy(static_cast<JSTypedArray*>(asObject(out))->data, room, in.size);
         return out;
     }
-    const Chars in(a[0]);
-    if (!in || in.size > kMuch || (in.bytes && !in.ascii()))
+    if (!in.ascii())
         return JSValue::undefined();
     const JSValue made[2] = {JSValue::int32(std::int32_t(in.size)), a[1]};
     const JSValue out = makeBytes(vm, made, false);
-    if (!isObject(out))
-        return out;
-    std::uint8_t* const to = static_cast<JSTypedArray*>(asObject(out))->data;
-    if (in.bytes) {
-        in.copyTo(to);
-    } else {
-        Char all = 0;
-        for (std::size_t i = 0; i < in.size; ++i) {
-            all = Char(all | in.units[i]);
-            to[i] = std::uint8_t(in.units[i]);
-        }
-        if (all >= 0x80)
-            return JSValue::undefined();
-    }
+    if (isObject(out))
+        in.copyTo(static_cast<JSTypedArray*>(asObject(out))->data);
     return out;
 }
 
@@ -267,16 +249,26 @@ JSValue textOfBytes(VM& vm, const JSValue* a)
 JSValue findText(VM&, const JSValue* a)
 {
     JSTypedArray* const t = bytesOf(a[0]);
-    const StringView in = fewChars(a[1]);
+    const Chars in(a[1]);
     std::uint8_t what[kFew];
-    if (!t || t->length > 1024 || in.empty() || !upTo(a[2], t->length) || !narrow(in, what))
+    const std::uint8_t* needle = nullptr;
+    if (!t || t->length > 1024 || !in || in.size == 0 || in.size > kFew || !upTo(a[2], t->length))
         return JSValue::undefined();
+    if (in.bytes) {
+        if (!in.ascii())
+            return JSValue::undefined();
+        needle = in.bytes;
+    } else {
+        if (!narrow(StringView(in.units, in.size), what))
+            return JSValue::undefined();
+        needle = what;
+    }
     const std::uint8_t *at = t->data + a[2].asInt32(), *const end = t->data + t->length;
-    while (std::size_t(end - at) >= in.size()) {
-        at = static_cast<const std::uint8_t*>(std::memchr(at, what[0], std::size_t(end - at) - in.size() + 1));
+    while (std::size_t(end - at) >= in.size) {
+        at = static_cast<const std::uint8_t*>(std::memchr(at, needle[0], std::size_t(end - at) - in.size + 1));
         if (!at)
             break;
-        if (!std::memcmp(at, what, in.size()))
+        if (!std::memcmp(at, needle, in.size))
             return JSValue::int32(std::int32_t(at - t->data));
         ++at;
     }
@@ -297,22 +289,31 @@ JSValue copyBytes(VM&, const JSValue* a)
 /// hex(text, bytes, at, room): the bytes of pairs of hex digits put at `at`, up to a pair that is none and `room` at most; their count.
 JSValue writeHex(VM&, const JSValue* a)
 {
-    const StringView in = fewChars(a[0]);
+    const Chars in(a[0]);
     JSTypedArray* const t = bytesOf(a[1]);
-    if (!in.data() || !t || !upTo(a[2], t->length) || !upTo(a[3], t->length - std::uint32_t(a[2].asInt32())))
+    if (!in || in.size > kFew || !t || !upTo(a[2], t->length) || !upTo(a[3], t->length - std::uint32_t(a[2].asInt32())))
         return JSValue::undefined();
     const auto digit = [](Char c) {
         c &= 0xFF;  // (as in Node and Bun)
         return unsigned(c - '0') < 10 ? c - '0' : unsigned((c | 0x20) - 'a') < 6 ? (c | 0x20) - 'a' + 10 : -1;
     };
     std::uint8_t* const to = t->data + a[2].asInt32();
-    const std::size_t n = std::min(in.size() / 2, std::size_t(a[3].asInt32()));
+    const std::size_t n = std::min(in.size / 2, std::size_t(a[3].asInt32()));
     std::size_t i = 0;
-    for (; i < n; ++i) {
-        const int high = digit(in[2 * i]), low = digit(in[2 * i + 1]);
-        if ((high | low) < 0)
-            break;
-        to[i] = std::uint8_t(high * 16 + low);
+    if (in.bytes) {
+        for (; i < n; ++i) {
+            const int high = digit(in.bytes[2 * i]), low = digit(in.bytes[2 * i + 1]);
+            if ((high | low) < 0)
+                break;
+            to[i] = std::uint8_t(high * 16 + low);
+        }
+    } else {
+        for (; i < n; ++i) {
+            const int high = digit(in.units[2 * i]), low = digit(in.units[2 * i + 1]);
+            if ((high | low) < 0)
+                break;
+            to[i] = std::uint8_t(high * 16 + low);
+        }
     }
     return JSValue::int32(std::int32_t(i));
 }
@@ -409,13 +410,20 @@ JSValue swapBytes(VM&, const JSValue* a)
 JSValue fillText(VM&, const JSValue* a)
 {
     JSTypedArray* const t = bytesOf(a[0]);
-    const StringView in = fewChars(a[3]);
+    const Chars in(a[3]);
     std::uint8_t what[kFew];
-    if (!t || !upTo(a[2], t->length) || !upTo(a[1], std::uint32_t(a[2].asInt32())) || in.empty() || !narrow(in, what))
+    if (!t || !upTo(a[2], t->length) || !upTo(a[1], std::uint32_t(a[2].asInt32())) || !in || in.size == 0 || in.size > kFew)
         return JSValue::undefined();
+    if (in.bytes) {
+        if (!in.ascii())
+            return JSValue::undefined();
+        std::memcpy(what, in.bytes, in.size);
+    } else if (!narrow(StringView(in.units, in.size), what)) {
+        return JSValue::undefined();
+    }
     std::uint8_t* const to = t->data + a[1].asInt32();
     const std::size_t n = std::size_t(a[2].asInt32() - a[1].asInt32());
-    std::size_t done = std::min(in.size(), n);
+    std::size_t done = std::min(in.size, n);
     std::memcpy(to, what, done);
     for (; done < n; done += std::min(done, n - done))
         std::memcpy(to + done, to, std::min(done, n - done));

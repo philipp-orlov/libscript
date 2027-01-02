@@ -84,7 +84,7 @@ JSValue makeProxy(VM& vm, JSValue target, JSValue handler)
     using namespace bi;
     if (!isObject(target) || !isObject(handler))
         return typeError(vm, "Cannot create proxy with a non-object as target or handler");
-    const ProxyState state{target, handler, vm.trapSetFor(asObject(handler)->h.shape, false)};
+    const ProxyState state{target, handler, vm.trapSetFor(asObject(handler)->h.shape, !asObject(handler)->isDictionary(vm))};
     // In dictionary mode no inline cache can match its shape, so every read and write of a proxy reaches its traps. What it inherits from is
     // the business of its traps as well, so all have one shape.
     if (!isFunction(target)) {

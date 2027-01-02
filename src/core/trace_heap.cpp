@@ -54,7 +54,8 @@ TraceHeap::~TraceHeap()
     for (char* segment : segmentList_) {
         const std::uint64_t at = reinterpret_cast<std::uintptr_t>(segment) / kSegmentBytes;
         __atomic_fetch_and(&segmentBits[at >> 3], std::uint8_t(~(1u << (at & 7))), __ATOMIC_RELAXED);
-        delete[] atomsOf(reinterpret_cast<std::uintptr_t>(segment));
+        if (std::uint64_t* const atoms = atomsOf(reinterpret_cast<std::uintptr_t>(segment)))
+            PoolAlloc<std::uint64_t>().deallocate(atoms, kMarkBytes / 8);
         unpoison(segment, kSegmentBytes);
         sys::vmUnmap(segment, kSegmentBytes);
     }
@@ -86,7 +87,7 @@ void TraceHeap::newSegment()
         Block* const b = blockOf(base);
         b->heap = this;
         b->base = base;
-        b->used = b->backed = b->fresh = false;
+        b->used = b->backed = b->fresh = b->inWaiting = b->dirty = false;
         b->next = empty_;
         empty_ = b;
     }
@@ -95,6 +96,7 @@ void TraceHeap::newSegment()
 TraceHeap::Block* TraceHeap::newBlock(Space space, std::size_t cls)
 {
     blocks_.reserve(blocks_.size() + 1);
+    dirtyBlocks_.reserve(blocks_.size() + 1);
     if (!empty_)
         newSegment();
     Block* const b = empty_;
@@ -109,11 +111,31 @@ TraceHeap::Block* TraceHeap::newBlock(Space space, std::size_t cls)
     b->used = true;
     b->live = 0;
     b->fresh = !b->backed && segments_ <= small_;
+    b->inWaiting = false;
+    b->dirty = false;
     backed_ += !b->backed;
     b->backed = true;
     std::memset(marksOf(b), 0, kMarkWords * 8);
     blocks_.push_back(b);
     return b;
+}
+
+void TraceHeap::makeDirty(Block* b) noexcept
+{
+    if (!b->dirty) {
+        b->dirty = true;
+        std::memcpy(oldOf(b), marksOf(b), kMarkWords * 8);
+        dirtyBlocks_.push_back(b);
+    }
+}
+
+void TraceHeap::noteReusedOldBuffer(void* p) noexcept
+{
+    try {
+        reusedOldBuffers_.push_back(p);
+    } catch (...) {
+        cantMinor_ = true;
+    }
 }
 
 /// The next run of free slots in the current block, after the one that is used up.
@@ -124,16 +146,48 @@ bool TraceHeap::nextRun(Class& c) noexcept
     char* p = c.room.end;
     if (p == b->limit)
         return false;
-    if (slot == kGranule) {
+    const std::size_t g = slot / kGranule;
+    if (g <= 32 && (g == 1 || g == 2 || g == 3 || g == 4 || g == 6 || g == 8 || g == 16 || g == 32)) {
+        static constexpr std::uint64_t kMask3[3] = {
+            0x9249249249249249ULL,
+            0x4924924924924924ULL,
+            0x2492492492492492ULL,
+        };
+        static constexpr std::uint64_t kMask6[3] = {
+            0x1041041041041041ULL,
+            0x4104104104104104ULL,
+            0x0410410410410410ULL,
+        };
+        const auto slotMask = [g](std::size_t w) noexcept -> std::uint64_t {
+            switch (g) {
+            case 1:
+                return ~std::uint64_t(0);
+            case 2:
+                return 0x5555555555555555ULL;
+            case 3:
+                return kMask3[(w - 1) % 3];
+            case 4:
+                return 0x1111111111111111ULL;
+            case 6:
+                return kMask6[(w - 1) % 3];
+            case 8:
+                return 0x0101010101010101ULL;
+            case 16:
+                return 0x0001000100010001ULL;
+            default:
+                return 0x0000000100000001ULL;
+            }
+        };
         std::size_t at = std::size_t(p - b->base) / kGranule;
         const std::size_t limitAt = std::size_t(b->limit - b->base) / kGranule;
         while (at < limitAt) {
-            const std::uint64_t freeMask = (~marksOf(b)[at / 64]) & (~std::uint64_t(0) << (at % 64));
+            const std::size_t w = at / 64;
+            const std::uint64_t freeMask = slotMask(w) & (~marksOf(b)[w]) & (~std::uint64_t(0) << (at % 64));
             if (freeMask) {
-                at = (at / 64) * 64 + unsigned(base::countTrailingZeros(freeMask));
+                at = w * 64 + unsigned(base::countTrailingZeros(freeMask));
                 break;
             }
-            at = (at / 64 + 1) * 64;
+            at = (w + 1) * 64;
         }
         p = at < limitAt ? b->base + at * kGranule : b->limit;
     } else {
@@ -174,10 +228,13 @@ std::size_t TraceHeap::refill(Space space, std::size_t bytes)
             c.current = nullptr;
         }
         Block* next = c.waiting;
-        if (next)
+        if (next) {
             c.waiting = next->next;
-        else
+            next->inWaiting = false;
+        } else {
             next = newBlock(space, cls);
+        }
+        makeDirty(next);
         c.current = next;
         c.room.bump = c.room.end = firstSlot(next);
     }
@@ -241,7 +298,8 @@ void* TraceHeap::slotAt(std::uintptr_t word) const noexcept
         return nullptr;
     const std::size_t index = std::size_t(std::uint64_t(offset - kFirstSlot) * b->inverse >> 32);
     char* const slot = firstSlot(b) + index * b->slotBytes;
-    if (slot >= b->limit || !(slot < b->taken || bitAt(oldOf(b), slot)))
+    const bool valid = (fullMark_ || b->dirty) ? (slot < b->taken || bitAt(oldOf(b), slot)) : bitAt(marksOf(b), slot);
+    if (slot >= b->limit || !valid)
         return nullptr;
     return slot;
 }
@@ -257,6 +315,8 @@ std::uint64_t TraceHeap::roomLeft() const noexcept
 
 void TraceHeap::beginMark() noexcept
 {
+    fullMark_ = true;
+    cantMinor_ = false;
     for (auto& space : classes_)
         for (Class& c : space) {
             if (c.current)
@@ -266,8 +326,12 @@ void TraceHeap::beginMark() noexcept
     for (Freed*& f : freed_)
         f = nullptr;
     freedBytes_ = 0;
+    dirtyBlocks_.clear();
+    reusedOldBuffers_.clear();
     cellsBefore_ = 0;
     for (Block* b : blocks_) {
+        b->inWaiting = false;
+        b->dirty = false;
         if (b->space != Space::Buffers) {
             std::size_t n = std::size_t(b->taken - firstSlot(b)) / b->slotBytes;
             const std::size_t from = (reinterpret_cast<std::uintptr_t>(b->taken) - reinterpret_cast<std::uintptr_t>(b->base)) / kGranule;
@@ -280,8 +344,49 @@ void TraceHeap::beginMark() noexcept
     }
 }
 
+void TraceHeap::beginMinorMark() noexcept
+{
+    fullMark_ = false;
+    for (auto& space : classes_)
+        for (Class& c : space) {
+            if (c.current) {
+                c.current->taken = c.room.bump;
+                c.room = {};
+                c.current = nullptr;
+            }
+        }
+    for (std::size_t cls = 0; cls < kClassCount; ++cls) {
+        for (Freed* f = std::exchange(freed_[cls], nullptr); f;) {
+            Freed* const next = std::exchange(f->next, nullptr);
+            Block* const b = blockOf(f);
+            makeDirty(b);
+            clearBit(marksOf(b), f);
+            clearBit(oldOf(b), f);
+            f = next;
+        }
+    }
+    freedBytes_ = 0;
+    for (void* p : reusedOldBuffers_) {
+        Block* const b = blockOf(p);
+        makeDirty(b);
+        clearBit(marksOf(b), p);
+    }
+    reusedOldBuffers_.clear();
+    cellsBefore_ = 0;
+    for (const Block* b : dirtyBlocks_) {
+        if (b->space == Space::Buffers)
+            continue;
+        std::size_t n = std::size_t(b->taken - firstSlot(b)) / b->slotBytes;
+        const std::size_t from = (reinterpret_cast<std::uintptr_t>(b->taken) - reinterpret_cast<std::uintptr_t>(b->base)) / kGranule;
+        for (std::size_t i = from / 64; b->live && i < kMarkWords; ++i)
+            n += unsigned(base::popCount(i == from / 64 ? oldOf(b)[i] >> (from % 64) : oldOf(b)[i]));
+        cellsBefore_ += n;
+    }
+}
+
 void TraceHeap::endMark(bool trim, bool again) noexcept
 {
+    fullMark_ = false;
     const std::size_t filled = again ? std::size_t((takenBytes_ - markedBytes_) / kBlockBytes) : 0;
     takenBytes_ = 0;
     cellsAfter_ = 0;
@@ -297,6 +402,8 @@ void TraceHeap::endMark(bool trim, bool again) noexcept
             live += unsigned(base::popCount(*word));
         b->live = live;
         b->fresh = false;
+        b->inWaiting = false;
+        b->dirty = false;
         if (b->space != Space::Buffers)
             cellsAfter_ += live;
         b->taken = firstSlot(b);
@@ -311,15 +418,16 @@ void TraceHeap::endMark(bool trim, bool again) noexcept
         blocks_[kept++] = b;
         takenBytes_ += std::uint64_t(live) * b->slotBytes;
         const std::size_t slots = std::size_t(b->limit - firstSlot(b)) / b->slotBytes;
-        if (live == slots) {
-            b->taken = b->limit;
+        if (live == slots)
             continue;
-        }
 #if defined(SCRIPT_TRACE_HEAP_ASAN)
         for (char* p = firstSlot(b); p != b->limit; p += b->slotBytes)
             if (!bitAt(marksOf(b), p))
                 poison(p, b->slotBytes);
 #endif
+        if (slots >= 32 && live > slots - slots / 16)
+            continue;
+        b->inWaiting = true;
         const std::size_t fill = std::min<std::size_t>(live * kFills / slots, kFills - 1);
         Block*& head = first[std::size_t(b->space)][b->cls][fill];
         Block*& tail = last[std::size_t(b->space)][b->cls][fill];
@@ -361,7 +469,8 @@ void TraceHeap::endMark(bool trim, bool again) noexcept
         if (unused && backed <= spare) {
             const std::uint64_t at = reinterpret_cast<std::uintptr_t>(segment) / kSegmentBytes;
             __atomic_fetch_and(&segmentBits[at >> 3], std::uint8_t(~(1u << (at & 7))), __ATOMIC_RELAXED);
-            delete[] atomsOf(reinterpret_cast<std::uintptr_t>(segment));
+            if (std::uint64_t* const atoms = atomsOf(reinterpret_cast<std::uintptr_t>(segment)))
+            PoolAlloc<std::uint64_t>().deallocate(atoms, kMarkBytes / 8);
             unpoison(segment, kSegmentBytes);
             sys::vmUnmap(segment, kSegmentBytes);
             backed_ -= backed;
@@ -390,7 +499,63 @@ void TraceHeap::endMark(bool trim, bool again) noexcept
         sys::vmDiscard(b->base, kBlockBytes);
         poison(b->base, kBlockBytes);
     }
-    discardFreePages();
+    if (!again)
+        discardFreePages();
+}
+
+void TraceHeap::endMinorMark() noexcept
+{
+    std::int64_t deltaBytes = 0;
+    cellsAfter_ = 0;
+    bool anyEmpty = false;
+    for (Block* b : dirtyBlocks_) {
+        std::uint32_t live = 0;
+        for (const std::uint64_t *word = marksOf(b), *const end = word + kMarkWords; word != end; ++word)
+            live += unsigned(base::popCount(*word));
+        deltaBytes += (std::int64_t(live) - std::int64_t(b->live)) * std::int64_t(b->slotBytes);
+        if (b->space != Space::Buffers)
+            cellsAfter_ += live;
+        b->live = live;
+        b->fresh = false;
+        b->taken = firstSlot(b);
+        b->dirty = false;
+        const std::size_t slots = std::size_t(b->limit - firstSlot(b)) / b->slotBytes;
+        if (b->inWaiting) {
+#if defined(SCRIPT_TRACE_HEAP_ASAN)
+            for (char* p = firstSlot(b); p != b->limit; p += b->slotBytes)
+                if (!bitAt(marksOf(b), p))
+                    poison(p, b->slotBytes);
+#endif
+            continue;
+        }
+        if (!live) {
+            b->used = false;
+            b->next = empty_;
+            empty_ = b;
+            poison(b->base, kBlockBytes);
+            anyEmpty = true;
+            continue;
+        }
+#if defined(SCRIPT_TRACE_HEAP_ASAN)
+        if (live < slots)
+            for (char* p = firstSlot(b); p != b->limit; p += b->slotBytes)
+                if (!bitAt(marksOf(b), p))
+                    poison(p, b->slotBytes);
+#endif
+        if (live < slots && !(slots >= 32 && live > slots - slots / 16)) {
+            Block*& waiting = classes_[std::size_t(b->space)][b->cls].waiting;
+            b->next = waiting;
+            waiting = b;
+            b->inWaiting = true;
+        } else {
+            b->next = nullptr;
+        }
+    }
+    if (anyEmpty)
+        blocks_.erase(std::remove_if(blocks_.begin(), blocks_.end(), [](const Block* b) { return !b->used; }), blocks_.end());
+    dirtyBlocks_.clear();
+    markedBytes_ = std::uint64_t(std::int64_t(markedBytes_) + deltaBytes);
+    takenBytes_ = markedBytes_;
 }
 
 /// Of a block that little is left of, the pages no live slot reaches go back.
@@ -445,6 +610,16 @@ void TraceHeap::scribble() noexcept
                 std::memset(p, kScribble, b->slotBytes);
     for (Block* b = empty_; b; b = b->next)
         std::memset(b->base, kScribble, kBlockBytes);
+#endif
+}
+
+void TraceHeap::scribbleMinor() noexcept
+{
+#if !defined(SCRIPT_TRACE_HEAP_ASAN)
+    for (Block* b : dirtyBlocks_)
+        for (char* p = firstSlot(b); p != b->limit; p += b->slotBytes)
+            if (!bitAt(marksOf(b), p))
+                std::memset(p, kScribble, b->slotBytes);
 #endif
 }
 

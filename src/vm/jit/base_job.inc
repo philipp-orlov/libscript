@@ -137,6 +137,14 @@ void Baseline::wordsOf(VM& vm, CodeBlock* code, std::uint32_t i, std::vector<std
         return;
     }
     case Op::JNotPromise: to.push_back(vm.promiseCtor.bits); return;
+    case Op::PromiseNew: {
+        void *shared0 = nullptr, *shared1 = nullptr;
+        const std::uint32_t s0 = (in.b & 1u) ? bi::resolverCellImage(vm, 0, &shared0) : 0;
+        const std::uint32_t s1 = (in.b & 2u) ? bi::resolverCellImage(vm, 1, &shared1) : 0;
+        to.insert(to.end(), {bi::promiseCellShape(vm), s0, reinterpret_cast<std::uint64_t>(shared0),
+                             s1, reinterpret_cast<std::uint64_t>(shared1), vm.realmBits});
+        return;
+    }
     case Op::NewRegExp: {
         // Where the site's literal is kept (0: the runtime makes one each time), and the function that takes it.
         const JSValue pattern = code->consts[in.b], flags = code->consts[in.c];
@@ -241,7 +249,7 @@ bool Baseline::lookAt(VM& vm, CodeBlock* code, std::uint32_t i, CodeLook& look)
         return p.kind != CodeLook::Prop::General || (in.opcode() != Op::GetProp && in.opcode() != Op::PutProp);
     }
     case Op::GetGlobal: case Op::GetGlobalOrUndef: case Op::PutGlobal: case Op::StrCat: case Op::NewObject: case Op::NewArray:
-    case Op::Closure: case Op::JNotCode: case Op::JNotPromise: case Op::JNotBuiltin: case Op::NewRegExp: case Op::SharedRegExp:
+    case Op::Closure: case Op::JNotCode: case Op::JNotPromise: case Op::PromiseNew: case Op::JNotBuiltin: case Op::NewRegExp: case Op::SharedRegExp:
     case Op::IterInit: case Op::GenNew: {
         const std::size_t at = look.words.size();
         look.words.push_back(i);
@@ -278,6 +286,7 @@ bool Baseline::lookAt(VM& vm, CodeBlock* code, std::uint32_t i, CodeLook& look)
     case Op::GenStart: case Op::Yield: case Op::YieldDelegate: case Op::Await: case Op::GenStep: case Op::GenRaw: case Op::GenFn:
     case Op::GetIteratorObj: case Op::DelegateCall: case Op::DelegateDone: case Op::JNotPairs: case Op::IterPair:
     case Op::JNotArrayIter: case Op::JNotRest: case Op::RestList: case Op::DefPrivate: case Op::GetSuperCtorOf: case Op::SetNewTarget:
+    case Op::PromiseSettle:
         return true;
     default:
         return false;

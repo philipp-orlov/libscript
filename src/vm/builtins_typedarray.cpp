@@ -1426,7 +1426,8 @@ SCRIPT_JIT_ABI std::uint64_t typedSetDirect(VM*, const JSValue* thisAndArgs, std
 /// `fill(v, from, to)` with whole numbers, where the elements are such.
 extern "C" SCRIPT_JIT_ABI std::uint64_t scriptVmTypedFill(VM*, const JSValue* thisAndArgs, std::uint32_t argc) noexcept
 {
-    if (argc < 1 || argc > 3 || !thisAndArgs[1].isInt32() || !isObject(thisAndArgs[0]) || asObject(thisAndArgs[0])->cls() != ObjClass::TypedArray)
+    if (argc < 1 || argc > 3 || !thisAndArgs[1].isInt32() || !isObject(thisAndArgs[0]) ||
+        asObject(thisAndArgs[0])->cls() != ObjClass::TypedArray || immutableView(asObject(thisAndArgs[0])))
         return 0;
     auto* const t = static_cast<JSTypedArray*>(asObject(thisAndArgs[0]));
     const std::size_t size = kElemSize[std::size_t(t->kind)];

@@ -195,7 +195,7 @@ const TextStubs& textStubs(VM& vm)
         // The cell's words: `bytes` and `length` are registers, `t` is free.
         const auto head = [&](std::uint8_t bits, int bytes, int length, int t) {
             // (As `ContextImpl::newTraced` leaves a cell: neither interned nor counted.)
-            constexpr std::uint32_t kFlags = std::uint32_t(StringCell::kTag | StringCell::kInTraced) << 24;
+            constexpr std::uint32_t kFlags = std::uint32_t(StringCell::kTag | StringCell::kInTraced | StringCell::kLogged) << 24;
             std::uint32_t top = 0;
             A64::rawLogical(StringCell::Bytes::kNoShape, false, &top);
             a.raw(0x32000000u | top | unsigned(bytes) << 5 | unsigned(t));  // orr: `StringCell::Bytes`
@@ -464,6 +464,9 @@ const TextStubs& textStubs(VM& vm)
                 a.bind(full);
                 cmpWI(0, kLinkedLength);
                 a.rawCond(HS, chunk);
+                a.rawMem(At::LdrB, kT, kX, std::int32_t(offsetof(StringCell, gcFlags)));
+                any(kT, StringCell::kLogged);
+                a.rawCond(EQ, slow);
                 cmpWI(kOut, kMostRoom);
                 a.rawCond(HI, slow);
                 a.rawAdd(8, kOut, 0);

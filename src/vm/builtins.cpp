@@ -1480,6 +1480,7 @@ NATIVE(functionToString)
             if (text.isException())
                 return text;
             f->code->sourceText = text;
+            vm.dirtyCode(f->code);
         }
         retain(f->code->sourceText);
         return f->code->sourceText;
@@ -2003,6 +2004,8 @@ NATIVE(arrayUnshiftImpl)
         a->vals()[i] = args[i];
     }
     a->repack();
+    if (a->packed < a->length)
+        vm.writeBarrier(a);
     return JSValue::boxNumber(double(a->length));
 }
 
@@ -2239,8 +2242,11 @@ NATIVE(arraySpliceImpl)
             a->vals()[start + i] = args[2 + i];
         }
     }
-    if (a->boxed())
+    if (a->boxed()) {
         a->repack(std::uint32_t(start));
+        if (inserted)
+            vm.writeBarrier(a);
+    }
     return keep.take();
 }
 
@@ -2617,6 +2623,8 @@ JSValue bi::sortedBack(VM& vm, JSValue self, const Vec<JSValue>& items, std::uin
     while (at < end)
         a->vals()[at++] = JSValue::hole();
     a->repack();
+    if (a->packed < a->length)
+        vm.writeBarrier(a);
     retain(self);
     return self;
 }
@@ -4357,14 +4365,19 @@ bool jsonReadKeys(VM& vm, JSObject* o, Key toJson, VM::JsonShapeKeys& keys)
 /// take the place of names that an object being written uses.
 VM::JsonShapeKeys* jsonLearnKeys(VM& vm, JSObject* o, Key toJson)
 {
-    const std::size_t place = vm.jsonShapeTurn % VM::kJsonShapes;
-    if (place == vm.jsonShapes.size())
-        vm.jsonShapes.push_back(std::make_unique<VM::JsonShapeKeys>());
-    VM::JsonShapeKeys* const into = vm.jsonShapes[place].get();
-    if (into->busy) {
+    VM::JsonShapeKeys* into = nullptr;
+    for (std::size_t tries = 0; tries < VM::kJsonShapes; ++tries) {
+        const std::size_t place = vm.jsonShapeTurn % VM::kJsonShapes;
+        if (place == vm.jsonShapes.size())
+            vm.jsonShapes.push_back(std::make_unique<VM::JsonShapeKeys>());
+        if (!vm.jsonShapes[place]->busy) {
+            into = vm.jsonShapes[place].get();
+            break;
+        }
         ++vm.jsonShapeTurn;
-        return nullptr;
     }
+    if (!into)
+        return nullptr;
     if (Shape* before = vm.shapeById(into->shape); before && before->jsonKeys() == into)
         before->setJsonKeys(nullptr);
     if (!jsonReadKeys(vm, o, toJson, *into))
@@ -4908,7 +4921,8 @@ JSValue jsonStringifyFast(VM& vm, JSValue v);
 NATIVE(jsonStringify)
 {
     UNUSED();
-    if (arg(args, argc, 1).isUndefined() && arg(args, argc, 2).isUndefined() && !vm.jsonSink) {
+    if (arg(args, argc, 1).isUndefined() &&
+        (arg(args, argc, 2).isUndefined() || arg(args, argc, 2) == JSValue::int32(0))) {
         // What a program stringifies is mostly of one kind: after a value the short way did not take, the next ones go the
         // long way at once (one, then two, up to 64).
         if (vm.jsonFastSkip) {

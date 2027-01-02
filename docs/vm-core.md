@@ -985,14 +985,12 @@ The rules:
 
 ### Storing a reference
 
-A store of a reference is a plain store. The old value needs nothing, and there is no write barrier. If a barrier becomes
-necessary, it goes here:
+A store of a reference writes the slot and tests `kLogged` (`CellHeader::gc & kLoggedGc`, or `StringCell::gcFlags & StringCell::kLogged`) on the mutated container so the sticky mark-bitmap nursery collector records old-to-young edges once per old container (`VM::remembered_`):
 
-- `storeSlot()`: a property slot of the object in `rax`.
-- `storeBox()`: the value of a box.
-- `retain(reg)` and `release(reg)`: they make no code. They stand at the other stores of a reference, in the baseline
-  code. A new tier does not need to call them.
-- C++: `retain(JSValue)` and `release(JSValue)` do nothing. `Handle` and `JSValue` are the same to the collector.
+- Young cells are born with `kLogged` set, so mutating a young object takes only a predicted-not-taken byte test.
+- Baseline (`Baseline::writeBarrier`) and IC stubs (`SiteStubs`) call `Stubs::logCell` through `VM::loggedCell` on the cold `!kLogged` path, saving all volatile registers.
+- The graph tier (`GraphEmit::writeBarrier`) omits the barrier completely whenever SSA types prove the stored value is not a cell (`!(type & ty::Cell)`), and logs inline via `VM::remBump` / `VM::remEnd` in out-of-line cold stubs otherwise.
+- C++ mutators call `VM::writeBarrier(dst)` (or `VM::slotWritten`, `JSArray::noteStore`, `JSPromise::settled`). `Handle` and `JSValue` remain plain values with no reference counts.
 
 ### What the collector sees
 

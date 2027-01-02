@@ -106,6 +106,8 @@ public:
         if (p) {
             head = p->next;
             freedBytes_ -= usableSize(bytes);
+            if (marked(p))
+                noteReusedOldBuffer(p);
         }
         return p;
     }
@@ -126,6 +128,9 @@ public:
     // ---- a collection ----
     /// Every slot in use becomes unmarked.
     void beginMark() noexcept;
+    /// A nursery micro-sweep: old survivors keep their marks, only blocks touched since the last collection are swept.
+    void beginMinorMark() noexcept;
+    bool cantMinor() const noexcept { return cantMinor_; }
     /// Marks a slot (its true address): whether it was not marked. `Shared`: other threads mark at the same time.
     template <bool Shared>
     static BASE_ALWAYS_INLINE bool mark(const void* cell) noexcept
@@ -156,8 +161,10 @@ public:
     {
         const std::uintptr_t at = reinterpret_cast<std::uintptr_t>(cell);
         std::uint64_t*& bits = atomsOf(at);
-        if (BASE_UNLIKELY(!bits))
-            bits = new std::uint64_t[kMarkBytes / 8]();
+        if (BASE_UNLIKELY(!bits)) {
+            bits = PoolAlloc<std::uint64_t>().allocate(kMarkBytes / 8);
+            std::memset(bits, 0, kMarkBytes);
+        }
         bits[at % kSegmentBytes / kGranule / 64] |= std::uint64_t(1) << (at / kGranule % 64);
     }
     /// With the marks made, before `endMark`: calls `visit` with each cell noted that has no mark, and forgets it.
@@ -177,12 +184,35 @@ public:
             }
         }
     }
+    /// The same for a minor collection: only blocks touched since the last collection can hold dead young atoms.
+    template <class F>
+    void takeDeadAtomsMinor(F&& visit)
+    {
+        for (const Block* b : dirtyBlocks_) {
+            if (b->space == Space::Buffers)
+                continue;
+            const std::uintptr_t baseAt = reinterpret_cast<std::uintptr_t>(b->base);
+            std::uint64_t* const atoms = atomsOf(baseAt);
+            if (!atoms)
+                continue;
+            const std::size_t firstWord = (baseAt % kSegmentBytes) / kGranule / 64;
+            const std::uint64_t* const marks = marksOf(b);
+            for (std::size_t i = 0; i < kMarkWords; ++i) {
+                std::uint64_t dead = atoms[firstWord + i] & ~marks[i];
+                atoms[firstWord + i] ^= dead;
+                for (; dead; dead &= dead - 1)
+                    visit(b->base + (i * 64 + unsigned(base::countTrailingZeros(dead))) * kGranule);
+            }
+        }
+    }
 
     /// What is not marked is free from here on. `trim`: blocks nobody uses go back to the system. `again`: but not those
     /// that a program which goes on as before will use until the next collection.
     void endMark(bool trim, bool again) noexcept;
+    void endMinorMark() noexcept;
     /// A pattern over what is free (`SCRIPT_GC_STRESS`), so that a use of a dead cell is seen.
     void scribble() noexcept;
+    void scribbleMinor() noexcept;
 
     // ---- numbers ----
     /// Bytes of slots in use: marked by the last collection or handed out since.
@@ -218,6 +248,8 @@ private:
         std::uint32_t live;  ///< slots marked by the last collection
         bool backed;         ///< has pages
         bool fresh;          ///< handed out by parts (`firstPart`)
+        bool inWaiting;      ///< currently linked on `Class::waiting`
+        bool dirty;          ///< touched since the last collection (`dirtyBlocks_`)
     };
     static_assert(sizeof(Block) == 64, "");
     /// The first block of a segment.
@@ -265,6 +297,13 @@ private:
         const std::uintptr_t at = reinterpret_cast<std::uintptr_t>(p);
         return (bits[(at % kBlockBytes) / kGranule / 64] >> (at / kGranule % 64)) & 1;
     }
+    static void clearBit(std::uint64_t* bits, const void* p) noexcept
+    {
+        const std::uintptr_t at = reinterpret_cast<std::uintptr_t>(p);
+        bits[(at % kBlockBytes) / kGranule / 64] &= ~(std::uint64_t(1) << (at / kGranule % 64));
+    }
+    void makeDirty(Block* b) noexcept;
+    [[gnu::noinline]] void noteReusedOldBuffer(void* p) noexcept;
     bool nextRun(Class& c) noexcept;
     void firstPart(Class& c) noexcept;
     Block* newBlock(Space space, std::size_t cls);
@@ -278,7 +317,9 @@ private:
 
     Class classes_[kSpaces][kClassCount];
     Freed* freed_[kClassCount] = {};
-    Vec<Block*> blocks_;   ///< the blocks in use
+    Vec<Block*> blocks_;        ///< the blocks in use
+    Vec<Block*> dirtyBlocks_;   ///< blocks touched since the last collection
+    Vec<void*> reusedOldBuffers_;
     Block* empty_ = nullptr;  ///< blocks nobody uses, by `next`
     Vec<char*> segmentList_;
     std::size_t segments_ = 0;
@@ -288,6 +329,8 @@ private:
     std::uint64_t freedBytes_ = 0;  ///< of buffers in `freed_`
     std::uint64_t markedBytes_ = 0;
     std::uint64_t cellsBefore_ = 0, cellsAfter_ = 0;  ///< around the last collection, without the buffers
+    bool fullMark_ = false;
+    bool cantMinor_ = false;
 };
 
 }  // namespace internal

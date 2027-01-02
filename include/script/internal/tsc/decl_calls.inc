@@ -65,15 +65,15 @@ bool isCommonJSRequire(Node* node);
 TypeVec getUniqueTypeParameters(InferenceContext* context, const TypeVec& typeParameters);
 
 // ---- instantiation expressions ----
-std::unordered_map<const Node*, std::unordered_map<std::uint32_t, Type*>> instantiationExpressionTypes;  ///< by the id of the type
+PoolHashMap<const Node*, PoolHashMap<std::uint32_t, Type*>> instantiationExpressionTypes;  ///< by the id of the type
 struct InstantiationState;
 Type* getInstantiatedType(InstantiationState& state, Type* type);
 Type* getInstantiatedTypePart(InstantiationState& state, Type* type, bool& hasSignatures, bool& hasApplicableSignature);
 SignatureVec getInstantiatedSignatures(InstantiationState& state, const SignatureVec& signatures, bool& changed);
 
 // ---- decorators (functions.cpp) ----
-std::unordered_map<const Node*, Signature*> decoratorSignatures;  ///< by what is decorated; anySignature: no such decorator
-std::unordered_map<std::string, Type*> decoratorContextOverrideTypeCache;
+PoolHashMap<const Node*, Signature*> decoratorSignatures;  ///< by what is decorated; anySignature: no such decorator
+PoolHashMap<std::string, Type*> decoratorContextOverrideTypeCache;
 Node* syntheticFunctionTypeNode = nullptr;                        ///< the declaration of signatures that no source has
 Signature* getDecoratorCallSignature(Node* decorator);
 void resolveLegacyDecoratorCallSignature(Node* parent, Signature*& result);
@@ -103,9 +103,9 @@ struct ContextualInfo
 };
 std::vector<ContextualInfo> contextualInfos;
 std::vector<std::pair<Node*, InferenceContext*>> inferenceContextInfos;
-std::unordered_map<std::uint64_t, Type*> discriminatedContextualTypes;   ///< by the ids of the literal and of the union
-std::unordered_map<const Node*, bool> functionsThatContainThis;
-std::unordered_map<const Node*, std::pair<int, int>> spreadIndicesOfArrayLiterals;
+PoolHashMap<std::uint64_t, Type*> discriminatedContextualTypes;   ///< by the ids of the literal and of the union
+PoolHashMap<const Node*, bool> functionsThatContainThis;
+PoolHashMap<const Node*, std::pair<int, int>> spreadIndicesOfArrayLiterals;
 bool containsThis(Node* func);
 bool hasContextSensitiveReturnExpression(Node* node);
 bool hasContextSensitiveYieldExpression(Node* node);

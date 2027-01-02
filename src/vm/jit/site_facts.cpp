@@ -1019,8 +1019,10 @@ void Baseline::arrayPushPop(std::uint32_t i, bool push, Label& cold)
             a_.mov(mem(RDX, RCX, 8), RAX);
             a_.aluI32(0, RCX, 1);
             a_.mov32(mem(RSI, kArrayLength), RCX);
-            if (values)
+            if (values) {
+                writeBarrier(RSI);
                 a_.jmp(done);
+            }
         }
         a_.bind(done);
         a_.mov32(RAX, RCX);

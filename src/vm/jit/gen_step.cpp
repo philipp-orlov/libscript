@@ -428,7 +428,7 @@ private:
         // The code.
         std::vector<std::uint32_t> moved(items_.size() + 1, 0);
         std::vector<std::pair<std::uint32_t, std::uint32_t>> starts;  // (of each copy: its first item, its first instruction)
-        std::vector<VM::KeyPair> keyPairs;
+        internal::Vec<VM::KeyPair> keyPairs;
         std::size_t next = 0;
         for (std::uint32_t copy : order_) {
             std::vector<std::uint32_t> where(n_ + 1, 0);

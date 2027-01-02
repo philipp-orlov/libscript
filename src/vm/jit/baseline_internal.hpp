@@ -105,6 +105,8 @@ struct Stubs
     void* noteCallee = nullptr;
     /// `VM::epochMoved` for the box in `VM::movedBox`, all registers kept.
     void* boxMoved = nullptr;
+    /// Coalesced owner-logging write barrier for the cell in `VM::loggedCell`, all registers kept.
+    void* logCell = nullptr;
 };
 
 void emitPrologue(Asm& a);
@@ -439,7 +441,7 @@ constexpr std::int32_t kObjInline = 24;
 constexpr std::int32_t kBoxValue = 16;
 constexpr std::int32_t kFnUpvals = std::int32_t(sizeof(JSFunction));
 constexpr std::uint8_t kObjectKind = 0x80 | std::uint8_t(Kind::Object);
-constexpr std::int32_t kHdrAux = 4, kHdrFlags = 5, kHdrCls = 6, kHdrKind = 7;
+constexpr std::int32_t kHdrAux = 4, kHdrFlags = 5, kHdrCls = 6, kHdrKind = 7, kHdrGc = 12;
 constexpr std::int32_t kValidityValid = 4;
 
 /// What the baseline code does with an array of int32s or of doubles (`JSArray`), once for all code: an element read
@@ -1231,7 +1233,8 @@ private:
         a_.or_(RSI, RDX);
         a_.or_(RSI, R8);
         a_.mov(mem(RAX, 0), RSI);
-        a_.mov(mem(RAX, 8), 0);
+        a_.movImm(RSI, std::uint64_t(kLoggedGc) << 32);
+        a_.mov(mem(RAX, 8), RSI);
         a_.mov(mem(RAX, kObjSlots), 0);
     }
     /// `IterInit` or `GetIteratorObj` of a generator that iterates as generators do, one of those found so (`generatorPristine`): to `done`.
@@ -1343,9 +1346,10 @@ private:
     /// heap's current blocks have room and no collection is due; else the runtime's way for the whole instruction.
     void promiseNew(std::uint32_t i, const Ins& in)
     {
+        const std::uint64_t* const seen = wordsAt(i);
         Label& bad = slow(i, &helperThunk<jitPromiseNew>);
         CellHeader h{};
-        h.shape = bi::promiseCellShape(vm_);
+        h.shape = seen ? std::uint32_t(seen[0]) : bi::promiseCellShape(vm_);
         h.cls = std::uint8_t(ObjClass::Promise);
         h.kind = std::uint8_t(0x80 | std::uint8_t(Kind::Object));
         allocCellHere(sizeof(JSPromise), h, bad, false);
@@ -1353,15 +1357,16 @@ private:
         for (const std::size_t at : {offsetof(JSPromise, first), offsetof(JSPromise, onFulfilled), offsetof(JSPromise, onRejected)})
             a_.mov(mem(RAX, std::int32_t(at)), std::int32_t(kUndefined));
         write(in.a, RAX);
+        const std::uint32_t realm = seen ? std::uint32_t(seen[5]) : vm_.realmBits;
         for (int which = 0; which < 2; ++which) {
             if (!(in.b & (1u << which))) {
                 a_.movImm(RAX, kUndefined);
                 write(in.a + 1u + unsigned(which), RAX);
                 continue;
             }
-            void* shared = nullptr;
+            void* shared = seen ? reinterpret_cast<void*>(seen[2 + 2 * which]) : nullptr;
             CellHeader f{};
-            f.shape = bi::resolverCellImage(vm_, which, &shared);
+            f.shape = seen ? std::uint32_t(seen[1 + 2 * which]) : bi::resolverCellImage(vm_, which, &shared);
             f.cls = std::uint8_t(ObjClass::Function);
             f.flags = cellflags::kHasRare;
             f.own16 = 1;
@@ -1371,7 +1376,7 @@ private:
             a_.mov(mem(RAX, kObjSlots), RCX);
             a_.mov(mem(RAX, std::int32_t(offsetof(JSFunction, code))), 0);
             static_assert(offsetof(JSFunction, root) == offsetof(JSFunction, flags) + 4, "written together");
-            a_.movImm(RCX, std::uint64_t(JSFunction::kLazyProps | JSFunction::kNative | (1u << JSFunction::kPairShift) | vm_.realmBits));
+            a_.movImm(RCX, std::uint64_t(JSFunction::kLazyProps | JSFunction::kNative | (1u << JSFunction::kPairShift) | realm));
             a_.mov(mem(RAX, std::int32_t(offsetof(JSFunction, flags))), RCX);
             a_.mov(RCX, R(in.a));
             a_.mov(mem(RAX, std::int32_t(sizeof(JSFunction))), RCX);
@@ -1442,6 +1447,8 @@ private:
         a_.mov(RDX, mem(RAX, kArrayElems));
         a_.mov(mem(RDX, RCX, 8), RSI);
         a_.inc32(mem(RAX, kArrayLength));
+        if (!number)
+            writeBarrier(RAX);
     }
     void packAt(Reg array, Reg index)
     {
@@ -1475,13 +1482,11 @@ private:
         if (shapeInR8)
             a_.or_(RSI, R8);
         a_.mov(mem(RAX, 0), RSI);
-        std::memcpy(&word, reinterpret_cast<const char*>(&h) + sizeof word, sizeof word);
-        if (word) {
-            a_.movImm(RSI, word);
-            a_.mov(mem(RAX, 8), RSI);
-        } else {
-            a_.mov(mem(RAX, 8), 0);
-        }
+        CellHeader copy = h;
+        copy.gc |= kLoggedGc;
+        std::memcpy(&word, reinterpret_cast<const char*>(&copy) + sizeof word, sizeof word);
+        a_.movImm(RSI, word);
+        a_.mov(mem(RAX, 8), RSI);
     }
     /// The value in `v` is a string (a cell of the core's own kind String), else `bad`.
     void needString(Reg v, Label& bad)
@@ -1674,10 +1679,33 @@ private:
     // where a barrier would go (docs/vm-core.md, "Storing a reference").
     void retain(Reg) {}
     void release(Reg) {}
+    /// Coalesced owner-logging write barrier for `owner` (`Space::Cells`). Preserves all registers.
+    void writeBarrier(Reg owner)
+    {
+        Label& cold = coldLabels_.emplace_back();
+        Label& back = coldLabels_.emplace_back();
+        a_.testI8(mem(owner, kHdrGc), kLoggedGc);
+        a_.jcc(CE, cold);
+        a_.bind(back);
+        cold_.push_back([this, owner, &cold, &back] {
+            a_.bind(cold);
+            a_.mov(mem(R12, std::int32_t(offsetof(VM, loggedCell))), owner);
+            a_.callBoxMoved(stubs().logCell);
+            a_.jmp(back);
+        });
+    }
     /// [rdx] = rcx, a slot of the object in rax.
-    void storeSlot() { a_.mov(mem(RDX, 0), RCX); }
+    void storeSlot()
+    {
+        a_.mov(mem(RDX, 0), RCX);
+        writeBarrier(RAX);
+    }
     /// The value of the box in rax = rcx.
-    void storeBox() { a_.mov(mem(RAX, kBoxValue), RCX); }
+    void storeBox()
+    {
+        a_.mov(mem(RAX, kBoxValue), RCX);
+        writeBarrier(RAX);
+    }
     /// Where a field of the VM is from r12.
     std::int32_t vmOffset(const void* field) const
     {

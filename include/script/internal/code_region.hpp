@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 namespace script {
 namespace internal {
@@ -46,6 +47,7 @@ void releaseCode(const CodeSpan& span) noexcept;
 void patchCode(std::uint8_t* rx, std::uint32_t word) noexcept;
 /// Writes over the place `at` (`Asm::patchSite`), in code committed before, a jump to `to`.
 void patchJump(std::uint8_t* at, const std::uint8_t* to) noexcept;
+void patchJumps(std::uint8_t* rx, const std::pair<std::uint32_t, std::uint32_t>* sites, std::size_t count) noexcept;
 void commitCode(const CodeSpan& span, const void* code, std::size_t bytes) noexcept;
 /// Has a helper thread give memory to the pages the next code will go to (the region fills up from its start). The first
 /// touch of a page is much of what it costs to put code there: the system clears the page, and maps it twice.

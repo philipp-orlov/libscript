@@ -499,7 +499,8 @@ JSValue callStringify(VM& vm, const Value& v, int indent, VM::JsonSink* sink)
         raisePending(vm);
     Handle fnKeep = Handle::adopt(fn);
     Handle value = Handle::adopt(fromValue(vm, v));
-    const JSValue args[3] = {value.get(), JSValue::undefined(), JSValue::int32(indent < 0 ? 0 : indent > 10 ? 10 : indent)};
+    const JSValue args[3] = {value.get(), JSValue::undefined(),
+                             indent <= 0 ? JSValue::undefined() : JSValue::int32(indent > 10 ? 10 : indent)};
     vm.jsonSink = sink && bi::isJsonStringify(fn) ? sink : nullptr;
     JSValue r = vm.call(fn, object, args, 3);
     vm.jsonSink = nullptr;
@@ -514,35 +515,16 @@ std::string toJson(const Value& v, int indent)
 {
     VM& vm = vmFor(v);
     Locked lock(vm.ctx);
-    const JSValue r = callStringify(vm, v, indent, nullptr);
+    std::string out;
+    VM::JsonSink sink{+[](void* ctx, const char* data, std::size_t size) {
+                          static_cast<std::string*>(ctx)->append(data, size);
+                      },
+                      &out};
+    const JSValue r = callStringify(vm, v, indent, &sink);
     Handle result = Handle::adopt(r);
-    if (!isString(r))
-        return std::string();
-    // A long result is a Latin-1 cell: its bytes to UTF-8 directly (ASCII runs copied whole), not widened first.
-    const StringCell* cell = asString(r);
-    if (const std::uint8_t* bytes = cell->latin1()) {
-        const std::size_t n = cell->length;
-        std::size_t high = 0;
-        for (std::size_t k = 0; k < n; ++k)
-            high += bytes[k] >> 7;
-        std::string out(n + high, '\0');
-        if (!high) {
-            std::memcpy(out.data(), bytes, n);
-            return out;
-        }
-        char* o = out.data();
-        for (std::size_t k = 0; k < n; ++k) {
-            const std::uint8_t u = bytes[k];
-            if (u < 0x80) {
-                *o++ = char(u);
-            } else {
-                *o++ = char(0xC0 | (u >> 6));
-                *o++ = char(0x80 | (u & 0x3F));
-            }
-        }
+    if (!out.empty() || !isString(r))
         return out;
-    }
-    return toUtf8(cell->text());
+    return toUtf8(asString(r)->text());
 }
 
 void writeJson(const Value& v, int indent, void (*write)(void* context, const char* data, std::size_t size), void* context)
@@ -2013,6 +1995,7 @@ JSValue cloneDataOf(VM& vm, JSValue v, Cloned& seen)
         if (copy.isHole())
             return copy;
         *out->slotAt(i) = copy;
+        vm.writeBarrier(out);
     }
     return keep.take();
 }
@@ -2189,7 +2172,12 @@ struct Unpacker
         at += tag == Pack::Text8 ? n : std::size_t(n) * sizeof(Char);
         if (tag == Pack::Text8)
             return vm.internKey(std::string_view(from, n));
-        std::u16string units(n, u'\0');
+        if (n <= 64) {
+            Char small[64];
+            std::memcpy(small, from, std::size_t(n) * sizeof(Char));
+            return vm.internKey(StringView(small, n));
+        }
+        String units(n, u'\0');
         std::memcpy(units.data(), from, std::size_t(n) * sizeof(Char));
         return vm.internKey(StringView(units));
     }

@@ -97,7 +97,7 @@ struct CellHeader
     std::uint8_t cls;
     std::uint8_t kind;    ///<  7  0x80 | Kind. Never zero.
     std::uint32_t rc;     ///<  8  how many holders there are that the collector does not see (`script::Value`)
-    std::uint8_t gc;      ///< 12  `kHeldGc`, or 0
+    std::uint8_t gc;      ///< 12  `kHeldGc`, `kLoggedGc`, or 0
     std::uint8_t own8;    ///< 13  of the class: a promise's state (`JSPromise`), else 0
     std::uint16_t own16;  ///< 14  of the class: how many pairs of a promise's functions ran, a function's `nUpvals`, else 0
 };
@@ -106,11 +106,13 @@ static_assert(offsetof(CellHeader, rc) == detail::kCellCountOffset, "the count s
 
 /// `CellHeader::gc` of a cell in `ContextImpl::held`.
 inline constexpr std::uint8_t kHeldGc = 1;
+/// `CellHeader::gc` of a young cell or an old cell already in `VM::remembered_` for the next nursery micro-sweep.
+inline constexpr std::uint8_t kLoggedGc = 2;
 
 /// Whether a cell belongs to the new family.
 inline bool isVmCell(const detail::GCObject* cell) noexcept
 {
-    return (reinterpret_cast<const std::uint8_t*>(cell)[7] & 0x80) != 0;
+    return (__atomic_load_n(reinterpret_cast<const std::uint8_t*>(cell) + 7, __ATOMIC_RELAXED) & 0x80) != 0;
 }
 inline CellHeader* headerOf(CellPtr cell) noexcept
 {

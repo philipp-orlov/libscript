@@ -277,6 +277,25 @@ void TypeTable::forget(TypeInfo* type) noexcept
     const auto it = index_.find(type->fullName);
     if (it != index_.end() && it->second == type)
         index_.erase(it);
+    for (std::size_t i = 0; i < owned_.size();) {
+        TypeInfo* const t = owned_[i].get();
+        bool uses = t->element == type;
+        for (std::size_t k = 0; !uses && k < t->typeArgs.size(); ++k)
+            uses = t->typeArgs[k] == type;
+        if (!uses) {
+            ++i;
+            continue;
+        }
+        arrays_.erase(type);
+        constructed_.erase(t->fullName);
+        std::unique_ptr<TypeInfo> dead = std::move(owned_[i]);
+        owned_[i] = std::move(owned_.back());
+        owned_.pop_back();
+        methods_.erase(std::remove_if(methods_.begin(), methods_.end(),
+                                      [t](const std::unique_ptr<MethodInfo>& m) { return m->owner == t; }),
+                       methods_.end());
+        forget(t);
+    }
 }
 
 ParamInfo TypeTable::param(const char* name, const TypeInfo* type, ParamMode mode) const
